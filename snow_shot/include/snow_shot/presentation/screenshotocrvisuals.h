@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTOCRVISUALS_H
 
 #include "snow_draw_qt/snow_canvas_region_filter.h"
+#include "snow_shot/presentation/screenshotocrpresentation.h"
 
 #include <QColor>
 #include <QImage>
@@ -12,7 +13,6 @@
 #include <atomic>
 
 struct ScreenshotImageSource;
-class ScreenshotOcrPresentation;
 
 // Bounded interior/perimeter sampling selects an opaque dominant color, including split
 // backgrounds. Disabling fill selects the separate Blur policy and clears background estimates.
@@ -46,5 +46,20 @@ void prepareScreenshotOcrTextColors(ScreenshotOcrPresentation& presentation, con
     const QImage& source, const QRectF& canvasRect, const ScreenshotOcrPresentation& presentation,
     const QColor& backgroundColor, qreal devicePixelRatio = 1.0, QRect* filteredPixels = nullptr,
     SnowCanvasRegionFilterScratch* scratch = nullptr);
+
+// Render and measure in display coordinates. A transformed host can publish the
+// measurements to its source presentation without replacing the original quads.
+struct ScreenshotOcrBackground {
+    QImage image;
+    QRectF canvasRect;
+    QVector<ScreenshotOcrLuminanceRange> luminance;
+
+    [[nodiscard]] bool applyContrast(ScreenshotOcrPresentation& target) const;
+};
+
+[[nodiscard]] ScreenshotOcrBackground
+renderScreenshotOcrBackground(const QImage& source, const QRectF& canvasRect,
+                              const ScreenshotOcrPresentation& display, const QColor& tint,
+                              SnowCanvasRegionFilterScratch* scratch = nullptr);
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTOCRVISUALS_H

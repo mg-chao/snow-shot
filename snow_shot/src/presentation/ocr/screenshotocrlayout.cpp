@@ -1,6 +1,7 @@
 // Adapted from STranslate OcrLayoutAnalyzer.cs, Copyright (c) 2022 zggsong.
 // MIT license: see snow_shot/THIRD_PARTY_NOTICES.md.
 #include "snow_shot/presentation/screenshotocrlayout.h"
+#include "screenshotocrsourcepartition.h"
 
 #include <QRegularExpression>
 #include <QTransform>
@@ -841,23 +842,14 @@ ocrTranslationSourceIndices(const ScreenshotOcrPresentation& translation,
         return std::nullopt;
     if (std::any_of(translation.lines.cbegin(), translation.lines.cend(),
                     [](const auto& line) { return !line.sourceLineIndices.isEmpty(); })) {
-        QVector<QVector<int>> indices;
-        QVector<bool> seen(source.lines.size(), false);
-        for (const auto& line : translation.lines) {
-            if (line.sourceLineIndices.isEmpty() ||
-                line.sourceLineIndices.size() != line.sourceLineQuads.size())
-                return std::nullopt;
-            for (int i = 0; i < line.sourceLineIndices.size(); ++i) {
-                const int index = line.sourceLineIndices[i];
-                if (index < 0 || index >= source.lines.size() || seen[index] ||
-                    source.lines[index].quad != line.sourceLineQuads[i])
-                    return std::nullopt;
-                seen[index] = true;
-            }
-            indices.push_back(line.sourceLineIndices);
-        }
-        if (!std::all_of(seen.cbegin(), seen.cend(), [](bool value) { return value; }))
+        if (!matchesOcrSourcePartition(
+                translation.lines, source.lines.size(),
+                [&](int index) -> const auto& { return source.lines.at(index).quad; }))
             return std::nullopt;
+        QVector<QVector<int>> indices;
+        indices.reserve(translation.lines.size());
+        for (const auto& line : translation.lines)
+            indices.push_back(line.sourceLineIndices);
         if (smartMerge)
             *smartMerge = true;
         return indices;

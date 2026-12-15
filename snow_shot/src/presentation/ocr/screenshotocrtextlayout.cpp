@@ -112,7 +112,16 @@ QVector<int> graphemeBoundaries(const QString& text) {
     return boundaries;
 }
 
-QVector<QRectF> normalizedOcrSourceRows(const ScreenshotOcrLine& line, QVector<QColor>* rowColors) {
+QColor readableInk(const ScreenshotOcrLine& line, const QColor& ink,
+                   const QColor& defaultTextColor) {
+    if (line.backgroundFillColor.isValid())
+        return screenshotOcrContrastingTextColor(line.backgroundFillColor, ink);
+    return line.blurredBackground.contrastingTextColor(ink.isValid() ? ink : defaultTextColor);
+}
+
+using NormalizedSourceRows = ScreenshotOcrTextLayout::SourceRows;
+
+NormalizedSourceRows normalizedOcrSourceRows(const ScreenshotOcrLine& line) {
     if (!line.paragraph || line.direction != ScreenshotOcrTextDirection::Horizontal ||
         line.sourceLineQuads.size() < 2 || line.quad.size() != 4) {
         return {};
@@ -125,10 +134,10 @@ QVector<QRectF> normalizedOcrSourceRows(const ScreenshotOcrLine& line, QVector<Q
     const QRectF block(0, 0, 1, 1);
     struct SourceBox {
         QRectF bounds;
-        QColor color;
+        qsizetype index;
     };
     QVector<SourceBox> boxes;
-    const bool hasColors = line.sourceLineTextColors.size() == line.sourceLineQuads.size();
+    boxes.reserve(line.sourceLineQuads.size());
     for (qsizetype i = 0; i < line.sourceLineQuads.size(); ++i) {
         const auto& quad = line.sourceLineQuads[i];
         if (quad.size() != 4 || std::any_of(quad.begin(), quad.end(), [](const QPointF& point) {
@@ -144,15 +153,16 @@ QVector<QRectF> normalizedOcrSourceRows(const ScreenshotOcrLine& line, QVector<Q
             std::abs(localQuad[0].y() - localQuad[1].y()) > bounds.height() * 0.1) {
             return {};
         }
-        boxes.push_back(
-            {bounds.intersected(block), hasColors ? line.sourceLineTextColors[i] : QColor()});
+        boxes.push_back({bounds.intersected(block), i});
     }
     std::stable_sort(boxes.begin(), boxes.end(), [](const SourceBox& a, const SourceBox& b) {
         return a.bounds.center().y() < b.bounds.center().y();
     });
-    QVector<QRectF> rows;
-    QVector<QColor> colors;
-    qreal colorArea = 0;
+    NormalizedSourceRows result;
+    auto& rows = result.bounds;
+    const bool useRowInks = !line.fontSizeCapRatio && !line.translationStreaming;
+    if (useRowInks)
+        result.words.reserve(boxes.size());
     for (const auto& entry : boxes) {
         const auto& box = entry.bounds;
         const qreal area = box.width() * box.height();
@@ -160,21 +170,16 @@ QVector<QRectF> normalizedOcrSourceRows(const ScreenshotOcrLine& line, QVector<Q
         if (!rows.isEmpty() && std::abs(rows.back().center().y() - box.center().y()) <=
                                    std::min(rows.back().height(), box.height()) * 0.4) {
             rows.back() = rows.back().united(box);
-            if (entry.color.isValid() && area > colorArea) {
-                colors.back() = entry.color;
-                colorArea = area;
-            }
         } else {
             if (!rows.isEmpty() && box.top() < rows.back().bottom()) {
                 return {};
             }
             rows.push_back(box);
-            colors.push_back(entry.color);
-            colorArea = entry.color.isValid() ? area : 0;
         }
+        if (useRowInks)
+            result.words.push_back({entry.index, rows.size() - 1, area});
     }
-    *rowColors = std::move(colors);
-    return rows;
+    return result;
 }
 
 std::unique_ptr<QTextLayout> createSingleLineLayout(const QString& text, const QFont& font,
@@ -980,12 +985,48 @@ bool ScreenshotOcrTextLayout::fitSourceRows(qreal aspectRatio) {
     return true;
 }
 
+bool ScreenshotOcrTextLayout::updateColors(const ScreenshotOcrLine& line,
+                                           const QColor& defaultTextColor) {
+    const auto color = readableInk(line, line.sourceTextColor, defaultTextColor);
+    QVector<QColor> rowColors;
+    if (usesSourceRows() && !m_sourceWords.isEmpty() &&
+        m_sourceWords.size() == line.sourceLineTextColors.size()) {
+        rowColors.resize(m_sourceRows.size());
+        qsizetype row = -1;
+        qreal largest = -1;
+        for (const auto& word : std::as_const(m_sourceWords)) {
+            if (word.row < 0 || word.row >= rowColors.size() || word.index < 0 ||
+                word.index >= line.sourceLineTextColors.size())
+                continue;
+            if (word.row != row) {
+                row = word.row;
+                largest = -1;
+            }
+            const auto& ink = line.sourceLineTextColors.at(word.index);
+            if (ink.isValid() && word.area > largest) {
+                rowColors[row] = ink;
+                largest = word.area;
+            }
+        }
+        for (auto& ink : rowColors)
+            if (ink.isValid())
+                ink = readableInk(line, ink, defaultTextColor);
+    }
+    if (color == m_textColor && rowColors == m_sourceRowColors)
+        return false;
+    m_textColor = color;
+    m_sourceRowColors = std::move(rowColors);
+    return true;
+}
+
 void ScreenshotOcrTextLayout::configure(
     const QString& text, const QFont& font, const QColor& textColor,
     const ScreenshotOcrTextRange& selection, ScreenshotOcrTextDirection direction,
-    qreal targetAspectRatio, bool paragraph, const QVector<QRectF>& sourceRows,
+    qreal targetAspectRatio, bool paragraph, const SourceRows& sourceRows,
     std::optional<qreal> fontSizeCapRatio, std::optional<TranslationLayout> translation,
-    const QVector<QColor>& sourceRowColors, std::optional<SmartMergeLayout> smartMerge) {
+    std::optional<SmartMergeLayout> smartMerge) {
+    m_sourceWords = sourceRows.words;
+    m_sourceRowColors.clear();
     targetAspectRatio = std::max<qreal>(0.0, targetAspectRatio);
     const bool hasLayout = direction == ScreenshotOcrTextDirection::Vertical
                                ? !m_verticalGlyphs.empty() || text.isEmpty()
@@ -993,11 +1034,10 @@ void ScreenshotOcrTextLayout::configure(
     const bool aspectRatioMatches =
         qFuzzyCompare(1.0 + m_targetAspectRatio, 1.0 + targetAspectRatio);
     if (hasLayout && m_text == text && m_font == font && m_direction == direction &&
-        aspectRatioMatches && m_paragraph == paragraph && m_sourceRows == sourceRows &&
+        aspectRatioMatches && m_paragraph == paragraph && m_sourceRows == sourceRows.bounds &&
         m_fontSizeCapRatio == fontSizeCapRatio && m_translation == translation &&
         m_smartMerge == smartMerge) {
         m_textColor = textColor;
-        m_sourceRowColors = sourceRowColors;
         m_selection = selection;
         return;
     }
@@ -1005,12 +1045,11 @@ void ScreenshotOcrTextLayout::configure(
     m_text = text;
     m_font = font;
     m_textColor = textColor;
-    m_sourceRowColors = sourceRowColors;
     m_selection = selection;
     m_direction = direction;
     m_targetAspectRatio = targetAspectRatio;
     m_paragraph = paragraph;
-    m_sourceRows = sourceRows;
+    m_sourceRows = sourceRows.bounds;
     m_fontSizeCapRatio = fontSizeCapRatio;
     m_translation = translation;
     m_smartMerge = smartMerge;
@@ -1684,10 +1723,7 @@ bool configureScreenshotOcrTextLayout(ScreenshotOcrTextLayout& layout,
     // Start from natural spacing. Only horizontal source rows fit spacing to the detected width.
     font.setLetterSpacing(QFont::AbsoluteSpacing, 0);
     font.setWordSpacing(0);
-    const QColor textColor = line.sourceTextColor.isValid() ? line.sourceTextColor
-                             : line.backgroundFillColor.isValid()
-                                 ? screenshotOcrContrastingTextColor(line.backgroundFillColor)
-                                 : defaultTextColor;
+    const QColor textColor = readableInk(line, line.sourceTextColor, defaultTextColor);
     if (line.smartMergeTranslation) {
         QTransform boxToCanvas;
         if (!quadTransform(line.quad, box.width(), box.height(), &boxToCanvas))
@@ -1698,7 +1734,7 @@ bool configureScreenshotOcrTextLayout(ScreenshotOcrTextLayout& layout,
             return false;
         const auto geometry = smartMergeGeometry(line, box, canvasToBox);
         layout.configure(text, font, textColor, selection, line.direction, 0, line.paragraph, {},
-                         {}, {}, {}, geometry);
+                         {}, {}, geometry);
         const qreal scale = layout.smartMergeScale();
         if (!(scale > 0))
             return false;
@@ -1707,8 +1743,8 @@ bool configureScreenshotOcrTextLayout(ScreenshotOcrTextLayout& layout,
             *fittedFontPixelSize = layout.fontPixelSize() * scale * outputScale;
         return true;
     }
-    QVector<QColor> sourceRowColors;
-    const auto sourceRows = normalizedOcrSourceRows(line, &sourceRowColors);
+    const auto normalizedRows = normalizedOcrSourceRows(line);
+    const auto& sourceRows = normalizedRows.bounds;
     // Detector quads are estimates of source ink. Use their full height for text; the larger
     // source-pixel erase margin belongs only to screenshotocrvisuals and cannot inflate fonts.
     QPolygonF textFitQuad = line.quad;
@@ -1765,8 +1801,9 @@ bool configureScreenshotOcrTextLayout(ScreenshotOcrTextLayout& layout,
             line.sourceTextMetrics};
     }
     layout.configure(text, font, textColor, selection, line.direction, targetAspectRatio,
-                     line.paragraph, sourceRows, line.fontSizeCapRatio, translation,
-                     translated ? QVector<QColor>() : sourceRowColors);
+                     line.paragraph, normalizedRows, line.fontSizeCapRatio, translation);
+    if (layout.usesSourceRows())
+        layout.updateColors(line, defaultTextColor);
 
     const QRectF sourceBounds = layout.boundingRect();
     QTransform transform;

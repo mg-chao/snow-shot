@@ -921,12 +921,7 @@ class ScreenshotOcrGraphicsTextItem final : public QGraphicsItem {
     ScreenshotOcrGraphicsTextItem(ScreenshotOcrGlyphRasterCache& cache, const QWidget& appearance)
         : m_cache(cache), m_appearance(appearance) {}
     ~ScreenshotOcrGraphicsTextItem() override {
-        for (auto& entry : m_rasters) {
-            m_cache.discard(entry);
-        }
-        for (auto& entry : m_backgroundRasters) {
-            m_cache.discard(entry);
-        }
+        discardRasters();
     }
     ScreenshotOcrTextLayout layout;
     bool selectionOnly = false;
@@ -941,6 +936,12 @@ class ScreenshotOcrGraphicsTextItem final : public QGraphicsItem {
             update();
         }
     }
+    void updateColors(const ScreenshotOcrLine& line, const QColor& defaultTextColor) {
+        if (layout.updateColors(line, defaultTextColor)) {
+            discardRasters();
+            update();
+        }
+    }
     [[nodiscard]] int cursorPositionAt(const QPointF& position) const {
         return layout.cursorPositionAt(position);
     }
@@ -950,12 +951,7 @@ class ScreenshotOcrGraphicsTextItem final : public QGraphicsItem {
     bool configure(const ScreenshotOcrLine& line, const QTransform& canvasToView,
                    const QColor& color, const ScreenshotOcrTextRange& selection,
                    QTransform* transform) {
-        for (auto& entry : m_rasters) {
-            m_cache.discard(entry);
-        }
-        for (auto& entry : m_backgroundRasters) {
-            m_cache.discard(entry);
-        }
+        discardRasters();
         prepareGeometryChange();
         const bool valid = configureScreenshotOcrTextLayout(
             layout, line, canvasToView, QApplication::font(), color, selection, transform);
@@ -986,6 +982,15 @@ class ScreenshotOcrGraphicsTextItem final : public QGraphicsItem {
     }
 
   private:
+    void discardRasters() {
+        for (auto& entry : m_rasters) {
+            m_cache.discard(entry);
+        }
+        for (auto& entry : m_backgroundRasters) {
+            m_cache.discard(entry);
+        }
+    }
+
     bool paintRaster(QPainter* painter, const QColor& highlight, const QColor& selectedText) {
         if (!m_cache.enabled || (!selectionOnly && !layout.glyphRasterCacheable()) ||
             painter->paintEngine()->type() != QPaintEngine::Raster || painter->opacity() != 1.0 ||
@@ -2319,11 +2324,17 @@ void ScreenshotOcrTextLayer::updateLineTexts(const QVector<int>& lineIndices) {
     updateSelection();
 }
 
-void ScreenshotOcrTextLayer::updateTextColors() {
-    if (!m_synchronized)
+void ScreenshotOcrTextLayer::updateTextColors(const QVector<int>& lineIndices) {
+    if (!m_synchronized || !m_presentation)
         return;
-    for (TextItem& item : m_textItems)
-        synchronizeTextItem(item, m_canvasToViewTransform);
+    for (int index : lineIndices) {
+        if (index < 0 || static_cast<std::size_t>(index) >= m_textItems.size() ||
+            index >= m_presentation->lines.size())
+            continue;
+        auto* item = m_textItems[static_cast<std::size_t>(index)].graphicsText;
+        if (item && item->isVisible())
+            item->updateColors(m_presentation->lines.at(index), m_textColor);
+    }
     updateSelection();
 }
 

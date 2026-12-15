@@ -293,6 +293,75 @@ void smartMergeExportSamplesTheSourceBeforeTheLiveFillArrives() {
             "an empty recognition view exports the shared base raster directly");
 }
 
+void nativeBlurLuminanceMatchesConvertedPixels() {
+    const QPolygonF quad{{0, 0}, {4, 0}, {4, 4}, {0, 4}};
+    for (const auto format :
+         {QImage::Format_RGB32, QImage::Format_ARGB32, QImage::Format_ARGB32_Premultiplied}) {
+        QImage image(4, 4, format);
+        for (int i = 0; i < 256; ++i) {
+            image.fill(QColor(i, 255 - i, (i * 37) % 256));
+            if (image.hasAlphaChannel())
+                image.setPixelColor(2, 1, QColor(0, 0, 0, 120));
+            const auto native = ScreenshotOcrLuminanceRange::sample(image, image.rect(), quad);
+            const auto converted = image.convertToFormat(QImage::Format_RGBA8888);
+            require(native == ScreenshotOcrLuminanceRange::sample(converted, image.rect(), quad) &&
+                        native.minimum == native.maximum,
+                    "native luminance must match QColor and ignore translucent pixels");
+        }
+    }
+}
+
+void blurContrastUsesTheRenderedTintWithoutChangingSourceInk() {
+    auto snapshot = fixture();
+    snapshot.image = QImage(600, 240, QImage::Format_ARGB32_Premultiplied);
+    snapshot.image.fill(QColor(48, 52, 65));
+    {
+        QPainter painter(&snapshot.image);
+        painter.fillRect(300, 0, 300, 240, QColor(174, 148, 127));
+        for (int x = 124; x < 476; x += 11)
+            painter.fillRect(x, 103, 6, 18, Qt::white);
+    }
+    snapshot.canvasRect = QRectF(-100, 50, 300, 120);
+    snapshot.lines[0].quad = {{-40, 100}, {140, 100}, {140, 112}, {-40, 112}};
+    ScreenshotOcrPresentation worker;
+    worker.lines = snapshot.lines;
+    prepareScreenshotOcrTextColors(worker, snapshot.image, snapshot.canvasRect);
+    prepareScreenshotOcrFillColors(worker, snapshot.image, snapshot.canvasRect, false);
+    auto live = worker;
+    for (const auto tint : {Qt::white, Qt::black}) {
+        const auto renderedBackground =
+            renderScreenshotOcrBackground(snapshot.image, snapshot.canvasRect, worker, tint);
+        require(renderedBackground.applyContrast(worker),
+                "a successful render must supply contrast");
+        snapshot.filteredImage = renderedBackground.image;
+        snapshot.filteredCanvasRect = renderedBackground.canvasRect;
+        const auto cropOrigin =
+            ((snapshot.filteredCanvasRect.topLeft() - snapshot.canvasRect.topLeft()) * 2).toPoint();
+        require(!snapshot.filteredImage.isNull() && cropOrigin != QPoint() &&
+                    snapshot.filteredImage.pixelColor(QPoint(200, 112) - cropOrigin) !=
+                        snapshot.filteredImage.pixelColor(QPoint(400, 112) - cropOrigin),
+                "the cropped background must retain the blur on both sides of the split");
+        require(!ScreenshotOcrBackground{}.applyContrast(worker) &&
+                    worker.lines.at(0).blurredBackground == renderedBackground.luminance.at(0),
+                "failed renders must not clear a previously measured contrast");
+        require(live.applyPreparedColors(worker) && !live.applyPreparedColors(worker),
+                "only a change to the rendered tint must invalidate the live text");
+        snapshot.lines = live.lines;
+        require(snapshot.lines.at(0).sourceTextColor == Qt::white &&
+                    !snapshot.lines.at(0).backgroundFillColor.isValid(),
+                "blur contrast must not overwrite the original ink or enable solid fill");
+        auto reference = snapshot;
+        reference.lines[0].blurredBackground = {};
+        reference.lines[0].sourceTextColor = tint == Qt::white ? Qt::black : Qt::white;
+        const auto rendered = renderScreenshotRecognitionImage(snapshot);
+        require(!rendered.isNull() && rendered == renderScreenshotRecognitionImage(reference),
+                "light blur needs black text and dark blur must restore readable white ink");
+        reference.lines[0].sourceTextColor = tint;
+        require(rendered != renderScreenshotRecognitionImage(reference),
+                "the comparison must include visible text");
+    }
+}
+
 void overflowingSingleLineTranslationWrapsInExport() {
     auto snapshot = fixture();
     const QRect footprint(20, 20, 112, 48);
@@ -640,6 +709,8 @@ int main(int argc, char** argv) {
         streamingTypeMatchesTheRenderedOcr();
         cappedSnapshotsMatchDirectPaintingAtEveryResolution();
         smartMergeExportSamplesTheSourceBeforeTheLiveFillArrives();
+        nativeBlurLuminanceMatchesConvertedPixels();
+        blurContrastUsesTheRenderedTintWithoutChangingSourceInk();
         rendersNativeCoordinatesAndPreservesSource();
         displayedBackgroundAndEffectsAreAppliedOnce();
         effectsScaleOnceForEverySelectionShape();

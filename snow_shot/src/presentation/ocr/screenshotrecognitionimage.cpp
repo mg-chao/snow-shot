@@ -118,16 +118,16 @@ QImage renderScreenshotRecognitionImage(const ScreenshotRecognitionImageSnapshot
         prepared = snapshot;
         ScreenshotOcrPresentation presentation;
         presentation.lines = snapshot.lines;
+        presentation.colorCache = snapshot.colorCache;
         prepareScreenshotOcrTextColors(presentation, background, rect);
         if (stopped())
             return {};
         prepareScreenshotOcrFillColors(presentation, background, rect, false);
-        QRect filteredPixels;
-        prepared->filteredImage = renderScreenshotOcrFilteredImage(
-            background, rect, presentation, {}, std::max<qreal>(1.0, canvasToPixels.m11()),
-            &filteredPixels);
-        prepared->filteredCanvasRect =
-            screenshotOcrFilteredImageCanvasRect(rect, snapshot.image.size(), filteredPixels);
+        auto rendered = renderScreenshotOcrBackground(background, rect, presentation, {});
+        if (!rendered.applyContrast(presentation))
+            return {};
+        prepared->filteredImage = std::move(rendered.image);
+        prepared->filteredCanvasRect = rendered.canvasRect;
         prepared->lines = std::move(presentation.lines);
     }
     if (!paintScreenshotRecognitionOverlay(painter, prepared ? *prepared : snapshot, canvasToPixels,

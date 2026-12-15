@@ -29,6 +29,16 @@ struct ScreenshotOcrSourceTextMetrics {
     bool operator==(const ScreenshotOcrSourceTextMetrics&) const = default;
 };
 
+// Measured on the rendered blur and tint. An empty range means no opaque samples.
+struct ScreenshotOcrLuminanceRange {
+    double minimum = 1;
+    double maximum = 0;
+    bool operator==(const ScreenshotOcrLuminanceRange&) const = default;
+    [[nodiscard]] static ScreenshotOcrLuminanceRange
+    sample(const QImage& filtered, const QRectF& canvasRect, const QPolygonF& quad);
+    [[nodiscard]] QColor contrastingTextColor(const QColor& ink) const;
+};
+
 struct ScreenshotOcrLine {
     QString text;
     qreal confidence = 0.0;
@@ -49,6 +59,7 @@ struct ScreenshotOcrLine {
     // Derived translation provenance; never produced by OCR recognition.
     QVector<int> sourceLineIndices{};
     bool smartMergeTranslation = false;
+    ScreenshotOcrLuminanceRange blurredBackground{};
 };
 
 struct ScreenshotOcrTextUpdate {
@@ -66,7 +77,9 @@ struct ScreenshotOcrTextPosition {
     }
 };
 
-[[nodiscard]] QColor screenshotOcrContrastingTextColor(const QColor& background);
+// Keep readable source ink. Missing or low-contrast ink uses the better of black and white.
+[[nodiscard]] QColor screenshotOcrContrastingTextColor(const QColor& background,
+                                                       const QColor& source = {});
 
 struct ScreenshotOcrTextRange {
     int start = 0;
@@ -79,16 +92,51 @@ struct ScreenshotOcrTextRange {
 
 enum class ScreenshotOcrLineSelectionPreview { None, Select, Deselect };
 
+class ScreenshotOcrPresentation;
+
+// Copy with the lines into worker snapshots. Reuse requires the original image,
+// canvas mapping and exclusion geometry, even for rows without detectable ink.
+class ScreenshotOcrColorCache final {
+    friend void prepareScreenshotOcrTextColors(ScreenshotOcrPresentation&, const QImage&,
+                                               const QRectF&, const std::atomic_bool*);
+    friend void prepareScreenshotOcrFillColors(ScreenshotOcrPresentation&, const QImage&,
+                                               const QRectF&, bool, const std::atomic_bool*);
+    // Immutable after sampling. Grouped translations share these rows in original order.
+    struct SourceRow {
+        QPolygonF quad;
+        QColor ink;
+        qreal area;
+    };
+    struct FillGeometry {
+        QPolygonF quad;
+        bool solid;
+        QColor sourceTextColor;
+        QColor fill;
+    };
+    qint64 m_textColorImageKey = 0;
+    QRectF m_textColorCanvasRect;
+    QVector<SourceRow> m_sourceRows;
+    qint64 m_fillColorImageKey = 0;
+    QRectF m_fillColorCanvasRect;
+    QVector<FillGeometry> m_fillColorGeometry;
+
+    bool matchesSourceRows(const QVector<ScreenshotOcrLine>& lines) const;
+    enum class RowOrder { Fresh, Cached, Reordered };
+    void applyTextColors(QVector<ScreenshotOcrLine>& lines, RowOrder order) const;
+};
+
 class ScreenshotOcrPresentation final {
   public:
     QRect selection;
     QVector<ScreenshotOcrLine> lines;
+    ScreenshotOcrColorCache colorCache;
     // Explicit policy: missing color evidence must never select Blur in Background Fill mode.
     bool solidBackgroundFill = false;
 
     void prepareForRendering();
     // Publish worker-prepared colors without replacing live text or selection state.
-    bool applyPreparedColors(const ScreenshotOcrPresentation& source);
+    bool applyPreparedColors(const ScreenshotOcrPresentation& source,
+                             QVector<int>* changedLines = nullptr);
     void setLineText(int lineIndex, const QString& text, bool streaming = false);
     [[nodiscard]] bool empty() const;
     [[nodiscard]] int lineAt(const QPointF& canvasPosition) const;
@@ -123,25 +171,6 @@ class ScreenshotOcrPresentation final {
     void copyCommittedSelectionFrom(const ScreenshotOcrPresentation& source);
 
   private:
-    friend void prepareScreenshotOcrTextColors(ScreenshotOcrPresentation&, const QImage&,
-                                               const QRectF&, const std::atomic_bool*);
-    friend void prepareScreenshotOcrFillColors(ScreenshotOcrPresentation&, const QImage&,
-                                               const QRectF&, bool, const std::atomic_bool*);
-    struct ColorGeometry {
-        QPolygonF quad;
-        QVector<QPolygonF> sourceLineQuads;
-    };
-    struct FillGeometry {
-        QPolygonF quad;
-        bool solid;
-    };
-    qint64 m_textColorImageKey = 0;
-    QRectF m_textColorCanvasRect;
-    QVector<ColorGeometry> m_textColorGeometry;
-    qint64 m_fillColorImageKey = 0;
-    QRectF m_fillColorCanvasRect;
-    QVector<FillGeometry> m_fillColorGeometry;
-
     struct CachedLineGeometry {
         QRectF bounds;
         QTransform canvasToNormalized;

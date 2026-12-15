@@ -848,8 +848,10 @@ std::optional<ScreenshotRecognitionImageSnapshot> ScreenshotRecognitionWindow::i
 
 ScreenshotRecognitionImageSnapshot ScreenshotRecognitionWindow::ocrImageSnapshot() const {
     ScreenshotRecognitionImageSnapshot snapshot;
-    if (m_ocrPresentation != nullptr)
+    if (m_ocrPresentation != nullptr) {
         snapshot.lines = m_ocrPresentation->lines;
+        snapshot.colorCache = m_ocrPresentation->colorCache;
+    }
     snapshot.font = QApplication::font();
     snapshot.textColor = m_textLayer->textColor();
     return snapshot;
@@ -1293,8 +1295,8 @@ void ScreenshotRecognitionWindow::updateOcrTexts(const QVector<ScreenshotOcrText
     }
 }
 
-void ScreenshotRecognitionWindow::updateOcrColors() {
-    m_textLayer->updateTextColors();
+void ScreenshotRecognitionWindow::updateOcrColors(const QVector<int>& lineIndices) {
+    m_textLayer->updateTextColors(lineIndices);
 }
 
 void ScreenshotRecognitionWindow::clearOcrPresentation() {

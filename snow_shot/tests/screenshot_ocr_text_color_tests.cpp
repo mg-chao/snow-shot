@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <utility>
 
 namespace {
 int failures = 0;
@@ -108,6 +109,180 @@ void dominantInkPrecedesContrast() {
                 "the dominant colored phrase must win without averaging colors");
 }
 
+void faintInkDoesNotExcludeTheBackground() {
+    for (const auto& ink : {QColor(240, 240, 240), QColor(255, 255, 238)}) {
+        QImage image(400, 70, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        {
+            QPainter painter(&image);
+            for (int x = 24; x < 376; x += 11)
+                painter.fillRect(x, 23, 3, 18, x < 130 ? QColor(Qt::blue) : ink);
+        }
+        auto result = presentation();
+        prepareScreenshotOcrTextColors(result, image, image.rect());
+        expectColor(result.lines.at(0).sourceTextColor, ink,
+                    "faint text must retain its source ink beside a short blue span", 0);
+        prepareScreenshotOcrFillColors(result, image, image.rect(), true);
+        expectColor(result.lines.at(0).backgroundFillColor, Qt::white,
+                    "excluding faint ink must not turn blue emphasis into the fill", 0);
+    }
+}
+
+void denseCaptionInkDoesNotBecomeTheFill() {
+    const QColor background(35, 22, 25);
+    QImage image(400, 130, QImage::Format_RGB32);
+    image.fill(background);
+    auto result = presentation(QRectF(20, 20, 360, 84));
+    auto& line = result.lines[0];
+    line.smartMergeTranslation = true;
+    {
+        QPainter painter(&image);
+        for (int y : {20, 50, 80}) {
+            line.sourceLineQuads.push_back(quad(QRectF(20, y, 360, 24)));
+            // Bold white strokes cover most of the block. Slight shade changes simulate JPEG.
+            for (int x = 20; x < 380; x += 12) {
+                const int shade = 251 + (x % 5);
+                painter.fillRect(x, y + 1, 9, 22, QColor(shade, shade, shade));
+            }
+        }
+    }
+    // A fill cached before recognition supplied ink must be reconsidered with that evidence.
+    prepareScreenshotOcrFillColors(result, image, image.rect(), false);
+    prepareScreenshotOcrTextColors(result, image, image.rect());
+    expectColor(line.sourceTextColor, Qt::white, "dense caption strokes must retain white ink");
+    prepareScreenshotOcrFillColors(result, image, image.rect(), false);
+    expectColor(line.backgroundFillColor, background,
+                "dense caption ink must not become the merged translation background");
+
+    image.fill(QColor(253, 253, 253));
+    QPainter(&image).fillRect(20, 20, 10, 84, background);
+    prepareScreenshotOcrFillColors(result, image, image.rect(), false);
+    expectColor(line.backgroundFillColor, Qt::white,
+                "a few outliers must not replace a uniform fill close to the ink");
+}
+
+void captionsOnSplitBackgroundsNeedConsistentStrokeEvidence() {
+    for (const QColor ink : {QColor(Qt::white), QColor(Qt::black)}) {
+        QImage image(400, 70, QImage::Format_RGB32);
+        image.fill(QColor(48, 52, 65));
+        QPainter(&image).fillRect(200, 0, 200, 70, QColor(174, 148, 127));
+        auto result = presentation();
+        prepareScreenshotOcrTextColors(result, image, image.rect());
+        require(!result.lines[0].sourceTextColor.isValid(),
+                "neither side of a split panel is text");
+        auto patch = image;
+        QPainter(&patch).fillRect(20, 20, 120, 24, ink);
+        prepareScreenshotOcrTextColors(result, patch, patch.rect());
+        require(!result.lines[0].sourceTextColor.isValid(),
+                "a contrasting patch confined to one end is insufficient evidence for a caption");
+        auto stripe = image;
+        QPainter(&stripe).fillRect(20, 27, 360, 10, ink);
+        prepareScreenshotOcrTextColors(result, stripe, stripe.rect());
+        require(!result.lines[0].sourceTextColor.isValid(),
+                "a continuous stripe spanning every band is not a sequence of strokes");
+        {
+            QPainter painter(&stripe);
+            const auto other = ink == Qt::white ? Qt::black : Qt::white;
+            for (int x = 24; x < 376; x += 45)
+                painter.fillRect(x, 22, 3, 3, other);
+        }
+        prepareScreenshotOcrTextColors(result, stripe, stripe.rect());
+        require(!result.lines.at(0).sourceTextColor.isValid(),
+                "unrelated dots must not supply the stroke edges of a continuous stripe");
+        auto sparse = image;
+        {
+            QPainter painter(&sparse);
+            for (int x = 24; x < 376; x += 45)
+                painter.fillRect(x, 23, 1, 18, ink);
+        }
+        prepareScreenshotOcrTextColors(result, sparse, sparse.rect());
+        require(!result.lines[0].sourceTextColor.isValid(),
+                "distributed strokes below the minimum coverage must not establish a core");
+        {
+            QPainter painter(&image);
+            for (int x = 24; x < 376; x += 11)
+                painter.fillRect(x, 23, 6, 18, ink);
+        }
+        prepareScreenshotOcrTextColors(result, image, image.rect());
+        expectColor(result.lines[0].sourceTextColor, ink,
+                    "repeated caption strokes distinct from both panels must retain their ink");
+        const auto turn = QTransform().rotate(90);
+        const auto rotated = image.transformed(turn);
+        const auto rotation = QImage::trueMatrix(turn, image.width(), image.height());
+        result.lines[0].quad = rotation.map(result.lines.at(0).quad);
+        prepareScreenshotOcrTextColors(result, rotated, rotated.rect());
+        expectColor(result.lines.at(0).sourceTextColor, ink,
+                    "the stroke direction must follow a rotated caption");
+    }
+}
+
+void bordersDoNotInvertTheTextAndFill() {
+    for (const auto& [height, width] : {std::pair{12, 2}, std::pair{12, 3}, std::pair{16, 3},
+                                        std::pair{24, 1}, std::pair{24, 2}, std::pair{24, 3}}) {
+        for (const auto& rule : {QColor(Qt::black), QColor(128, 128, 128)}) {
+            for (bool outlined : {false, true}) {
+                QImage image(400, 70, QImage::Format_RGB32);
+                image.fill(Qt::white);
+                QPainter painter(&image);
+                painter.fillRect(20, 20, 360, width, rule);
+                painter.fillRect(20, 20 + height - width, 360, width, rule);
+                if (outlined) {
+                    painter.fillRect(20, 20, width, height, rule);
+                    painter.fillRect(380 - width, 20, width, height, rule);
+                }
+                for (int x = 24; x < 376; x += 11)
+                    painter.fillRect(x, 23, 4, height - 6, Qt::black);
+                painter.end();
+                auto result = presentation(QRectF(20, 20, 360, height));
+                prepareScreenshotOcrTextColors(result, image, image.rect());
+                prepareScreenshotOcrFillColors(result, image, image.rect(), true);
+                expectColor(result.lines.at(0).sourceTextColor, Qt::black,
+                            "table rules and outlines must not invert black text");
+                expectColor(result.lines.at(0).backgroundFillColor, Qt::white,
+                            "the interior of a bordered label must stay white");
+            }
+        }
+    }
+}
+
+void tightCaptionPanelsKeepTheirOwnBackground(int height) {
+    for (bool dark : {false, true}) {
+        const QColor panel = dark ? Qt::black : Qt::white;
+        const QColor ink = dark ? Qt::white : Qt::black;
+        const int outer = dark ? 239 : 16;
+        for (bool split : {false, true}) {
+            QImage image(400, 70, QImage::Format_RGB32);
+            image.fill(QColor(outer, outer, outer));
+            {
+                QPainter painter(&image);
+                if (split)
+                    painter.fillRect(200, 0, 200, 70, QColor(128, 128, 128));
+                painter.fillRect(20, 20, 360, height, panel);
+                for (int x = 24; x < 376; x += 11)
+                    painter.fillRect(x, 23, 4, height - 6, ink);
+            }
+            auto result = presentation(QRectF(20, 20, 360, height));
+            prepareScreenshotOcrTextColors(result, image, image.rect());
+            prepareScreenshotOcrFillColors(result, image, image.rect(), true);
+            expectColor(result.lines.at(0).sourceTextColor, ink,
+                        "the backing panel must not be mistaken for the caption strokes");
+            expectColor(result.lines.at(0).backgroundFillColor, panel,
+                        "ink exclusion must preserve a panel that ends at the OCR box");
+            {
+                QPainter painter(&image);
+                for (int x = 24; x < 376; x += 11)
+                    painter.fillRect(x, 23, 9, height - 6, ink);
+            }
+            prepareScreenshotOcrTextColors(result, image, image.rect());
+            prepareScreenshotOcrFillColors(result, image, image.rect(), true);
+            expectColor(result.lines.at(0).sourceTextColor, ink,
+                        "dense strokes must keep their ink on a tight caption panel");
+            expectColor(result.lines.at(0).backgroundFillColor, panel,
+                        "the end margins must preserve a panel behind dense strokes");
+        }
+    }
+}
+
 void samplingGeometryAndFormats() {
     const QColor color(20, 80, 200);
     const auto original = fixture(color, Qt::white);
@@ -144,6 +319,71 @@ void samplingGeometryAndFormats() {
     prepareScreenshotOcrTextColors(result, original, original.rect());
     expectColor(result.lines[0].sourceTextColor, color,
                 "partially clipped text must remain bounded and measurable");
+
+    // The source may be a view into a wider raster, with an unaligned row length in pixels.
+    QImage backing(413, 70, QImage::Format_ARGB32_Premultiplied);
+    backing.fill(Qt::transparent);
+    QPainter(&backing).drawImage(5, 0, original);
+    QImage view(backing.constBits() + 5 * sizeof(QRgb), 400, 70, backing.bytesPerLine(),
+                backing.format());
+    result = presentation();
+    prepareScreenshotOcrTextColors(result, view, view.rect());
+    prepareScreenshotOcrFillColors(result, view, view.rect(), true);
+    expectColor(result.lines[0].sourceTextColor, color, "text reads must respect the row stride");
+    expectColor(result.lines[0].backgroundFillColor, Qt::white,
+                "background reads must respect the row stride");
+}
+
+void regroupedAndCopiedColorsMatchFreshSampling() {
+    QImage image(400, 170, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    {
+        QPainter painter(&image);
+        strokes(painter, Qt::blue, Qt::white);
+        painter.translate(0, 50);
+        strokes(painter, Qt::red, Qt::white, 24, 260);
+    }
+    auto original = presentation();
+    original.lines.push_back(presentation(QRectF(20, 70, 250, 24)).lines.first());
+    original.lines.push_back(presentation(QRectF(20, 120, 360, 24)).lines.first());
+    prepareScreenshotOcrTextColors(original, image, image.rect());
+    const auto compare = [&](QVector<int> indices, QVector<QPolygonF> rows) {
+        auto fresh = presentation(QRectF(20, 20, 360, 124));
+        fresh.lines[0].sourceLineIndices = indices;
+        fresh.lines[0].sourceLineQuads = rows;
+        auto cached = fresh;
+        cached.colorCache = original.colorCache;
+        prepareScreenshotOcrTextColors(fresh, image, image.rect());
+        prepareScreenshotOcrTextColors(cached, image, image.rect());
+        const auto& expected = fresh.lines.at(0);
+        const auto& actual = cached.lines.at(0);
+        require(actual.sourceLineTextColors == expected.sourceLineTextColors &&
+                    actual.sourceTextColor == expected.sourceTextColor,
+                "regrouping must preserve row order, unknown ink, and the largest valid row");
+        prepareScreenshotOcrFillColors(cached, image, image.rect(), true);
+        ScreenshotOcrPresentation snapshot;
+        snapshot.lines = cached.lines;
+        snapshot.colorCache = cached.colorCache;
+        prepareScreenshotOcrTextColors(snapshot, image, image.rect());
+        prepareScreenshotOcrFillColors(snapshot, image, image.rect(), true);
+        require(snapshot.lines.constData() == cached.lines.constData(),
+                "worker snapshots must reuse prepared colors without detaching lines");
+        snapshot.lines[0].sourceTextColor = Qt::magenta;
+        snapshot.lines[0].sourceLineTextColors.fill(Qt::magenta);
+        prepareScreenshotOcrTextColors(snapshot, image, image.rect());
+        require(snapshot.lines.at(0).sourceLineTextColors == expected.sourceLineTextColors &&
+                    snapshot.lines.at(0).sourceTextColor == expected.sourceTextColor,
+                "reusing the cache must restore the original ink, including unknown rows");
+    };
+    const auto blue = original.lines.at(0).quad;
+    const auto red = original.lines.at(1).quad;
+    const auto blank = original.lines.at(2).quad;
+    compare({1, 2, 0}, {red, blank, blue});
+    compare({0, 1}, {blue, red});
+    compare({0, 0, 2}, {blue, red, blank});
+    compare({0, 1, 2}, {red, blue, blank});
+    compare({0, 1, 2}, {blank, red, blank});
+    compare({0, -1, 3}, {blue, red, blank});
 }
 
 void uncertainInputsAndInvalidation() {
@@ -222,6 +462,41 @@ void sourceRowsAndCancellation() {
             "source-row order changes must invalidate cached color associations");
 }
 
+void manySourceRowsPreserveOrderAndEqualAreaTies() {
+    constexpr int rows = 137;
+    QImage image(400, rows * 40 + 20, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    auto result = presentation(QRectF(20, 20, 360, rows * 40 - 16));
+    QVector<QColor> expected;
+    QPainter painter(&image);
+    for (int i = 0; i < rows; ++i) {
+        result.lines[0].sourceLineQuads.push_back(quad(QRectF(20, 20 + 40 * i, 360, 24)));
+        const auto color = i % 5 == 1 ? QColor() : QColor(i % 2 ? Qt::red : Qt::blue);
+        expected.push_back(color);
+        if (color.isValid()) {
+            for (int x = 24; x < 376; x += 11)
+                painter.fillRect(x, 23 + 40 * i, 3, 18, color);
+        }
+    }
+    painter.end();
+    prepareScreenshotOcrTextColors(result, image, image.rect());
+    require(result.lines.at(0).sourceLineTextColors == expected &&
+                result.lines.at(0).sourceTextColor == Qt::blue,
+            "batch boundaries must preserve unknown rows and the first largest valid color");
+    auto snapshot = result;
+    std::atomic_bool cancelled{true};
+    image.fill(Qt::black);
+    prepareScreenshotOcrTextColors(snapshot, image, image.rect(), &cancelled);
+    require(snapshot.lines.constData() == result.lines.constData(),
+            "cancelled batches must leave previously published colors untouched");
+    cancelled = false;
+    prepareScreenshotOcrTextColors(snapshot, image, image.rect(), &cancelled);
+    require(!snapshot.lines.at(0).sourceTextColor.isValid() &&
+                snapshot.lines.at(0).sourceLineTextColors == QVector<QColor>(rows) &&
+                result.lines.at(0).sourceLineTextColors == expected,
+            "retrying with a new image must replace all row estimates without changing the copy");
+}
+
 void backgroundNoiseAndSubpixelFringes() {
     const QColor ink(26, 13, 171);
     auto image = fixture(ink, Qt::white);
@@ -279,9 +554,17 @@ int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     solidColorsAndThinStrokes();
     dominantInkPrecedesContrast();
+    faintInkDoesNotExcludeTheBackground();
+    denseCaptionInkDoesNotBecomeTheFill();
+    captionsOnSplitBackgroundsNeedConsistentStrokeEvidence();
+    bordersDoNotInvertTheTextAndFill();
+    tightCaptionPanelsKeepTheirOwnBackground(16);
+    tightCaptionPanelsKeepTheirOwnBackground(24);
     samplingGeometryAndFormats();
+    regroupedAndCopiedColorsMatchFreshSampling();
     uncertainInputsAndInvalidation();
     sourceRowsAndCancellation();
+    manySourceRowsPreserveOrderAndEqualAreaTies();
     backgroundNoiseAndSubpixelFringes();
     smallGrayTextWithLcdFringes();
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
