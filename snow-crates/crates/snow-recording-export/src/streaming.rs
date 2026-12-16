@@ -111,9 +111,8 @@ pub struct StreamingEncoderConfig {
     pub height: u32,
     pub fps: u32,
     pub codec: VideoCodec,
-    /// Prefer hardware for the selected codec, including H.265. The historical
-    /// field name is retained for Rust API compatibility.
-    pub prefer_hardware_h264: bool,
+    /// Prefer hardware for the selected video codec.
+    pub prefer_hardware_encoder: bool,
     pub execution_mode: ExportExecutionMode,
     pub software_h264_priority: SoftwareH264Priority,
     pub video: VideoEncodeConfig,
@@ -278,7 +277,7 @@ impl StreamingEncoderBuilder {
     }
     /// Select the complete CPU fallback after native-surface negotiation fails.
     pub fn software_only(mut self) -> Self {
-        self.config.prefer_hardware_h264 = false;
+        self.config.prefer_hardware_encoder = false;
         self.config.execution_mode = ExportExecutionMode::SoftwareOnly;
         self.config.software_h264_priority = SoftwareH264Priority::X264First;
         if let Some(threads) = self.software_fallback_threads {
@@ -477,7 +476,7 @@ impl StreamingEncoderConfig {
             encode_threads: 0,
             codec: VideoCodec::H264,
             video: Default::default(),
-            prefer_hardware_h264: false,
+            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
             software_h264_priority: SoftwareH264Priority::X264First,
             loop_animated_images: false,
@@ -859,7 +858,7 @@ impl StreamingEncoder {
                 staging_path,
                 config.format,
                 config.codec,
-                config.prefer_hardware_h264,
+                config.prefer_hardware_encoder,
                 config.execution_mode,
                 config.software_h264_priority,
             )?;
@@ -958,7 +957,7 @@ impl StreamingEncoder {
                 // hardware context's effective thread count. The fallback may also
                 // have been selected during codec discovery, before an open fails.
                 let encode_threads =
-                    if config.prefer_hardware_h264 && !is_hardware_video_encoder(&codec) {
+                    if config.prefer_hardware_encoder && !is_hardware_video_encoder(&codec) {
                         software_fallback_threads.unwrap_or(config.encode_threads)
                     } else {
                         config.encode_threads
@@ -1059,7 +1058,7 @@ impl StreamingEncoder {
                 Ok(encoder) => encoder,
                 Err(primary_error)
                     if !gpu_enabled
-                        && config.prefer_hardware_h264
+                        && config.prefer_hardware_encoder
                         && is_hardware_video_encoder(&video_codec) =>
                 {
                     let mut opened_hardware = None;
@@ -1341,7 +1340,7 @@ impl StreamingEncoder {
                 conversion_backend: backend.into(),
                 effective_conversion_threads,
                 effective_encode_threads,
-                hardware_fallback: config.prefer_hardware_h264 && !used_hardware_video_encoder,
+                hardware_fallback: config.prefer_hardware_encoder && !used_hardware_video_encoder,
                 used_hardware_video_encoder,
                 audio_encoder: config
                     .audio
@@ -3540,7 +3539,7 @@ mod tests {
             height: 16,
             fps: 10,
             codec: VideoCodec::H264,
-            prefer_hardware_h264: false,
+            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
             software_h264_priority: SoftwareH264Priority::X264First,
             video: VideoEncodeConfig {
@@ -3560,7 +3559,7 @@ mod tests {
         let path = dir.path().join("invalid.mp4");
         let mut config = encoder_config(path.clone(), ExportFormat::Mp4);
         config.execution_mode = ExportExecutionMode::HardwareOnly;
-        config.prefer_hardware_h264 = true;
+        config.prefer_hardware_encoder = true;
         let builder = StreamingEncoder::builder(config);
         for format in [PixelFormat::Nv12, PixelFormat::P010, PixelFormat::Bgra8] {
             let native = builder.clone().native_input(format);
@@ -3602,7 +3601,7 @@ mod tests {
         }
         let mut config = encoder_config(directory.path().join("retry.mp4"), ExportFormat::Mp4);
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
-        config.prefer_hardware_h264 = true;
+        config.prefer_hardware_encoder = true;
         let mut builder = StreamingEncoder::builder(config)
             .srgb_input()
             .cpu_input_format_hint(YUV444P);
@@ -3689,7 +3688,7 @@ mod tests {
             config.width = 128;
             config.height = 96;
             config.encode_threads = 1;
-            config.prefer_hardware_h264 = false;
+            config.prefer_hardware_encoder = false;
             let mut encoder = StreamingEncoder::builder(config)
                 .offline_output()
                 .create()
@@ -3729,7 +3728,7 @@ mod tests {
             let mut config = encoder_config(path.clone(), ExportFormat::Mp4);
             (config.width, config.height) = (128, 96);
             config.encode_threads = 1;
-            config.prefer_hardware_h264 = false;
+            config.prefer_hardware_encoder = false;
             let mut encoder = StreamingEncoder::builder(config)
                 .offline_output()
                 .create()
@@ -4622,7 +4621,7 @@ mod tests {
         assert!(matches!(error, RecordingExportError::InvalidConfig(_)));
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
         let mut config = config;
-        config.prefer_hardware_h264 = true;
+        config.prefer_hardware_encoder = true;
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
         let mut builder = StreamingEncoder::builder(config)
             .offline_output()
@@ -4666,7 +4665,7 @@ mod tests {
             config.width = 640;
             config.height = 360;
             config.fps = 30;
-            config.prefer_hardware_h264 = true;
+            config.prefer_hardware_encoder = true;
             config.execution_mode = ExportExecutionMode::HardwareOnly;
             let mut encoder = StreamingEncoder::builder(config)
                 .offline_output_with_preset(budgeted.then_some(VideoEncodingSpeed::Placebo))
@@ -5694,7 +5693,7 @@ mod tests {
             let mut config = encoder_config(path.clone(), ExportFormat::Mp4);
             config.width = 640;
             config.height = 360;
-            config.prefer_hardware_h264 = hardware;
+            config.prefer_hardware_encoder = hardware;
             config.execution_mode = ExportExecutionMode::HardwarePreferred;
             // Reaches resampler initialization after opening video and adding its
             // stream. FFmpeg cannot represent this input rate as a positive int.
@@ -5784,7 +5783,7 @@ mod tests {
             config.codec = VideoCodec::H265;
             config.encode_threads = requested;
             if fallback.is_some() {
-                config.prefer_hardware_h264 = true;
+                config.prefer_hardware_encoder = true;
                 config.execution_mode = ExportExecutionMode::HardwarePreferred;
             }
             let mut builder = StreamingEncoder::builder(config);
@@ -5815,7 +5814,7 @@ mod tests {
             config.height = 64;
             config.video.quality = 65;
             config.video.speed = VideoEncodingSpeed::Medium;
-            config.prefer_hardware_h264 = true;
+            config.prefer_hardware_encoder = true;
             config.execution_mode = ExportExecutionMode::HardwarePreferred;
             config.audio = vec![StreamingAudioConfig::default()];
             let expected = config.video;
@@ -5885,7 +5884,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut config = encoder_config(directory.path().join("hevc.mp4"), ExportFormat::Mp4);
         config.codec = VideoCodec::H265;
-        config.prefer_hardware_h264 = true;
+        config.prefer_hardware_encoder = true;
         config.execution_mode = ExportExecutionMode::HardwareOnly;
         let mut builder = StreamingEncoder::builder(config);
         builder.force_hardware_failure = true;
@@ -5905,7 +5904,7 @@ mod tests {
                 config.width = 640;
                 config.height = 360;
                 config.fps = 30;
-                config.prefer_hardware_h264 = true;
+                config.prefer_hardware_encoder = true;
                 config.execution_mode = ExportExecutionMode::HardwareOnly;
                 let builder = StreamingEncoder::builder(config);
                 #[cfg(target_os = "macos")]
@@ -5951,7 +5950,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("software.mp4");
         let mut config = encoder_config(path, ExportFormat::Mp4);
-        config.prefer_hardware_h264 = true;
+        config.prefer_hardware_encoder = true;
         config.execution_mode = ExportExecutionMode::SoftwareOnly;
         let mut encoder = StreamingEncoder::create(config).unwrap();
         write_test_frames(&mut encoder);
@@ -5964,7 +5963,7 @@ mod tests {
     fn forced_hardware_failure_exposes_opened_software_identity_and_keeps_explicit_threads() {
         let directory = tempfile::tempdir().unwrap();
         let mut config = encoder_config(directory.path().join("fallback.mp4"), ExportFormat::Mp4);
-        config.prefer_hardware_h264 = true;
+        config.prefer_hardware_encoder = true;
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
         config.encode_threads = 2;
         // Skip hardware initialization itself, so this test needs no display/GPU.
@@ -6000,7 +5999,7 @@ mod tests {
                 directory.path().join(format!("policy-{preferred}.mp4")),
                 ExportFormat::Mp4,
             );
-            config.prefer_hardware_h264 = preferred;
+            config.prefer_hardware_encoder = preferred;
             config.execution_mode = if preferred {
                 ExportExecutionMode::HardwarePreferred
             } else {

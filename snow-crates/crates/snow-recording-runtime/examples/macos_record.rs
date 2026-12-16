@@ -94,8 +94,8 @@ fn main() {
                 report.encoder.video_encoder,
                 report.encoder.encoded_frames,
                 report.cpu_readbacks,
-                report.geometry_changes.len(),
-                report.interruptions.len()
+                report.geometry_changes,
+                report.interruptions
             );
             Ok(())
         },

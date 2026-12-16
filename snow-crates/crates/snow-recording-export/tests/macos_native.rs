@@ -89,7 +89,7 @@ fn recording_config(
         height: size.height,
         fps: 30,
         codec,
-        prefer_hardware_h264: true,
+        prefer_hardware_encoder: true,
         execution_mode: ExportExecutionMode::HardwareOnly,
         software_h264_priority: SoftwareH264Priority::X264First,
         video: Default::default(),

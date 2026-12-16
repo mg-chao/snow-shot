@@ -168,15 +168,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bincode"
-version = "1.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f45e9417d87227c7a56d22e471c6206462cba514c7590c09aff4cf6d1ddcad"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -333,16 +324,6 @@ checksum = "57663b653d948a338bfb3eeba9bb2fd5fcfaecb9e199e87e1eda4d9e8b240fd9"
 dependencies = [
  "ciborium-io",
  "half",
-]
-
-[[package]]
-name = "clang"
-version = "2.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2ed30b30e1e17966b55ddd0b9dd2758fd824f0a6da6875c8abb17e6aba47c28"
-dependencies = [
- "clang-sys",
- "libc",
 ]
 
 [[package]]
@@ -508,12 +489,6 @@ dependencies = [
  "libc",
  "objc2",
 ]
-
-[[package]]
-name = "dunce"
-version = "1.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "either"
@@ -1497,41 +1472,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
-name = "opencv"
-version = "0.100.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08cb1e12c6c3f533f6b1f2c573c73ea42e07e75c4891af6cea9679508fd61e1f"
-dependencies = [
- "cc",
- "dunce",
- "jobserver",
- "libc",
- "num-traits",
- "opencv-binding-generator",
- "pkg-config",
- "semver",
- "shlex 2.0.1",
- "vcpkg",
- "windows",
- "winsplit",
-]
-
-[[package]]
-name = "opencv-binding-generator"
-version = "0.105.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "619e1ab8e9b95beb1eb7919ab34710027894db29428634f6680dfde15eb004f0"
-dependencies = [
- "clang",
- "clang-sys",
- "dunce",
- "percent-encoding",
- "regex",
- "semver",
- "shlex 2.0.1",
-]
-
-[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1542,12 +1482,6 @@ name = "pastey"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
-
-[[package]]
-name = "percent-encoding"
-version = "2.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
@@ -1972,12 +1906,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "semver"
-version = "1.0.28"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
-
-[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2124,8 +2052,6 @@ dependencies = [
  "proptest",
  "snow-core",
  "snow-macos",
- "snow-media",
- "snow-recording-model",
  "windows",
  "windows-core",
 ]
@@ -2252,7 +2178,6 @@ version = "0.1.0"
 dependencies = [
  "objc2-core-foundation",
  "objc2-core-video",
- "serde",
  "snow-memory",
  "thiserror",
 ]
@@ -2260,11 +2185,6 @@ dependencies = [
 [[package]]
 name = "snow-memory"
 version = "0.1.0"
-dependencies = [
- "bincode",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "snow-ocr-process"
@@ -2344,12 +2264,8 @@ dependencies = [
 name = "snow-recording-model"
 version = "0.1.0"
 dependencies = [
- "bincode",
  "proptest",
- "serde",
  "snow-media",
- "snow-memory",
- "thiserror",
 ]
 
 [[package]]
@@ -2422,12 +2338,9 @@ dependencies = [
 name = "snow-stitch-images-c"
 version = "0.1.0"
 dependencies = [
- "png",
  "rayon",
  "snow-core",
- "snow-memory",
  "snow-stitch-images",
- "tempfile",
 ]
 
 [[package]]
@@ -2693,7 +2606,6 @@ name = "visual-region-detector"
 version = "0.1.0"
 dependencies = [
  "image",
- "opencv",
  "serde",
  "serde_json",
  "snow-core",
@@ -2944,12 +2856,6 @@ checksum = "b68db261ef59e9e52806f688020631e987592bd83619edccda9c47d42cde4f6c"
 dependencies = [
  "toml",
 ]
-
-[[package]]
-name = "winsplit"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ab703352da6a72f35c39a533526393725640575bb211f61987a2748323ad956"
 
 [[package]]
 name = "wit-bindgen"

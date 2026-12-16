@@ -8,8 +8,8 @@
 //! stitch-reference-vertical 31`
 //! Also supports stitch-reference-horizontal, stitch-reference-vertical-4k and
 //! stitch-reference-horizontal-4k. The 4K cases exercise a 31.6 MiB comparison
-//! viewport. Copy this same source and example declaration to the comparison
-//! checkout and enable its existing perf feature.
+//! viewport. For historical comparisons, use the fixture revision specified
+//! in `benchmark-support/README.md`.
 
 #[path = "../../../benchmark-support/memory.rs"]
 mod memory;
@@ -59,7 +59,6 @@ fn main() {
     memory::phase(&scenario, "empty", width, height, 0);
     let mut stitcher = Stitcher::new(StitchOptions {
         axis,
-        record_decisions: true,
         ..StitchOptions::default()
     })
     .unwrap();
@@ -87,7 +86,6 @@ fn main() {
         assert_eq!(decision.branch, StitchBranch::Contained);
         assert_eq!(stitcher.image_dimensions(), Some(completed_dimensions));
     }
-    stitcher.clear_decisions();
     let expected_output = stitcher.image().unwrap();
     let output_checksum = full_checksum(expected_output.pixels())
         .wrapping_add(memory::checksum(expected_output.pixels()));
@@ -123,7 +121,6 @@ fn main() {
             ^ (u64::from(diagnostics.incoming_keypoints) << 32)
             ^ (u64::from(diagnostics.mutual_matches) << 48);
         scopes.push((recorded, checksum));
-        stitcher.clear_decisions();
         checksum
     });
     // Emit the calling-thread snapshot captured after each complete production push.

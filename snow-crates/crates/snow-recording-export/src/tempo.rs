@@ -405,7 +405,7 @@ mod tests {
                 quality: 80,
                 speed: VideoEncodingSpeed::UltraFast,
             },
-            prefer_hardware_h264: false,
+            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
             software_h264_priority: SoftwareH264Priority::X264First,
             encode_threads: 1,

@@ -11,63 +11,6 @@ use crate::surface::Surface;
 
 pub const MAX_PENDING_KEYS: usize = 256;
 
-/// Converts high-rate native observations into one clocked trail observation.
-/// An exit stays visible to the state even when followed by re-entry in one slot.
-#[derive(Default)]
-pub struct CoalescedPointer {
-    position: Option<(i32, i32)>,
-    pending: Option<(Option<(i32, i32)>, u64)>,
-    path_broken: bool,
-}
-
-impl CoalescedPointer {
-    pub fn reproject(&mut self, transform: snow_recording_model::PointerTransform) {
-        self.position = self.position.map(|point| transform.project(point));
-        self.pending = self
-            .pending
-            .map(|(point, at)| (point.map(|p| transform.project(p)), at));
-    }
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    pub fn break_path(&mut self) {
-        self.path_broken = true;
-    }
-
-    /// Returns whether the latest admitted position changed. Stationary samples
-    /// still update admission time, but do not renew the trail or its pixels.
-    pub fn observe(&mut self, position: Option<(i32, i32)>, at_ms: u64) -> bool {
-        let changed = self.pending.map_or(self.position, |(pending, _)| pending) != position;
-        self.path_broken |= position.is_none();
-        self.pending = Some((position, at_ms));
-        changed
-    }
-
-    pub fn advance(
-        &mut self,
-        effects: &mut InputEffectsState,
-        source: (u32, u32),
-        output: (u32, u32),
-        now: u64,
-    ) {
-        if let Some((position, at_ms)) = self.pending.filter(|(_, at_ms)| *at_ms <= now) {
-            self.pending = None;
-            if std::mem::take(&mut self.path_broken) {
-                effects.observe_pointer(None, source, output, at_ms);
-            }
-            self.position = position;
-            // Delayed composition and stationary samples must never renew the
-            // original observation age or add extra mouse-polling taper points.
-            effects.observe_pointer(position, source, output, at_ms);
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct InputEffectsState {
     pub trail: LaserTrail,
@@ -181,28 +124,6 @@ impl InputEffectsState {
             self.clicks.pop_front();
         }
         self.clicks.push_back(click);
-    }
-
-    pub fn observe_pointer(
-        &mut self,
-        position: Option<(i32, i32)>,
-        source: (u32, u32),
-        output: (u32, u32),
-        at_ms: u64,
-    ) {
-        self.trail.observe(position, source, output, at_ms);
-    }
-
-    pub fn observe_pointer_sample(
-        &mut self,
-        sample: PointerSample,
-        source: (u32, u32),
-        output: (u32, u32),
-    ) {
-        if sample.break_before {
-            self.observe_pointer(None, source, output, sample.at_ms);
-        }
-        self.observe_pointer(sample.position, source, output, sample.at_ms);
     }
 
     pub fn reset_keyboard(&mut self, now: u64) {
@@ -492,48 +413,40 @@ mod tests {
     }
 
     #[test]
-    fn legacy_coalescing_uses_the_last_observation_time_in_each_frame() {
-        const SIZE: (u32, u32) = (1024, 128);
-        const COLOR: [u8; 4] = [255, 64, 80, 230];
-        for lifetime in [100, 500, 2000] {
-            for interval in [1, 2, 8] {
-                let mut pointer = CoalescedPointer::new();
-                let mut effects = InputEffectsState::new(lifetime);
-                let mut reference = LaserTrail::new(lifetime);
-                for frame in 0..46 {
-                    let now = if frame < 40 {
-                        frame * 17
-                    } else {
-                        39 * 17 + (frame - 39) * lifetime / 3
-                    };
-                    if frame < 40 {
-                        let first = if frame == 0 { 0 } else { now - 16 };
-                        let mut latest = None;
-                        for at in first..=now {
-                            if at % interval == 0 {
-                                let point = Some((20 + at as i32, 64));
-                                pointer.observe(point, at);
-                                latest = Some((point, at));
-                            }
-                        }
-                        if let Some((point, at)) = latest {
-                            reference.observe(point, SIZE, SIZE, at);
-                        }
-                    }
-                    let mut surface = TileSurface::new(SIZE);
-                    pointer.advance(&mut effects, SIZE, SIZE, now);
-                    effects.trail.draw_to(&mut surface, now, COLOR);
-                    let actual = surface.snapshot();
-                    let mut expected_surface = TileSurface::new(SIZE);
-                    reference.draw_to(&mut expected_surface, now, COLOR);
-                    let expected = expected_surface.snapshot();
-                    assert_eq!(actual.len(), expected.len());
-                    for (actual, expected) in actual.iter().zip(expected) {
-                        assert_eq!((actual.x, actual.y), (expected.x, expected.y));
-                        assert_eq!(actual.pixels, expected.pixels);
-                    }
-                }
-            }
-        }
+    fn desktop_samples_keep_observation_order_across_delayed_frames_and_reset() {
+        use snow_recording_model::input::{DesktopRect, DesktopSpace, PixelRect};
+        let mut state = InputEffectsState::new(100);
+        let size = (200, 100);
+        let view = PointerViewport {
+            desktop: DesktopRect {
+                x: -100.0,
+                y: 0.0,
+                width: 100.0,
+                height: 50.0,
+                space: DesktopSpace::Points,
+            },
+            content: PixelRect::from_size(size),
+        };
+        state.set_desktop_view(view, size, size);
+        let sample = |x, at_ms| DesktopPointerSample {
+            position: Some((x, 10.0)),
+            at_ms,
+            cursor_visible: true,
+            break_before: false,
+        };
+        assert!(state.observe_desktop(sample(-90.0, 10), true));
+        assert!(state.observe_desktop(sample(-70.0, 20), true));
+        assert!(!state.observe_desktop(sample(-80.0, 15), true));
+        let latest = state.desktop_sample_in_view().unwrap();
+        assert_eq!(
+            (latest.highlight_position(), latest.at_ms),
+            (Some((60, 20)), 20)
+        );
+        assert!(state.trail.has_active_animation(119));
+        assert!(!state.trail.has_active_animation(120));
+        state.reset_pointer();
+        assert!(state.desktop_sample_in_view().is_none());
+        assert!(state.observe_desktop(sample(-70.0, 0), true));
+        assert!(!state.trail.has_active_animation(0));
     }
 }

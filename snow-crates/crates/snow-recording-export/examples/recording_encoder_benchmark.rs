@@ -173,7 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         height: 1080,
         fps: 30,
         codec,
-        prefer_hardware_h264: hardware,
+        prefer_hardware_encoder: hardware,
         execution_mode: if hardware {
             ExportExecutionMode::HardwarePreferred
         } else {

@@ -6,7 +6,7 @@
 #include <UIAutomation.h>
 #include <objbase.h>
 
-#include "snow_stitch_images.h"
+#include "scrolling_stitch_test_support.h"
 
 #include <algorithm>
 #include <array>
@@ -700,9 +700,6 @@ void verifyScrollingSourceOffsets() {
     const RECT sourceBounds{kSelectionLeft, kSelectionTop, kSelectionRight, kSelectionBottom};
     ScrollingSourceWindow source;
 
-    SnowStitchFramePool* const pool = snow_stitch_frame_pool_create(sourceWidth, sourceHeight, 2);
-    require(pool != nullptr, "could not create the scrolling offset preflight frame pool");
-
     SnowStitchConfig config{};
     require(snow_stitch_config_default(&config) != 0,
             "could not create the scrolling offset preflight configuration");
@@ -714,25 +711,19 @@ void verifyScrollingSourceOffsets() {
             source.scrollDown();
         }
         const std::vector<COLORREF> sourceImage = captureScreenRegion(sourceBounds);
-        SnowStitchFrameBuffer* frame = snow_stitch_frame_pool_acquire(pool);
-        require(frame != nullptr, "could not acquire a scrolling offset preflight frame");
-
-        SnowStitchMutableImageInfo frameInfo{};
-        require(snow_stitch_frame_buffer_info(frame, &frameInfo) != 0 &&
-                    frameInfo.width == sourceWidth && frameInfo.height == sourceHeight &&
-                    frameInfo.rgba_bytes != nullptr,
-                "could not access a scrolling offset preflight frame");
+        std::vector<std::uint8_t> pixels(sourceImage.size() * 4);
         for (std::size_t pixelIndex = 0; pixelIndex < sourceImage.size(); ++pixelIndex) {
             const COLORREF pixel = sourceImage[pixelIndex];
             const std::size_t outputOffset = pixelIndex * 4;
-            frameInfo.rgba_bytes[outputOffset] = GetBValue(pixel);
-            frameInfo.rgba_bytes[outputOffset + 1] = GetGValue(pixel);
-            frameInfo.rgba_bytes[outputOffset + 2] = GetRValue(pixel);
-            frameInfo.rgba_bytes[outputOffset + 3] = 255;
+            pixels[outputOffset] = GetBValue(pixel);
+            pixels[outputOffset + 1] = GetGValue(pixel);
+            pixels[outputOffset + 2] = GetRValue(pixel);
+            pixels[outputOffset + 3] = 255;
         }
 
         SnowStitchFrameOutcome outcome{};
-        require(snow_stitch_session_push_owned(session, &frame, &outcome) != 0 && frame == nullptr,
+        require(snow_shot::test::pushStitchFrame(session, sourceWidth, sourceHeight,
+                                                 std::move(pixels), outcome),
                 "could not run the scrolling offset preflight stitcher");
         if (frameIndex == 0) {
             require(outcome.event == SNOW_STITCH_FRAME_EVENT_INITIAL,
@@ -745,7 +736,6 @@ void verifyScrollingSourceOffsets() {
     }
 
     snow_stitch_session_destroy(session);
-    snow_stitch_frame_pool_destroy(pool);
     std::cout << "verified " << kScrollCount << " scrolling stitch offsets of " << kScrollDistance
               << " pixels\n";
 }

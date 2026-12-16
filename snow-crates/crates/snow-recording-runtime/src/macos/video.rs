@@ -101,7 +101,7 @@ mod tests {
         config.execution_mode = ExportExecutionMode::HardwareOnly;
         assert!(VideoOutput::open(config.clone(), true).is_err());
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
-        config.prefer_hardware_h264 = true;
+        config.prefer_hardware_encoder = true;
         let (mut encoder, output) = VideoOutput::open(config.clone(), true).unwrap();
         assert!(output.is_cpu());
         encoder
@@ -129,7 +129,7 @@ mod tests {
             height: size.height,
             fps: 30,
             codec: VideoCodec::H264,
-            prefer_hardware_h264: true,
+            prefer_hardware_encoder: true,
             execution_mode: ExportExecutionMode::HardwareOnly,
             software_h264_priority: SoftwareH264Priority::X264First,
             video: Default::default(),

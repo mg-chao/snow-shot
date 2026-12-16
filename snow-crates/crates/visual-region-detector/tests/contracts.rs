@@ -1,4 +1,4 @@
-use visual_region_detector::{BgrImage, Rect, detect_regions, draw_regions, iou};
+use visual_region_detector::{BgrImage, Rect, detect_regions, iou};
 
 #[test]
 fn rejects_invalid_images() {
@@ -50,51 +50,19 @@ fn caret_is_preserved_and_source_is_unchanged() -> Result<(), Box<dyn std::error
             .iter()
             .any(|region| iou(region.rect, Rect::new(400, 200, 2, 33)) > 0.8)
     );
-    let preview = draw_regions(&image, &regions, 2)?;
     assert_eq!(image.to_bgr_bytes(), original);
-    assert_ne!(preview.to_bgr_bytes(), original);
+    #[cfg(feature = "file-io")]
+    assert_ne!(
+        visual_region_detector::draw_regions(&image, &regions, 2).to_bgr_bytes(),
+        original
+    );
     Ok(())
 }
 
-#[cfg(feature = "opencv")]
+#[cfg(feature = "file-io")]
 #[test]
-fn opencv_adapter_round_trips_bgr_pixels() -> Result<(), Box<dyn std::error::Error>> {
-    use opencv::{core, prelude::*};
-    use visual_region_detector::opencv_backend;
-
-    let mat = core::Mat::new_rows_cols_with_default(
-        3,
-        4,
-        core::CV_8UC3,
-        core::Scalar::new(7., 19., 31., 0.),
-    )?;
-    let image = opencv_backend::from_mat(&mat)?;
-    assert_eq!((image.width(), image.height()), (4, 3));
-    assert!(image.pixels().iter().all(|pixel| *pixel == [7, 19, 31]));
-
-    let round_trip = opencv_backend::to_mat(&image)?;
-    assert_eq!(round_trip.rows(), 3);
-    assert_eq!(round_trip.cols(), 4);
-    assert_eq!(round_trip.data_bytes()?, mat.data_bytes()?);
-    assert!(opencv_backend::detect_regions(&mat)?.is_empty());
-
-    let regions = [visual_region_detector::Region {
-        rect: Rect::new(1, 1, 2, 1),
-        kind: "image".into(),
-    }];
-    let preview = opencv_backend::draw_regions(&mat, &regions, 1)?;
-    assert_ne!(preview.data_bytes()?, mat.data_bytes()?);
-    let json = opencv_backend::regions_to_jsonable("memory", &mat, &regions)?;
-    assert_eq!(json["regions"][0]["type"], "image");
-    assert_eq!(json["regions"][0]["x"], 1);
-    assert_eq!(visual_region_detector::backend_name(), "opencv");
-    Ok(())
-}
-
-#[cfg(all(feature = "opencv", feature = "file-io"))]
-#[test]
-fn opencv_adapter_exports_exact_png_crops() -> Result<(), Box<dyn std::error::Error>> {
-    use visual_region_detector::{Region, opencv_backend};
+fn exports_exact_png_crops() -> Result<(), Box<dyn std::error::Error>> {
+    use visual_region_detector::{Region, write_crops};
 
     struct ExportDirectory(std::path::PathBuf);
     impl Drop for ExportDirectory {
@@ -112,15 +80,17 @@ fn opencv_adapter_exports_exact_png_crops() -> Result<(), Box<dyn std::error::Er
     let source = image::RgbImage::from_fn(4, 3, |x, y| {
         image::Rgb([(x * 31) as u8, (y * 47) as u8, (x + y * 4) as u8])
     });
-    let mat = opencv_backend::to_mat(&BgrImage::from_rgb8(&source))?;
+    let image = BgrImage::from_rgb8(&source);
     let regions = [Region {
         rect: Rect::new(1, 1, 2, 2),
-        kind: "image".into(),
+        kind: "image",
     }];
 
-    let crops = opencv_backend::write_crops(&mat, &regions, &directory.0)?;
+    let crops = write_crops(&image, &regions, &directory.0)?;
 
     assert_eq!(crops.len(), 1);
+    assert_eq!(crops[0]["type"], "image");
+    assert_eq!(crops[0]["width"], 2);
     assert_eq!(crops[0]["file"], "0000_image.png");
     assert_eq!(
         image::open(directory.0.join("0000_image.png"))?.to_rgb8(),

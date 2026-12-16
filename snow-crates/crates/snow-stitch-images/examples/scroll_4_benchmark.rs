@@ -342,11 +342,7 @@ fn reference_mode_label(frame: &FrameDiagnostic) -> String {
 
 fn run_diagnostics(paths: &[PathBuf]) -> Result<DiagnosticRun> {
     let run_started = Instant::now();
-    let options = StitchOptions {
-        record_decisions: true,
-        ..StitchOptions::default()
-    };
-    let mut stitcher = Stitcher::new(options)?;
+    let mut stitcher = Stitcher::new(StitchOptions::default())?;
     let mut frames = Vec::with_capacity(paths.len());
 
     for (input_index, path) in paths.iter().enumerate() {
@@ -384,16 +380,20 @@ fn run_diagnostics(paths: &[PathBuf]) -> Result<DiagnosticRun> {
     }
 
     let finish_started = Instant::now();
-    let result = stitcher.finish()?;
+    let image = stitcher.finish()?;
     let finish_us = elapsed_us(finish_started);
-    if result.decisions.len() != frames.len().saturating_sub(1) {
+    let count = frames
+        .iter()
+        .filter(|frame| frame.decision.is_some())
+        .count();
+    if count != frames.len().saturating_sub(1) {
         bail!(
             "decision log contains {} records for {} input frames",
-            result.decisions.len(),
+            count,
             frames.len()
         );
     }
-    let final_canvas = canvas_diagnostics(&result.image);
+    let final_canvas = canvas_diagnostics(&image);
     let decode = TimingDistribution::from_samples(frames.iter().map(|frame| frame.decode_us));
     let stitch = TimingDistribution::from_samples(frames.iter().map(|frame| frame.stitch_us));
     let frame_total = TimingDistribution::from_samples(frames.iter().map(|frame| frame.total_us));

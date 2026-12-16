@@ -2,18 +2,17 @@
 
 use crate::backend::MorphOp;
 use crate::color::{foreground, histogram, roi_std, surface_fraction};
-use crate::error::Result;
 use crate::geometry::{Rect, clip, containment, expand, iou};
 use crate::grid::{Image, Mask};
 use crate::mask::split_gaps;
 use crate::mask::{cc, fill_holes, morphology, shrink, suppress};
 use crate::selection::merge;
 
-pub(crate) fn detect_images(bgr: &Image, fg: &Mask) -> Result<Vec<Rect>> {
+pub(crate) fn detect_images(bgr: &Image, fg: &Mask) -> Vec<Rect> {
     let (w, h) = (bgr.w, bgr.h);
     let k = 9.max((0.008 * f64::from(h)).round_ties_even() as i32);
-    let fat = fill_holes(morphology(fg, MorphOp::Open, k, k)?);
-    let (labels, stats) = cc(&fat)?;
+    let fat = fill_holes(morphology(fg, MorphOp::Open, k, k));
+    let (labels, stats) = cc(&fat);
     let mut out = Vec::new();
     for c in stats {
         let r = c.rect;
@@ -37,9 +36,9 @@ pub(crate) fn detect_images(bgr: &Image, fg: &Mask) -> Result<Vec<Rect>> {
             out.push(t);
         }
     }
-    Ok(merge(out, 0.2))
+    merge(out, 0.2)
 }
-pub(crate) fn detect_logos(bgr: &Image, fg: &Mask) -> Result<Vec<Rect>> {
+pub(crate) fn detect_logos(bgr: &Image, fg: &Mask) -> Vec<Rect> {
     let (w, h) = (bgr.w, bgr.h);
     let mut band = fg.clone();
     for y in 48.max((0.14 * f64::from(h)) as i32).min(h)..h {
@@ -47,8 +46,8 @@ pub(crate) fn detect_logos(bgr: &Image, fg: &Mask) -> Result<Vec<Rect>> {
             band.set(x, y, 0);
         }
     }
-    let closed = morphology(&band, MorphOp::Close, 17, 9)?;
-    let (labels, stats) = cc(&closed)?;
+    let closed = morphology(&band, MorphOp::Close, 17, 9);
+    let (labels, stats) = cc(&closed);
     let mut out = Vec::new();
     for c in stats {
         let r = c.rect;
@@ -67,17 +66,10 @@ pub(crate) fn detect_logos(bgr: &Image, fg: &Mask) -> Result<Vec<Rect>> {
             out.push(t);
         }
     }
-    Ok(out)
+    out
 }
-fn square_components(
-    mask: &Mask,
-    sup: &Mask,
-    min: i32,
-    max: i32,
-    lo: f64,
-    hi: f64,
-) -> Result<Vec<Rect>> {
-    let (_, stats) = cc(&suppress(mask, sup))?;
+fn square_components(mask: &Mask, sup: &Mask, min: i32, max: i32, lo: f64, hi: f64) -> Vec<Rect> {
+    let (_, stats) = cc(&suppress(mask, sup));
     let mut out = Vec::new();
     for c in stats {
         let r = c.rect;
@@ -101,13 +93,13 @@ fn square_components(
             out.push(t);
         }
     }
-    Ok(out)
+    out
 }
-pub(crate) fn square_badges(bgr: &Image, fg: &Mask, bg: [f64; 3], sup: &Mask) -> Result<Vec<Rect>> {
+pub(crate) fn square_badges(bgr: &Image, fg: &Mask, bg: [f64; 3], sup: &Mask) -> Vec<Rect> {
     let min = 24.max((0.018 * f64::from(bgr.h)) as i32);
     let max = 90.max((0.055 * f64::from(bgr.h)) as i32);
-    let solids = square_components(fg, sup, min, max, 0.28, 1.)?;
-    let mut out = square_components(&foreground(bgr, bg, 12.), sup, min, max, 0.04, 0.25)?;
+    let solids = square_components(fg, sup, min, max, 0.28, 1.);
+    let mut out = square_components(&foreground(bgr, bg, 12.), sup, min, max, 0.04, 0.25);
     for s in solids {
         if !out
             .iter()
@@ -116,16 +108,16 @@ pub(crate) fn square_badges(bgr: &Image, fg: &Mask, bg: [f64; 3], sup: &Mask) ->
             out.push(s);
         }
     }
-    Ok(out)
+    out
 }
-pub(crate) fn textures(bgr: &Image, ink: &Mask) -> Result<Vec<Rect>> {
+pub(crate) fn textures(bgr: &Image, ink: &Mask) -> Vec<Rect> {
     let work = morphology(
-        &morphology(ink, MorphOp::Close, 11, 11)?,
+        &morphology(ink, MorphOp::Close, 11, 11),
         MorphOp::Open,
         13,
         13,
-    )?;
-    let (_, stats) = cc(&work)?;
+    );
+    let (_, stats) = cc(&work);
     let mut out = Vec::new();
     let mut transposed = Mask::new(ink.h, ink.w, 0);
     for y in 0..ink.h {
@@ -158,10 +150,10 @@ pub(crate) fn textures(bgr: &Image, ink: &Mask) -> Result<Vec<Rect>> {
             }
         }
     }
-    Ok(out)
+    out
 }
-pub(crate) fn reject_glyphs(rects: &[Rect], ink: &Mask, surfaces: &[Rect]) -> Result<Vec<Rect>> {
-    let (_, stats) = cc(ink)?;
+pub(crate) fn reject_glyphs(rects: &[Rect], ink: &Mask, surfaces: &[Rect]) -> Vec<Rect> {
+    let (_, stats) = cc(ink);
     let components: Vec<_> = stats
         .iter()
         .filter(|c| c.area >= 8)
@@ -184,7 +176,7 @@ pub(crate) fn reject_glyphs(rects: &[Rect], ink: &Mask, surfaces: &[Rect]) -> Re
             out.push(r);
         }
     }
-    Ok(out)
+    out
 }
 pub(crate) fn refine_avatars(
     cands: &[Rect],

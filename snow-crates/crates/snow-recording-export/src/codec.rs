@@ -213,7 +213,7 @@ pub(crate) fn select_video_codec(
     output_path: &Path,
     format: ExportFormat,
     requested_codec: VideoCodec,
-    prefer_hardware_h264: bool,
+    prefer_hardware_encoder: bool,
     mode: ExportExecutionMode,
     software_h264_priority: SoftwareH264Priority,
 ) -> Result<ffmpeg::Codec> {
@@ -229,7 +229,7 @@ pub(crate) fn select_video_codec(
     }
 
     if matches!(format, ExportFormat::Mp4) {
-        if prefer_hardware_h264
+        if prefer_hardware_encoder
             && hardware_video_encode_allowed(mode)
             && let Some(hardware_codec) = select_hardware_codec(requested_codec)
         {

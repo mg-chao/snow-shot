@@ -152,34 +152,32 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut geometry = None;
         let mut checksum = 0;
         for iteration in 0..=samples {
-            let mut stitcher = Stitcher::new(StitchOptions {
-                record_decisions: true,
-                ..StitchOptions::default()
-            })?;
+            let mut stitcher = Stitcher::new(StitchOptions::default())?;
+            let mut trace = Vec::with_capacity(frames.len().saturating_sub(1));
             perf::reset();
             let started = Instant::now();
             for frame in &frames {
-                stitcher.push(frame.clone())?;
+                trace.extend(stitcher.push(frame.clone())?);
             }
             let push_ns = started.elapsed().as_nanos() as u64;
             let recorded = perf::snapshot();
             let started = Instant::now();
-            let result = stitcher.finish()?;
+            let image = stitcher.finish()?;
             let finish_ns = started.elapsed().as_nanos() as u64;
-            let actual_decisions = serde_json::to_value(&result.decisions)?;
+            let actual_decisions = serde_json::to_value(&trace)?;
             if let Some(expected) = &expected_decisions {
-                if result.decisions != *expected {
+                if trace != *expected {
                     fs::write(
                         output.join(format!("{name}-different-decisions.json")),
                         serde_json::to_vec_pretty(&actual_decisions)?,
                     )?;
-                    result.image.encode(output.join(format!("{name}.png")))?;
+                    image.encode(output.join(format!("{name}.png")))?;
                     return Err(format!("motion decisions differ from baseline for {name}").into());
                 }
                 if iteration == 1 {
                     let pixels =
                         Frame::decode(baseline.as_ref().unwrap().join(format!("{name}.png")))?;
-                    if result.image != pixels {
+                    if image != pixels {
                         return Err(
                             format!("stitched pixels differ from baseline for {name}").into()
                         );
@@ -196,15 +194,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 "stage_calls": recorded.calls,
             }));
             if iteration == 1 {
-                checksum = result
-                    .image
+                checksum = image
                     .pixels()
                     .iter()
                     .fold(0xcbf2_9ce4_8422_2325_u64, |hash, value| {
                         (hash ^ u64::from(*value)).wrapping_mul(0x100_0000_01b3)
                     });
-                geometry = Some(result.image.geometry());
-                result.image.encode(output.join(format!("{name}.png")))?;
+                geometry = Some(image.geometry());
+                image.encode(output.join(format!("{name}.png")))?;
                 decisions = Some(actual_decisions);
             }
         }

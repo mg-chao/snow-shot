@@ -442,7 +442,7 @@ impl DirectRecordingConfig {
             height,
             fps: self.output_fps,
             codec: self.capture_codec(width, height),
-            prefer_hardware_h264: self.prefer_hardware_encoder,
+            prefer_hardware_encoder: self.prefer_hardware_encoder,
             execution_mode: self.encoder_mode(),
             software_h264_priority: SoftwareH264Priority::X264First,
             video: self.video_encoding(),
@@ -3198,13 +3198,15 @@ impl VisualCompositor {
             pointer_rect(previous_size),
             transform.source,
             destination,
-        )?;
+        )
+        .map_err(ScreenRecorderError::Decode)?;
         let output = snow_recording_model::PointerTransform::between(
             previous,
             pointer_rect(self.content.dimensions()),
             transform.source,
             pointer_rect(content.dimensions()),
-        )?;
+        )
+        .map_err(ScreenRecorderError::Decode)?;
         self.content = content;
         self.input_effects.reproject_pointer(source, output);
         if self.sampled_highlight.is_some() {
@@ -4117,7 +4119,7 @@ mod tests {
                     ..config()
                 };
                 let output = config.streaming_config();
-                assert_eq!(output.prefer_hardware_h264, hardware);
+                assert_eq!(output.prefer_hardware_encoder, hardware);
                 assert_eq!(output.fps, 24);
                 assert_eq!(output.video.quality, quality);
                 assert_eq!(output.video.speed, VideoEncodingSpeed::Slow);

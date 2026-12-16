@@ -781,7 +781,7 @@ mod tests {
             height: 24,
             fps: 10,
             codec: VideoCodec::H264,
-            prefer_hardware_h264: false,
+            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
             software_h264_priority: SoftwareH264Priority::X264First,
             video: VideoEncodeConfig {
@@ -1436,7 +1436,7 @@ mod tests {
             .unwrap();
         encoder.finish_at_pts(3).unwrap();
         let mut capture = ClipSource::open(&config.output_path, config.clone()).unwrap();
-        capture.config.prefer_hardware_h264 = true;
+        capture.config.prefer_hardware_encoder = true;
         capture.config.execution_mode = ExportExecutionMode::HardwarePreferred;
         let full = capture.range(0, capture.frame_count()).unwrap();
         for (name, base, target, alias) in [
@@ -1492,7 +1492,7 @@ mod tests {
         encoder.finish_at_pts(3).unwrap();
         let source = Arc::new(ClipSource::open(&config.output_path, config.clone()).unwrap());
         let range = source.range(0, 2).unwrap();
-        config.prefer_hardware_h264 = true;
+        config.prefer_hardware_encoder = true;
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
         let plan = |base, export_preset| {
             let mut config = config.clone();
@@ -1674,7 +1674,7 @@ mod tests {
             fps: config.fps,
             codec: config.codec,
             video: config.video,
-            hardware: config.prefer_hardware_h264,
+            hardware: config.prefer_hardware_encoder,
             loop_images: config.loop_animated_images,
             audio_bitrate_kbps: 160,
         };
@@ -1747,7 +1747,7 @@ mod tests {
         let mut config = fixture(dir.path(), ExportFormat::Mp4);
         config.width = 320;
         config.height = 240;
-        config.prefer_hardware_h264 = true;
+        config.prefer_hardware_encoder = true;
         config.execution_mode = ExportExecutionMode::HardwareOnly;
         let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
         for i in 0..5 {

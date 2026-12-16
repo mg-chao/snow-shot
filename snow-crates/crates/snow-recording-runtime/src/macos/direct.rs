@@ -224,13 +224,8 @@ impl DirectSession {
             }
             .start(config, |encoder| NativeRecordingReport {
                 encoder,
-                media: snow_recording_model::media::RecordedMedia::new(
-                    snow_media::ColorDescription::SRGB,
-                    snow_media::CursorMode::Hidden,
-                    vec![],
-                ),
-                geometry_changes: vec![],
-                interruptions: vec![],
+                geometry_changes: 0,
+                interruptions: 0,
                 cpu_readbacks: 0,
             })?;
             self.commands = Some(commands);
@@ -296,13 +291,13 @@ impl DirectSession {
                             None => {}
                         }
                         match recording.step(Duration::from_millis(20)) {
-                            Ok(NativeRecordingEvent::Frame { .. }) => {
+                            Ok(true) => {
                                 capture_viewport.publish(
                                     recording.accepted_transform,
                                     recording.accepted_follow_sample,
                                 );
                             }
-                            Ok(_) => {}
+                            Ok(false) => {}
                             Err(error) => return Err(recording.preserve_failure(error)),
                         }
                     }

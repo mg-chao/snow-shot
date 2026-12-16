@@ -1,12 +1,11 @@
 //! Measure snapshot metadata work and ownership of a small retained scroll slice.
 //! `cargo run --release -p snow-stitch-images --no-default-features
 //! --example memory_snapshot_benchmark -- stitch-small-snapshot 31`
-//! Uses the same public APIs and fixture on both optimization revisions.
 
 #[path = "../../../benchmark-support/memory.rs"]
 mod memory;
 
-use snow_stitch_images::{Frame, PixelFormat, TiledCanvas};
+use snow_stitch_images::{Frame, PixelFormat, StitchAxis, TiledCanvas};
 use std::hint::black_box;
 
 fn main() {
@@ -34,10 +33,10 @@ fn main() {
         }
     }
     let source = Frame::new(width, viewport_height, PixelFormat::Rgba8, pixels).unwrap();
-    let mut canvas = TiledCanvas::new(source.clone()).unwrap();
+    let mut canvas = TiledCanvas::new_for_axis(source.clone(), StitchAxis::Vertical).unwrap();
     while canvas.height() < canvas_height {
         let count = viewport_height.min(canvas_height - canvas.height());
-        canvas.append_rows(&source, 0, count).unwrap();
+        canvas.append_axis(&source, 0, count).unwrap();
     }
     // The selected range lies wholly inside the repeated viewport fixture and
     // one 256-row tile. Borrow expected pixels without creating another raster.
@@ -60,7 +59,9 @@ fn main() {
         repetitions,
         source_bytes + row_bytes * canvas_height as usize,
         || {
-            let snapshot = canvas.snapshot(start, start + snapshot_height).unwrap();
+            let snapshot = canvas
+                .snapshot_axis(start, start + snapshot_height)
+                .unwrap();
             assert_eq!(
                 (snapshot.width(), snapshot.height()),
                 (width, snapshot_height)
@@ -71,7 +72,9 @@ fn main() {
         },
     );
 
-    let retained = canvas.snapshot(start, start + snapshot_height).unwrap();
+    let retained = canvas
+        .snapshot_axis(start, start + snapshot_height)
+        .unwrap();
     drop(canvas);
     drop(source);
     memory::phase(

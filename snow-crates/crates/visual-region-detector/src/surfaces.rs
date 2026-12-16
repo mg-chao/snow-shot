@@ -2,14 +2,13 @@
 
 use crate::backend::{self, MorphOp};
 use crate::color::{median_color, quant_key};
-use crate::error::Result;
 use crate::geometry::Rect;
 use crate::grid::{Image, Mask};
 use crate::mask::{cc, fill_holes, morphology};
 use crate::selection::merge;
 use snow_memory::RasterArray;
 
-pub(crate) fn estimate_surfaces(bgr: &Image) -> Result<(Image, Vec<Rect>, Mask)> {
+pub(crate) fn estimate_surfaces(bgr: &Image) -> (Image, Vec<Rect>, Mask) {
     let (w, h) = (bgr.w, bgr.h);
     // 32 levels per channel produces 15-bit keys.
     let mut keys = RasterArray::<u16>::zeroed(bgr.data.len());
@@ -32,7 +31,7 @@ pub(crate) fn estimate_surfaces(bgr: &Image) -> Result<(Image, Vec<Rect>, Mask)>
                 .map(|&k| u8::from(usize::from(k) == key))
                 .collect(),
         };
-        let (labels, stats) = cc(&mask)?;
+        let (labels, stats) = cc(&mask);
         for c in stats {
             let r = c.rect;
             if c.area < 200 || r.w < 10 || r.h < 10 || f64::from(c.area) < 0.3 * r.area() as f64 {
@@ -58,7 +57,7 @@ pub(crate) fn estimate_surfaces(bgr: &Image) -> Result<(Image, Vec<Rect>, Mask)>
         }
     }
     drop(keys);
-    let mut bg = backend::median_blur_image(bgr, 31)?;
+    let mut bg = backend::median_blur_image(bgr, 31);
     let mut border = Mask::new(w, h, 0);
     let mut surfaces = Vec::new();
     candidates.sort_by_key(|c| -c.0.area());
@@ -73,7 +72,7 @@ pub(crate) fn estimate_surfaces(bgr: &Image) -> Result<(Image, Vec<Rect>, Mask)>
                 }
             }
         }
-        let edge = morphology(&padded, MorphOp::Gradient, 5, 5)?;
+        let edge = morphology(&padded, MorphOp::Gradient, 5, 5);
         for y in 0..r.h {
             for x in 0..r.w {
                 border.set(
@@ -87,10 +86,10 @@ pub(crate) fn estimate_surfaces(bgr: &Image) -> Result<(Image, Vec<Rect>, Mask)>
             surfaces.push(r);
         }
     }
-    Ok((bg, surfaces, border))
+    (bg, surfaces, border)
 }
 
-pub(crate) fn outlined_controls(bgr: &Image) -> Result<(Vec<Rect>, Mask)> {
-    let (controls, outlines) = backend::outlined_controls(bgr)?;
-    Ok((merge(controls, 0.8), outlines))
+pub(crate) fn outlined_controls(bgr: &Image) -> (Vec<Rect>, Mask) {
+    let (controls, outlines) = backend::outlined_controls(bgr);
+    (merge(controls, 0.8), outlines)
 }

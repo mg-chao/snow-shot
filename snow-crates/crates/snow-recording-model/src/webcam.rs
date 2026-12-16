@@ -1,7 +1,6 @@
 //! Portable webcam styling. Coordinates follow the other fixed-pixel recording effects.
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WebcamShape {
     #[default]
     Square,
@@ -10,7 +9,7 @@ pub enum WebcamShape {
 
 /// Clockwise quarter-turns in bits 0..1, horizontal reflection before rotation in bit 2.
 #[repr(u32)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WebcamOrientation {
     #[default]
     Identity,
@@ -39,7 +38,7 @@ impl WebcamOrientation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WebcamStyle {
     pub size: u32,
     pub shape: WebcamShape,

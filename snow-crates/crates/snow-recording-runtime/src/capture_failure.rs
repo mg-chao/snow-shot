@@ -46,7 +46,7 @@ mod tests {
             height: 16,
             fps,
             codec: VideoCodec::H264,
-            prefer_hardware_h264: false,
+            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
             software_h264_priority: SoftwareH264Priority::X264First,
             video: Default::default(),

@@ -1,8 +1,6 @@
 //! JSON serialization, preview rendering, and crop export.
 
-#[cfg(feature = "file-io")]
-use crate::error::Error;
-use crate::error::Result;
+use crate::error::InvalidImage;
 use crate::grid::{BgrImage, Image};
 use crate::model::Region;
 use std::collections::BTreeMap;
@@ -10,7 +8,7 @@ use std::collections::BTreeMap;
 pub fn regions_to_jsonable(source: &str, bgr: &BgrImage, regions: &[Region]) -> serde_json::Value {
     let mut counts = BTreeMap::new();
     for region in regions {
-        *counts.entry(&region.kind).or_insert(0usize) += 1;
+        *counts.entry(region.kind).or_insert(0usize) += 1;
     }
     serde_json::json!({
         "source_image": source,
@@ -23,10 +21,10 @@ pub fn regions_to_jsonable(source: &str, bgr: &BgrImage, regions: &[Region]) -> 
     })
 }
 
-pub fn draw_regions(bgr: &BgrImage, regions: &[Region], thickness: i32) -> Result<BgrImage> {
+pub fn draw_regions(bgr: &BgrImage, regions: &[Region], thickness: i32) -> BgrImage {
     let mut output = bgr.image.clone();
     for region in regions {
-        let color = match region.kind.as_str() {
+        let color = match region.kind {
             "text" => [220, 120, 30],
             "text_block" => [150, 160, 0],
             "text_in_box" => [255, 180, 80],
@@ -38,7 +36,7 @@ pub fn draw_regions(bgr: &BgrImage, regions: &[Region], thickness: i32) -> Resul
         };
         draw_rectangle(&mut output, region.rect, thickness, color);
     }
-    Ok(BgrImage::from_grid(output))
+    BgrImage::from_grid(output)
 }
 
 fn draw_rectangle(image: &mut Image, rect: crate::geometry::Rect, thickness: i32, color: [u8; 3]) {
@@ -77,12 +75,11 @@ fn draw_rectangle(image: &mut Image, rect: crate::geometry::Rect, thickness: i32
 }
 
 /// Export exact, unresized PNG slices and an index in detection order.
-#[cfg(feature = "file-io")]
 pub fn write_crops(
     bgr: &BgrImage,
     regions: &[Region],
     directory: &std::path::Path,
-) -> Result<Vec<serde_json::Value>> {
+) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(directory)?;
     let mut entries = Vec::new();
     for (index, region) in regions.iter().enumerate() {
@@ -91,9 +88,7 @@ pub fn write_crops(
             || region.rect.x2() > bgr.image.w
             || region.rect.y2() > bgr.image.h
         {
-            return Err(Error::InvalidImage(format!(
-                "region {index} is outside the source image"
-            )));
+            return Err(InvalidImage(format!("region {index} is outside the source image")).into());
         }
         let file = format!("{index:04}_{}.png", region.kind);
         let path = directory.join(&file);

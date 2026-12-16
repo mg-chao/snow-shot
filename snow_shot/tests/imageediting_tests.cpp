@@ -358,11 +358,11 @@ void verifyScrollingSourceImport() {
         SnowStitchFrameOutcome outcome{};
         for (const QPoint origin : {QPoint(), horizontal ? QPoint(50, 0) : QPoint(0, 50)}) {
             auto* frame = new QImage(original.copy(QRect(origin, QSize(400, 400))));
-            require(snow_stitch_session_push_external_rgba(
+            require(snow_stitch_session_push_external_rgba_with_viewport(
                         session.get(), 400, 400, frame->constBits(),
                         static_cast<size_t>(frame->sizeInBytes()),
                         [](void* context) { delete static_cast<QImage*>(context); }, frame,
-                        &outcome) != 0,
+                        &outcome, nullptr) != 0,
                     "stitch overlapping editor fixture frames");
         }
         require(QSize(int(outcome.output_width), int(outcome.output_height)) == original.size(),

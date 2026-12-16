@@ -120,9 +120,13 @@ fn cached_stitching_preserves_decisions_and_pixels_across_reference_transitions(
                         let wrong = Frame::new(5, 5, PixelFormat::Gray8, vec![0; 25]).unwrap();
                         assert!(streaming.push(wrong).is_err());
                     }
-                    streaming.push(input.clone()).unwrap();
+                    let decision = streaming.push(input.clone()).unwrap();
+                    assert_eq!(
+                        decision.as_ref(),
+                        index.checked_sub(1).map(|i| &expected.decisions[i])
+                    );
                 }
-                assert_eq!(streaming.finish().unwrap(), expected);
+                assert_eq!(streaming.finish().unwrap(), expected.image);
             }
         }
     }
@@ -146,18 +150,21 @@ fn cached_scene_cut_streak_and_reset_match_uncached_estimation() {
                 .is_some_and(|m| m.stage == MotionStage::SceneCut)
         }));
         let mut streaming = Stitcher::new(options).unwrap();
+        let mut decisions = Vec::new();
         for frame in &frames {
-            streaming.push(frame.clone()).unwrap();
+            decisions.extend(streaming.push(frame.clone()).unwrap());
         }
-        assert_eq!(streaming.decisions(), expected.decisions);
+        assert_eq!(decisions, expected.decisions);
         streaming.reset();
         // A new reference of the same geometry must not reuse the old scene.
         let new_frames: Vec<_> = frames.into_iter().rev().collect();
         let expected = uncached(&new_frames, options);
+        decisions.clear();
         for frame in &new_frames {
-            streaming.push(frame.clone()).unwrap();
+            decisions.extend(streaming.push(frame.clone()).unwrap());
         }
-        assert_eq!(streaming.finish().unwrap(), expected);
+        assert_eq!(decisions, expected.decisions);
+        assert_eq!(streaming.finish().unwrap(), expected.image);
     }
 }
 

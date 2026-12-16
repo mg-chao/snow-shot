@@ -7,12 +7,9 @@
 extern "C" {
 #endif
 
-typedef struct SnowStitchFramePoolImpl SnowStitchFramePool;
-typedef struct SnowStitchFrameBufferImpl SnowStitchFrameBuffer;
 typedef struct SnowStitchSessionImpl SnowStitchSession;
 typedef struct SnowStitchSnapshotImpl SnowStitchSnapshot;
 typedef struct SnowStitchOwnedImageImpl SnowStitchOwnedImage;
-typedef struct SnowStitchExportTaskImpl SnowStitchExportTask;
 
 #if defined(SNOW_STITCH_PERF_INSTRUMENTATION)
 typedef enum SnowStitchPerfStage {
@@ -99,14 +96,6 @@ typedef struct SnowStitchFrameOutcome {
     uint32_t delta_rows;
 } SnowStitchFrameOutcome;
 
-typedef struct SnowStitchMutableImageInfo {
-    uint32_t width;
-    uint32_t height;
-    uint32_t stride_bytes;
-    uint8_t* rgba_bytes;
-    size_t rgba_len;
-} SnowStitchMutableImageInfo;
-
 typedef struct SnowStitchImageInfo {
     uint32_t width;
     uint32_t height;
@@ -115,73 +104,15 @@ typedef struct SnowStitchImageInfo {
     size_t rgba_len;
 } SnowStitchImageInfo;
 
-typedef enum SnowStitchPngCompression {
-    SNOW_STITCH_PNG_COMPRESSION_FAST = 0,
-    SNOW_STITCH_PNG_COMPRESSION_BALANCED = 1,
-    SNOW_STITCH_PNG_COMPRESSION_BEST = 2,
-} SnowStitchPngCompression;
-
-typedef enum SnowStitchExportStage {
-    SNOW_STITCH_EXPORT_STAGE_PREPARING = 0,
-    SNOW_STITCH_EXPORT_STAGE_ENCODING = 1,
-    SNOW_STITCH_EXPORT_STAGE_COMMITTING = 2,
-} SnowStitchExportStage;
-
-typedef enum SnowStitchExportStatus {
-    SNOW_STITCH_EXPORT_STATUS_RUNNING = 0,
-    SNOW_STITCH_EXPORT_STATUS_COMPLETE = 1,
-    SNOW_STITCH_EXPORT_STATUS_FAILED = 2,
-    SNOW_STITCH_EXPORT_STATUS_CANCELED = 3,
-} SnowStitchExportStatus;
-
-typedef struct SnowStitchPngExportConfig {
-    const char* output_path_utf8;
-    SnowStitchPngCompression compression;
-    uint8_t overwrite;
-    uint8_t reserved[31];
-} SnowStitchPngExportConfig;
-
-typedef struct SnowStitchExportProgress {
-    SnowStitchExportStage stage;
-    uint32_t rows_written;
-    uint32_t total_rows;
-    float percent;
-} SnowStitchExportProgress;
-
-SnowStitchFramePool* snow_stitch_frame_pool_create(uint32_t width, uint32_t height,
-                                                   size_t capacity);
-void snow_stitch_frame_pool_destroy(SnowStitchFramePool* pool);
-/* Returns NULL while all bounded slots are owned by the pipeline. */
-SnowStitchFrameBuffer* snow_stitch_frame_pool_acquire(SnowStitchFramePool* pool);
-/* Same bounded acquisition, with initialized but unspecified pixels. The caller must
- * overwrite every packed RGBA byte before submitting the frame. */
-SnowStitchFrameBuffer* snow_stitch_frame_pool_acquire_for_overwrite(SnowStitchFramePool* pool);
-/* The writable pixel pointer remains valid until the frame is consumed/destroyed. */
-uint8_t snow_stitch_frame_buffer_info(SnowStitchFrameBuffer* frame,
-                                      SnowStitchMutableImageInfo* out_info);
-void snow_stitch_frame_buffer_destroy(SnowStitchFrameBuffer* frame);
-
 uint8_t snow_stitch_config_default(SnowStitchConfig* out_config);
 SnowStitchSession* snow_stitch_session_create(const SnowStitchConfig* config);
 void snow_stitch_session_destroy(SnowStitchSession* session);
 uint8_t snow_stitch_session_reset(SnowStitchSession* session);
-/* Always consumes *inout_frame and sets the caller's slot to NULL. */
-uint8_t snow_stitch_session_push_owned(SnowStitchSession* session,
-                                       SnowStitchFrameBuffer** inout_frame,
-                                       SnowStitchFrameOutcome* out_outcome);
-/* Retains tightly packed immutable RGBA pixels without copying them.
- * A non-NULL release callback
- * transfers context even on failure. It runs exactly
- * once after the last input lease, possibly
- * on another thread. Pixels must remain
- * immutable and valid until that call. A NULL callback
- * rejects the call without
- * taking context. */
-uint8_t snow_stitch_session_push_external_rgba(SnowStitchSession* session, uint32_t width,
-                                               uint32_t height, const uint8_t* rgba_bytes,
-                                               size_t rgba_len, void (*release)(void*),
-                                               void* context, SnowStitchFrameOutcome* out_outcome);
-/* Same ownership contract as push_external_rgba. On success, also returns the last
+/* Retains tightly packed immutable RGBA pixels without copying. A non-NULL
+ * callback transfers context even on failure. It runs exactly once after the
+ * last input lease, possibly on another thread. Pixels must remain immutable
+ * until that call. A NULL callback rejects the call without taking context.
+ * On success, out_viewport_start (when non-NULL) receives the last
  * verified viewport start in stitched-image pixels (y vertically, x horizontally).
  * A prepend rebases it to zero. Duplicate and unmatched frames retain the previous
  * position. The optional out_viewport_start is left untouched on failure. */
@@ -212,19 +143,6 @@ uint8_t snow_stitch_owned_image_info(const SnowStitchOwnedImage* image,
                                      SnowStitchImageInfo* out_info);
 /* Invalidates the pixel pointer returned by snow_stitch_owned_image_info. */
 void snow_stitch_owned_image_destroy(SnowStitchOwnedImage* image);
-
-/* Optional native exporter, available with Cargo feature png-export (enabled by default).
- * Minimal app builds use snapshot row access and their shared image codec instead. */
-SnowStitchExportTask* snow_stitch_snapshot_export_png(const SnowStitchSnapshot* snapshot,
-                                                      const SnowStitchPngExportConfig* config);
-void snow_stitch_export_task_cancel(SnowStitchExportTask* task);
-SnowStitchExportStatus snow_stitch_export_task_poll(SnowStitchExportTask* task,
-                                                    SnowStitchExportProgress* out_progress,
-                                                    uint8_t* out_has_progress);
-SnowStitchExportStatus snow_stitch_export_task_wait(SnowStitchExportTask* task);
-const char* snow_stitch_export_task_error_message(const SnowStitchExportTask* task);
-/* Cancels and joins a still-running background export before returning. */
-void snow_stitch_export_task_destroy(SnowStitchExportTask* task);
 
 const char* snow_stitch_last_error_message(void);
 /* Read on the same thread immediately after a failed call. */

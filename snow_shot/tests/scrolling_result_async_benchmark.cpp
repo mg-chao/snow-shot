@@ -1,4 +1,4 @@
-#include "snow_stitch_images.h"
+#include "scrolling_stitch_test_support.h"
 #include "snowimageqtcodec.h"
 
 #include <snow/image/format.h>
@@ -84,41 +84,34 @@ MaterializedResult materialize(const SharedSnapshot& snapshot) {
 }
 
 SharedSnapshot makeSnapshot() {
-    SnowStitchFramePool* pool = snow_stitch_frame_pool_create(kWidth, kHeight, 1);
     SnowStitchConfig config{};
     if (snow_stitch_config_default(&config) == 0) {
         fail("could not initialize stitch benchmark config");
     }
     SnowStitchSession* session = snow_stitch_session_create(&config);
-    if (pool == nullptr || session == nullptr) {
+    if (session == nullptr) {
         fail("could not create stitch benchmark state");
     }
 
-    SnowStitchFrameBuffer* frame = snow_stitch_frame_pool_acquire(pool);
-    SnowStitchMutableImageInfo info{};
-    if (frame == nullptr || snow_stitch_frame_buffer_info(frame, &info) == 0) {
-        fail("could not acquire stitch benchmark frame");
-    }
-    for (std::uint32_t y = 0; y < info.height; ++y) {
-        for (std::uint32_t x = 0; x < info.width; ++x) {
-            const size_t offset =
-                static_cast<size_t>(y) * info.stride_bytes + static_cast<size_t>(x) * 4;
-            info.rgba_bytes[offset] = static_cast<std::uint8_t>((x + y) & 0xff);
-            info.rgba_bytes[offset + 1] = static_cast<std::uint8_t>((x * 3 + y * 5) & 0xff);
-            info.rgba_bytes[offset + 2] = static_cast<std::uint8_t>((x * 7 + y * 11) & 0xff);
-            info.rgba_bytes[offset + 3] = 255;
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(kWidth) * kHeight * 4);
+    for (std::uint32_t y = 0; y < kHeight; ++y) {
+        for (std::uint32_t x = 0; x < kWidth; ++x) {
+            const size_t offset = (static_cast<size_t>(y) * kWidth + x) * 4;
+            pixels[offset] = static_cast<std::uint8_t>((x + y) & 0xff);
+            pixels[offset + 1] = static_cast<std::uint8_t>((x * 3 + y * 5) & 0xff);
+            pixels[offset + 2] = static_cast<std::uint8_t>((x * 7 + y * 11) & 0xff);
+            pixels[offset + 3] = 255;
         }
     }
 
     SnowStitchFrameOutcome outcome{};
-    if (snow_stitch_session_push_owned(session, &frame, &outcome) == 0 || frame != nullptr ||
+    if (!snow_shot::test::pushStitchFrame(session, kWidth, kHeight, std::move(pixels), outcome) ||
         outcome.output_height != kHeight) {
         fail("could not seed stitch benchmark snapshot");
     }
     SnowStitchSnapshot* rawSnapshot =
         snow_stitch_session_snapshot_axis(session, 0, outcome.output_height);
     snow_stitch_session_destroy(session);
-    snow_stitch_frame_pool_destroy(pool);
     if (rawSnapshot == nullptr) {
         fail("could not create stitch benchmark snapshot");
     }

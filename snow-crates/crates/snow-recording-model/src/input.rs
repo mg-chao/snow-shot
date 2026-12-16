@@ -1,5 +1,4 @@
 //! Live keyboard and pointer observations in the capture viewport.
-use crate::{RecordingModelError, Result};
 pub use snow_media::geometry::{DesktopRect, DesktopSpace, PixelRect};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,19 +61,19 @@ impl PointerTransform {
         previous_destination: snow_media::geometry::PixelRect,
         next: snow_media::geometry::DesktopRect,
         next_destination: snow_media::geometry::PixelRect,
-    ) -> Result<Self> {
+    ) -> Result<Self, String> {
         previous
             .validate()
-            .map_err(|_| invalid("invalid previous pointer viewport"))?;
+            .map_err(|_| "invalid previous pointer viewport")?;
         next.validate()
-            .map_err(|_| invalid("invalid next pointer viewport"))?;
+            .map_err(|_| "invalid next pointer viewport")?;
         if previous.space != next.space
             || previous_destination.width == 0
             || previous_destination.height == 0
             || next_destination.width == 0
             || next_destination.height == 0
         {
-            return Err(invalid("incompatible pointer viewports"));
+            return Err("incompatible pointer viewports".into());
         }
         let scale = [
             previous.width / f64::from(previous_destination.width)
@@ -99,11 +98,11 @@ impl PointerTransform {
         Ok(result)
     }
 
-    pub fn validate(self) -> Result<()> {
+    fn validate(self) -> Result<(), String> {
         if self.scale.into_iter().any(|v| !v.is_finite() || v <= 0.0)
             || self.offset.into_iter().any(|v| !v.is_finite())
         {
-            return Err(invalid("invalid pointer viewport transform"));
+            return Err("invalid pointer viewport transform".into());
         }
         Ok(())
     }
@@ -191,10 +190,6 @@ impl PointerSample {
     pub fn highlight_position(self) -> Option<(i32, i32)> {
         self.position.filter(|_| self.cursor_visible)
     }
-}
-
-fn invalid(message: &str) -> RecordingModelError {
-    RecordingModelError::Decode(message.into())
 }
 
 #[cfg(test)]

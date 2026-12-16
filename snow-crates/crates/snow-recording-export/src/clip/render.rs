@@ -283,7 +283,7 @@ impl ClipExportPlan {
             .as_ref()
             .is_some_and(AppliedPreset::is_software)
         {
-            video.prefer_hardware_h264 = false;
+            video.prefer_hardware_encoder = false;
             video.execution_mode = crate::ExportExecutionMode::SoftwareOnly;
         }
         self.source.open_verified_capture()?;

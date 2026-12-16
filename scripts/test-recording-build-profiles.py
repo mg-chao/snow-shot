@@ -51,7 +51,7 @@ class RecordingBuildProfiles(unittest.TestCase):
                         self.assertNotIn('hdr-encoding', active, package)
                         self.assertNotIn('legacy-capture', active, package)
 
-    def test_recording_crates_have_no_standalone_capture_or_encoder_features(self):
+    def test_recording_crates_exclude_standalone_capture_encoding_and_storage(self):
         manifest = 'snow-crates/Cargo.toml'
         metadata = json.loads(self.cargo(
             'metadata', '--manifest-path', manifest, '--locked', '--offline',
@@ -63,6 +63,15 @@ class RecordingBuildProfiles(unittest.TestCase):
             if name.startswith('snow-recording-'):
                 self.assertNotIn('legacy-capture', package['features'], name)
                 self.assertNotIn('hdr-encoding', package['features'], name)
+        # The live pipeline passes frames and PCM directly, without a serialized
+        # frame store or a separate audio asset manifest.
+        for name in ('snow-memory', 'snow-media', 'snow-recording-model'):
+            dependencies = {dep['name'] for dep in packages[name]['dependencies']
+                            if dep['kind'] is None}
+            self.assertFalse(dependencies & {'bincode', 'serde'}, name)
+        audio = packages['snow-audio-recorder']
+        self.assertNotIn('snow-recording-model', {dep['name'] for dep in audio['dependencies']
+                                                  if dep['kind'] is None})
 
     def test_application_excludes_capture_compatibility_and_retains_recovery(self):
         # Match Cargo tree's host-platform scope below. Unfiltered metadata also

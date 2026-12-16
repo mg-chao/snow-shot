@@ -2,20 +2,19 @@
 
 use crate::backend::{self, MorphOp};
 use crate::color::local_foreground;
-use crate::error::Result;
 use crate::geometry::{Rect, union};
 use crate::grid::{Image, Mask};
 use crate::mask::split_gaps;
 use crate::mask::{cc, morphology, or, shrink, suppress};
 use crate::selection::merge_by;
 
-pub(crate) fn text_lines(bgr: &Image, bg: &Image, sup: &Mask) -> Result<(Vec<Rect>, Mask, i32)> {
+pub(crate) fn text_lines(bgr: &Image, bg: &Image, sup: &Mask) -> (Vec<Rect>, Mask, i32) {
     let (w, h) = (bgr.w, bgr.h);
     let bw = suppress(&local_foreground(bgr, bg, 20), sup);
-    let hline = morphology(&bw, MorphOp::Open, 80.max(w / 15), 1)?;
-    let vline = morphology(&bw, MorphOp::Open, 1, 80.max(h / 15))?;
+    let hline = morphology(&bw, MorphOp::Open, 80.max(w / 15), 1);
+    let vline = morphology(&bw, MorphOp::Open, 1, 80.max(h / 15));
     let bw = suppress(&bw, &or(&hline, &vline));
-    let (_, stats) = cc(&bw)?;
+    let (_, stats) = cc(&bw);
     let mut heights: Vec<_> = stats
         .iter()
         .filter(|c| {
@@ -43,8 +42,8 @@ pub(crate) fn text_lines(bgr: &Image, bg: &Image, sup: &Mask) -> Result<(Vec<Rec
         .max((0.85 * f64::from(char_h)).round_ties_even() as i32)
         .min(22.max((0.018 * f64::from(w)) as i32));
     let ky = 1.max((0.14 * f64::from(char_h)).round_ties_even() as i32);
-    let closed = morphology(&bw, MorphOp::Close, kx, ky)?;
-    let (_, stats) = cc(&closed)?;
+    let closed = morphology(&bw, MorphOp::Close, kx, ky);
+    let (_, stats) = cc(&closed);
     let mut words = Vec::new();
     for c in stats {
         let r = c.rect;
@@ -82,7 +81,7 @@ pub(crate) fn text_lines(bgr: &Image, bg: &Image, sup: &Mask) -> Result<(Vec<Rec
             }
         }
     }
-    Ok((out, bw, char_h))
+    (out, bw, char_h)
 }
 pub(crate) fn paragraphs(texts: &[Rect]) -> Vec<Rect> {
     let mut items = texts.to_vec();
@@ -140,7 +139,7 @@ pub(crate) fn split_surface_text(texts: &[Rect], surfaces: &[Rect], ink: &Mask) 
     }
     out
 }
-pub(crate) fn split_styled_lines(texts: &[Rect], bgr: &Image, ink: &Mask) -> Result<Vec<Rect>> {
+pub(crate) fn split_styled_lines(texts: &[Rect], bgr: &Image, ink: &Mask) -> Vec<Rect> {
     let mut out = Vec::new();
     for &r in texts {
         let mut votes = vec![0f32; r.w as usize];
@@ -158,14 +157,14 @@ pub(crate) fn split_styled_lines(texts: &[Rect], bgr: &Image, ink: &Mask) -> Res
             }
         }
         let kernel = 3.max((f64::from(r.h) * 0.6) as i32);
-        let v = backend::blur_row(&votes, kernel)?;
-        let t = backend::blur_row(&totals, kernel)?;
+        let v = backend::blur_row(&votes, kernel);
+        let t = backend::blur_row(&totals, kernel);
         let states: Vec<u8> = v
             .iter()
             .zip(&t)
             .map(|(v, t)| u8::from(*v > 1f32.max(*t * 0.65)))
             .collect();
-        let states = backend::median_row(&states, 5)?;
+        let states = backend::median_row(&states, 5);
         let mut runs = Vec::new();
         let mut start = 0;
         let mut state = states[0];
@@ -187,5 +186,5 @@ pub(crate) fn split_styled_lines(texts: &[Rect], bgr: &Image, ink: &Mask) -> Res
             out.push(r);
         }
     }
-    Ok(out)
+    out
 }

@@ -95,6 +95,11 @@ mod tests {
     use rayon::prelude::*;
     #[cfg(target_os = "macos")]
     use snow_core::qos::{ApplicationQos, apply_current_thread, initialize_application_qos};
+    #[cfg(target_os = "macos")]
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
     use std::thread;
 
     #[cfg(target_os = "macos")]
@@ -206,7 +211,7 @@ mod tests {
 
         let mut session = StitchSession::new(&SnowStitchConfig::default()).unwrap();
         let frame = Frame::new(1024, 256, PixelFormat::Rgba8, vec![0; 1024 * 256 * 4]);
-        let (outcome, _) = session.push_owned_frame(frame).unwrap();
+        let (outcome, _) = session.push_frame(frame.unwrap()).unwrap();
         assert!(matches!(outcome.event, SnowStitchFrameEvent::Initial));
         assert!(session.execution.pool.get().is_none());
         rayon::ThreadPoolBuilder::new()
@@ -231,22 +236,6 @@ mod tests {
             static EXIT: RefCell<Option<WorkerExit>> = const { RefCell::new(None) };
         }
 
-        fn push_frame(
-            session: *mut SnowStitchSessionImpl,
-            frame_pool: *mut SnowStitchFramePoolImpl,
-        ) {
-            let mut frame = unsafe { snow_stitch_frame_pool_acquire(frame_pool) };
-            assert!(!frame.is_null());
-            let buffer = unsafe { &mut *frame }.buffer.as_mut().unwrap();
-            buffer.as_mut_rgba_bytes().fill(0x7f);
-            let mut outcome: SnowStitchFrameOutcome = unsafe { std::mem::zeroed() };
-            assert_eq!(
-                unsafe { snow_stitch_session_push_owned(session, &mut frame, &mut outcome) },
-                1
-            );
-            assert!(frame.is_null());
-        }
-
         fn initialized_pool(session: &SnowStitchSessionImpl) -> &ThreadPool {
             session
                 .session
@@ -258,15 +247,14 @@ mod tests {
                 .unwrap()
         }
 
-        let frame_pool = snow_stitch_frame_pool_create(5, 5, 1);
         let config = SnowStitchConfig::default();
         let session = unsafe { snow_stitch_session_create(&config) };
-        assert!(!session.is_null() && !frame_pool.is_null());
+        assert!(!session.is_null());
         assert_eq!(unsafe { snow_stitch_session_reset(session) }, 1);
-        push_frame(session, frame_pool);
+        push_test_frame(session);
         assert!(unsafe { &*session }.session.execution.pool.get().is_none());
 
-        push_frame(session, frame_pool);
+        push_test_frame(session);
         let (sender, receiver) = mpsc::channel();
         let workers = initialized_pool(unsafe { &*session }).broadcast(|_| {
             let id = thread::current().id();
@@ -277,8 +265,8 @@ mod tests {
         assert!(!workers.is_empty());
 
         assert_eq!(unsafe { snow_stitch_session_reset(session) }, 1);
-        push_frame(session, frame_pool);
-        push_frame(session, frame_pool);
+        push_test_frame(session);
+        push_test_frame(session);
         let pool = initialized_pool(unsafe { &*session });
         assert_eq!(pool.broadcast(|_| thread::current().id()), workers);
         assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
@@ -291,15 +279,14 @@ mod tests {
 
         let next_session = unsafe { snow_stitch_session_create(&config) };
         assert!(!next_session.is_null());
-        push_frame(next_session, frame_pool);
-        push_frame(next_session, frame_pool);
+        push_test_frame(next_session);
+        push_test_frame(next_session);
         let pool = initialized_pool(unsafe { &*next_session });
         let next_workers = pool.broadcast(|_| thread::current().id());
         assert_eq!(next_workers.len(), exited.len());
         assert!(next_workers.iter().all(|id| !exited.contains(id)));
         unsafe {
             snow_stitch_session_destroy(next_session);
-            snow_stitch_frame_pool_destroy(frame_pool);
         }
     }
 
@@ -317,7 +304,7 @@ mod tests {
         let context = Box::into_raw(owner).cast();
         assert_eq!(
             unsafe {
-                snow_stitch_session_push_external_rgba(
+                snow_stitch_session_push_external_rgba_with_viewport(
                     session,
                     5,
                     5,
@@ -326,6 +313,7 @@ mod tests {
                     Some(release_observed_pixels),
                     context,
                     outcome,
+                    ptr::null_mut(),
                 )
             },
             1
@@ -336,19 +324,10 @@ mod tests {
     fn check_ffi_inputs(caller_qos: u32) {
         #[cfg(feature = "perf-instrumentation")]
         snow_stitch_images::perf::reset();
-        let frame_pool = snow_stitch_frame_pool_create(5, 5, 1);
         let config = SnowStitchConfig::default();
         let session = unsafe { snow_stitch_session_create(&config) };
-        assert!(!frame_pool.is_null() && !session.is_null());
-        let mut frame = unsafe { snow_stitch_frame_pool_acquire(frame_pool) };
-        let buffer = unsafe { &mut *frame }.buffer.as_mut().unwrap();
-        buffer.as_mut_rgba_bytes().fill(0x7f);
-        let mut outcome: SnowStitchFrameOutcome = unsafe { std::mem::zeroed() };
-        assert_eq!(
-            unsafe { snow_stitch_session_push_owned(session, &mut frame, &mut outcome) },
-            1
-        );
-        assert!(frame.is_null());
+        assert!(!session.is_null());
+        let mut outcome = push_test_frame(session);
         assert!(matches!(outcome.event, SnowStitchFrameEvent::Initial));
 
         let released = Arc::new(Mutex::new(Vec::new()));
@@ -374,7 +353,6 @@ mod tests {
         unsafe {
             snow_stitch_session_destroy(session);
             snow_stitch_snapshot_destroy(snapshot);
-            snow_stitch_frame_pool_destroy(frame_pool);
         }
         assert_eq!(released.lock().unwrap().last(), Some(&(caller_qos, false)));
         #[cfg(feature = "perf-instrumentation")]

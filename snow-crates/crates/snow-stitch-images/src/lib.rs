@@ -20,8 +20,12 @@ pub use error::StitchError;
 pub use estimator::VerticalMotionEstimator;
 pub use frame::{Frame, Geometry, PixelFormat};
 pub use state::{ViewportState, ViewportTransition};
-pub use stitcher::{StitchResult, Stitcher, stitch, stitch_files, stitch_iter};
-pub use tiled_canvas::{CANVAS_TILE_ROWS, CANVAS_TILE_SPAN, TiledCanvas, TiledCanvasSnapshot};
+pub use stitcher::Stitcher;
+#[cfg(test)]
+use stitcher::stitch;
+#[cfg(feature = "full-image-io")]
+pub use stitcher::{StitchResult, stitch_files, stitch_iter};
+pub use tiled_canvas::{CANVAS_TILE_SPAN, TiledCanvas, TiledCanvasSnapshot};
 pub use types::{
     CandidateDiagnostics, MotionDiagnostics, MotionEstimate, MotionEstimatorOptions, MotionOutcome,
     MotionStage, ReferenceMode, StitchAxis, StitchBranch, StitchOptions,

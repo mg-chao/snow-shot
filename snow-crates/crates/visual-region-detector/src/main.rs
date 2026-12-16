@@ -2,7 +2,7 @@ mod cli;
 
 use std::{env, error::Error, fs, path::Path, process::ExitCode};
 use visual_region_detector::{
-    BgrImage, backend_name, detect_regions, draw_regions, regions_to_jsonable, write_crops,
+    BgrImage, detect_regions, draw_regions, regions_to_jsonable, write_crops,
 };
 
 fn parent(path: &Path) -> Result<(), Box<dyn Error>> {
@@ -20,18 +20,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
         cli::Command::Version => {
-            #[cfg(feature = "opencv")]
             println!(
-                "visual-region-detector {} (backend {}; OpenCV {})",
-                env!("CARGO_PKG_VERSION"),
-                backend_name(),
-                visual_region_detector::opencv_backend::version()?
-            );
-            #[cfg(not(feature = "opencv"))]
-            println!(
-                "visual-region-detector {} (backend {})",
-                env!("CARGO_PKG_VERSION"),
-                backend_name()
+                "visual-region-detector {} (backend pure-rust)",
+                env!("CARGO_PKG_VERSION")
             );
             return Ok(());
         }
@@ -66,7 +57,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             ))
         });
         parent(&path)?;
-        draw_regions(&bgr, &regions, 2)?.to_rgb8().save(&path)?;
+        draw_regions(&bgr, &regions, 2).to_rgb8().save(&path)?;
         eprintln!("wrote {}", path.display());
     }
     println!("{text}");

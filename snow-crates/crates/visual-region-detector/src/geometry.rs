@@ -1,14 +1,13 @@
 //! Half-open pixel rectangles and geometric relationships.
 
-use serde::Serialize;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "file-io", derive(serde::Serialize))]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
-    #[serde(rename = "width")]
+    #[cfg_attr(feature = "file-io", serde(rename = "width"))]
     pub w: i32,
-    #[serde(rename = "height")]
+    #[cfg_attr(feature = "file-io", serde(rename = "height"))]
     pub h: i32,
 }
 impl Rect {

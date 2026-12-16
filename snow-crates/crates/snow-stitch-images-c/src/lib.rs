@@ -1,12 +1,9 @@
-use snow_memory::RasterBuffer;
 use std::cell::RefCell;
 use std::ffi::{CString, c_char, c_void};
 use std::mem::size_of;
 use std::ptr;
 use std::slice;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use snow_stitch_images::{
     Frame, MotionDiagnostics, MotionStage, PixelFormat, StitchAxis, StitchBranch, StitchDecision,
@@ -14,13 +11,6 @@ use snow_stitch_images::{
 };
 
 mod execution;
-
-// Snow Shot streams snapshots through Snow Image. Standalone clients retain
-// the native PNG exporter by default.
-#[cfg(feature = "png-export")]
-mod png_export;
-#[cfg(feature = "png-export")]
-pub use png_export::*;
 
 #[cfg(feature = "perf-instrumentation")]
 #[unsafe(no_mangle)]
@@ -68,151 +58,6 @@ mod perf_ffi_tests {
     }
 }
 const DEFAULT_MAX_OUTPUT_PIXELS: u64 = 3_840 * 2_160 * 512;
-
-#[derive(Clone, Copy)]
-struct FrameDimensions {
-    width: u32,
-    height: u32,
-}
-
-struct FramePoolInner {
-    dimensions: FrameDimensions,
-    length: usize,
-    capacity: usize,
-    active: AtomicUsize,
-    returned: Mutex<Vec<RasterBuffer>>,
-}
-
-struct RgbaFramePool {
-    inner: Arc<FramePoolInner>,
-}
-
-impl RgbaFramePool {
-    fn new(width: u32, height: u32, capacity: usize) -> Result<Self, StitchError> {
-        if width == 0 || height == 0 || capacity == 0 {
-            return Err(StitchError::InvalidOptions {
-                message: "frame-pool dimensions and capacity must be non-zero".to_owned(),
-            });
-        }
-        let length = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or(StitchError::Arithmetic {
-                operation: "calculating RGBA frame-pool buffer length",
-            })?;
-        Ok(Self {
-            inner: Arc::new(FramePoolInner {
-                dimensions: FrameDimensions { width, height },
-                length,
-                capacity,
-                active: AtomicUsize::new(0),
-                returned: Mutex::new(Vec::new()),
-            }),
-        })
-    }
-
-    fn acquire(&self) -> Result<RgbaFrameBuffer, StitchError> {
-        self.acquire_with_clear(true)
-    }
-
-    fn acquire_for_overwrite(&self) -> Result<RgbaFrameBuffer, StitchError> {
-        self.acquire_with_clear(false)
-    }
-
-    fn acquire_with_clear(&self, clear_pixels: bool) -> Result<RgbaFrameBuffer, StitchError> {
-        let mut active = self.inner.active.load(Ordering::Acquire);
-        loop {
-            if active >= self.inner.capacity {
-                return Err(StitchError::InvalidFrame {
-                    message: format!(
-                        "RGBA frame pool is exhausted (capacity {})",
-                        self.inner.capacity
-                    ),
-                });
-            }
-            match self.inner.active.compare_exchange_weak(
-                active,
-                active + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(next) => active = next,
-            }
-        }
-        let data = self
-            .inner
-            .returned
-            .lock()
-            .expect("frame pool mutex poisoned")
-            .pop()
-            .unwrap_or_else(|| RasterBuffer::zeroed(self.inner.length));
-        let mut data = data;
-        if data.len() != self.inner.length {
-            data.resize_for_overwrite(self.inner.length);
-        }
-        if clear_pixels {
-            data.fill(0);
-        }
-        Ok(RgbaFrameBuffer {
-            dimensions: self.inner.dimensions,
-            data: Some(data),
-            pool: Arc::clone(&self.inner),
-        })
-    }
-}
-
-struct RgbaFrameBuffer {
-    dimensions: FrameDimensions,
-    data: Option<RasterBuffer>,
-    pool: Arc<FramePoolInner>,
-}
-
-impl RgbaFrameBuffer {
-    fn dimensions(&self) -> FrameDimensions {
-        self.dimensions
-    }
-
-    fn as_mut_rgba_bytes(&mut self) -> &mut [u8] {
-        self.data
-            .as_mut()
-            .expect("live RGBA frame buffer owns its pixels")
-    }
-
-    fn freeze(mut self) -> Result<Frame, StitchError> {
-        let _perf =
-            snow_stitch_images::perf::Scope::new(snow_stitch_images::perf::Stage::FrameFreeze);
-        let data = self
-            .data
-            .take()
-            .expect("live RGBA frame buffer owns its pixels");
-        let result = Frame::from_buffer(
-            self.dimensions.width,
-            self.dimensions.height,
-            PixelFormat::Rgba8,
-            data.clone(),
-        );
-        self.pool
-            .returned
-            .lock()
-            .expect("frame pool mutex poisoned")
-            .push(data);
-        result
-    }
-}
-
-impl Drop for RgbaFrameBuffer {
-    fn drop(&mut self) {
-        if let Some(data) = self.data.take() {
-            self.pool
-                .returned
-                .lock()
-                .expect("frame pool mutex poisoned")
-                .push(data);
-        }
-        self.pool.active.fetch_sub(1, Ordering::AcqRel);
-    }
-}
 
 struct ExternalRgbaPixels {
     bytes: *const u8,
@@ -328,19 +173,14 @@ impl StitchSession {
         self.stitcher.reset();
     }
 
-    fn push_owned_frame(
-        &mut self,
-        frame: Result<Frame, StitchError>,
-    ) -> Result<(SnowStitchFrameOutcome, u32), StitchError> {
-        let frame = frame?;
+    fn push_frame(&mut self, frame: Frame) -> Result<(SnowStitchFrameOutcome, u32), StitchError> {
         let initial = self.stitcher.input_count() == 0;
         // The seed frame only initializes the canvas. Start workers when
         // motion estimation can first use them.
         let decision = if initial {
-            self.stitcher.push_streaming(frame)?
+            self.stitcher.push(frame)?
         } else {
-            self.execution
-                .install(|| self.stitcher.push_streaming(frame))??
+            self.execution.install(|| self.stitcher.push(frame))??
         };
         let (width, height) = self
             .stitcher
@@ -487,14 +327,6 @@ fn match_metrics(
     }
 }
 
-pub struct SnowStitchFramePoolImpl {
-    pool: RgbaFramePool,
-}
-
-pub struct SnowStitchFrameBufferImpl {
-    buffer: Option<RgbaFrameBuffer>,
-}
-
 pub struct SnowStitchSessionImpl {
     session: StitchSession,
 }
@@ -568,15 +400,6 @@ pub struct SnowStitchMatchMetrics {
 }
 
 #[repr(C)]
-pub struct SnowStitchMutableImageInfo {
-    width: u32,
-    height: u32,
-    stride_bytes: u32,
-    rgba_bytes: *mut u8,
-    rgba_len: usize,
-}
-
-#[repr(C)]
 pub struct SnowStitchImageInfo {
     width: u32,
     height: u32,
@@ -595,47 +418,6 @@ pub struct SnowStitchFrameOutcome {
     output_height: u32,
     delta_top: u32,
     delta_rows: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub enum SnowStitchPngCompression {
-    Fast = 0,
-    Balanced = 1,
-    Best = 2,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub enum SnowStitchExportStage {
-    Preparing = 0,
-    Encoding = 1,
-    Committing = 2,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SnowStitchExportStatus {
-    Running = 0,
-    Complete = 1,
-    Failed = 2,
-    Canceled = 3,
-}
-
-#[repr(C)]
-pub struct SnowStitchPngExportConfig {
-    output_path_utf8: *const c_char,
-    compression: SnowStitchPngCompression,
-    overwrite: u8,
-    reserved: [u8; 31],
-}
-
-#[repr(C)]
-pub struct SnowStitchExportProgress {
-    stage: SnowStitchExportStage,
-    rows_written: u32,
-    total_rows: u32,
-    percent: f32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -679,127 +461,6 @@ fn set_last_push_error(error: StitchError) {
 
 fn clear_last_error() {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = (CString::default(), SnowStitchErrorKind::Other));
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn snow_stitch_frame_pool_create(
-    width: u32,
-    height: u32,
-    capacity: usize,
-) -> *mut SnowStitchFramePoolImpl {
-    match RgbaFramePool::new(width, height, capacity) {
-        Ok(pool) => {
-            clear_last_error();
-            Box::into_raw(Box::new(SnowStitchFramePoolImpl { pool }))
-        }
-        Err(error) => {
-            set_last_error(error);
-            ptr::null_mut()
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-/// `pool` must be null or a live handle returned by `snow_stitch_frame_pool_create`
-/// that has not already been destroyed.
-pub unsafe extern "C" fn snow_stitch_frame_pool_destroy(pool: *mut SnowStitchFramePoolImpl) {
-    if !pool.is_null() {
-        drop(unsafe { Box::from_raw(pool) });
-    }
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-/// `pool` must be null or point to a live frame pool for the duration of this call.
-pub unsafe extern "C" fn snow_stitch_frame_pool_acquire(
-    pool: *mut SnowStitchFramePoolImpl,
-) -> *mut SnowStitchFrameBufferImpl {
-    unsafe { acquire_frame_buffer(pool, false) }
-}
-
-#[unsafe(no_mangle)]
-/// Acquire initialized pixels without clearing previously returned storage.
-/// The caller must overwrite every packed RGBA byte before submitting the frame.
-///
-/// # Safety
-/// `pool` must be null or point to a live frame pool for the duration of this call.
-pub unsafe extern "C" fn snow_stitch_frame_pool_acquire_for_overwrite(
-    pool: *mut SnowStitchFramePoolImpl,
-) -> *mut SnowStitchFrameBufferImpl {
-    unsafe { acquire_frame_buffer(pool, true) }
-}
-
-unsafe fn acquire_frame_buffer(
-    pool: *mut SnowStitchFramePoolImpl,
-    overwrite: bool,
-) -> *mut SnowStitchFrameBufferImpl {
-    let Some(pool) = (unsafe { pool.as_ref() }) else {
-        set_last_error("RGBA frame pool is null");
-        return ptr::null_mut();
-    };
-    let result = if overwrite {
-        pool.pool.acquire_for_overwrite()
-    } else {
-        pool.pool.acquire()
-    };
-    match result {
-        Ok(buffer) => {
-            clear_last_error();
-            Box::into_raw(Box::new(SnowStitchFrameBufferImpl {
-                buffer: Some(buffer),
-            }))
-        }
-        Err(error) => {
-            set_last_error(error);
-            ptr::null_mut()
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-/// `frame` must be a live, exclusively accessed frame handle and `out_info`
-/// must point to writable storage for one `SnowStitchMutableImageInfo`.
-pub unsafe extern "C" fn snow_stitch_frame_buffer_info(
-    frame: *mut SnowStitchFrameBufferImpl,
-    out_info: *mut SnowStitchMutableImageInfo,
-) -> u8 {
-    if out_info.is_null() {
-        set_last_error("mutable image info is null");
-        return 0;
-    }
-    let Some(frame) = (unsafe { frame.as_mut() }) else {
-        set_last_error("RGBA frame buffer is null");
-        return 0;
-    };
-    let Some(buffer) = frame.buffer.as_mut() else {
-        set_last_error("RGBA frame buffer was already consumed");
-        return 0;
-    };
-    let dimensions = buffer.dimensions();
-    let bytes = buffer.as_mut_rgba_bytes();
-    unsafe {
-        *out_info = SnowStitchMutableImageInfo {
-            width: dimensions.width,
-            height: dimensions.height,
-            stride_bytes: dimensions.width * 4,
-            rgba_bytes: bytes.as_mut_ptr(),
-            rgba_len: bytes.len(),
-        };
-    }
-    clear_last_error();
-    1
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-/// `frame` must be null or a live handle returned by this library that has not
-/// been consumed or previously destroyed.
-pub unsafe extern "C" fn snow_stitch_frame_buffer_destroy(frame: *mut SnowStitchFrameBufferImpl) {
-    if !frame.is_null() {
-        drop(unsafe { Box::from_raw(frame) });
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -866,83 +527,12 @@ pub unsafe extern "C" fn snow_stitch_session_reset(session: *mut SnowStitchSessi
 
 #[unsafe(no_mangle)]
 /// # Safety
-/// `session` must be live and exclusively accessed. `inout_frame` must point
-/// to a live frame-handle slot and `out_outcome` must be writable. The frame
-/// handle is consumed and the caller's slot is nulled even when stitching fails.
-pub unsafe extern "C" fn snow_stitch_session_push_owned(
-    session: *mut SnowStitchSessionImpl,
-    inout_frame: *mut *mut SnowStitchFrameBufferImpl,
-    out_outcome: *mut SnowStitchFrameOutcome,
-) -> u8 {
-    if inout_frame.is_null() || out_outcome.is_null() {
-        set_last_error("owned frame pointer and outcome must be non-null");
-        return 0;
-    }
-    let frame_ptr = unsafe { *inout_frame };
-    unsafe { *inout_frame = ptr::null_mut() };
-    if frame_ptr.is_null() {
-        set_last_error("owned frame is null");
-        return 0;
-    }
-    let mut frame = unsafe { Box::from_raw(frame_ptr) };
-    let Some(buffer) = frame.buffer.take() else {
-        set_last_error("owned frame was already consumed");
-        return 0;
-    };
-    let Some(session) = (unsafe { session.as_mut() }) else {
-        set_last_error("stitch session is null");
-        return 0;
-    };
-
-    match session.session.push_owned_frame(buffer.freeze()) {
-        Ok((outcome, _)) => {
-            unsafe { *out_outcome = outcome };
-            clear_last_error();
-            1
-        }
-        Err(error) => {
-            set_last_push_error(error);
-            0
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
 /// `session` must be live and exclusively accessed, and `out_outcome` writable
 /// when non-null. `rgba_bytes` must describe `rgba_len` initialized, immutable
 /// bytes that remain valid until `release(context)` runs. The callback must be
 /// callable on any thread. A non-null callback transfers the context even when
 /// validation or stitching fails, and is called exactly once after the last lease.
-pub unsafe extern "C" fn snow_stitch_session_push_external_rgba(
-    session: *mut SnowStitchSessionImpl,
-    width: u32,
-    height: u32,
-    rgba_bytes: *const u8,
-    rgba_len: usize,
-    release: Option<unsafe extern "C" fn(*mut c_void)>,
-    context: *mut c_void,
-    out_outcome: *mut SnowStitchFrameOutcome,
-) -> u8 {
-    unsafe {
-        snow_stitch_session_push_external_rgba_with_viewport(
-            session,
-            width,
-            height,
-            rgba_bytes,
-            rgba_len,
-            release,
-            context,
-            out_outcome,
-            ptr::null_mut(),
-        )
-    }
-}
-
-/// # Safety
-/// Same contract as [snow_stitch_session_push_external_rgba]. When non-null,
-/// `out_viewport_start` must be writable and disjoint from `out_outcome`.
-#[unsafe(no_mangle)]
+/// When non-null, `out_viewport_start` must be writable and disjoint from `out_outcome`.
 pub unsafe extern "C" fn snow_stitch_session_push_external_rgba_with_viewport(
     session: *mut SnowStitchSessionImpl,
     width: u32,
@@ -984,7 +574,7 @@ pub unsafe extern "C" fn snow_stitch_session_push_external_rgba_with_viewport(
     };
     let frame = Frame::from_shared_buffer(width, height, PixelFormat::Rgba8, pixels);
     preparation.finish();
-    match session.session.push_owned_frame(frame) {
+    match frame.and_then(|frame| session.session.push_frame(frame)) {
         Ok((outcome, viewport_start)) => {
             unsafe {
                 *out_outcome = outcome;
@@ -1215,8 +805,35 @@ pub extern "C" fn snow_stitch_last_error_kind() -> SnowStitchErrorKind {
 }
 
 #[cfg(test)]
+fn push_test_frame(session: *mut SnowStitchSessionImpl) -> SnowStitchFrameOutcome {
+    static PIXELS: [u8; 100] = [0x7f; 100];
+    unsafe extern "C" fn release_static_pixels(_: *mut c_void) {}
+    let mut outcome = std::mem::MaybeUninit::uninit();
+    let mut viewport = u32::MAX;
+    assert_eq!(
+        unsafe {
+            snow_stitch_session_push_external_rgba_with_viewport(
+                session,
+                5,
+                5,
+                PIXELS.as_ptr(),
+                PIXELS.len(),
+                Some(release_static_pixels),
+                ptr::null_mut(),
+                outcome.as_mut_ptr(),
+                &mut viewport,
+            )
+        },
+        1
+    );
+    assert_eq!(viewport, 0);
+    unsafe { outcome.assume_init() }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn scene_cuts_do_not_report_fixed_content_classification() {
@@ -1266,7 +883,7 @@ mod tests {
                 PixelFormat::Rgba8,
                 vec![0x5a; (width * height * 4) as usize],
             );
-            let (outcome, viewport_start) = session.push_owned_frame(frame).unwrap();
+            let (outcome, viewport_start) = session.push_frame(frame.unwrap()).unwrap();
             assert_eq!(viewport_start, 0);
             assert_eq!(outcome.output_width, width);
             assert_eq!(outcome.output_height, height);
@@ -1354,7 +971,7 @@ mod tests {
             let (duplicate, duplicate_context) = external_test_pixels(&released);
             assert_eq!(
                 unsafe {
-                    snow_stitch_session_push_external_rgba(
+                    snow_stitch_session_push_external_rgba_with_viewport(
                         session,
                         5,
                         5,
@@ -1363,6 +980,7 @@ mod tests {
                         Some(release_test_pixels),
                         duplicate_context,
                         &mut outcome,
+                        ptr::null_mut(),
                     )
                 },
                 1
@@ -1397,7 +1015,7 @@ mod tests {
             let (bytes, context) = external_test_pixels(&released);
             let mut outcome: SnowStitchFrameOutcome = unsafe { std::mem::zeroed() };
             let status = unsafe {
-                snow_stitch_session_push_external_rgba(
+                snow_stitch_session_push_external_rgba_with_viewport(
                     if case == 0 { ptr::null_mut() } else { session },
                     if case == 1 {
                         4
@@ -1428,6 +1046,7 @@ mod tests {
                     } else {
                         &mut outcome
                     },
+                    ptr::null_mut(),
                 )
             };
             assert_eq!(status, 0);
@@ -1460,39 +1079,11 @@ mod tests {
     }
 
     #[test]
-    fn owned_frame_is_consumed_and_snapshot_survives_session() {
-        let pool = snow_stitch_frame_pool_create(5, 5, 2);
+    fn snapshot_rows_and_scaled_image_survive_session() {
         let config = SnowStitchConfig::default();
         let session = unsafe { snow_stitch_session_create(&config) };
-        assert!(!pool.is_null() && !session.is_null());
-        let mut frame = unsafe { snow_stitch_frame_pool_acquire(pool) };
-        let mut info = SnowStitchMutableImageInfo {
-            width: 0,
-            height: 0,
-            stride_bytes: 0,
-            rgba_bytes: ptr::null_mut(),
-            rgba_len: 0,
-        };
-        assert_eq!(
-            unsafe { snow_stitch_frame_buffer_info(frame, &mut info) },
-            1
-        );
-        unsafe { slice::from_raw_parts_mut(info.rgba_bytes, info.rgba_len).fill(0x7f) };
-        let mut outcome = SnowStitchFrameOutcome {
-            event: SnowStitchFrameEvent::Unmatched,
-            unmatched_reason: SnowStitchUnmatchedReason::None,
-            metrics: SnowStitchMatchMetrics::default(),
-            added_rows: 0,
-            output_width: 0,
-            output_height: 0,
-            delta_top: 0,
-            delta_rows: 0,
-        };
-        assert_eq!(
-            unsafe { snow_stitch_session_push_owned(session, &mut frame, &mut outcome) },
-            1
-        );
-        assert!(frame.is_null());
+        assert!(!session.is_null());
+        push_test_frame(session);
         let snapshot = unsafe { snow_stitch_session_snapshot_axis(session, 0, 5) };
         assert!(!snapshot.is_null());
         let slice = unsafe { snow_stitch_session_snapshot_axis(session, 0, 1) };
@@ -1541,111 +1132,6 @@ mod tests {
             snow_stitch_owned_image_destroy(image);
             snow_stitch_snapshot_destroy(slice);
             snow_stitch_snapshot_destroy(snapshot);
-            snow_stitch_frame_pool_destroy(pool);
         }
-    }
-
-    #[test]
-    fn large_pool_freeze_preserves_pixels_and_recycles_mapped_storage() {
-        let pool = RgbaFramePool::new(1024, 256, 1).unwrap();
-        let mut buffer = pool.acquire().unwrap();
-        let pointer = buffer.as_mut_rgba_bytes().as_ptr();
-        buffer.as_mut_rgba_bytes().fill(0x5a);
-        let frame = buffer.freeze().unwrap();
-        assert_ne!(frame.pixels().as_ptr(), pointer);
-        assert!(frame.pixels().iter().all(|&byte| byte == 0x5a));
-        let mut reused = pool.acquire().unwrap();
-        assert_eq!(reused.as_mut_rgba_bytes().as_ptr(), pointer);
-        assert!(reused.as_mut_rgba_bytes().iter().all(|&byte| byte == 0));
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        {
-            assert!(reused.data.as_ref().unwrap().is_page_backed());
-            assert!(frame.into_buffer().is_page_backed());
-        }
-    }
-
-    #[test]
-    fn overwrite_pool_reuses_initialized_pixels_without_changing_frozen_frames() {
-        for (width, height) in [(8, 16), (1024, 256)] {
-            let pool = RgbaFramePool::new(width, height, 1).unwrap();
-            let mut buffer = pool.acquire_for_overwrite().unwrap();
-            assert!(buffer.as_mut_rgba_bytes().iter().all(|&byte| byte == 0));
-            let pointer = buffer.as_mut_rgba_bytes().as_ptr();
-            buffer.as_mut_rgba_bytes().fill(0x5a);
-            let frame = buffer.freeze().unwrap();
-
-            let mut reused = pool.acquire_for_overwrite().unwrap();
-            assert_eq!(reused.as_mut_rgba_bytes().as_ptr(), pointer);
-            assert!(reused.as_mut_rgba_bytes().iter().all(|&byte| byte == 0x5a));
-            reused.as_mut_rgba_bytes().fill(0x7f);
-            assert!(frame.pixels().iter().all(|&byte| byte == 0x5a));
-            drop(reused);
-
-            let mut cleared = pool.acquire().unwrap();
-            assert_eq!(cleared.as_mut_rgba_bytes().as_ptr(), pointer);
-            assert!(cleared.as_mut_rgba_bytes().iter().all(|&byte| byte == 0));
-        }
-    }
-
-    #[test]
-    fn overwrite_pool_bounds_and_lifetime_survive_failed_freeze() {
-        assert!(RgbaFramePool::new(0, 4, 1).is_err());
-        assert!(RgbaFramePool::new(4, 4, 0).is_err());
-        let pool = RgbaFramePool::new(4, 4, 1).unwrap();
-        let mut buffer = pool.acquire_for_overwrite().unwrap();
-        assert!(pool.acquire().is_err());
-        assert!(pool.acquire_for_overwrite().is_err());
-        assert_eq!(pool.inner.active.load(Ordering::Acquire), 1);
-        // A failed submission must return the slot and leave initialized storage reusable.
-        buffer.data.as_mut().unwrap().truncate(3);
-        assert!(buffer.freeze().is_err());
-        assert_eq!(pool.inner.active.load(Ordering::Acquire), 0);
-        let mut buffer = pool.acquire_for_overwrite().unwrap();
-        assert_eq!(buffer.as_mut_rgba_bytes().len(), 4 * 4 * 4);
-        assert!(buffer.as_mut_rgba_bytes().iter().all(|&byte| byte == 0));
-
-        let owner = Arc::downgrade(&pool.inner);
-        drop(pool);
-        assert!(owner.upgrade().is_some());
-        buffer.as_mut_rgba_bytes().fill(0x5a);
-        drop(buffer);
-        assert!(
-            owner.upgrade().is_none(),
-            "the last buffer must release the pool"
-        );
-    }
-
-    #[test]
-    fn overwrite_acquisition_ffi_validates_handles_and_retains_pool_until_buffer_drop() {
-        assert!(unsafe { snow_stitch_frame_pool_acquire_for_overwrite(ptr::null_mut()) }.is_null());
-        let pool = snow_stitch_frame_pool_create(4, 4, 1);
-        assert!(!pool.is_null());
-        let frame = unsafe { snow_stitch_frame_pool_acquire_for_overwrite(pool) };
-        assert!(!frame.is_null());
-        assert!(unsafe { snow_stitch_frame_pool_acquire_for_overwrite(pool) }.is_null());
-        let mut info = SnowStitchMutableImageInfo {
-            width: 0,
-            height: 0,
-            stride_bytes: 0,
-            rgba_bytes: ptr::null_mut(),
-            rgba_len: 0,
-        };
-        assert_eq!(
-            unsafe { snow_stitch_frame_buffer_info(frame, ptr::null_mut()) },
-            0
-        );
-        assert_eq!(
-            unsafe { snow_stitch_frame_buffer_info(frame, &mut info) },
-            1
-        );
-        assert_eq!(
-            (info.width, info.height, info.stride_bytes, info.rgba_len),
-            (4, 4, 16, 64)
-        );
-        unsafe { snow_stitch_frame_pool_destroy(pool) };
-        let pixels = unsafe { slice::from_raw_parts_mut(info.rgba_bytes, info.rgba_len) };
-        assert!(pixels.iter().all(|&byte| byte == 0));
-        pixels.fill(0x7f);
-        unsafe { snow_stitch_frame_buffer_destroy(frame) };
     }
 }

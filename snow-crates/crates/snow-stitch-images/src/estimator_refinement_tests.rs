@@ -213,13 +213,10 @@ fn streaming_decisions_track_committed_motion_without_history() {
         })
         .unwrap();
         let seed = || document(axis, 40, 256);
-        assert!(stitcher.push_streaming(seed()).unwrap().is_none());
+        assert!(stitcher.push(seed()).unwrap().is_none());
         // Append, reverse within the canvas, duplicate, prepend, then revisit the seed.
         for (scroll, position) in [(120, 80), (80, 40), (80, 40), (0, 0), (40, 40)] {
-            let decision = stitcher
-                .push_streaming(document(axis, scroll, 256))
-                .unwrap()
-                .unwrap();
+            let decision = stitcher.push(document(axis, scroll, 256)).unwrap().unwrap();
             assert_eq!(
                 decision.after.viewport_position, position,
                 "{axis:?} at {scroll}"
@@ -229,11 +226,11 @@ fn streaming_decisions_track_committed_motion_without_history() {
         assert_eq!(axis.primary_extent(width, height), 376);
         let mut blank = seed();
         blank.pixels_mut().fill(128);
-        let unmatched = stitcher.push_streaming(blank).unwrap().unwrap();
+        let unmatched = stitcher.push(blank).unwrap().unwrap();
         assert_eq!(unmatched.after.viewport_position, 40);
-        assert!(stitcher.decisions().is_empty());
+        assert_eq!(stitcher.input_count(), 7);
         stitcher.reset();
-        assert!(stitcher.push_streaming(seed()).unwrap().is_none());
+        assert!(stitcher.push(seed()).unwrap().is_none());
     }
 }
 
@@ -242,7 +239,6 @@ fn refinement_keeps_reference_coordinates_after_rejection_and_reverse_scroll() {
     for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
         let options = crate::StitchOptions {
             axis,
-            record_decisions: true,
             ..Default::default()
         };
         let first = document(axis, 0, 256);
@@ -272,6 +268,6 @@ fn refinement_keeps_reference_coordinates_after_rejection_and_reverse_scroll() {
             );
             assert_eq!(decision.after.viewport_position, i64::from(scroll));
         }
-        assert_eq!(stitcher.finish().unwrap().image, document(axis, 0, 336));
+        assert_eq!(stitcher.finish().unwrap(), document(axis, 0, 336));
     }
 }

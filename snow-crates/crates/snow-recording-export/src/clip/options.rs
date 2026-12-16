@@ -112,7 +112,7 @@ impl ClipExportTarget {
         };
         config.video = self.video;
         config.codec = self.codec;
-        config.prefer_hardware_h264 = self.hardware;
+        config.prefer_hardware_encoder = self.hardware;
         config.execution_mode = if self.hardware {
             ExportExecutionMode::HardwarePreferred
         } else {
@@ -333,7 +333,7 @@ impl ClipExportPlan {
         }
         let previous = self.presets();
         let request = other.presets();
-        previous.same_output(request, self.config.prefer_hardware_h264)
+        previous.same_output(request, self.config.prefer_hardware_encoder)
             || applied.is_some_and(|encoder| encoder.matches_request(previous, request))
     }
 
@@ -369,7 +369,7 @@ fn same_encoding(a: &StreamingEncoderConfig, b: &StreamingEncoderConfig) -> bool
     a.codec == b.codec
         && a.video.quality == b.video.quality
         && (a.format == ExportFormat::Mp4 || a.video.speed == b.video.speed)
-        && a.prefer_hardware_h264 == b.prefer_hardware_h264
+        && a.prefer_hardware_encoder == b.prefer_hardware_encoder
         && a.execution_mode == b.execution_mode
         && a.software_h264_priority == b.software_h264_priority
         && a.encode_threads == b.encode_threads

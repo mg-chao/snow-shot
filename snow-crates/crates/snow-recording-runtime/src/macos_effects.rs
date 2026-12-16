@@ -285,7 +285,7 @@ impl Effects {
         transform: DesktopTransform,
         destination: PixelRect,
         through: Duration,
-    ) -> Result<Option<String>> {
+    ) -> Result<bool> {
         let now = through.as_millis() as u64;
         let geometry = (transform, destination);
         if self.last_geometry != Some(geometry) {
@@ -296,7 +296,7 @@ impl Effects {
                     transform.source,
                     destination,
                 )
-                .map_err(|error| ScreenRecorderError::InvalidConfig(error.to_string()))?;
+                .map_err(ScreenRecorderError::InvalidConfig)?;
                 self.input_effects.reproject_pointer(reproject, reproject);
             }
             if self.mouse_positions.is_some() {
@@ -328,9 +328,8 @@ impl Effects {
             .input
             .as_ref()
             .map_or(InputStatus::Active, InputObserver::status);
-        let interruption = (status != self.status || generation != self.generation)
-            .then(|| format!("input observation: {status:?}; generation {generation}"));
-        if interruption.is_some() {
+        let interruption = status != self.status || generation != self.generation;
+        if interruption {
             self.reset(now);
         }
         self.generation = generation;
@@ -660,7 +659,7 @@ mod tests {
         let interruption = effects
             .draw(&clock, moved, destination, Duration::from_millis(634))
             .unwrap();
-        assert!(interruption.is_none());
+        assert!(!interruption);
         assert!(effects.held_buttons[0]);
         let click = effects.input_effects.clicks.front().unwrap();
         assert_eq!((click.timestamp_ms, click.x, click.y), (600, 50, 64));

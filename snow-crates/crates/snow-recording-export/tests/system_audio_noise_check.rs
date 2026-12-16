@@ -197,7 +197,7 @@ fn record_wav(source: &WavAudio, sample_rate_hz: u32, path: &Path) -> StreamingE
         height: 16,
         fps: VIDEO_FPS,
         codec: VideoCodec::H264,
-        prefer_hardware_h264: false,
+        prefer_hardware_encoder: false,
         execution_mode: ExportExecutionMode::SoftwareOnly,
         software_h264_priority: SoftwareH264Priority::X264First,
         video: VideoEncodeConfig::default(),
