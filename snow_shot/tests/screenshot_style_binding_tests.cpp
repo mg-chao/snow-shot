@@ -5,6 +5,7 @@
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_draw_qt/snow_canvas_runtime.h"
+#include "test_require.h"
 #include <QKeyEvent>
 #include <QInputMethodEvent>
 #include "widgets/button.h"
@@ -29,19 +30,13 @@
 #include <QToolButton>
 #include <limits>
 #include <memory>
-#include <cstdlib>
-#include <iostream>
 
 void runScreenshotSelectedFilterStyleTests();
 
 namespace {
 using namespace snow_shot::presentation;
-void require(bool condition, const char* message) {
-    if (!condition) {
-        std::cerr << message << std::endl;
-        std::exit(1);
-    }
-}
+using snow_shot::tests::require;
+
 ScreenshotToolPalette::Options options() {
     ScreenshotToolPalette::Options result;
     result.showTextTool = true;

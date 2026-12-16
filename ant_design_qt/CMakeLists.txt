@@ -83,6 +83,7 @@ file(GLOB ADQT_THEME_SOURCES CONFIGURE_DEPENDS
 list(REMOVE_ITEM ADQT_WIDGET_SOURCES ${ADQT_THEME_SOURCES})
 add_library(ant_design_qt_theme STATIC ${ADQT_THEME_SOURCES})
 add_library(adqt::theme ALIAS ant_design_qt_theme)
+target_compile_features(ant_design_qt_theme PUBLIC cxx_std_20)
 snow_apply_release_options(ant_design_qt_theme)
 target_include_directories(ant_design_qt_theme SYSTEM PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/packages/ant_design_qt/src")

@@ -3,6 +3,7 @@
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "../src/presentation/tools/screenshottoolpalettebuttons.h"
+#include "test_require.h"
 
 #include "widgets/button.h"
 #include "widgets/color_picker.h"
@@ -32,12 +33,7 @@ using Style = ScreenshotTextAnnotationStyle;
 using adqt::widgets::AdButton;
 using adqt::widgets::AdPopover;
 
-void require(bool condition, const char* message) {
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using snow_shot::tests::require;
 
 AdPopover* popover(Toolbar& toolbar, const char* contentName) {
     for (auto* candidate : toolbar.findChildren<AdPopover*>()) {

@@ -1,5 +1,6 @@
 #include "checkbox_style.h"
 
+#include "control_scale.h"
 #include "theme/theme.h"
 #include "theme/theme_color_utils.h"
 
@@ -82,8 +83,12 @@ CheckboxVisualStyle resolveCheckboxVisualStyle(const CheckboxStyleInput& input,
   style.metrics.wrapperMarginInlineEnd = std::max(0, qRound(map.sizeXS));
   style.metrics.font = input.baseFont;
   style.metrics.font.setPixelSize(std::max(12, qRound(map.fontSize)));
-  style.metrics.textLineHeight =
-      std::max(style.metrics.checkboxSize, qRound(style.metrics.font.pixelSize() * map.lineHeight));
+  if (const auto scale = input.componentTokens.metrics.labelFontScale) {
+    style.metrics.font =
+        scaleControlFont(style.metrics.font, AdControlScaleContext::normalizeScale(*scale));
+  }
+  // sizeHint() also accounts for the final, possibly overridden indicator size.
+  style.metrics.textLineHeight = qRound(style.metrics.font.pixelSize() * map.lineHeight);
   style.metrics.focusOutlineColor =
       validColor(map.colorPrimaryBorder, QColor(QStringLiteral("#91caff")));
   style.metrics.focusOutlineWidth = std::max<qreal>(1.0, map.lineWidth * 3.0);

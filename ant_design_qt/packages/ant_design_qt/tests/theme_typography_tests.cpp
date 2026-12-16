@@ -1,5 +1,6 @@
 #include "theme/theme_manager.h"
 #include "theme/theme_types.h"
+#include "widgets/checkbox.h"
 
 #include <QApplication>
 #include <QFont>
@@ -60,6 +61,18 @@ int main(int argc, char** argv) {
   // font renders smooth outlines at fractional device scale factors.
   requireSmoothOutlines(QApplication::font(),
                         "the themed application font must render unhinted outlines");
+  {
+    adqt::widgets::AdCheckbox checkbox;
+    const auto original = checkbox.sizeHint();
+    auto tokens = checkbox.componentTokens();
+    tokens.metrics.labelFontScale = 1.5;
+    checkbox.setComponentTokens(tokens);
+    require(checkbox.sizeHint().height() > original.height(),
+            "scaling the checkbox font alone must update its line height");
+    checkbox.resetComponentTokens();
+    require(checkbox.sizeHint() == original,
+            "removing the font scale must restore the theme metrics");
+  }
   for (const char* popupClass : {"QTipLabel", "QMessageBox", "QMenu"}) {
     requireSmoothOutlines(QApplication::font(popupClass),
                           "popup class fonts must render unhinted outlines");

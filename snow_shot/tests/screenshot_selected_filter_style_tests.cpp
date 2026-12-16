@@ -3,6 +3,7 @@
 #include "snow_shot/presentation/screenshottoolpalette.h"
 #include "snow_draw_qt/snow_canvas_runtime.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
+#include "test_require.h"
 #include "widgets/button.h"
 #include "widgets/select.h"
 
@@ -12,18 +13,11 @@
 #include <QJsonObject>
 #include <QMouseEvent>
 #include <QScopeGuard>
-#include <cstdlib>
-#include <iostream>
 
 namespace {
 using namespace snow_shot::presentation;
 
-void require(bool condition, const char* message) {
-    if (!condition) {
-        std::cerr << message << std::endl;
-        std::exit(1);
-    }
-}
+using snow_shot::tests::require;
 
 void mouse(SnowCanvasWidget& canvas, QEvent::Type type, QPointF point,
            Qt::MouseButton button = Qt::LeftButton,
