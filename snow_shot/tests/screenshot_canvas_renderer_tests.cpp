@@ -7394,8 +7394,8 @@ void scrollingThumbnailHasAnIndependentInputWindow() {
 
     QImage preview(128, 384, QImage::Format_RGBA8888);
     preview.fill(QColor(30, 90, 180));
-    overlay.updateScrollingThumbnail(preview, QSize(100, 300),
-                                     ScreenshotScrollingStitchChange::Initial, {0, 300});
+    overlay.updateScrollingThumbnail({QSize(100, 300), 0, ScreenshotScrollingPreviewPatch{preview}},
+                                     {0, 300});
     QApplication::processEvents();
 
     require(overlay.scrollingThumbnailTrim() == ScreenshotScrollingTrimRange{0, 300},
@@ -7425,8 +7425,8 @@ void scrollingThumbnailHasAnIndependentInputWindow() {
             "leaving scrolling mode should destroy the thumbnail");
     require(!overlay.scrollingThumbnailTrim().isValid(),
             "leaving scrolling mode should clear thumbnail trim state");
-    overlay.updateScrollingThumbnail(preview, QSize(100, 300),
-                                     ScreenshotScrollingStitchChange::Initial, {0, 300});
+    overlay.updateScrollingThumbnail({QSize(100, 300), 0, ScreenshotScrollingPreviewPatch{preview}},
+                                     {0, 300});
     require(overlay.scrollingThumbnailWindow() == nullptr,
             "late previews must not recreate a thumbnail after scrolling exits");
     overlay.setScrollingCaptureMode(true);
@@ -7463,8 +7463,8 @@ void scrollingThumbnailKeepsOwnerAcrossPopupAndSurfaceLifecycles() {
         trigger.show();
         overlay.setScrollingCaptureMode(true);
         overlay.beginScrollingThumbnail(QRect(20, 20, 180, 240));
-        overlay.updateScrollingThumbnail(preview, preview.size(),
-                                         ScreenshotScrollingStitchChange::Initial, {0, 256});
+        overlay.updateScrollingThumbnail(
+            {preview.size(), 0, ScreenshotScrollingPreviewPatch{preview}}, {0, 256});
         auto* thumbnail = overlay.scrollingThumbnailWindow();
         const QPointer<QWidget> thumbnailGuard(thumbnail);
         const auto check = [&]() {
@@ -7539,8 +7539,8 @@ void scrollingThumbnailStaysWithinHostDisplayWhenNeitherSideFits() {
 
     QImage preview(128, 384, QImage::Format_RGBA8888);
     preview.fill(QColor(30, 90, 180));
-    overlay.updateScrollingThumbnail(preview, QSize(100, 300),
-                                     ScreenshotScrollingStitchChange::Initial, {0, 300});
+    overlay.updateScrollingThumbnail({QSize(100, 300), 0, ScreenshotScrollingPreviewPatch{preview}},
+                                     {0, 300});
     QApplication::processEvents();
 
     require(thumbnail->isVisible(), "thumbnail should become visible after a frame");
@@ -7583,8 +7583,8 @@ void scrollingThumbnailAlignsWithTopEdgeSelection() {
 
     QImage preview(128, 384, QImage::Format_RGBA8888);
     preview.fill(QColor(30, 90, 180));
-    overlay.updateScrollingThumbnail(preview, QSize(100, 300),
-                                     ScreenshotScrollingStitchChange::Initial, {0, 300});
+    overlay.updateScrollingThumbnail({QSize(100, 300), 0, ScreenshotScrollingPreviewPatch{preview}},
+                                     {0, 300});
     QApplication::processEvents();
 
     require(thumbnail->geometry().top() == overlay.captureGeometry().top() + selection.top(),
@@ -7596,8 +7596,8 @@ void scrollingThumbnailCropHandlesUseVerticalResizeCursor() {
     ScreenshotScrollingThumbnailWidget thumbnail(parent);
     QImage preview(128, 100, QImage::Format_RGBA8888);
     preview.fill(QColor(30, 90, 180));
-    thumbnail.setStitchedImage(preview, QSize(100, 100), ScreenshotScrollingStitchChange::Initial,
-                               {0, 100});
+    thumbnail.applyPreview({QSize(100, 100), 0, ScreenshotScrollingPreviewPatch{preview}},
+                           {0, 100});
 
     const QPoint handlePosition(64, 0);
     QMouseEvent hoverHandle(QEvent::MouseMove, QPointF(handlePosition),
@@ -7621,8 +7621,8 @@ void scrollingThumbnailCropHandlesStayInsidePaintBounds() {
     ScreenshotScrollingThumbnailWidget thumbnail(parent);
     QImage preview(128, 100, QImage::Format_RGBA8888);
     preview.fill(QColor(30, 90, 180));
-    thumbnail.setStitchedImage(preview, QSize(100, 100), ScreenshotScrollingStitchChange::Initial,
-                               {0, 100});
+    thumbnail.applyPreview({QSize(100, 100), 0, ScreenshotScrollingPreviewPatch{preview}},
+                           {0, 100});
 
     QImage rendered(thumbnail.size(), QImage::Format_ARGB32_Premultiplied);
     rendered.fill(Qt::transparent);
@@ -7648,20 +7648,24 @@ void scrollingThumbnailHighlightUsesCaptureImageHeight() {
     ScreenshotScrollingThumbnailWidget thumbnail(parent);
     QImage initialPreview(128, 100, QImage::Format_RGBA8888);
     initialPreview.fill(QColor(30, 90, 180));
-    thumbnail.setStitchedImage(initialPreview, QSize(100, 100),
-                               ScreenshotScrollingStitchChange::Initial, {0, 100});
+    thumbnail.applyPreview({QSize(100, 100), 0, ScreenshotScrollingPreviewPatch{initialPreview}},
+                           {0, 100});
 
     QImage appendedPreview(128, 50, QImage::Format_RGBA8888);
     appendedPreview.fill(QColor(30, 90, 180));
-    thumbnail.setStitchedImage(appendedPreview, QSize(100, 150),
-                               ScreenshotScrollingStitchChange::AppendedDown, {0, 150});
+    thumbnail.applyPreview(
+        {QSize(100, 150), 50,
+         ScreenshotScrollingPreviewPatch{appendedPreview, ScreenshotScrollingStitchChange::Append}},
+        {0, 150});
     require(thumbnail.highlightedRowsForTesting() == QRect(0, 50, 100, 100),
             "downward scrolling should highlight a full captured image, not only added rows");
 
     QImage prependedPreview(128, 25, QImage::Format_RGBA8888);
     prependedPreview.fill(QColor(30, 90, 180));
-    thumbnail.setStitchedImage(prependedPreview, QSize(100, 175),
-                               ScreenshotScrollingStitchChange::PrependedUp, {0, 175});
+    thumbnail.applyPreview({QSize(100, 175), 0,
+                            ScreenshotScrollingPreviewPatch{
+                                prependedPreview, ScreenshotScrollingStitchChange::Prepend}},
+                           {0, 175});
     require(thumbnail.highlightedRowsForTesting() == QRect(0, 0, 100, 100),
             "upward scrolling should highlight a full captured image at the top");
 }
@@ -7672,18 +7676,22 @@ void scrollingThumbnailTilesPreserveRowsAndBoundStorage() {
 
     QImage initial(128, 300, QImage::Format_RGBA8888);
     initial.fill(QColor(20, 40, 60));
-    thumbnail.setStitchedImage(initial, QSize(128, 300), ScreenshotScrollingStitchChange::Initial,
-                               {0, 300});
+    thumbnail.applyPreview({QSize(128, 300), 0, ScreenshotScrollingPreviewPatch{initial}},
+                           {0, 300});
 
     QImage appended(128, 300, QImage::Format_RGBA8888);
     appended.fill(QColor(80, 100, 120));
-    thumbnail.setStitchedImage(appended, QSize(128, 600),
-                               ScreenshotScrollingStitchChange::AppendedDown, {0, 600});
+    thumbnail.applyPreview(
+        {QSize(128, 600), 300,
+         ScreenshotScrollingPreviewPatch{appended, ScreenshotScrollingStitchChange::Append}},
+        {0, 600});
 
     QImage prepended(128, 100, QImage::Format_RGBA8888);
     prepended.fill(QColor(140, 160, 180));
-    thumbnail.setStitchedImage(prepended, QSize(128, 700),
-                               ScreenshotScrollingStitchChange::PrependedUp, {0, 700});
+    thumbnail.applyPreview(
+        {QSize(128, 700), 0,
+         ScreenshotScrollingPreviewPatch{prepended, ScreenshotScrollingStitchChange::Prepend}},
+        {0, 700});
 
     QImage expected(128, 700, QImage::Format_RGBA8888);
     QPainter painter(&expected);
@@ -7706,16 +7714,16 @@ void scrollingThumbnailReplacementDiscardsStaleTiles() {
 
     QImage initial(128, 520, QImage::Format_RGBA8888);
     initial.fill(QColor(20, 40, 60));
-    thumbnail.setStitchedImage(initial, QSize(640, 2600), ScreenshotScrollingStitchChange::Initial,
-                               {0, 2600});
+    thumbnail.applyPreview({QSize(640, 2600), 0, ScreenshotScrollingPreviewPatch{initial}},
+                           {0, 2600});
 
     QImage replacement(128, 650, QImage::Format_RGBA8888);
     for (int row = 0; row < replacement.height(); ++row) {
         std::fill(replacement.scanLine(row), replacement.scanLine(row) + replacement.bytesPerLine(),
                   static_cast<uchar>(row & 0xff));
     }
-    thumbnail.setStitchedImage(replacement, QSize(640, 3250),
-                               ScreenshotScrollingStitchChange::AppendedDown, {0, 3250}, true);
+    thumbnail.applyPreview({QSize(640, 3250), 650, ScreenshotScrollingPreviewPatch{replacement}},
+                           {0, 3250});
 
     require(thumbnail.previewImageForTesting() == replacement,
             "a complete stitch snapshot should replace every stale preview tile");
@@ -7727,13 +7735,15 @@ void scrollingThumbnailEdgePatchesRefreshOverlap() {
 
     QImage initial(128, 520, QImage::Format_RGBA8888);
     initial.fill(QColor(20, 40, 60));
-    thumbnail.setStitchedImage(initial, QSize(128, 520), ScreenshotScrollingStitchChange::Initial,
-                               {0, 520});
+    thumbnail.applyPreview({QSize(128, 520), 0, ScreenshotScrollingPreviewPatch{initial}},
+                           {0, 520});
 
     QImage appendedPatch(128, 180, QImage::Format_RGBA8888);
     appendedPatch.fill(QColor(80, 100, 120));
-    thumbnail.setStitchedImage(appendedPatch, QSize(128, 600),
-                               ScreenshotScrollingStitchChange::AppendedDown, {0, 600}, false, 100);
+    thumbnail.applyPreview({QSize(128, 600), 80,
+                            ScreenshotScrollingPreviewPatch{
+                                appendedPatch, ScreenshotScrollingStitchChange::Append, 100}},
+                           {0, 600});
     QImage expected(128, 600, QImage::Format_RGBA8888);
     QPainter appendPainter(&expected);
     appendPainter.drawImage(QPoint(0, 0), initial, QRect(0, 0, 128, 420));
@@ -7744,8 +7754,10 @@ void scrollingThumbnailEdgePatchesRefreshOverlap() {
 
     QImage prependedPatch(128, 150, QImage::Format_RGBA8888);
     prependedPatch.fill(QColor(140, 160, 180));
-    thumbnail.setStitchedImage(prependedPatch, QSize(128, 660),
-                               ScreenshotScrollingStitchChange::PrependedUp, {0, 660}, false, 90);
+    thumbnail.applyPreview({QSize(128, 660), 0,
+                            ScreenshotScrollingPreviewPatch{
+                                prependedPatch, ScreenshotScrollingStitchChange::Prepend, 90}},
+                           {0, 660});
     QImage prependedExpected(128, 660, QImage::Format_RGBA8888);
     QPainter prependPainter(&prependedExpected);
     prependPainter.drawImage(QPoint(0, 0), prependedPatch);
@@ -7884,16 +7896,16 @@ void scrollingInputModeKeepsNativeSurfacesStable() {
     overlay.beginScrollingThumbnail(selection);
     QImage preview(128, 128, QImage::Format_RGBA8888);
     preview.fill(Qt::blue);
-    overlay.updateScrollingThumbnail(preview, preview.size(),
-                                     ScreenshotScrollingStitchChange::Initial, {0, 128});
+    overlay.updateScrollingThumbnail({preview.size(), 0, ScreenshotScrollingPreviewPatch{preview}},
+                                     {0, 128});
     QApplication::processEvents();
     QWidget* thumbnail = overlay.scrollingThumbnailWindow();
     const WId previewId = thumbnail->winId();
     SurfaceObserver previewObserver;
     thumbnail->installEventFilter(&previewObserver);
     for (int update = 0; update < 10; ++update) {
-        overlay.updateScrollingThumbnail(preview, preview.size(),
-                                         ScreenshotScrollingStitchChange::Replaced, {0, 128});
+        overlay.updateScrollingThumbnail(
+            {preview.size(), 0, ScreenshotScrollingPreviewPatch{preview}}, {0, 128});
         QApplication::processEvents();
     }
     require(overlay.winId() == overlayId && thumbnail->winId() == previewId &&
@@ -7982,8 +7994,8 @@ void horizontalScrollingThumbnailUsesColumnTilesAndHorizontalInteraction() {
 
     QImage initial(300, 128, QImage::Format_RGBA8888);
     initial.fill(QColor(20, 40, 60));
-    thumbnail.setStitchedImage(initial, QSize(300, 128), ScreenshotScrollingStitchChange::Initial,
-                               {0, 300});
+    thumbnail.applyPreview({QSize(300, 128), 0, ScreenshotScrollingPreviewPatch{initial}},
+                           {0, 300});
     parent.show();
     thumbnail.show();
     QApplication::processEvents();
@@ -7996,12 +8008,16 @@ void horizontalScrollingThumbnailUsesColumnTilesAndHorizontalInteraction() {
 
     QImage appended(180, 128, QImage::Format_RGBA8888);
     appended.fill(QColor(80, 100, 120));
-    thumbnail.setStitchedImage(appended, QSize(480, 128),
-                               ScreenshotScrollingStitchChange::AppendedRight, {0, 480});
+    thumbnail.applyPreview(
+        {QSize(480, 128), 260,
+         ScreenshotScrollingPreviewPatch{appended, ScreenshotScrollingStitchChange::Append}},
+        {0, 480});
     QImage prepended(90, 128, QImage::Format_RGBA8888);
     prepended.fill(QColor(140, 160, 180));
-    thumbnail.setStitchedImage(prepended, QSize(570, 128),
-                               ScreenshotScrollingStitchChange::PrependedLeft, {0, 570});
+    thumbnail.applyPreview(
+        {QSize(570, 128), 0,
+         ScreenshotScrollingPreviewPatch{prepended, ScreenshotScrollingStitchChange::Prepend}},
+        {0, 570});
 
     QImage expected(570, 128, QImage::Format_RGBA8888);
     QPainter painter(&expected);
@@ -8050,16 +8066,16 @@ void horizontalScrollingThumbnailPrefersAboveThenBelowSelection() {
     auto* thumbnail = dynamic_cast<ScreenshotScrollingThumbnailWidget*>(overlay.findChild<QWidget*>(
         QStringLiteral("screenshot-scrolling-thumbnail"), Qt::FindDirectChildrenOnly));
     require(thumbnail != nullptr, "overlay should own the horizontal scrolling preview");
-    overlay.updateScrollingThumbnail(preview, QSize(360, 128),
-                                     ScreenshotScrollingStitchChange::Initial, {0, 360});
+    overlay.updateScrollingThumbnail({QSize(360, 128), 0, ScreenshotScrollingPreviewPatch{preview}},
+                                     {0, 360});
     QApplication::processEvents();
     require(thumbnail->geometry().top() > overlay.captureGeometry().top() + upperSelection.bottom(),
             "horizontal preview should fall below a selection when above does not fit");
 
     const QRect lowerSelection(40, 290, 320, 100);
     overlay.beginScrollingThumbnail(lowerSelection, ScreenshotScrollingRecognitionMode::Horizontal);
-    overlay.updateScrollingThumbnail(preview, QSize(360, 128),
-                                     ScreenshotScrollingStitchChange::Initial, {0, 360});
+    overlay.updateScrollingThumbnail({QSize(360, 128), 0, ScreenshotScrollingPreviewPatch{preview}},
+                                     {0, 360});
     QApplication::processEvents();
     require(thumbnail->geometry().bottom() < overlay.captureGeometry().top() + lowerSelection.top(),
             "horizontal preview should move above a low selection when below does not fit");

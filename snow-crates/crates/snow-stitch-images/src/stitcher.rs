@@ -20,6 +20,7 @@ pub struct Stitcher {
     accumulator: Option<StitchAccumulator>,
     estimator: Option<VerticalMotionEstimator>,
     next_index: usize,
+    decisions: Vec<StitchDecision>,
 }
 
 impl std::fmt::Debug for Stitcher {
@@ -50,10 +51,24 @@ impl Stitcher {
             accumulator: None,
             estimator: None,
             next_index: 0,
+            decisions: Vec::new(),
         })
     }
 
     pub fn push(&mut self, frame: Frame) -> Result<Option<StitchDecision>, StitchError> {
+        let decision = self.push_streaming(frame)?;
+        if !self.options.record_decisions {
+            return Ok(None);
+        }
+        if let Some(decision) = &decision {
+            self.decisions.push(decision.clone());
+        }
+        Ok(decision)
+    }
+
+    /// Returns the current decision by value without retaining it in the history.
+    /// The first frame initializes the canvas and returns `None`.
+    pub fn push_streaming(&mut self, frame: Frame) -> Result<Option<StitchDecision>, StitchError> {
         let _perf = crate::perf::Scope::new(crate::perf::Stage::PushTotal);
         if self.accumulator.is_none() {
             let _perf = crate::perf::Scope::new(crate::perf::Stage::Initialization);
@@ -81,30 +96,32 @@ impl Stitcher {
             .estimator
             .as_mut()
             .expect("initialized stitcher has an estimator");
-        let decisions_start = accumulator.decisions.len();
         let scene_cut_streak = estimator.scene_cut_streak();
-        if let Err(error) = accumulator.process(
+        let decision = match accumulator.process(
             self.next_index,
             frame,
             &mut |reference, previous_raw, incoming, cache| {
                 estimator.estimate_cached(reference, previous_raw, incoming, cache)
             },
         ) {
-            if matches!(error, StitchError::OutputTooLarge { .. }) {
-                // Estimation cached the rejected input as the previous frame. Rebuild the
-                // cache from the retained frames and restore the estimator's scene history.
-                accumulator.estimation_cache = EstimationCache::default();
-                estimator.restore_scene_cut_streak(scene_cut_streak);
+            Ok(decision) => decision,
+            Err(error) => {
+                if matches!(error, StitchError::OutputTooLarge { .. }) {
+                    // Estimation cached the rejected input as the previous frame. Rebuild the
+                    // cache from the retained frames and restore the estimator's scene history.
+                    accumulator.estimation_cache = EstimationCache::default();
+                    estimator.restore_scene_cut_streak(scene_cut_streak);
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
         self.next_index = self
             .next_index
             .checked_add(1)
             .ok_or(StitchError::Arithmetic {
                 operation: "incrementing input-frame index",
             })?;
-        Ok(accumulator.decisions.get(decisions_start).cloned())
+        Ok(Some(decision))
     }
 
     pub fn image(&self) -> Option<Frame> {
@@ -208,15 +225,11 @@ impl Stitcher {
     }
 
     pub fn decisions(&self) -> &[StitchDecision] {
-        self.accumulator
-            .as_ref()
-            .map_or(&[], |accumulator| accumulator.decisions.as_slice())
+        &self.decisions
     }
 
     pub fn clear_decisions(&mut self) {
-        if let Some(accumulator) = self.accumulator.as_mut() {
-            accumulator.decisions.clear();
-        }
+        self.decisions.clear();
     }
 
     pub fn input_count(&self) -> usize {
@@ -227,11 +240,12 @@ impl Stitcher {
         self.accumulator = None;
         self.estimator = None;
         self.next_index = 0;
+        self.decisions.clear();
     }
 
     pub fn finish(self) -> Result<StitchResult, StitchError> {
         self.accumulator
-            .map(StitchAccumulator::finish)
+            .map(|accumulator| accumulator.finish(self.decisions))
             .ok_or(StitchError::EmptyInput)
     }
 }
@@ -256,7 +270,6 @@ struct StitchAccumulator {
     state: ViewportState,
     processed_count: usize,
     accepted_count: usize,
-    decisions: Vec<StitchDecision>,
     options: StitchOptions,
     max_output_pixels: u64,
 }
@@ -297,7 +310,6 @@ impl StitchAccumulator {
             state: ViewportState::default(),
             processed_count: 0,
             accepted_count: 0,
-            decisions: Vec::new(),
             options,
             max_output_pixels,
         })
@@ -360,31 +372,28 @@ impl StitchAccumulator {
             &Frame,
             &mut EstimationCache,
         ) -> Result<MotionEstimate, StitchError>,
-    ) -> Result<(), StitchError> {
+    ) -> Result<StitchDecision, StitchError> {
         self.validate_incoming(index, &incoming)?;
         let before = self.snapshot()?;
         let previous_raw_index = self.previous_raw_index;
         let comparison_mode = self.reference_mode;
         if self.previous_raw.visible_pixels_equal(&incoming) {
-            if self.options.record_decisions {
-                self.decisions.push(StitchDecision {
-                    input_index: index,
-                    previous_raw_index,
-                    exact_duplicate: true,
-                    reference_mode: comparison_mode,
-                    motion: None,
-                    confidence: None,
-                    accepted_offset: None,
-                    branch: StitchBranch::Skip,
-                    before,
-                    after: before,
-                    growth: 0,
-                    canvas_band_height: None,
-                    synthetic_reference_band_height: None,
-                    motion_diagnostics: None,
-                });
-            }
-            return Ok(());
+            return Ok(StitchDecision {
+                input_index: index,
+                previous_raw_index,
+                exact_duplicate: true,
+                reference_mode: comparison_mode,
+                motion: None,
+                confidence: None,
+                accepted_offset: None,
+                branch: StitchBranch::Skip,
+                before,
+                after: before,
+                growth: 0,
+                canvas_band_height: None,
+                synthetic_reference_band_height: None,
+                motion_diagnostics: None,
+            });
         }
 
         let processed_count =
@@ -419,25 +428,22 @@ impl StitchAccumulator {
             self.previous_raw = incoming;
             self.previous_raw_index = index;
             let after = self.snapshot()?;
-            if self.options.record_decisions {
-                self.decisions.push(StitchDecision {
-                    input_index: index,
-                    previous_raw_index,
-                    exact_duplicate: false,
-                    reference_mode: comparison_mode,
-                    motion: Some(estimate.outcome),
-                    confidence: Some(estimate.confidence),
-                    accepted_offset: None,
-                    branch: StitchBranch::NoMovement,
-                    before,
-                    after,
-                    growth: 0,
-                    canvas_band_height: None,
-                    synthetic_reference_band_height: None,
-                    motion_diagnostics: Some(estimate.diagnostics),
-                });
-            }
-            return Ok(());
+            return Ok(StitchDecision {
+                input_index: index,
+                previous_raw_index,
+                exact_duplicate: false,
+                reference_mode: comparison_mode,
+                motion: Some(estimate.outcome),
+                confidence: Some(estimate.confidence),
+                accepted_offset: None,
+                branch: StitchBranch::NoMovement,
+                before,
+                after,
+                growth: 0,
+                canvas_band_height: None,
+                synthetic_reference_band_height: None,
+                motion_diagnostics: Some(estimate.diagnostics),
+            });
         };
 
         let transition = self.state.transition(offset)?;
@@ -520,25 +526,22 @@ impl StitchAccumulator {
         self.state = transition.next;
         self.assert_invariants()?;
         let after = self.snapshot()?;
-        if self.options.record_decisions {
-            self.decisions.push(StitchDecision {
-                input_index: index,
-                previous_raw_index,
-                exact_duplicate: false,
-                reference_mode: comparison_mode,
-                motion: Some(estimate.outcome),
-                confidence: Some(estimate.confidence),
-                accepted_offset: Some(offset),
-                branch: transition.branch,
-                before,
-                after,
-                growth: transition.growth,
-                canvas_band_height: canvas_band,
-                synthetic_reference_band_height: synthetic_band,
-                motion_diagnostics: Some(estimate.diagnostics),
-            });
-        }
-        Ok(())
+        Ok(StitchDecision {
+            input_index: index,
+            previous_raw_index,
+            exact_duplicate: false,
+            reference_mode: comparison_mode,
+            motion: Some(estimate.outcome),
+            confidence: Some(estimate.confidence),
+            accepted_offset: Some(offset),
+            branch: transition.branch,
+            before,
+            after,
+            growth: transition.growth,
+            canvas_band_height: canvas_band,
+            synthetic_reference_band_height: synthetic_band,
+            motion_diagnostics: Some(estimate.diagnostics),
+        })
     }
 
     fn assert_invariants(&self) -> Result<(), StitchError> {
@@ -568,13 +571,13 @@ impl StitchAccumulator {
         Ok(())
     }
 
-    fn finish(self) -> StitchResult {
+    fn finish(self, decisions: Vec<StitchDecision>) -> StitchResult {
         StitchResult {
             image: self
                 .canvas
                 .materialize()
                 .expect("valid tiled canvas materializes"),
-            decisions: self.decisions,
+            decisions,
         }
     }
 }
@@ -590,10 +593,14 @@ where
 {
     let first = frames.next().ok_or(StitchError::EmptyInput)??;
     let mut accumulator = StitchAccumulator::new(first, options, u64::MAX)?;
+    let mut decisions = Vec::new();
     for (index, incoming) in frames.enumerate() {
-        accumulator.process(index + 1, incoming?, &mut estimator)?;
+        let decision = accumulator.process(index + 1, incoming?, &mut estimator)?;
+        if options.record_decisions {
+            decisions.push(decision);
+        }
     }
-    Ok(accumulator.finish())
+    Ok(accumulator.finish(decisions))
 }
 
 fn stitch_owned<I>(mut frames: I, options: StitchOptions) -> Result<StitchResult, StitchError>
@@ -695,7 +702,7 @@ mod tests {
                 let mut motion = |_: &Frame, _: &Frame, _: &Frame, _: &mut EstimationCache| {
                     Ok(estimate(MotionOutcome::Motion { offset }))
                 };
-                accumulator
+                let accepted = accumulator
                     .process(1, solid(1, 12, 10), &mut motion)
                     .unwrap();
                 assert_eq!(
@@ -711,7 +718,7 @@ mod tests {
                 assert_eq!(accumulator.snapshot().unwrap(), state);
                 assert_eq!(accumulator.canvas.materialize().unwrap(), image);
                 assert_eq!(accumulator.previous_raw_index, 1);
-                assert_eq!(accumulator.decisions.len(), 1);
+                assert_eq!(state, accepted.after);
             }
         }
     }

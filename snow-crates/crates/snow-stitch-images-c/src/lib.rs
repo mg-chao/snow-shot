@@ -397,6 +397,7 @@ struct FrameOutcome {
     metrics: MatchMetrics,
     added_extent: u32,
     output_dimensions: FrameDimensions,
+    viewport_start: u32,
     delta_start: u32,
     delta_extent: u32,
 }
@@ -415,7 +416,6 @@ impl StitchSession {
             stitcher: Stitcher::new_with_pixel_limit(
                 StitchOptions {
                     axis,
-                    record_decisions: true,
                     ..StitchOptions::default()
                 },
                 config.max_output_pixels,
@@ -438,9 +438,10 @@ impl StitchSession {
         // The seed frame only initializes the canvas. Start workers when
         // motion estimation can first use them.
         let decision = if initial {
-            self.stitcher.push(frame)?
+            self.stitcher.push_streaming(frame)?
         } else {
-            self.execution.install(|| self.stitcher.push(frame))??
+            self.execution
+                .install(|| self.stitcher.push_streaming(frame))??
         };
         let (width, height) = self
             .stitcher
@@ -448,7 +449,7 @@ impl StitchSession {
             .expect("a successful push initializes the stitcher");
         let output_extent = self.config.axis.primary_extent(width, height);
         let dimensions = FrameDimensions { width, height };
-        if initial {
+        let Some(decision) = decision else {
             return Ok(FrameOutcome {
                 event: FrameEvent::Initial,
                 matched_reference_offset: None,
@@ -456,18 +457,12 @@ impl StitchSession {
                 metrics: MatchMetrics::default(),
                 added_extent: output_extent,
                 output_dimensions: dimensions,
+                viewport_start: 0,
                 delta_start: 0,
                 delta_extent: output_extent,
             });
-        }
-        let outcome = decision
-            .as_ref()
-            .map(|event| frame_outcome(event, dimensions, self.config.axis))
-            .ok_or_else(|| StitchError::InvalidFrame {
-                message: "incremental stitcher did not emit a decision record".to_owned(),
-            })?;
-        self.stitcher.clear_decisions();
-        Ok(outcome)
+        };
+        frame_outcome(&decision, dimensions, self.config.axis)
     }
 
     fn copy_rows(&self, top: u32, rows: u32, destination: &mut [u8]) -> Result<(), StitchError> {
@@ -542,7 +537,7 @@ fn frame_outcome(
     event: &StitchDecision,
     dimensions: FrameDimensions,
     axis: StitchAxis,
-) -> FrameOutcome {
+) -> Result<FrameOutcome, StitchError> {
     let frame_event = match (axis, event.branch) {
         (StitchAxis::Vertical, StitchBranch::Append) => FrameEvent::ExtendedBottom,
         (StitchAxis::Vertical, StitchBranch::Prepend) => FrameEvent::ExtendedTop,
@@ -568,7 +563,7 @@ fn frame_outcome(
         StitchBranch::Prepend => 0,
         StitchBranch::Contained | StitchBranch::Skip | StitchBranch::NoMovement => 0,
     };
-    FrameOutcome {
+    Ok(FrameOutcome {
         event: frame_event,
         matched_reference_offset: event.accepted_offset,
         unmatched_reason,
@@ -577,7 +572,12 @@ fn frame_outcome(
         output_dimensions: dimensions,
         delta_start,
         delta_extent: band,
-    }
+        viewport_start: u32::try_from(event.after.viewport_position).map_err(|_| {
+            StitchError::Arithmetic {
+                operation: "converting committed viewport position",
+            }
+        })?,
+    })
 }
 
 fn unmatched_reason(diagnostics: Option<&MotionDiagnostics>) -> UnmatchedReason {
@@ -1150,6 +1150,36 @@ pub unsafe extern "C" fn snow_stitch_session_push_external_rgba(
     context: *mut c_void,
     out_outcome: *mut SnowStitchFrameOutcome,
 ) -> u8 {
+    unsafe {
+        snow_stitch_session_push_external_rgba_with_viewport(
+            session,
+            width,
+            height,
+            rgba_bytes,
+            rgba_len,
+            release,
+            context,
+            out_outcome,
+            ptr::null_mut(),
+        )
+    }
+}
+
+/// # Safety
+/// Same contract as [snow_stitch_session_push_external_rgba]. When non-null,
+/// `out_viewport_start` must be writable and disjoint from `out_outcome`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_stitch_session_push_external_rgba_with_viewport(
+    session: *mut SnowStitchSessionImpl,
+    width: u32,
+    height: u32,
+    rgba_bytes: *const u8,
+    rgba_len: usize,
+    release: Option<unsafe extern "C" fn(*mut c_void)>,
+    context: *mut c_void,
+    out_outcome: *mut SnowStitchFrameOutcome,
+    out_viewport_start: *mut u32,
+) -> u8 {
     let Some(release) = release else {
         set_last_error("external frame release callback is null");
         return 0;
@@ -1182,7 +1212,12 @@ pub unsafe extern "C" fn snow_stitch_session_push_external_rgba(
     preparation.finish();
     match session.session.push_owned_frame(frame) {
         Ok(outcome) => {
-            unsafe { *out_outcome = ffi_outcome(outcome) };
+            unsafe {
+                *out_outcome = ffi_outcome(outcome);
+                if !out_viewport_start.is_null() {
+                    *out_viewport_start = outcome.viewport_start;
+                }
+            }
             clear_last_error();
             1
         }
@@ -1622,9 +1657,10 @@ mod tests {
         let released = Arc::new(AtomicUsize::new(0));
         let (bytes, context) = external_test_pixels(&released);
         let mut outcome: SnowStitchFrameOutcome = unsafe { std::mem::zeroed() };
+        let mut viewport = u32::MAX;
         assert_eq!(
             unsafe {
-                snow_stitch_session_push_external_rgba(
+                snow_stitch_session_push_external_rgba_with_viewport(
                     session,
                     5,
                     5,
@@ -1633,6 +1669,7 @@ mod tests {
                     Some(release_test_pixels),
                     context,
                     &mut outcome,
+                    &mut viewport,
                 )
             },
             0
@@ -1641,6 +1678,7 @@ mod tests {
             snow_stitch_last_error_kind(),
             SnowStitchErrorKind::OutputTooLarge
         );
+        assert_eq!(viewport, u32::MAX);
         assert_eq!(released.load(Ordering::SeqCst), 1);
         assert_eq!(unsafe { snow_stitch_session_reset(session) }, 1);
         assert_eq!(snow_stitch_last_error_kind(), SnowStitchErrorKind::Other);
@@ -1664,10 +1702,11 @@ mod tests {
             let session = unsafe { snow_stitch_session_create(&ffi_config) };
             let released = Arc::new(AtomicUsize::new(0));
             let (bytes, context) = external_test_pixels(&released);
+            let mut viewport = u32::MAX;
             let mut outcome: SnowStitchFrameOutcome = unsafe { std::mem::zeroed() };
             assert_eq!(
                 unsafe {
-                    snow_stitch_session_push_external_rgba(
+                    snow_stitch_session_push_external_rgba_with_viewport(
                         session,
                         5,
                         5,
@@ -1676,11 +1715,13 @@ mod tests {
                         Some(release_test_pixels),
                         context,
                         &mut outcome,
+                        &mut viewport,
                     )
                 },
                 1
             );
             assert_eq!(released.load(Ordering::SeqCst), 0);
+            assert_eq!(viewport, 0);
             // Initial reference and previous input share exactly the supplied allocation.
             let snapshot = unsafe { snow_stitch_session_snapshot_axis(session, 0, 5) };
             let (duplicate, duplicate_context) = external_test_pixels(&released);

@@ -206,7 +206,8 @@ QJsonObject cursorBurstMeasurement(bool horizontal) {
     ScreenshotScrollingPipeline pipeline(
         [&](ScrollingPipelineFrame frame) {
             require(!frame.fatalError, "cursor burst fixture stitching failed");
-            if (!frame.changed || frame.sourceSize != source.size())
+            if (!frame.preview || !frame.preview->patch ||
+                frame.preview->sourceSize != source.size())
                 return;
             hover->setEnabled(true);
             desired = {0, 0, 640, 640};

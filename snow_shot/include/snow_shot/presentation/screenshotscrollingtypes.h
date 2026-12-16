@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTSCROLLINGTYPES_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTSCROLLINGTYPES_H
 
+#include <QImage>
 #include <QRect>
 #include <QSize>
 
@@ -23,13 +24,32 @@ enum class ScreenshotScrollingRecognitionMode {
     Horizontal,
 };
 
-enum class ScreenshotScrollingStitchChange {
-    Initial,
-    AppendedDown,
-    PrependedUp,
-    AppendedRight,
-    PrependedLeft,
-    Replaced,
+enum class ScreenshotScrollingStitchChange { Replace, Append, Prepend };
+
+struct ScreenshotScrollingPreviewPatch {
+    QImage image;
+    ScreenshotScrollingStitchChange change = ScreenshotScrollingStitchChange::Replace;
+    // Number of existing preview pixels to discard at the patched edge.
+    int replacedExtent = 0;
+};
+
+struct ScreenshotScrollingPreviewUpdate {
+    QSize sourceSize;
+    // Absolute position in source pixels along the stitching axis.
+    int viewportStart = 0;
+    // Moving inside the canvas changes the viewport without rewriting any tiles.
+    std::optional<ScreenshotScrollingPreviewPatch> patch = std::nullopt;
+
+    [[nodiscard]] int prependedExtent(ScreenshotScrollingRecognitionMode mode,
+                                      const QSize& previousSize) const {
+        if (!patch || patch->change != ScreenshotScrollingStitchChange::Prepend ||
+            previousSize.isEmpty()) {
+            return 0;
+        }
+        return mode == ScreenshotScrollingRecognitionMode::Horizontal
+                   ? sourceSize.width() - previousSize.width()
+                   : sourceSize.height() - previousSize.height();
+    }
 };
 
 enum class ScreenshotScrollingTrimEdge {
@@ -60,25 +80,30 @@ struct ScreenshotScrollingTrimRange {
 
     [[nodiscard]] ScreenshotScrollingTrimRange
     afterStitch(ScreenshotScrollingRecognitionMode mode, const QSize& previousSize,
-                const QSize& size, ScreenshotScrollingStitchChange change, int addedRows) const {
-        if (size.isEmpty()) {
+                const ScreenshotScrollingPreviewUpdate& update,
+                std::optional<int> draggedBoundary) const {
+        if (!update.patch)
+            return *this;
+        const QSize size = update.sourceSize;
+        if (size.isEmpty())
             return {};
-        }
         const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
         const int extent = horizontal ? size.width() : size.height();
         const bool sameCrossExtent = horizontal ? previousSize.height() == size.height()
                                                 : previousSize.width() == size.width();
-        if (isValid() && !previousSize.isEmpty() && sameCrossExtent) {
-            switch (change) {
-            case ScreenshotScrollingStitchChange::AppendedDown:
-            case ScreenshotScrollingStitchChange::AppendedRight:
-                return {std::min(top, extent - 1), extent};
-            case ScreenshotScrollingStitchChange::PrependedUp:
-            case ScreenshotScrollingStitchChange::PrependedLeft:
-                return {0, static_cast<int>(
-                               std::min(qint64(extent), qint64(bottom) + std::max(0, addedRows)))};
-            case ScreenshotScrollingStitchChange::Initial:
-            case ScreenshotScrollingStitchChange::Replaced:
+        const int previousExtent = horizontal ? previousSize.width() : previousSize.height();
+        if (isValid() && sameCrossExtent && bottom <= previousExtent && previousExtent <= extent) {
+            // Normally growth opens the new edge. A drag already in progress
+            // keeps its boundary attached to the same source content.
+            switch (update.patch->change) {
+            case ScreenshotScrollingStitchChange::Append:
+                return draggedBoundary == bottom ? *this
+                                                 : ScreenshotScrollingTrimRange{top, extent};
+            case ScreenshotScrollingStitchChange::Prepend: {
+                const int inserted = update.prependedExtent(mode, previousSize);
+                return {draggedBoundary == top ? top + inserted : 0, bottom + inserted};
+            }
+            case ScreenshotScrollingStitchChange::Replace:
                 break;
             }
         }
