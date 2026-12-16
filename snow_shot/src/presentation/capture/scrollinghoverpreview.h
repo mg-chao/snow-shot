@@ -68,6 +68,10 @@ class ScrollingHoverPreview final : public QObject {
         ++m_sourceRevision;
     }
 
+    [[nodiscard]] std::optional<int> draggedBoundary() const {
+        return m_draggedBoundary;
+    }
+
     [[nodiscard]] bool paused() const {
         return m_paused;
     }

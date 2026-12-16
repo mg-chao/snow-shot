@@ -31,6 +31,7 @@
 #include <array>
 #include <atomic>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -448,7 +449,8 @@ void scrollingQoSTest(const QString& profile) {
     bool failed = false;
     ScreenshotScrollingPipeline pipeline(
         [&](ScrollingPipelineFrame frame) {
-            require(!frame.fatalError && frame.changed && frame.sourceSize == QSize(400, 400),
+            require(!frame.fatalError && frame.preview && frame.preview->patch &&
+                        frame.preview->sourceSize == QSize(400, 400),
                     "QoS fixture must produce an initial stitched frame");
             ++received;
         },
@@ -533,21 +535,26 @@ void pipelineTest(ScreenshotScrollingRecognitionMode mode) {
         [&](ScrollingPipelineFrame result) {
             require(result.generation == 2, "stale generation delivered");
             require(!result.fatalError, "stitch worker error");
-            require(result.changed, "synthetic movement was not accepted");
+            require(result.preview && result.preview->patch, "synthetic movement was not accepted");
+            const auto& preview = *result.preview;
+            const auto& patch = *preview.patch;
+            require(preview.viewportStart == received * 25,
+                    "viewport must track each accepted step");
             const QSize expected(horizontal ? 400 + received * 25 : 400,
                                  horizontal ? 400 : 400 + received * 25);
-            require(result.sourceSize == expected, "stitched extent differs from known movement");
+            require(preview.sourceSize == expected, "stitched extent differs from known movement");
             if (received == 0) {
-                require(result.previewReplaced && result.replacedPreviewRows == 0,
+                require(patch.change == ScreenshotScrollingStitchChange::Replace &&
+                            patch.replacedExtent == 0,
                         "initial preview must replace the tiles");
-                expectedTiles = result.previewImage.copy();
+                expectedTiles = patch.image.copy();
             } else {
-                require(!result.previewReplaced && result.replacedPreviewRows > 0,
+                require(patch.change == ScreenshotScrollingStitchChange::Append &&
+                            patch.replacedExtent > 0,
                         "extended preview must refresh the overlap");
                 const int retained = (horizontal ? expectedTiles.width() : expectedTiles.height()) -
-                                     result.replacedPreviewRows;
-                const int added =
-                    horizontal ? result.previewImage.width() : result.previewImage.height();
+                                     patch.replacedExtent;
+                const int added = horizontal ? patch.image.width() : patch.image.height();
                 QImage joined(horizontal ? retained + added : 128,
                               horizontal ? 128 : retained + added, QImage::Format_RGBA8888);
                 QPainter painter(&joined);
@@ -556,14 +563,13 @@ void pipelineTest(ScreenshotScrollingRecognitionMode mode) {
                                   expectedTiles.copy(0, 0, horizontal ? retained : 128,
                                                      horizontal ? 128 : retained));
                 painter.drawImage(horizontal ? QPoint(retained, 0) : QPoint(0, retained),
-                                  result.previewImage);
+                                  patch.image);
                 painter.end();
                 expectedTiles = std::move(joined);
             }
-            const int extent = horizontal ? result.sourceSize.width() : result.sourceSize.height();
-            thumbnail.setStitchedImage(result.previewImage, result.sourceSize, result.change,
-                                       {0, extent}, result.previewReplaced,
-                                       result.replacedPreviewRows);
+            const int extent =
+                horizontal ? preview.sourceSize.width() : preview.sourceSize.height();
+            thumbnail.applyPreview(preview, {0, extent});
             require(thumbnail.previewImageForTesting() == expectedTiles,
                     "preview tiles differ from the accepted edge patches");
             ++received;
@@ -622,6 +628,59 @@ void pipelineTest(ScreenshotScrollingRecognitionMode mode) {
     require(!parent.isVisible(), "offscreen parent became visible");
 }
 
+void viewportMovementWithoutGrowth(ScreenshotScrollingRecognitionMode mode) {
+    const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
+    const QImage source = fixture();
+    const QSize viewport(400, 400);
+    const auto frameAt = [&](int offset) {
+        return source.copy(QRect(horizontal ? QPoint(offset, 0) : QPoint(0, offset), viewport));
+    };
+    auto state = std::make_shared<ManualState>();
+    std::optional<ScrollingPipelineFrame> delivered;
+    bool failed = false;
+    ScreenshotScrollingPipeline pipeline(
+        [&](ScrollingPipelineFrame result) { delivered = std::move(result); },
+        [&](quint64, const snow_shot::CaptureFailure&) { failed = true; });
+    pipeline.begin(7, viewport, mode, [state] { return std::make_unique<ManualSource>(state); });
+    const auto push = [&](QImage image) {
+        delivered.reset();
+        state->push(std::move(image));
+        waitUntil([&] { return delivered || failed; }, "viewport frame timed out");
+        require(!failed && !delivered->fatalError, "viewport frame was not processed");
+        return std::move(*delivered);
+    };
+
+    const auto seed = push(frameAt(50));
+    const auto extended = push(frameAt(100));
+    require(seed.preview && seed.preview->patch && seed.preview->viewportStart == 0 &&
+                extended.preview && extended.preview->patch &&
+                extended.preview->viewportStart == 50,
+            "the viewport must start at the seed and follow growth");
+    const auto covered = push(frameAt(75));
+    require(covered.event == SNOW_STITCH_FRAME_EVENT_COVERED && covered.preview &&
+                covered.preview->viewportStart == 25 && !covered.preview->patch &&
+                covered.preview->sourceSize == extended.preview->sourceSize,
+            "reverse scrolling must deliver a position without a preview patch");
+    const auto duplicate = push(frameAt(75));
+    require(duplicate.event == SNOW_STITCH_FRAME_EVENT_DUPLICATE && !duplicate.preview,
+            "a duplicate must leave manual thumbnail navigation alone");
+    const auto prepended = push(frameAt(25));
+    require(prepended.preview && prepended.preview->patch &&
+                prepended.preview->viewportStart == 0 &&
+                prepended.preview->patch->change == ScreenshotScrollingStitchChange::Prepend &&
+                prepended.preview->prependedExtent(mode, extended.preview->sourceSize) == 25,
+            "extending before the seed must rebase the viewport to zero");
+    const auto revisited = push(frameAt(50));
+    require(revisited.preview && !revisited.preview->patch &&
+                revisited.preview->viewportStart == 25,
+            "the original seed must now have a positive offset");
+    QImage blank(viewport, QImage::Format_RGBA8888);
+    blank.fill(Qt::white);
+    const auto unmatched = push(std::move(blank));
+    require(unmatched.event == SNOW_STITCH_FRAME_EVENT_UNMATCHED && !unmatched.preview,
+            "an unverified frame must not move the highlight");
+}
+
 void pauseWithDispatchedFramePreservesPreview() {
     auto state = std::make_shared<ManualState>();
     const QImage frame = fixture().copy(0, 0, 400, 400);
@@ -635,9 +694,9 @@ void pauseWithDispatchedFramePreservesPreview() {
     ScreenshotScrollingPipeline pipeline(
         [&](ScrollingPipelineFrame result) {
             ++delivered;
-            thumbnail.setStitchedImage(result.previewImage, result.sourceSize, result.change,
-                                       {0, result.sourceSize.height()}, result.previewReplaced,
-                                       result.replacedPreviewRows);
+            require(result.preview && result.preview->patch && result.preview->viewportStart == 0,
+                    "the dispatched seed must initialize the viewport");
+            thumbnail.applyPreview(*result.preview, {0, result.preview->sourceSize.height()});
         },
         [&](quint64, const snow_shot::CaptureFailure& failure) {
             const auto& value = failure.detail;
@@ -704,7 +763,7 @@ void viewportPreviewTest(ScreenshotScrollingRecognitionMode mode) {
     ScreenshotScrollingPipeline* target = nullptr;
     ScreenshotScrollingPipeline pipeline(
         [&](ScrollingPipelineFrame result) {
-            require(result.changed && !result.fatalError,
+            require(result.preview && result.preview->patch && !result.fatalError,
                     "viewport fixture must initialize the stitcher");
             target->pause(43, [&] {
                 require(target->idle(), "acknowledged hover pause must be idle");
@@ -919,7 +978,7 @@ void acceptedSnapshotsSurviveTeardown() {
         bool ready = false;
         auto pipeline = std::make_unique<ScreenshotScrollingPipeline>(
             [&](ScrollingPipelineFrame result) {
-                ready = result.changed && !result.fatalError;
+                ready = result.preview && result.preview->patch && !result.fatalError;
                 loop.quit();
             },
             [&](quint64, const snow_shot::CaptureFailure&) { loop.quit(); });
@@ -1050,7 +1109,8 @@ void nativeFrameLeasesRemainBoundedAndSurviveStitching() {
     std::unique_ptr<ScreenshotScrollingPipeline> pipeline;
     pipeline = std::make_unique<ScreenshotScrollingPipeline>(
         [&](ScrollingPipelineFrame result) {
-            require(!result.fatalError && result.changed, "native input must stitch successfully");
+            require(!result.fatalError && result.preview && result.preview->patch,
+                    "native input must stitch successfully");
             require(!released.back().load(), "stitching must retain its immutable native input");
             require(!result.trace ||
                         !result.trace
@@ -1110,7 +1170,8 @@ void overloadTest() {
         [&](ScrollingPipelineFrame result) {
             ++delivered;
             require(result.trace == records.back(), "overload must process the newest frame");
-            require(!result.fatalError && result.sourceSize == QSize(400, 400),
+            require(!result.fatalError && result.preview &&
+                        result.preview->sourceSize == QSize(400, 400),
                     "unchanged frames must retain stitched dimensions");
             require(result.event == SNOW_STITCH_FRAME_EVENT_INITIAL,
                     "the newest frame must initialize stitching");
@@ -1203,8 +1264,7 @@ void interruptedThumbnailDragTest() {
             QImage image(size, QImage::Format_RGBA8888);
             image.fill(Qt::white);
             constexpr int extent = 256;
-            thumbnail.setStitchedImage(image, size, ScreenshotScrollingStitchChange::Initial,
-                                       {0, extent});
+            thumbnail.applyPreview({size, 0, ScreenshotScrollingPreviewPatch{image}}, {0, extent});
             QObject::connect(&thumbnail, &ScreenshotScrollingThumbnailWidget::trimBoundaryMoved,
                              &thumbnail,
                              [&thumbnail](ScreenshotScrollingTrimEdge edge, int position) {
@@ -1303,7 +1363,8 @@ void pipelineDiagnosticsTest() {
     {
         ScreenshotScrollingPipeline pipeline(
             [&](ScrollingPipelineFrame frame) {
-                preview = frame.changed && !frame.previewImage.isNull();
+                preview =
+                    frame.preview && frame.preview->patch && !frame.preview->patch->image.isNull();
                 loop.quit();
             },
             [&](quint64, const snow_shot::CaptureFailure&) {
@@ -1446,6 +1507,8 @@ int main(int argc, char** argv) {
         pipelineTest(ScreenshotScrollingRecognitionMode::Vertical);
         std::cerr << "vertical pipeline passed\n";
         pipelineTest(ScreenshotScrollingRecognitionMode::Horizontal);
+        viewportMovementWithoutGrowth(ScreenshotScrollingRecognitionMode::Vertical);
+        viewportMovementWithoutGrowth(ScreenshotScrollingRecognitionMode::Horizontal);
         pauseWithDispatchedFramePreservesPreview();
         viewportPreviewTest(ScreenshotScrollingRecognitionMode::Vertical);
         viewportPreviewTest(ScreenshotScrollingRecognitionMode::Horizontal);

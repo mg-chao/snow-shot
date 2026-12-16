@@ -276,8 +276,8 @@ void firstOverlapUsesVisiblePanelsAndRenderedThumbnail() {
                        QImage::Format_RGBA8888);
         preview.fill(Qt::blue);
         const int extent = mode == Mode::Vertical ? cramped.height() : cramped.width();
-        overlay.updateScrollingThumbnail(preview, cramped.size(),
-                                         ScreenshotScrollingStitchChange::Initial, {0, extent});
+        overlay.updateScrollingThumbnail(
+            {cramped.size(), 0, ScreenshotScrollingPreviewPatch{preview}}, {0, extent});
         require(overlay.scrollingThumbnailWindow()->geometry() == planned,
                 "the predicted footprint must match the first rendered thumbnail");
         overlay.clearScrollingThumbnail();
@@ -557,6 +557,23 @@ void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitio
     until([&] { return overlay.scrollingThumbnailTrim() == grown; },
           "the session must publish both the appended and prepended trim adjustments");
     require(capture.setTrimRange(12, 438), "trim the stitched image before splitting");
+    // The thumbnail is 144 pixels long. Returning 25 source pixels into the canvas
+    // uncovers eight preview pixels beside the previously highlighted 128-pixel window.
+    auto* thumbnail = overlay.scrollingThumbnailWindow();
+    require(thumbnail != nullptr, "the stitched capture must have a thumbnail");
+    const auto brightness = [&] {
+        QImage rendered(thumbnail->size(), QImage::Format_ARGB32_Premultiplied);
+        thumbnail->render(&rendered);
+        return qGray(rendered.pixel(horizontal ? QPoint(132, 32) : QPoint(32, 12)));
+    };
+    const auto beforeMove = revision();
+    const int masked = brightness();
+    requests.back().source->push(original.copy(QRect((first + second) / 2, selection.size())));
+    until([&] { return brightness() > masked; },
+          "a covered frame must move the highlight through the controller and overlay");
+    require(revision() == beforeMove &&
+                overlay.scrollingThumbnailTrim() == ScreenshotScrollingTrimRange{12, 438},
+            "moving the viewport must preserve the export revision and trim");
     const QImage expected =
         original.copy(horizontal ? QRect(12, 0, 426, 400) : QRect(0, 12, 400, 426));
     ImageSplitWindow splitWindow;

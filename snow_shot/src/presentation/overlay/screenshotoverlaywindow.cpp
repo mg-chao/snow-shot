@@ -509,14 +509,13 @@ void ScreenshotOverlayWindow::beginScrollingThumbnail(const QRect& localSelectio
 }
 
 void ScreenshotOverlayWindow::updateScrollingThumbnail(
-    const QImage& previewImage, const QSize& sourceSize, ScreenshotScrollingStitchChange change,
-    ScreenshotScrollingTrimRange trim, bool replacePreview, int replacedPreviewRows) {
+    const ScreenshotScrollingPreviewUpdate& preview, ScreenshotScrollingTrimRange trim) {
     if (m_scrollingThumbnail == nullptr) {
         return;
     }
-
-    m_scrollingThumbnail->setStitchedImage(previewImage, sourceSize, change, trim, replacePreview,
-                                           replacedPreviewRows);
+    m_scrollingThumbnail->applyPreview(preview, trim);
+    if (!preview.patch)
+        return;
     layoutScrollingThumbnail();
     if (isVisible() && !m_scrollingThumbnail->isVisible()) {
 #ifdef Q_OS_MACOS

@@ -503,24 +503,28 @@ struct ScreenshotScrollingCaptureController::Impl {
                                {QStringLiteral("scrolling stitching failed"), result.failureKind});
             return;
         }
-        if (!result.changed || result.sourceSize.isEmpty())
+        if (!result.preview)
             return;
-        ++contentRevision;
-        trimRange = trimRange.afterStitch(mode, latestOutputSize, result.sourceSize, result.change,
-                                          result.addedRows);
-        latestOutputSize = result.sourceSize;
-        hoverPreview.sourceChanged();
+        const auto& preview = *result.preview;
+        if (preview.patch) {
+            ++contentRevision;
+            trimRange = trimRange.afterStitch(mode, latestOutputSize, preview,
+                                              hoverPreview.draggedBoundary());
+            latestOutputSize = preview.sourceSize;
+            hoverPreview.sourceChanged();
+        }
         if (thumbnailHost && !context.presentationSuppressed())
-            thumbnailHost->updateScrollingThumbnail(
-                result.previewImage, result.sourceSize, result.change, trimRange,
-                result.previewReplaced, result.replacedPreviewRows);
+            thumbnailHost->updateScrollingThumbnail(preview, trimRange);
+        if (!preview.patch)
+            return;
+
         if (!previewReceived) {
             previewReceived = true;
             previewWatchdog.stop();
             auto fields = thumbnailHost ? thumbnailHost->scrollingDiagnostics() : QJsonObject{};
             fields.insert(QStringLiteral("duration_ms"), previewClock.elapsed());
-            fields.insert(QStringLiteral("width"), result.sourceSize.width());
-            fields.insert(QStringLiteral("height"), result.sourceSize.height());
+            fields.insert(QStringLiteral("width"), preview.sourceSize.width());
+            fields.insert(QStringLiteral("height"), preview.sourceSize.height());
             logScrollingEvent("scrolling.first_preview", generation, fields);
         }
         refreshHoverEligibility();

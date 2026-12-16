@@ -105,13 +105,15 @@ int main(int argc, char** argv) {
     QElapsedTimer tiledTimer;
     tiledTimer.start();
     for (int update = 0; update < kUpdates; ++update) {
-        thumbnail.setStitchedImage(edgePatches[static_cast<size_t>(update)],
-                                   QSize(kPreviewWidth * kSourceRowsPerPreviewRow,
-                                         (update + 1) * kSourceRowsPerPreviewRow),
-                                   update == 0 ? ScreenshotScrollingStitchChange::Initial
-                                               : ScreenshotScrollingStitchChange::AppendedDown,
-                                   {0, (update + 1) * kSourceRowsPerPreviewRow}, false,
-                                   update == 0 ? 0 : 1);
+        using Change = ScreenshotScrollingStitchChange;
+        const int height = (update + 1) * kSourceRowsPerPreviewRow;
+        thumbnail.applyPreview(
+            {QSize(kPreviewWidth * kSourceRowsPerPreviewRow, height),
+             update * kSourceRowsPerPreviewRow,
+             ScreenshotScrollingPreviewPatch{edgePatches[static_cast<size_t>(update)],
+                                             update == 0 ? Change::Replace : Change::Append,
+                                             update == 0 ? 0 : 1}},
+            {0, height});
     }
     const double tiledMilliseconds = static_cast<double>(tiledTimer.nsecsElapsed()) / 1'000'000.0;
     const QImage tiled = thumbnail.previewImageForTesting();
@@ -126,10 +128,51 @@ int main(int argc, char** argv) {
     const bool storageBounded = allocatedBytes <= logicalBytes + tileBytes;
     const double improvementPercent = (1.0 - tiledMilliseconds / referenceMilliseconds) * 100.0;
 
+    // Walk back through the existing preview without issuing any image patches.
+    const QSize sourceSize(kPreviewWidth * kSourceRowsPerPreviewRow,
+                           kUpdates * kSourceRowsPerPreviewRow);
+    QElapsedTimer viewportTimer;
+    viewportTimer.start();
+    for (int update = kUpdates - 1; update >= 0; --update) {
+        thumbnail.applyPreview({sourceSize, update * kSourceRowsPerPreviewRow},
+                               {0, sourceSize.height()});
+    }
+    const double viewportMilliseconds =
+        static_cast<double>(viewportTimer.nsecsElapsed()) / 1'000'000.0;
+    if (thumbnail.highlightedRowsForTesting().top() != 0 ||
+        thumbnail.previewAllocatedBytesForTesting() != allocatedBytes ||
+        thumbnail.previewImageForTesting() != tiled) {
+        fail("viewport movement must return to the beginning without changing the preview tiles");
+    }
+
+    // Measure painting separately from the setter-only loop above. Use a realistic
+    // viewport and force each frame to render, including scrolling across tile edges.
+    constexpr int paintUpdates = 500;
+    thumbnail.setCaptureViewportSize(QSize(sourceSize.width(), 800));
+    QImage painted(thumbnail.size(), QImage::Format_ARGB32_Premultiplied);
+    thumbnail.render(&painted);
+    const auto initialPaint = checksum(painted);
+    QElapsedTimer paintTimer;
+    paintTimer.start();
+    for (int step = 1; step <= paintUpdates; ++step) {
+        thumbnail.applyPreview({sourceSize, step * 25}, {0, sourceSize.height()});
+        thumbnail.render(&painted);
+    }
+    const double updateAndPaintMicroseconds =
+        static_cast<double>(paintTimer.nsecsElapsed()) / 1000.0 / paintUpdates;
+    if (thumbnail.highlightedRowsForTesting().top() != paintUpdates * 25 ||
+        checksum(painted) == initialPaint ||
+        thumbnail.previewAllocatedBytesForTesting() != allocatedBytes) {
+        fail("scrolling a rendered viewport must change the visible image and reuse the tiles");
+    }
+
     const QJsonObject artifact{
         {QStringLiteral("updates"), kUpdates},
         {QStringLiteral("reference_contiguous_ms"), referenceMilliseconds},
         {QStringLiteral("tiled_ms"), tiledMilliseconds},
+        {QStringLiteral("viewport_updates_ms"), viewportMilliseconds},
+        {QStringLiteral("viewport_paint_updates"), paintUpdates},
+        {QStringLiteral("viewport_update_and_full_paint_us_per_frame"), updateAndPaintMicroseconds},
         {QStringLiteral("improvement_percent"), improvementPercent},
         {QStringLiteral("logical_bytes"), static_cast<double>(logicalBytes)},
         {QStringLiteral("allocated_bytes"), static_cast<double>(allocatedBytes)},

@@ -188,6 +188,14 @@ uint8_t snow_stitch_session_push_external_rgba(SnowStitchSession* session, uint3
                                                uint32_t height, const uint8_t* rgba_bytes,
                                                size_t rgba_len, void (*release)(void*),
                                                void* context, SnowStitchFrameOutcome* out_outcome);
+/* Same ownership contract as push_external_rgba. On success, also returns the last
+ * verified viewport start in stitched-image pixels (y vertically, x horizontally).
+ * A prepend rebases it to zero. Duplicate and unmatched frames retain the previous
+ * position. The optional out_viewport_start is left untouched on failure. */
+uint8_t snow_stitch_session_push_external_rgba_with_viewport(
+    SnowStitchSession* session, uint32_t width, uint32_t height, const uint8_t* rgba_bytes,
+    size_t rgba_len, void (*release)(void*), void* context, SnowStitchFrameOutcome* out_outcome,
+    uint32_t* out_viewport_start);
 uint8_t snow_stitch_session_copy_rows(const SnowStitchSession* session, uint32_t top, uint32_t rows,
                                       uint8_t* destination, size_t destination_len);
 SnowStitchOwnedImage* snow_stitch_session_materialize_rows(const SnowStitchSession* session,

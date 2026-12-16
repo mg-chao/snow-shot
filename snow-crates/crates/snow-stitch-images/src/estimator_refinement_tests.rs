@@ -205,6 +205,39 @@ fn document(axis: StitchAxis, scroll: u32, extent: u32) -> Frame {
 }
 
 #[test]
+fn streaming_decisions_track_committed_motion_without_history() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let mut stitcher = crate::Stitcher::new(crate::StitchOptions {
+            axis,
+            ..Default::default()
+        })
+        .unwrap();
+        let seed = || document(axis, 40, 256);
+        assert!(stitcher.push_streaming(seed()).unwrap().is_none());
+        // Append, reverse within the canvas, duplicate, prepend, then revisit the seed.
+        for (scroll, position) in [(120, 80), (80, 40), (80, 40), (0, 0), (40, 40)] {
+            let decision = stitcher
+                .push_streaming(document(axis, scroll, 256))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                decision.after.viewport_position, position,
+                "{axis:?} at {scroll}"
+            );
+        }
+        let (width, height) = stitcher.image_dimensions().unwrap();
+        assert_eq!(axis.primary_extent(width, height), 376);
+        let mut blank = seed();
+        blank.pixels_mut().fill(128);
+        let unmatched = stitcher.push_streaming(blank).unwrap().unwrap();
+        assert_eq!(unmatched.after.viewport_position, 40);
+        assert!(stitcher.decisions().is_empty());
+        stitcher.reset();
+        assert!(stitcher.push_streaming(seed()).unwrap().is_none());
+    }
+}
+
+#[test]
 fn refinement_keeps_reference_coordinates_after_rejection_and_reverse_scroll() {
     for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
         let options = crate::StitchOptions {

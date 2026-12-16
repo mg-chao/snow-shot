@@ -37,9 +37,8 @@ class ScreenshotScrollingThumbnailWidget final : public QWidget {
     void setMaximumPreviewHeight(int height);
     void setMaximumPreviewExtent(int extent);
     void setCaptureViewportSize(const QSize& size);
-    void setStitchedImage(const QImage& previewImage, const QSize& sourceSize,
-                          ScreenshotScrollingStitchChange change, ScreenshotScrollingTrimRange trim,
-                          bool replacePreview = false, int replacedPreviewRows = 0);
+    void applyPreview(const ScreenshotScrollingPreviewUpdate& preview,
+                      ScreenshotScrollingTrimRange trim);
     [[nodiscard]] bool hasPreview() const;
     [[nodiscard]] int trimTop() const;
     [[nodiscard]] int trimBottom() const;
@@ -84,13 +83,18 @@ class ScreenshotScrollingThumbnailWidget final : public QWidget {
     [[nodiscard]] QRect previewRect() const;
     [[nodiscard]] qreal imageScale() const;
     [[nodiscard]] QRectF imageTargetRect() const;
-    [[nodiscard]] int scaledImageExtent() const;
     [[nodiscard]] int sourceExtent() const;
+    [[nodiscard]] int captureExtent() const;
+    [[nodiscard]] QRect highlightedSourceRect() const;
+    [[nodiscard]] QRectF highlightedPreviewRect() const;
+    void setViewportStart(int viewportStart);
+    void ensureViewportVisible();
+    void scrollByPreviewPixels(qreal delta);
     [[nodiscard]] int previewPosition(const QPointF& position) const;
     [[nodiscard]] int handlePosition(int sourcePosition) const;
     [[nodiscard]] int sourcePositionForPreviewPosition(int position) const;
     [[nodiscard]] bool isTrimHandleAtPosition(int position) const;
-    void updateWidgetMetrics(bool refreshHover = true);
+    void updateWidgetMetrics(int prependedExtent = 0);
     void updateScrollBarGeometry();
     void createScrollBar();
     void updateCursorForPosition(int position);
@@ -118,9 +122,9 @@ class ScreenshotScrollingThumbnailWidget final : public QWidget {
     QSize m_captureViewportSize;
     bool m_captureViewportSizeConfigured = false;
     bool m_updatingMetrics = false;
-    QRect m_highlightedRows;
-    int m_captureImageExtent = 0;
+    int m_viewportStart = 0;
     adqt::widgets::AdScrollBar* m_scrollBar = nullptr;
+    qreal m_scrollRemainder = 0;
     int m_maximumPreviewExtent = 640;
     ScreenshotScrollingTrimRange m_trim;
     std::optional<ScreenshotScrollingTrimEdge> m_dragHandle;
