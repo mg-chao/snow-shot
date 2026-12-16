@@ -84,7 +84,6 @@ pub fn encoder_name(vendor: u32, codec: crate::VideoCodec) -> Option<&'static st
 
 pub(crate) struct HardwareFrames {
     codec_name: &'static str,
-    pub device: SharedDevice,
     device_ref: Buffer,
     native: Buffer,
     qsv_device: Option<Buffer>,
@@ -92,6 +91,8 @@ pub(crate) struct HardwareFrames {
     size: (u32, u32),
     outstanding: Arc<AtomicUsize>,
     capacity: usize,
+    // Release FFmpeg's pool references before the final device trim.
+    pub device: SharedDevice,
 }
 
 impl HardwareFrames {
@@ -323,6 +324,10 @@ mod tests {
     #[ignore = "requires an offscreen hardware D3D11 device"]
     fn hardware_surface_identity_pool_pressure_and_ffmpeg_reference_lifetime() -> anyhow::Result<()>
     {
+        use windows::Win32::Graphics::Direct3D::{
+            D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_UNDEFINED,
+        };
+
         crate::ffmpeg_util::ensure_ffmpeg_initialized()?;
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }?;
         let adapter = unsafe { factory.EnumAdapters1(0) }?.cast()?;
@@ -372,6 +377,27 @@ mod tests {
             "a different encoder pool must be rejected"
         );
         assert_eq!(pool.outstanding.load(Ordering::Acquire), 0);
+        drop(composed_texture);
+        drop(other);
+
+        // The native frame retains the device through FFmpeg's AVHWDeviceContext,
+        // even after both Rust pools and the original device handle are gone.
+        let held = pool.encode_frame(pool.allocate()?.unwrap())?;
+        let context = pool.device.context().clone();
+        {
+            let _guard = pool.device.lock();
+            unsafe { context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST) };
+        }
+        drop(pool);
+        assert_eq!(
+            unsafe { context.IAGetPrimitiveTopology() },
+            D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST
+        );
+        drop(held);
+        assert_eq!(
+            unsafe { context.IAGetPrimitiveTopology() },
+            D3D_PRIMITIVE_TOPOLOGY_UNDEFINED
+        );
         Ok(())
     }
 }

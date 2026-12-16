@@ -68,10 +68,11 @@ pub(super) fn recover(
 }
 
 pub(super) struct CleanGpuCanvas {
-    device: SharedDevice,
     logical: (u32, u32),
     canvas: RgbCanvas,
     writer: Nv12Writer,
+    // The canvas and writer own native views and shaders.
+    device: SharedDevice,
 }
 
 impl CleanGpuCanvas {

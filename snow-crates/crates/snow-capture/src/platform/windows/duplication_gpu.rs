@@ -6,7 +6,6 @@ use crate::gpu::{
 use snow_d3d11::{Rect, SharedDevice, Texture, TexturePool};
 
 pub(crate) struct GpuDxgiCapturer {
-    device: SharedDevice,
     output: IDXGIOutput,
     duplication: IDXGIOutputDuplication,
     native: TexturePool,
@@ -21,6 +20,8 @@ pub(crate) struct GpuDxgiCapturer {
     follow_canonical: Option<Texture>,
     follow_crop: Option<Rect>,
     follow_size: Option<(u32, u32)>,
+    // Release duplication and HDR views before the final device trim.
+    device: SharedDevice,
 }
 
 impl GpuDxgiCapturer {

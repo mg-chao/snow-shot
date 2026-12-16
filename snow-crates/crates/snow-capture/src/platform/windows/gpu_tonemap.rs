@@ -1202,7 +1202,8 @@ mod tests {
             !cfg!(debug_assertions),
             "HDR rotation benchmark requires Release"
         );
-        let (device, context) = super::super::d3d11::create_d3d11_device_default(true)?;
+        let gpu = super::super::d3d11::CaptureDevice::private(None)?;
+        let (device, context) = (gpu.device(), gpu.context());
         let dxgi: windows::Win32::Graphics::Dxgi::IDXGIDevice = device.cast()?;
         let adapter = unsafe { dxgi.GetAdapter()?.GetDesc()? };
         println!(
@@ -1211,7 +1212,7 @@ mod tests {
         );
         println!("source,crop,mode,median_ms,p95_ms");
         for (width, height) in [(1920, 1080), (3840, 2160)] {
-            let (source, desc) = hdr_source(&device, width, height)?;
+            let (source, desc) = hdr_source(device, width, height)?;
             for (crop_width, crop_height) in [(height, width), (320, 180)] {
                 let desktop = CaptureBlitRegion {
                     src_x: (height - crop_width) / 2,
@@ -1223,13 +1224,13 @@ mod tests {
                 };
                 let crop =
                     rotation::native_blit(desktop, height, width, DXGI_MODE_ROTATION_ROTATE90)?;
-                let mut baseline = GpuTonemapper::new(&device)?;
-                let mut fused = GpuTonemapper::new(&device)?;
+                let mut baseline = GpuTonemapper::new(device)?;
+                let mut fused = GpuTonemapper::new(device)?;
                 fused.set_rotation(DXGI_MODE_ROTATION_ROTATE90);
                 let mut native =
-                    Readback::new(&device, crop.width, crop.height, CapturePixelFormat::Bgra8)?;
+                    Readback::new(device, crop.width, crop.height, CapturePixelFormat::Bgra8)?;
                 let mut upright =
-                    Readback::new(&device, crop_width, crop_height, CapturePixelFormat::Bgra8)?;
+                    Readback::new(device, crop_width, crop_height, CapturePixelFormat::Bgra8)?;
                 let mut cpu_output = Frame::empty();
                 let mut samples = [Vec::new(), Vec::new()];
                 for iteration in 0..60 {
@@ -1237,14 +1238,14 @@ mod tests {
                         let started = Instant::now();
                         if mode == 0 {
                             let output = baseline.tonemap(
-                                &device,
-                                &context,
+                                device,
+                                context,
                                 &source,
                                 &desc,
                                 HdrFrameContext::default(),
                                 None,
                             )?;
-                            native.copy(&context, output, crop.src_x, crop.src_y)?;
+                            native.copy(context, output, crop.src_x, crop.src_y)?;
                             cpu_output = rotation::orient_frame(
                                 &native.frame,
                                 cpu_output,
@@ -1253,14 +1254,14 @@ mod tests {
                             std::hint::black_box(cpu_output.as_bytes());
                         } else {
                             let output = fused.tonemap(
-                                &device,
-                                &context,
+                                device,
+                                context,
                                 &source,
                                 &desc,
                                 HdrFrameContext::default(),
                                 None,
                             )?;
-                            upright.copy(&context, output, desktop.src_x, desktop.src_y)?;
+                            upright.copy(context, output, desktop.src_x, desktop.src_y)?;
                             std::hint::black_box(upright.frame.as_bytes());
                         }
                         if iteration >= 10 {
@@ -1315,7 +1316,7 @@ mod tests {
         let adapter = unsafe { factory.EnumWarpAdapter()? };
         let shared = snow_d3d11::SharedDevice::create_compute(&adapter)?;
         let render = |channel: usize| -> anyhow::Result<()> {
-            let gpu = CaptureDevice::Shared(shared.clone());
+            let gpu = CaptureDevice::borrowed(&shared);
             let mut converter = GpuF16Converter::for_capture(&gpu)?;
             let mut pixel = [0, 0, 0, half::f16::ONE.to_bits()];
             pixel[channel] = half::f16::ONE.to_bits();

@@ -208,7 +208,6 @@ pub(super) struct GpuVisualCompositor {
     force_empty_overlays: bool,
     #[cfg(any(test, feature = "bench-synthetic-input"))]
     pub inject_failure: bool,
-    device: SharedDevice,
     canvas: RgbCanvas,
     mouse: Option<OverlayTexture>,
     keyboard: Option<OverlayTexture>,
@@ -218,6 +217,8 @@ pub(super) struct GpuVisualCompositor {
     writer: Nv12Writer,
     size: (u32, u32),
     pub overlay_upload_bytes: u64,
+    // Drop all compositor views and shaders before the final device trim.
+    device: SharedDevice,
 }
 
 impl GpuVisualCompositor {

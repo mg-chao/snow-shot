@@ -1363,12 +1363,13 @@ struct ReadbackSlot {
     observation: Option<(FrameMetadata, (u32, u32), u32)>,
 }
 struct Readback {
-    device: SharedDevice,
     slots: [ReadbackSlot; 2],
     pending: VecDeque<usize>,
     pixels: Frame,
     oriented: Frame,
     last_rotation: u32,
+    // Staging slots can outlive the capture source on a different adapter.
+    device: SharedDevice,
 }
 impl Readback {
     fn new(device: SharedDevice) -> Self {

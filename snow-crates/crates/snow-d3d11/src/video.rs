@@ -50,13 +50,14 @@ pub struct VideoLayer {
 }
 
 pub struct VideoProcessor {
-    device: SharedDevice,
     video_device: ID3D11VideoDevice,
     context: ID3D11VideoContext1,
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     caps: D3D11_VIDEO_PROCESSOR_CAPS,
     output_size: (u32, u32),
+    // Release native video interfaces before the final device trim.
+    device: SharedDevice,
 }
 
 impl VideoProcessor {

@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0,
+};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
+use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice3};
 use windows::core::Interface;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,13 +35,79 @@ impl AdapterIdentity {
     }
 }
 
-struct DeviceInner {
+/// Owns a newly created device and its immediate context. Keep this owner alive
+/// until the last user of the context and its resources has finished.
+#[derive(Debug)]
+pub struct OwnedDevice {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    multithread: ID3D11Multithread,
-    identity: AdapterIdentity,
 }
 
+impl OwnedDevice {
+    /// Ownership and final cleanup can move between threads. Callers must
+    /// still serialize access to the immediate context.
+    pub fn create(adapter: Option<&IDXGIAdapter>, flags: D3D11_CREATE_DEVICE_FLAG) -> Result<Self> {
+        ensure!(
+            !flags.contains(D3D11_CREATE_DEVICE_SINGLETHREADED),
+            "a movable D3D11 device cannot be single-threaded"
+        );
+        let mut device = None;
+        let mut context = None;
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                if adapter.is_some() {
+                    D3D_DRIVER_TYPE_UNKNOWN
+                } else {
+                    D3D_DRIVER_TYPE_HARDWARE
+                },
+                HMODULE::default(),
+                flags,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .context("D3D11CreateDevice failed")?;
+        }
+        Ok(Self {
+            device: device.context("D3D11 did not return a device")?,
+            context: context.context("D3D11 did not return an immediate context")?,
+        })
+    }
+
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    pub fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
+    }
+}
+
+impl Drop for OwnedDevice {
+    fn drop(&mut self) {
+        // Unbind views before asking the runtime and driver to release deferred
+        // objects. A paused stream or a borrowed context must never trigger this.
+        unsafe {
+            self.context.ClearState();
+            if let Ok(dxgi) = self.device.cast::<IDXGIDevice3>() {
+                dxgi.Trim();
+            } else {
+                self.context.Flush();
+            }
+        }
+    }
+}
+
+struct DeviceInner {
+    multithread: ID3D11Multithread,
+    identity: AdapterIdentity,
+    device: OwnedDevice,
+}
+
+/// Capture, texture leases and FFmpeg all retain this same owner.
 #[derive(Clone)]
 pub struct SharedDevice(Arc<DeviceInner>);
 
@@ -64,28 +132,11 @@ impl SharedDevice {
     }
 
     fn create_with_flags(adapter: &IDXGIAdapter, flags: D3D11_CREATE_DEVICE_FLAG) -> Result<Self> {
-        let mut device = None;
-        let mut context = None;
-        unsafe {
-            D3D11CreateDevice(
-                adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                flags,
-                Some(&[D3D_FEATURE_LEVEL_11_0]),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
-        }
-        let device = device.context("D3D11 did not return a device")?;
-        let context = context.context("D3D11 did not return an immediate context")?;
-        let multithread: ID3D11Multithread = context.cast()?;
+        let device = OwnedDevice::create(Some(adapter), flags)?;
+        let multithread: ID3D11Multithread = device.context().cast()?;
         let _ = unsafe { multithread.SetMultithreadProtected(true) };
         Ok(Self(Arc::new(DeviceInner {
             device,
-            context,
             multithread,
             identity: AdapterIdentity::inspect(adapter)?,
         })))
@@ -96,12 +147,12 @@ impl SharedDevice {
     }
 
     pub fn device(&self) -> &ID3D11Device {
-        &self.0.device
+        self.0.device.device()
     }
 
     /// Immediate-context sequences must hold `lock()`, including video processing.
     pub fn context(&self) -> &ID3D11DeviceContext {
-        &self.0.context
+        self.0.device.context()
     }
 
     /// The D3D11 multithread critical section is recursive. FFmpeg uses this
@@ -291,8 +342,46 @@ impl TexturePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Graphics::Direct3D::{
+        D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_UNDEFINED,
+    };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIFactory4};
+
+    #[test]
+    fn movable_device_rejects_single_threaded_creation() {
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED;
+        let error = OwnedDevice::create(None, flags).unwrap_err();
+        assert!(error.to_string().contains("single-threaded"));
+    }
+
+    #[test]
+    fn last_frame_lease_keeps_the_device_alive_after_capture_stops() -> Result<()> {
+        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
+        let device = SharedDevice::create_compute(&unsafe { factory.EnumWarpAdapter()? })?;
+        let context = device.context().clone();
+        let mut pool = TexturePool::new(device.clone(), 1);
+        let frame = pool
+            .acquire(16, 16, DXGI_FORMAT_B8G8R8A8_UNORM, 0)?
+            .unwrap();
+        {
+            let _guard = device.lock();
+            unsafe { context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST) };
+        }
+        drop(pool);
+        drop(device);
+        assert_eq!(
+            unsafe { context.IAGetPrimitiveTopology() },
+            D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST
+        );
+        // Encoding can release the last frame on a different thread.
+        std::thread::spawn(move || drop(frame)).join().unwrap();
+        assert_eq!(
+            unsafe { context.IAGetPrimitiveTopology() },
+            D3D_PRIMITIVE_TOPOLOGY_UNDEFINED
+        );
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires an offscreen D3D11 device"]
