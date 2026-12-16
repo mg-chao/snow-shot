@@ -1190,8 +1190,7 @@ void recordingPostProcessingOptionsBindState() {
         require(language.setLanguage(locale), "post-processing translation catalog must load");
         QCoreApplication::processEvents();
         requireRecordingButtonLabels();
-        require(progress && playback &&
-                    progress->text() == translated("Show progress bar") &&
+        require(progress && playback && progress->text() == translated("Show progress bar") &&
                     progress->accessibleName() == translated("Show progress bar") &&
                     playback->text() == translated("Show playback time") &&
                     playback->accessibleName() == translated("Show playback time") &&
@@ -7667,9 +7666,13 @@ void scrollingCaptureInterfaceCheckboxFollowsToolbarLayout() {
             palette.prepareForDisplay();
             const auto tokens = checkbox->componentTokens();
             indicator.setComponentTokens(tokens);
+            const auto& metrics = tokens.metrics;
+            if (!metrics.labelPaddingInlineStart || !metrics.labelPaddingInlineEnd) {
+                throw std::runtime_error("the scrolling checkbox must set both label paddings");
+            }
             const int labelWidth = checkbox->sizeHint().width() - indicator.sizeHint().width() -
-                                   tokens.metrics.labelPaddingInlineStart.value() -
-                                   tokens.metrics.labelPaddingInlineEnd.value();
+                                   *metrics.labelPaddingInlineStart -
+                                   *metrics.labelPaddingInlineEnd;
             const QFontMetrics font(adqt::widgets::scaleControlFont(referenceFont, scale));
             require(labelWidth ==
                         font.size(Qt::TextShowMnemonic | Qt::TextSingleLine, label).width(),
