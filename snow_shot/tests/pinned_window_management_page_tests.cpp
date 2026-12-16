@@ -191,12 +191,32 @@ void pinnedEntryDragsUseSelection(storage::HistoryViewMode mode) {
                          gesture = active;
                          requests.append(std::get<QStringList>(entries));
                      });
+    if (!grid) {
+        auto* details = row->findChild<QLabel*>(QStringLiteral("pinnedManagementGroup"));
+        auto* show =
+            row->findChild<adqt::widgets::AdButton*>(QStringLiteral("pinnedManagementEntryShow"));
+        auto* batch = page.findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("pinnedManagementBatchActions"));
+        require(checkbox && details && show && batch,
+                "the pin list provides selection and Show controls");
+        history_grid_test::clickAt(details, details->rect().center());
+        require(checkbox->isChecked() && batch->isEnabled() && source.shownIds.isEmpty(),
+                "clicking pin details selects the record for batch actions");
+        require(row->cursor().shape() == Qt::PointingHandCursor &&
+                    details->cursor().shape() == checkbox->cursor().shape(),
+                "pin card padding and details use the checkbox's pointing hand");
+        history_grid_test::clickAt(show, show->rect().center());
+        require(source.shownIds == QStringList{source.items[0].id} && checkbox->isChecked(),
+                "Show acts on its pin without changing selection");
+        history_grid_test::clickAt(row, origin(row));
+        require(!checkbox->isChecked() && !batch->isEnabled(),
+                "clicking pin card padding deselects the record");
+    }
     mouse(row, QEvent::MouseButtonPress, origin(row));
     mouse(row, QEvent::MouseMove, origin(row) + QPoint(QApplication::startDragDistance() - 1, 0));
     mouse(row, QEvent::MouseButtonRelease, origin(row));
-    require(requests.isEmpty() && checkbox->isChecked() == grid,
-            "sub-threshold movement does not start a drag and Grid still selects on click");
-    checkbox->setChecked(true);
+    require(requests.isEmpty() && checkbox->isChecked(),
+            "sub-threshold movement selects a pin without starting a drag in either view");
 
     pagination->setCurrentPage(2);
     history_sticky_test::settleLayout();
@@ -2221,8 +2241,9 @@ int main(int argc, char** argv) {
             application.processEvents();
             QThread::msleep(1);
         }
-        require(viewer->isVisible() && previewSize == base.size(),
-                "clicking the thumbnail opens the full-resolution saved image");
+        require(viewer->isVisible() && previewSize == base.size() &&
+                    !imageRow->findChild<adqt::widgets::AdCheckbox*>()->isChecked(),
+                "clicking the thumbnail opens the full image without selecting the pin");
         viewer->close();
         imagePreview->setFocus();
         QKeyEvent previewKey(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);

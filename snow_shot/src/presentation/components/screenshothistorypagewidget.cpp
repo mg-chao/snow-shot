@@ -857,15 +857,6 @@ class HistoryEntryWidget final : public HistoryEntryCard {
     }
 
   protected:
-    void mouseDoubleClickEvent(QMouseEvent* event) override {
-        if (event != nullptr && event->button() == Qt::LeftButton) {
-            m_actionRequested(EntryActionId::Edit, nullptr);
-            event->accept();
-            return;
-        }
-        QFrame::mouseDoubleClickEvent(event);
-    }
-
     void mousePressEvent(QMouseEvent* event) override {
         if (event != nullptr && event->button() == Qt::MiddleButton) {
             if (m_copyButton->isEnabled() && m_copyButton->isVisible())
