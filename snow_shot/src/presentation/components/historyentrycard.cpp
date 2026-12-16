@@ -23,6 +23,7 @@ constexpr int kVerticalPadding = 16;
 
 HistoryEntryCard::HistoryEntryCard(QWidget* parent) : HistoryEntryDragFrame(parent) {
     setFrameShape(QFrame::NoFrame);
+    setCursor(Qt::PointingHandCursor);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     m_layout = new QBoxLayout(QBoxLayout::LeftToRight, this);
     m_layout->setContentsMargins(kHorizontalPadding, kVerticalPadding, kHorizontalPadding,
@@ -101,7 +102,7 @@ void HistoryEntryCard::setPreviewWidget(QWidget* preview) {
 void HistoryEntryCard::mousePressEvent(QMouseEvent* event) {
     QWidget* hit = childAt(event->position().toPoint());
     if (event->button() == Qt::LeftButton && (!hit || hit == m_details)) {
-        beginImageDrag(*event);
+        beginImageDrag(*event, [this] { m_selectionCheckbox->click(); });
         event->accept();
         return;
     }
@@ -141,6 +142,9 @@ void HistoryEntryCard::updateBackgroundStyle() {
 }
 
 bool HistoryEntryCard::eventFilter(QObject* watched, QEvent* event) {
+    // Let the details widget propagate the release to the card before resolving the click.
+    if (watched == m_details && event->type() == QEvent::MouseButtonRelease)
+        return false;
     if (watched == parentWidget() && event->type() == QEvent::Resize) {
         updateResponsiveLayout();
     }

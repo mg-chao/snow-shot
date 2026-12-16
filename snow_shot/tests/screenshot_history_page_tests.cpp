@@ -512,17 +512,39 @@ void cardsDragSelectedRecords() {
     };
     auto* row = card(0);
     require(row && card(1), "the first page's drag fixture cards are materialized");
-    row->findChild<adqt::widgets::AdCheckbox*>()->setChecked(true);
+    auto* checkbox = row->findChild<adqt::widgets::AdCheckbox*>();
+    auto* edit =
+        row->findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotHistoryEntryEdit"));
+    auto* batch =
+        page.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotHistoryBatchActions"));
+    require(checkbox && edit && batch, "the history page provides selection and editing controls");
+    QStringList edits;
+    QObject::connect(&page, &ScreenshotHistoryPageWidget::editRequested, &page,
+                     [&](const QString& id) { edits.append(id); });
+    const QPoint padding(3, 3);
+    history_grid_test::clickAt(row, padding);
+    require(checkbox->isChecked() && batch->isEnabled() && edits.isEmpty(),
+            "clicking screenshot card padding selects the record for batch actions");
+    mouse(row, QEvent::MouseButtonDblClick, padding);
+    mouse(row, QEvent::MouseButtonRelease, padding);
+    require(edits.isEmpty(), "double-clicking a screenshot card does not request editing");
+    const bool selected = checkbox->isChecked();
+    history_grid_test::clickAt(edit, edit->rect().center());
+    require(edits == QStringList{records[0].id} && checkbox->isChecked() == selected,
+            "the Edit button still edits its record without changing selection");
+    checkbox->setChecked(true);
     auto* pagination = page.findChild<adqt::widgets::AdPagination*>();
     pagination->setCurrentPage(2);
     history_sticky_test::settleLayout();
     require(card(10), "the cross-page drag fixture is materialized");
-    card(10)->findChild<adqt::widgets::AdCheckbox*>()->setChecked(true);
+    auto* other = card(10)->findChild<adqt::widgets::AdCheckbox*>();
+    history_grid_test::clickAt(other, other->rect().center());
+    require(other->isChecked(), "clicking the checkbox selects its record once");
     pagination->setCurrentPage(1);
     history_sticky_test::settleLayout();
     row = card(0);
     require(row, "the first selected card is materialized again");
-    auto* checkbox = row->findChild<adqt::widgets::AdCheckbox*>();
+    checkbox = row->findChild<adqt::widgets::AdCheckbox*>();
     QList<QVector<storage::CaptureHistoryRecord>> requests;
     QPointer<QObject> gesture;
     QObject::connect(
@@ -538,14 +560,23 @@ void cardsDragSelectedRecords() {
     mouse(preview, QEvent::MouseButtonPress, center);
     mouse(preview, QEvent::MouseMove, center - QPoint(90, 0));
     mouse(preview, QEvent::MouseButtonRelease, center - QPoint(90, 0));
-    require(waitFor([&] { return carousel->currentIndex() == 1; }) && requests.isEmpty(),
-            "a horizontal swipe switches to the display slide");
-    auto* details = row->findChild<QLabel*>(QStringLiteral("screenshotHistoryEntrySummary"));
-    const QPoint origin = details->rect().center();
+    require(waitFor([&] { return carousel->currentIndex() == 1; }) && requests.isEmpty() &&
+                checkbox->isChecked(),
+            "a horizontal swipe switches slides without changing selection");
+    auto* summary = row->findChild<QLabel*>(QStringLiteral("screenshotHistoryEntrySummary"));
+    auto* details = summary->parentWidget();
+    const QPoint origin = summary->mapTo(details, summary->rect().center());
+    require(row->cursor().shape() == Qt::PointingHandCursor &&
+                details->cursor().shape() == checkbox->cursor().shape(),
+            "screenshot card padding and details use the checkbox's pointing hand");
+    history_grid_test::clickAt(details, origin);
+    require(!checkbox->isChecked() && batch->isEnabled(),
+            "clicking screenshot details deselects only this record");
     mouse(details, QEvent::MouseButtonPress, origin);
     mouse(details, QEvent::MouseMove, origin + QPoint(QApplication::startDragDistance() - 1, 0));
     mouse(details, QEvent::MouseButtonRelease, origin);
-    require(requests.isEmpty(), "sub-threshold movement does not drag a list entry");
+    require(requests.isEmpty() && checkbox->isChecked(),
+            "sub-threshold movement on screenshot details selects without dragging");
     start(details, origin);
     require(requests.size() == 1 && gesture && checkbox->isChecked() &&
                 requests.last() == QVector<storage::CaptureHistoryRecord>{records[0], records[10]},
