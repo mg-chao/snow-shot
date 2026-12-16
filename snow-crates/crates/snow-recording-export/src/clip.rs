@@ -918,7 +918,7 @@ mod tests {
         let mut encoder = StreamingEncoder::builder(config.clone())
             .source_encoding(Some(crate::presets::SourceVideoEncoding {
                 preferred_encoder: None,
-                rate: crate::presets::RatePolicy::CaptureQuality,
+                target_rate: None,
                 srgb: false,
                 display_matrix: Some(matrix),
             }))
@@ -1297,7 +1297,7 @@ mod tests {
         let mut encoder = StreamingEncoder::builder(config.clone())
             .source_encoding(Some(crate::presets::SourceVideoEncoding {
                 preferred_encoder: None,
-                rate: crate::presets::RatePolicy::CaptureQuality,
+                target_rate: None,
                 srgb: true,
                 display_matrix: None,
             }))
@@ -1328,7 +1328,7 @@ mod tests {
         let rate = |plan: &ClipExportPlan| {
             let hint = plan.trim_encoding(&config, &token).unwrap().unwrap();
             assert!(hint.srgb && hint.preferred_encoder.is_none());
-            hint.rate.resolve(config.video).1.unwrap()
+            hint.target_rate.unwrap()
         };
         assert!(rate(&busy) > rate(&quiet));
         let disabled = plan(busy.range, &ClipExportOptions::default());

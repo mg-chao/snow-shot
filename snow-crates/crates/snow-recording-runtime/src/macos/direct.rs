@@ -85,11 +85,11 @@ fn output_dimensions(
     );
     PixelSize::new(width, height).map_err(|e| ScreenRecorderError::InvalidConfig(e.to_string()))
 }
-pub(super) fn native_config(
-    config: DirectRecordingConfig,
+pub(super) fn capture_geometry(
+    config: &DirectRecordingConfig,
     cancellation: snow_macos::CancellationToken,
-) -> Result<NativeRecordingConfig> {
-    let mut capture = capture_config(&config)?;
+) -> Result<(DesktopConfig, PixelSize)> {
+    let mut capture = capture_config(config)?;
     capture.cancellation = cancellation;
     let output = resolve_dimensions(
         &capture,
@@ -97,6 +97,14 @@ pub(super) fn native_config(
         config.maximum_height,
         config.format,
     )?;
+    Ok((capture, output))
+}
+
+fn native_config(
+    config: DirectRecordingConfig,
+    cancellation: snow_macos::CancellationToken,
+) -> Result<NativeRecordingConfig> {
+    let (capture, output) = capture_geometry(&config, cancellation)?;
     let effects = config
         .render_config(
             (output.width, output.height),
@@ -114,25 +122,22 @@ pub(super) fn native_config(
             audio
         });
     Ok(NativeRecordingConfig {
-        webcam: config.webcam.clone(),
         audio_mode: config.audio_mode,
         audio_bitrate_kbps: config.audio_bitrate_kbps,
         capture,
         output,
-        output_path: config.output_path,
         fps: config.output_fps,
         format: config.format,
         loop_animated_images: config.loop_animated_images,
-        video: snow_recording_model::VideoEncodeConfig {
-            quality: config.quality,
-            speed: config.preset,
-        },
+        video: config.video_encoding(),
         codec: config.codec,
-        execution: if config.prefer_hardware_encoder && config.format == ExportFormat::Mp4 {
-            ExportExecutionMode::HardwarePreferred
+        execution: if config.format == ExportFormat::Mp4 {
+            config.encoder_mode()
         } else {
             ExportExecutionMode::SoftwareOnly
         },
+        output_path: config.output_path,
+        webcam: config.webcam,
         audio,
         effects: NativeEffectsConfig {
             mouse_effects_fps: config.mouse_effects_fps,

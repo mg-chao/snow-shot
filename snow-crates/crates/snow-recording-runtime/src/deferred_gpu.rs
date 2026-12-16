@@ -18,9 +18,7 @@ pub(super) fn prepare(
     if std::env::var_os("SNOW_BENCH_SOURCE_TRACE").is_some() {
         return Ok(None);
     }
-    // This capture API cannot apply explicit exclusion lists. Keep those
-    // requests on the capture path that already implements their semantics.
-    if !config.excluded_windows.is_empty() || !config.excluded_processes.is_empty() {
+    if !can_use_gpu_source(config) {
         return Ok(None);
     }
     let Some((capture, observation)) =

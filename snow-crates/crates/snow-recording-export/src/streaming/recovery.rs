@@ -972,6 +972,8 @@ mod tests {
         let mut settings = config(directory.path().join("source.mp4"));
         settings.audio.clear();
         settings.video.speed = snow_recording_model::VideoEncodingSpeed::Slow;
+        let mut source_video = settings.video;
+        source_video.quality = 90;
         let mut encoder = StreamingEncoder::builder(settings)
             .recording_source()
             .recoverable()
@@ -981,10 +983,13 @@ mod tests {
         for recovered in [false, true] {
             let state = encoder.recovery.as_ref().unwrap();
             assert_eq!(state.purpose, VideoEncoderPurpose::RecordingSource);
-            assert_eq!(state.config.video.quality, 95);
-            assert_eq!(
-                state.config.video.speed,
-                snow_recording_model::VideoEncodingSpeed::VeryFast
+            assert_eq!(state.config.video, source_video);
+            assert!(
+                encoder
+                    .applied_preset
+                    .as_ref()
+                    .unwrap()
+                    .matches_tier(source_video.speed)
             );
             assert_eq!(state.recovered, recovered);
             // A source encoder must not accumulate reordered B-frames.

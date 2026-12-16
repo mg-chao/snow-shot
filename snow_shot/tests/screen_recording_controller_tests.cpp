@@ -271,6 +271,7 @@ std::atomic<int> dimensionsCompleted = 0;
 std::shared_future<void> dimensionsGate;
 std::atomic<uint32_t> dimensionsScale = 1;
 SnowCaptureDirectRecordingConfig lastDirectConfig{};
+std::atomic<uint32_t> lastUpgradeQuality{};
 QByteArray lastKeyboardFontFamily;
 QByteArray lastKeyboardCjkFontFamily;
 std::vector<uint32_t> lastExcludedWindows;
@@ -4168,6 +4169,7 @@ SnowRecordingResult snow_recording_prepare_mp4_upgrade(const char* path,
                                                        SnowRecordingSource** source) {
     *source = nullptr;
     if (capture->format == SNOW_RECORDING_OUTPUT_FORMAT_MP4 && preset != 0) {
+        lastUpgradeQuality = capture->quality;
         *source =
             new SnowRecordingSource{QByteArray(path), QFileInfo(QString::fromUtf8(path)).size()};
     }
@@ -6052,7 +6054,7 @@ void recordingExportPresetLifecycle(const QString& directory) {
     using namespace adqt::widgets;
     const snow_shot::storage::RecordingSettings settings;
     require(settings.setOutputFormat(QStringLiteral("mp4")) && settings.setStartDelaySeconds(0) &&
-                settings.setPostProcessingEnabled(false) &&
+                settings.setPostProcessingEnabled(false) && settings.setVideoQuality(80) &&
                 settings.setVideoSaveDirectory(directory) &&
                 settings.setEncodingPreset(QStringLiteral("medium")) &&
                 settings.setNotifyAfterExportCompletes(true) &&
@@ -6083,10 +6085,13 @@ void recordingExportPresetLifecycle(const QString& directory) {
         waitForRecording(controller);
         require(lastDirectConfig.preset == SNOW_CAPTURE_VIDEO_ENCODING_PRESET_MEDIUM,
                 "capture always uses the base preset");
+        require(lastDirectConfig.quality == (upgrade ? 90u : 80u) && settings.videoQuality() == 80,
+                "only a direct MP4 awaiting re-encoding raises its capture quality");
         recordingToolbarButton("Copy recording")->click();
         if (upgrade) {
             require(QTest::qWaitFor([&] { return renderStarts > before; }),
                     "an enabled export preset starts one render");
+            require(lastUpgradeQuality == 80, "the export keeps the requested quality");
             auto* modal =
                 controller.findChild<AdModal*>(QStringLiteral("screenRecordingRenderModal"));
             require(modal && modal->isOpen(), "full MP4 upgrade uses the rendering dialog");
@@ -6168,9 +6173,12 @@ void recordingExportPresetLifecycle(const QString& directory) {
     const int before = renderStarts.load();
     require(controller.startAutomation(
                 {40, 40, 320, 240},
-                {{QStringLiteral("export_encoding_preset"), QStringLiteral("veryslow")}}, &error),
+                {{QStringLiteral("export_encoding_preset"), QStringLiteral("veryslow")},
+                 {QStringLiteral("quality"), 97}},
+                &error),
             "start a recording with an export override");
     waitForRecording(controller);
+    require(lastDirectConfig.quality == 100, "capture quality is capped at 100");
     require(controller.controlAutomation(QStringLiteral("stop"), {}, &error) &&
                 QTest::qWaitFor([&] {
                     return controller.automationState()
@@ -6179,6 +6187,7 @@ void recordingExportPresetLifecycle(const QString& directory) {
                 }) &&
                 notifications.isEmpty() && finalized == 0 && !controller.isOpen(),
             "Stop waits for the full recording to finish encoding");
+    require(lastUpgradeQuality == 97, "the export retains the automation quality override");
     renderState = SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
     require(QTest::qWaitFor([&] { return finalized == 1; }) && !controller.isOpen() &&
                 renderStarts == before + 1 && notifications.size() == 1 &&
@@ -6263,15 +6272,21 @@ void recordingPostProcessingLifecycle() {
         controls->recordingProgressBarSizeChanged(25);
         controls->recordingProgressBarColorChanged(QColor(20, 100, 200, 128));
         const int oldStarts = renderStarts.load();
-        require(settings.setMouseEffectsFrameRate(90), "set the deferred mouse effects rate");
+        require(settings.setMouseEffectsFrameRate(90) && settings.setVideoQuality(76) &&
+                    settings.setExportEncodingPreset(QStringLiteral("medium")),
+                "set the deferred mouse effects rate and export profile");
         controller.startRecording();
         waitForRecording(controller);
         require(lastDeferredOptions.overlay == SNOW_RECORDING_PLAYBACK_OVERLAY_PLAYBACK_TIME &&
+                    lastDeferredOptions.export_preset != 0 && lastDirectConfig.quality == 76 &&
                     lastDirectConfig.mouse_effects_fps == 90 &&
                     lastDeferredOptions.progress_bar_size == 25 &&
                     lastDeferredOptions.progress_bar_rgba == 0x1464c880 &&
                     !controls->recordingBusy(),
                 "automatic mode snapshots playback and mouse effects settings");
+        require(settings.setExportEncodingPreset(QStringLiteral("disabled")) &&
+                    settings.setVideoQuality(80),
+                "restore output defaults after the deferred snapshot");
         controller.stopRecordingAndCopy();
         wait([&] { return renderStarts > oldStarts; }, "stopping must start deferred rendering");
         QPointer<AdModal> modal =

@@ -1,7 +1,7 @@
 //! Compression effort is ordered within one encoder. Live latency, quality and
 //! rate control are independent of that ordering.
 use ffmpeg_next as ffmpeg;
-use snow_recording_model::{VideoEncodeConfig, VideoEncodingSpeed};
+use snow_recording_model::VideoEncodingSpeed;
 
 use crate::codec::{EncoderOpenError, EncoderOpenResult, VideoEncoderPurpose};
 
@@ -59,30 +59,9 @@ pub(crate) struct OriginalVideo {
 #[derive(Clone)]
 pub(crate) struct SourceVideoEncoding {
     pub preferred_encoder: Option<AppliedPreset>,
-    pub rate: RatePolicy,
+    pub target_rate: Option<usize>,
     pub srgb: bool,
     pub display_matrix: Option<DisplayMatrix>,
-}
-
-/// Independent of effort. Only a separate copy can spend fewer bits by lowering quality.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RatePolicy {
-    CaptureQuality,
-    Compact { target_rate: Option<usize> },
-}
-
-impl RatePolicy {
-    pub fn resolve(self, video: VideoEncodeConfig) -> (VideoEncodeConfig, Option<usize>) {
-        match self {
-            Self::CaptureQuality => (video, None),
-            Self::Compact { target_rate } => (compact_video_config(video), target_rate),
-        }
-    }
-}
-
-fn compact_video_config(mut video: VideoEncodeConfig) -> VideoEncodeConfig {
-    video.quality -= video.quality / 10;
-    video
 }
 
 fn parse_export_preset(value: &str) -> Option<VideoEncodingSpeed> {
@@ -169,18 +148,19 @@ impl OriginalVideo {
             config.width,
             config.height,
             config.fps,
-            &compact_video_config(config.video),
+            &config.video,
             false,
         );
-        self.encoding(RatePolicy::Compact {
+        SourceVideoEncoding {
             target_rate: Self::target_bit_rate(source_rate, ceiling),
-        })
+            ..self.encoding()
+        }
     }
 
-    pub fn encoding(&self, rate: RatePolicy) -> SourceVideoEncoding {
+    pub fn encoding(&self) -> SourceVideoEncoding {
         SourceVideoEncoding {
             preferred_encoder: self.encoder.clone(),
-            rate,
+            target_rate: None,
             srgb: self.srgb,
             display_matrix: self.display_matrix,
         }
@@ -240,8 +220,7 @@ fn default_effort(kind: Family, purpose: VideoEncoderPurpose) -> Option<Effort> 
         (Family::Nvenc, OfflineOutput) => return Some(("preset", "p5", 5)),
         (Family::Qsv, OfflineOutput) => return Some(("preset", "slow", 5)),
         (Family::Amf, OfflineOutput) => VerySlow,
-        (Family::Nvenc | Family::Qsv | Family::Amf, RecordingSource) => UltraFast,
-        (Family::Nvenc | Family::Qsv | Family::Amf, LiveOutput) => Medium,
+        (Family::Nvenc | Family::Qsv | Family::Amf, LiveOutput | RecordingSource) => Medium,
         _ => return None,
     };
     hardware_effort(kind, speed)
@@ -280,10 +259,6 @@ pub(crate) fn open_encoder<T>(
     let Some(kind) = family(name) else {
         return open(None);
     };
-    if purpose == VideoEncoderPurpose::RecordingSource {
-        return open(None);
-    }
-
     let base = request.base;
     let target = request.effective();
     // Software and NVENC either accept the preset or reject it. A driver that
@@ -637,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn hardware_output_uses_the_selected_base_and_preserves_capture_defaults() {
+    fn hardware_output_and_recording_sources_use_the_selected_base() {
         use VideoEncoderPurpose::{LiveOutput, OfflineOutput, RecordingSource};
         for (family, key, values) in [
             ("nvenc", "preset", ["p1", "p2", "p4", "p6", "p7"]),
@@ -675,7 +650,7 @@ mod tests {
                             Ok(((), None))
                         })
                         .unwrap();
-                        assert_eq!(attempts, [(purpose != RecordingSource).then_some(base)]);
+                        assert_eq!(attempts, [Some(base)]);
                     }
                 }
             }
@@ -702,10 +677,7 @@ mod tests {
                             preset,
                         );
                         assert_eq!(options.get("snow_effort"), None);
-                        assert_eq!(
-                            options.get("prio_speed"),
-                            (purpose == LiveOutput).then_some(hint)
-                        );
+                        assert_eq!(options.get("prio_speed"), Some(hint));
                         Ok(((), None))
                     })
                     .unwrap();

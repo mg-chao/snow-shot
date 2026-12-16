@@ -27,9 +27,11 @@ use snow_media::geometry::PixelSize;
 use snow_media::geometry::{DesktopRect, DesktopTransform, PixelRect};
 #[cfg(not(target_os = "macos"))]
 use snow_recording_export::StreamingEncoder;
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(test)]
 use snow_recording_export::{ExportExecutionMode, ExportFormat, SoftwareH264Priority};
-use snow_recording_export::{StreamingEncoderConfig, write_deferred_output_profile};
+use snow_recording_export::{
+    StreamingEncoderConfig, streaming::reencode_source_quality, write_deferred_output_profile,
+};
 #[cfg(not(target_os = "macos"))]
 use snow_recording_model::CursorShapeCompositionMode;
 use snow_recording_model::input::{DesktopPointerSample, PointerViewport};
@@ -45,6 +47,15 @@ pub use snow_recording_export::{DeferredRenderProgress, DeferredRenderState, Def
 #[cfg(windows)]
 #[path = "deferred_gpu.rs"]
 mod gpu;
+
+#[cfg(any(windows, test))]
+fn can_use_gpu_source(config: &DirectRecordingConfig) -> bool {
+    // Windows GPU capture requires a hardware encoder and cannot apply exclusion lists.
+    // The intermediate is always MP4, including when replay targets an animated image.
+    config.prefer_hardware_encoder
+        && config.excluded_windows.is_empty()
+        && config.excluded_processes.is_empty()
+}
 
 #[derive(Clone, Debug)]
 pub struct DeferredRecordingOptions {
@@ -627,8 +638,8 @@ fn pack_source(
         fps: config.output_fps,
         intermediate_profile: snow_recording_model::IntermediateRecordingProfile::EditFast,
         recording_video: VideoEncodeConfig {
-            quality: config.quality.max(95),
-            speed: VideoEncodingSpeed::VeryFast,
+            quality: reencode_source_quality(output.video.quality),
+            ..output.video
         },
         width: product.logical.0,
         height: product.logical.1,
@@ -717,17 +728,8 @@ fn run_capture(
     let video = path.join("source.mp4");
     let inputs = path.join("inputs.bin");
     let index = path.join("video.index");
-    let mut source = config.streaming_config();
-    source.output_path = video.clone();
-    source.format = ExportFormat::Mp4;
-    source.width = coded.0;
-    source.height = coded.1;
-    source.codec = VideoCodec::H264;
-    source.audio.clear();
-    source.prefer_hardware_h264 = true;
-    source.execution_mode = ExportExecutionMode::HardwarePreferred;
-    source.software_h264_priority = SoftwareH264Priority::X264First;
-    source.encode_threads = 0;
+    let source = config.source_config(video.clone(), coded);
+    let source_codec = source.codec;
     #[cfg(windows)]
     let mut negotiation = crate::gpu_startup::Negotiation::default();
     #[cfg(windows)]
@@ -1161,7 +1163,7 @@ fn run_capture(
         video,
         index,
         inputs,
-        source_codec: VideoCodec::H264,
+        source_codec,
         encoder_report,
     })
 }
@@ -2591,6 +2593,24 @@ mod tests {
         }
     }
     #[test]
+    fn gpu_source_skips_software_recording_and_excluded_content() {
+        let mut config = test_config("output.gif".into());
+        config.format = ExportFormat::Gif;
+        for codec in [VideoCodec::H264, VideoCodec::H265] {
+            config.codec = codec;
+            config.prefer_hardware_encoder = false;
+            assert!(!can_use_gpu_source(&config));
+            config.prefer_hardware_encoder = true;
+            assert!(can_use_gpu_source(&config));
+        }
+        config.excluded_windows = vec![123].into();
+        assert!(!can_use_gpu_source(&config));
+        config.excluded_windows = Default::default();
+        config.excluded_processes = vec![456].into();
+        assert!(!can_use_gpu_source(&config));
+    }
+
+    #[test]
     fn deferred_audio_controls_share_initial_and_live_gains_with_capture() {
         let mut config = test_config(PathBuf::from("output.mp4"));
         config.system_audio_gain_db = -9;
@@ -2806,6 +2826,195 @@ mod tests {
         assert!(path.is_dir());
         drop(directory);
         assert!(!path.exists());
+    }
+
+    fn encode_test_source(
+        config: &DirectRecordingConfig,
+        export_preset: Option<VideoEncodingSpeed>,
+    ) -> anyhow::Result<DeferredRecordingSource> {
+        let parent = config.output_path.parent().unwrap();
+        let directory = tempfile::tempdir_in(parent)?;
+        let logical = config.output_dimensions();
+        let coded = (logical.0.div_ceil(2) * 2, logical.1.div_ceil(2) * 2);
+        let video = directory.path().join("source.mp4");
+        let index = directory.path().join("video.index");
+        let inputs = directory.path().join("inputs.bin");
+        let settings = config.source_config(video.clone(), coded);
+        let source_codec = settings.codec;
+        let mut encoder = snow_recording_export::StreamingEncoder::builder(settings)
+            .recording_source()
+            .create()?;
+        let mut frames = FrameIndexWriter::new(&index, config.output_fps)?;
+        for (pts, value) in [(0, 80), (3, 160)] {
+            encoder.push_rgba_frame_at_pts(pts, &vec![value; (coded.0 * coded.1 * 4) as usize])?;
+            frames.push(pts)?;
+        }
+        let duration_ms = 250;
+        let encoder_report = encoder.finish_at_duration_ms(duration_ms)?;
+        frames.finish(duration_ms)?;
+        InputStoreWriter::new(&inputs)?.finish()?;
+        let product = CaptureProduct {
+            logical,
+            coded,
+            duration_ms,
+            media: snow_recording_model::media::RecordedMedia::new(
+                snow_media::ColorDescription::SRGB,
+                snow_media::CursorMode::Hidden,
+                Vec::new(),
+            ),
+            clock: RecordingClock::new(Instant::now()),
+            tracks: Vec::new(),
+            video,
+            index,
+            inputs,
+            source_codec,
+            encoder_report,
+        };
+        Ok(finalize_source(
+            directory,
+            product,
+            config.clone(),
+            parent.to_path_buf(),
+            PlaybackOverlay::None,
+            export_preset,
+        )?)
+    }
+
+    #[test]
+    fn narrow_mp4_capture_can_choose_an_animation_at_export() -> anyhow::Result<()> {
+        use snow_recording_export::clip::{ClipExportOptions, ClipExportTarget, ClipSource};
+        for (height, preset) in [
+            (10, VideoEncodingSpeed::VeryFast),
+            (24, VideoEncodingSpeed::Placebo),
+        ] {
+            let parent = tempfile::tempdir()?;
+            let config = DirectRecordingConfig {
+                region: crate::RecordingRegion::new(0, 0, 320, height),
+                codec: VideoCodec::H265,
+                preset,
+                ..test_config(parent.path().join("capture.mp4"))
+            };
+            let source = encode_test_source(&config, None)?;
+            assert_eq!(source.capture_report().video_encoder, "libx264");
+            let clip = ClipSource::open(source.path(), None)?;
+            assert_eq!(clip.config.format, ExportFormat::Mp4);
+            assert_eq!(clip.config.codec, VideoCodec::H265);
+            let options = ClipExportOptions {
+                target: Some(ClipExportTarget {
+                    format: ExportFormat::Gif,
+                    maximum_size: (320, height),
+                    fps: 10,
+                    codec: config.codec,
+                    video: config.video_encoding(),
+                    hardware: false,
+                    loop_images: false,
+                    audio_bitrate_kbps: config.audio_bitrate_kbps,
+                }),
+                ..Default::default()
+            };
+            let output = parent.path().join("animation.gif");
+            clip.export_with_options(
+                clip.range(0, clip.frame_count())?,
+                &options,
+                &output,
+                &Default::default(),
+                |_| {},
+            )?;
+            assert_video_dimensions(&output, (320, height))?;
+        }
+        Ok(())
+    }
+
+    fn assert_video_dimensions(path: &Path, expected: (u32, u32)) -> anyhow::Result<()> {
+        let input = ffmpeg_next::format::input(path)?;
+        let stream = input
+            .streams()
+            .best(ffmpeg_next::media::Type::Video)
+            .unwrap();
+        let decoder = ffmpeg_next::codec::context::Context::from_parameters(stream.parameters())?
+            .decoder()
+            .video()?;
+        assert_eq!((decoder.width(), decoder.height()), expected);
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_animations_keep_their_canvas_at_hevc_size_limits() -> anyhow::Result<()> {
+        use VideoCodec::{H264, H265};
+        use VideoEncodingSpeed::{Placebo, VeryFast};
+        for (format, width, height, preset, source_codec) in [
+            (ExportFormat::Gif, 320, 10, VeryFast, H264),
+            (ExportFormat::Apng, 13, 319, VeryFast, H264),
+            (ExportFormat::Webp, 320, 30, Placebo, H264),
+            // Odd sizes are rounded up by one pixel for the intermediate only.
+            (ExportFormat::Gif, 15, 320, VeryFast, H265),
+            (ExportFormat::Apng, 320, 31, Placebo, H265),
+        ] {
+            let parent = tempfile::tempdir()?;
+            let output = parent
+                .path()
+                .join("output")
+                .with_extension(format.file_extension());
+            let config = DirectRecordingConfig {
+                format,
+                region: crate::RecordingRegion::new(0, 0, width, height),
+                codec: H265,
+                preset,
+                ..test_config(output)
+            };
+            let source = encode_test_source(&config, None)?;
+            let manifest =
+                snow_recording_model::read_recording_bundle_footer(source.path())?.manifest;
+            assert_eq!(manifest.video_codec, source_codec);
+            let saved = snow_recording_export::read_deferred_output_settings(source.path())?;
+            assert_eq!(saved.codec, H265);
+            let result = source.render_async()?.wait()?;
+            assert_eq!(result.format, format);
+            assert_video_dimensions(&result.output_path, (width, height))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_hevc_bundle_keeps_the_recording_and_export_presets_separate() -> anyhow::Result<()>
+    {
+        let parent = tempfile::tempdir()?;
+        let config = DirectRecordingConfig {
+            region: crate::RecordingRegion::new(0, 0, 96, 64),
+            codec: VideoCodec::H265,
+            quality: 58,
+            preset: VideoEncodingSpeed::Medium,
+            output_fps: 24,
+            ..test_config(parent.path().join("output.mp4"))
+        };
+        let export_preset = VideoEncodingSpeed::VerySlow;
+        let source = encode_test_source(&config, Some(export_preset))?;
+        let manifest = snow_recording_model::read_recording_bundle_footer(source.path())?.manifest;
+        assert_eq!(manifest.video_codec, config.codec);
+        assert_eq!(manifest.recording_video.quality, 68);
+        assert_eq!(manifest.recording_video.speed, config.preset);
+        assert_eq!(manifest.fps, 24);
+        let saved = snow_recording_export::read_deferred_output_settings(source.path())?;
+        assert_eq!(saved.video, config.video_encoding());
+        assert_eq!(saved.execution_mode, ExportExecutionMode::SoftwareOnly);
+
+        let check_video = |path: &Path, speed: VideoEncodingSpeed| -> anyhow::Result<()> {
+            let input = ffmpeg_next::format::input(path)?;
+            let stream = input
+                .streams()
+                .best(ffmpeg_next::media::Type::Video)
+                .unwrap();
+            assert_eq!(stream.parameters().id(), ffmpeg_next::codec::Id::HEVC);
+            let expected = format!("libx265:{}", speed as u8);
+            assert_eq!(
+                input.metadata().get("snow_video_encoding_preset"),
+                Some(expected.as_str())
+            );
+            Ok(())
+        };
+        check_video(source.path(), manifest.recording_video.speed)?;
+        let result = source.render_async()?.wait()?;
+        check_video(&result.output_path, export_preset)
     }
 
     #[test]

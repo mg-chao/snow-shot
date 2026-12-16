@@ -361,6 +361,21 @@ impl DirectRecordingConfig {
         )
     }
 
+    pub(crate) fn video_encoding(&self) -> VideoEncodeConfig {
+        VideoEncodeConfig {
+            quality: self.quality,
+            speed: self.preset,
+        }
+    }
+
+    pub(crate) fn encoder_mode(&self) -> ExportExecutionMode {
+        if self.prefer_hardware_encoder {
+            ExportExecutionMode::HardwarePreferred
+        } else {
+            ExportExecutionMode::SoftwareOnly
+        }
+    }
+
     pub(crate) fn streaming_config(&self) -> StreamingEncoderConfig {
         if self.format == ExportFormat::M4a {
             return StreamingEncoderConfig::audio_only(
@@ -372,33 +387,64 @@ impl DirectRecordingConfig {
                 ),
             );
         }
-        let (width, height) = self.output_dimensions();
         let supports_audio = self.format == ExportFormat::Mp4;
         StreamingEncoderConfig {
-            loop_animated_images: self.loop_animated_images,
-            output_path: self.output_path.clone(),
-            format: self.format,
-            width,
-            height,
-            fps: self.output_fps,
-            codec: self.codec,
-            prefer_hardware_h264: self.prefer_hardware_encoder,
-            execution_mode: if self.prefer_hardware_encoder {
-                ExportExecutionMode::HardwarePreferred
-            } else {
-                ExportExecutionMode::SoftwareOnly
-            },
-            software_h264_priority: SoftwareH264Priority::X264First,
-            video: VideoEncodeConfig {
-                quality: self.quality,
-                speed: self.preset,
-            },
-            encode_threads: self.automatic_encode_threads(),
             audio: self.audio_mode.tracks(
                 supports_audio && self.enable_system_audio,
                 supports_audio && self.enable_microphone,
                 self.audio_bitrate_kbps,
             ),
+            ..self.video_stream(
+                self.output_path.clone(),
+                self.format,
+                self.output_dimensions(),
+            )
+        }
+    }
+
+    /// Clean tracks share the recording's video settings. Audio is stored separately for replay.
+    pub(crate) fn source_config(
+        &self,
+        output_path: PathBuf,
+        coded: (u32, u32),
+    ) -> StreamingEncoderConfig {
+        let mut source = self.video_stream(output_path, ExportFormat::Mp4, coded);
+        // Choose at export starts with an MP4 profile. Keep the intermediate
+        // encodable even when the eventual format is unknown. The bundle allows
+        // only one pixel of padding, and libx265 needs 16 pixels (32 for Placebo).
+        if source.codec == VideoCodec::H265 {
+            let minimum = if self.preset == VideoEncodingSpeed::Placebo {
+                32
+            } else {
+                16
+            };
+            if coded.0.min(coded.1) < minimum {
+                source.codec = VideoCodec::H264;
+            }
+        }
+        source
+    }
+
+    fn video_stream(
+        &self,
+        output_path: PathBuf,
+        format: ExportFormat,
+        (width, height): (u32, u32),
+    ) -> StreamingEncoderConfig {
+        StreamingEncoderConfig {
+            loop_animated_images: self.loop_animated_images,
+            output_path,
+            format,
+            width,
+            height,
+            fps: self.output_fps,
+            codec: self.codec,
+            prefer_hardware_h264: self.prefer_hardware_encoder,
+            execution_mode: self.encoder_mode(),
+            software_h264_priority: SoftwareH264Priority::X264First,
+            video: self.video_encoding(),
+            encode_threads: self.automatic_encode_threads(),
+            audio: Vec::new(),
         }
     }
 
@@ -4111,6 +4157,48 @@ mod tests {
             let mut config = config();
             config.loop_animated_images = enabled;
             assert_eq!(config.streaming_config().loop_animated_images, enabled);
+        }
+    }
+
+    #[test]
+    fn clean_track_uses_the_recording_profile_for_video_and_animated_outputs() {
+        for format in [
+            ExportFormat::Mp4,
+            ExportFormat::Gif,
+            ExportFormat::Apng,
+            ExportFormat::Webp,
+        ] {
+            for (hardware, quality) in [(false, 42), (true, 99)] {
+                let config = DirectRecordingConfig {
+                    format,
+                    region: RecordingRegion::new(0, 0, 101, 65),
+                    codec: VideoCodec::H265,
+                    prefer_hardware_encoder: hardware,
+                    quality,
+                    preset: VideoEncodingSpeed::Slow,
+                    output_fps: 24,
+                    enable_microphone: true,
+                    ..config()
+                };
+                let output = config.streaming_config();
+                let source = config.source_config("source.mp4".into(), (102, 66));
+                assert_eq!(source.format, ExportFormat::Mp4);
+                assert_eq!((source.width, source.height, source.fps), (102, 66, 24));
+                assert_eq!(source.codec, VideoCodec::H265);
+                assert_eq!(source.prefer_hardware_h264, hardware);
+                assert_eq!(source.execution_mode, output.execution_mode);
+                assert_eq!(source.video, output.video);
+                assert_eq!(output.video.quality, quality);
+                assert_eq!(output.video.speed, VideoEncodingSpeed::Slow);
+                assert_eq!(source.encode_threads, output.encode_threads);
+                assert!(source.audio.is_empty());
+                assert_eq!(output.audio.is_empty(), format.is_animated_image());
+
+                let narrow = config.source_config("source.mp4".into(), (320, 10));
+                assert_eq!(narrow.codec, VideoCodec::H264);
+                assert_eq!(narrow.execution_mode, output.execution_mode);
+                assert_eq!(output.codec, VideoCodec::H265);
+            }
         }
     }
 

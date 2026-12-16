@@ -430,6 +430,10 @@ int32_t snow_recording_output_dimensions(uint32_t width, uint32_t height, uint32
                                          uint32_t maximum_height, uint32_t format,
                                          uint32_t* output_width, uint32_t* output_height);
 
+/* First-pass quality for a direct MP4 that will be re-encoded on export.
+ * Deferred sessions apply this adjustment internally. */
+uint32_t snow_recording_reencode_source_quality(uint32_t quality);
+
 SnowRecordingResult
 snow_recording_session_create_direct(const SnowCaptureDirectRecordingConfig* config,
                                      SnowRecordingSession** out_session);

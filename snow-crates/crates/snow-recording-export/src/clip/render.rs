@@ -4,7 +4,7 @@ use super::{
     ClipExportArtifact, ClipExportOutcome, ClipExportPlan, VideoReader, check_cancel, media_error,
 };
 use crate::error::{RecordingExportError as Error, Result};
-use crate::presets::{AppliedPreset, RatePolicy, SourceVideoEncoding};
+use crate::presets::{AppliedPreset, SourceVideoEncoding};
 use crate::{
     ExportResult, ExportRuntimeReport, ExportStage, StreamingEncoder, StreamingEncoderConfig,
     StreamingEncoderReport,
@@ -270,10 +270,9 @@ impl ClipExportPlan {
         self.source.open_verified_capture()?;
         let staging = crate::streaming::ClipStaging::create(destination_parent(&destination))?;
         video.output_path = staging.path().join("video.mp4");
-        // Replacing the only copy must not lower the quality slider or force a
-        // smaller bitrate. Let the encoder save space through prediction alone.
+        // Only apply a source bitrate budget when exporting a separate copy.
         let encoding = if destination == self.source.path {
-            original.encoding(RatePolicy::CaptureQuality)
+            original.encoding()
         } else {
             original.compact_encoding(&video, original.bit_rate)
         };

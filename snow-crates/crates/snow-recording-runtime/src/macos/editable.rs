@@ -15,7 +15,6 @@ pub struct NativeEditableSession {
     directory: tempfile::TempDir,
     index: FrameIndexWriter,
     destination: PathBuf,
-    codec: VideoCodec,
     cursor: Option<super::editable_cursor::EditableCursor>,
     cursor_mode: snow_media::CursorMode,
 }
@@ -23,10 +22,28 @@ pub struct NativeEditableReport {
     pub artifact: RecordingArtifact,
     pub recording: NativeRecordingReport,
 }
+
+fn editable_tracks(
+    mut config: NativeRecordingConfig,
+    directory: &std::path::Path,
+) -> (NativeRecordingConfig, Option<AudioStreamConfig>) {
+    // Separate cursors and input effects are replayed from their own assets.
+    if config.capture.cursor == snow_media::CursorMode::Separate {
+        config.capture.cursor = snow_media::CursorMode::Hidden;
+    }
+    config.effects = NativeEffectsConfig::default();
+    config.output_path = directory.join("video.mp4");
+    // The editable track uses the native live session, outside the deferred builder.
+    config.video.quality =
+        snow_recording_export::streaming::reencode_source_quality(config.video.quality);
+    let audio = config.audio.take();
+    (config, audio)
+}
+
 impl NativeEditableSession {
     /// `output_path` names the completed bundle. Separate cursor assets are
     /// spooled independently. Click/trail observations remain editable.
-    pub fn start(mut config: NativeRecordingConfig) -> Result<Self> {
+    pub fn start(config: NativeRecordingConfig) -> Result<Self> {
         if config.capture.cancellation.is_canceled() {
             return Err(native_error(MacError::Canceled));
         }
@@ -70,15 +87,7 @@ impl NativeEditableSession {
         } else {
             None
         };
-        if separate {
-            config.capture.cursor = snow_media::CursorMode::Hidden;
-        }
-        // Input effects are retained as editable observations, not burned into
-        // the intermediate. The video keeps its selected embedded/hidden cursor.
-        config.effects = NativeEffectsConfig::default();
-        config.output_path = directory.path().join("video.mp4");
-        let audio_config = config.audio.take();
-        let codec = config.codec;
+        let (config, audio_config) = editable_tracks(config, directory.path());
         let index = FrameIndexWriter::new(directory.path().join("video.index"), config.fps)?;
         let video = NativeRecordingSession::start(config)?;
         // Exactly one system source: the video encoder is silent and audio is
@@ -121,7 +130,6 @@ impl NativeEditableSession {
             directory,
             index,
             destination,
-            codec,
             cursor,
             cursor_mode,
         })
@@ -171,6 +179,8 @@ impl NativeEditableSession {
         let clock = self.video.clock.clone();
         let fps = self.video.config.fps;
         let output = self.video.config.output;
+        let video_codec = self.video.config.codec;
+        let recording_video = self.video.config.video;
         let mut recording = self.video.finish()?;
         recording.media.cursor = self.cursor_mode;
         let end_ms = clock.active_elapsed_ms(Instant::now());
@@ -223,14 +233,14 @@ impl NativeEditableSession {
             .unwrap_or(std::path::Path::new("."))
             .to_path_buf();
         let manifest = SessionManifest {
-            video_codec: self.codec,
+            video_codec,
             media: recording.media.clone(),
             session_id: uuid::Uuid::new_v4().to_string(),
             output_dir: output_dir.clone(),
             keep_temp_files: false,
             fps,
             intermediate_profile: snow_recording_model::IntermediateRecordingProfile::EditFast,
-            recording_video: Default::default(),
+            recording_video,
             width: output.width,
             height: output.height,
             capture_origin_x: 0,
@@ -352,6 +362,44 @@ mod tests {
     use snow_recording_model::{AudioSampleFormat, AudioTrackManifest, AudioTrackRole};
 
     #[test]
+    fn editable_video_raises_quality_once_and_preserves_the_selected_preset() {
+        use snow_macos::desktop::DesktopTarget;
+        use snow_recording_model::{VideoEncodeConfig, VideoEncodingSpeed};
+
+        let directory = std::path::Path::new("editable");
+        for (quality, expected) in [(58, 68), (97, 100)] {
+            let mut capture = DesktopConfig::new(DesktopTarget::PrimaryDisplay);
+            capture.cursor = snow_media::CursorMode::Separate;
+            let config = NativeRecordingConfig {
+                capture,
+                output: PixelSize::new(320, 240).unwrap(),
+                output_path: directory.join("session.snowrec"),
+                fps: 30,
+                format: ExportFormat::Mp4,
+                loop_animated_images: false,
+                video: VideoEncodeConfig {
+                    quality,
+                    speed: VideoEncodingSpeed::Slow,
+                },
+                codec: VideoCodec::H265,
+                execution: ExportExecutionMode::SoftwareOnly,
+                audio: Some(AudioStreamConfig::default()),
+                audio_mode: Default::default(),
+                audio_bitrate_kbps: 160,
+                effects: NativeEffectsConfig::default(),
+                webcam: None,
+            };
+            let (video, audio) = editable_tracks(config, directory);
+            assert_eq!(video.video.quality, expected);
+            assert_eq!(video.video.speed, VideoEncodingSpeed::Slow);
+            assert_eq!(video.codec, VideoCodec::H265);
+            assert_eq!(video.capture.cursor, snow_media::CursorMode::Hidden);
+            assert_eq!(video.output_path, directory.join("video.mp4"));
+            assert!(video.audio.is_none() && audio.is_some());
+        }
+    }
+
+    #[test]
     fn editable_publication_embeds_metadata_without_touching_sidecars() {
         for canceled in [false, true] {
             let directory = tempfile::tempdir().unwrap();
@@ -404,6 +452,10 @@ mod tests {
                     duration: None,
                     reason: snow_recording_model::media::DiscontinuityReason::SourceInterrupted,
                 });
+            let recording_video = snow_recording_model::VideoEncodeConfig {
+                quality: 68,
+                speed: snow_recording_model::VideoEncodingSpeed::Slow,
+            };
             let manifest = SessionManifest {
                 video_codec: VideoCodec::H265,
                 media,
@@ -412,7 +464,7 @@ mod tests {
                 keep_temp_files: false,
                 fps: 30,
                 intermediate_profile: snow_recording_model::IntermediateRecordingProfile::EditFast,
-                recording_video: Default::default(),
+                recording_video,
                 width: 16,
                 height: 16,
                 capture_origin_x: 0,
@@ -460,6 +512,7 @@ mod tests {
                 let footer =
                     snow_recording_model::read_recording_bundle_footer(&destination).unwrap();
                 assert_eq!(footer.video_payload_len, video_bytes.len() as u64);
+                assert_eq!(footer.manifest.recording_video, recording_video);
                 assert_eq!(
                     footer.audio_track("microphone").unwrap().kind,
                     BundleAssetKind::PackedAudioTrack

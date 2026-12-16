@@ -303,10 +303,20 @@ pub(crate) fn configure_codec_threads(
     configured_threads: u8,
     kind: ffmpeg::codec::threading::Type,
 ) {
-    let count = match configured_threads {
+    let mut count = match configured_threads {
         0 => auto_thread_count_from_physical_cores(),
         value => usize::from(value),
     };
+    // FFmpeg passes thread_count to x265 as frameNumThreads. Apply its limit
+    // after resolving both automatic counts and hardware fallback overrides.
+    if context
+        .codec()
+        .as_ref()
+        .is_some_and(should_use_x265_options)
+    {
+        const X265_MAX_FRAME_THREADS: usize = 16;
+        count = count.min(X265_MAX_FRAME_THREADS);
+    }
 
     let threading = ffmpeg::codec::threading::Config {
         kind,
@@ -541,7 +551,14 @@ pub(crate) fn open_video_encoder(
             if should_use_x264_options(codec) {
                 options.set("rc-lookahead", "0");
             } else {
-                options.set("x265-params", "bframes=0:rc-lookahead=0");
+                // x265's worker pool is independent of its frame threads. Honor
+                // the single-thread budget for auxiliary sources such as webcams.
+                let params = if video_encoder.threading().count == 1 {
+                    "bframes=0:rc-lookahead=0:pools=none"
+                } else {
+                    "bframes=0:rc-lookahead=0"
+                };
+                options.set("x265-params", params);
             }
         }
     } else if apply_hardware_encoder_options(
@@ -1058,18 +1075,18 @@ mod tests {
     }
 
     #[test]
-    fn live_output_and_clean_sources_keep_their_bounded_presets() {
-        for (name, key, output, source) in [
-            ("h264_nvenc", "preset", "p4", "p1"),
-            ("hevc_nvenc", "preset", "p4", "p1"),
-            ("h264_amf", "quality", "balanced", "speed"),
-            ("hevc_amf", "quality", "balanced", "speed"),
-            ("h264_qsv", "preset", "medium", "veryfast"),
-            ("hevc_qsv", "preset", "medium", "veryfast"),
+    fn live_output_and_clean_sources_share_hardware_fallback_presets() {
+        for (name, key, expected) in [
+            ("h264_nvenc", "preset", "p4"),
+            ("hevc_nvenc", "preset", "p4"),
+            ("h264_amf", "quality", "balanced"),
+            ("hevc_amf", "quality", "balanced"),
+            ("h264_qsv", "preset", "medium"),
+            ("hevc_qsv", "preset", "medium"),
         ] {
-            for (purpose, expected) in [
-                (VideoEncoderPurpose::LiveOutput, output),
-                (VideoEncoderPurpose::RecordingSource, source),
+            for purpose in [
+                VideoEncoderPurpose::LiveOutput,
+                VideoEncoderPurpose::RecordingSource,
             ] {
                 let mut options = ffmpeg::Dictionary::new();
                 apply_hardware_encoder_options(
@@ -1082,6 +1099,7 @@ mod tests {
                     None,
                 );
                 assert_eq!(options.get(key), Some(expected));
+                assert_eq!(options.get("bf"), Some("0"));
             }
         }
     }
