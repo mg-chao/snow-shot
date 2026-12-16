@@ -40,6 +40,16 @@ NSWindow* nativeWindow(QWidget* widget) {
 }
 } // namespace
 
+bool disableWindowTransitionsForCapture(QWidget* widget) {
+    if (!widget || !widget->isWindow() || !widget->internalWinId())
+        return false;
+    NSWindow* window = nativeWindow(widget);
+    if (!window)
+        return false;
+    window.animationBehavior = NSWindowAnimationBehaviorNone;
+    return window.animationBehavior == NSWindowAnimationBehaviorNone;
+}
+
 bool setWindowExcludedFromCapture(QWidget* widget, bool excluded) {
     if (widget == nullptr || QThread::currentThread() != widget->thread())
         return false;

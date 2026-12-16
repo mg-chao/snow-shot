@@ -1,4 +1,5 @@
 #include "snow_shot/platform/windows/windowchrome.h"
+#include "snow_shot/platform/windowcaptureexclusion.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -239,6 +240,10 @@ void captureExclusionCapabilityAndNativeVisibilityAreReported() {
     flushEvents();
     require(window.isVisible() && snow_shot::platform::windows::isNativeWindowVisible(&window),
             "shown capture windows must be visible to both Qt and Windows");
+    const auto handle = window.internalWinId();
+    require(snow_shot::platform::disableWindowTransitionsForCapture(&window) &&
+                window.internalWinId() == handle && window.isVisible(),
+            "DWM must disable transitions on the visible capture window without replacing it");
 
     window.hide();
     flushEvents();
