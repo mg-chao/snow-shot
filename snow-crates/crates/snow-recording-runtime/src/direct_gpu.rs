@@ -352,6 +352,7 @@ impl GpuVisualCompositor {
                 configuration: frame.metadata().configuration_generation(),
                 size: source_size,
             });
+        overlays.desktop = revision;
         let background = self
             .canvas
             .resolve(&frame.layers, source_size, content, revision)?;
@@ -2302,6 +2303,145 @@ mod tests {
         Ok(())
     }
 
+    fn solid_texture(device: &SharedDevice, (w, h): (u32, u32), color: [u8; 4]) -> Result<Texture> {
+        let input = device
+            .texture(
+                w,
+                h,
+                DXGI_FORMAT_R8G8B8A8_UNORM,
+                D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            )
+            .map_err(gpu_error)?;
+        let pixels = color.repeat((w * h) as usize);
+        unsafe {
+            device.context().UpdateSubresource(
+                input.raw(),
+                0,
+                None,
+                pixels.as_ptr().cast(),
+                w * 4,
+                0,
+            );
+        }
+        Ok(input)
+    }
+
+    #[test]
+    #[ignore = "requires an offscreen D3D11 hardware device and the Release performance preset"]
+    fn hardware_webcam_overlay_stage_benchmark() -> Result<()> {
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+        use windows::core::Interface;
+        if cfg!(debug_assertions) {
+            panic!("use windows-msvc-performance Release");
+        }
+        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(gpu_error)?;
+        let adapter = unsafe { factory.EnumAdapters1(0) }
+            .map_err(gpu_error)?
+            .cast()
+            .map_err(gpu_error)?;
+        let device = SharedDevice::create(&adapter).map_err(gpu_error)?;
+        let _lock = device.lock();
+        for size in [(1920, 1080), (3840, 2160)] {
+            let desktop = solid_texture(&device, size, [40, 80, 120, 255])?;
+            let mut renderer = OverlayRenderer::new(Graphics::new(&device)?)?;
+            for side in [150, 500] {
+                let views = [
+                    input_view(&solid_texture(&device, (side, side), [20, 80, 40, 128])?)?,
+                    input_view(&solid_texture(&device, (side, side), [90, 40, 60, 128])?)?,
+                ];
+                for pair in 0u32..5 {
+                    for partial in [pair.is_multiple_of(2), !pair.is_multiple_of(2)] {
+                        let mut index = 0;
+                        let mut draw = || {
+                            let overlays = Overlays {
+                                desktop: partial.then_some(DesktopRevision {
+                                    content: 1,
+                                    configuration: 1,
+                                    size,
+                                }),
+                                webcam: Some((views[index].clone(), (48, 48, side))),
+                                ..Default::default()
+                            };
+                            index ^= 1;
+                            renderer.compose(
+                                desktop.clone(),
+                                PixelRect::from_size(size),
+                                size,
+                                overlays,
+                            )?;
+                            Ok(())
+                        };
+                        time_completed_gpu_batch(&device, 16, &mut draw)?;
+                        let (gpu_ms, wall_ms) = time_completed_gpu_batch(&device, 120, draw)?;
+                        eprintln!(
+                            "GPU webcam {size:?} side={side} partial={partial} pair={pair} gpu_ms={gpu_ms:.6} wall_ms={wall_ms:.6}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn warp_webcam_updates_only_the_fixed_camera_area_on_unchanged_desktops() -> Result<()> {
+        let device = warp_device()?;
+        let _lock = device.lock();
+        let size = (64, 48);
+        let full = PixelRect::from_size(size);
+        let desktop = solid_texture(&device, size, [40, 80, 120, 255])?;
+        let mut renderer = OverlayRenderer::new(Graphics::new(&device)?)?;
+        let mut reference = OverlayRenderer::new(Graphics::new(&device)?)?;
+        let mut revision = Some(DesktopRevision {
+            content: 1,
+            configuration: 1,
+            size,
+        });
+        for i in 0..10 {
+            if i == 3 {
+                revision.as_mut().unwrap().content += 1;
+            }
+            if i == 8 {
+                revision = None;
+            }
+            let x = if i < 2 { 11 } else { 19 };
+            let origin = if i < 4 { (15, 15) } else { (32, 18) };
+            let camera = solid_texture(&device, (13, 13), [i * 10, 40, 20, 128])?;
+            let view = input_view(&camera)?;
+            let layers = |desktop| Overlays {
+                desktop,
+                webcam: (i != 6).then(|| (view.clone(), (x, 9, 13))),
+                highlight: Some(Highlight {
+                    center: origin,
+                    radius: 8,
+                    color: [100, 80, 250, 144],
+                }),
+                ..Default::default()
+            };
+            let (actual, _) = renderer.compose(desktop.clone(), full, size, layers(revision))?;
+            let (expected, _) = reference.compose(desktop.clone(), full, size, layers(None))?;
+            assert_eq!(
+                read_texture(&device, &actual)?,
+                read_texture(&device, &expected)?,
+                "desktop frame {i}"
+            );
+            assert_eq!(
+                renderer.last_viewport,
+                if matches!(i, 1 | 5) {
+                    PixelRect {
+                        x,
+                        y: 9,
+                        width: 13,
+                        height: 13,
+                    }
+                } else {
+                    full
+                }
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn warp_overlay_order_and_native_capture_lease_reuse() -> Result<()> {
         let device = warp_device()?;
@@ -2366,6 +2506,7 @@ mod tests {
             shape: CursorShapeState::Embedded(shape.clone()),
         };
         let layers = Overlays {
+            desktop: None,
             webcam: Some((view([80, 40, 20, 128])?, (0, 0, 4))),
             highlight: Some(Highlight {
                 center: (1, 1),

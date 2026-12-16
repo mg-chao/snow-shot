@@ -1354,7 +1354,8 @@ impl StreamingEncoder {
         })
     }
 
-    #[cfg(any(test, feature = "bench-experiments"))]
+    /// Choose CPU color conversion workers before the first video submission.
+    /// If the requested converter cannot be created, the original stays usable.
     pub fn set_conversion_threads(&mut self, threads: u8) -> Result<()> {
         self.configure_conversion_threads(threads)
     }

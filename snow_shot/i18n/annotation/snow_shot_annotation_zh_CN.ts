@@ -907,6 +907,10 @@
             <translation>鼠标点击颜色 透明</translation>
         </message>
         <message>
+            <source>Mouse effects frame rate</source>
+            <translation>鼠标效果帧率</translation>
+        </message>
+        <message>
             <source>Mouse highlight</source>
             <translation>鼠标高亮</translation>
         </message>
@@ -1273,6 +1277,10 @@
         <message>
             <source>Sequence number type</source>
             <translation>序号类型</translation>
+        </message>
+        <message>
+            <source>Set how often mouse positions are sampled for effects such as trails. Sampling runs at least as fast as video</source>
+            <translation>设置鼠标轨迹等效果的位置采样频率。采样频率不会低于视频帧率</translation>
         </message>
         <message>
             <source>Settings</source>
@@ -1703,6 +1711,10 @@
             <translation>水印文本</translation>
         </message>
         <message>
+            <source>Webcam frame rate</source>
+            <translation>摄像头帧率</translation>
+        </message>
+        <message>
             <source>Webcam size</source>
             <translation>摄像头大小</translation>
         </message>
@@ -1721,6 +1733,10 @@
         <message>
             <source>cm</source>
             <translation>cm</translation>
+        </message>
+        <message>
+            <source>fps</source>
+            <translation>帧/秒</translation>
         </message>
         <message>
             <source>ft</source>

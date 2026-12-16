@@ -3953,10 +3953,6 @@
             <translation>截圖操作的滑鼠組合</translation>
         </message>
         <message>
-            <source>Mouse effects frame rate</source>
-            <translation>滑鼠效果影格率</translation>
-        </message>
-        <message>
             <source>Mouse gestures for screenshots and pinned windows</source>
             <translation>截圖和固定到螢幕視窗的滑鼠操作</translation>
         </message>
@@ -5045,10 +5041,6 @@
             <translation>設定 Ctrl+滑鼠滾輪調整固定到螢幕視窗不透明度的步長</translation>
         </message>
         <message>
-            <source>Set how often mouse positions are sampled for effects such as trails. Sampling runs at least as fast as video</source>
-            <translation>設定滑鼠軌跡等效果的位置取樣頻率。取樣頻率不會低於影片影格率</translation>
-        </message>
-        <message>
             <source>Set quality for image files saved outside the Snow Shot dialog</source>
             <translation>設定在 Snow Shot 對話框以外儲存的影像檔案品質</translation>
         </message>
@@ -6011,10 +6003,6 @@
         <message>
             <source>Zip archives (*.zip);;All files (*.*)</source>
             <translation>Zip 壓縮檔 (*.zip);;所有檔案 (*.*)</translation>
-        </message>
-        <message>
-            <source>fps</source>
-            <translation>影格/秒</translation>
         </message>
         <message>
             <source>px</source>

@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 license.workspace = true
 
+[features]
+bench-timing = []
+
 [dependencies]
 crossbeam-channel.workspace = true
 snow-core = { path = "../snow-core" }

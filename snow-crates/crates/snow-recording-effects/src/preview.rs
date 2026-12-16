@@ -134,6 +134,7 @@ pub struct EffectsPreview {
     continuity: u64,
     next_movement_sequence: u64,
     last_render_ms: u64,
+    last_webcam_poll_ms: u64,
     webcam: crate::webcam::WebcamOverlay,
     keyboard_filter: KeyboardFilter,
 }
@@ -199,6 +200,7 @@ impl EffectsPreview {
             continuity: 0,
             next_movement_sequence: 0,
             last_render_ms: 0,
+            last_webcam_poll_ms: 0,
             webcam: Default::default(),
             keyboard_filter: KeyboardFilter::default(),
         }
@@ -306,16 +308,24 @@ impl EffectsPreview {
             self.key_event(event.event(at_ms, style, self.config.show_keyboard));
         }
     }
+    fn poll_webcam(&mut self, now: u64) -> bool {
+        let Some(webcam) = &self.config.webcam else {
+            return false;
+        };
+        self.last_webcam_poll_ms = now;
+        let frame = webcam.source.snapshot(Instant::now());
+        self.webcam.prepare(
+            frame.frame.as_deref(),
+            webcam.style,
+            self.config.effects_output(),
+        )
+    }
+
     pub fn render(&mut self, now: u64) -> Result<PreviewLayers, String> {
         self.surface.clear();
         self.keyboard_surface.clear();
-        if let Some(webcam) = &self.config.webcam {
-            let frame = webcam.source.snapshot(Instant::now());
-            self.webcam.prepare(
-                frame.frame.as_deref(),
-                webcam.style,
-                self.config.effects_output(),
-            );
+        if self.config.webcam.is_some() {
+            self.poll_webcam(now);
             self.webcam.draw_to(&mut self.surface);
         }
         if let Some(center) = self.highlight_position() {
@@ -344,6 +354,12 @@ impl EffectsPreview {
         })
     }
     pub fn next_frame_at(&mut self, now: u64) -> Option<u64> {
+        self.next_deadline(now).0
+    }
+
+    // A camera poll alone need not clear, rasterize and publish the scene.
+    // Tied animation deadlines must always render, even on a repeated image.
+    fn next_deadline(&mut self, now: u64) -> (Option<u64>, bool) {
         let keyboard = self.input_effects.next_key_frame_at(now);
         let motion = (self.trail.has_active_animation(now) || !self.clicks.is_empty())
             .then(|| self.last_render_ms.saturating_add(PREVIEW_FRAME_MS));
@@ -354,8 +370,13 @@ impl EffectsPreview {
             .is_some_and(|webcam| {
                 self.webcam.visible() || webcam.source.snapshot(Instant::now()).error.is_none()
             })
-            .then(|| self.last_render_ms.saturating_add(33));
-        [keyboard, motion, camera].into_iter().flatten().min()
+            .then(|| self.last_webcam_poll_ms.saturating_add(33));
+        let input = keyboard.into_iter().chain(motion).min();
+        match (input, camera) {
+            (None, Some(at)) => (Some(at), true),
+            (Some(animation), Some(at)) if at < animation => (Some(at), true),
+            _ => (input, false),
+        }
     }
     pub fn allocated_bytes(&self) -> usize {
         self.surface.allocated_bytes() + self.keyboard_surface.allocated_bytes()
@@ -614,10 +635,10 @@ fn run(
                 dirty = false;
             }
             let now = elapsed(Instant::now());
-            let deadline = if dirty {
-                Some(next_frame)
+            let (deadline, camera_only) = if dirty {
+                (Some(next_frame), false)
             } else {
-                effects.next_frame_at(now)
+                effects.next_deadline(now)
             };
             let timer = deadline
                 .map(|at| crossbeam_channel::after(Duration::from_millis(at.saturating_sub(now))))
@@ -641,7 +662,9 @@ fn run(
                     _ => return,
                 },
                 // Service an elapsed frame deadline even during continuous mouse movement.
-                recv(timer) -> _ => { dirty = true; },
+                recv(timer) -> _ => {
+                    dirty = !camera_only || effects.poll_webcam(elapsed(Instant::now()));
+                },
                 recv(mouse) -> event => if let Ok(event) = event {
                     dirty |= effects.observe_movements(event, mouse, elapsed);
                 },
@@ -1303,15 +1326,22 @@ mod tests {
                     ));
                     assert_eq!(preview.next_frame_at(at), Some(33));
                 }
+                assert_eq!(preview.next_deadline(33), (Some(33), true));
+                assert!(!preview.poll_webcam(33), "unchanged pixels need no repaint");
+                assert_eq!(preview.next_deadline(33), (Some(66), true));
                 source.report_error("disconnected".into());
                 assert_eq!(
-                    preview.next_frame_at(33),
-                    Some(33),
+                    preview.next_frame_at(66),
+                    Some(66),
                     "clear the last visible camera frame"
                 );
-                assert!(preview.render(33).unwrap().is_empty());
+                assert!(
+                    preview.poll_webcam(66),
+                    "disconnect must invalidate the image"
+                );
+                assert!(preview.render(66).unwrap().is_empty());
                 assert_eq!(
-                    preview.next_frame_at(33),
+                    preview.next_frame_at(66),
                     None,
                     "a failed camera must not keep notifying the UI"
                 );

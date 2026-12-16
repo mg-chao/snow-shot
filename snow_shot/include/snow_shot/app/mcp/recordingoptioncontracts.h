@@ -156,6 +156,11 @@ inline const QJsonObject& recordingAutomationOptionContracts() {
              {QStringLiteral("type"), QStringLiteral("integer")},
              {QStringLiteral("minimum"), 50},
              {QStringLiteral("maximum"), 500}}},
+        {QStringLiteral("webcam_frame_rate"),
+         QJsonObject{
+             {QStringLiteral("type"), QStringLiteral("integer")},
+             {QStringLiteral("minimum"), 1},
+             {QStringLiteral("maximum"), 30}}},
         {QStringLiteral("webcam_shape"),
          QJsonObject{
              {QStringLiteral("type"), QStringLiteral("string")},

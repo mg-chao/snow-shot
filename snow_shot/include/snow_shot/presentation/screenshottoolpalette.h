@@ -459,6 +459,8 @@ class ScreenshotToolPalette final : public QWidget,
     [[nodiscard]] QColor recordingProgressBarColor() const;
     void setRecordingMouseTrailDurationMs(int value);
     [[nodiscard]] int recordingMouseTrailDurationMs() const;
+    void setRecordingMouseEffectsFrameRate(int fps);
+    [[nodiscard]] int recordingMouseEffectsFrameRate() const;
     void setRecordingStartDelaySeconds(int seconds);
     [[nodiscard]] int recordingStartDelaySeconds() const;
     void setRecordingSettingsOwnerWindow(QWidget* owner);
@@ -473,6 +475,8 @@ class ScreenshotToolPalette final : public QWidget,
     [[nodiscard]] bool recordingWebcamEnabled() const;
     void setRecordingWebcamSize(int size);
     [[nodiscard]] int recordingWebcamSize() const;
+    void setRecordingWebcamFrameRate(int fps);
+    [[nodiscard]] int recordingWebcamFrameRate() const;
     void setRecordingWebcamShape(const QString& shape);
     [[nodiscard]] QString recordingWebcamShape() const;
     void setRecordingKeyboardBackgroundColor(const QColor& value);
@@ -703,6 +707,7 @@ class ScreenshotToolPalette final : public QWidget,
     void recordingProgressBarColorChanged(const QColor& color);
     void recordingStartDelaySecondsChanged(int seconds);
     void recordingMouseTrailDurationMsChanged(int value);
+    void recordingMouseEffectsFrameRateChanged(int fps);
     void recordingKeyboardSizeChanged(int value);
     void recordingFollowMouseEnabledChanged(bool enabled);
     void recordingFollowMouseSmoothMovementChanged(bool enabled);
@@ -710,6 +715,7 @@ class ScreenshotToolPalette final : public QWidget,
     void recordingFollowMouseOptimizeFullScreenChanged(bool enabled);
     void recordingWebcamEnabledChanged(bool enabled);
     void recordingWebcamSizeChanged(int size);
+    void recordingWebcamFrameRateChanged(int fps);
     void recordingWebcamShapeChanged(const QString& shape);
     void recordingKeyboardBackgroundColorChanged(const QColor& value);
     void recordingKeyboardForegroundColorChanged(const QColor& value);
@@ -1177,8 +1183,10 @@ class ScreenshotToolPalette final : public QWidget,
     QPointer<adqt::widgets::AdRadio> m_recordWebcamSquareRadio;
     QPointer<adqt::widgets::AdRadio> m_recordWebcamCircleRadio;
     adqt::widgets::AdInputNumber* m_recordWebcamSizeInput = nullptr;
+    adqt::widgets::AdInputNumber* m_recordWebcamFrameRateInput = nullptr;
     bool m_recordingWebcamEnabled = false;
     int m_recordingWebcamSize = 150;
+    int m_recordingWebcamFrameRate = 30;
     QString m_recordingWebcamShape = QStringLiteral("square");
     adqt::widgets::AdButton* m_recordPostProcessingButton = nullptr;
     adqt::widgets::AdPopover* m_recordPostProcessingPopover = nullptr;
@@ -1197,6 +1205,7 @@ class ScreenshotToolPalette final : public QWidget,
     adqt::widgets::AdModal* m_recordSettingsModal = nullptr;
     adqt::widgets::AdForm* m_recordSettingsForm = nullptr;
     adqt::widgets::AdInputNumber* m_recordTrailDurationInput = nullptr;
+    adqt::widgets::AdInputNumber* m_recordMouseEffectsFrameRateInput = nullptr;
     QPointer<QWidget> m_recordSettingsOwnerWindow;
     adqt::widgets::AdInputNumber* m_recordKeyboardSizeInput = nullptr;
     int m_recordingKeyboardSize = 64;
@@ -1298,6 +1307,7 @@ class ScreenshotToolPalette final : public QWidget,
     QString m_recordingOutputFormat = QStringLiteral("mp4");
     int m_recordingStartDelaySeconds = 0;
     int m_recordingMouseTrailDurationMs = 500;
+    int m_recordingMouseEffectsFrameRate = 60;
     QColor m_recordingKeyboardBackgroundColor = QColor(0, 0, 0, 204);
     QColor m_recordingKeyboardForegroundColor = QColor(Qt::white);
     QColor m_recordingMouseTrailColor = QColor(0, 0, 0, 0);

@@ -547,7 +547,36 @@ impl DirectRecordingConfig {
         }
     }
 
+    fn webcam_conversion_threads(&self, opened_encoder: (&str, bool), cores: usize) -> u8 {
+        let (w, h) = self.output_dimensions();
+        // Full-frame conversion dominates the software path when only the
+        // webcam changes. Leave cores for capture, camera filtering and x264.
+        if self.webcam.is_none()
+            || !self.software_policy_domain()
+            || opened_encoder != ("libx264", false)
+            || (w | h) & 1 != 0
+            || u64::from(w) * u64::from(h) < 1280 * 720
+        {
+            return 0;
+        }
+        match cores {
+            12.. => 4,
+            6.. => 2,
+            _ => 0,
+        }
+    }
+
     fn restoration_policy_domain(&self, opened_encoder: (&str, bool)) -> bool {
+        if self.webcam.is_some()
+            && opened_encoder == ("libx264", false)
+            && self.format == ExportFormat::Mp4
+            && self.codec == VideoCodec::H264
+            && !self.animation_source
+        {
+            // The compositor also checks actual backend, dimensions, unchanged
+            // background and the generation of this particular recycled buffer.
+            return true;
+        }
         opened_encoder == ("h264_mf", true)
             && self.capture_backend == CaptureBackendKind::Auto
             && self.format == ExportFormat::Mp4
@@ -1155,6 +1184,7 @@ impl DirectRecordingSession {
         #[cfg(not(feature = "bench-synthetic-input"))]
         let asynchronous = false;
         let align_capture = self.align_capture;
+        let encode_threads_explicit = self.encode_threads_explicit;
         let initial_resize_threads = self.resize_threads;
         let resize_threads_explicit = self.resize_threads_explicit;
         #[cfg(feature = "bench-synthetic-input")]
@@ -1292,7 +1322,7 @@ impl DirectRecordingSession {
                         asynchronous,
                         bench_encoding,
                     );
-                    let encoder = match created {
+                    let mut encoder = match created {
                         Ok(encoder) => encoder,
                         #[cfg(windows)]
                         Err(error) if gpu_compositor.is_some() => {
@@ -1332,11 +1362,17 @@ impl DirectRecordingSession {
                         compositor.restoration_only = false;
                     }
                     if automatic_policies {
+                        let cores = DirectRecordingConfig::available_physical_workers();
+                        if bench_encoding.0 == 0 && !encode_threads_explicit {
+                            let workers = config
+                                .webcam_conversion_threads(encoder.opened_video_encoder(), cores);
+                            encoder.prefer_conversion_threads(workers);
+                        }
                         let selected = config.resolved_resize_threads(
                             initial_resize_threads,
                             resize_threads_explicit,
                             encoder.opened_video_encoder(),
-                            DirectRecordingConfig::available_physical_workers(),
+                            cores,
                         );
                         if selected != initial_resize_threads {
                             // Allocate the pool before acknowledging startup and
@@ -1707,6 +1743,29 @@ fn direct_termination(
     stop.get().copied().map(|at| (at, false))
 }
 
+#[derive(Default)]
+struct FrameRefresh {
+    pending: bool,
+}
+
+impl FrameRefresh {
+    fn needed(&self, changed: bool, animating: bool) -> bool {
+        changed || animating || self.pending
+    }
+
+    fn try_submit(
+        &mut self,
+        animating: bool,
+        submit: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        let submitted = submit()?;
+        // Preparation consumes a change even if no GPU surface is available.
+        // A submitted animation also needs a final frame to clear its last pixels.
+        self.pending = !submitted || animating;
+        Ok(submitted)
+    }
+}
+
 struct DirectWorkerInputs {
     capture_viewport: crate::capture_viewport::CaptureViewportState,
     stop_boundary: Arc<OnceLock<Instant>>,
@@ -1804,7 +1863,7 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
     let mut latest_frame = None;
     let mut fresh_since = clock.started_at();
     let mut schedule = crate::output_schedule::OutputSchedule::new(config.output_fps);
-    let mut overlay_was_active = false;
+    let mut refresh = FrameRefresh::default();
     #[cfg(feature = "bench-stage-timing")]
     let mut capture_stage_timings = StageHistogram::default();
     #[cfg(feature = "bench-pipeline-timing")]
@@ -1856,7 +1915,7 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                     if let Some(mouse) = &mouse_positions {
                         mouse.reset(None);
                     }
-                    overlay_was_active = false;
+                    refresh = FrameRefresh::default();
                     capture_stream.pause();
                     reset_keyboard(
                         keyboard_input.as_ref(),
@@ -2164,24 +2223,36 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
             }
             latest_frame = Some(frame);
         }
+        #[cfg(feature = "bench-compositor-timing")]
+        let mut webcam_only = false;
         if let Some(webcam) = &config.webcam {
+            #[cfg(feature = "bench-compositor-timing")]
+            let started = Instant::now();
             let snapshot = webcam.source.recording_snapshot(&clock, slot.at);
-            changed |= compositor.webcam.prepare(
+            let updated = compositor.webcam.prepare(
                 snapshot.frame.as_deref(),
                 webcam.style,
                 compositor.output_size,
             );
+            #[cfg(feature = "bench-compositor-timing")]
+            if updated {
+                compositor
+                    .timings
+                    .record("compose.webcam_prepare", started.elapsed());
+                webcam_only = !changed && !refresh.pending;
+            }
+            changed |= updated;
         }
         let timestamp_ms = slot.at.as_millis() as u64;
         let active = compositor.has_active_animation(&config, timestamp_ms);
-        if encoder.needs_video_frame(changed || active || overlay_was_active)
+        if encoder.needs_video_frame(refresh.needed(changed, active))
             && let Some(frame) = latest_frame.as_ref()
         {
-            #[cfg(feature = "bench-pipeline-timing")]
+            #[cfg(any(feature = "bench-pipeline-timing", feature = "bench-compositor-timing"))]
             let compose_started = Instant::now();
             #[cfg(any(test, feature = "bench-synthetic-input"))]
             std::mem::swap(&mut compositor.damage, &mut captures.damage);
-            let submitted: Result<bool> = (|| {
+            let submitted = refresh.try_submit(active, || {
                 match frame {
                     DirectFrame::Cpu(frame) => {
                         let rgba = compositor.compose_with_cursor(
@@ -2223,7 +2294,9 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                     }
                 };
                 Ok(true)
-            })();
+            });
+            #[cfg(any(test, feature = "bench-synthetic-input"))]
+            std::mem::swap(&mut compositor.damage, &mut captures.damage);
             match submitted {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -2259,8 +2332,12 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                     return Err(encoder.preserve_failure(error));
                 }
             }
-            #[cfg(any(test, feature = "bench-synthetic-input"))]
-            std::mem::swap(&mut compositor.damage, &mut captures.damage);
+            #[cfg(feature = "bench-compositor-timing")]
+            if webcam_only && !active {
+                compositor
+                    .timings
+                    .record("compose.webcam_only_submit", compose_started.elapsed());
+            }
             #[cfg(feature = "bench-pipeline-timing")]
             let composed = Instant::now();
             #[cfg(feature = "bench-pipeline-timing")]
@@ -2296,7 +2373,6 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                 frame.metadata().capture_transform(),
                 frame.metadata().follow_sample(),
             );
-            overlay_was_active = active;
         }
     }
 
@@ -2305,6 +2381,15 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
         mouse.stop();
     }
     webcam_capture.stop();
+    #[cfg(feature = "bench-stage-timing")]
+    if let Some(webcam) = &config.webcam {
+        for sample in webcam.source.take_timings() {
+            if let Some(copy) = sample.native_copy {
+                capture_stage_timings.record("webcam.native_copy", copy);
+            }
+            capture_stage_timings.record("webcam.resize", sample.resize);
+        }
+    }
     drop(keyboard_input.take());
     if canceled {
         capture_stream.stop();
@@ -3493,6 +3578,8 @@ impl VisualCompositor {
             .record("compose.restore", restore_started.elapsed());
         #[cfg(feature = "bench-compositor-timing")]
         self.timings.record("compose.resize", stage.elapsed());
+        #[cfg(feature = "bench-compositor-timing")]
+        let webcam_started = self.webcam.visible().then(Instant::now);
         if let Some(rows) = touched.as_mut() {
             self.webcam.draw_to(&mut TrackedSurface {
                 pixels: &mut rgba,
@@ -3504,6 +3591,11 @@ impl VisualCompositor {
                     pixels: &mut rgba,
                     dimensions: self.output_size,
                 });
+        }
+        #[cfg(feature = "bench-compositor-timing")]
+        if let Some(started) = webcam_started {
+            self.timings
+                .record("compose.webcam_draw", started.elapsed());
         }
         let mut cursor = cursor.cloned();
         if config.mouse_highlight_rgba[3] != 0
@@ -4634,6 +4726,38 @@ mod tests {
     }
 
     #[test]
+    fn webcam_retry_survives_a_missing_gpu_surface_until_submission() {
+        let mut refresh = FrameRefresh::default();
+        let mut overlay = snow_recording_effects::webcam::WebcamOverlay::default();
+        let mut frame = snow_webcam::Frame {
+            revision: 1,
+            at: Instant::now(),
+            size: 50,
+            rgba: Arc::new([20, 80, 120, 255].repeat(50 * 50)),
+        };
+        let mut submitted = Vec::new();
+        for slot in 0..6 {
+            frame.at += Duration::from_millis(33);
+            // The camera disconnects on slot 3. Both the image and its removal
+            // must survive a failed allocation on an otherwise static desktop.
+            let changed =
+                overlay.prepare((slot < 3).then_some(&frame), Default::default(), (50, 50));
+            if refresh.needed(changed, false) {
+                refresh
+                    .try_submit(false, || {
+                        if matches!(slot, 0 | 3) {
+                            return Ok(false);
+                        }
+                        submitted.push((slot, overlay.visible()));
+                        Ok(true)
+                    })
+                    .unwrap();
+            }
+        }
+        assert_eq!(submitted, [(1, true), (4, false)]);
+    }
+
+    #[test]
     fn webcam_disconnect_keeps_clean_screen_exporting_in_every_direct_format() {
         struct Camera(
             crossbeam_channel::Receiver<std::result::Result<snow_webcam::RawFrame, String>>,
@@ -5062,6 +5186,38 @@ mod tests {
             session.resize_threads_explicit,
             "an explicit serial override must survive policy selection"
         );
+    }
+
+    #[test]
+    fn webcam_software_policies_respect_capacity_format_and_opened_encoder() {
+        let mut value = config();
+        value.region = RecordingRegion::new(0, 0, 1920, 1080);
+        let software = ("libx264", false);
+        assert!(!value.restoration_policy_domain(software));
+        assert_eq!(value.webcam_conversion_threads(software, 16), 0);
+        value.webcam = Some(snow_webcam::Config {
+            source: snow_webcam::Source::with_backend(
+                snow_webcam::CaptureOptions { size: 150, fps: 30 },
+                |_| unreachable!(),
+            )
+            .unwrap(),
+            style: Default::default(),
+        });
+        assert!(value.restoration_policy_domain(software));
+        for (cores, workers) in [(1, 0), (5, 0), (6, 2), (11, 2), (12, 4), (16, 4)] {
+            assert_eq!(value.webcam_conversion_threads(software, cores), workers);
+        }
+        for opened in [("libopenh264", false), ("h264_mf", true), ("libx264", true)] {
+            assert_eq!(value.webcam_conversion_threads(opened, 16), 0);
+            assert!(!value.restoration_policy_domain(opened));
+        }
+        value.output_fps = 60;
+        assert_eq!(value.webcam_conversion_threads(software, 16), 0);
+        value.output_fps = 24;
+        value.region = RecordingRegion::new(0, 0, 640, 480);
+        assert_eq!(value.webcam_conversion_threads(software, 16), 0);
+        value.format = ExportFormat::Gif;
+        assert!(!value.restoration_policy_domain(software));
     }
 
     #[test]

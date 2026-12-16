@@ -15,10 +15,12 @@ impl CaptureLease {
     pub fn with_options(config: Option<&snow_webcam::Config>, fps: u32) -> Self {
         if let Some(webcam) = config {
             webcam.source.retry_failed();
-            let _ = webcam.source.configure(snow_webcam::CaptureOptions {
-                size: webcam.style.size,
-                fps: webcam_fps(fps),
-            });
+            let _ = webcam
+                .source
+                .set_recording_options(Some(snow_webcam::CaptureOptions {
+                    size: webcam.style.size,
+                    fps: webcam_fps(fps),
+                }));
             webcam.source.set_active(true);
         }
         Self(config.map(|webcam| webcam.source.clone()))
@@ -26,6 +28,7 @@ impl CaptureLease {
     pub fn stop(&mut self) {
         if let Some(source) = self.0.take() {
             source.set_recording_active(false);
+            let _ = source.set_recording_options(None);
         }
     }
 }

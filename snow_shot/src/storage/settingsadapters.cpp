@@ -2573,6 +2573,12 @@ int RecordingSettings::webcamSize() const {
 bool RecordingSettings::setWebcamSize(int size) const {
     return cache().setValue(QStringLiteral("screen_recording/webcam_size"), size);
 }
+int RecordingSettings::webcamFrameRate() const {
+    return cache().value(QStringLiteral("screen_recording/webcam_frame_rate")).toInt();
+}
+bool RecordingSettings::setWebcamFrameRate(int fps) const {
+    return cache().setValue(QStringLiteral("screen_recording/webcam_frame_rate"), fps);
+}
 
 int RecordingSettings::webcamOffsetLeft() const {
     return cache().value(QStringLiteral("screen_recording/webcam_offset_left")).toInt();

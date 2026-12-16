@@ -1296,21 +1296,17 @@ void builtInCatalogIsCompleteAndValid() {
     const auto videoQualityPosition =
         std::find_if(recordingItems.cbegin(), recordingItems.cend(),
                      [&](const auto& item) { return item.id == videoQuality->id; });
-    require(
-        std::distance(videoQualityPosition, recordingItems.cend()) >= 4 &&
-            std::next(videoQualityPosition)->configurationKey ==
-                QStringLiteral("screen_recording/mouse_effects_frame_rate") &&
-            std::get<settings::SettingsIntegerDefinition>(std::next(videoQualityPosition)->payload)
-                    .binding ==
-                settings::SettingsIntegerBinding::ScreenRecordingMouseEffectsFrameRate &&
-            std::next(videoQualityPosition, 2)->configurationKey ==
-                QStringLiteral("screen_recording/audio_quality") &&
-            std::next(videoQualityPosition, 3)->configurationKey ==
-                QStringLiteral("screen_recording/separate_audio_tracks") &&
-            storage::ConfigurationSchema::defaultValue(
-                std::next(videoQualityPosition, 2)->configurationKey)
-                    .toString() == QStringLiteral("high"),
-        "recording settings place the mouse effects input between video and audio quality");
+    require(!itemIds.contains(QStringLiteral("screen-recording.mouse-effects-frame-rate")),
+            "mouse effects frame rate belongs only in the effect settings dialog");
+    require(std::distance(videoQualityPosition, recordingItems.cend()) >= 3 &&
+                std::next(videoQualityPosition)->configurationKey ==
+                    QStringLiteral("screen_recording/audio_quality") &&
+                std::next(videoQualityPosition, 2)->configurationKey ==
+                    QStringLiteral("screen_recording/separate_audio_tracks") &&
+                storage::ConfigurationSchema::defaultValue(
+                    std::next(videoQualityPosition)->configurationKey)
+                        .toString() == QStringLiteral("high"),
+            "audio quality and separate tracks immediately follow video quality");
     const auto& encodingPresetOptions =
         std::get<settings::SettingsSelectDefinition>(encodingPreset->payload).options;
     require(encodingPresetOptions.size() == 5 &&

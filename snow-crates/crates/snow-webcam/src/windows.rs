@@ -1,4 +1,4 @@
-use crate::{CameraBackend, CaptureOptions, RawFrame};
+use crate::{Capture, CaptureOptions, resize::CropResize};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use std::time::{Duration, Instant};
 use windows::Devices::Enumeration::{DeviceClass, DeviceInformation};
@@ -69,7 +69,8 @@ impl IMFSourceReaderCallback_Impl for Callback_Impl {
     }
 }
 
-struct Camera {
+pub(super) struct Camera {
+    square: Vec<u8>,
     reader: IMFSourceReader,
     source: IMFMediaSource,
     receiver: Receiver<Result<Sample, String>>,
@@ -89,10 +90,8 @@ impl Drop for Camera {
     }
 }
 
-pub fn open(options: CaptureOptions) -> Result<Box<dyn CameraBackend>, String> {
-    unsafe { open_inner(options) }
-        .map(|camera| Box::new(camera) as Box<dyn CameraBackend>)
-        .map_err(|e| format!("Cannot open the webcam: {e}"))
+pub(super) fn open(options: CaptureOptions) -> Result<Camera, String> {
+    unsafe { open_inner(options) }.map_err(|e| format!("Cannot open the webcam: {e}"))
 }
 
 unsafe fn open_inner(options: CaptureOptions) -> WinResult<Camera> {
@@ -254,6 +253,7 @@ unsafe fn configure(source: &IMFMediaSource, options: CaptureOptions) -> WinResu
         reader.ReadSample(stream, 0, None, None, None, None)?;
     }
     Ok(Camera {
+        square: Vec::new(),
         reader,
         source: source.clone(),
         receiver,
@@ -264,8 +264,9 @@ unsafe fn configure(source: &IMFMediaSource, options: CaptureOptions) -> WinResu
     })
 }
 
-impl CameraBackend for Camera {
-    fn poll(&mut self, timeout: Duration) -> Result<Option<RawFrame>, String> {
+impl Capture for Camera {
+    type Sample = IMFSample;
+    fn poll_sample(&mut self, timeout: Duration) -> Result<Option<(Instant, IMFSample)>, String> {
         let sample = match self.receiver.recv_timeout(timeout) {
             Ok(sample) => sample?,
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => return Ok(None),
@@ -282,12 +283,8 @@ impl CameraBackend for Camera {
                 "The webcam video format changed. Enable the webcam again to reconnect.".into(),
             );
         }
-        let result = sample
-            .sample
-            .as_ref()
-            .map(|frame| unsafe { self.copy_frame(frame, sample.at) })
-            .transpose()
-            .map_err(|e| e.to_string());
+        // The current sample is retained. Always rearm, even when the worker
+        // subsequently drops this timestamp without mapping its buffer.
         unsafe {
             self.reader.ReadSample(
                 MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
@@ -299,13 +296,27 @@ impl CameraBackend for Camera {
             )
         }
         .map_err(|e| e.to_string())?;
-        result
+        Ok(sample.sample.map(|image| (sample.at, image)))
+    }
+
+    fn convert(
+        &mut self,
+        sample: IMFSample,
+        filter: &mut CropResize,
+        size: u32,
+        pixels: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let side = self.width.min(self.height);
+        self.square.resize(side as usize * side as usize * 4, 0);
+        unsafe { self.copy_frame(&sample) }.map_err(|e| e.to_string())?;
+        drop(sample);
+        filter.convert_bgra(&self.square, side, size, pixels);
+        Ok(())
     }
 }
 impl Camera {
-    unsafe fn copy_frame(&self, sample: &IMFSample, at: Instant) -> WinResult<RawFrame> {
+    unsafe fn copy_frame(&mut self, sample: &IMFSample) -> WinResult<()> {
         let buffer = unsafe { sample.ConvertToContiguousBuffer()? };
-        let mut rgba = vec![255; self.width as usize * self.height as usize * 4];
         let mut pointer = std::ptr::null_mut();
         if let Ok(two) = buffer.cast::<IMF2DBuffer>() {
             let mut stride = 0;
@@ -317,7 +328,7 @@ impl Camera {
                         windows::Win32::Foundation::E_INVALIDARG,
                     ));
                 }
-                copy_rows(pointer, stride, self.width, self.height, &mut rgba);
+                copy_rows(pointer, stride, self.width, self.height, &mut self.square);
                 two.Unlock2D()?;
             }
         } else {
@@ -342,33 +353,34 @@ impl Camera {
                 };
             }
             unsafe {
-                copy_rows(pointer, self.stride, self.width, self.height, &mut rgba);
+                copy_rows(
+                    pointer,
+                    self.stride,
+                    self.width,
+                    self.height,
+                    &mut self.square,
+                );
                 buffer.Unlock()?;
             }
         }
-        Ok(RawFrame {
-            width: self.width,
-            height: self.height,
-            stride: self.width as usize * 4,
-            rgba,
-            at,
-        })
+        Ok(())
     }
 }
+
+// SAFETY: pointer addresses the top scanline of a locked RGB32 image with
+// height rows and a signed pitch whose magnitude is at least width * 4.
 unsafe fn copy_rows(pointer: *const u8, stride: i32, width: u32, height: u32, output: &mut [u8]) {
-    for y in 0..height as usize {
-        let row = unsafe {
-            std::slice::from_raw_parts(
-                pointer.offset(y as isize * stride as isize),
-                width as usize * 4,
-            )
+    let side = width.min(height);
+    let top = ((height - side) / 2) as usize;
+    let left = ((width - side) / 2) as usize * 4;
+    let row_bytes = side as usize * 4;
+    for (y, row) in output.chunks_exact_mut(row_bytes).enumerate() {
+        let start = unsafe {
+            pointer
+                .offset((top + y) as isize * stride as isize)
+                .add(left)
         };
-        for (from, to) in row
-            .chunks_exact(4)
-            .zip(output[y * width as usize * 4..][..width as usize * 4].chunks_exact_mut(4))
-        {
-            to.copy_from_slice(&[from[2], from[1], from[0], 255]);
-        }
+        row.copy_from_slice(unsafe { std::slice::from_raw_parts(start, row_bytes) });
     }
 }
 
@@ -386,14 +398,28 @@ mod tests {
         let expected = [
             30, 20, 10, 255, 60, 50, 40, 255, 90, 80, 70, 255, 120, 110, 100, 255,
         ];
-        let mut rgba = [0; 16];
-        unsafe {
-            copy_rows(top_down.as_ptr(), 8, 2, 2, &mut rgba);
+        let mut crop = [0; 16];
+        let mut rgba = Vec::new();
+        let mut filter = CropResize::default();
+        for (pointer, pitch) in [(top_down.as_ptr(), 8), (bottom_up[8..].as_ptr(), -8)] {
+            unsafe { copy_rows(pointer, pitch, 2, 2, &mut crop) };
+            filter.convert_bgra(&crop, 2, 2, &mut rgba);
+            assert_eq!(rgba, expected);
         }
-        assert_eq!(rgba, expected);
-        unsafe {
-            copy_rows(bottom_up.as_ptr().add(8), -8, 2, 2, &mut rgba);
+    }
+
+    #[test]
+    fn native_crop_skips_padding_and_uses_top_left_bias_for_odd_insets() {
+        for (width, height) in [(7, 4), (4, 7)] {
+            let stride = (width * 4 + 12) as usize;
+            let rows: Vec<_> = (0..stride * height as usize).map(|i| i as u8).collect();
+            let mut square = [0; 64];
+            unsafe { copy_rows(rows.as_ptr(), stride as i32, width, height, &mut square) };
+            let start = if width > height { 4 } else { stride };
+            for (y, row) in square.chunks_exact(16).enumerate() {
+                let i = start + y * stride;
+                assert_eq!(row, &rows[i..i + 16]);
+            }
         }
-        assert_eq!(rgba, expected);
     }
 }
