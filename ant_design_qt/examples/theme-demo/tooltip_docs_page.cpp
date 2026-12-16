@@ -31,7 +31,7 @@ QWidget* wrapDisabledWidget(QWidget* child) {
 }
 
 QColor resolvePresetTooltipColor(const QString& name) {
-  const auto& accents = adqt::theme::ThemeManager::instance().theme().accents;
+  const auto& accents = adqt::theme::ThemeManager::instance().globalResolvedTheme().values;
   const QString key = name.trimmed().toLower();
   if (key == QStringLiteral("pink")) {
     return QColor(accents.pink);

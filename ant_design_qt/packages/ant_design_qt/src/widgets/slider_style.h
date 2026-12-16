@@ -80,7 +80,6 @@ struct SliderStyleInput {
 
 SliderVisualStyle resolveSliderVisualStyle(const SliderStyleInput& input,
                                            const adqt::theme::ResolvedTheme& resolvedTheme);
-SliderVisualStyle resolveSliderVisualStyle(const SliderStyleInput& input);
 SliderVisualStyle applySliderSemanticStyles(const SliderVisualStyle& baseStyle,
                                             const AdMultiSlider::SemanticStyles& semanticStyles,
                                             bool disabled);

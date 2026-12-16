@@ -1,11 +1,8 @@
 #pragma once
 
-#include "snow/image/export.h"
-
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 
 namespace snow::image {
@@ -27,7 +24,7 @@ enum class ErrorCode : std::uint8_t {
     internal_error,
 };
 
-struct SNOW_IMAGE_API Status final {
+struct Status final {
     ErrorCode code = ErrorCode::ok;
     std::string message;
     std::string codec;
@@ -105,7 +102,5 @@ template <> class [[nodiscard]] Result<void> final {
   private:
     Status error_ = Status::success();
 };
-
-SNOW_IMAGE_API std::string_view error_code_name(ErrorCode code) noexcept;
 
 } // namespace snow::image

@@ -2,14 +2,12 @@
 #include "snow/image/service.h"
 #include "snow/image/processing.h"
 #include "snow/image/resource_estimate.h"
-#include "snow/image/resource_plan.h"
 #include "snow/image/raster.h"
-#include "snow/image/raster_conversion.h"
 #include "heif_fixtures.h"
-#include "../src/raster_serialization.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -223,33 +221,27 @@ class ScratchLifetimeSink final : public PixelSink {
     bool reject_ = false;
 };
 
-class ScratchLifetimeSource final : public snow::image::RasterSource {
+class ImageRows final : public snow::image::RasterSource {
   public:
-    explicit ScratchLifetimeSource(Image image) : image_(std::move(image)) {
-        descriptor_.format = Format::jxl;
-        descriptor_.canvas_width = image_.width();
-        descriptor_.canvas_height = image_.height();
-        snow::image::RasterFrameDescriptor frame;
-        frame.width = image_.width();
-        frame.height = image_.height();
-        frame.layout.planes.push_back({snow::image::PlaneSemantic::packed, image_.width(),
-                                       image_.height(), image_.format(), 8});
-        descriptor_.frames.push_back(std::move(frame));
-    }
-    const snow::image::DocumentDescriptor& descriptor() const noexcept override {
+    explicit ImageRows(Image image, std::stop_source* cancel = nullptr)
+        : image_(std::move(image)), descriptor_{image_.width(), image_.height(), image_.format()},
+          cancel_(cancel) {}
+    const snow::image::RasterDescriptor& descriptor() const noexcept override {
         return descriptor_;
     }
     snow::image::RasterAccess access() const noexcept override {
-        return snow::image::RasterAccess::random_rows;
+        return snow::image::RasterAccess::random_rows | snow::image::RasterAccess::concurrent_reads;
     }
-    Result<void> read_rows(std::uint32_t frame, std::uint32_t plane, std::uint32_t first,
-                           std::uint32_t count, std::size_t stride,
+    Result<void> read_rows(std::uint32_t first, std::uint32_t count, std::size_t stride,
                            std::span<std::byte> destination, std::stop_token stop) const override {
         if (stop.stop_requested())
             return Status::error(ErrorCode::cancelled, "scratch raster read cancelled");
-        require(frame == 0 && plane == 0 && stride == image_.row_stride() &&
+        require(first <= image_.height() && count <= image_.height() - first &&
+                    stride == image_.row_stride() &&
                     destination.size() == static_cast<std::size_t>(count) * stride,
-                "native JXL staging reads tightly packed source rows");
+                "read tightly packed source rows");
+        if (cancel_)
+            cancel_->request_stop();
         if (first == 0)
             address = destination.data() + destination.size() / 2;
         std::memcpy(destination.data(), image_.pixels().data() + first * stride,
@@ -257,100 +249,12 @@ class ScratchLifetimeSource final : public snow::image::RasterSource {
         return {};
     }
 
-    mutable const std::byte* address = nullptr;
+    mutable std::atomic<const std::byte*> address{nullptr};
 
   private:
     Image image_;
-    snow::image::DocumentDescriptor descriptor_;
-};
-
-class MappedOnlySource final : public snow::image::RasterSource {
-  public:
-    explicit MappedOnlySource(std::shared_ptr<snow::image::RasterStore> store)
-        : store_(std::move(store)) {}
-
-    const snow::image::DocumentDescriptor& descriptor() const noexcept override {
-        return store_->descriptor();
-    }
-    snow::image::RasterAccess access() const noexcept override {
-        return snow::image::RasterAccess::mapped_planes;
-    }
-    Result<void> read_rows(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::size_t,
-                           std::span<std::byte>, std::stop_token) const override {
-        return Status::error(ErrorCode::internal_error, "row-copy fallback must not be used");
-    }
-    Result<snow::image::MappedPlane> map_plane(std::uint32_t frame,
-                                               std::uint32_t plane) const override {
-        return store_->map_plane(frame, plane);
-    }
-
-  private:
-    std::shared_ptr<snow::image::RasterStore> store_;
-};
-
-class RowRasterWriter final : public snow::image::RasterWriter {
-  public:
-    explicit RowRasterWriter(snow::image::DocumentDescriptor descriptor)
-        : descriptor_(std::move(descriptor)) {
-        for (const auto& frame : descriptor_.frames) {
-            std::vector<std::vector<std::byte>> frame_planes;
-            frame_planes.reserve(frame.layout.planes.size());
-            for (const auto& plane : frame.layout.planes) {
-                const std::size_t row_bytes = take(plane.row_bytes(), "measure row-writer plane");
-                frame_planes.emplace_back(row_bytes * plane.height);
-            }
-            planes_.push_back(std::move(frame_planes));
-        }
-    }
-
-    const snow::image::DocumentDescriptor& descriptor() const noexcept override {
-        return descriptor_;
-    }
-
-    Result<void> write_rows(std::uint32_t frame_index, std::uint32_t plane_index,
-                            std::uint32_t first_row, std::uint32_t row_count,
-                            std::size_t source_stride, std::span<const std::byte> source,
-                            std::stop_token stop) override {
-        if (stop.stop_requested())
-            return Status::error(ErrorCode::cancelled, "row writer cancelled");
-        if (frame_index >= descriptor_.frames.size() ||
-            plane_index >= descriptor_.frames[frame_index].layout.planes.size())
-            return Status::error(ErrorCode::invalid_argument, "row writer plane is out of range");
-        const auto& plane = descriptor_.frames[frame_index].layout.planes[plane_index];
-        const std::size_t row_bytes = take(plane.row_bytes(), "measure row-writer destination");
-        if (first_row > plane.height || row_count > plane.height - first_row ||
-            source_stride < row_bytes ||
-            (row_count != 0 && source.size() < source_stride * (row_count - 1U) + row_bytes))
-            return Status::error(ErrorCode::invalid_argument, "row writer input is invalid");
-        auto& destination = planes_[frame_index][plane_index];
-        for (std::uint32_t row = 0; row < row_count; ++row) {
-            std::memcpy(destination.data() + static_cast<std::size_t>(first_row + row) * row_bytes,
-                        source.data() + static_cast<std::size_t>(row) * source_stride, row_bytes);
-        }
-        rows_written += row_count;
-        return {};
-    }
-
-    Result<void> commit() override {
-        committed = true;
-        return {};
-    }
-
-    void abort() noexcept override {
-        aborted = true;
-    }
-
-    const std::vector<std::byte>& plane(std::size_t index) const {
-        return planes_.front()[index];
-    }
-
-    std::uint32_t rows_written = 0;
-    bool committed = false;
-    bool aborted = false;
-
-  private:
-    snow::image::DocumentDescriptor descriptor_;
-    std::vector<std::vector<std::vector<std::byte>>> planes_;
+    snow::image::RasterDescriptor descriptor_;
+    std::stop_source* cancel_;
 };
 
 class StorageSink final : public PixelSink {
@@ -475,6 +379,10 @@ void test_format_mapping() {
             "JPEG extension alias");
     require(snow::image::format_from_extension("cursor.cur") == Format::cur,
             "CUR extension mapping");
+    require(snow::image::format_from_extension("folder.jpg/photo.HEiC") == Format::heif &&
+                snow::image::format_from_extension("folder.jpg/file") == Format::unknown &&
+                snow::image::format_from_extension("folder.jpg\\file") == Format::unknown,
+            "only the file extension is used as a format hint");
     require(snow::image::format_from_extension("without-extension") == Format::unknown,
             "unknown extension mapping");
 }
@@ -483,13 +391,13 @@ void test_bmp_round_trip(Service& service) {
     auto encoded = std::make_shared<std::vector<std::byte>>();
     snow::image::EncodeOptions options;
     options.format = Format::bmp;
-    Result<snow::image::EncodeResult> encode = service.encode(
-        sample_document(), snow::image::memory_output(encoded, "sample.bmp"), options);
+    Result<snow::image::EncodeResult> encode =
+        service.encode(sample_document(), snow::image::memory_output(encoded), options);
     require(encode.has_value(), "BMP encode succeeds");
     require(encoded->size() > 138, "BMP output has header and pixels");
 
     const auto input = snow::image::memory_input(encoded, "misleading.png");
-    require(take(service.detect(input), "detect BMP") == Format::bmp,
+    require(take(service.inspect(input), "inspect BMP").format == Format::bmp,
             "content detection wins over extension");
     Document decoded = take(service.decode(input), "decode BMP");
     require(decoded.frames.size() == 1, "BMP has one frame");
@@ -510,7 +418,8 @@ void test_netpbm(Service& service) {
     constexpr char ppm[] = "P6\n# generated fixture\n2 1\n255\n\xFF\x00\x00\x00\x80\xFF";
     const auto bytes = std::as_bytes(std::span(ppm, sizeof(ppm) - 1U));
     const auto input = snow::image::memory_input(bytes, "sample.data");
-    require(take(service.detect(input), "detect PPM") == Format::ppm, "PPM detected by content");
+    require(take(service.inspect(input), "inspect PPM").format == Format::ppm,
+            "PPM detected by content");
     Document decoded = take(service.decode(input), "decode PPM");
     const ImageView pixels = decoded.frames.front().image.view();
     require(pixels.format == snow::image::kRgb8, "PPM native layout is RGB8");
@@ -537,14 +446,6 @@ void test_limits(Service& service) {
         snow::image::memory_input(std::as_bytes(std::span(ppm.data(), ppm.size()))), options);
     require(!decoded && decoded.error().code == ErrorCode::limit_exceeded,
             "decode rejects configured pixel limit");
-}
-
-bool supports(const Service& service, Format format, snow::image::CodecCapability capability) {
-    return std::ranges::any_of(
-        service.formats(), [format, capability](const snow::image::FormatCapability& entry) {
-            return entry.format == format &&
-                   snow::image::has_capability(entry.capabilities, capability);
-        });
 }
 
 class PngCollectingSink final : public PixelSink {
@@ -679,33 +580,31 @@ class PngRowsSource final : public snow::image::RasterSource {
     PngRowsSource(const Document& document, bool reject)
         : source_(document.frames.front().image), descriptor_(source_.descriptor()),
           reject_(reject) {
-        descriptor_.format = Format::png;
         descriptor_.metadata = document.metadata;
         descriptor_.color = document.color;
     }
-    const snow::image::DocumentDescriptor& descriptor() const noexcept override {
+    const snow::image::RasterDescriptor& descriptor() const noexcept override {
         return descriptor_;
     }
     snow::image::RasterAccess access() const noexcept override {
         return snow::image::RasterAccess::random_rows;
     }
-    Result<void> read_rows(std::uint32_t frame, std::uint32_t plane, std::uint32_t first,
-                           std::uint32_t count, std::size_t stride,
+    Result<void> read_rows(std::uint32_t first, std::uint32_t count, std::size_t stride,
                            std::span<std::byte> destination, std::stop_token stop) const override {
         if (reject_)
             return Status::error(ErrorCode::io_error,
                                  "forced PNG row-source failure with an owned diagnostic string");
-        return source_.read_rows(frame, plane, first, count, stride, destination, stop);
+        return source_.read_rows(first, count, stride, destination, stop);
     }
 
   private:
-    ScratchLifetimeSource source_;
-    snow::image::DocumentDescriptor descriptor_;
+    ImageRows source_;
+    snow::image::RasterDescriptor descriptor_;
     bool reject_;
 };
 
 void test_png_error_recovery(Service& service) {
-    if (!supports(service, Format::png, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::png))
         return;
     snow::image::EncodeOptions encode;
     encode.format = Format::png;
@@ -770,7 +669,7 @@ void test_png_error_recovery(Service& service) {
                 "PNG streamed row-source errors preserve owned diagnostics");
         PngRowsSource rows(document, false);
         auto failing = std::make_shared<FailingByteSink>();
-        const auto sink_failed = service.encode(rows, {failing, "fault.png"}, encode);
+        const auto sink_failed = service.encode(rows, failing, encode);
         require(!sink_failed && sink_failed.error().code == ErrorCode::io_error &&
                     failing->writes == 1,
                 "PNG streamed write recovery destroys callback Results before jumping");
@@ -792,7 +691,7 @@ void test_png_error_recovery(Service& service) {
 }
 
 void test_png_sink_storage(Service& service) {
-    if (!supports(service, Format::png, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::png))
         return;
     for (const auto format : {snow::image::kRgba8, snow::image::kRgba16}) {
         auto pixels = take(snow::image::MutableImage::allocate(19, 13, format),
@@ -919,7 +818,7 @@ void test_png_sink_storage(Service& service) {
 void test_png_round_trip(Service& service) {
     test_png_error_recovery(service);
     test_png_sink_storage(service);
-    if (!supports(service, Format::png, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::png))
         return;
     require(snow::image::compression_backend_version(Format::png).find("zlib-ng") !=
                 std::string_view::npos,
@@ -927,13 +826,14 @@ void test_png_round_trip(Service& service) {
     auto encoded = std::make_shared<std::vector<std::byte>>();
     snow::image::EncodeOptions options;
     options.format = Format::png;
-    Result<snow::image::EncodeResult> status = service.encode(
-        sample_document(), snow::image::memory_output(encoded, "sample.png"), options);
+    Result<snow::image::EncodeResult> status =
+        service.encode(sample_document(), snow::image::memory_output(encoded), options);
     require(status.has_value(), "PNG encode succeeds");
     require(status.value().bytes_written == encoded->size() &&
                 status.value().round_trip == snow::image::PixelRoundTrip::exact,
             "PNG encode reports its exact byte count and sample round trip");
-    require(take(service.detect(snow::image::memory_input(encoded)), "detect PNG") == Format::png,
+    require(take(service.inspect(snow::image::memory_input(encoded)), "inspect PNG").format ==
+                Format::png,
             "PNG detected by signature");
     Document decoded = take(service.decode(snow::image::memory_input(encoded)), "decode PNG");
     require(decoded.frames.front().image.pixels()[7] == std::byte{0x80},
@@ -953,13 +853,12 @@ void test_png_round_trip(Service& service) {
                 snow::image::has_feature(info->features, snow::image::EncoderFeature::pixel_exact),
             "PNG advertises exact preservation of accepted input samples");
     auto failing = std::make_shared<FailingByteSink>();
-    status = service.encode(sample_document(), snow::image::Output{failing, "failed.png"}, options);
+    status = service.encode(sample_document(), failing, options);
     require(!status && status.error().code == ErrorCode::io_error && failing->writes == 1,
             "libpng propagates direct ByteSink failures");
     std::stop_source cancellation;
     auto cancelling = std::make_shared<CancellingByteSink>(&cancellation);
-    status = service.encode(sample_document(), snow::image::Output{cancelling, "cancelled.png"},
-                            options, cancellation.get_token());
+    status = service.encode(sample_document(), cancelling, options, cancellation.get_token());
     require(!status && status.error().code == ErrorCode::cancelled && cancelling->writes == 1,
             "libpng observes cancellation during streamed row encoding");
 
@@ -1007,31 +906,13 @@ void test_png_round_trip(Service& service) {
                   << " primaries=" << static_cast<int>(sixteen_info.color.primaries) << '\n';
     }
     require(metadata_ok, "PNG inspection preserves native depth and contract metadata");
-    const std::filesystem::path sixteen_path =
-        std::filesystem::temp_directory_path() / "snow-image-rgba16-test.srs";
-    std::error_code sixteen_ignored;
-    std::filesystem::remove(sixteen_path, sixteen_ignored);
-    auto sixteen_store =
-        take(service.decode_to_store(snow::image::memory_input(sixteen_encoded), sixteen_path),
-             "stream 16-bit PNG into raster store");
-    std::array<std::byte, sizeof(sixteen_values)> sixteen_decoded{};
-    const bool sixteen_read =
-        sixteen_store->read_rows(0, 0, 0, 1, sizeof(sixteen_values), sixteen_decoded).has_value();
-    const bool sixteen_equal =
-        sixteen_read && std::equal(sixteen_decoded.begin(), sixteen_decoded.end(),
-                                   reinterpret_cast<const std::byte*>(sixteen_values.data()));
-    if (!sixteen_equal) {
-        std::cerr << "16-bit PNG mismatch:";
-        for (std::size_t index = 0; index < sixteen_values.size(); ++index) {
-            std::uint16_t value = 0;
-            std::memcpy(&value, sixteen_decoded.data() + index * sizeof(value), sizeof(value));
-            std::cerr << ' ' << std::hex << value;
-        }
-        std::cerr << std::dec << '\n';
-    }
-    require(sixteen_equal, "PNG raster decode preserves every 16-bit sample");
-    sixteen_store.reset();
-    std::filesystem::remove(sixteen_path, sixteen_ignored);
+    PngCollectingSink sixteen_sink(PngCollectingSink::Storage::rows);
+    require(service.decode_to_sink(snow::image::memory_input(sixteen_encoded), sixteen_sink)
+                    .has_value() &&
+                sixteen_sink.pixels.size() == sizeof(sixteen_values) &&
+                std::memcmp(sixteen_sink.pixels.data(), sixteen_values.data(),
+                            sizeof(sixteen_values)) == 0,
+            "PNG row decode preserves every 16-bit sample");
 
     const std::array<snow::image::PixelFormat, 2> opaqueAlphaFormats{
         snow::image::PixelFormat{snow::image::SampleType::unsigned_integer,
@@ -1104,13 +985,14 @@ void test_png_round_trip(Service& service) {
 }
 
 void test_svg_vector_round_trip(Service& service) {
-    if (!supports(service, Format::svg, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::svg))
         return;
     constexpr std::string_view svg =
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"><rect width="4" height="3" fill="#ff0000"/></svg>)";
     const auto input =
         snow::image::memory_input(std::as_bytes(std::span(svg.data(), svg.size())), "vector.svg");
-    require(take(service.detect(input), "detect SVG") == Format::svg, "SVG detected from markup");
+    require(take(service.inspect(input), "inspect SVG").format == Format::svg,
+            "SVG detected from markup");
     Document decoded = take(service.decode(input), "decode SVG");
     require(decoded.canvas_width == 4 && decoded.canvas_height == 3,
             "SVG intrinsic dimensions are preserved");
@@ -1129,7 +1011,7 @@ void test_svg_vector_round_trip(Service& service) {
         service.encode(decoded, snow::image::memory_output(svgz), options);
     require(status.has_value(), "SVGZ encode from preserved vector succeeds");
     const auto svgz_input = snow::image::memory_input(svgz, "misleading.svg");
-    require(take(service.detect(svgz_input), "detect SVGZ") == Format::svgz,
+    require(take(service.inspect(svgz_input), "inspect SVGZ").format == Format::svgz,
             "SVGZ gzip signature wins over extension");
     Document decoded_svgz = take(service.decode(svgz_input), "decode SVGZ");
     require(decoded_svgz.vector.has_value() && decoded_svgz.vector->gzip_compressed,
@@ -1151,7 +1033,7 @@ void test_svg_vector_round_trip(Service& service) {
 }
 
 void test_heif_family(Service& service) {
-    if (!supports(service, Format::avif, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::avif))
         return;
     Document still = sample_document();
     still.format = Format::avif;
@@ -1167,7 +1049,7 @@ void test_heif_family(Service& service) {
         service.encode(still, snow::image::memory_output(encoded), options);
     require(status.has_value(), "AVIF lossless encode succeeds");
     const auto input = snow::image::memory_input(encoded, "misleading.heic");
-    require(take(service.detect(input), "detect AVIF") == Format::avif,
+    require(take(service.inspect(input), "inspect AVIF").format == Format::avif,
             "AVIF brand wins over HEIC extension");
     Document decoded = take(service.decode(input), "decode AVIF");
     require(decoded.frames.size() == 1 && decoded.canvas_width == 2 && decoded.canvas_height == 2,
@@ -1191,46 +1073,11 @@ void test_heif_family(Service& service) {
         std::make_shared<std::vector<std::byte>>(snow::image::test::kNativeSdrAvif.size());
     std::memcpy(native_bytes->data(), snow::image::test::kNativeSdrAvif.data(),
                 native_bytes->size());
-    snow::image::DecodeOptions native_options;
-    native_options.raster_layout = snow::image::RasterLayoutPolicy::native;
-    const auto native_descriptor =
-        take(service.inspect_raster(snow::image::memory_input(native_bytes), native_options),
-             "inspect native AVIF raster");
-    const auto& native_frame = native_descriptor.frames.front();
+    StorageSink native_sink;
     require(
-        native_frame.layout.color_model == snow::image::ColorModel::ycbcr &&
-            native_frame.layout.color_range == snow::image::ColorRange::full &&
-            (native_frame.layout.chroma_subsampling == snow::image::ChromaSubsampling::yuv420 ||
-             native_frame.layout.chroma_subsampling == snow::image::ChromaSubsampling::yuv422 ||
-             native_frame.layout.chroma_subsampling == snow::image::ChromaSubsampling::yuv444) &&
-            native_frame.layout.planes.size() == 4 &&
-            native_frame.layout.planes[0].semantic == snow::image::PlaneSemantic::luma &&
-            native_frame.layout.planes[3].semantic == snow::image::PlaneSemantic::alpha,
-        "native AVIF inspection exposes codec-preferred SDR YCbCr and alpha planes");
-    const std::filesystem::path native_path =
-        std::filesystem::temp_directory_path() /
-        ("snow-image-native-avif-" +
-         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".srs");
-    std::error_code native_ignored;
-    std::filesystem::remove(native_path, native_ignored);
-    auto native_store = take(service.decode_to_store(snow::image::memory_input(native_bytes),
-                                                     native_path, native_options),
-                             "decode native AVIF to raster store");
-    require(native_store->complete() &&
-                native_store->descriptor().frames.front().layout == native_frame.layout,
-            "native AVIF publishes directly into mapped planar storage");
-    RowRasterWriter native_rows(native_descriptor);
-    require(
-        service.decode_into(snow::image::memory_input(native_bytes), native_rows, native_options)
-                .has_value() &&
-            native_rows.committed && !native_rows.aborted,
-        "native AVIF publishes codec planes to row-only writers");
-    std::vector<std::byte> native_rgba(16U);
-    snow::image::MutablePlaneView native_view{2, 2, snow::image::kRgba8, 8U, native_rgba};
-    require(snow::image::read_rgba8_region(*native_store, 0, {0, 0, 2, 2}, native_view).has_value(),
-            "native AVIF planes convert to a bounded RGBA region");
-    native_store.reset();
-    std::filesystem::remove(native_path, native_ignored);
+        service.decode_to_sink(snow::image::memory_input(native_bytes), native_sink).has_value() &&
+            native_sink.ended && native_sink.pixels.size() == 16,
+        "AVIF with native YCbCr and alpha decodes to packed RGBA8");
 
     Document collection = sample_document();
     collection.format = Format::avif;
@@ -1328,12 +1175,12 @@ void test_heif_family(Service& service) {
                 decoded_animation.frames[1].duration == std::chrono::milliseconds(70),
             "AVIF sequence preserves frame durations");
 
-    if (supports(service, Format::heif, snow::image::CodecCapability::encode)) {
+    if (service.encoder_info(Format::heif)) {
         options.format = Format::heif;
         auto heic = std::make_shared<std::vector<std::byte>>();
         status = service.encode(sample_document(), snow::image::memory_output(heic), options);
         require(status.has_value(), "HEIC encode succeeds when the HEVC backend is available");
-        require(take(service.detect(snow::image::memory_input(heic)), "detect HEIC") ==
+        require(take(service.inspect(snow::image::memory_input(heic)), "inspect HEIC").format ==
                     Format::heif,
                 "HEIC is detected as the HEIF family");
         Document decoded_heic =
@@ -1349,7 +1196,7 @@ void test_heif_family(Service& service) {
 }
 
 void test_jpeg_xl(Service& service) {
-    if (!supports(service, Format::jxl, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::jxl))
         return;
     Document still = sample_document();
     still.format = Format::jxl;
@@ -1364,7 +1211,7 @@ void test_jpeg_xl(Service& service) {
         service.encode(still, snow::image::memory_output(encoded), options);
     require(status.has_value(), "JPEG XL lossless encode succeeds");
     const auto input = snow::image::memory_input(encoded, "misleading.png");
-    require(take(service.detect(input), "detect JPEG XL") == Format::jxl,
+    require(take(service.inspect(input), "inspect JPEG XL").format == Format::jxl,
             "JPEG XL container signature wins over extension");
     const snow::image::DocumentInfo info = take(service.inspect(input), "inspect JPEG XL");
     require(info.canvas_width == 2 && info.canvas_height == 2 && info.frames.size() == 1,
@@ -1528,7 +1375,7 @@ void test_jxl_mixed_8bit_animation(Service& service) {
 }
 
 void test_openexr(Service& service) {
-    if (!supports(service, Format::exr, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::exr))
         return;
 
     auto raster_bytes = std::make_shared<std::vector<std::byte>>();
@@ -1537,9 +1384,10 @@ void test_openexr(Service& service) {
     Result<snow::image::EncodeResult> status =
         service.encode(sample_document(), snow::image::memory_output(raster_bytes), options);
     require(status.has_value(), "OpenEXR raster fallback encode succeeds");
-    require(take(service.detect(snow::image::memory_input(raster_bytes)), "detect OpenEXR") ==
-                Format::exr,
-            "OpenEXR signature is detected");
+    require(
+        take(service.inspect(snow::image::memory_input(raster_bytes)), "inspect OpenEXR").format ==
+            Format::exr,
+        "OpenEXR signature is detected");
     Document raster =
         take(service.decode(snow::image::memory_input(raster_bytes)), "decode raster OpenEXR");
     require(raster.frames.size() == 1 &&
@@ -1719,7 +1567,7 @@ void test_openexr(Service& service) {
 }
 
 void test_jpeg_round_trip(Service& service) {
-    if (!supports(service, Format::jpeg, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::jpeg))
         return;
     snow::image::MutableImage source_image =
         take(snow::image::MutableImage::allocate(7, 5, snow::image::kRgba8),
@@ -1749,15 +1597,27 @@ void test_jpeg_round_trip(Service& service) {
     options.progressive = true;
     options.chroma_subsampling = snow::image::ChromaSubsampling::yuv420;
     Result<snow::image::EncodeResult> status =
-        service.encode(source, snow::image::memory_output(encoded, "sample.jpg"), options);
+        service.encode(source, snow::image::memory_output(encoded), options);
     require(status.has_value(), "JPEG encode succeeds");
     require(status.value().receipt.jpeg_chroma_subsampling ==
                 snow::image::ChromaSubsampling::yuv420,
             "JPEG receipt reports manually selected 4:2:0 sampling");
     const std::array<std::byte, 2> progressiveMarker{std::byte{0xFF}, std::byte{0xC2}};
-    require(std::search(encoded->begin(), encoded->end(), progressiveMarker.begin(),
-                        progressiveMarker.end()) != encoded->end(),
-            "progressive JPEG output uses a progressive frame marker");
+    // Check the SOF2 component sampling factors independently of the encoder receipt.
+    const auto hasSampling = [&](const std::vector<std::byte>& data,
+                                 snow::image::ChromaSubsampling sampling) {
+        const auto marker = std::search(data.begin(), data.end(), progressiveMarker.begin(),
+                                        progressiveMarker.end());
+        if (data.end() - marker < 19 || marker[9] != std::byte{3})
+            return false;
+        const auto luma = sampling == snow::image::ChromaSubsampling::yuv444   ? 0x11
+                          : sampling == snow::image::ChromaSubsampling::yuv422 ? 0x21
+                                                                               : 0x22;
+        return marker[11] == static_cast<std::byte>(luma) && marker[14] == std::byte{0x11} &&
+               marker[17] == std::byte{0x11};
+    };
+    require(hasSampling(*encoded, snow::image::ChromaSubsampling::yuv420),
+            "progressive JPEG output uses the requested 4:2:0 sampling");
 
     // ICC profiles are opaque to the codec. Split a large payload across APP2
     // markers to exercise libjpeg-turbo's assembly as well as every decode route.
@@ -1792,13 +1652,6 @@ void test_jpeg_round_trip(Service& service) {
                 profiled_sink.info.color.icc_profile == profile &&
                 profiled_sink.info.frames.front().color.icc_profile == profile,
             "streaming JPEG decode retains its ICC profile");
-    snow::image::DecodeOptions profiled_native;
-    profiled_native.raster_layout = snow::image::RasterLayoutPolicy::native;
-    const auto profiled_descriptor = take(service.inspect_raster(profiled_input, profiled_native),
-                                          "inspect profiled JPEG raster");
-    require(profiled_descriptor.color.icc_profile == profile &&
-                profiled_descriptor.frames.front().color.icc_profile == profile,
-            "native planar JPEG inspection retains its RGB ICC declaration");
     snow::image::DecodeOptions profile_limit;
     profile_limit.limits.maximum_metadata_bytes = profile.size() - 1;
     const auto rejected_profile = service.decode(profiled_input, profile_limit);
@@ -1812,7 +1665,7 @@ void test_jpeg_round_trip(Service& service) {
             "JPEG metadata stripping omits ICC profiles without rejecting their size");
 
     const auto input = snow::image::memory_input(encoded);
-    require(take(service.detect(input), "detect JPEG") == Format::jpeg,
+    require(take(service.inspect(input), "inspect JPEG").format == Format::jpeg,
             "JPEG detected by signature");
     const snow::image::DocumentInfo info = take(service.inspect(input), "inspect JPEG");
     require(info.canvas_width == 7 && info.canvas_height == 5, "JPEG dimensions inspected");
@@ -1825,127 +1678,11 @@ void test_jpeg_round_trip(Service& service) {
                 sink.pixels.size() == 7U * 5U * 4U,
             "JPEG decodes directly into RGBA storage-backed sinks");
 
-    snow::image::DecodeOptions native_options;
-    native_options.raster_layout = snow::image::RasterLayoutPolicy::native;
-    const snow::image::DocumentDescriptor native_descriptor =
-        take(service.inspect_raster(input, native_options), "inspect native JPEG raster");
-    require(native_descriptor.frames.size() == 1 && native_descriptor.canvas_width == 7 &&
-                native_descriptor.canvas_height == 5,
-            "native JPEG inspection preserves odd canvas dimensions");
-    const auto& native_frame = native_descriptor.frames.front();
-    require(native_frame.layout.color_model == snow::image::ColorModel::ycbcr &&
-                native_frame.layout.alpha == snow::image::AlphaMode::none &&
-                native_frame.layout.chroma_subsampling == snow::image::ChromaSubsampling::yuv420 &&
-                native_frame.layout.color_range == snow::image::ColorRange::full &&
-                native_frame.layout.planes.size() == 3,
-            "native JPEG inspection exposes its YCbCr 4:2:0 layout");
-    const auto& y_plane = native_frame.layout.planes[0];
-    const auto& cb_plane = native_frame.layout.planes[1];
-    const auto& cr_plane = native_frame.layout.planes[2];
-    require(y_plane.semantic == snow::image::PlaneSemantic::luma &&
-                cb_plane.semantic == snow::image::PlaneSemantic::chroma_blue &&
-                cr_plane.semantic == snow::image::PlaneSemantic::chroma_red && y_plane.width == 8 &&
-                y_plane.height == 6 && cb_plane.width == 4 && cb_plane.height == 3 &&
-                cr_plane.width == 4 && cr_plane.height == 3 &&
-                y_plane.format == snow::image::kGray8 && cb_plane.format == snow::image::kGray8 &&
-                cr_plane.format == snow::image::kGray8,
-            "native JPEG plane semantics and padded chroma geometry are exact");
-
-    const std::filesystem::path store_path =
-        std::filesystem::temp_directory_path() /
-        ("snow-image-native-jpeg-" +
-         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".srs");
-    const std::filesystem::path packed_store_path = store_path.string() + ".packed";
-    std::error_code ignored;
-    std::filesystem::remove(store_path, ignored);
-    std::filesystem::remove(packed_store_path, ignored);
-    auto packed_store = take(service.decode_to_store(input, packed_store_path),
-                             "decode packed JPEG directly to raster store");
-    require(packed_store->complete() &&
-                packed_store->descriptor().frames.front().layout.planes.size() == 1 &&
-                packed_store->descriptor().frames.front().layout.planes.front().format ==
-                    snow::image::kRgba8,
-            "packed JPEG raster inspection matches its streaming RGBA decoder");
-    auto store = take(service.decode_to_store(input, store_path, native_options),
-                      "decode native JPEG directly to raster store");
-    require(store->complete() && store->descriptor().frames.front().layout == native_frame.layout,
-            "native JPEG decode commits the inspected planar layout");
-
-    std::vector<std::byte> full_rgba(7U * 5U * 4U);
-    snow::image::MutablePlaneView full_view{7, 5, snow::image::kRgba8, 7U * 4U, full_rgba};
-    require(snow::image::read_rgba8_region(*store, 0, {0, 0, 7, 5}, full_view).has_value(),
-            "native JPEG raster converts to a bounded RGBA region");
-    std::vector<std::byte> odd_rgba(5U * 3U * 4U);
-    snow::image::MutablePlaneView odd_view{5, 3, snow::image::kRgba8, 5U * 4U, odd_rgba};
-    require(snow::image::read_rgba8_region(*store, 0, {1, 1, 5, 3}, odd_view).has_value(),
-            "odd native JPEG region converts with a chroma-aligned halo");
-    for (std::uint32_t row = 0; row < 3; ++row) {
-        const auto row_offset = static_cast<std::ptrdiff_t>(row) * 20;
-        const auto next_row_offset = (static_cast<std::ptrdiff_t>(row) + 1) * 20;
-        const auto full_offset = ((static_cast<std::ptrdiff_t>(row) + 1) * 7 + 1) * 4;
-        require(std::equal(odd_rgba.begin() + row_offset, odd_rgba.begin() + next_row_offset,
-                           full_rgba.begin() + full_offset),
-                "odd native JPEG tile pixels match the full-frame conversion crop");
-    }
-
-    RowRasterWriter row_writer(native_descriptor);
-    require(service.decode_into(input, row_writer, native_options).has_value() &&
-                row_writer.committed && !row_writer.aborted && row_writer.rows_written == 12,
-            "native JPEG decode falls back to bounded planar row writes");
-    for (std::uint32_t plane_index = 0; plane_index < 3; ++plane_index) {
-        const auto mapping = take(store->map_plane(0, plane_index), "map native JPEG plane");
-        const auto& plane = native_frame.layout.planes[plane_index];
-        const std::size_t row_bytes = take(plane.row_bytes(), "measure native JPEG plane row");
-        for (std::uint32_t row = 0; row < plane.height; ++row) {
-            require(std::equal(row_writer.plane(plane_index).begin() +
-                                   static_cast<std::ptrdiff_t>(row * row_bytes),
-                               row_writer.plane(plane_index).begin() +
-                                   static_cast<std::ptrdiff_t>((row + 1U) * row_bytes),
-                               mapping.pixels.begin() +
-                                   static_cast<std::ptrdiff_t>(row * mapping.row_stride)),
-                    "mapped and row-write native JPEG decode paths agree");
-        }
-    }
-
-    snow::image::DecodeOptions limited_native = native_options;
-    limited_native.limits.maximum_working_bytes = 71;
-    RowRasterWriter limited_writer(native_descriptor);
-    const Result<void> limited_status = service.decode_into(input, limited_writer, limited_native);
-    require(!limited_status && limited_status.error().code == ErrorCode::limit_exceeded &&
-                limited_writer.aborted && !limited_writer.committed,
-            "native JPEG row fallback enforces its aggregate working-memory limit");
-
-    auto planar_encoded = std::make_shared<std::vector<std::byte>>();
-    require(
-        service.encode(*store, snow::image::memory_output(planar_encoded, "planar.jpg"), options)
-                .has_value() &&
-            !planar_encoded->empty(),
-        "JPEG encoder consumes native mapped YCbCr planes directly");
-    const auto reencoded_descriptor =
-        take(service.inspect_raster(snow::image::memory_input(planar_encoded), native_options),
-             "inspect re-encoded native JPEG");
-    require(reencoded_descriptor.frames.front().layout.chroma_subsampling ==
-                    snow::image::ChromaSubsampling::yuv420 &&
-                reencoded_descriptor.frames.front().layout.planes[1].width == 4 &&
-                reencoded_descriptor.frames.front().layout.planes[1].height == 3,
-            "native JPEG re-encode preserves subsampling and chroma geometry");
-
-    snow::image::DecodeOptions forced_packed = native_options;
-    forced_packed.output_format = snow::image::kRgba8;
-    const auto packed_descriptor =
-        take(service.inspect_raster(input, forced_packed), "inspect forced packed JPEG raster");
-    require(packed_descriptor.frames.front().layout.planes.size() == 1 &&
-                packed_descriptor.frames.front().layout.planes.front().semantic ==
-                    snow::image::PlaneSemantic::packed &&
-                packed_descriptor.frames.front().layout.planes.front().format ==
-                    snow::image::kRgba8,
-            "an explicit JPEG output format keeps the packed compatibility path");
-
     snow::image::DecodeOptions scaled_options;
     scaled_options.maximum_extent = 3;
     scaled_options.output_format = snow::image::kRgba8;
     const auto scaled_descriptor =
-        take(service.inspect_raster(input, scaled_options), "inspect scaled JPEG preview");
+        take(service.inspect(input, scaled_options), "inspect scaled JPEG preview");
     Document scaled_preview =
         take(service.decode(input, scaled_options), "decode scaled JPEG preview");
     require(scaled_descriptor.canvas_width <= 3 && scaled_descriptor.canvas_height <= 3 &&
@@ -1967,22 +1704,17 @@ void test_jpeg_round_trip(Service& service) {
     gray_frame.image = std::move(gray_image).freeze();
     gray_document.frames.push_back(std::move(gray_frame));
     auto gray_encoded = std::make_shared<std::vector<std::byte>>();
-    auto gray_status = service.encode(
-        gray_document, snow::image::memory_output(gray_encoded, "gray.jpg"), options);
+    auto gray_status =
+        service.encode(gray_document, snow::image::memory_output(gray_encoded), options);
     require(gray_status.has_value(), "grayscale JPEG encode succeeds");
     require(gray_status.value().receipt.jpeg_chroma_subsampling ==
                 snow::image::ChromaSubsampling::none,
             "grayscale JPEG receipt resolves to grayscale sampling");
-    const auto gray_descriptor =
-        take(service.inspect_raster(snow::image::memory_input(gray_encoded), native_options),
-             "inspect native grayscale JPEG");
-    require(gray_descriptor.frames.front().layout.color_model == snow::image::ColorModel::gray &&
-                gray_descriptor.frames.front().layout.planes.size() == 1 &&
-                gray_descriptor.frames.front().layout.planes.front().semantic ==
-                    snow::image::PlaneSemantic::gray &&
-                gray_descriptor.frames.front().layout.planes.front().width == 5 &&
-                gray_descriptor.frames.front().layout.planes.front().height == 3,
-            "native grayscale JPEG uses one full-resolution plane");
+    const auto gray_info =
+        take(service.inspect(snow::image::memory_input(gray_encoded)), "inspect gray JPEG");
+    require(gray_info.canvas_width == 5 && gray_info.canvas_height == 3 &&
+                gray_info.frames.front().native_format == snow::image::kGray8,
+            "grayscale JPEG inspection preserves dimensions and pixel format");
 
     for (const auto& [quality, expected] :
          std::array<std::pair<int, snow::image::ChromaSubsampling>, 6>{
@@ -1997,15 +1729,11 @@ void test_jpeg_round_trip(Service& service) {
         automatic.chroma_subsampling.reset();
         auto bytes = std::make_shared<std::vector<std::byte>>();
         auto automatic_status =
-            service.encode(source, snow::image::memory_output(bytes, "auto.jpg"), automatic);
+            service.encode(source, snow::image::memory_output(bytes), automatic);
         require(automatic_status.has_value() &&
-                    automatic_status.value().receipt.jpeg_chroma_subsampling == expected,
+                    automatic_status.value().receipt.jpeg_chroma_subsampling == expected &&
+                    hasSampling(*bytes, expected),
                 "JPEG Auto sampling follows the quality thresholds");
-        const auto automatic_descriptor =
-            take(service.inspect_raster(snow::image::memory_input(bytes), native_options),
-                 "inspect automatic JPEG sampling");
-        require(automatic_descriptor.frames.front().layout.chroma_subsampling == expected,
-                "JPEG descriptor agrees with Auto receipt sampling");
     }
     for (const auto manual :
          {snow::image::ChromaSubsampling::yuv444, snow::image::ChromaSubsampling::yuv422,
@@ -2014,10 +1742,10 @@ void test_jpeg_round_trip(Service& service) {
         selected.quality = 75;
         selected.chroma_subsampling = manual;
         auto bytes = std::make_shared<std::vector<std::byte>>();
-        auto selected_status =
-            service.encode(source, snow::image::memory_output(bytes, "manual.jpg"), selected);
+        auto selected_status = service.encode(source, snow::image::memory_output(bytes), selected);
         require(selected_status.has_value() &&
-                    selected_status.value().receipt.jpeg_chroma_subsampling == manual,
+                    selected_status.value().receipt.jpeg_chroma_subsampling == manual &&
+                    hasSampling(*bytes, manual),
                 "JPEG manual sampling is reported by the receipt");
     }
 
@@ -2040,15 +1768,13 @@ void test_jpeg_round_trip(Service& service) {
     streaming_options.quality = 100;
     streaming_options.chroma_subsampling = snow::image::ChromaSubsampling::yuv444;
     auto bounded = std::make_shared<BoundedCollectingSink>();
-    auto bounded_status = service.encode(
-        noisy_document, snow::image::Output{bounded, "bounded.jpg"}, streaming_options);
+    auto bounded_status = service.encode(noisy_document, bounded, streaming_options);
     require(bounded_status.has_value() && bounded->writes > 1 &&
                 bounded->maximum_write <= (std::size_t{256} << 10U),
             "streaming JPEG output never exceeds the 256 KiB destination bound");
 
     auto failing = std::make_shared<FailingByteSink>();
-    auto sink_failure = service.encode(noisy_document, snow::image::Output{failing, "failed.jpg"},
-                                       streaming_options);
+    auto sink_failure = service.encode(noisy_document, failing, streaming_options);
     require(!sink_failure && sink_failure.error().code == ErrorCode::io_error &&
                 failing->writes == 1,
             "JPEG destination manager propagates incremental sink failures");
@@ -2056,37 +1782,13 @@ void test_jpeg_round_trip(Service& service) {
     std::stop_source packed_stop;
     auto cancelling = std::make_shared<CancellingByteSink>(&packed_stop);
     auto cancelled =
-        service.encode(noisy_document, snow::image::Output{cancelling, "cancelled.jpg"},
-                       streaming_options, packed_stop.get_token());
+        service.encode(noisy_document, cancelling, streaming_options, packed_stop.get_token());
     require(!cancelled && cancelled.error().code == ErrorCode::cancelled && cancelling->writes == 1,
             "packed JPEG scanline encoding cooperatively observes cancellation");
-
-    const std::filesystem::path planar_cancel_path = store_path.string() + ".cancel-planar";
-    std::filesystem::remove(planar_cancel_path, ignored);
-    auto noisy_planar =
-        take(service.decode_to_store(snow::image::memory_input(
-                                         std::make_shared<std::vector<std::byte>>(bounded->bytes)),
-                                     planar_cancel_path, native_options),
-             "decode native JPEG cancellation fixture");
-    std::stop_source planar_stop;
-    auto planar_cancelling = std::make_shared<CancellingByteSink>(&planar_stop);
-    auto planar_cancelled = service.encode(
-        *noisy_planar, snow::image::Output{planar_cancelling, "cancelled-planar.jpg"},
-        streaming_options, planar_stop.get_token());
-    require(!planar_cancelled && planar_cancelled.error().code == ErrorCode::cancelled &&
-                planar_cancelling->writes == 1,
-            "native JPEG iMCU encoding cooperatively observes cancellation");
-    noisy_planar.reset();
-    std::filesystem::remove(planar_cancel_path, ignored);
-
-    store.reset();
-    packed_store.reset();
-    std::filesystem::remove(store_path, ignored);
-    std::filesystem::remove(packed_store_path, ignored);
 }
 
 void test_jpeg_alpha_matte(Service& service) {
-    if (!supports(service, Format::jpeg, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::jpeg))
         return;
     struct MatteCase {
         std::string_view label;
@@ -2128,36 +1830,13 @@ void test_jpeg_alpha_matte(Service& service) {
             image.pixels()[offset + 2] = static_cast<std::byte>(matte.stored[2]);
             image.pixels()[offset + 3] = static_cast<std::byte>(matte.opacity);
         }
-        Document document;
-        document.canvas_width = matte_width;
-        document.canvas_height = matte_height;
-        Frame frame;
-        frame.image = std::move(image).freeze();
-        document.frames.push_back(std::move(frame));
-        snow::image::DocumentDescriptor descriptor =
-            take(snow::image::describe_document(document), "describe JPEG alpha matte fixture");
-        const std::filesystem::path store_path =
-            std::filesystem::temp_directory_path() /
-            ("snow-image-jpeg-matte-" +
-             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
-             std::to_string(index) + ".srs");
-        std::error_code ignored;
-        std::filesystem::remove(store_path, ignored);
-        auto store = take(snow::image::RasterStore::create(store_path, descriptor),
-                          "create JPEG alpha matte raster store");
-        const Image& source = document.frames.front().image;
-        require(store->write_rows(0, 0, 0, matte_height, source.row_stride(), source.pixels())
-                        .has_value() &&
-                    store->commit().has_value(),
-                "JPEG alpha matte raster store accepts its content");
         snow::image::EncodeOptions options;
         options.format = Format::jpeg;
         options.quality = 95;
         auto encoded = std::make_shared<std::vector<std::byte>>();
-        take(service.encode(*store, snow::image::memory_output(encoded, "matte.jpg"), options),
+        ImageRows source(std::move(image).freeze());
+        take(service.encode(source, snow::image::memory_output(encoded), options),
              "JPEG alpha matte encode succeeds");
-        store.reset();
-        std::filesystem::remove(store_path, ignored);
         Document decoded = take(service.decode(snow::image::memory_input(encoded)),
                                 "decode JPEG alpha matte artifact");
         const Image& raster = decoded.frames.front().image;
@@ -2174,7 +1853,7 @@ void test_jpeg_alpha_matte(Service& service) {
 }
 
 void test_gif_animation(Service& service) {
-    if (!supports(service, Format::gif, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::gif))
         return;
     Document document = sample_document();
     document.format = Format::gif;
@@ -2289,7 +1968,7 @@ void test_gif_animation(Service& service) {
 }
 
 void test_icon_containers(Service& service) {
-    if (!supports(service, Format::ico, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::ico))
         return;
     Document icon = sample_document();
     icon.format = Format::ico;
@@ -2357,7 +2036,7 @@ void test_icon_containers(Service& service) {
 }
 
 void test_xbitmap_formats(Service& service) {
-    if (supports(service, Format::xbm, snow::image::CodecCapability::encode)) {
+    if (service.encoder_info(Format::xbm)) {
         auto encoded = std::make_shared<std::vector<std::byte>>();
         snow::image::EncodeOptions options;
         options.format = Format::xbm;
@@ -2369,7 +2048,7 @@ void test_xbitmap_formats(Service& service) {
         require(decoded.frames[0].image.pixels()[0] == std::byte{0},
                 "XBM dark pixel survives threshold encoding");
     }
-    if (supports(service, Format::xpm, snow::image::CodecCapability::encode)) {
+    if (service.encoder_info(Format::xpm)) {
         auto encoded = std::make_shared<std::vector<std::byte>>();
         snow::image::EncodeOptions options;
         options.format = Format::xpm;
@@ -2383,368 +2062,6 @@ void test_xbitmap_formats(Service& service) {
         require(decoded.frames[0].image.pixels()[11] == std::byte{0},
                 "XPM encodes low alpha as None");
     }
-}
-
-void test_processing() {
-    snow::image::TransformOptions options;
-    options.resize =
-        snow::image::ResizeOptions{7, 5, snow::image::ResamplingMethod::lanczos3, true, true};
-    options.palette = snow::image::PaletteOptions{2, 0.0F};
-    Document transformed =
-        take(snow::image::transform(sample_document(), options), "resize and reduce palette");
-    require(transformed.canvas_width == 7 && transformed.canvas_height == 5,
-            "processing updates canvas dimensions");
-    require(transformed.frames.size() == 1 && transformed.frames[0].image.width() == 7 &&
-                transformed.frames[0].image.height() == 5,
-            "processing updates frame dimensions");
-    std::vector<std::array<std::byte, 4>> colors;
-    const Image& image = transformed.frames[0].image;
-    for (std::uint32_t y = 0; y < image.height(); ++y) {
-        const std::byte* row =
-            image.pixels().data() + static_cast<std::size_t>(y) * image.row_stride();
-        for (std::uint32_t x = 0; x < image.width(); ++x) {
-            std::array<std::byte, 4> color{};
-            std::memcpy(color.data(), row + static_cast<std::size_t>(x) * 4U, 4U);
-            if (std::find(colors.begin(), colors.end(), color) == colors.end())
-                colors.push_back(color);
-        }
-    }
-    require(colors.size() <= 2, "palette reduction respects the requested color count");
-
-    snow::image::MutableImage skewed_pixels =
-        take(snow::image::MutableImage::allocate(3, 1, snow::image::kRgba8),
-             "allocate skewed palette fixture");
-    const std::array<std::byte, 12> skewed_values{
-        std::byte{0x00}, std::byte{0x00}, std::byte{0xFF}, std::byte{0xFF},
-        std::byte{0xFF}, std::byte{0x00}, std::byte{0x00}, std::byte{0xFF},
-        std::byte{0xFF}, std::byte{0x00}, std::byte{0x00}, std::byte{0xFF}};
-    std::copy(skewed_values.begin(), skewed_values.end(), skewed_pixels.pixels().begin());
-    Document skewed = sample_document();
-    skewed.canvas_width = 3;
-    skewed.canvas_height = 1;
-    skewed.frames.resize(1);
-    skewed.frames.front().image = std::move(skewed_pixels).freeze();
-    skewed.frames.front().x = 0;
-    skewed.frames.front().y = 0;
-    snow::image::TransformOptions palette_only;
-    palette_only.palette = snow::image::PaletteOptions{2, 0.0F};
-    const Document skewed_transformed =
-        take(snow::image::transform(skewed, palette_only),
-             "reduce a palette with a dominant final histogram bin");
-    require(skewed_transformed.frames.front().image.width() == 3 &&
-                skewed_transformed.frames.front().image.height() == 1 &&
-                !std::equal(skewed_transformed.frames.front().image.pixels().begin(),
-                            skewed_transformed.frames.front().image.pixels().begin() + 4,
-                            skewed_transformed.frames.front().image.pixels().begin() + 4),
-            "palette reduction keeps both weighted split partitions non-empty");
-    StorageSink sink;
-    require(snow::image::transform_to_sink(sample_document(), options, sink).has_value() &&
-                sink.ended && sink.storage_requests == 1 && sink.callback_rows == 0 &&
-                sink.info.canvas_width == transformed.canvas_width &&
-                sink.info.canvas_height == transformed.canvas_height &&
-                sink.pixels.size() == transformed.frames.front().image.pixels().size() &&
-                std::equal(sink.pixels.begin(), sink.pixels.end(),
-                           transformed.frames.front().image.pixels().begin()),
-            "sink transform is pixel-identical to the owning transform");
-
-    snow::image::TransformOptions direct_options = options;
-    direct_options.palette.reset();
-    const Document direct_owned = take(snow::image::transform(sample_document(), direct_options),
-                                       "owning direct-storage resize reference");
-    StorageSink direct_sink;
-    require(snow::image::transform_to_sink(sample_document(), direct_options, direct_sink)
-                    .has_value() &&
-                direct_sink.storage_requests == 1 && direct_sink.callback_rows == 0 &&
-                std::equal(direct_sink.pixels.begin(), direct_sink.pixels.end(),
-                           direct_owned.frames.front().image.pixels().begin()),
-            "direct-storage resize is pixel-identical to the owning transform");
-
-    Document animation = sample_document();
-    animation.loop_count = 7;
-    animation.frames.front().duration = std::chrono::milliseconds(40);
-    Frame second = animation.frames.front();
-    second.duration = std::chrono::milliseconds(70);
-    animation.frames.push_back(std::move(second));
-    snow::image::TransformOptions first_frame;
-    first_frame.animation_policy = snow::image::AnimationPolicy::first_frame;
-    StorageSink first_sink;
-    require(snow::image::transform_to_sink(animation, first_frame, first_sink).has_value() &&
-                first_sink.info.frames.size() == 1 && first_sink.info.loop_count == 1 &&
-                first_sink.info.frames.front().duration.count() == 0,
-            "first-frame sink transforms emit one static composed frame");
-    Service service;
-    if (service.encoder_info(Format::png)) {
-        auto encoded = std::make_shared<std::vector<std::byte>>();
-        snow::image::EncodeOptions png_options;
-        png_options.format = Format::png;
-        require(service.encode(transformed, snow::image::memory_output(encoded), png_options)
-                    .has_value(),
-                "palette-reduced PNG encode succeeds");
-        require(encoded->size() > 26U && (*encoded)[25] == std::byte{3},
-                "palette-reduced PNG uses indexed color encoding");
-    }
-
-    snow::image::TransformOptions invalid;
-    invalid.resize = snow::image::ResizeOptions{};
-    Result<Document> failed = snow::image::transform(sample_document(), invalid);
-    require(!failed && failed.error().code == ErrorCode::invalid_argument,
-            "zero resize dimensions are rejected");
-}
-
-void test_flatten_first_frame() {
-    Document animation = sample_document();
-    animation.loop_count = 7;
-    animation.metadata.comment = "animation metadata";
-    animation.frames.front().duration = std::chrono::milliseconds(40);
-    animation.frames.front().metadata.comment = "first frame metadata";
-    animation.frames.front().disposal = snow::image::FrameDisposal::previous;
-    const Image original = animation.frames.front().image;
-    for (int index = 0; index < 3; ++index) {
-        Frame later = animation.frames.front();
-        later.blend = snow::image::FrameBlend::over;
-        animation.frames.push_back(std::move(later));
-    }
-    const Document flattened = take(snow::image::flatten_animation(animation), "flatten first");
-    require(flattened.frames.size() == 1 && flattened.loop_count == 1 &&
-                flattened.frames.front().duration.count() == 0 &&
-                flattened.frames.front().disposal == snow::image::FrameDisposal::keep &&
-                flattened.metadata.comment == animation.metadata.comment &&
-                flattened.frames.front().metadata.comment == "first frame metadata",
-            "flattening returns the static first frame and preserves metadata");
-    require(flattened.frames.front().image.storage().owner() == original.storage().owner() &&
-                flattened.frames.front().image.pixels().data() == original.pixels().data(),
-            "a complete immutable RGBA first frame needs no composition allocation");
-
-    for (const auto blend : {snow::image::FrameBlend::source, snow::image::FrameBlend::over}) {
-        Document partial = animation;
-        partial.canvas_width = 4;
-        partial.canvas_height = 3;
-        partial.frames.front().x = 1;
-        partial.frames.front().y = 1;
-        partial.frames.front().blend = blend;
-        const Document output = take(snow::image::flatten_animation(partial), "flatten offset");
-        const auto view = output.frames.front().image.view();
-        require(view.width == 4 && view.height == 3 && view.format == snow::image::kRgba8 &&
-                    output.frames.front().x == 0 && output.frames.front().y == 0,
-                "partial first frames are composed into the full RGBA canvas");
-        for (std::uint32_t y = 0; y < view.height; ++y) {
-            for (std::uint32_t x = 0; x < view.width; ++x) {
-                const auto* actual = view.pixels.data() + y * view.row_stride + x * 4U;
-                std::array<std::byte, 4> expected{};
-                if (x >= 1 && x < 3 && y >= 1) {
-                    const auto* source =
-                        original.pixels().data() + (y - 1U) * original.row_stride() + (x - 1U) * 4U;
-                    if (blend == snow::image::FrameBlend::source || source[3] != std::byte{0})
-                        std::copy_n(source, 4U, expected.begin());
-                }
-                require(std::equal(expected.begin(), expected.end(), actual),
-                        "offset composition preserves straight alpha and transparent padding");
-            }
-        }
-    }
-
-    auto gray = take(snow::image::MutableImage::allocate(2, 2, snow::image::kGray8),
-                     "allocate gray first frame");
-    std::fill(gray.pixels().begin(), gray.pixels().end(), std::byte{0x50});
-    Document gray_animation = animation;
-    gray_animation.frames.front().image = std::move(gray).freeze();
-    const Document converted =
-        take(snow::image::flatten_animation(gray_animation), "flatten gray first");
-    const auto gray_pixels = converted.frames.front().image.pixels();
-    require(converted.frames.front().image.format() == snow::image::kRgba8,
-            "non-RGBA first frames retain canonical RGBA conversion");
-    for (std::size_t offset = 0; offset < gray_pixels.size(); offset += 4U)
-        require(gray_pixels[offset] == std::byte{0x50} &&
-                    gray_pixels[offset + 1U] == std::byte{0x50} &&
-                    gray_pixels[offset + 2U] == std::byte{0x50} &&
-                    gray_pixels[offset + 3U] == std::byte{0xFF},
-                "first-frame grayscale conversion preserves every channel");
-
-    auto oversized_pixels = std::make_shared<std::vector<std::byte>>(32U, std::byte{0x50});
-    auto oversized_owner =
-        take(snow::image::SharedPixelBuffer::adopt(oversized_pixels, *oversized_pixels),
-             "adopt oversized first-frame storage");
-    Document oversized = animation;
-    oversized.frames.front().image =
-        take(Image::adopt(2, 2, snow::image::kRgba8, 8U, std::move(oversized_owner)),
-             "adopt oversized first frame");
-    const Document bounded =
-        take(snow::image::flatten_animation(oversized), "flatten oversized first");
-    require(bounded.frames.front().image.pixels().size() == 16U &&
-                bounded.frames.front().image.pixels().data() != oversized_pixels->data(),
-            "flattening does not retain unused trailing pixels in adopted storage");
-
-    Document disposed = sample_document();
-    Frame temporary = disposed.frames.front();
-    temporary.x = 1;
-    temporary.y = 1;
-    temporary.disposal = snow::image::FrameDisposal::previous;
-    disposed.frames.push_back(temporary);
-    Frame later = temporary;
-    later.x = 0;
-    later.y = 1;
-    later.disposal = snow::image::FrameDisposal::keep;
-    disposed.frames.push_back(std::move(later));
-    const Document composed =
-        take(snow::image::transform(disposed, {}), "compose previous disposal");
-    require(composed.frames.size() == 3U &&
-                std::equal(original.pixels().begin(), original.pixels().begin() + 8U,
-                           composed.frames.back().image.pixels().begin()) &&
-                std::equal(original.pixels().begin(), original.pixels().begin() + 8U,
-                           composed.frames.back().image.pixels().begin() + 8U),
-            "previous disposal restores the pre-frame canvas before the next blend");
-
-    std::stop_source cancelled;
-    cancelled.request_stop();
-    for (const Document* input : {&animation, &gray_animation}) {
-        const auto result = snow::image::flatten_animation(*input, cancelled.get_token());
-        require(!result && result.error().code == ErrorCode::cancelled,
-                "both shared and composed flatten paths honor cancellation");
-    }
-    require(!snow::image::flatten_animation(Document{}), "empty animations are rejected");
-
-    auto large = take(snow::image::MutableImage::allocate(1025, 513, snow::image::kRgba8),
-                      "allocate managed flatten fixture");
-    const void* middle = large.pixels().data() + large.pixels().size() / 2U;
-    Document owned;
-    owned.canvas_width = large.width();
-    owned.canvas_height = large.height();
-    Frame frame;
-    frame.image = std::move(large).freeze();
-    owned.frames.push_back(std::move(frame));
-    Document shared = take(snow::image::flatten_animation(owned), "flatten managed first");
-    require(shared.frames.front().image.storage().owner() ==
-                owned.frames.front().image.storage().owner(),
-            "managed flattening retains the original pixel owner");
-    owned = {};
-    require(snow::test_support::virtualMemoryMapped(middle),
-            "flattened pixels outlive their source document");
-    shared = {};
-    require(!snow::test_support::virtualMemoryMapped(middle),
-            "flattened managed pixels release with their final owner");
-}
-
-void test_animation_region_disposal() {
-    using snow::image::FrameBlend;
-    using snow::image::FrameDisposal;
-    using Bytes = std::array<std::byte, 4>;
-    const Bytes base{std::byte{16}, std::byte{32}, std::byte{48}, std::byte{255}};
-    const auto rgba = [](std::uint32_t width, std::uint32_t height, Bytes value) {
-        auto image = take(snow::image::MutableImage::allocate(width, height, snow::image::kRgba8),
-                          "allocate animation region fixture");
-        for (std::size_t offset = 0; offset < image.pixels().size(); offset += 4U)
-            std::copy(value.begin(), value.end(), image.pixels().data() + offset);
-        return std::move(image).freeze();
-    };
-    Document input;
-    input.canvas_width = 6;
-    input.canvas_height = 5;
-    Frame first;
-    first.image = rgba(6, 5, base);
-    input.frames.push_back(first);
-    Frame previous;
-    previous.x = 4;
-    previous.y = 3;
-    previous.blend = FrameBlend::over;
-    previous.disposal = FrameDisposal::previous;
-    // A padded BGRA view exercises byte order and clipping on two edges.
-    auto pixels = std::make_shared<std::vector<std::byte>>(24U * 4U, std::byte{0xCC});
-    for (std::size_t y = 0; y < 4; ++y)
-        for (std::size_t x = 0; x < 4; ++x) {
-            const Bytes value{std::byte{16}, std::byte{64}, std::byte{240}, std::byte{128}};
-            std::copy(value.begin(), value.end(), pixels->data() + y * 24U + x * 4U);
-        }
-    previous.image = take(Image::adopt(4, 4, snow::image::kBgra8, 24,
-                                       take(snow::image::SharedPixelBuffer::adopt(pixels, *pixels),
-                                            "adopt padded animation pixels")),
-                          "adopt padded animation frame");
-    input.frames.push_back(previous);
-    Frame background;
-    auto gray = take(snow::image::MutableImage::allocate(3, 2, snow::image::kGray16),
-                     "allocate high-depth animation frame");
-    std::fill(gray.pixels().begin(), gray.pixels().end(), std::byte{128});
-    background.image = std::move(gray).freeze();
-    background.x = 1;
-    background.y = 1;
-    background.disposal = FrameDisposal::background;
-    input.frames.push_back(background);
-    Frame blended;
-    blended.image = rgba(3, 3, {std::byte{200}, std::byte{100}, std::byte{50}, std::byte{128}});
-    blended.x = 2;
-    blended.blend = FrameBlend::over;
-    input.frames.push_back(blended);
-    for (const auto disposal : {FrameDisposal::background, FrameDisposal::previous}) {
-        Frame outside = blended;
-        outside.x = std::numeric_limits<std::uint32_t>::max();
-        outside.disposal = disposal;
-        input.frames.push_back(std::move(outside));
-    }
-    Frame final = blended;
-    final.y = std::numeric_limits<std::uint32_t>::max();
-    input.frames.push_back(std::move(final));
-    const Document result = take(snow::image::transform(input, {}), "compose clipped animation");
-    require(result.frames.size() == input.frames.size(), "all animation outputs are preserved");
-    for (std::size_t index = 0; index < result.frames.size(); ++index) {
-        const auto view = result.frames[index].image.view();
-        for (std::uint32_t y = 0; y < view.height; ++y)
-            for (std::uint32_t x = 0; x < view.width; ++x) {
-                Bytes expected = base;
-                if (index == 1 && x >= 4 && y >= 3)
-                    expected = {std::byte{128}, std::byte{48}, std::byte{32}, std::byte{255}};
-                if (index == 2 && x >= 1 && x < 4 && y >= 1 && y < 3)
-                    expected = {std::byte{128}, std::byte{128}, std::byte{128}, std::byte{255}};
-                if (index >= 3) {
-                    const bool cleared = x >= 1 && x < 4 && y >= 1 && y < 3;
-                    if (cleared)
-                        expected = {};
-                    if (x >= 2 && x < 5 && y < 3)
-                        expected = cleared ? Bytes{std::byte{200}, std::byte{100}, std::byte{50},
-                                                   std::byte{128}}
-                                           : Bytes{std::byte{108}, std::byte{66}, std::byte{49},
-                                                   std::byte{255}};
-                }
-                const auto* actual = view.pixels.data() + y * view.row_stride + x * 4U;
-                require(std::equal(expected.begin(), expected.end(), actual),
-                        "clipped previous/background disposal and mixed formats preserve pixels");
-            }
-    }
-    class CheckingSink final : public PixelSink {
-      public:
-        explicit CheckingSink(const Document& expected) : expected_(expected) {}
-        Result<void> begin(const snow::image::DocumentInfo& info) override {
-            require(info.frames.size() == expected_.frames.size(), "sink preserves frame count");
-            return {};
-        }
-        Result<void> begin_frame(std::uint32_t index, const snow::image::FrameInfo&) override {
-            current_ = index;
-            return {};
-        }
-        Result<void> write_rows(std::uint32_t first, std::uint32_t count, std::size_t stride,
-                                std::span<const std::byte> pixels) override {
-            const auto& image = expected_.frames[current_].image;
-            const auto bytes = image.pixels().subspan(first * image.row_stride(), count * stride);
-            require(stride == image.row_stride() &&
-                        std::equal(bytes.begin(), bytes.end(), pixels.begin(), pixels.end()),
-                    "sink and owning animation composition have identical pixels");
-            return {};
-        }
-        Result<void> end_frame(std::uint32_t) override {
-            return {};
-        }
-        Result<void> end() override {
-            ended = true;
-            return {};
-        }
-        bool ended = false;
-
-      private:
-        const Document& expected_;
-        std::uint32_t current_ = 0;
-    } sink(result);
-    require(snow::image::transform_to_sink(input, {}, sink).has_value() && sink.ended,
-            "sink composition shares bounded region disposal behavior");
-    require((*pixels)[16] == std::byte{0xCC} && (*pixels)[0] == std::byte{16},
-            "composition preserves padded immutable source storage");
 }
 
 std::shared_ptr<std::vector<std::byte>>
@@ -3056,20 +2373,9 @@ void test_webp(Service& service) {
     encode.quality = 100;
     encode.effort = 4;
     auto still_bytes = std::make_shared<std::vector<std::byte>>();
-    require(service
-                .encode(sample_document(), snow::image::memory_output(still_bytes, "still.webp"),
-                        encode)
+    require(service.encode(sample_document(), snow::image::memory_output(still_bytes), encode)
                 .has_value(),
             "static WebP encode succeeds");
-    snow::image::DecodeOptions native_options;
-    native_options.raster_layout = snow::image::RasterLayoutPolicy::native;
-    const auto lossless_descriptor =
-        take(service.inspect_raster(snow::image::memory_input(still_bytes), native_options),
-             "inspect lossless WebP raster");
-    require(lossless_descriptor.frames.front().layout.planes.size() == 1 &&
-                lossless_descriptor.frames.front().layout.planes.front().semantic ==
-                    snow::image::PlaneSemantic::packed,
-            "lossless WebP remains packed under the native raster policy");
     StorageSink still_sink;
     require(
         service.decode_to_sink(snow::image::memory_input(still_bytes), still_sink).has_value() &&
@@ -3131,32 +2437,16 @@ void test_webp(Service& service) {
                 .has_value() &&
             !four_k_lossless->empty(),
         "4K packed static lossless WebP encode succeeds");
-    const auto four_k_descriptor =
-        take(snow::image::describe_document(four_k), "describe 4K WebP fixture");
-    const auto four_k_store_bytes =
-        take(snow::image::RasterBufferStore::required_bytes(four_k_descriptor),
-             "size mapped 4K WebP fixture");
-    std::vector<std::byte> four_k_storage(static_cast<std::size_t>(four_k_store_bytes));
-    auto four_k_store =
-        take(snow::image::RasterBufferStore::create(four_k_storage, four_k_descriptor),
-             "create mapped 4K WebP fixture");
-    require(four_k_store
-                    ->write_rows(0, 0, 0, four_k.canvas_height,
-                                 four_k.frames.front().image.row_stride(),
-                                 four_k.frames.front().image.pixels())
-                    .has_value() &&
-                four_k_store->commit().has_value(),
-            "populate mapped 4K WebP fixture");
     auto four_k_lossy = std::make_shared<std::vector<std::byte>>();
     snow::image::EncodeOptions four_k_lossy_options;
     four_k_lossy_options.format = Format::webp;
     four_k_lossy_options.quality = 75;
     four_k_lossy_options.effort = 4;
-    require(service.encode(*four_k_store, snow::image::memory_output(four_k_lossy),
-                           four_k_lossy_options)
+    require(service.encode(ImageRows(four_k.frames.front().image),
+                           snow::image::memory_output(four_k_lossy), four_k_lossy_options)
                     .has_value() &&
                 !four_k_lossy->empty(),
-            "4K mapped static lossy WebP encode succeeds without animation state");
+            "4K streamed static lossy WebP encode succeeds without animation state");
 
     const auto boundary_document = [](std::uint32_t width, std::uint32_t height) {
         snow::image::MutableImage pixels =
@@ -3187,17 +2477,9 @@ void test_webp(Service& service) {
                 invalid_bytes->empty(),
             "document WebP encode rejects width 16,384 before writing");
     const Document invalid_raster_document = boundary_document(1, 16'384);
-    const auto invalid_descriptor = take(snow::image::describe_document(invalid_raster_document),
-                                         "describe invalid WebP raster boundary");
-    const auto invalid_store_bytes =
-        take(snow::image::RasterBufferStore::required_bytes(invalid_descriptor),
-             "size invalid WebP raster boundary");
-    std::vector<std::byte> invalid_storage(static_cast<std::size_t>(invalid_store_bytes));
-    auto invalid_store =
-        take(snow::image::RasterBufferStore::create(invalid_storage, invalid_descriptor),
-             "create invalid WebP raster boundary");
-    invalid_status = service.encode(*invalid_store, snow::image::memory_output(invalid_bytes),
-                                    four_k_lossless_options);
+    invalid_status =
+        service.encode(ImageRows(invalid_raster_document.frames.front().image),
+                       snow::image::memory_output(invalid_bytes), four_k_lossless_options);
     require(!invalid_status && invalid_status.error().code == ErrorCode::limit_exceeded,
             "raster WebP encode rejects height 16,384 before reading pixels");
 
@@ -3229,145 +2511,26 @@ void test_webp(Service& service) {
     lossy.effort = 4;
     auto lossy_bytes = std::make_shared<std::vector<std::byte>>();
     require(
-        service
-            .encode(odd_document, snow::image::memory_output(lossy_bytes, "odd-alpha.webp"), lossy)
-            .has_value(),
+        service.encode(odd_document, snow::image::memory_output(lossy_bytes), lossy).has_value(),
         "static lossy alpha WebP encode succeeds");
-    const auto native_descriptor =
-        take(service.inspect_raster(snow::image::memory_input(lossy_bytes), native_options),
-             "inspect native lossy WebP raster");
-    const auto& native_frame = native_descriptor.frames.front();
-    require(
-        native_descriptor.canvas_width == 7 && native_descriptor.canvas_height == 5 &&
-            native_frame.layout.color_model == snow::image::ColorModel::ycbcr &&
-            native_frame.layout.chroma_subsampling == snow::image::ChromaSubsampling::yuv420 &&
-            native_frame.layout.color_range == snow::image::ColorRange::limited &&
-            native_frame.layout.alpha == snow::image::AlphaMode::straight &&
-            native_frame.layout.planes.size() == 4 && native_frame.layout.planes[0].width == 7 &&
-            native_frame.layout.planes[0].height == 5 && native_frame.layout.planes[1].width == 4 &&
-            native_frame.layout.planes[1].height == 3 && native_frame.layout.planes[2].width == 4 &&
-            native_frame.layout.planes[2].height == 3 &&
-            native_frame.layout.planes[3].semantic == snow::image::PlaneSemantic::alpha &&
-            native_frame.layout.planes[3].width == 7 && native_frame.layout.planes[3].height == 5,
-        "native lossy WebP exposes tight odd-sized YUVA420 planes");
-
-    const std::filesystem::path store_path =
-        std::filesystem::temp_directory_path() /
-        ("snow-image-native-webp-" +
-         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".srs");
-    const std::filesystem::path packed_path = store_path.string() + ".packed";
-    std::error_code ignored;
-    std::filesystem::remove(store_path, ignored);
-    std::filesystem::remove(packed_path, ignored);
-    auto native_store = take(
-        service.decode_to_store(snow::image::memory_input(lossy_bytes), store_path, native_options),
-        "decode native WebP to raster store");
-    require(native_store->complete() &&
-                native_store->descriptor().frames.front().layout == native_frame.layout,
-            "native WebP decode writes directly to mapped planar storage");
-    require(native_store
-                ->set_analysis(snow::image::RasterAnalysis{snow::image::AlphaContent::non_opaque})
-                .has_value(),
-            "native YUVA raster stores accept verified separate-plane alpha analysis");
-    auto packed_store =
-        take(service.decode_to_store(snow::image::memory_input(lossy_bytes), packed_path),
-             "decode packed WebP to raster store");
-    require(packed_store->complete() &&
-                packed_store->descriptor().frames.front().layout.planes.size() == 1 &&
-                packed_store->descriptor().frames.front().layout.planes.front().format ==
-                    snow::image::kRgba8,
-            "packed WebP inspection agrees with direct external-buffer decode");
-    const auto native_route = take(service.raster_encode_route(native_store->descriptor(), lossy),
-                                   "query native WebP raster route");
-    snow::image::EncodeOptions route_lossless = lossy;
-    route_lossless.lossless = true;
-    const auto lossless_route =
-        take(service.raster_encode_route(native_store->descriptor(), route_lossless),
-             "query lossless WebP raster route");
-    const auto packed_route = take(service.raster_encode_route(packed_store->descriptor(), lossy),
-                                   "query packed WebP raster route");
-    require(native_route == snow::image::RasterEncodeRoute::native &&
-                lossless_route == snow::image::RasterEncodeRoute::materialized &&
-                packed_route == snow::image::RasterEncodeRoute::native,
-            "WebP route query selects native packed input and compatible lossy YUVA input");
-
-    RowRasterWriter row_writer(native_descriptor);
-    require(service.decode_into(snow::image::memory_input(lossy_bytes), row_writer, native_options)
-                    .has_value() &&
-                row_writer.committed && !row_writer.aborted && row_writer.rows_written == 16,
-            "native WebP decode supports bounded row-only raster writers");
-    snow::image::DecodeOptions limited = native_options;
-    limited.limits.maximum_working_bytes = 93;
-    RowRasterWriter limited_writer(native_descriptor);
-    const Result<void> limited_status =
-        service.decode_into(snow::image::memory_input(lossy_bytes), limited_writer, limited);
-    require(!limited_status && limited_status.error().code == ErrorCode::limit_exceeded &&
-                limited_writer.aborted && !limited_writer.committed,
-            "native WebP row fallback enforces aggregate working memory");
-
-    std::vector<std::byte> full_rgba(7U * 5U * 4U);
-    snow::image::MutablePlaneView full_view{7, 5, snow::image::kRgba8, 7U * 4U, full_rgba};
-    require(snow::image::read_rgba8_region(*native_store, 0, {0, 0, 7, 5}, full_view).has_value(),
-            "tight native WebP planes convert to straight RGBA");
-    std::vector<std::byte> odd_rgba(5U * 3U * 4U);
-    snow::image::MutablePlaneView odd_view{5, 3, snow::image::kRgba8, 5U * 4U, odd_rgba};
-    require(snow::image::read_rgba8_region(*native_store, 0, {1, 1, 5, 3}, odd_view).has_value(),
-            "odd WebP regions convert with a bounded chroma halo");
-    for (std::uint32_t row = 0; row < 3; ++row) {
-        const auto row_offset = static_cast<std::ptrdiff_t>(row) * 20;
-        const auto next_row_offset = (static_cast<std::ptrdiff_t>(row) + 1) * 20;
-        const auto full_offset = ((static_cast<std::ptrdiff_t>(row) + 1) * 7 + 1) * 4;
-        require(std::equal(odd_rgba.begin() + row_offset, odd_rgba.begin() + next_row_offset,
-                           full_rgba.begin() + full_offset),
-                "odd WebP region pixels match the full conversion crop");
-    }
-    std::vector<std::byte> premultiplied(odd_rgba.size());
-    snow::image::MutablePlaneView premultiplied_view{5, 3, snow::image::kRgba8, 5U * 4U,
-                                                     premultiplied};
-    snow::image::RasterConversionOptions conversion;
-    conversion.output_alpha = snow::image::AlphaMode::premultiplied;
-    require(snow::image::read_rgba8_region(*native_store, 0, {1, 1, 5, 3}, premultiplied_view,
-                                           conversion)
-                .has_value(),
-            "native WebP alpha converts explicitly to premultiplied RGBA");
-    for (std::size_t pixel = 0; pixel < odd_rgba.size(); pixel += 4U) {
-        const std::uint32_t alpha = std::to_integer<std::uint8_t>(odd_rgba[pixel + 3U]);
-        require(premultiplied[pixel + 3U] == odd_rgba[pixel + 3U],
-                "WebP premultiplication preserves alpha");
-        for (std::size_t channel = 0; channel < 3; ++channel) {
-            const std::uint32_t straight = std::to_integer<std::uint8_t>(odd_rgba[pixel + channel]);
-            require(std::to_integer<std::uint8_t>(premultiplied[pixel + channel]) ==
-                        (straight * alpha + 127U) / 255U,
-                    "WebP premultiplication scales each color channel exactly");
-        }
-    }
-
-    snow::image::DecodeOptions scaled = native_options;
+    StorageSink odd_sink;
+    require(service.decode_to_sink(snow::image::memory_input(lossy_bytes), odd_sink).has_value() &&
+                odd_sink.pixels.size() == 7U * 5U * 4U,
+            "odd lossy WebP decodes to packed RGBA8");
+    for (std::size_t offset = 3; offset < odd_sink.pixels.size(); offset += 4)
+        require(odd_sink.pixels[offset] == odd_document.frames.front().image.pixels()[offset],
+                "lossy WebP preserves every alpha value");
+    snow::image::DecodeOptions scaled;
     scaled.maximum_extent = 3;
     const auto scaled_descriptor =
-        take(service.inspect_raster(snow::image::memory_input(lossy_bytes), scaled),
+        take(service.inspect(snow::image::memory_input(lossy_bytes), scaled),
              "inspect scaled native WebP preview");
     Document scaled_document = take(service.decode(snow::image::memory_input(lossy_bytes), scaled),
                                     "decode scaled packed WebP preview");
     require(scaled_descriptor.canvas_width == 3 && scaled_descriptor.canvas_height == 2 &&
-                scaled_descriptor.frames.front().layout.planes[1].width == 2 &&
-                scaled_descriptor.frames.front().layout.planes[1].height == 1 &&
                 scaled_document.canvas_width == scaled_descriptor.canvas_width &&
                 scaled_document.canvas_height == scaled_descriptor.canvas_height,
             "WebP scaled inspection and codec decode dimensions agree");
-
-    MappedOnlySource mapped_source(native_store);
-    auto planar_encoded = std::make_shared<std::vector<std::byte>>();
-    require(service.encode(mapped_source,
-                           snow::image::memory_output(planar_encoded, "native-planar.webp"), lossy)
-                    .has_value() &&
-                !planar_encoded->empty(),
-            "WebP encoder consumes mapped native YUVA planes directly");
-    const auto planar_descriptor =
-        take(service.inspect_raster(snow::image::memory_input(planar_encoded), native_options),
-             "inspect planar re-encoded WebP");
-    require(planar_descriptor.frames.front().layout == native_frame.layout,
-            "native WebP re-encode preserves tight YUVA420 geometry");
 
     const auto exif_orientation = [](std::uint16_t orientation) {
         return std::vector<std::byte>{std::byte{'I'},
@@ -3441,8 +2604,7 @@ void test_webp(Service& service) {
     animation.metadata.exif = exif_orientation(1);
     animation.metadata.xmp = exact_document.metadata.xmp;
 
-    require(service.encode(animation, snow::image::memory_output(encoded, "animation.webp"), encode)
-                .has_value(),
+    require(service.encode(animation, snow::image::memory_output(encoded), encode).has_value(),
             "animated WebP encode succeeds");
     AnimationStreamingSink animation_sink;
     require(
@@ -3462,15 +2624,8 @@ void test_webp(Service& service) {
                 animation_limited_status.error().code == ErrorCode::limit_exceeded &&
                 !limited_animation_sink.ended,
             "animated WebP enforces its single-canvas working-memory limit");
-    const auto animation_descriptor =
-        take(service.inspect_raster(snow::image::memory_input(encoded), native_options),
-             "inspect animated WebP raster");
-    require(animation_descriptor.frames.size() == 2 &&
-                animation_descriptor.frames.front().layout.planes.size() == 1 &&
-                animation_descriptor.frames.front().layout.planes.front().semantic ==
-                    snow::image::PlaneSemantic::packed,
-            "animated WebP remains packed under the native raster policy");
-    require(take(service.detect(snow::image::memory_input(encoded)), "detect WebP") == Format::webp,
+    require(take(service.inspect(snow::image::memory_input(encoded)), "inspect WebP").format ==
+                Format::webp,
             "WebP content detection succeeds");
     Document decoded =
         take(service.decode(snow::image::memory_input(encoded)), "decode animated WebP");
@@ -3496,150 +2651,6 @@ void test_webp(Service& service) {
     require(!overflow_status && overflow_status.error().code == ErrorCode::limit_exceeded &&
                 overflow_bytes->empty(),
             "WebP rejects cumulative animation timestamp overflow before allocation");
-    native_store.reset();
-    packed_store.reset();
-    std::filesystem::remove(store_path, ignored);
-    std::filesystem::remove(packed_path, ignored);
-}
-
-Document opaque_document(std::uint32_t width, std::uint32_t height);
-
-void test_resource_estimates() {
-    snow::image::DocumentInfo info;
-    info.canvas_width = 3840;
-    info.canvas_height = 2160;
-    info.frames.push_back({3840,
-                           2160,
-                           0,
-                           0,
-                           {},
-                           snow::image::kRgba8,
-                           true,
-                           {},
-                           {},
-                           {},
-                           snow::image::FrameBlend::source,
-                           snow::image::FrameDisposal::keep});
-    snow::image::TransformOptions transform;
-    transform.resize = snow::image::ResizeOptions{1920, 1080};
-    const auto transformed = snow::image::estimate_transform_resources(info, transform);
-    require(transformed && transformed.value().mapped_bytes == 1920ULL * 1080ULL * 4ULL &&
-                transformed.value().private_memory_bytes > 0,
-            "transform estimates separate mapped output and private row memory");
-    const auto preview = snow::image::estimate_preview_decode_resources(info);
-    require(preview && preview.value().mapped_bytes == 3840ULL * 2160ULL * 4ULL &&
-                preview.value().total_bytes().has_value(),
-            "preview decode estimates include mapped raster storage");
-
-    snow::image::ResourceEstimate overflowing;
-    overflowing.private_memory_bytes = std::numeric_limits<std::uint64_t>::max();
-    overflowing.mapped_bytes = 1;
-    require(!overflowing.total_bytes(), "resource estimate totals reject overflow");
-    snow::image::DocumentInfo impossible;
-    impossible.canvas_width = std::numeric_limits<std::uint32_t>::max();
-    impossible.canvas_height = std::numeric_limits<std::uint32_t>::max();
-    impossible.frames.push_back({impossible.canvas_width,
-                                 impossible.canvas_height,
-                                 0,
-                                 0,
-                                 {},
-                                 snow::image::kRgba32Float,
-                                 true,
-                                 {},
-                                 {},
-                                 {},
-                                 snow::image::FrameBlend::source,
-                                 snow::image::FrameDisposal::keep});
-    require(!snow::image::estimate_preview_decode_resources(impossible),
-            "preview estimates reject frame-size overflow");
-
-    Document jxl = sample_document();
-    snow::image::EncodeOptions jxl_options;
-    jxl_options.format = Format::jxl;
-    const auto jxl_estimate = take(snow::image::estimate_encode_resources(jxl, jxl_options),
-                                   "estimate JPEG XL encoding resources");
-    const std::uint64_t jxl_raw_bytes = jxl.frames.front().image.pixels().size();
-    require(jxl_estimate.private_memory_bytes >= jxl_raw_bytes * 16U + (std::uint64_t{64} << 20U) &&
-                jxl_estimate.private_memory_bytes >= (std::uint64_t{640} << 20U),
-            "JPEG XL estimate covers its fixed and pixel-scaled encoder working set");
-}
-
-void test_phase_resource_plan() {
-    const Document source_document = opaque_document(3840, 2160);
-    snow::image::DocumentDescriptor source =
-        take(snow::image::describe_document(source_document), "describe resource-plan source");
-    snow::image::DocumentDescriptor output = source;
-    output.canvas_width = 1920;
-    output.canvas_height = 1080;
-    output.frames.front().width = 1920;
-    output.frames.front().height = 1080;
-    output.frames.front().layout.planes.front().width = 1920;
-    output.frames.front().layout.planes.front().height = 1080;
-    snow::image::ResourcePlanRequest request;
-    request.source = source;
-    request.output = output;
-    request.expected_artifact_bytes = 4U * 1024U * 1024U;
-    auto plan = take(snow::image::plan_resources(request), "plan phase-aware edit resources");
-    std::uint64_t summed_private = 0;
-    for (const snow::image::PhaseResourcePlan& phase : plan.phases)
-        summed_private += phase.footprint.private_memory_bytes;
-    require(plan.tile_width >= 256 && plan.staging_depth == 3 && plan.cpu_threads >= 1 &&
-                plan.peak.private_memory_bytes < summed_private &&
-                plan.peak.temporary_disk_bytes >= request.expected_artifact_bytes,
-            "resource plan uses phase peaks instead of summing non-overlapping allocations");
-
-    request.output.format = Format::jxl;
-    request.output.frames.front().layout.planes.front().format = snow::image::kRgba16Float;
-    request.output.frames.front().layout.planes.front().significant_bits = 16;
-    request.budgets.private_memory_bytes = std::uint64_t{2} << 30U;
-    plan = take(snow::image::plan_resources(request), "plan JPEG XL edit resources");
-    const auto jxl_encode = std::find_if(
-        plan.phases.begin(), plan.phases.end(), [](const snow::image::PhaseResourcePlan& phase) {
-            return phase.phase == snow::image::ResourcePhase::encode;
-        });
-    const std::uint64_t jxl_raster_bytes = 1920ULL * 1080ULL * 8ULL;
-    require(jxl_encode != plan.phases.end() &&
-                jxl_encode->footprint.private_memory_bytes >=
-                    jxl_raster_bytes * 16U + (std::uint64_t{64} << 20U) &&
-                jxl_encode->footprint.private_memory_bytes >= (std::uint64_t{640} << 20U),
-            "JPEG XL phase plan carries the encoder working-set estimate");
-
-    request.output = source;
-    request.output.format = Format::webp;
-    request.output.frames.resize(12, request.output.frames.front());
-    for (auto& frame : request.output.frames)
-        frame.duration = std::chrono::milliseconds(40);
-    request.encode_options = {};
-    request.encode_options.format = Format::webp;
-    request.expected_artifact_bytes = std::uint64_t{256} << 20U;
-    request.budgets.private_memory_bytes = std::uint64_t{128} << 20U;
-    const auto rejected_animation = snow::image::plan_resources(request);
-    require(!rejected_animation && rejected_animation.error().code == ErrorCode::limit_exceeded &&
-                rejected_animation.error().message.find("requires") != std::string::npos &&
-                rejected_animation.error().message.find("available") != std::string::npos,
-            "large WebP animation plans fail before dispatch with required and available bytes");
-
-    source.canvas_width = 43'200;
-    source.canvas_height = 21'600;
-    source.frames.front().width = source.canvas_width;
-    source.frames.front().height = source.canvas_height;
-    source.frames.front().layout.planes.front().width = source.canvas_width;
-    source.frames.front().layout.planes.front().height = source.canvas_height;
-    output.canvas_width = 1;
-    output.canvas_height = 1;
-    output.frames.front().width = 1;
-    output.frames.front().height = 1;
-    output.frames.front().layout.planes.front().width = 1;
-    output.frames.front().layout.planes.front().height = 1;
-    request.source = source;
-    request.output = output;
-    request.expected_artifact_bytes = 4U * 1024U * 1024U;
-    request.budgets.private_memory_bytes = std::uint64_t{512} << 20U;
-    request.budgets.temporary_disk_bytes = std::uint64_t{16} << 30U;
-    plan = take(snow::image::plan_resources(request), "plan extreme downscale resources");
-    require(plan.streaming_polyphase && plan.cpu_threads >= 1 &&
-                plan.peak.private_memory_bytes < request.budgets.private_memory_bytes,
-            "extreme downscale selects bounded polyphase accumulation");
 }
 
 void test_shared_image_ownership() {
@@ -3653,21 +2664,9 @@ void test_shared_image_ownership() {
     // This copy is the subject of the following shared-ownership assertion.
     // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
     Image copied = frozen;
-    require(copied.pixels().data() == frozen.pixels().data() &&
-                copied.storage().owner() == frozen.storage().owner(),
-            "immutable image copies share their pixel allocation");
-
-    auto external = std::make_shared<std::vector<std::byte>>(16U, std::byte{0x33});
-    std::weak_ptr<std::vector<std::byte>> lifetime = external;
-    auto buffer =
-        take(snow::image::SharedPixelBuffer::adopt(std::static_pointer_cast<const void>(external),
-                                                   std::span<const std::byte>(*external)),
-             "adopt external pixels");
-    Image adopted = take(Image::adopt(2, 2, snow::image::kRgba8, 8, std::move(buffer)),
-                         "construct adopted image");
-    external.reset();
-    require(!lifetime.expired() && adopted.pixels().front() == std::byte{0x33},
-            "an adopted image retains its external owner");
+    frozen = {};
+    require(copied.pixels().data() == allocation && copied.pixels().front() == std::byte{0x5A},
+            "an immutable copy retains the original pixels after the first owner is gone");
 
     auto large = take(snow::image::MutableImage::allocate(1025, 1025, snow::image::kRgba8),
                       "allocate large image");
@@ -3703,7 +2702,7 @@ void test_codec_scratch_lifetime(Service& service) {
     frame.image = std::move(pixels).freeze();
     document.frames.push_back(std::move(frame));
     for (const Format format : {Format::png, Format::webp}) {
-        if (!supports(service, format, snow::image::CodecCapability::encode))
+        if (!service.encoder_info(format))
             continue;
         snow::image::EncodeOptions encode;
         encode.format = format;
@@ -3723,17 +2722,17 @@ void test_codec_scratch_lifetime(Service& service) {
                     "large codec scratch releases its pages on success and row rejection");
         }
     }
-    if (supports(service, Format::jxl, snow::image::CodecCapability::encode)) {
-        ScratchLifetimeSource source(document.frames.front().image);
+    if (service.encoder_info(Format::jxl)) {
+        ImageRows source(document.frames.front().image);
         snow::image::EncodeOptions options;
         options.format = Format::jxl;
         options.lossless = true;
         options.verified_alpha_content = snow::image::AlphaContent::non_opaque;
         auto encoded = std::make_shared<std::vector<std::byte>>();
         const auto status = service.encode(source, snow::image::memory_output(encoded), options);
-        require(status.has_value() && source.address,
+        require(status.has_value() && source.address.load(),
                 "native JPEG XL encode stages large source rows successfully");
-        require(!snow::test_support::virtualMemoryMapped(source.address),
+        require(!snow::test_support::virtualMemoryMapped(source.address.load()),
                 "native JPEG XL encode releases its full raster staging allocation");
         Document decoded = take(service.decode(snow::image::memory_input(encoded)),
                                 "decode staged JPEG XL fixture");
@@ -3742,34 +2741,6 @@ void test_codec_scratch_lifetime(Service& service) {
                            document.frames.front().image.pixels().begin()),
                 "mapped native JPEG XL staging preserves all input pixels");
     }
-}
-
-void test_transform_storage_and_precision() {
-    Document source = sample_document();
-    const std::byte* original = source.frames.front().image.pixels().data();
-    snow::image::TransformOptions identity;
-    identity.resize =
-        snow::image::ResizeOptions{2, 2, snow::image::ResamplingMethod::lanczos3, true, true};
-    Document transformed = take(snow::image::transform(source, identity), "identity transform");
-    require(transformed.frames.front().image.pixels().data() == original,
-            "identity transform shares immutable source storage");
-
-    snow::image::MutableImage hdr =
-        take(snow::image::MutableImage::allocate(2, 2, snow::image::kRgba16Float),
-             "allocate HDR transform input");
-    std::fill(hdr.pixels().begin(), hdr.pixels().end(), std::byte{0});
-    Document hdr_document;
-    hdr_document.canvas_width = 2;
-    hdr_document.canvas_height = 2;
-    Frame hdr_frame;
-    hdr_frame.image = std::move(hdr).freeze();
-    hdr_document.frames.push_back(std::move(hdr_frame));
-    snow::image::TransformOptions resize;
-    resize.resize =
-        snow::image::ResizeOptions{1, 1, snow::image::ResamplingMethod::linear, true, true};
-    Document resized = take(snow::image::transform(hdr_document, resize), "resize HDR pixels");
-    require(resized.frames.front().image.format() == snow::image::kRgba16Float,
-            "resize preserves floating-point HDR precision");
 }
 
 Document opaque_document(std::uint32_t width = 8, std::uint32_t height = 6) {
@@ -3838,43 +2809,7 @@ void test_alpha_vector_boundaries() {
     }
 }
 
-void test_crc32c_vector_boundaries() {
-    using namespace snow::image::detail::raster_serialization;
-    const auto reference = [](std::uint32_t state, std::span<const std::byte> bytes) {
-        for (std::byte byte : bytes) {
-            state ^= std::to_integer<std::uint8_t>(byte);
-            for (unsigned bit = 0; bit < 8; ++bit) {
-                state = (state >> 1U) ^ ((0U - (state & 1U)) & 0x82F63B78U);
-            }
-        }
-        return state;
-    };
-    const std::string_view known = "123456789";
-    require(crc32c(std::as_bytes(std::span(known.data(), known.size()))) == 0xE3069283U,
-            "CRC32C matches the standard Castagnoli test vector");
-    std::array<std::byte, 272> storage{};
-    for (std::size_t i = 0; i < storage.size(); ++i) {
-        storage[i] = static_cast<std::byte>((i * 73 + 19) & 255);
-    }
-    for (std::size_t offset = 0; offset < 16; ++offset) {
-        for (std::size_t count = 0; count <= 256; ++count) {
-            const std::span<const std::byte> bytes(storage.data() + offset, count);
-            for (std::uint32_t initial : {0U, 0xFFFFFFFFU, 0x12345678U}) {
-                const auto expected = reference(initial, bytes);
-                require(
-                    crc32c_update(initial, bytes) == expected,
-                    "selected CRC32C backend matches bitwise reference at every alignment/tail");
-                const std::size_t split = count / 2;
-                require(crc32c_update(crc32c_update(initial, bytes.first(split)),
-                                      bytes.subspan(split)) == expected,
-                        "streamed CRC32C preserves arbitrary intermediate state");
-            }
-        }
-    }
-    std::cout << "CRC32C hardware selected: " << crc32c_uses_hardware() << '\n';
-}
-
-void test_alpha_classification_and_composite() {
+void test_alpha_classification() {
     Document opaque = opaque_document();
     require(take(snow::image::classify_alpha(opaque.frames[0].image), "classify opaque RGBA8") ==
                 snow::image::AlphaContent::opaque,
@@ -3883,14 +2818,6 @@ void test_alpha_classification_and_composite() {
     require(take(snow::image::classify_alpha(sharedCopy), "classify shared opaque image") ==
                 snow::image::AlphaContent::opaque,
             "copied immutable images share cached alpha classification");
-    const std::byte* storage = opaque.frames[0].image.pixels().data();
-    Document composited =
-        take(snow::image::composite_alpha(opaque, 0, 0, 0), "composite opaque document");
-    require(composited.frames[0].image.pixels().data() == storage &&
-                composited.frames[0].image.storage().owner() ==
-                    opaque.frames[0].image.storage().owner(),
-            "opaque alpha compositing preserves shared pixel storage");
-
     Document transparent = opaque;
     snow::image::MutableImage changed =
         take(snow::image::MutableImage::copy(transparent.frames[0].image.view()),
@@ -3900,13 +2827,6 @@ void test_alpha_classification_and_composite() {
     require(take(snow::image::classify_alpha(transparent.frames[0].image),
                  "classify transparent RGBA8") == snow::image::AlphaContent::non_opaque,
             "non-opaque RGBA8 alpha is detected");
-    Document flattened =
-        take(snow::image::composite_alpha(transparent, 0, 0, 0), "composite transparent document");
-    require(flattened.frames[0].image.pixels().data() !=
-                    transparent.frames[0].image.pixels().data() &&
-                flattened.frames[0].image.pixels()[3] == std::byte{0xFF},
-            "transparent alpha still uses the black composite path");
-
     const std::array<snow::image::PixelFormat, 4> formats{
         snow::image::PixelFormat{snow::image::SampleType::unsigned_integer,
                                  snow::image::ChannelLayout::gray_alpha,
@@ -3995,513 +2915,12 @@ void test_persistent_file_input() {
     std::filesystem::remove(path, ignored);
 }
 
-void test_raster_descriptor_wire_compatibility() {
-    // Frozen SNOWRS/SNOWRB v1 descriptor bytes: binary strings, both DPI axes,
-    // metadata blocks, every optional HDR field, and a frame cursor hotspot.
-    constexpr std::string_view encoded =
-        "000001000000010000000100000006010000000000005840010000000000005e4003000000000000"
-        "00610062020000000000000001ff0100000000000000780100000000000000010000000000000074"
-        "01000000000000006301000000000000007f010204010200000000000000ff0000007a4400004b43"
-        "01000000000000803f0000004000004040000080400000a0400000c0400000e04001e803000001c8"
-        "0000000100000000000000010000000100000000000000000000007b000000000000000102010000"
-        "00000000000000000000000000000000000000000000000000000000000000000000000000000000"
-        "000000000000000000a0420000000100000000000000000101000101000000000000000001000000"
-        "01000000000301080108";
-    std::vector<std::byte> expected;
-    for (std::size_t index = 0; index < encoded.size(); index += 2U) {
-        const auto digit = [](char value) { return value <= '9' ? value - '0' : value - 'a' + 10; };
-        expected.push_back(
-            static_cast<std::byte>(digit(encoded[index]) * 16 + digit(encoded[index + 1U])));
-    }
-
-    snow::image::DocumentDescriptor descriptor;
-    descriptor.canvas_width = 1;
-    descriptor.canvas_height = 1;
-    descriptor.metadata.orientation = snow::image::Orientation::rotate_90;
-    descriptor.metadata.horizontal_dpi = 96.0;
-    descriptor.metadata.vertical_dpi = 120.0;
-    descriptor.metadata.comment = std::string("a\0b", 3);
-    descriptor.metadata.exif = {std::byte{0x01}, std::byte{0xff}};
-    descriptor.metadata.xmp = {std::byte{'x'}};
-    descriptor.metadata.blocks.push_back({"t", "c", {std::byte{0x7f}}, true});
-    descriptor.color.primaries = snow::image::ColorPrimaries::display_p3;
-    descriptor.color.transfer = snow::image::TransferFunction::pq;
-    descriptor.color.dynamic_range = snow::image::DynamicRange::high;
-    descriptor.color.icc_profile = {std::byte{0xff}, std::byte{0}};
-    descriptor.color.source_peak_nits = 1000.0F;
-    descriptor.color.diffuse_white_nits = 203.0F;
-    descriptor.color.mastering_primaries_and_white = std::array<float, 8>{0, 1, 2, 3, 4, 5, 6, 7};
-    descriptor.color.max_content_light_level = 1000;
-    descriptor.color.max_frame_average_light_level = 200;
-    snow::image::RasterFrameDescriptor frame;
-    frame.width = 1;
-    frame.height = 1;
-    frame.duration = std::chrono::nanoseconds(123);
-    frame.blend = snow::image::FrameBlend::over;
-    frame.disposal = snow::image::FrameDisposal::previous;
-    frame.cursor_hotspot = std::array<std::uint32_t, 2>{0, 0};
-    frame.layout.color_range = snow::image::ColorRange::limited;
-    frame.layout.planes = {{snow::image::PlaneSemantic::packed, 1, 1, snow::image::kRgba8, 8}};
-    descriptor.frames.push_back(frame);
-    const std::array<std::byte, 4> pixels{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
-
-    const auto check_descriptor = [&](const snow::image::DocumentDescriptor& actual) {
-        require(
-            actual.metadata.comment == descriptor.metadata.comment &&
-                actual.metadata.orientation == descriptor.metadata.orientation &&
-                actual.metadata.horizontal_dpi == descriptor.metadata.horizontal_dpi &&
-                actual.metadata.vertical_dpi == descriptor.metadata.vertical_dpi &&
-                actual.metadata.exif == descriptor.metadata.exif &&
-                actual.metadata.xmp == descriptor.metadata.xmp &&
-                actual.metadata.blocks.size() == 1 && actual.metadata.blocks.front().type == "t" &&
-                actual.metadata.blocks.front().content_type == "c" &&
-                actual.metadata.blocks.front().data == descriptor.metadata.blocks.front().data &&
-                actual.metadata.blocks.front().safe_to_copy &&
-                actual.color.primaries == descriptor.color.primaries &&
-                actual.color.transfer == descriptor.color.transfer &&
-                actual.color.dynamic_range == descriptor.color.dynamic_range &&
-                actual.color.icc_profile == descriptor.color.icc_profile &&
-                actual.color.source_peak_nits == descriptor.color.source_peak_nits &&
-                actual.color.diffuse_white_nits == descriptor.color.diffuse_white_nits &&
-                actual.color.mastering_primaries_and_white ==
-                    descriptor.color.mastering_primaries_and_white &&
-                actual.color.max_content_light_level == descriptor.color.max_content_light_level &&
-                actual.color.max_frame_average_light_level ==
-                    descriptor.color.max_frame_average_light_level &&
-                actual.frames.front().cursor_hotspot == frame.cursor_hotspot &&
-                actual.frames.front().duration == frame.duration &&
-                actual.frames.front().blend == frame.blend &&
-                actual.frames.front().disposal == frame.disposal &&
-                actual.frames.front().layout == frame.layout,
-            "v1 raster metadata and descriptor fields survive shared decoding");
-    };
-
-    const std::uint64_t required = take(snow::image::RasterBufferStore::required_bytes(descriptor),
-                                        "size wire-compatibility raster buffer");
-    std::vector<std::byte> buffer(static_cast<std::size_t>(required));
-    auto buffer_store = take(snow::image::RasterBufferStore::create(buffer, descriptor),
-                             "create wire-compatibility raster buffer");
-    require(buffer_store->write_rows(0, 0, 0, 1, 4, pixels).has_value() &&
-                buffer_store->commit().has_value(),
-            "commit wire-compatibility raster buffer");
-    require(buffer.size() >= expected.size() + 96U &&
-                std::equal(expected.begin(), expected.end(), buffer.begin() + 96),
-            "SNOWRB v1 descriptor encoding remains byte-compatible");
-    auto reopened_buffer = take(snow::image::RasterBufferStore::open(buffer),
-                                "reopen wire-compatibility raster buffer");
-    check_descriptor(reopened_buffer->descriptor());
-
-    const auto path =
-        std::filesystem::temp_directory_path() /
-        ("snow-image-wire-compatibility-" +
-         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".snowrs");
-    std::error_code ignored;
-    std::filesystem::remove(path, ignored);
-    auto file_store = take(snow::image::RasterStore::create(path, descriptor),
-                           "create wire-compatibility raster file");
-    require(file_store->write_rows(0, 0, 0, 1, 4, pixels).has_value() &&
-                file_store->commit().has_value(),
-            "commit wire-compatibility raster file");
-    std::ifstream input(path, std::ios::binary);
-    input.seekg(64);
-    std::vector<std::byte> file_descriptor(expected.size());
-    input.read(reinterpret_cast<char*>(file_descriptor.data()),
-               static_cast<std::streamsize>(file_descriptor.size()));
-    require(input.good() && file_descriptor == expected,
-            "SNOWRS v1 descriptor encoding remains byte-compatible");
-    input.close();
-    auto reopened_file =
-        take(snow::image::RasterStore::open(path), "reopen wire-compatibility raster file");
-    check_descriptor(reopened_file->descriptor());
-    reopened_file.reset();
-    file_store.reset();
-    std::filesystem::remove(path, ignored);
-}
-
-void test_raster_store() {
-    const std::filesystem::path path =
-        std::filesystem::temp_directory_path() /
-        ("snow-image-raster-" +
-         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".srs");
-    const std::filesystem::path incomplete_path = path.string() + ".partial";
-    const std::filesystem::path decoded_path = path.string() + ".decoded";
-    const std::filesystem::path mapped_write_path = path.string() + ".mapped-write";
-    const std::filesystem::path bulk_copy_path = path.string() + ".bulk-copy";
-    const std::filesystem::path cancelled_copy_path = path.string() + ".cancelled-copy";
-    const std::filesystem::path corrupt_pixel_path = path.string() + ".corrupt-pixel";
-    const std::filesystem::path chroma_path = path.string() + ".chroma";
-    std::error_code ignored;
-    std::filesystem::remove(path, ignored);
-    std::filesystem::remove(incomplete_path, ignored);
-    std::filesystem::remove(decoded_path, ignored);
-    std::filesystem::remove(mapped_write_path, ignored);
-    std::filesystem::remove(bulk_copy_path, ignored);
-    std::filesystem::remove(cancelled_copy_path, ignored);
-    std::filesystem::remove(corrupt_pixel_path, ignored);
-    std::filesystem::remove(chroma_path, ignored);
-
-    snow::image::DocumentDescriptor chroma_descriptor;
-    chroma_descriptor.format = Format::jpeg;
-    chroma_descriptor.canvas_width = 1;
-    chroma_descriptor.canvas_height = 1;
-    constexpr std::array chroma_layouts{
-        std::pair{snow::image::ChromaSubsampling::yuv440, std::pair{1U, 2U}},
-        std::pair{snow::image::ChromaSubsampling::yuv411, std::pair{4U, 1U}},
-        std::pair{snow::image::ChromaSubsampling::yuv441, std::pair{1U, 4U}}};
-    for (const auto& [sampling, luma_size] : chroma_layouts) {
-        snow::image::RasterFrameDescriptor frame;
-        frame.width = 1;
-        frame.height = 1;
-        frame.layout.color_model = snow::image::ColorModel::ycbcr;
-        frame.layout.alpha = snow::image::AlphaMode::none;
-        frame.layout.chroma_subsampling = sampling;
-        frame.layout.planes = {
-            {snow::image::PlaneSemantic::luma, luma_size.first, luma_size.second,
-             snow::image::kGray8, 8},
-            {snow::image::PlaneSemantic::chroma_blue, 1, 1, snow::image::kGray8, 8},
-            {snow::image::PlaneSemantic::chroma_red, 1, 1, snow::image::kGray8, 8}};
-        chroma_descriptor.frames.push_back(std::move(frame));
-    }
-    auto chroma_store = take(snow::image::RasterStore::create(chroma_path, chroma_descriptor),
-                             "create uncommon chroma raster store");
-    for (std::uint32_t frame = 0;
-         frame < static_cast<std::uint32_t>(chroma_descriptor.frames.size()); ++frame) {
-        const auto& planes = chroma_descriptor.frames[frame].layout.planes;
-        for (std::uint32_t plane = 0; plane < static_cast<std::uint32_t>(planes.size()); ++plane) {
-            std::vector<std::byte> zeros(static_cast<std::size_t>(planes[plane].width) *
-                                         planes[plane].height);
-            require(
-                chroma_store
-                    ->write_rows(frame, plane, 0, planes[plane].height, planes[plane].width, zeros)
-                    .has_value(),
-                "write uncommon chroma raster plane");
-        }
-    }
-    require(chroma_store->commit().has_value(), "commit uncommon chroma raster store");
-    auto reopened_chroma =
-        take(snow::image::RasterStore::open(chroma_path), "reopen uncommon chroma raster store");
-    for (std::size_t index = 0; index < chroma_layouts.size(); ++index) {
-        require(reopened_chroma->descriptor().frames[index].layout.chroma_subsampling ==
-                    chroma_layouts[index].first,
-                "raster store serializes every JPEG chroma subsampling enum");
-    }
-
-    Document source = sample_document();
-    snow::image::DocumentDescriptor descriptor =
-        take(snow::image::describe_document(source), "describe sample raster document");
-    descriptor.metadata.comment = "binary raster metadata";
-    descriptor.color.icc_profile = {std::byte{0x00}, std::byte{0x7f}, std::byte{0xff}};
-    descriptor.frames.front().metadata.xmp = {std::byte{'x'}, std::byte{'m'}, std::byte{'p'}};
-    snow::image::RasterStoreOptions options;
-    options.chunk_rows = 1;
-    auto store =
-        take(snow::image::RasterStore::create(path, descriptor, options), "create raster store");
-    const Image& image = source.frames.front().image;
-    require(
-        store->write_rows(0, 0, 0, image.height(), image.row_stride(), image.pixels()).has_value(),
-        "raster store accepts complete row writes");
-    require(store->commit().has_value() && store->complete(),
-            "raster store commits complete content");
-
-    snow::image::RasterStoreOptions mapped_write_options;
-    mapped_write_options.row_alignment = 1;
-    auto mapped_write_store =
-        take(snow::image::RasterStore::create(mapped_write_path, descriptor, mapped_write_options),
-             "create writable-mapped raster store");
-    snow::image::MutableMappedPlane mapped_write =
-        take(mapped_write_store->map_plane_for_write(0, 0), "map writable raster plane");
-    require(mapped_write.row_stride == image.row_stride() &&
-                mapped_write.pixels.size() == image.pixels().size(),
-            "writable raster mapping exposes the requested packed layout");
-    std::copy(image.pixels().begin(), image.pixels().end(), mapped_write.pixels.begin());
-    require(mapped_write_store->finish_mapped_plane(0, 0, mapped_write).has_value(),
-            "writable raster mapping finalizes verified chunks");
-    mapped_write.pixels = {};
-    mapped_write.owner.reset();
-    require(mapped_write_store->commit().has_value(),
-            "writable raster mapping publishes through verified commit");
-    auto mapped_write_reopened = take(snow::image::RasterStore::open(mapped_write_path),
-                                      "reopen writable-mapped raster store");
-    std::array<std::byte, 16> mapped_write_rows{};
-    require(
-        mapped_write_reopened->read_rows(0, 0, 0, 2, 8, mapped_write_rows).has_value() &&
-            std::equal(mapped_write_rows.begin(), mapped_write_rows.end(), image.pixels().begin()),
-        "writable raster mapping retains exact committed rows");
-
-    auto bulk_copy_store =
-        take(snow::image::RasterStore::create(bulk_copy_path, descriptor, mapped_write_options),
-             "create bulk-copy raster store");
-    require(bulk_copy_store->copy_plane(0, 0, image.row_stride(), image.pixels()).has_value() &&
-                bulk_copy_store->commit().has_value(),
-            "bulk plane copy publishes exact checksummed content");
-    auto bulk_copy_reopened =
-        take(snow::image::RasterStore::open(bulk_copy_path), "reopen bulk-copy raster store");
-    std::array<std::byte, 16> bulk_copy_rows{};
-    require(bulk_copy_reopened->read_rows(0, 0, 0, 2, 8, bulk_copy_rows).has_value() &&
-                std::equal(bulk_copy_rows.begin(), bulk_copy_rows.end(), image.pixels().begin()),
-            "bulk plane copy retains exact rows and valid chunk checksums");
-
-    auto cancelled_copy_store = take(
-        snow::image::RasterStore::create(cancelled_copy_path, descriptor, mapped_write_options),
-        "create cancelled bulk-copy raster store");
-    std::stop_source cancelled_copy;
-    cancelled_copy.request_stop();
-    const auto cancelled_status = cancelled_copy_store->copy_plane(
-        0, 0, image.row_stride(), image.pixels(), cancelled_copy.get_token());
-    require(!cancelled_status && cancelled_status.error().code == ErrorCode::cancelled &&
-                !cancelled_copy_store->commit(),
-            "cancelled bulk plane copy cannot publish partial content");
-    cancelled_copy_store->abort();
-
-    auto reopened = take(snow::image::RasterStore::open(path), "reopen raster store");
-    require(reopened->descriptor().metadata.comment == "binary raster metadata" &&
-                reopened->descriptor().color.icc_profile == descriptor.color.icc_profile &&
-                reopened->descriptor().frames.front().metadata.xmp ==
-                    descriptor.frames.front().metadata.xmp,
-            "raster store preserves binary document and frame metadata");
-    std::array<std::byte, 16> rows{};
-    require(reopened->read_rows(0, 0, 0, 2, 8, rows).has_value() &&
-                std::equal(rows.begin(), rows.end(), image.pixels().begin()),
-            "raster store returns exact rows");
-    std::array<std::byte, 4> region{};
-    snow::image::MutablePlaneView region_view{1, 1, snow::image::kRgba8, 4, region};
-    require(reopened->read_region(0, 0, {1, 0, 1, 1}, region_view).has_value() &&
-                std::equal(region.begin(), region.end(), image.pixels().begin() + 4),
-            "raster store reads bounded regions without owning the frame");
-
-    require(std::filesystem::copy_file(path, corrupt_pixel_path,
-                                       std::filesystem::copy_options::overwrite_existing, ignored),
-            "copy raster store for pixel corruption test");
-    {
-        std::fstream corrupt_file(corrupt_pixel_path,
-                                  std::ios::binary | std::ios::in | std::ios::out);
-        require(corrupt_file.seekg(static_cast<std::streamoff>(64U << 10U), std::ios::beg).good(),
-                "locate raster store pixel payload");
-        char pixel = 0;
-        corrupt_file.read(&pixel, 1);
-        pixel = static_cast<char>(pixel ^ 0x5a);
-        corrupt_file.seekp(static_cast<std::streamoff>(64U << 10U), std::ios::beg);
-        corrupt_file.write(&pixel, 1);
-        require(corrupt_file.good(), "corrupt raster store pixel payload");
-    }
-    auto corrupt_store = take(snow::image::RasterStore::open(corrupt_pixel_path),
-                              "open pixel-corrupted raster store manifest");
-    auto corrupt_mapping = corrupt_store->map_plane(0, 0);
-    require(!corrupt_mapping && corrupt_mapping.error().code == ErrorCode::corrupt_data,
-            "raster store rejects mapped pixel corruption by chunk checksum");
-    corrupt_store.reset();
-
-    Service service;
-    snow::image::EncodeOptions encode_options;
-    encode_options.format = Format::bmp;
-    auto encoded = std::make_shared<std::vector<std::byte>>();
-    require(
-        service.encode(*reopened, snow::image::memory_output(encoded, "store.bmp"), encode_options)
-                .has_value() &&
-            !encoded->empty(),
-        "encoder session consumes a raster source");
-    auto session_bytes = std::make_shared<std::vector<std::byte>>();
-    snow::image::EncoderSession session =
-        take(service.create_encoder(reopened->descriptor(),
-                                    snow::image::memory_output(session_bytes, "session.bmp"),
-                                    encode_options),
-             "create mapped encoder session");
-    {
-        MappedOnlySource mapped_only(reopened);
-        require(session.encode_frame(0, mapped_only).has_value(),
-                "encoder session adopts mapped frames without row copies");
-    }
-    require(session.finish().has_value() && !session_bytes->empty(),
-            "mapped encoder session retains plane ownership through finish");
-    if (service.encoder_info(Format::png)) {
-        snow::image::EncodeOptions png_options;
-        png_options.format = Format::png;
-        png_options.preserve_metadata = false;
-        auto png_encoded = std::make_shared<std::vector<std::byte>>();
-        MappedOnlySource mapped_only(reopened);
-        require(service.encode(mapped_only, snow::image::memory_output(png_encoded, "store.png"),
-                               png_options)
-                        .has_value() &&
-                    !png_encoded->empty(),
-                "PNG encoder consumes mapped planes without row-copy materialization");
-    }
-    auto decoded_store =
-        take(service.decode_to_store(snow::image::memory_input(encoded, "store.bmp"), decoded_path),
-             "decode directly into raster store");
-    std::array<std::byte, 16> decoded_rows{};
-    require(decoded_store->read_rows(0, 0, 0, 2, 8, decoded_rows).has_value() &&
-                std::equal(decoded_rows.begin(), decoded_rows.end(), image.pixels().begin()),
-            "decoder streams directly into a raster writer");
-
-    auto incomplete = take(snow::image::RasterStore::create(incomplete_path, descriptor, options),
-                           "create incomplete raster store");
-    auto rejected = snow::image::RasterStore::open(incomplete_path);
-    require(!rejected && rejected.error().code == ErrorCode::corrupt_data,
-            "raster store rejects incomplete publication");
-    incomplete->abort();
-    require(!std::filesystem::exists(incomplete_path),
-            "aborted raster store removes its partial file");
-
-    snow::image::MappedPlane mapped = take(reopened->map_plane(0, 0), "map committed raster plane");
-    require(mapped.owner && mapped.row_stride >= image.row_stride() &&
-                mapped.pixels.size() >= mapped.row_stride * image.height(),
-            "raster store exposes a complete row-aligned plane mapping");
-    require(std::equal(image.pixels().begin(),
-                       image.pixels().begin() + static_cast<std::ptrdiff_t>(image.row_stride()),
-                       mapped.pixels.begin()) &&
-                std::equal(image.pixels().begin() + static_cast<std::ptrdiff_t>(image.row_stride()),
-                           image.pixels().end(),
-                           mapped.pixels.begin() + static_cast<std::ptrdiff_t>(mapped.row_stride)),
-            "mapped raster rows retain exact pixel content");
-    reopened.reset();
-    store.reset();
-    require(std::equal(image.pixels().begin(),
-                       image.pixels().begin() + static_cast<std::ptrdiff_t>(image.row_stride()),
-                       mapped.pixels.begin()),
-            "mapped raster plane remains valid after store destruction");
-    decoded_store.reset();
-    mapped_write_reopened.reset();
-    mapped_write_store.reset();
-    reopened_chroma.reset();
-    chroma_store.reset();
-    std::filesystem::remove(path, ignored);
-    std::filesystem::remove(decoded_path, ignored);
-    std::filesystem::remove(mapped_write_path, ignored);
-    std::filesystem::remove(bulk_copy_path, ignored);
-    std::filesystem::remove(cancelled_copy_path, ignored);
-    std::filesystem::remove(corrupt_pixel_path, ignored);
-    std::filesystem::remove(chroma_path, ignored);
-}
-
-void test_raster_buffer_store() {
-    snow::image::DocumentDescriptor descriptor;
-    descriptor.format = Format::png;
-    descriptor.canvas_width = 4;
-    descriptor.canvas_height = 3;
-    snow::image::RasterFrameDescriptor frame;
-    frame.width = 4;
-    frame.height = 3;
-    frame.layout.color_model = snow::image::ColorModel::rgb;
-    frame.layout.alpha = snow::image::AlphaMode::straight;
-    frame.layout.planes = {{snow::image::PlaneSemantic::packed, 4, 3, snow::image::kRgba8, 8},
-                           {snow::image::PlaneSemantic::index, 4, 3, snow::image::kGray8, 8}};
-    descriptor.frames.push_back(frame);
-
-    snow::image::RasterBufferStoreOptions options;
-    options.row_alignment = 16;
-    for (std::size_t index = 0; index < options.session_nonce.size(); ++index)
-        options.session_nonce[index] = static_cast<std::byte>(index + 1U);
-    options.analysis.alpha_content = snow::image::AlphaContent::non_opaque;
-    const std::uint64_t required =
-        take(snow::image::RasterBufferStore::required_bytes(descriptor, options),
-             "calculate raster buffer size");
-    require(required > 96U, "raster buffer includes header and manifest storage");
-    std::vector<std::byte> storage(static_cast<std::size_t>(required));
-    std::vector<std::byte> unsealed = storage;
-    auto writable = take(snow::image::RasterBufferStore::create(storage, descriptor, options),
-                         "create writable raster buffer");
-    unsealed = storage;
-    require(!snow::image::RasterBufferStore::open(unsealed),
-            "unsealed raster buffer cannot be reopened");
-
-    const std::size_t packedRowBytes = 16;
-    const std::size_t packedSourceStride = 20;
-    std::vector<std::byte> packedSource(packedSourceStride * 3U, std::byte{0});
-    for (std::uint32_t row = 0; row < 3; ++row) {
-        for (std::size_t index = 0; index < packedRowBytes; ++index) {
-            packedSource[static_cast<std::size_t>(row) * packedSourceStride + index] =
-                static_cast<std::byte>((row * packedRowBytes + index) & 0xFFU);
-        }
-    }
-    auto mapped = take(writable->map_plane_for_write(0, 0), "map raster buffer plane for writing");
-    require(mapped.row_stride == 16 && mapped.pixels.size() == 16U * 3U,
-            "raster buffer mapping honors row alignment");
-    for (std::uint32_t row = 0; row < 3; ++row) {
-        std::memcpy(mapped.pixels.data() + static_cast<std::size_t>(row) * mapped.row_stride,
-                    packedSource.data() + static_cast<std::size_t>(row) * packedSourceStride,
-                    packedRowBytes);
-    }
-    require(writable->finish_mapped_plane(0, 0, mapped).has_value(),
-            "raster buffer mapped plane write is finalized");
-    mapped.owner.reset();
-
-    std::array<std::byte, 12> indexRows{};
-    for (std::size_t index = 0; index < indexRows.size(); ++index)
-        indexRows[index] = static_cast<std::byte>(index + 40U);
-    require(writable->write_rows(0, 1, 0, 3, 4, indexRows).has_value(),
-            "raster buffer accepts direct row writes for a second plane");
-    require(writable->commit().has_value() && writable->complete(),
-            "raster buffer seals after all plane rows are written");
-    require(writable->analysis().alpha_content == snow::image::AlphaContent::non_opaque,
-            "raster buffer retains alpha analysis metadata");
-
-    auto reopened = take(snow::image::RasterBufferStore::open(std::span<const std::byte>(storage),
-                                                              {}, options.session_nonce, required),
-                         "reopen sealed raster buffer");
-    const auto& reopenedFrame = reopened->descriptor().frames.front();
-    const auto& expectedFrame = descriptor.frames.front();
-    require(reopened->descriptor().format == descriptor.format &&
-                reopened->descriptor().canvas_width == descriptor.canvas_width &&
-                reopened->descriptor().canvas_height == descriptor.canvas_height &&
-                reopenedFrame.width == expectedFrame.width &&
-                reopenedFrame.height == expectedFrame.height &&
-                reopenedFrame.layout == expectedFrame.layout && reopened->byte_size() == required &&
-                reopened->session_nonce() == options.session_nonce,
-            "sealed raster buffer round-trips descriptor, size, and nonce");
-    require(!reopened->map_plane_for_write(0, 0),
-            "read-only raster buffer rejects writable mappings");
-    std::array<std::byte, 36> copiedRows{};
-    require(reopened->read_rows(0, 0, 0, 2, packedSourceStride, copiedRows).has_value() &&
-                std::equal(copiedRows.begin(), copiedRows.begin() + packedRowBytes,
-                           packedSource.begin()) &&
-                std::equal(copiedRows.begin() + packedSourceStride,
-                           copiedRows.begin() + packedSourceStride + packedRowBytes,
-                           packedSource.begin() + packedSourceStride),
-            "sealed raster buffer returns exact mapped rows");
-    std::array<std::byte, 12> copiedIndex{};
-    require(reopened->read_rows(0, 1, 0, 3, 4, copiedIndex).has_value() && copiedIndex == indexRows,
-            "sealed raster buffer returns exact multi-plane row writes");
-
-    auto wrongNonce = options.session_nonce;
-    wrongNonce[0] = std::byte{0xFF};
-    require(!snow::image::RasterBufferStore::open(std::span<const std::byte>(storage), {},
-                                                  wrongNonce, required),
-            "raster buffer rejects a mismatched session nonce");
-    require(!snow::image::RasterBufferStore::open(std::span<const std::byte>(storage), {},
-                                                  options.session_nonce, required + 1U),
-            "raster buffer rejects a mismatched expected size");
-
-    // Native shared-memory segments may be larger than the logical package due
-    // to page-size rounding. The physical size must be supplied explicitly for
-    // that padded span to be accepted.
-    std::vector<std::byte> padded(static_cast<std::size_t>(required + 4096U));
-    std::copy(storage.begin(), storage.end(), padded.begin());
-    require(!snow::image::RasterBufferStore::open(std::span<const std::byte>(padded)),
-            "padded raster storage requires an authenticated physical size");
-    auto paddedReopened =
-        take(snow::image::RasterBufferStore::open(std::span<const std::byte>(padded), {},
-                                                  options.session_nonce, padded.size()),
-             "reopen raster buffer with shared-memory padding");
-    require(paddedReopened->byte_size() == required,
-            "padded shared-memory storage preserves its logical package size");
-
-    std::vector<std::byte> badHeader = storage;
-    badHeader[48] ^= std::byte{0x01};
-    require(!snow::image::RasterBufferStore::open(badHeader),
-            "raster buffer rejects a corrupted header checksum");
-    std::vector<std::byte> badManifest = storage;
-    badManifest[96] ^= std::byte{0x01};
-    require(!snow::image::RasterBufferStore::open(badManifest),
-            "raster buffer rejects a corrupted manifest checksum");
-}
-
 void test_encode_receipts(Service& service) {
     const std::array formats{Format::bmp, Format::png,  Format::jpeg, Format::pbm,
                              Format::pgm, Format::ppm,  Format::gif,  Format::ico,
                              Format::cur, Format::webp, Format::xbm,  Format::xpm};
     for (const Format format : formats) {
-        if (!supports(service, format, snow::image::CodecCapability::encode) ||
-            !supports(service, format, snow::image::CodecCapability::inspect))
+        if (!service.encoder_info(format))
             continue;
         Document document = sample_document();
         document.format = format;
@@ -4534,42 +2953,20 @@ void test_encode_receipts(Service& service) {
         }
     }
 
-    if (supports(service, Format::png, snow::image::CodecCapability::encode)) {
+    if (service.encoder_info(Format::png)) {
         const Document document = sample_document();
-        const auto descriptor =
-            take(snow::image::describe_document(document), "describe encoder-session fixture");
-        const auto path =
-            std::filesystem::temp_directory_path() /
-            ("snow-image-receipt-session-" +
-             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".srs");
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
-        auto store = take(snow::image::RasterStore::create(path, descriptor),
-                          "create encoder-session source");
-        require(store->copy_plane(0, 0, document.frames.front().image.row_stride(),
-                                  document.frames.front().image.pixels())
-                        .has_value() &&
-                    store->commit().has_value(),
-                "commit encoder-session source");
         auto bytes = std::make_shared<std::vector<std::byte>>();
         snow::image::EncodeOptions options;
         options.format = Format::png;
-        auto mutableSession =
-            take(service.create_encoder(descriptor, snow::image::memory_output(bytes), options),
-                 "create receipt encoder session");
-        MappedOnlySource source(store);
-        require(mutableSession.encode_frame(0, source).has_value(),
-                "encoder session accepts its raster frame");
-        const auto finished = mutableSession.finish();
+        const auto finished = service.encode(ImageRows(document.frames.front().image),
+                                             snow::image::memory_output(bytes), options);
         require(finished.has_value() && finished.value().receipt.format == Format::png &&
                     finished.value().receipt.emitted_frame_count == 1 &&
                     finished.value().receipt.encoder_finalized_and_sink_flushed,
-                "encoder session finish returns a validated artifact receipt");
-        store.reset();
-        std::filesystem::remove(path, ignored);
+                "row encoding returns a validated artifact receipt");
     }
 
-    if (supports(service, Format::svg, snow::image::CodecCapability::encode)) {
+    if (service.encoder_info(Format::svg)) {
         const std::string svg =
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"7\" height=\"5\"></svg>";
         Document vector;
@@ -4592,12 +2989,11 @@ void test_encode_receipts(Service& service) {
                 "SVG receipt reports the outer vector artifact");
     }
 
-    if (supports(service, Format::png, snow::image::CodecCapability::encode)) {
+    if (service.encoder_info(Format::png)) {
         auto sink = std::make_shared<FlushFailingByteSink>();
         snow::image::EncodeOptions options;
         options.format = Format::png;
-        const auto failed = service.encode(sample_document(),
-                                           snow::image::Output{sink, "flush-failure.png"}, options);
+        const auto failed = service.encode(sample_document(), sink, options);
         require(!failed && failed.error().code == ErrorCode::io_error && sink->flushes == 1 &&
                     sink->bytes != 0,
                 "codec wrapper reports a sink flush failure after native finalization");
@@ -4635,7 +3031,7 @@ Document png_palette_document(snow::image::PixelFormat format, std::uint32_t col
 }
 
 void test_png_palette_behavior(Service& service) {
-    if (!supports(service, Format::png, snow::image::CodecCapability::encode))
+    if (!service.encoder_info(Format::png))
         return;
     snow::image::EncodeOptions options;
     options.format = Format::png;
@@ -4705,18 +3101,28 @@ void test_png_palette_behavior(Service& service) {
             "PNG palette discovery honors pre-cancelled encoding");
 }
 
+Result<Image> resize_fixture(const Document& document, const snow::image::ResizeOptions& options,
+                             std::stop_token stop = {}, std::stop_source* cancel = nullptr) {
+    ImageRows source(document.frames.front().image, cancel);
+    auto image = take(snow::image::MutableImage::allocate(options.width, options.height,
+                                                          source.descriptor().format),
+                      "allocate resize destination");
+    auto status = snow::image::resize_raster_into(source, options, image.mutable_view(), stop);
+    if (!status)
+        return status.error();
+    return std::move(image).freeze();
+}
+
 void test_parallel_resize_determinism() {
     Document source = opaque_document(37, 29);
-    snow::image::TransformOptions single;
-    single.resize =
+    const auto single =
         snow::image::ResizeOptions{19, 11, snow::image::ResamplingMethod::lanczos3, true, true, 1};
-    snow::image::TransformOptions parallel = single;
-    parallel.resize->maximum_threads = 4;
-    Document one = take(snow::image::transform(source, single), "single-threaded Lanczos resize");
-    Document many = take(snow::image::transform(source, parallel), "parallel Lanczos resize");
-    require(one.frames[0].image.pixels().size() == many.frames[0].image.pixels().size() &&
-                std::equal(one.frames[0].image.pixels().begin(), one.frames[0].image.pixels().end(),
-                           many.frames[0].image.pixels().begin()),
+    auto parallel = single;
+    parallel.maximum_threads = 4;
+    Image one = take(resize_fixture(source, single), "single-threaded Lanczos resize");
+    Image many = take(resize_fixture(source, parallel), "parallel Lanczos resize");
+    require(one.pixels().size() == many.pixels().size() &&
+                std::equal(one.pixels().begin(), one.pixels().end(), many.pixels().begin()),
             "Lanczos output is bit-identical across thread limits");
 
     snow::image::MutableImage bgra =
@@ -4731,40 +3137,23 @@ void test_parallel_resize_determinism() {
     }
     Document bgraSource = source;
     bgraSource.frames[0].image = std::move(bgra).freeze();
-    Document bgraOne =
-        take(snow::image::transform(bgraSource, single), "single-threaded BGRA Lanczos resize");
-    Document bgraMany =
-        take(snow::image::transform(bgraSource, parallel), "parallel BGRA Lanczos resize");
-    require(std::equal(bgraOne.frames[0].image.pixels().begin(),
-                       bgraOne.frames[0].image.pixels().end(),
-                       bgraMany.frames[0].image.pixels().begin()),
+    Image bgraOne = take(resize_fixture(bgraSource, single), "single-threaded BGRA Lanczos resize");
+    Image bgraMany = take(resize_fixture(bgraSource, parallel), "parallel BGRA Lanczos resize");
+    require(std::equal(bgraOne.pixels().begin(), bgraOne.pixels().end(), bgraMany.pixels().begin()),
             "BGRA8 Lanczos fast path is bit-identical across thread limits");
 
-    snow::image::DocumentInfo info;
-    info.canvas_width = 37;
-    info.canvas_height = 29;
-    info.frames.push_back({37,
-                           29,
-                           0,
-                           0,
-                           {},
-                           snow::image::kRgba8,
-                           true,
-                           {},
-                           {},
-                           {},
-                           snow::image::FrameBlend::source,
-                           snow::image::FrameDisposal::keep});
-    auto one_estimate = take(snow::image::estimate_transform_resources(info, single),
-                             "single-thread resize estimate");
+    auto one_estimate =
+        take(snow::image::estimate_resize_resources(37, 29, snow::image::kRgba8, single),
+             "single-thread resize estimate");
     auto many_estimate =
-        take(snow::image::estimate_transform_resources(info, parallel), "parallel resize estimate");
-    require(many_estimate.private_memory_bytes > one_estimate.private_memory_bytes,
+        take(snow::image::estimate_resize_resources(37, 29, snow::image::kRgba8, parallel),
+             "parallel resize estimate");
+    require(many_estimate.working_bytes > one_estimate.working_bytes,
             "resize estimates include per-thread row-ring storage");
 
     std::stop_source cancellation;
     cancellation.request_stop();
-    Result<Document> stopped = snow::image::transform(source, parallel, cancellation.get_token());
+    Result<Image> stopped = resize_fixture(source, parallel, cancellation.get_token());
     require(!stopped && stopped.error().code == ErrorCode::cancelled,
             "parallel resize honors cancellation");
 }
@@ -4854,95 +3243,50 @@ void test_streaming_resize() {
         for (snow::image::ResamplingMethod method :
              {snow::image::ResamplingMethod::linear, snow::image::ResamplingMethod::lanczos3}) {
             for (bool premultiply : {false, true}) {
-                snow::image::TransformOptions cached;
-                cached.resize = snow::image::ResizeOptions{
+                const auto cached = snow::image::ResizeOptions{
                     17, 3, method, premultiply, true, 1, std::numeric_limits<std::uint64_t>::max()};
-                snow::image::TransformOptions streaming = cached;
-                streaming.resize->maximum_worker_cache_bytes = 1;
-                const Document reference = take(snow::image::transform(source, cached),
-                                                "cached polyphase resize reference");
-                const Document bounded = take(snow::image::transform(source, streaming),
-                                              "source-major polyphase resize");
-                require(reference.frames.front().image.pixels().size() ==
-                                bounded.frames.front().image.pixels().size() &&
-                            std::equal(reference.frames.front().image.pixels().begin(),
-                                       reference.frames.front().image.pixels().end(),
-                                       bounded.frames.front().image.pixels().begin()),
+                auto streaming = cached;
+                streaming.maximum_worker_cache_bytes = 1;
+                const Image reference =
+                    take(resize_fixture(source, cached), "cached polyphase resize reference");
+                const Image bounded =
+                    take(resize_fixture(source, streaming), "source-major polyphase resize");
+                require(reference.pixels().size() == bounded.pixels().size() &&
+                            std::equal(reference.pixels().begin(), reference.pixels().end(),
+                                       bounded.pixels().begin()),
                         "source-major resize is bit-identical to cached polyphase");
             }
         }
     }
 
     const Document tall = patterned_resize_document(64, 32'768, snow::image::kRgba8);
-    snow::image::TransformOptions bounded_options;
-    bounded_options.resize =
+    const auto bounded_options =
         snow::image::ResizeOptions{64, 1, snow::image::ResamplingMethod::lanczos3, true, true, 1};
-    const Document reduced =
-        take(snow::image::transform(tall, bounded_options), "bounded extreme-aspect-ratio resize");
-    require(reduced.canvas_width == 64 && reduced.canvas_height == 1 &&
-                reduced.frames.front().image.pixels().size() == 64U * 4U,
+    const Image reduced =
+        take(resize_fixture(tall, bounded_options), "bounded extreme-aspect-ratio resize");
+    require(reduced.width() == 64 && reduced.height() == 1 && reduced.pixels().size() == 64U * 4U,
             "extreme vertical downscale completes with bounded accumulators");
 
-    snow::image::DocumentInfo info;
-    info.canvas_width = 64;
-    info.canvas_height = 32'768;
-    info.frames.push_back({64,
-                           32'768,
-                           0,
-                           0,
-                           {},
-                           snow::image::kRgba8,
-                           true,
-                           {},
-                           {},
-                           {},
-                           snow::image::FrameBlend::source,
-                           snow::image::FrameDisposal::keep});
-    const auto bounded_estimate =
-        take(snow::image::estimate_transform_resources(info, bounded_options),
-             "estimate bounded extreme resize");
-    snow::image::TransformOptions cached_options = bounded_options;
-    cached_options.resize->maximum_worker_cache_bytes = std::numeric_limits<std::uint64_t>::max();
-    const auto cached_estimate =
-        take(snow::image::estimate_transform_resources(info, cached_options),
-             "estimate unbounded-cache extreme resize");
-    require(bounded_estimate.private_memory_bytes < cached_estimate.private_memory_bytes &&
-                bounded_estimate.private_memory_bytes < (std::uint64_t{32} << 20U),
+    const auto bounded_estimate = take(
+        snow::image::estimate_resize_resources(64, 32'768, snow::image::kRgba8, bounded_options),
+        "estimate bounded extreme resize");
+    auto cached_options = bounded_options;
+    cached_options.maximum_worker_cache_bytes = std::numeric_limits<std::uint64_t>::max();
+    const auto cached_estimate = take(
+        snow::image::estimate_resize_resources(64, 32'768, snow::image::kRgba8, cached_options),
+        "estimate unbounded-cache extreme resize");
+    require(bounded_estimate.working_bytes < cached_estimate.working_bytes &&
+                bounded_estimate.working_bytes < (std::uint64_t{32} << 20U),
             "streaming resize estimates reflect the bounded working set");
-
-    snow::image::DocumentDescriptor source_descriptor =
-        take(snow::image::describe_document(tall), "describe extreme resize source");
-    snow::image::DocumentDescriptor output_descriptor = source_descriptor;
-    output_descriptor.canvas_height = 1;
-    output_descriptor.frames.front().height = 1;
-    output_descriptor.frames.front().layout.planes.front().height = 1;
-    snow::image::ResourcePlanRequest request;
-    request.source = source_descriptor;
-    request.output = output_descriptor;
-    request.gpu_transform = false;
-    const snow::image::ResourcePlan plan =
-        take(snow::image::plan_resources(request), "plan extreme streaming resize");
-    require(plan.streaming_polyphase && plan.cpu_threads == 1,
-            "resource planner agrees with source-major resize admission");
 
     std::stop_source pre_cancelled;
     pre_cancelled.request_stop();
-    Result<Document> stopped =
-        snow::image::transform(tall, bounded_options, pre_cancelled.get_token());
+    Result<Image> stopped = resize_fixture(tall, bounded_options, pre_cancelled.get_token());
     require(!stopped && stopped.error().code == ErrorCode::cancelled,
             "streaming resize honors pre-cancellation");
 
     std::stop_source in_flight;
-    std::promise<void> entered;
-    std::future<void> entered_future = entered.get_future();
-    auto operation = std::async(std::launch::async, [&] {
-        entered.set_value();
-        return snow::image::transform(tall, bounded_options, in_flight.get_token());
-    });
-    entered_future.wait();
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    in_flight.request_stop();
-    stopped = operation.get();
+    stopped = resize_fixture(tall, bounded_options, in_flight.get_token(), &in_flight);
     require(!stopped && stopped.error().code == ErrorCode::cancelled,
             "streaming resize honors in-flight cancellation");
 }
@@ -5029,19 +3373,8 @@ void test_jxl_opaque_progressive_preview(Service& service) {
 
 int main(int argc, char* argv[]) {
     if (argc == 2 && std::string_view(argv[1]) == "--alpha-only") {
-        test_alpha_classification_and_composite();
+        test_alpha_classification();
         test_alpha_vector_boundaries();
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "--crc32c-only") {
-        test_crc32c_vector_boundaries();
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "--raster-stores-only") {
-        test_raster_descriptor_wire_compatibility();
-        test_raster_store();
-        test_raster_buffer_store();
-        std::cout << "snow_image raster store tests passed\n";
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--resize-only") {
@@ -5070,12 +3403,6 @@ int main(int argc, char* argv[]) {
         test_streaming_resize();
         return 0;
     }
-    if (argc == 2 && std::string_view(argv[1]) == "--processing-only") {
-        test_processing();
-        test_flatten_first_frame();
-        test_animation_region_disposal();
-        return 0;
-    }
     if (argc == 2 && std::string_view(argv[1]) == "--buffer-paths-only") {
         Service service;
         test_codec_scratch_lifetime(service);
@@ -5090,16 +3417,12 @@ int main(int argc, char* argv[]) {
         test_openexr(service);
         test_webp(service);
         test_xbitmap_formats(service);
-        test_processing();
-        test_flatten_first_frame();
-        test_animation_region_disposal();
         test_parallel_resize_determinism();
         test_streaming_resize();
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--ownership-only") {
         test_shared_image_ownership();
-        test_transform_storage_and_precision();
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--png-only") {
@@ -5131,13 +3454,9 @@ int main(int argc, char* argv[]) {
         return 0;
     }
     test_shared_image_ownership();
-    test_alpha_classification_and_composite();
+    test_alpha_classification();
     test_alpha_vector_boundaries();
-    test_crc32c_vector_boundaries();
     test_persistent_file_input();
-    test_raster_descriptor_wire_compatibility();
-    test_raster_store();
-    test_raster_buffer_store();
     test_format_mapping();
     Service service;
     test_codec_scratch_lifetime(service);
@@ -5157,17 +3476,11 @@ int main(int argc, char* argv[]) {
     test_jpeg_xl(service);
     test_jxl_mixed_8bit_animation(service);
     test_openexr(service);
-    test_processing();
-    test_flatten_first_frame();
-    test_animation_region_disposal();
-    test_transform_storage_and_precision();
     test_parallel_resize_determinism();
     test_streaming_resize();
     test_opaque_codec_alpha_omission(service);
     test_jxl_opaque_progressive_preview(service);
     test_webp(service);
-    test_resource_estimates();
-    test_phase_resource_plan();
     std::cout << "snow_image core tests passed\n";
     return 0;
 }

@@ -1,6 +1,4 @@
 #include "snow/image/processing.h"
-#include "snow/image/resource_estimate.h"
-#include "snow/image/resource_plan.h"
 #include "snow/image/service.h"
 
 #include <libheif/heif.h>
@@ -91,22 +89,22 @@ class RowSource final : public RasterSource {
   public:
     explicit RowSource(Document document, std::stop_source* cancel_after_row = nullptr)
         : document_(std::move(document)),
-          descriptor_(take(describe_document(document_), "describe row source")),
+          descriptor_{document_.canvas_width, document_.canvas_height,
+                      document_.frames.front().image.format(), document_.color, document_.metadata},
           cancel_after_row_(cancel_after_row) {}
 
-    const DocumentDescriptor& descriptor() const noexcept override {
+    const RasterDescriptor& descriptor() const noexcept override {
         return descriptor_;
     }
     RasterAccess access() const noexcept override {
         return RasterAccess::sequential_rows;
     }
-    Result<void> read_rows(std::uint32_t frame, std::uint32_t plane, std::uint32_t first,
-                           std::uint32_t count, std::size_t stride,
+    Result<void> read_rows(std::uint32_t first, std::uint32_t count, std::size_t stride,
                            std::span<std::byte> destination, std::stop_token stop) const override {
         if (stop.stop_requested())
             return Status::error(ErrorCode::cancelled, "cancelled row source");
-        require(frame == 0 && plane == 0 && count != 0 && first == rows_read_ &&
-                    first <= document_.canvas_height && count <= document_.canvas_height - first,
+        require(count != 0 && first == rows_read_ && first <= document_.canvas_height &&
+                    count <= document_.canvas_height - first,
                 "AVIF must read each source row once in forward order");
         const Image& image = document_.frames.front().image;
         const std::size_t row_bytes = static_cast<std::size_t>(image.width()) * 4U;
@@ -130,7 +128,7 @@ class RowSource final : public RasterSource {
 
   private:
     Document document_;
-    DocumentDescriptor descriptor_;
+    RasterDescriptor descriptor_;
     mutable std::uint32_t rows_read_ = 0;
     std::stop_source* cancel_after_row_ = nullptr;
 };
@@ -341,9 +339,6 @@ void lossy_encoding(Service& service) {
             RowSource source(document);
             options.verified_alpha_content =
                 has_alpha ? AlphaContent::non_opaque : AlphaContent::opaque;
-            require(take(service.raster_encode_route(source.descriptor(), options),
-                         "query route") == RasterEncodeRoute::native,
-                    "RGBA8 must retain the native raster route");
             auto raster_bytes = std::make_shared<std::vector<std::byte>>();
             take(service.encode(source, memory_output(raster_bytes), options), "encode row AVIF");
             require(source.rows_read() == document.canvas_height, "read every source row once");
@@ -504,11 +499,6 @@ void color_range_round_trip(Service& service) {
                 verify_configuration(bytes, format.bits_per_channel == 16 ? 12 : 10, false);
                 verify_dynamic_range(
                     take(service.inspect(memory_input(bytes)), "inspect AVIF color range"), range);
-                DecodeOptions decoding;
-                decoding.raster_layout = RasterLayoutPolicy::native;
-                verify_dynamic_range(take(service.inspect_raster(memory_input(bytes), decoding),
-                                          "inspect AVIF raster color range"),
-                                     range);
                 const Document decoded =
                     take(service.decode(memory_input(bytes)), "decode AVIF color range");
                 verify_dynamic_range(decoded, range);
@@ -521,47 +511,11 @@ void color_range_round_trip(Service& service) {
                          "decode AVIF color range to sink");
                     verify_dynamic_range(sink.document, range);
                 }
-                if (range == DynamicRange::standard) {
-                    const Document exported =
-                        take(convert_to_sdr_srgb(decoded), "prepare SDR export");
-                    const Document without_tone_mapping =
-                        take(convert_to_sdr_srgb(decoded, false), "prepare untone-mapped export");
-                    for (std::size_t frame = 0; frame < decoded.frames.size(); ++frame) {
-                        const auto a = exported.frames[frame].image.pixels();
-                        const auto b = without_tone_mapping.frames[frame].image.pixels();
-                        require(std::equal(a.begin(), a.end(), b.begin(), b.end()),
-                                "SDR AVIF re-export must not apply HDR tone mapping");
-                    }
-                }
             }
         }
     }
 }
 
-void resource_plan() {
-    Document document = fixture(kRgba8, false);
-    ResourcePlanRequest request;
-    request.source = take(describe_document(document), "describe resource source");
-    request.output = request.source;
-    for (Format format : {Format::avif, Format::heif}) {
-        for (RasterEncodeRoute route :
-             {RasterEncodeRoute::native, RasterEncodeRoute::materialized}) {
-            request.encode_options.format = format;
-            request.raster_route = route;
-            const ResourcePlan plan = take(plan_resources(request), "plan AVIF resources");
-            const ResourceEstimate estimate =
-                take(estimate_encode_resources(document, request.encode_options),
-                     "estimate AVIF resources");
-            const auto encode =
-                std::find_if(plan.phases.begin(), plan.phases.end(), [](const auto& phase) {
-                    return phase.phase == ResourcePhase::encode;
-                });
-            require(encode != plan.phases.end() &&
-                        encode->footprint.private_memory_bytes >= estimate.private_memory_bytes,
-                    "AVIF phase plan must admit the encoder's full-frame working set");
-        }
-    }
-}
 } // namespace
 
 int main() {
@@ -574,7 +528,6 @@ int main() {
         raster_cancellation(service);
         sequence_encoding(service);
         color_range_round_trip(service);
-        resource_plan();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

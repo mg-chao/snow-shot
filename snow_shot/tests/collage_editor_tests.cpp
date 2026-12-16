@@ -1534,7 +1534,8 @@ void backgroundColorsShareRowAndCenteredSwatches() {
             QStringLiteral("collageBackgroundColor"));
         auto* divider =
             editor.findChild<adqt::widgets::AdDivider*>(QStringLiteral("collageColorSeparator"));
-        require(row && picker && divider && divider->vertical(),
+        require(row && picker && divider &&
+                    divider->orientation() == adqt::widgets::AdDivider::Orientation::Vertical,
                 "background colors must have a vertical separator");
         require(!picker->triggerTextVisible() && picker->width() == picker->height(),
                 "custom color picker must use a single square button");

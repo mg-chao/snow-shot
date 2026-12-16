@@ -10007,7 +10007,8 @@ void lineToolIsDiscoverableSelectableAndUsesLinearStyleControls() {
         });
     clickStyleControl(palette, "Stroke width 4");
     require(lineStyleChangeCount == 1, "Line stroke edits should emit a Line-specific style patch");
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::Line),
             "the canvas should accept the distinct Line tool identity");
     require(canvas.canvasTool() == SnowCanvasTool::Line,
@@ -10229,7 +10230,8 @@ void pressureBrushPreferencePersistsAndRejectsUnknownValues() {
     ScreenshotToolPalette::Options options;
     options.styleDefaults = defaults;
     ScreenshotToolPalette palette(options);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     ScreenshotStyleBinding binding(palette, canvas, &palette);
     applyScreenshotCanvasToolStyles(canvas, defaults);
     QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
@@ -10326,7 +10328,8 @@ void brushToolIsDistinctAndUsesIndependentPathStyleControls() {
     clickStyleControl(palette, "Stroke width 4");
     require(brushPatchCount == 1, "Free Draw style edits should use its own shape kind");
 
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::FreeDraw), "canvas should accept Free Draw");
     require(canvas.canvasTool() == SnowCanvasTool::FreeDraw,
             "canvas should retain Free Draw identity");
@@ -10609,7 +10612,8 @@ void eraserToolsExposeRememberedModesAndIndependentWidth() {
     options.styleDefaults = originalDefaults;
     options.styleDefaults.brushEraser.strokeWidth = 30;
     ScreenshotToolPalette palette(options);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     canvas.setInteractionEnabled(true);
     snow_shot::presentation::applyScreenshotCanvasToolStyles(canvas, options.styleDefaults);
     snow_shot::presentation::ScreenshotStyleBinding binding(palette, canvas, &palette);
@@ -11199,7 +11203,8 @@ void filterToolExposesTypeAndIntensityControls() {
                 !disabledIntensityWheel.isAccepted(),
             "disabled Rectangle Filter intensity should not consume wheel input");
 
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::RectangleFilter),
             "canvas should accept Rectangle Filter");
     require(canvas.canvasTool() == SnowCanvasTool::RectangleFilter,
@@ -11579,7 +11584,6 @@ void watermarkToolExposesSharedStyleControls() {
                 family->model()->index(0, 0).data(adqt::widgets::AdSelect::DefaultLabelRole) ==
                     QStringLiteral("Default"),
             "Watermark font family should reuse the searchable text selector");
-    require(templateSelect->editable(), "Watermark templates should be editable");
     require(templateSelect->searchEnabled(),
             "Watermark templates should use the editable AdSelect input mode");
     require(templateSelect->searchPolicy() == adqt::widgets::AdSelect::SearchPolicy::External &&
@@ -11765,7 +11769,8 @@ void watermarkControlsFollowCommittedStateAndUndo() {
     options.showWatermarkTool = true;
     ScreenshotToolPalette palette(options);
     palette.setActiveTool(ScreenshotToolPalette::Tool::Watermark);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::Watermark),
             "canvas should activate Watermark for toolbar synchronization");
 
@@ -12019,7 +12024,8 @@ void watermarkTextPopoverCommitsOneUndoStepPerSession() {
     outside.show();
     QApplication::processEvents();
 
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::Watermark), "activate watermark canvas");
     SnowCanvasWatermarkConfig initial;
     initial.text = QStringLiteral("Initial");
@@ -12389,9 +12395,8 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
     auto* alert = form == nullptr ? nullptr
                                   : form->findChild<adqt::widgets::AdAlert*>(
                                         QStringLiteral("screenshotWatermarkTemplateInfoAlert"));
-    auto* nameItem = form == nullptr ? nullptr : form->itemForName(QStringLiteral("templateName"));
-    auto* valueItem =
-        form == nullptr ? nullptr : form->itemForName(QStringLiteral("templateValue"));
+    auto* nameItem = form == nullptr ? nullptr : form->field(QStringLiteral("templateName"));
+    auto* valueItem = form == nullptr ? nullptr : form->field(QStringLiteral("templateValue"));
     require(createModal != nullptr && createModal->isOpen(),
             "Add template should expose its open modal");
     require(form != nullptr, "Add template should expose its Ant Design form");
@@ -13325,7 +13330,8 @@ void shapeSelectorIsExclusiveToTheShapeTool() {
 }
 
 void arrowStyleUsesScreenshotCreationColorOverride() {
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::Arrow), "canvas should activate the arrow tool");
     const SnowCanvasStyleToolbarState engineArrowDefaults = canvas.canvasStyleToolbarState();
 
@@ -13365,7 +13371,8 @@ void requireControlInactive(ScreenshotToolPalette& palette, const char* tooltip,
 
 void arrowStyleControlsExposeAndEmitAllStyleProperties() {
     ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::Arrow), "canvas should activate the arrow tool");
     const SnowCanvasStyleToolbarState arrowState = canvas.canvasStyleToolbarState();
     require(arrowState.source == SnowCanvasStyleToolbarSource::DefaultArrow,
@@ -14109,7 +14116,8 @@ void magnifierStylesPersistSelectedEdits() {
     options.showMagnifierTool = true;
     options.styleDefaults = screenshotCanvasToolStyleDefaults();
     ScreenshotToolPalette palette(options);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     ScreenshotStyleBinding binding(palette, canvas, &palette);
     applyScreenshotCanvasToolStyles(canvas, options.styleDefaults);
     QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
@@ -14165,9 +14173,10 @@ void magnifierStylesPersistSelectedEdits() {
     require(reopened.value(QStringLiteral("drawing/magnifier_style")) ==
                 storage.configuration().value(QStringLiteral("drawing/magnifier_style")),
             "magnifier preferences must survive reopening configuration");
-    SnowCanvasWidget restored;
+    SnowCanvasRuntime restoredRuntime;
+    SnowCanvasWidget restored{restoredRuntime};
     applyScreenshotCanvasToolStyles(restored, saved);
-    require(restored.canvasMagnifierStyle() == saved.magnifier,
+    require(restored.canvasStyleToolbarState().magnifierStyle == saved.magnifier,
             "restoring tool styles must apply all magnifier defaults to a new canvas");
     require(storage.configuration().setValue(
                 QStringLiteral("drawing/magnifier_style"),
@@ -14295,7 +14304,6 @@ void magnifierStyleWheelsPersistCompletedSteps() {
     require(canvas.setViewportCamera(200, 150, 1) &&
                 canvas.setCanvasTool(SnowCanvasTool::Magnifier),
             "activate the pinned-style magnifier wheel fixture");
-    canvas.setWheelZoomEnabled(false);
     palette.setActiveTool(ScreenshotToolPalette::Tool::Magnifier);
     palette.setStyleToolbarState(canvas.canvasStyleToolbarState());
     int commits = 0;
@@ -14322,12 +14330,12 @@ void magnifierStyleWheelsPersistCompletedSteps() {
             "incomplete precise gestures must not save magnifier preferences");
     wheel(10, 120);
     require(commits == 1 && binding.lastSaveSucceeded() == true &&
-                canvas.canvasMagnifierStyle().factor == 2.1 &&
+                canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.1 &&
                 screenshotCanvasToolStyleDefaults().magnifier.factor == 2.1 &&
                 palette.creationStyleDefaults().magnifier.factor == 2.1,
             "completed precise gestures must save and remember the actual engine factor");
     wheel(0, 360);
-    require(commits == 2 && canvas.canvasMagnifierStyle().factor == 2.4 &&
+    require(commits == 2 && canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.4 &&
                 screenshotCanvasToolStyleDefaults().magnifier.factor == 2.4 &&
                 canvas.canvasToViewTransform() == camera,
             "coalesced wheel input must save one completed edit and preserve the camera");
@@ -14348,7 +14356,7 @@ void magnifierStyleWheelsPersistCompletedSteps() {
     wheel(100, 0);
     auto expectedSelected = saved;
     expectedSelected.magnifier.factor = 2.5;
-    require(commits == 3 && canvas.canvasMagnifierStyle().factor == 2.5 &&
+    require(commits == 3 && canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.5 &&
                 screenshotCanvasToolStyleDefaults() == expectedSelected &&
                 palette.creationStyleDefaults().magnifier == expectedSelected.magnifier,
             "selected magnifier wheel edits remember only the completed factor change");
@@ -14380,7 +14388,8 @@ void magnifierStyleWheelsPersistCompletedSteps() {
     require(commits == 3 && opacityEdits == 0 && magnifier() == beforeSelectedWheel,
             "partial Select-tool wheel gestures must leave magnifier factor and opacity unchanged");
     wheel(-10, -120);
-    require(commits == 4 && canvas.canvasMagnifierStyle().factor == 2.4 && opacityEdits == 0 &&
+    require(commits == 4 && canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.4 &&
+                opacityEdits == 0 &&
                 magnifier().value(QStringLiteral("opacity")) ==
                     beforeSelectedWheel.value(QStringLiteral("opacity")) &&
                 screenshotCanvasToolStyleDefaults() == saved &&
@@ -14397,10 +14406,11 @@ void magnifierStyleWheelsPersistCompletedSteps() {
                 "modified pinned magnifier wheels must preserve factors, opacity and camera");
     }
     wheel(70, 0);
-    require(commits == 4 && canvas.canvasMagnifierStyle().factor == 2.4,
+    require(commits == 4 && canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.4,
             "modified pinned input must discard incomplete selected factor gestures");
     wheel(30, 0);
-    require(commits == 5 && canvas.canvasMagnifierStyle().factor == 2.5 && opacityEdits == 0,
+    require(commits == 5 && canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.5 &&
+                opacityEdits == 0,
             "pinned selected factor gestures must resume after modified input");
     require(canvas.resetEditingState(), "clear the pinned magnifier adjustment target");
     const auto withoutTarget = magnifier();
@@ -15089,7 +15099,10 @@ void angleSettingsAndWheelPreserveIndependentProperties() {
                     QCoreApplication::translate("ScreenshotToolPalette", "180° angle") &&
                 units->button(static_cast<int>(SnowCanvasAngleUnit::Degrees))->accessibleName() ==
                     QCoreApplication::translate("ScreenshotToolPalette", "Degrees") &&
-                decimals->model()->index(3, 0).data(decimals->labelRole()).toString() ==
+                decimals->model()
+                        ->index(3, 0)
+                        .data(adqt::widgets::AdSelect::DefaultLabelRole)
+                        .toString() ==
                     QCoreApplication::translate("ScreenshotToolPalette", "3 decimal places") &&
                 units->checkedId() == static_cast<int>(SnowCanvasAngleUnit::Radians) &&
                 decimals->currentValue().toInt() == 3 && edits == beforeLanguage &&
@@ -15370,8 +15383,10 @@ void distanceSettingsExposeIndependentPropertiesAndHoverWheel() {
         const QString precisionLabel =
             QCoreApplication::translate("ScreenshotToolPalette", "3 decimal places");
         require(value->accessibleName() == factorLabel &&
-                    decimals->model()->index(3, 0).data(decimals->labelRole()).toString() ==
-                        precisionLabel,
+                    decimals->model()
+                            ->index(3, 0)
+                            .data(adqt::widgets::AdSelect::DefaultLabelRole)
+                            .toString() == precisionLabel,
                 "language changes should translate distance control labels");
         require(value->value() == 1218.75 &&
                     units->checkedId() == static_cast<int>(SnowCanvasDistanceUnit::Mm) &&
@@ -15627,9 +15642,6 @@ void distanceActualValueUpdatesTheCanvasAndUndo() {
         palette, canvas, &palette, {}, [](const SnowCanvasStyleEdit&) { return true; });
     QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
                      [&] { palette.setStyleToolbarState(canvas.canvasStyleToolbarState()); });
-    auto snap = canvas.canvasSnapConfig();
-    snap.enabled = false;
-    require(canvas.setCanvasSnapConfig(snap), "disable snapping for actual value coverage");
     require(canvas.setCanvasTool(SnowCanvasTool::Distance) &&
                 canvas.setDistanceCreationPixelScale({2.0, 3.0}),
             "create a calibrated distance annotation");
@@ -15673,14 +15685,14 @@ void distanceActualValueUpdatesTheCanvasAndUndo() {
     };
     const auto points = record(QStringLiteral("Arrow")).value(QStringLiteral("points"));
     value->setExactValue(QStringLiteral("25.125"));
-    require(qAbs(canvas.canvasDistanceStyle().factor - 25.125 / length) < 1e-12 &&
+    require(qAbs(canvas.canvasStyleToolbarState().distanceStyle.factor - 25.125 / length) < 1e-12 &&
                 value->displayText() == QStringLiteral("25.125") &&
                 record(QStringLiteral("Text")).value(QStringLiteral("text")).toString() ==
                     QStringLiteral("25.125 mm") &&
                 record(QStringLiteral("Arrow")).value(QStringLiteral("points")) == points,
             "editing actual value should update the factor and label while preserving geometry");
     require(canvas.undo() && value->value() == displayedLength &&
-                canvas.canvasDistanceStyle().factor == 1.0,
+                canvas.canvasStyleToolbarState().distanceStyle.factor == 1.0,
             "undo should restore the factor and actual value input");
     require(canvas.redo() && value->displayText() == QStringLiteral("25.125"),
             "redo should restore the user's actual value");
@@ -15690,24 +15702,27 @@ void distanceActualValueUpdatesTheCanvasAndUndo() {
     const QStringList unitLabels{QStringLiteral("px"), QStringLiteral("pt"), QStringLiteral("in"),
                                  QStringLiteral("ft"), QString::fromUtf8("μm")};
     for (const auto& unitLabel : unitLabels) {
-        const auto before = canvas.canvasDistanceStyle();
+        const auto before = canvas.canvasStyleToolbarState().distanceStyle;
         clickPopoverStyleControl(showPopoverForTrigger(more), unitLabel.toUtf8().constData());
-        require(more->isChecked() && canvas.canvasDistanceStyle().factor == before.factor &&
+        require(more->isChecked() &&
+                    canvas.canvasStyleToolbarState().distanceStyle.factor == before.factor &&
                     value->displayText() == QStringLiteral("25.125") &&
                     record(QStringLiteral("Text")).value(QStringLiteral("text")).toString() ==
                         QStringLiteral("25.125 %1").arg(unitLabel) &&
                     record(QStringLiteral("Arrow")).value(QStringLiteral("points")) == points,
                 "unit changes preserve the value and geometry while rendering the selected suffix");
-        require(canvas.undo() && canvas.canvasDistanceStyle() == before && !more->isChecked(),
+        require(canvas.undo() && canvas.canvasStyleToolbarState().distanceStyle == before &&
+                    !more->isChecked(),
                 "undoing overflow selection restores the inline unit and clears More");
         require(canvas.redo() && more->isChecked(), "redo restores More highlighting");
         require(canvas.undo() && !more->isChecked(), "restore mm for the next unit");
     }
-    const double factor = canvas.canvasDistanceStyle().factor;
+    const double factor = canvas.canvasStyleToolbarState().distanceStyle.factor;
     mouse(QEvent::MouseButtonPress, {130, 220}, Qt::LeftButton, Qt::LeftButton);
     mouse(QEvent::MouseMove, {160, 260}, Qt::NoButton, Qt::LeftButton);
     mouse(QEvent::MouseButtonRelease, {160, 260}, Qt::LeftButton, Qt::NoButton);
-    require(qAbs(value->value() - 50.25) < 1e-10 && canvas.canvasDistanceStyle().factor == factor,
+    require(qAbs(value->value() - 50.25) < 1e-10 &&
+                canvas.canvasStyleToolbarState().distanceStyle.factor == factor,
             "resizing an annotation should refresh its actual value while preserving its scale");
     require(canvas.undo() && value->displayText() == QStringLiteral("25.125"),
             "undoing geometry should refresh the actual value without changing style");
@@ -15735,7 +15750,7 @@ void distanceActualValueUpdatesTheCanvasAndUndo() {
     const auto restoreCursor = qScopeGuard([previousCursor] { QCursor::setPos(previousCursor); });
     const auto beforeDrag = runtime.documentCheckpoint();
     const auto historyBeforeDrag = runtime.serializeDocumentHistory();
-    const auto beforeStyle = canvas.canvasDistanceStyle();
+    const auto beforeStyle = canvas.canvasStyleToolbarState().distanceStyle;
     const auto previewMaximum = [&](const char* label) {
         const auto translatedLabel = QCoreApplication::translate("ScreenshotToolPalette", label);
         auto* trigger =
@@ -15767,11 +15782,13 @@ void distanceActualValueUpdatesTheCanvasAndUndo() {
                 value->displayText() == QStringLiteral("20") &&
                 record(QStringLiteral("Text")).value(QStringLiteral("text")).toString() ==
                     QStringLiteral("20.000 mm") &&
-                canvas.canvasDistanceStyle().endpointScale == newScale &&
-                canvas.canvasDistanceStyle().strokeWidth == beforeStyle.strokeWidth,
+                canvas.canvasStyleToolbarState().distanceStyle.endpointScale == newScale &&
+                canvas.canvasStyleToolbarState().distanceStyle.strokeWidth ==
+                    beforeStyle.strokeWidth,
             "slider release commits the pending value and the endpoint scale");
     require(canvas.undo() &&
-                canvas.canvasDistanceStyle().endpointScale == beforeStyle.endpointScale &&
+                canvas.canvasStyleToolbarState().distanceStyle.endpointScale ==
+                    beforeStyle.endpointScale &&
                 value->displayText() == QStringLiteral("20"),
             "one undo restores the style while preserving the committed value");
 }
@@ -16119,7 +16136,8 @@ void arrowheadOptionsRetranslateInPlace() {
             "English should be active before testing arrowhead retranslation");
 
     ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::Arrow),
             "canvas should activate the arrow tool for retranslation");
     palette.setStyleToolbarState(canvas.canvasStyleToolbarState());
@@ -21077,7 +21095,8 @@ void strokeRenderingPreferencesRoundTripAndRejectUnknownValues() {
     require(persistScreenshotCanvasToolStyles(defaults) &&
                 screenshotCanvasToolStyleDefaults() == defaults,
             "rendering preferences should persist independently for shape, arrow, and line");
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     applyScreenshotCanvasToolStyles(canvas, defaults);
     require(canvas.setCanvasTool(SnowCanvasTool::SerialNumber) &&
                 canvas.canvasStyleToolbarState().serialNumberStyle.strokeRenderingStyle ==
@@ -21466,7 +21485,8 @@ void arrowShaftEditorPersistsAcrossReopening() {
     ScreenshotToolPalette::Options options;
     options.styleDefaults = screenshotCanvasToolStyleDefaults();
     ScreenshotToolPalette palette(options);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     ScreenshotStyleBinding binding(palette, canvas, &palette);
     applyScreenshotCanvasToolStyles(canvas, options.styleDefaults);
     QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
@@ -21495,7 +21515,8 @@ void arrowShaftEditorPersistsAcrossReopening() {
 
     options.styleDefaults = screenshotCanvasToolStyleDefaults();
     ScreenshotToolPalette freshPalette(options);
-    SnowCanvasWidget freshCanvas;
+    SnowCanvasRuntime freshCanvasRuntime;
+    SnowCanvasWidget freshCanvas{freshCanvasRuntime};
     ScreenshotStyleBinding freshBinding(freshPalette, freshCanvas, &freshPalette);
     applyScreenshotCanvasToolStyles(freshCanvas, options.styleDefaults);
     require(freshCanvas.setCanvasTool(SnowCanvasTool::Arrow), "activate reopened arrow editor");
@@ -22423,7 +22444,8 @@ void autoFilterControlsShareStylesAndKeepCategoryUnselected() {
     ScreenshotToolPalette::Options options;
     options.showFilterTool = true;
     ScreenshotToolPalette palette(options);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     QObject::connect(&palette, &ScreenshotToolPalette::autoFilterRequested, &canvas,
                      [&]() { canvas.setCanvasTool(SnowCanvasTool::AutoFilter); });
     observePaletteStyleEdit<SnowCanvasFilterEdit>(

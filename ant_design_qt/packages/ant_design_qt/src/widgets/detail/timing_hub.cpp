@@ -195,7 +195,7 @@ class TimingHub final : public QObject {
   }
 
   void refreshTimingConfigFromTheme() {
-    const theme::AdThemeMotion& motion = theme::ThemeManager::instance().theme().motion;
+    const theme::ThemeMotion& motion = theme::ThemeManager::instance().globalResolvedTheme().values;
     TimingConfig next;
     if (motion.motion) {
       next.frameIntervalMs = std::max(0, motion.timingFrameIntervalMs);

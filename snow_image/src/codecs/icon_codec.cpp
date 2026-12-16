@@ -1,9 +1,7 @@
 #include "codecs/icon_codec.h"
 
 #include "codecs/bmp_codec.h"
-#if defined(SNOW_IMAGE_HAS_PNG)
 #include "codecs/png_codec.h"
-#endif
 
 #include <algorithm>
 #include <array>
@@ -15,10 +13,6 @@
 
 namespace snow::image::internal {
 namespace {
-
-constexpr std::array<std::byte, 8> kPngSignature{std::byte{0x89}, std::byte{'P'},  std::byte{'N'},
-                                                 std::byte{'G'},  std::byte{0x0D}, std::byte{0x0A},
-                                                 std::byte{0x1A}, std::byte{0x0A}};
 
 std::uint16_t read_u16(std::span<const std::byte> bytes, std::size_t offset) {
     return static_cast<std::uint16_t>(
@@ -147,11 +141,6 @@ DocumentInfo document_info(const IconInfo& icon) {
     return document;
 }
 
-bool png_payload(std::span<const std::byte> bytes) {
-    return bytes.size() >= kPngSignature.size() &&
-           std::equal(kPngSignature.begin(), kPngSignature.end(), bytes.begin());
-}
-
 Result<std::vector<std::byte>> synthetic_bmp(std::span<const std::byte> dib,
                                              std::uint32_t expected_width,
                                              std::uint32_t expected_height) {
@@ -251,7 +240,7 @@ Result<Frame> decode_dib(std::span<const std::byte> payload, const IconEntry& en
 Result<Frame> decode_entry(std::span<const std::byte> bytes, const IconEntry& entry,
                            const DecodeOptions& options, std::stop_token stop) {
     const auto payload = bytes.subspan(entry.offset, entry.size);
-    if (png_payload(payload)) {
+    if (has_png_signature(payload)) {
 #if defined(SNOW_IMAGE_HAS_PNG)
         PngCodec codec;
         auto owned = std::make_shared<std::vector<std::byte>>(payload.begin(), payload.end());
@@ -270,21 +259,19 @@ Result<Frame> decode_entry(std::span<const std::byte> bytes, const IconEntry& en
 
 } // namespace
 
-CodecCapability IconCodec::capabilities() const noexcept {
-    CodecCapability capabilities =
-        CodecCapability::inspect | CodecCapability::decode | CodecCapability::multiple_images |
-        CodecCapability::streaming_decode | CodecCapability::metadata_decode;
+bool IconCodec::can_encode() const noexcept {
 #if defined(SNOW_IMAGE_HAS_PNG)
-    capabilities = capabilities | CodecCapability::encode;
+    return true;
+#else
+    return false;
 #endif
-    return capabilities;
 }
 
-int IconCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
+int IconCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
     if (header.size() >= 6 && read_u16(header, 0) == 0 &&
         read_u16(header, 2) == (cursor_ ? 2U : 1U) && read_u16(header, 4) != 0)
         return 100;
-    return format_from_extension(name_hint) == format() ? 10 : 0;
+    return hint == format() ? 10 : 0;
 }
 
 Result<DocumentInfo> IconCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -463,7 +450,7 @@ Result<EncodedArtifactReceipt> IconCodec::encode_to_sink(const Document& documen
         EncodeOptions png_options = options;
         png_options.format = Format::png;
         Result<EncodeResult> encoded =
-            png.encode(single, memory_output(payload, "entry.png"), png_options, stop);
+            png.encode(single, memory_output(payload), png_options, stop);
         if (!encoded)
             return encoded.error();
         payloads.push_back(std::move(*payload));
@@ -507,7 +494,7 @@ Result<EncodedArtifactReceipt> IconCodec::encode_to_sink(const Document& documen
         std::copy(payloads[index].begin(), payloads[index].end(), bytes.begin() + payload_offset);
         payload_offset += static_cast<std::uint32_t>(payloads[index].size());
     }
-    Result<void> written = output.sink->write(bytes);
+    Result<void> written = output->write(bytes);
     if (!written)
         return written.error();
     return receipt_for_document(document, format());

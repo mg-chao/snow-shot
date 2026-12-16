@@ -2203,7 +2203,7 @@ void recognitionWindowUsesOrdinaryQtWindowBehavior(bool nativeSurfaceOnly = fals
             "a merged table should enable Split and Undo");
 
     auto& themeManager = adqt::theme::ThemeManager::instance();
-    const adqt::theme::AdTheme originalTheme = themeManager.theme();
+    const adqt::theme::ThemeConfig originalTheme = themeManager.config();
     themeManager.setPreset(adqt::theme::ThemeScheme::Light, adqt::theme::ThemeDensity::Compact);
     QApplication::processEvents();
     const QImage light1x = renderTableEditor(*editor, 1.0);
@@ -2212,7 +2212,7 @@ void recognitionWindowUsesOrdinaryQtWindowBehavior(bool nativeSurfaceOnly = fals
     QApplication::processEvents();
     const QImage dark1x = renderTableEditor(*editor, 1.0);
     const QImage dark2x = renderTableEditor(*editor, 2.0);
-    themeManager.setTheme(originalTheme);
+    themeManager.setConfig(originalTheme);
     QApplication::processEvents();
     require(!light1x.isNull() && !dark1x.isNull() &&
                 averageLightness(light1x) > averageLightness(dark1x) + 40.0,
@@ -2545,8 +2545,8 @@ void textEditorHistoryShortcutsRespectReadOnlyState() {
 
 void textRecognitionEditorsCollapseMarginsInSmallAreas() {
     auto& themes = adqt::theme::ThemeManager::instance();
-    const auto originalTheme = themes.theme();
-    const auto restoreTheme = qScopeGuard([&] { themes.setTheme(originalTheme); });
+    const auto originalTheme = themes.config();
+    const auto restoreTheme = qScopeGuard([&] { themes.setConfig(originalTheme); });
     themes.setPreset(adqt::theme::ThemeScheme::Light, adqt::theme::ThemeDensity::Compact);
     for (const auto mode : {ScreenshotRecognitionWindow::PresentationMode::TopLevelWindow,
                             ScreenshotRecognitionWindow::PresentationMode::EmbeddedChild}) {
@@ -4294,8 +4294,8 @@ void originalImagePreviewPreservesSelectionAndOwnerLifecycle() {
 
 void latexPreviewStreamsWithoutWaitingForPause() {
     auto& themes = adqt::theme::ThemeManager::instance();
-    const auto originalTheme = themes.theme();
-    const auto restoreTheme = qScopeGuard([&] { themes.setTheme(originalTheme); });
+    const auto originalTheme = themes.config();
+    const auto restoreTheme = qScopeGuard([&] { themes.setConfig(originalTheme); });
     themes.setPreset(adqt::theme::ThemeScheme::Light, adqt::theme::ThemeDensity::Compact);
     QScreen* screen = QGuiApplication::primaryScreen();
     require(screen != nullptr, "streaming preview fixture has a screen");
@@ -4402,8 +4402,8 @@ void latexPreviewUsesPassiveCompanionAndSurvivesEditing() {
     }
 #endif
     auto& themes = adqt::theme::ThemeManager::instance();
-    const auto originalTheme = themes.theme();
-    const auto restoreTheme = qScopeGuard([&] { themes.setTheme(originalTheme); });
+    const auto originalTheme = themes.config();
+    const auto restoreTheme = qScopeGuard([&] { themes.setConfig(originalTheme); });
     themes.setPreset(adqt::theme::ThemeScheme::Light, adqt::theme::ThemeDensity::Compact);
     QScreen* screen = QGuiApplication::primaryScreen();
     require(screen != nullptr, "LaTeX preview fixture has a screen");

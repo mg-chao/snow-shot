@@ -23,10 +23,8 @@ QVariant valueAtFieldPath(const QVariant& source, const QStringList& path, bool*
 QVariant setValueAtFieldPath(const QVariant& container, const QStringList& path, int index,
                              const QVariant& value);
 
-QVariant readWidgetValue(QWidget* widget,
-                         const QString& valuePropertyName = QStringLiteral("value"));
-void writeWidgetValue(QWidget* widget, const QVariant& value,
-                      const QString& valuePropertyName = QStringLiteral("value"));
+QVariant readWidgetValue(QWidget* widget);
+void writeWidgetValue(QWidget* widget, const QVariant& value);
 QVector<QMetaObject::Connection> connectWidgetValueSignals(QWidget* widget, QObject* receiver,
                                                            const std::function<void()>& callback);
 

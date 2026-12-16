@@ -58,10 +58,11 @@ void persistedDefaultsMergeDistanceProperties() {
                     screenshotCanvasToolStyleDefaults().distance == changed,
                 "additional units persist without altering calibration or other settings");
     }
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     applyScreenshotCanvasToolStyles(canvas, screenshotCanvasToolStyleDefaults());
     require(canvas.setCanvasTool(SnowCanvasTool::Distance) &&
-                canvas.canvasDistanceStyle() == changed,
+                canvas.canvasStyleToolbarState().distanceStyle == changed,
             "a new canvas restores distance creation defaults");
 }
 

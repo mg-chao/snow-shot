@@ -14,25 +14,28 @@ class AdThemeProxyStyle final : public QProxyStyle {
  public:
   explicit AdThemeProxyStyle(QStyle* baseStyle) : QProxyStyle(baseStyle) {}
 
-  void setTheme(const AdTheme& theme) { theme_ = theme; }
+  void setTheme(const ThemeMapToken& values) {
+    metrics_ = values;
+    menuOpenDelayMs_ = values.timingMenuOpenDelayMs;
+  }
 
   int pixelMetric(PixelMetric metric, const QStyleOption* option = nullptr,
                   const QWidget* widget = nullptr) const override {
     switch (metric) {
       case PM_DefaultFrameWidth:
-        return std::max(1, qRound(theme_.metrics.lineWidth));
+        return std::max(1, qRound(metrics_.lineWidth));
       case PM_ButtonIconSize:
         return std::max(QProxyStyle::pixelMetric(metric, option, widget),
-                        qRound(theme_.metrics.fontSizeLG));
+                        qRound(metrics_.fontSizeLG));
       case PM_ScrollBarExtent:
         return std::max(QProxyStyle::pixelMetric(metric, option, widget),
-                        qRound(theme_.metrics.controlHeightSM));
+                        qRound(metrics_.controlHeightSM));
       case PM_FocusFrameHMargin:
       case PM_FocusFrameVMargin:
-        return std::max(1, qRound(theme_.metrics.lineWidth * 2.0));
+        return std::max(1, qRound(metrics_.lineWidth * 2.0));
       case PM_MenuHMargin:
       case PM_MenuVMargin:
-        return std::max(0, qRound(theme_.metrics.sizeXS));
+        return std::max(0, qRound(metrics_.sizeXS));
       default:
         return QProxyStyle::pixelMetric(metric, option, widget);
     }
@@ -44,14 +47,15 @@ class AdThemeProxyStyle final : public QProxyStyle {
     switch (hint) {
       case SH_Menu_SubMenuPopupDelay:
       case SH_ToolButton_PopupDelay:
-        return theme_.motion.timingMenuOpenDelayMs;
+        return menuOpenDelayMs_;
       default:
         return QProxyStyle::styleHint(hint, option, widget, returnData);
     }
   }
 
  private:
-  AdTheme theme_ = makeTheme();
+  ThemeMetrics metrics_;
+  int menuOpenDelayMs_ = 0;
 };
 
 QStyle* makeBaseStyle(const QApplication* app) {
@@ -71,7 +75,7 @@ QStyle* makeBaseStyle(const QApplication* app) {
   return nullptr;
 }
 
-QPalette standardPaletteFor(const QApplication* app, const QStyle* style) {
+QPalette standardPaletteFor(const QStyle* style) {
   if (const auto* themedStyle = dynamic_cast<const AdThemeProxyStyle*>(style)) {
     if (QStyle* baseStyle = themedStyle->baseStyle()) {
       return baseStyle->standardPalette();
@@ -80,9 +84,6 @@ QPalette standardPaletteFor(const QApplication* app, const QStyle* style) {
 
   if (style) {
     return style->standardPalette();
-  }
-  if (app && QApplication::style()) {
-    return QApplication::style()->standardPalette();
   }
   if (QApplication::style()) {
     return QApplication::style()->standardPalette();
@@ -139,29 +140,14 @@ ThemeManager& ThemeManager::instance() {
 }
 
 ThemeManager::ThemeManager(QObject* parent)
-    : QObject(parent),
-      config_(defaultThemeConfig()),
-      resolved_(makeResolvedTheme(config_)),
-      palette_(resolved_.palette) {}
+    : QObject(parent), resolved_(makeResolvedTheme(defaultThemeConfig())) {}
 
-void ThemeManager::refreshGlobalState(bool updateApplicationPalette) {
-  resolved_ = makeResolvedTheme(config_);
-  palette_ = buildPalette(resolved_.theme, standardPaletteFor(app_.data(), style_.data()));
-  resolved_.palette = palette_;
+void ThemeManager::refreshGlobalState(const ThemeConfig& config) {
+  resolved_ = makeResolvedTheme(config, standardPaletteFor(style_.data()));
 
-  if (auto* themedStyle = dynamic_cast<AdThemeProxyStyle*>(style_.data())) {
-    themedStyle->setTheme(resolved_.theme);
-  }
-
-  if (updateApplicationPalette && app_) {
+  if (app_) {
     ensureApplicationStyle();
-    QApplication::setPalette(palette_);
-
-    if (!originalAppFontCaptured_) {
-      originalAppFont_ = QApplication::font();
-      originalAppFontCaptured_ = true;
-    }
-
+    QApplication::setPalette(resolved_.palette);
     applyApplicationTypography();
   }
 
@@ -193,7 +179,7 @@ void ThemeManager::ensureApplicationStyle() {
   }
 
   if (auto* themedStyle = dynamic_cast<AdThemeProxyStyle*>(style_.data())) {
-    themedStyle->setTheme(resolved_.theme);
+    themedStyle->setTheme(resolved_.values);
     if (QApplication::style() != themedStyle) {
       QApplication::setStyle(themedStyle);
     }
@@ -201,42 +187,35 @@ void ThemeManager::ensureApplicationStyle() {
   }
 
   auto* themedStyle = new AdThemeProxyStyle(makeBaseStyle(app_.data()));
-  themedStyle->setTheme(resolved_.theme);
+  themedStyle->setTheme(resolved_.values);
   QApplication::setStyle(themedStyle);
   style_ = themedStyle;
 }
 
 void ThemeManager::setConfig(const ThemeConfig& config) {
-  if (config_ == config) {
+  if (resolved_.config == config) {
     return;
   }
 
-  config_ = config;
   ++revision_;
-  refreshGlobalState(true);
+  refreshGlobalState(config);
   emit themeChanged();
 }
 
-const ThemeConfig& ThemeManager::config() const { return config_; }
-
-void ThemeManager::setSeed(const ThemeSeedToken& seed) { setConfig(seed); }
-
-const ThemeSeedToken& ThemeManager::seed() const { return config_; }
-
-void ThemeManager::setTheme(const AdTheme& theme) { setConfig(makeResolvedTheme(theme).config); }
+const ThemeConfig& ThemeManager::config() const { return resolved_.config; }
 
 void ThemeManager::setColorScheme(ThemeScheme scheme) {
-  if (config_.scheme == scheme) {
+  if (resolved_.config.scheme == scheme) {
     return;
   }
-  setConfig(transitionedDefaults(config_, scheme, config_.density));
+  setConfig(transitionedDefaults(resolved_.config, scheme, resolved_.config.density));
 }
 
 void ThemeManager::setDensity(ThemeDensity density) {
-  if (config_.density == density) {
+  if (resolved_.config.density == density) {
     return;
   }
-  setConfig(transitionedDefaults(config_, config_.scheme, density));
+  setConfig(transitionedDefaults(resolved_.config, resolved_.config.scheme, density));
 }
 
 void ThemeManager::setPreset(ThemeScheme scheme, ThemeDensity density) {
@@ -295,18 +274,14 @@ void ThemeManager::clearScopeOverride(QObject* scope) {
   cleanupScope(scope);
 }
 
-const AdTheme& ThemeManager::theme() const { return resolved_.theme; }
-
 const ResolvedTheme& ThemeManager::globalResolvedTheme() const { return resolved_; }
-
-const ResolvedTheme& ThemeManager::resolvedTheme() const { return resolved_; }
 
 ThemeConfig ThemeManager::resolvedConfigFor(const QWidget* widget,
                                             const QWidget* logicalOwner) const {
   if (scopeStates_.isEmpty()) {
-    return config_;
+    return resolved_.config;
   }
-  ThemeConfig merged = config_;
+  ThemeConfig merged = resolved_.config;
   const QObject* cursor = logicalOwner ? static_cast<const QObject*>(logicalOwner)
                                        : static_cast<const QObject*>(widget);
   QVector<const QObject*> orderedScopes;
@@ -348,13 +323,11 @@ void ThemeManager::applyScopeState(QObject* scope) {
   }
 
   const ThemeConfig mergedConfig = resolvedConfigFor(widget);
-  ResolvedTheme localResolved = makeResolvedTheme(mergedConfig);
-  const QPalette basePalette = it->hadExplicitPalette ? it->originalPalette : palette_;
-  localResolved.palette = buildPalette(localResolved.theme, basePalette);
-
+  const QPalette& basePalette = it->hadExplicitPalette ? it->originalPalette : resolved_.palette;
+  const ResolvedTheme localResolved = makeResolvedTheme(mergedConfig, basePalette);
   widget->setPalette(localResolved.palette);
   if (localResolved.config.appFont.resolveMask() != 0) {
-    widget->setFont(localResolved.theme.appFont);
+    widget->setFont(localResolved.values.appFont);
   } else if (it->hadExplicitFont) {
     widget->setFont(it->originalFont);
   } else {
@@ -426,16 +399,8 @@ ResolvedTheme ThemeManager::resolve(const QWidget* widget, const QWidget* logica
     return resolved_;
   }
 
-  const ThemeConfig mergedConfig = resolvedConfigFor(widget, logicalOwner);
-  ResolvedTheme localResolved = makeResolvedTheme(mergedConfig);
-
   const QWidget* paletteSource = logicalOwner ? logicalOwner : widget;
-  if (paletteSource) {
-    localResolved.palette = buildPalette(localResolved.theme, paletteSource->palette());
-  } else {
-    localResolved.palette = buildPalette(localResolved.theme, palette_);
-  }
-  return localResolved;
+  return makeResolvedTheme(resolvedConfigFor(widget, logicalOwner), paletteSource->palette());
 }
 
 ThemeMapToken ThemeManager::resolveTheme(const QWidget* widget, const QWidget* logicalOwner) const {
@@ -445,7 +410,7 @@ ThemeMapToken ThemeManager::resolveTheme(const QWidget* widget, const QWidget* l
     for (const QObject* scope = logicalOwner ? logicalOwner : widget; scope;
          scope = scope->parent()) {
       if (scopeStates_.contains(const_cast<QObject*>(scope))) {
-        return makeResolvedTheme(resolvedConfigFor(widget, logicalOwner)).values;
+        return resolveThemeValues(resolvedConfigFor(widget, logicalOwner));
       }
     }
   }
@@ -453,17 +418,9 @@ ThemeMapToken ThemeManager::resolveTheme(const QWidget* widget, const QWidget* l
 }
 
 qreal ThemeManager::backgroundOpacity(const QWidget* widget) const {
-  const double opacity = scopeStates_.isEmpty() ? config_.backgroundOpacity
+  const double opacity = scopeStates_.isEmpty() ? resolved_.config.backgroundOpacity
                                                 : resolvedConfigFor(widget).backgroundOpacity;
   return std::isfinite(opacity) ? std::clamp(opacity, 0.0, 1.0) : 1.0;
-}
-
-const QPalette& ThemeManager::globalPalette() const { return palette_; }
-
-const QPalette& ThemeManager::palette() const { return palette_; }
-
-const QStyle* ThemeManager::style() const {
-  return style_ ? style_.data() : (app_ ? QApplication::style() : nullptr);
 }
 
 quint64 ThemeManager::themeRevision() const { return revision_; }
@@ -487,7 +444,7 @@ void ThemeManager::applyTo(QApplication& app) {
     }
   }
   ensureApplicationStyle();
-  refreshGlobalState(true);
+  refreshGlobalState(resolved_.config);
 }
 
 }  // namespace adqt::theme

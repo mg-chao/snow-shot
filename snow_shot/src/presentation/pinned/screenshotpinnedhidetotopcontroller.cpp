@@ -268,14 +268,14 @@ void ScreenshotPinnedHideToTopController::setAccentIndex(int index) {
 
 QColor ScreenshotPinnedHideToTopController::handleColor() const {
     const auto resolved = adqt::theme::ThemeManager::instance().resolve(m_owner);
-    const auto& accents = resolved.theme.accents;
+    const auto& accents = resolved.values;
     const QColor colors[] = {accents.blue,    accents.purple,  accents.cyan,     accents.green,
                              accents.magenta, accents.pink,    accents.red,      accents.orange,
                              accents.yellow,  accents.volcano, accents.geekblue, accents.gold,
                              accents.lime};
     const auto palette = adqt::theme::generateMappedPalette(
         colors[qBound(0, m_accentIndex, 12)],
-        resolved.theme.scheme == adqt::theme::ThemeScheme::Dark, resolved.values.colorBgContainer);
+        resolved.values.scheme == adqt::theme::ThemeScheme::Dark, resolved.values.colorBgContainer);
     return palette.value(4, colors[qBound(0, m_accentIndex, 12)]);
 }
 

@@ -80,7 +80,7 @@ void DescriptionsTest::defaultsAndPropertiesRoundTrip() {
   QSignalSpy layoutChanged(&descriptions, &AdDescriptions::layoutModeChanged);
   QSignalSpy colonChanged(&descriptions, &AdDescriptions::colonChanged);
   descriptions.setBordered(true);
-  descriptions.setSize(AdDescriptions::Size::Small);
+  descriptions.setDescriptionSize(AdDescriptions::Size::Small);
   descriptions.setLayoutMode(AdDescriptions::LayoutMode::Vertical);
   descriptions.setColon(false);
   QCOMPARE(borderedChanged.count(), 1);

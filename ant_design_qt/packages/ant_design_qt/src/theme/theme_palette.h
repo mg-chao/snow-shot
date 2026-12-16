@@ -6,7 +6,6 @@
 
 namespace adqt::theme {
 
-QPalette buildPalette(const AdTheme& theme, const QPalette& basePalette = QPalette());
-QPalette buildPalette(const ResolvedTheme& resolved, const QPalette& basePalette = QPalette());
+QPalette buildPalette(const ThemeSemanticPalette& semantic, const QPalette& basePalette);
 
 }  // namespace adqt::theme

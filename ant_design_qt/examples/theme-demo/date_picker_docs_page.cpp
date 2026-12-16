@@ -750,7 +750,7 @@ QWidget* DatePickerDocsPage::buildRangeConstraintDemo() {
           case AdDatePickerPanel::PickerMode::Week:
           case AdDatePickerPanel::PickerMode::Quarter:
           default: {
-            const int days = info.from.daysTo(current);
+            const qint64 days = info.from.daysTo(current);
             return days <= -7 || days >= 7;
           }
         }
@@ -1119,7 +1119,7 @@ QWidget* DatePickerDocsPage::buildMultipleDemo() {
             [value](const QVector<QDate>& dates) { value->setText(datesText(dates)); });
     addLabeledRow(grid, i, rows.at(i).label, picker);
   }
-  addLabeledRow(grid, rows.size(), "Selected", value);
+  addLabeledRow(grid, static_cast<int>(rows.size()), "Selected", value);
   return box;
 }
 

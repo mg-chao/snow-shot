@@ -59,6 +59,5 @@ struct CheckboxStyleInput {
 
 CheckboxVisualStyle resolveCheckboxVisualStyle(const CheckboxStyleInput& input,
                                                const adqt::theme::ResolvedTheme& resolvedTheme);
-CheckboxVisualStyle resolveCheckboxVisualStyle(const CheckboxStyleInput& input);
 
 }  // namespace adqt::widgets::detail

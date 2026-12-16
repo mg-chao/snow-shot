@@ -236,7 +236,8 @@ void firstOverlapUsesVisiblePanelsAndRenderedThumbnail() {
     OverlayEvents events;
     SnowCanvasRuntime runtime;
     snow_shot::presentation::WindowShortcutManager shortcuts;
-    ScreenshotOverlayWindow overlay(events, new SnowCanvasWidget);
+    SnowCanvasRuntime overlayRuntime;
+    ScreenshotOverlayWindow overlay(events, new SnowCanvasWidget(overlayRuntime));
     overlay.setCaptureGeometry(QRect(0, 0, 800, 700));
     overlay.show();
     CapturedDisplayModel display;
@@ -321,7 +322,8 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
     OverlayEvents events;
     SnowCanvasRuntime runtime;
     snow_shot::presentation::WindowShortcutManager shortcuts;
-    ScreenshotOverlayWindow overlay(events, new SnowCanvasWidget);
+    SnowCanvasRuntime overlayRuntime;
+    ScreenshotOverlayWindow overlay(events, new SnowCanvasWidget(overlayRuntime));
     overlay.setCaptureGeometry(QRect(0, 0, 400, 300));
     overlay.show();
     CapturedDisplayModel display;
@@ -500,7 +502,8 @@ void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitio
     OverlayEvents events;
     SnowCanvasRuntime runtime;
     WindowShortcutManager shortcuts;
-    ScreenshotOverlayWindow overlay(events, new SnowCanvasWidget);
+    SnowCanvasRuntime overlayRuntime;
+    ScreenshotOverlayWindow overlay(events, new SnowCanvasWidget(overlayRuntime));
     overlay.setCaptureGeometry(QRect(0, 0, 800, 700));
     overlay.show();
     CapturedDisplayModel display;

@@ -164,8 +164,8 @@ ThemeColorScheme ThemeManager::themeColorScheme() const {
 
 QJsonObject ThemeManager::updateProgressAppearance() const {
     const auto& resolved = adqt::theme::ThemeManager::instance().globalResolvedTheme();
-    const auto& colors = resolved.theme.palette;
-    const auto& metrics = resolved.theme.metrics;
+    const adqt::theme::ThemeColors& colors = resolved.values;
+    const adqt::theme::ThemeMetrics& metrics = resolved.values;
     const QColor background = resolved.semantic.surfaceElevated;
     // The native updater paints opaque RGB surfaces. Flatten Ant's translucent
     // text and fill tokens over the same elevated background used by Qt popups.

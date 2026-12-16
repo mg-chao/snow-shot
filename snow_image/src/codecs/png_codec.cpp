@@ -51,10 +51,6 @@ class PngLifetime final {
     bool reading_;
 };
 
-constexpr std::array<std::byte, 8> kPngSignature{std::byte{0x89}, std::byte{'P'},  std::byte{'N'},
-                                                 std::byte{'G'},  std::byte{0x0D}, std::byte{0x0A},
-                                                 std::byte{0x1A}, std::byte{0x0A}};
-
 Result<std::pair<png_uint_32, int>> output_png_format(const ImageView& view) {
     if (view.format.sample_type != SampleType::unsigned_integer ||
         (view.format.bits_per_channel != 8 && view.format.bits_per_channel != 16)) {
@@ -392,9 +388,9 @@ class OwningPngSink final : public PixelSink {
         const std::uint64_t required =
             static_cast<std::uint64_t>(info.width) * info.height * bytes_per_pixel.value();
         if (required > maximum_bytes_ || required > maximum_bytes_ - used_bytes_)
-            return Status::error(ErrorCode::limit_exceeded,
-                                 "PNG output exceeds the owning decode limit; use decode_into().",
-                                 "libpng");
+            return Status::error(
+                ErrorCode::limit_exceeded,
+                "PNG output exceeds the owning decode limit; use decode_to_sink().", "libpng");
         Result<MutableImage> allocated =
             MutableImage::allocate(info.width, info.height, info.native_format);
         if (!allocated)
@@ -623,17 +619,11 @@ Result<std::optional<IndexedPng>> make_indexed_png(const ImageView& view, std::s
 
 } // namespace
 
-CodecCapability PngCodec::capabilities() const noexcept {
-    return CodecCapability::inspect | CodecCapability::decode | CodecCapability::encode |
-           CodecCapability::streaming_decode | CodecCapability::metadata_decode;
-}
-
-int PngCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
-    if (header.size() >= kPngSignature.size() &&
-        std::equal(kPngSignature.begin(), kPngSignature.end(), header.begin())) {
+int PngCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
+    if (has_png_signature(header)) {
         return 100;
     }
-    return format_from_extension(name_hint) == Format::png ? 10 : 0;
+    return hint == Format::png ? 10 : 0;
 }
 
 Result<DocumentInfo> PngCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -706,8 +696,6 @@ Result<DocumentInfo> PngCodec::inspect(const Input& input, const DecodeOptions& 
 Result<Document> PngCodec::decode(const Input& input, const DecodeOptions& options,
                                   std::stop_token stop) const {
     DecodeOptions normalized = options;
-    // The owning decode API returns RGBA8 documents. RasterWriter callers use
-    // decode_into() to retain the source's 16-bit samples.
     normalized.output_format = kRgba8;
     normalized.orientation = OrientationPolicy::preserve;
     normalized.preserve_metadata = true;
@@ -967,7 +955,7 @@ Result<EncodedArtifactReceipt> PngCodec::encode_to_sink(const Document& document
     }
     const PngLifetime lifetime(png, info, false);
     PngWriteState state;
-    state.sink = output.sink.get();
+    state.sink = output.get();
     state.stop = stop;
     std::vector<png_text> text_chunks;
     std::vector<std::string> text_values;
@@ -1090,217 +1078,165 @@ Result<EncodedArtifactReceipt> PngCodec::encode_raster_to_sink(const RasterSourc
                                                                const Output& output,
                                                                const EncodeOptions& options,
                                                                std::stop_token stop) const {
-    const DocumentDescriptor& descriptor = source.descriptor();
-    if (descriptor.frames.empty()) {
-        return Status::error(ErrorCode::invalid_argument, "PNG encoding requires one frame.",
-                             "libpng");
-    }
-    const RasterFrameDescriptor& source_frame = descriptor.frames.front();
-    if (descriptor.frames.size() != 1 || source_frame.layout.planes.size() != 1 ||
-        source_frame.layout.planes.front().semantic != PlaneSemantic::packed) {
+    const RasterDescriptor& descriptor = source.descriptor();
+    if (options.interlaced && !has_access(source.access(), RasterAccess::random_rows)) {
         return Codec::encode_raster_to_sink(source, output, options, stop);
     }
-    if (!has_access(source.access(), RasterAccess::mapped_planes)) {
-        if (options.interlaced && !has_access(source.access(), RasterAccess::random_rows)) {
-            return Codec::encode_raster_to_sink(source, output, options, stop);
-        }
-        Result<void> descriptor_status = descriptor.validate();
-        if (!descriptor_status)
-            return descriptor_status.error();
-        const PlaneDescriptor& plane = source_frame.layout.planes.front();
-        const ImageView layout{source_frame.width, source_frame.height, plane.format, 0, {}};
-        Result<std::pair<png_uint_32, int>> mapped_format = output_png_format(layout);
-        if (!mapped_format)
-            return Codec::encode_raster_to_sink(source, output, options, stop);
-        Result<std::size_t> row_bytes_result = plane.row_bytes();
-        if (!row_bytes_result)
-            return row_bytes_result.error();
-        const std::size_t row_bytes = row_bytes_result.value();
-        if (source_frame.width > std::numeric_limits<png_uint_32>::max() ||
-            source_frame.height > std::numeric_limits<png_uint_32>::max() ||
-            row_bytes > static_cast<std::size_t>(std::numeric_limits<png_int_32>::max())) {
-            return Status::error(ErrorCode::limit_exceeded,
-                                 "PNG dimensions or stride exceed libpng limits.", "libpng");
-        }
+    const ImageView layout{descriptor.width, descriptor.height, descriptor.format, 0, {}};
+    Result<std::pair<png_uint_32, int>> mapped_format = output_png_format(layout);
+    if (!mapped_format)
+        return Codec::encode_raster_to_sink(source, output, options, stop);
+    Result<std::size_t> row_bytes_result = descriptor.row_bytes();
+    if (!row_bytes_result)
+        return row_bytes_result.error();
+    const std::size_t row_bytes = row_bytes_result.value();
+    if (descriptor.width > std::numeric_limits<png_uint_32>::max() ||
+        descriptor.height > std::numeric_limits<png_uint_32>::max() ||
+        row_bytes > static_cast<std::size_t>(std::numeric_limits<png_int_32>::max())) {
+        return Status::error(ErrorCode::limit_exceeded,
+                             "PNG dimensions or stride exceed libpng limits.", "libpng");
+    }
 
-        snow::memory::PixelArray<std::byte> row(row_bytes);
-        png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
-        if (!png) {
-            return Status::error(ErrorCode::out_of_memory, "Could not create PNG writer.",
-                                 "libpng");
-        }
-        png_infop info = png_create_info_struct(png);
-        if (!info) {
-            png_destroy_write_struct(&png, nullptr);
-            return Status::error(ErrorCode::out_of_memory, "Could not create PNG metadata.",
-                                 "libpng");
-        }
-        const PngLifetime lifetime(png, info, false);
-        PngWriteState state;
-        state.sink = output.sink.get();
-        state.stop = stop;
-        std::vector<png_text> text_chunks;
-        std::vector<std::string> text_values;
-        const auto failed = [&] {
-            png_destroy_write_struct(&png, &info);
-            return state.failure.ok()
-                       ? Status::error(ErrorCode::encode_failed,
-                                       "libpng could not encode the image.", "libpng")
-                       : state.failure;
-        };
-        if (!run_png(png, [&] {
-#ifdef PNG_SET_USER_LIMITS_SUPPORTED
-                png_set_user_limits(png, PNG_UINT_31_MAX, PNG_UINT_31_MAX);
-#endif
-                png_set_write_fn(png, &state, &write_png_bytes, &flush_png_bytes);
-                png_set_compression_level(png, std::clamp(options.compression_level, 0, 9));
-                png_set_compression_buffer_size(png, 256U * 1024U);
-            }))
-            return failed();
-        int color_type = PNG_COLOR_TYPE_RGBA;
-        switch (plane.format.channels) {
-        case ChannelLayout::gray:
-            color_type = PNG_COLOR_TYPE_GRAY;
-            break;
-        case ChannelLayout::gray_alpha:
-            color_type = PNG_COLOR_TYPE_GRAY_ALPHA;
-            break;
-        case ChannelLayout::rgb:
-        case ChannelLayout::bgr:
-            color_type = PNG_COLOR_TYPE_RGB;
-            break;
-        case ChannelLayout::rgba:
-        case ChannelLayout::bgra:
-            color_type = PNG_COLOR_TYPE_RGBA;
-            break;
-        case ChannelLayout::cmyk:
-        case ChannelLayout::indexed:
-            png_destroy_write_struct(&png, &info);
-            return Codec::encode_raster_to_sink(source, output, options, stop);
-        }
-        const bool strip_opaque_alpha = options.verified_alpha_content == AlphaContent::opaque &&
-                                        (plane.format.channels == ChannelLayout::gray_alpha ||
-                                         plane.format.channels == ChannelLayout::rgba ||
-                                         plane.format.channels == ChannelLayout::bgra);
-        if (strip_opaque_alpha)
-            color_type = plane.format.channels == ChannelLayout::gray_alpha ? PNG_COLOR_TYPE_GRAY
-                                                                            : PNG_COLOR_TYPE_RGB;
-        if (!run_png(png, [&] {
-                png_set_IHDR(png, info, source_frame.width, source_frame.height,
-                             plane.format.bits_per_channel, color_type,
-                             options.interlaced ? PNG_INTERLACE_ADAM7 : PNG_INTERLACE_NONE,
-                             PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
-                if (plane.format.channels == ChannelLayout::bgr ||
-                    plane.format.channels == ChannelLayout::bgra) {
-                    png_set_bgr(png);
-                }
-            }))
-            return failed();
-        Document metadata_document;
-        metadata_document.format = descriptor.format;
-        metadata_document.canvas_width = descriptor.canvas_width;
-        metadata_document.canvas_height = descriptor.canvas_height;
-        metadata_document.loop_count = descriptor.loop_count;
-        metadata_document.metadata = descriptor.metadata;
-        metadata_document.color = descriptor.color;
-        Result<void> metadata_status =
-            write_png_metadata(png, info, metadata_document, options, &text_chunks, &text_values);
-        if (!metadata_status) {
-            png_destroy_write_struct(&png, &info);
-            return metadata_status.error();
-        }
-        int passes = 0;
-        if (!run_png(png, [&] {
-                png_write_info(png, info);
-                if (plane.format.bits_per_channel == 16 && plane.format.little_endian &&
-                    std::endian::native == std::endian::little) {
-                    png_set_swap(png);
-                }
-                if (strip_opaque_alpha)
-                    png_set_filler(png, 0, PNG_FILLER_AFTER);
-                passes = options.interlaced ? png_set_interlace_handling(png) : 1;
-            }))
-            return failed();
-        if (const auto workers = parallel_png_workers(source_frame, options); workers >= 2) {
-            const auto write_data = [&](std::span<const std::uint8_t> bytes) -> Result<void> {
-                if (!run_png(png, [&] {
-                        png_write_chunk(png, reinterpret_cast<png_const_bytep>("IDAT"),
-                                        bytes.data(), bytes.size());
-                    })) {
-                    return state.failure.ok() ? Status::error(ErrorCode::encode_failed,
-                                                              "Could not write PNG data.", "libpng")
-                                              : state.failure;
-                }
-                return {};
-            };
-            auto written = write_parallel_png_data(source, strip_opaque_alpha,
-                                                   std::clamp(options.compression_level, 0, 9),
-                                                   workers, write_data, stop);
-            if (!written)
-                return written.error();
-            // Metadata was written by png_write_info. libpng has no deflater
-            // to finalize when the complete IDAT stream came from the workers.
-            if (!run_png(png, [&] {
-                    png_write_chunk(png, reinterpret_cast<png_const_bytep>("IEND"), nullptr, 0);
-                }))
-                return failed();
-            return receipt_for_descriptor(descriptor, format());
-        }
-        for (int pass = 0; pass < passes; ++pass) {
-            for (std::uint32_t y = 0; y < source_frame.height; ++y) {
-                if (stop.stop_requested()) {
-                    png_destroy_write_struct(&png, &info);
-                    return cancelled_status();
-                }
-                Result<void> read = source.read_rows(0, 0, y, 1, row_bytes, row, stop);
-                if (!read) {
-                    png_destroy_write_struct(&png, &info);
-                    return read.error();
-                }
-                if (!run_png(png,
-                             [&] { png_write_row(png, reinterpret_cast<png_bytep>(row.data())); }))
-                    return failed();
-            }
-        }
-        if (!run_png(png, [&] { png_write_end(png, info); }))
-            return failed();
+    snow::memory::PixelArray<std::byte> row(row_bytes);
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    if (!png) {
+        return Status::error(ErrorCode::out_of_memory, "Could not create PNG writer.", "libpng");
+    }
+    png_infop info = png_create_info_struct(png);
+    if (!info) {
+        png_destroy_write_struct(&png, nullptr);
+        return Status::error(ErrorCode::out_of_memory, "Could not create PNG metadata.", "libpng");
+    }
+    const PngLifetime lifetime(png, info, false);
+    PngWriteState state;
+    state.sink = output.get();
+    state.stop = stop;
+    std::vector<png_text> text_chunks;
+    std::vector<std::string> text_values;
+    const auto failed = [&] {
         png_destroy_write_struct(&png, &info);
-        if (!state.failure.ok())
-            return state.failure;
+        return state.failure.ok() ? Status::error(ErrorCode::encode_failed,
+                                                  "libpng could not encode the image.", "libpng")
+                                  : state.failure;
+    };
+    if (!run_png(png, [&] {
+#ifdef PNG_SET_USER_LIMITS_SUPPORTED
+            png_set_user_limits(png, PNG_UINT_31_MAX, PNG_UINT_31_MAX);
+#endif
+            png_set_write_fn(png, &state, &write_png_bytes, &flush_png_bytes);
+            png_set_compression_level(png, std::clamp(options.compression_level, 0, 9));
+            png_set_compression_buffer_size(png, 256U * 1024U);
+        }))
+        return failed();
+    int color_type = PNG_COLOR_TYPE_RGBA;
+    switch (descriptor.format.channels) {
+    case ChannelLayout::gray:
+        color_type = PNG_COLOR_TYPE_GRAY;
+        break;
+    case ChannelLayout::gray_alpha:
+        color_type = PNG_COLOR_TYPE_GRAY_ALPHA;
+        break;
+    case ChannelLayout::rgb:
+    case ChannelLayout::bgr:
+        color_type = PNG_COLOR_TYPE_RGB;
+        break;
+    case ChannelLayout::rgba:
+    case ChannelLayout::bgra:
+        color_type = PNG_COLOR_TYPE_RGBA;
+        break;
+    case ChannelLayout::cmyk:
+    case ChannelLayout::indexed:
+        png_destroy_write_struct(&png, &info);
+        return Codec::encode_raster_to_sink(source, output, options, stop);
+    }
+    const bool strip_opaque_alpha = options.verified_alpha_content == AlphaContent::opaque &&
+                                    (descriptor.format.channels == ChannelLayout::gray_alpha ||
+                                     descriptor.format.channels == ChannelLayout::rgba ||
+                                     descriptor.format.channels == ChannelLayout::bgra);
+    if (strip_opaque_alpha)
+        color_type = descriptor.format.channels == ChannelLayout::gray_alpha ? PNG_COLOR_TYPE_GRAY
+                                                                             : PNG_COLOR_TYPE_RGB;
+    if (!run_png(png, [&] {
+            png_set_IHDR(png, info, descriptor.width, descriptor.height,
+                         descriptor.format.bits_per_channel, color_type,
+                         options.interlaced ? PNG_INTERLACE_ADAM7 : PNG_INTERLACE_NONE,
+                         PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+            if (descriptor.format.channels == ChannelLayout::bgr ||
+                descriptor.format.channels == ChannelLayout::bgra) {
+                png_set_bgr(png);
+            }
+        }))
+        return failed();
+    Document metadata_document;
+    metadata_document.format = format();
+    metadata_document.canvas_width = descriptor.width;
+    metadata_document.canvas_height = descriptor.height;
+    metadata_document.metadata = descriptor.metadata;
+    metadata_document.color = descriptor.color;
+    Result<void> metadata_status =
+        write_png_metadata(png, info, metadata_document, options, &text_chunks, &text_values);
+    if (!metadata_status) {
+        png_destroy_write_struct(&png, &info);
+        return metadata_status.error();
+    }
+    int passes = 0;
+    if (!run_png(png, [&] {
+            png_write_info(png, info);
+            if (descriptor.format.bits_per_channel == 16 && descriptor.format.little_endian &&
+                std::endian::native == std::endian::little) {
+                png_set_swap(png);
+            }
+            if (strip_opaque_alpha)
+                png_set_filler(png, 0, PNG_FILLER_AFTER);
+            passes = options.interlaced ? png_set_interlace_handling(png) : 1;
+        }))
+        return failed();
+    if (const auto workers = parallel_png_workers(descriptor, options); workers >= 2) {
+        const auto write_data = [&](std::span<const std::uint8_t> bytes) -> Result<void> {
+            if (!run_png(png, [&] {
+                    png_write_chunk(png, reinterpret_cast<png_const_bytep>("IDAT"), bytes.data(),
+                                    bytes.size());
+                })) {
+                return state.failure.ok() ? Status::error(ErrorCode::encode_failed,
+                                                          "Could not write PNG data.", "libpng")
+                                          : state.failure;
+            }
+            return {};
+        };
+        auto written = write_parallel_png_data(source, strip_opaque_alpha,
+                                               std::clamp(options.compression_level, 0, 9), workers,
+                                               write_data, stop);
+        if (!written)
+            return written.error();
+        // Metadata was written by png_write_info. libpng has no deflater
+        // to finalize when the complete IDAT stream came from the workers.
+        if (!run_png(png, [&] {
+                png_write_chunk(png, reinterpret_cast<png_const_bytep>("IEND"), nullptr, 0);
+            }))
+            return failed();
         return receipt_for_descriptor(descriptor, format());
     }
-    Result<MappedPlane> mapped = source.map_plane(0, 0);
-    if (!mapped) {
-        return Codec::encode_raster_to_sink(source, output, options, stop);
+    for (int pass = 0; pass < passes; ++pass) {
+        for (std::uint32_t y = 0; y < descriptor.height; ++y) {
+            if (stop.stop_requested()) {
+                png_destroy_write_struct(&png, &info);
+                return cancelled_status();
+            }
+            Result<void> read = source.read_rows(y, 1, row_bytes, row, stop);
+            if (!read) {
+                png_destroy_write_struct(&png, &info);
+                return read.error();
+            }
+            if (!run_png(png, [&] { png_write_row(png, reinterpret_cast<png_bytep>(row.data())); }))
+                return failed();
+        }
     }
-    Result<SharedPixelBuffer> buffer =
-        SharedPixelBuffer::adopt(mapped.value().owner, mapped.value().pixels);
-    if (!buffer)
-        return buffer.error();
-    Result<Image> image = Image::adopt(source_frame.width, source_frame.height,
-                                       source_frame.layout.planes.front().format,
-                                       mapped.value().row_stride, std::move(buffer).value());
-    if (!image)
-        return image.error();
-    Document document;
-    document.format = descriptor.format;
-    document.canvas_width = descriptor.canvas_width;
-    document.canvas_height = descriptor.canvas_height;
-    document.loop_count = descriptor.loop_count;
-    document.metadata = descriptor.metadata;
-    document.color = descriptor.color;
-    Frame frame;
-    frame.image = std::move(image).value();
-    frame.x = source_frame.x;
-    frame.y = source_frame.y;
-    frame.duration = source_frame.duration;
-    frame.blend = source_frame.blend;
-    frame.disposal = source_frame.disposal;
-    frame.metadata = source_frame.metadata;
-    frame.color = source_frame.color;
-    frame.cursor_hotspot = source_frame.cursor_hotspot;
-    document.frames.push_back(std::move(frame));
-    return encode_to_sink(document, output, options, stop);
+    if (!run_png(png, [&] { png_write_end(png, info); }))
+        return failed();
+    png_destroy_write_struct(&png, &info);
+    if (!state.failure.ok())
+        return state.failure;
+    return receipt_for_descriptor(descriptor, format());
 }
 
 } // namespace snow::image::internal

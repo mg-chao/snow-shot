@@ -257,10 +257,10 @@ void solidCellBordersAtEveryDpi() {
     canvas.setExportBusy(true);
     for (const auto scheme : {adqt::theme::ThemeScheme::Light, adqt::theme::ThemeScheme::Dark}) {
         themes.setPreset(scheme);
-        auto seed = themes.seed();
+        auto seed = themes.config();
         seed.primary =
             scheme == adqt::theme::ThemeScheme::Light ? QColor("#c41d7f") : QColor("#13c2c2");
-        themes.setSeed(seed);
+        themes.setConfig(seed);
         const QColor stroke(QStringLiteral("#F0F0F0"));
         for (const auto type :
              {ImageStitchingPdfTemplateType::TwoImages, ImageStitchingPdfTemplateType::IdCard,

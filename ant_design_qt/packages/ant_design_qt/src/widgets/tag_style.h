@@ -59,6 +59,5 @@ struct TagStyleInput {
 
 TagVisualStyle resolveTagVisualStyle(const TagStyleInput& input,
                                      const adqt::theme::ResolvedTheme& resolvedTheme);
-TagVisualStyle resolveTagVisualStyle(const TagStyleInput& input);
 
 }  // namespace adqt::widgets::detail

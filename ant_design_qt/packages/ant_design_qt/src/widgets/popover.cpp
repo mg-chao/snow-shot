@@ -360,7 +360,8 @@ detail::PopoverVisualStyle resolvePopoverStyleSnapshot(
   input.overrides = overrides;
 
   if (!themeOwner) {
-    return detail::resolvePopoverVisualStyle(input);
+    return detail::resolvePopoverVisualStyle(
+        input, adqt::theme::makeResolvedTheme(adqt::theme::defaultThemeConfig()));
   }
 
   const adqt::theme::ResolvedTheme resolvedTheme =

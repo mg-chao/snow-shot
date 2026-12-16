@@ -114,7 +114,7 @@ class AdProgress final : public QWidget {
   // for line steps, width specifies one step's width instead.
   QSize progressSize() const;
   void setProgressSize(const QSize& value);
-  // 0 selects the natural width. Line uses logical pixels; circles use percent.
+  // Circle and dashboard stroke width in percent. Use progressSize for line height.
   qreal strokeWidth() const;
   void setStrokeWidth(qreal value);
   StrokeLinecap strokeLinecap() const;

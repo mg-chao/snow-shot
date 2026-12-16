@@ -1274,7 +1274,7 @@ InputVisualStyle AdTextEdit::resolvedStyle() const {
   input.hovered = detail::widgetHovered(this);
   input.multiline = true;
   input.baseFont = font();
-  return adqt::widgets::detail::resolveTextControlVisualStyle(
+  return adqt::widgets::detail::resolveInputVisualStyle(
       input, adqt::theme::ThemeManager::instance().resolve(this));
 }
 

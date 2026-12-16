@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Public APIs and fixtures are identical in the baseline and optimized build.
 #include "snow/image/processing.h"
-#include "snow/image/raster_conversion.h"
 #include "snow/image/service.h"
 #include "../../test-support/memorysnapshot.h"
 
@@ -77,12 +75,12 @@ void requireResult(Result<void> result) {
         throw std::runtime_error(result.error().message);
 }
 
-Image fixture(std::uint32_t width, std::uint32_t height) {
-    auto image = unwrap(MutableImage::allocate(width, height, kRgba8));
-    for (std::uint32_t y = 0; y < height; ++y) {
-        auto* row = image.pixels().data() + static_cast<std::size_t>(y) * image.row_stride();
+void fillRows(std::uint32_t width, std::uint32_t first, std::uint32_t count, std::size_t stride,
+              std::span<std::byte> pixels) {
+    for (std::uint32_t y = 0; y < count; ++y) {
+        auto* row = pixels.data() + static_cast<std::size_t>(y) * stride;
         for (std::uint32_t x = 0; x < width; ++x) {
-            const auto value = x * 1664525U + y * 1013904223U;
+            const auto value = x * 1664525U + (first + y) * 1013904223U;
             const auto offset = static_cast<std::size_t>(x) * 4;
             row[offset] = static_cast<std::byte>(value >> 3);
             row[offset + 1] = static_cast<std::byte>(value >> 11);
@@ -90,116 +88,43 @@ Image fixture(std::uint32_t width, std::uint32_t height) {
             row[offset + 3] = static_cast<std::byte>(32 + value % 224);
         }
     }
-    return std::move(image).freeze();
 }
 
-// Generate rows directly so planar scratch is measured without retaining a
-// second full-sized source raster. No file cache or codec setup enters these cases.
-class GeneratedRaster final : public RasterSource {
+// Stream extreme aspect ratios without allocating a full input raster.
+class BenchmarkRows final : public RasterSource {
   public:
-    GeneratedRaster(std::uint32_t width, std::uint32_t height, const std::string& scenario) {
-        descriptor_.canvas_width = width;
-        descriptor_.canvas_height = height;
-        RasterFrameDescriptor frame;
-        frame.width = width;
-        frame.height = height;
-        if (scenario == "yuv420-region") {
-            frame.layout.color_model = ColorModel::ycbcr;
-            frame.layout.alpha = AlphaMode::none;
-            frame.layout.chroma_subsampling = ChromaSubsampling::yuv420;
-            frame.layout.planes = {
-                {PlaneSemantic::luma, width, height, kGray8, 8},
-                {PlaneSemantic::chroma_blue, (width + 1) / 2, (height + 1) / 2, kGray8, 8},
-                {PlaneSemantic::chroma_red, (width + 1) / 2, (height + 1) / 2, kGray8, 8}};
-        } else if (scenario == "gray-region") {
-            frame.layout.color_model = ColorModel::gray;
-            frame.layout.alpha = AlphaMode::none;
-            frame.layout.planes = {{PlaneSemantic::gray, width, height, kGray8, 8}};
-        } else {
-            frame.layout.planes = {{PlaneSemantic::packed, width, height, kRgba8, 8}};
-        }
-        descriptor_.frames.push_back(std::move(frame));
-        requireResult(descriptor_.validate());
-    }
+    BenchmarkRows(std::uint32_t width, std::uint32_t height, ImageView image)
+        : descriptor_{width, height, kRgba8}, image_(image) {}
 
-    const DocumentDescriptor& descriptor() const noexcept override {
+    const RasterDescriptor& descriptor() const noexcept override {
         return descriptor_;
     }
     RasterAccess access() const noexcept override {
-        return RasterAccess::random_rows | RasterAccess::random_regions;
+        return RasterAccess::random_rows;
     }
-    Result<void> read_rows(std::uint32_t frame, std::uint32_t plane, std::uint32_t first,
-                           std::uint32_t count, std::size_t stride, std::span<std::byte> pixels,
-                           std::stop_token stop) const override {
-        const auto& layout = descriptor_.frames.at(frame).layout.planes.at(plane);
-        return read_region(frame, plane, {0, first, layout.width, count},
-                           {layout.width, count, layout.format, stride, pixels}, stop);
-    }
-    Result<void> read_region(std::uint32_t frame, std::uint32_t plane, RasterRect region,
-                             MutablePlaneView destination, std::stop_token stop) const override {
-        const auto& layout = descriptor_.frames.at(frame).layout.planes.at(plane);
-        auto valid = destination.validate();
-        if (!valid)
-            return valid;
-        const bool packed = layout.format == kRgba8;
-        for (std::uint32_t y = 0; y < region.height; ++y) {
-            if (stop.stop_requested())
-                return Status::error(ErrorCode::cancelled, "Generated raster read cancelled.");
-            auto* row =
-                destination.pixels.data() + static_cast<std::size_t>(y) * destination.row_stride;
-            for (std::uint32_t x = 0; x < region.width; ++x) {
-                const auto value = (region.x + x) * 1664525U + (region.y + y) * 1013904223U;
-                if (packed) {
-                    const auto offset = static_cast<std::size_t>(x) * 4;
-                    row[offset] = static_cast<std::byte>(value >> 3);
-                    row[offset + 1] = static_cast<std::byte>(value >> 11);
-                    row[offset + 2] = static_cast<std::byte>(value >> 19);
-                    row[offset + 3] = static_cast<std::byte>(32 + value % 224);
-                } else {
-                    row[x] = static_cast<std::byte>(plane == 0 ? (value >> 11) : 96 + value % 64);
-                }
-            }
+    Result<void> read_rows(std::uint32_t first, std::uint32_t count, std::size_t stride,
+                           std::span<std::byte> pixels, std::stop_token stop) const override {
+        if (stop.stop_requested())
+            return Status::error(ErrorCode::cancelled, "Raster read cancelled.");
+        const auto bytes = static_cast<std::size_t>(descriptor_.width) * 4;
+        if (!count || first >= descriptor_.height || count > descriptor_.height - first ||
+            stride < bytes || pixels.size() < bytes ||
+            count - 1U > (pixels.size() - bytes) / stride)
+            return Status::error(ErrorCode::invalid_argument, "Invalid benchmark row range.");
+        if (image_.pixels.empty()) {
+            fillRows(descriptor_.width, first, count, stride, pixels);
+        } else {
+            for (std::size_t row = 0; row < count; ++row)
+                std::memcpy(pixels.data() + row * stride,
+                            image_.pixels.data() + (first + row) * image_.row_stride, bytes);
         }
         return {};
     }
 
   private:
-    DocumentDescriptor descriptor_;
+    RasterDescriptor descriptor_;
+    ImageView image_;
 };
-
-Document makeFixture(const Options& options) {
-    Document document;
-    document.canvas_width = options.width;
-    document.canvas_height = options.height;
-    Frame frame;
-    if (options.scenario == "flatten-partial") {
-        frame.image = fixture(std::max(1U, options.width / 2), std::max(1U, options.height / 2));
-        frame.x = options.width / 4;
-        frame.y = options.height / 4;
-        frame.blend = FrameBlend::over;
-        frame.disposal = FrameDisposal::previous;
-    } else {
-        frame.image = fixture(options.width, options.height);
-    }
-    document.frames.push_back(std::move(frame));
-    if (options.scenario == "flatten" || options.scenario == "flatten-partial" ||
-        options.scenario == "animation-compose") {
-        // Flatten needs only the first composed frame. Full replacement and
-        // partial-first fixtures distinguish its zero-copy and bounded-frame
-        // paths from preservation, which needs a float canvas and all outputs.
-        for (std::uint32_t index = 1; index < 4; ++index) {
-            Frame partial;
-            partial.image =
-                fixture(std::max(1U, options.width / 2), std::max(1U, options.height / 2));
-            partial.x = options.width / 8 * index;
-            partial.y = options.height / 8 * index;
-            partial.blend = FrameBlend::over;
-            partial.disposal = index >= 2 ? FrameDisposal::previous : FrameDisposal::keep;
-            document.frames.push_back(std::move(partial));
-        }
-    }
-    return document;
-}
 
 Document oneImage(Image image) {
     Document result;
@@ -211,7 +136,7 @@ Document oneImage(Image image) {
     return result;
 }
 
-Document apply(const Options& options, const Document& source, const GeneratedRaster& generated,
+Document apply(const Options& options, const Document& source, const BenchmarkRows& rows,
                const Input& input, const Service& service) {
     const auto& scenario = options.scenario;
     if (scenario == "allocation") {
@@ -222,43 +147,17 @@ Document apply(const Options& options, const Document& source, const GeneratedRa
     if (scenario == "copy")
         return oneImage(
             std::move(unwrap(MutableImage::copy(source.frames.front().image.view()))).freeze());
-    if (scenario == "resize" || scenario == "palette") {
-        TransformOptions transformOptions;
-        if (scenario == "resize") {
-            ResizeOptions resize;
-            resize.width = std::max(1U, options.width / 2);
-            resize.height = std::max(1U, options.height / 2);
-            resize.linear_rgb = false;
-            resize.maximum_threads = 1;
-            transformOptions.resize = resize;
-        } else {
-            transformOptions.palette = PaletteOptions{32, 1.0F};
-        }
-        return unwrap(transform(source, transformOptions));
-    }
-    if (scenario == "resize-stream" || scenario == "resize-extreme") {
+    if (scenario == "resize" || scenario == "resize-stream" || scenario == "resize-extreme") {
+        const auto divisor = scenario == "resize" ? 2U : 4U;
         ResizeOptions resize;
-        resize.width = scenario == "resize-extreme" ? 1U : std::max(1U, options.width / 4);
-        resize.height = scenario == "resize-extreme" ? 1U : std::max(1U, options.height / 4);
+        resize.width = scenario == "resize-extreme" ? 1U : std::max(1U, options.width / divisor);
+        resize.height = scenario == "resize-extreme" ? 1U : std::max(1U, options.height / divisor);
         resize.maximum_threads = 1;
         resize.linear_rgb = false;
-        // Select the bounded source-major accumulator instead of the row ring.
-        resize.maximum_worker_cache_bytes = 1;
+        if (scenario != "resize")
+            resize.maximum_worker_cache_bytes = 1;
         auto image = unwrap(MutableImage::allocate(resize.width, resize.height, kRgba8));
-        requireResult(resize_raster_into(
-            generated, resize,
-            {image.width(), image.height(), image.format(), image.row_stride(), image.pixels()}));
-        return oneImage(std::move(image).freeze());
-    }
-    if (scenario == "flatten" || scenario == "flatten-partial")
-        return unwrap(flatten_animation(source));
-    if (scenario == "animation-compose")
-        return unwrap(transform(source, TransformOptions{}));
-    if (scenario == "gray-region" || scenario == "yuv420-region") {
-        auto image = unwrap(MutableImage::allocate(options.width, options.height, kRgba8));
-        requireResult(read_rgba8_region(
-            generated, 0, {0, 0, options.width, options.height},
-            {image.width(), image.height(), image.format(), image.row_stride(), image.pixels()}));
+        requireResult(resize_raster_into(rows, resize, image.mutable_view()));
         return oneImage(std::move(image).freeze());
     }
     if (scenario == "decode")
@@ -329,19 +228,22 @@ int main(int argc, char** argv) {
             options.width = info.canvas_width;
             options.height = info.canvas_height;
         }
-        GeneratedRaster generated(options.width, options.height, options.scenario);
         Document source;
-        if (options.scenario == "copy" || options.scenario == "resize" ||
-            options.scenario == "palette" || options.scenario == "flatten" ||
-            options.scenario == "flatten-partial" || options.scenario == "animation-compose")
-            source = makeFixture(options);
+        if (options.scenario == "copy" || options.scenario == "resize") {
+            auto image = unwrap(MutableImage::allocate(options.width, options.height, kRgba8));
+            fillRows(options.width, 0, options.height, image.row_stride(), image.pixels());
+            source = oneImage(std::move(image).freeze());
+        }
+        const BenchmarkRows rows(options.width, options.height,
+                                 options.scenario == "resize" ? source.frames.front().image.view()
+                                                              : ImageView{});
         report("fixture_baseline", options, -1, 0, 0, logicalBytes(source));
         std::vector<std::int64_t> samples;
         samples.reserve(static_cast<std::size_t>(options.count));
         for (int iteration = -options.warmup; iteration < options.count; ++iteration) {
             const auto started = Clock::now();
             {
-                const auto output = apply(options, source, generated, input, service);
+                const auto output = apply(options, source, rows, input, service);
                 touch(output);
             }
             const auto elapsed =
@@ -354,7 +256,7 @@ int main(int argc, char** argv) {
         }
         report("after_cycles_released", options, -1);
         {
-            const auto output = apply(options, source, generated, input, service);
+            const auto output = apply(options, source, rows, input, service);
             report("output_live", options, -1, 0, checksum(output), logicalBytes(output));
         }
         report("output_released", options, -1);

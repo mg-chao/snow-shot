@@ -53,7 +53,7 @@ inline QString label(const QByteArray& documentPayload) {
 inline void exercise(SnowCanvasWidget& canvas,
                      const std::function<QByteArray()>& readDocument = {}) {
     require(canvas.setCanvasTool(SnowCanvasTool::Angle), "activate angle in host canvas");
-    auto style = canvas.canvasAngleStyle();
+    auto style = canvas.canvasStyleToolbarState().angleStyle;
     style.decimalPlaces = 1;
     require(canvas.setCanvasAngleStyle(style), "set visible fine precision for angle host fixture");
     const QPointF vertex(canvas.width() * 0.5, canvas.height() * 0.5);
@@ -81,7 +81,7 @@ inline void exercise(SnowCanvasWidget& canvas,
         QApplication::processEvents();
     };
     wheel(240);
-    require(canvas.canvasAngleStyle().strokeWidth == style.strokeWidth &&
+    require(canvas.canvasStyleToolbarState().angleStyle.strokeWidth == style.strokeWidth &&
                 canvas.canvasToViewTransform() == camera && canvas.grab().toImage() != initialImage,
             "host wheel edits the angle while preserving stroke width and navigation");
     if (readDocument)

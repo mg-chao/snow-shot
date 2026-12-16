@@ -35,7 +35,7 @@ class DemoHintLabel final : public QLabel {
 
  private:
   void applyTheme() {
-    const adqt::theme::AdThemePalette& colors = resolve(this).theme.palette;
+    const adqt::theme::ThemeColors& colors = resolve(this).values;
     QPalette palette = this->palette();
     palette.setColor(QPalette::WindowText,
                      themeColorOr(colors.colorTextTertiary,

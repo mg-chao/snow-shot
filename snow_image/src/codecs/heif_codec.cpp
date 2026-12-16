@@ -1,5 +1,4 @@
 #include "codecs/heif_codec.h"
-#include "planar_raster_io.h"
 
 #include "snow/image/processing.h"
 
@@ -427,11 +426,6 @@ struct ImageDescription final {
     std::uint32_t height = 0;
     PixelFormat format = kRgba8;
     bool has_alpha = false;
-    AlphaMode alpha = AlphaMode::none;
-    int bits_per_channel = 8;
-    heif_colorspace preferred_colorspace = heif_colorspace_undefined;
-    heif_chroma preferred_chroma = heif_chroma_undefined;
-    ColorRange color_range = ColorRange::limited;
     Metadata metadata;
     ColorEncoding color;
 };
@@ -453,21 +447,10 @@ Result<ImageDescription> describe_handle(const heif_context* context,
     if (!dimensions)
         return dimensions.error();
     const int bits = heif_image_handle_get_luma_bits_per_pixel(handle);
-    description.bits_per_channel = bits;
     // Sample precision selects storage; read_color() determines SDR/HDR from the
     // color profile and HDR metadata.
     description.format = bits > 8 ? kRgba16 : kRgba8;
     description.has_alpha = heif_image_handle_has_alpha_channel(handle) != 0;
-    description.alpha = description.has_alpha ? (heif_image_handle_is_premultiplied_alpha(handle)
-                                                     ? AlphaMode::premultiplied
-                                                     : AlphaMode::straight)
-                                              : AlphaMode::none;
-    heif_error preferred = heif_image_handle_get_preferred_decoding_colorspace(
-        handle, &description.preferred_colorspace, &description.preferred_chroma);
-    if (preferred.code != heif_error_Ok) {
-        description.preferred_colorspace = heif_colorspace_undefined;
-        description.preferred_chroma = heif_chroma_undefined;
-    }
     if (options.output_format) {
         if (*options.output_format != kRgba8 && *options.output_format != kRgba16) {
             return Status::error(ErrorCode::unsupported_feature,
@@ -484,12 +467,6 @@ Result<ImageDescription> describe_handle(const heif_context* context,
     if (!color)
         return color.error();
     description.color = std::move(color).value();
-    heif_color_profile_nclx* raw_nclx = nullptr;
-    if (heif_image_handle_get_nclx_color_profile(handle, &raw_nclx).code == heif_error_Ok &&
-        raw_nclx) {
-        NclxPtr nclx(raw_nclx);
-        description.color_range = nclx->full_range_flag ? ColorRange::full : ColorRange::limited;
-    }
     return description;
 }
 
@@ -503,79 +480,6 @@ std::pair<std::uint32_t, std::uint32_t> scaled_size(std::uint32_t width, std::ui
                                   static_cast<double>(*options.maximum_extent) / height);
     return {std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::floor(width * scale))),
             std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::floor(height * scale)))};
-}
-
-Result<ChromaSubsampling> native_subsampling(heif_chroma chroma) {
-    switch (chroma) {
-    case heif_chroma_420:
-        return ChromaSubsampling::yuv420;
-    case heif_chroma_422:
-        return ChromaSubsampling::yuv422;
-    case heif_chroma_444:
-        return ChromaSubsampling::yuv444;
-    default:
-        return Status::error(ErrorCode::unsupported_feature,
-                             "HEIF preferred chroma layout is not a supported planar format.",
-                             "libheif");
-    }
-}
-
-bool native_heif_supported(const ImageDescription& description) {
-    return description.preferred_colorspace == heif_colorspace_YCbCr &&
-           (description.preferred_chroma == heif_chroma_420 ||
-            description.preferred_chroma == heif_chroma_422 ||
-            description.preferred_chroma == heif_chroma_444) &&
-           description.bits_per_channel > 0 && description.bits_per_channel <= 8 &&
-           description.alpha != AlphaMode::premultiplied;
-}
-
-Result<DocumentDescriptor> native_heif_descriptor(Format format,
-                                                  const ImageDescription& description,
-                                                  const DecodeOptions& options) {
-    if (!native_heif_supported(description))
-        return Status::error(ErrorCode::unsupported_feature,
-                             "This HEIF image has no supported native SDR layout.", "libheif");
-    Result<ChromaSubsampling> subsampling = native_subsampling(description.preferred_chroma);
-    if (!subsampling)
-        return subsampling.error();
-    const auto [width, height] = scaled_size(description.width, description.height, options);
-    const std::uint32_t horizontal = subsampling.value() == ChromaSubsampling::yuv444 ? 1U : 2U;
-    const std::uint32_t vertical = subsampling.value() == ChromaSubsampling::yuv420 ? 2U : 1U;
-    const std::uint32_t chroma_width = (width + horizontal - 1U) / horizontal;
-    const std::uint32_t chroma_height = (height + vertical - 1U) / vertical;
-    DocumentDescriptor document;
-    document.format = format;
-    document.canvas_width = width;
-    document.canvas_height = height;
-    document.metadata = description.metadata;
-    document.color = description.color;
-    RasterFrameDescriptor frame;
-    frame.width = width;
-    frame.height = height;
-    frame.metadata = description.metadata;
-    frame.color = description.color;
-    frame.layout.color_model = ColorModel::ycbcr;
-    frame.layout.alpha = description.alpha;
-    frame.layout.chroma_subsampling = subsampling.value();
-    frame.layout.color_range = description.color_range;
-    frame.layout.planes = {{PlaneSemantic::luma, width, height, kGray8, 8},
-                           {PlaneSemantic::chroma_blue, chroma_width, chroma_height, kGray8, 8},
-                           {PlaneSemantic::chroma_red, chroma_width, chroma_height, kGray8, 8}};
-    if (description.has_alpha)
-        frame.layout.planes.push_back({PlaneSemantic::alpha, width, height, kGray8, 8});
-    document.frames.push_back(std::move(frame));
-    Result<void> valid = document.validate();
-    if (!valid)
-        return valid.error();
-    return document;
-}
-
-bool matching_descriptor(const DocumentDescriptor& left, const DocumentDescriptor& right) {
-    return left.canvas_width == right.canvas_width && left.canvas_height == right.canvas_height &&
-           left.frames.size() == 1 && right.frames.size() == 1 &&
-           left.frames.front().width == right.frames.front().width &&
-           left.frames.front().height == right.frames.front().height &&
-           left.frames.front().layout == right.frames.front().layout;
 }
 
 struct StopContext final {
@@ -702,37 +606,6 @@ Result<Image> decode_handle(const heif_image_handle* handle, const ImageDescript
     const auto [width, height] = scaled_size(description.width, description.height, options);
     return copy_heif_image(decoded.value().get(), description.format, width, height, owned_bytes,
                            options.limits, stop);
-}
-
-Result<ImagePtr> decode_native_heif_image(const heif_image_handle* handle,
-                                          const ImageDescription& description,
-                                          const DecodeOptions& options, std::stop_token stop) {
-    StopContext stop_context{stop};
-    DecodeOptionsPtr decoding(heif_decoding_options_alloc());
-    if (!decoding)
-        return Status::error(ErrorCode::out_of_memory, "Could not allocate HEIF decoding options.",
-                             "libheif");
-    decoding->ignore_transformations = 0;
-    decoding->strict_decoding = 1;
-    decoding->cancel_decoding = cancel_heif_decode;
-    decoding->progress_user_data = &stop_context;
-    decoding->ignore_sequence_editlist = 1;
-    heif_image* raw = nullptr;
-    heif_error error = heif_decode_image(handle, &raw, description.preferred_colorspace,
-                                         description.preferred_chroma, decoding.get());
-    if (error.code != heif_error_Ok)
-        return heif_status(error, ErrorCode::decode_failed, "HEIF native plane decoding");
-    ImagePtr decoded(raw);
-    const auto target = scaled_size(description.width, description.height, options);
-    if (target.first != description.width || target.second != description.height) {
-        heif_image* scaled_raw = nullptr;
-        error = heif_image_scale_image(decoded.get(), &scaled_raw, static_cast<int>(target.first),
-                                       static_cast<int>(target.second), nullptr);
-        if (error.code != heif_error_Ok)
-            return heif_status(error, ErrorCode::decode_failed, "HEIF native plane scaling");
-        decoded.reset(scaled_raw);
-    }
-    return decoded;
 }
 
 Result<void> publish_packed_heif_image(const heif_image* decoded, const PixelFormat& format,
@@ -1602,18 +1475,16 @@ Result<MutableImagePtr> make_heif_image(const ImageView& view, const ColorEncodi
     return image;
 }
 
-Result<MutableImagePtr> make_heif_raster_image(const RasterSource& source,
-                                               const RasterFrameDescriptor& frame,
-                                               const ColorEncoding& color, bool include_alpha,
+Result<MutableImagePtr> make_heif_raster_image(const RasterSource& source, bool include_alpha,
                                                const EncodeOptions& options, std::stop_token stop) {
-    const PlaneDescriptor& plane = frame.layout.planes.front();
-    if (plane.format != kRgba8 ||
+    const auto& frame = source.descriptor();
+    if (frame.format != kRgba8 ||
         frame.width > static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
         frame.height > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) {
         return Status::error(ErrorCode::unsupported_feature,
                              "Native HEIF raster encoding requires RGBA8 pixels.", "libheif");
     }
-    const int depth = heif_encoding_depth(plane.format, options);
+    const int depth = heif_encoding_depth(frame.format, options);
     Result<MutableImagePtr> allocated =
         allocate_heif_rgb_image(frame.width, frame.height, depth, include_alpha);
     if (!allocated)
@@ -1639,7 +1510,7 @@ Result<MutableImagePtr> make_heif_raster_image(const RasterSource& source,
                 std::byte* output = reinterpret_cast<std::byte*>(destination) +
                                     static_cast<std::size_t>(first) * destination_stride;
                 Result<void> read = source.read_rows(
-                    0, 0, first, count, destination_stride,
+                    first, count, destination_stride,
                     {output, static_cast<std::size_t>(count - 1U) * destination_stride +
                                  destination_row_bytes},
                     stop);
@@ -1651,14 +1522,13 @@ Result<MutableImagePtr> make_heif_raster_image(const RasterSource& source,
             for (std::uint32_t y = 0; y < frame.height; ++y) {
                 if (stop.stop_requested())
                     return cancelled_status();
-                Result<void> read =
-                    source.read_rows(0, 0, y, 1, source_row_bytes, source_row, stop);
+                Result<void> read = source.read_rows(y, 1, source_row_bytes, source_row, stop);
                 if (!read)
                     return read.error();
                 std::uint8_t* output =
                     destination + static_cast<std::size_t>(y) * destination_stride;
                 Result<void> copied = copy_heif_rgb_row(source_row.data(), frame.width,
-                                                        plane.format, output, depth, include_alpha);
+                                                        frame.format, output, depth, include_alpha);
                 if (!copied)
                     return copied.error();
             }
@@ -1668,7 +1538,7 @@ Result<MutableImagePtr> make_heif_raster_image(const RasterSource& source,
                              "Could not allocate a HEIF raster input row.", "libheif");
     }
     Result<void> configured =
-        configure_heif_image(image.get(), color, include_alpha, plane.format.alpha,
+        configure_heif_image(image.get(), frame.color, include_alpha, frame.format.alpha,
                              options.format == Format::avif && options.lossless);
     if (!configured)
         return configured.error();
@@ -1788,22 +1658,6 @@ const ColorEncoding& effective_color(const Document& document, const Frame& fram
 }
 
 const Metadata& effective_metadata(const Document& document, const Frame& frame) {
-    return frame.metadata.exif.empty() && frame.metadata.xmp.empty() &&
-                   frame.metadata.blocks.empty() && frame.metadata.comment.empty()
-               ? document.metadata
-               : frame.metadata;
-}
-
-const ColorEncoding& effective_color(const DocumentDescriptor& document,
-                                     const RasterFrameDescriptor& frame) {
-    return frame.color.icc_profile.empty() && frame.color.primaries == ColorPrimaries::unknown &&
-                   frame.color.transfer == TransferFunction::unknown
-               ? document.color
-               : frame.color;
-}
-
-const Metadata& effective_metadata(const DocumentDescriptor& document,
-                                   const RasterFrameDescriptor& frame) {
     return frame.metadata.exif.empty() && frame.metadata.xmp.empty() &&
                    frame.metadata.blocks.empty() && frame.metadata.comment.empty()
                ? document.metadata
@@ -1997,19 +1851,13 @@ heif_error write_heif_chunk(heif_context*, const void* data, std::size_t size, v
 
 } // namespace
 
-CodecCapability HeifCodec::capabilities() const noexcept {
-    CodecCapability result = CodecCapability::inspect | CodecCapability::decode |
-                             CodecCapability::animation | CodecCapability::multiple_images |
-                             CodecCapability::streaming_decode | CodecCapability::metadata_decode |
-                             CodecCapability::hdr;
+bool HeifCodec::can_encode() const noexcept {
     const heif_compression_format compression =
         format_ == Format::avif ? heif_compression_AV1 : heif_compression_HEVC;
-    if (heif_have_encoder_for_format(compression))
-        result = result | CodecCapability::encode;
-    return result;
+    return heif_have_encoder_for_format(compression) != 0;
 }
 
-int HeifCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
+int HeifCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
     if (header.size() >= 12 &&
         header.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         const char* mime = heif_get_file_mime_type(
@@ -2023,7 +1871,7 @@ int HeifCodec::probe(std::span<const std::byte> header, std::string_view name_hi
         if (avif || heif)
             return 0;
     }
-    return format_from_extension(name_hint) == format_ ? 10 : 0;
+    return hint == format_ ? 10 : 0;
 }
 
 Result<DocumentInfo> HeifCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -2041,38 +1889,6 @@ Result<DocumentInfo> HeifCodec::inspect(const Input& input, const DecodeOptions&
     return inspect_collection(parsed.value(), format_, options);
 }
 
-Result<DocumentDescriptor> HeifCodec::inspect_raster(const Input& input,
-                                                     const DecodeOptions& options,
-                                                     std::stop_token stop) const {
-    if (options.raster_layout != RasterLayoutPolicy::native || options.output_format)
-        return Codec::inspect_raster(input, options, stop);
-    Result<ParsedHeif> parsed = parse_heif(input, options, stop);
-    if (!parsed)
-        return parsed.error();
-    if (heif_context_has_sequence(parsed.value().context.get()))
-        return Codec::inspect_raster(input, options, stop);
-    Result<std::vector<heif_item_id>> ids =
-        top_level_ids(parsed.value().context.get(), options.limits);
-    if (!ids)
-        return ids.error();
-    if (options.frame_index && *options.frame_index >= ids.value().size())
-        return Status::error(ErrorCode::invalid_argument,
-                             "Requested HEIF collection image index is out of range.", "libheif");
-    if (!options.frame_index && ids.value().size() != 1)
-        return Codec::inspect_raster(input, options, stop);
-    const std::size_t selected = options.frame_index ? *options.frame_index : 0;
-    Result<HandlePtr> handle = image_handle(parsed.value().context.get(), ids.value()[selected]);
-    if (!handle)
-        return handle.error();
-    Result<ImageDescription> description =
-        describe_handle(parsed.value().context.get(), handle.value().get(), options);
-    if (!description)
-        return description.error();
-    if (!native_heif_supported(description.value()))
-        return Codec::inspect_raster(input, options, stop);
-    return native_heif_descriptor(format_, description.value(), options);
-}
-
 Result<Document> HeifCodec::decode(const Input& input, const DecodeOptions& options,
                                    std::stop_token stop) const {
     Result<ParsedHeif> parsed = parse_heif(input, options, stop);
@@ -2082,77 +1898,6 @@ Result<Document> HeifCodec::decode(const Input& input, const DecodeOptions& opti
         return decode_sequence(parsed.value(), format_, options, stop);
     }
     return decode_collection(parsed.value(), format_, options, stop);
-}
-
-Result<void> HeifCodec::decode_into(const Input& input, RasterWriter& writer,
-                                    const DecodeOptions& options, std::stop_token stop) const {
-    if (options.raster_layout != RasterLayoutPolicy::native || options.output_format)
-        return Codec::decode_into(input, writer, options, stop);
-    Result<ParsedHeif> parsed = parse_heif(input, options, stop);
-    if (!parsed)
-        return parsed.error();
-    if (heif_context_has_sequence(parsed.value().context.get()))
-        return Codec::decode_into(input, writer, options, stop);
-    Result<std::vector<heif_item_id>> ids =
-        top_level_ids(parsed.value().context.get(), options.limits);
-    if (!ids)
-        return ids.error();
-    if (options.frame_index && *options.frame_index >= ids.value().size())
-        return Status::error(ErrorCode::invalid_argument,
-                             "Requested HEIF collection image index is out of range.", "libheif");
-    if (!options.frame_index && ids.value().size() != 1)
-        return Codec::decode_into(input, writer, options, stop);
-    const std::size_t selected = options.frame_index ? *options.frame_index : 0;
-    Result<HandlePtr> handle = image_handle(parsed.value().context.get(), ids.value()[selected]);
-    if (!handle)
-        return handle.error();
-    Result<ImageDescription> description =
-        describe_handle(parsed.value().context.get(), handle.value().get(), options);
-    if (!description)
-        return description.error();
-    if (!native_heif_supported(description.value()))
-        return Codec::decode_into(input, writer, options, stop);
-    Result<DocumentDescriptor> descriptor =
-        native_heif_descriptor(format_, description.value(), options);
-    if (!descriptor)
-        return descriptor.error();
-    if (!matching_descriptor(writer.descriptor(), descriptor.value()))
-        return Status::error(ErrorCode::invalid_argument,
-                             "HEIF native raster writer does not match the decoded plane layout.",
-                             "libheif");
-    Result<ImagePtr> decoded =
-        decode_native_heif_image(handle.value().get(), description.value(), options, stop);
-    if (!decoded)
-        return decoded.error();
-    if (heif_image_get_colorspace(decoded.value().get()) !=
-            description.value().preferred_colorspace ||
-        heif_image_get_chroma_format(decoded.value().get()) != description.value().preferred_chroma)
-        return Status::error(ErrorCode::decode_failed,
-                             "libheif changed the requested native plane layout.", "libheif");
-    const RasterFrameDescriptor& frame = descriptor.value().frames.front();
-    constexpr std::array channels{heif_channel_Y, heif_channel_Cb, heif_channel_Cr,
-                                  heif_channel_Alpha};
-    std::vector<ReadablePlaneView> planes;
-    planes.reserve(frame.layout.planes.size());
-    for (std::size_t index = 0; index < frame.layout.planes.size(); ++index) {
-        const PlaneDescriptor& plane = frame.layout.planes[index];
-        const heif_channel channel = channels[index];
-        const int width = heif_image_get_width(decoded.value().get(), channel);
-        const int height = heif_image_get_height(decoded.value().get(), channel);
-        const int bits = heif_image_get_bits_per_pixel_range(decoded.value().get(), channel);
-        std::size_t stride = 0;
-        const std::uint8_t* pixels =
-            heif_image_get_plane_readonly2(decoded.value().get(), channel, &stride);
-        if (!pixels || width <= 0 || height <= 0 || bits <= 0 || bits > 8 ||
-            static_cast<std::uint32_t>(width) != plane.width ||
-            static_cast<std::uint32_t>(height) != plane.height || stride < plane.width ||
-            plane.height > std::numeric_limits<std::size_t>::max() / stride)
-            return Status::error(ErrorCode::decode_failed,
-                                 "libheif returned an invalid native plane.", "libheif");
-        planes.push_back(
-            {std::span(reinterpret_cast<const std::byte*>(pixels), stride * plane.height), stride});
-    }
-    return publish_readable_plane_views(writer, 0, frame, planes, stop, true, "libheif");
 }
 
 Result<void> HeifCodec::decode_to_sink(const Input& input, PixelSink& sink,
@@ -2294,7 +2039,7 @@ Result<EncodedArtifactReceipt> HeifCodec::encode_to_sink(const Document& documen
     heif_writer writer{};
     writer.writer_api_version = 1;
     writer.write = write_heif_chunk;
-    WriterContext writer_context{output.sink.get(), stop, {}};
+    WriterContext writer_context{output.get(), stop, {}};
     const heif_error error = heif_context_write(context.get(), &writer, &writer_context);
     if (!writer_context.failure.ok())
         return writer_context.failure;
@@ -2308,12 +2053,9 @@ Result<EncodedArtifactReceipt> HeifCodec::encode_raster_to_sink(const RasterSour
                                                                 const Output& output,
                                                                 const EncodeOptions& options,
                                                                 std::stop_token stop) const {
-    const DocumentDescriptor& descriptor = source.descriptor();
-    if (raster_encode_route(descriptor, options) != RasterEncodeRoute::native)
+    const RasterDescriptor& descriptor = source.descriptor();
+    if (!options.verified_alpha_content || descriptor.format != kRgba8)
         return Codec::encode_raster_to_sink(source, output, options, stop);
-    Result<void> descriptor_status = descriptor.validate();
-    if (!descriptor_status)
-        return descriptor_status.error();
     if (stop.stop_requested())
         return cancelled_status();
 
@@ -2328,13 +2070,10 @@ Result<EncodedArtifactReceipt> HeifCodec::encode_raster_to_sink(const RasterSour
     heif_context_set_major_brand(context.get(),
                                  format_ == Format::avif ? heif_brand2_avif : heif_brand2_heic);
 
-    const RasterFrameDescriptor& frame = descriptor.frames.front();
     const bool include_alpha = *options.verified_alpha_content == AlphaContent::non_opaque;
     const bool lossless_rgb = format_ == Format::avif && options.lossless;
-    const ColorEncoding& color = effective_color(descriptor, frame);
-    const Metadata& metadata = effective_metadata(descriptor, frame);
-    Result<MutableImagePtr> image =
-        make_heif_raster_image(source, frame, color, include_alpha, options, stop);
+    const Metadata& metadata = descriptor.metadata;
+    Result<MutableImagePtr> image = make_heif_raster_image(source, include_alpha, options, stop);
     if (!image)
         return image.error();
 
@@ -2372,30 +2111,13 @@ Result<EncodedArtifactReceipt> HeifCodec::encode_raster_to_sink(const RasterSour
     heif_writer writer{};
     writer.writer_api_version = 1;
     writer.write = write_heif_chunk;
-    WriterContext writer_context{output.sink.get(), stop, {}};
+    WriterContext writer_context{output.get(), stop, {}};
     const heif_error written = heif_context_write(context.get(), &writer, &writer_context);
     if (!writer_context.failure.ok())
         return writer_context.failure;
     if (written.code != heif_error_Ok)
         return heif_status(written, ErrorCode::encode_failed, "HEIF file writing");
     return receipt_for_descriptor(descriptor, format());
-}
-
-RasterEncodeRoute
-HeifCodec::raster_encode_route(const DocumentDescriptor& descriptor,
-                               const EncodeOptions& normalized_options) const noexcept {
-    if (!normalized_options.verified_alpha_content || descriptor.kind != DocumentKind::raster ||
-        descriptor.frames.size() != 1U)
-        return RasterEncodeRoute::materialized;
-    const RasterFrameDescriptor& frame = descriptor.frames.front();
-    if (frame.x != 0 || frame.y != 0 || frame.width != descriptor.canvas_width ||
-        frame.height != descriptor.canvas_height || frame.layout.planes.size() != 1U)
-        return RasterEncodeRoute::materialized;
-    const PlaneDescriptor& plane = frame.layout.planes.front();
-    return plane.semantic == PlaneSemantic::packed && plane.width == frame.width &&
-                   plane.height == frame.height && plane.format == kRgba8
-               ? RasterEncodeRoute::native
-               : RasterEncodeRoute::materialized;
 }
 
 } // namespace snow::image::internal

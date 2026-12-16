@@ -11,15 +11,15 @@
 #include <algorithm>
 #include <limits>
 
-#include "widgets/combo_box.h"
+#include "widgets/select.h"
 #include "widgets/input_line_edit.h"
 #include "widgets/pagination.h"
 #include "widgets/pagination_style.h"
 #include "theme/theme_manager.h"
 
-using adqt::widgets::AdComboBox;
 using adqt::widgets::AdLineEdit;
 using adqt::widgets::AdPagination;
+using adqt::widgets::AdSelect;
 
 class PaginationTranslator final : public QTranslator {
  public:
@@ -261,7 +261,7 @@ void PaginationTest::userNotificationsTrackNestedChanges() {
       QCOMPARE(page, pagination.currentPage());
       QCOMPARE(size, pagination.pageSize());
     });
-    auto* changer = pagination.findChild<AdComboBox*>(QStringLiteral("paginationSizeChanger"));
+    auto* changer = pagination.findChild<AdSelect*>(QStringLiteral("paginationSizeChanger"));
     QVERIFY(changer);
     changer->setCurrentValue(20);
     QCOMPARE(selected.count(), 1);
@@ -314,10 +314,10 @@ void PaginationTest::automaticSizeChangerBoundary() {
 void PaginationTest::pageSizeChangerUsesDesktopComboBehavior() {
   AdPagination pagination;
   pagination.setTotal(100);
-  auto* changer = pagination.findChild<AdComboBox*>(QStringLiteral("paginationSizeChanger"));
+  auto* changer = pagination.findChild<AdSelect*>(QStringLiteral("paginationSizeChanger"));
   QVERIFY(changer);
   QVERIFY(!changer->searchEnabled());
-  QVERIFY(!changer->editable());
+  QVERIFY(!changer->searchEnabled());
 }
 
 void PaginationTest::publicPropertyMetadataAndTokenResolution() {
@@ -456,7 +456,7 @@ void PaginationTest::sizeChangerClampsCurrentPage() {
   pagination.setShowSizeChanger(true);
   QSignalSpy selectedSpy(&pagination, &AdPagination::pageSizeSelected);
   QSignalSpy changedSpy(&pagination, &AdPagination::changed);
-  auto* changer = pagination.findChild<AdComboBox*>(QStringLiteral("paginationSizeChanger"));
+  auto* changer = pagination.findChild<AdSelect*>(QStringLiteral("paginationSizeChanger"));
   QVERIFY(changer);
 
   changer->setCurrentValue(20);
@@ -586,7 +586,7 @@ void PaginationTest::languageChangeRefreshesPersistentText() {
   pagination.setShowQuickJumper(true);
   pagination.setShowSizeChanger(true);
   auto* quickLabel = pagination.findChild<QLabel*>(QStringLiteral("paginationQuickLabel"));
-  auto* sizeChanger = pagination.findChild<AdComboBox*>(QStringLiteral("paginationSizeChanger"));
+  auto* sizeChanger = pagination.findChild<AdSelect*>(QStringLiteral("paginationSizeChanger"));
   QVERIFY(quickLabel);
   QVERIFY(sizeChanger);
   QCOMPARE(quickLabel->text(), QStringLiteral("Go to"));
@@ -601,7 +601,7 @@ void PaginationTest::languageChangeRefreshesPersistentText() {
   const auto translatedOptions = sizeChanger->options();
   const auto page50 =
       std::find_if(translatedOptions.cbegin(), translatedOptions.cend(),
-                   [](const AdComboBox::Option& option) { return option.value.toInt() == 50; });
+                   [](const AdSelect::Option& option) { return option.value.toInt() == 50; });
   QVERIFY(page50 != translatedOptions.cend());
   QCOMPARE(page50->label, QStringLiteral("translated:50 / page"));
   QCOMPARE(pagination.accessibleName(), QStringLiteral("translated:Pagination"));

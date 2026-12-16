@@ -979,7 +979,8 @@ class AdMenuPopupShell final : public QWidget {
     const MenuVisualStyle style =
         owner_ ? owner_->resolvedVisualStyle(AdNavigationMenu::Mode::Vertical, popupColorScheme_,
                                              false)
-               : detail::resolveMenuVisualStyle({});
+               : detail::resolveMenuVisualStyle(
+                     {}, adqt::theme::makeResolvedTheme(adqt::theme::defaultThemeConfig()));
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const qreal radius = std::max<qreal>(0.0, static_cast<qreal>(style.metrics.popupBorderRadius));
@@ -1685,7 +1686,7 @@ void AdNavigationMenu::Private::updateViewProperties(QWidget* view, Mode viewMod
   const MenuVisualStyle style = q->resolvedVisualStyle(popupLevel ? Mode::Vertical : viewMode,
                                                        popupColorScheme, collapsedValue);
   const adqt::theme::ThemeScheme themeScheme =
-      adqt::theme::ThemeManager::instance().resolve(q).theme.scheme;
+      adqt::theme::ThemeManager::instance().resolve(q).values.scheme;
   const QColor backgroundColor = popupLevel ? QColor(Qt::transparent) : style.menuBackground;
   const QColor borderColor = style.borderColor;
   const int borderWidth =
@@ -2269,7 +2270,7 @@ QSize AdNavigationMenu::Private::popupContentSize(const QModelIndex& submenuInde
 QSize AdNavigationMenu::Private::rootContentSize() const {
   const MenuVisualStyle style = q->resolvedVisualStyle(mode, colorScheme, collapsed);
   const adqt::theme::ThemeScheme themeScheme =
-      adqt::theme::ThemeManager::instance().resolve(q).theme.scheme;
+      adqt::theme::ThemeManager::instance().resolve(q).values.scheme;
   const int collapsedWidth = collapsedInlineRootWidth(style);
   if (!model) {
     if (mode == Mode::Horizontal) {
@@ -3873,13 +3874,8 @@ void AdNavigationMenu::setIndentation(int value) {
   d_->indentationOverride = value;
   d_->syncAllViews();
   emit indentationChanged(d_->indentationOverride);
-  emit indentChanged(d_->indentationOverride);
   updateGeometry();
 }
-
-int AdNavigationMenu::indent() const { return indentation(); }
-
-void AdNavigationMenu::setIndent(int value) { setIndentation(value); }
 
 AdNavigationMenu::SelectionMode AdNavigationMenu::selectionMode() const {
   return d_->selectionMode;
@@ -3931,12 +3927,7 @@ void AdNavigationMenu::setSubmenuOpenDelayMs(int value) {
   }
   d_->submenuOpenDelayMs = value;
   emit submenuOpenDelayMsChanged(d_->submenuOpenDelayMs);
-  emit subMenuOpenDelayMsChanged(d_->submenuOpenDelayMs);
 }
-
-int AdNavigationMenu::subMenuOpenDelayMs() const { return submenuOpenDelayMs(); }
-
-void AdNavigationMenu::setSubMenuOpenDelayMs(int value) { setSubmenuOpenDelayMs(value); }
 
 int AdNavigationMenu::submenuCloseDelayMs() const { return d_->submenuCloseDelayMs; }
 
@@ -3947,12 +3938,7 @@ void AdNavigationMenu::setSubmenuCloseDelayMs(int value) {
   }
   d_->submenuCloseDelayMs = value;
   emit submenuCloseDelayMsChanged(d_->submenuCloseDelayMs);
-  emit subMenuCloseDelayMsChanged(d_->submenuCloseDelayMs);
 }
-
-int AdNavigationMenu::subMenuCloseDelayMs() const { return submenuCloseDelayMs(); }
-
-void AdNavigationMenu::setSubMenuCloseDelayMs(int value) { setSubmenuCloseDelayMs(value); }
 
 bool AdNavigationMenu::tooltipEnabled() const { return d_->tooltipEnabled; }
 
@@ -3982,7 +3968,7 @@ AdNavigationMenu::ResolvedColorTokens AdNavigationMenu::resolveColorTokens(
   const adqt::theme::ResolvedTheme resolvedTheme =
       adqt::theme::ThemeManager::instance().resolve(context);
   MenuStyleInput input;
-  input.colorScheme = resolvedColorScheme(colorScheme, resolvedTheme.theme.scheme);
+  input.colorScheme = resolvedColorScheme(colorScheme, resolvedTheme.values.scheme);
   return colorTokensFromStyle(detail::resolveMenuVisualStyle(input, resolvedTheme));
 }
 
@@ -3993,24 +3979,12 @@ void AdNavigationMenu::setComponentTokens(const ComponentTokens& tokens) {
   d_->syncPopupVisibility();
   if (previousIndentation != indentation()) {
     emit indentationChanged(indentation());
-    emit indentChanged(indentation());
   }
   emit componentTokensChanged();
   updateGeometry();
 }
 
-void AdNavigationMenu::resetComponentTokens() {
-  const int previousIndentation = indentation();
-  d_->componentTokens = {};
-  d_->syncAllViews();
-  d_->syncPopupVisibility();
-  if (previousIndentation != indentation()) {
-    emit indentationChanged(indentation());
-    emit indentChanged(indentation());
-  }
-  emit componentTokensChanged();
-  updateGeometry();
-}
+void AdNavigationMenu::resetComponentTokens() { setComponentTokens({}); }
 
 AdNavigationMenu::SemanticStyles AdNavigationMenu::semanticStyles() const {
   return d_->semanticStyles;
@@ -4441,7 +4415,7 @@ AdNavigationMenu::SemanticStyles AdNavigationMenu::resolvedSemanticStyles(Mode m
   ctx.model = model();
   ctx.selectionModel = selectionModel();
   ctx.mode = mode;
-  ctx.colorScheme = resolvedColorScheme(colorScheme, resolvedTheme.theme.scheme);
+  ctx.colorScheme = resolvedColorScheme(colorScheme, resolvedTheme.values.scheme);
   ctx.collapsed = collapsed;
   ctx.popupVisible = popupIsVisible();
   return d_->semanticStyleResolver ? d_->semanticStyleResolver(ctx) : d_->semanticStyles;
@@ -4453,7 +4427,7 @@ detail::MenuVisualStyle AdNavigationMenu::resolvedVisualStyle(Mode mode, ColorSc
       adqt::theme::ThemeManager::instance().resolve(this);
   MenuStyleInput input;
   input.mode = mode;
-  input.colorScheme = resolvedColorScheme(colorScheme, resolvedTheme.theme.scheme);
+  input.colorScheme = resolvedColorScheme(colorScheme, resolvedTheme.values.scheme);
   input.collapsed = collapsed;
   input.baseFont = font();
   input.componentTokens = componentTokens();

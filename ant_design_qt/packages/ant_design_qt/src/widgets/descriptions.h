@@ -144,8 +144,6 @@ class AdDescriptions final : public QWidget {
   void setBordered(bool value);
   Size descriptionSize() const;
   void setDescriptionSize(Size value);
-  // Convenience alias matching Ant Design's `size` prop terminology.
-  void setSize(Size value);
   LayoutMode layoutMode() const;
   void setLayoutMode(LayoutMode value);
   int column() const;

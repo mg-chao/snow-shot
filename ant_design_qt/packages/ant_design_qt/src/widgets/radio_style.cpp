@@ -230,16 +230,4 @@ RadioButtonVisualStyle resolveRadioButtonVisualStyle(const RadioButtonStyleInput
   return style;
 }
 
-RadioVisualStyle resolveRadioVisualStyle(const RadioStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveRadioVisualStyle(input, resolved);
-}
-
-RadioButtonVisualStyle resolveRadioButtonVisualStyle(const RadioButtonStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveRadioButtonVisualStyle(input, resolved);
-}
-
 }  // namespace adqt::widgets::detail

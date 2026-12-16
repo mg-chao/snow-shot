@@ -1,5 +1,3 @@
-#include "snow/image/resource_estimate.h"
-#include "snow/image/resource_plan.h"
 #include "snow/image/service.h"
 
 #include <tiffio.h>
@@ -243,15 +241,15 @@ class FailingSink final : public ByteSink {
     Result<void> write(std::span<const std::byte> source) override {
         if (fail_write)
             return Status::error(ErrorCode::io_error, "Injected TIFF write failure.");
-        return delegate.sink->write(source);
+        return delegate->write(source);
     }
     Result<std::uint64_t> position() const override {
-        return delegate.sink->position();
+        return delegate->position();
     }
     Result<void> seek(std::uint64_t offset) override {
         if (fail_seek)
             return Status::error(ErrorCode::io_error, "Injected TIFF seek failure.");
-        return delegate.sink->seek(offset);
+        return delegate->seek(offset);
     }
     Result<void> flush() override {
         return fail_flush ? Result<void>(Status::error(ErrorCode::io_error, "Flush failure."))
@@ -270,28 +268,18 @@ class FailingSink final : public ByteSink {
 class SourceRows final : public RasterSource {
   public:
     explicit SourceRows(Document document) : document_(std::move(document)) {
-        DocumentInfo info;
-        info.format = Format::tiff;
-        info.canvas_width = document_.canvas_width;
-        info.canvas_height = document_.canvas_height;
-        FrameInfo frame;
-        frame.width = info.canvas_width;
-        frame.height = info.canvas_height;
-        frame.native_format = document_.frames.front().image.format();
-        frame.has_alpha = true;
-        info.frames.push_back(frame);
-        descriptor_ = take(describe_document(info));
+        descriptor_ = {document_.canvas_width, document_.canvas_height,
+                       document_.frames.front().image.format()};
     }
-    const DocumentDescriptor& descriptor() const noexcept override {
+    const RasterDescriptor& descriptor() const noexcept override {
         return descriptor_;
     }
     RasterAccess access() const noexcept override {
         return RasterAccess::sequential_rows;
     }
-    Result<void> read_rows(std::uint32_t frame, std::uint32_t plane, std::uint32_t first,
-                           std::uint32_t count, std::size_t stride,
+    Result<void> read_rows(std::uint32_t first, std::uint32_t count, std::size_t stride,
                            std::span<std::byte> destination, std::stop_token) const override {
-        require(frame == 0 && plane == 0 && count == 1 && first == next_row++,
+        require(count == 1 && first == next_row++,
                 "TIFF native export must read first-frame rows sequentially.");
         const auto& image = document_.frames.front().image;
         require(stride >= image.width() * 4U && destination.size() >= image.width() * 4U,
@@ -300,7 +288,7 @@ class SourceRows final : public RasterSource {
                     image.width() * 4U);
         return {};
     }
-    DocumentDescriptor descriptor_;
+    RasterDescriptor descriptor_;
     mutable std::uint32_t next_row = 0;
     Document document_;
 };
@@ -346,8 +334,7 @@ class RowSink final : public PixelSink {
 void aliases_roundtrips_and_capabilities() {
     Service service;
     require(format_from_extension("picture.TIF") == Format::tiff &&
-                format_from_extension(".tiff") == Format::tiff &&
-                format_name(Format::tiff) == "TIFF",
+                format_from_extension(".tiff") == Format::tiff,
             "Both TIFF aliases must be case insensitive.");
     const auto* encoder = service.encoder_info(Format::tiff);
     require(encoder && has_feature(encoder->features, EncoderFeature::pixel_exact) &&
@@ -361,7 +348,7 @@ void aliases_roundtrips_and_capabilities() {
         for (const int level : {0, 6, 9}) {
             auto document = image_document(19, 18, format);
             const auto bytes = encode_document(document, level);
-            require(take(service.detect(memory_input(bytes, "wrong.jpg"))) == Format::tiff,
+            require(take(service.inspect(memory_input(bytes, "wrong.jpg"))).format == Format::tiff,
                     "TIFF magic must take precedence over a misleading extension.");
             for (const auto output : {kRgba8, kBgra8}) {
                 DecodeOptions options;
@@ -498,9 +485,6 @@ void first_page_streaming_and_receipts() {
     SourceRows source(image_document());
     EncodeOptions encode;
     encode.format = Format::tiff;
-    require(take(service.raster_encode_route(source.descriptor(), encode)) ==
-                RasterEncodeRoute::native,
-            "TIFF row sources must use native encoding.");
     auto output = std::make_shared<std::vector<std::byte>>();
     const auto receipt = take(service.encode(source, memory_output(output), encode));
     require(source.next_row == 18 && receipt.bytes_written == output->size() &&
@@ -511,7 +495,7 @@ void first_page_streaming_and_receipts() {
     auto prefixed = std::make_shared<std::vector<std::byte>>();
     auto sink = memory_output(prefixed);
     const std::array<std::byte, 3> prefix{std::byte{1}, std::byte{2}, std::byte{3}};
-    require(sink.sink->write(prefix).has_value(), "Output prefix must be written.");
+    require(sink->write(prefix).has_value(), "Output prefix must be written.");
     const auto appended = take(service.encode(image_document(), sink, encode));
     require(appended.bytes_written == prefixed->size() - prefix.size() &&
                 (*prefixed)[0] == prefix[0],
@@ -519,20 +503,6 @@ void first_page_streaming_and_receipts() {
     check_pixels(take(service.decode(memory_input(std::span(*prefixed).subspan(prefix.size()))))
                      .frames.front()
                      .image);
-
-    auto descriptor = source.descriptor();
-    auto storage = std::vector<std::byte>(
-        static_cast<std::size_t>(take(RasterBufferStore::required_bytes(descriptor))));
-    auto store = take(RasterBufferStore::create(storage, descriptor));
-    const auto& image = document.frames.front().image;
-    require(store->write_rows(0, 0, 0, image.height(), image.row_stride(), image.pixels())
-                    .has_value() &&
-                store->commit().has_value(),
-            "TIFF raster transport fixture must seal.");
-    store.reset();
-    const auto reopened = take(RasterBufferStore::open(storage));
-    require(reopened->descriptor().format == Format::tiff,
-            "TIFF format identifiers must survive raster transport serialization.");
 }
 
 std::uint32_t little_u32(const std::vector<std::byte>& bytes, std::size_t offset) {
@@ -607,7 +577,7 @@ void errors_and_resource_limits() {
     EncodeOptions encode;
     encode.format = Format::tiff;
     auto sequential = std::make_shared<SequentialSink>();
-    const auto unsupported = service.encode(image_document(), Output{sequential, {}}, encode);
+    const auto unsupported = service.encode(image_document(), sequential, encode);
     require(!unsupported && unsupported.error().code == ErrorCode::unsupported_feature &&
                 sequential->written == 0,
             "TIFF must reject sequential sinks before writing.");
@@ -616,37 +586,20 @@ void errors_and_resource_limits() {
         failed->fail_write = failure == 0;
         failed->fail_seek = failure == 1;
         failed->fail_flush = failure == 2;
-        const auto result = service.encode(image_document(), Output{failed, {}}, encode);
+        const auto result = service.encode(image_document(), failed, encode);
         require(!result && result.error().code == ErrorCode::io_error,
                 "TIFF write, seek, and flush failures must not yield success receipts.");
     }
     SourceRows oversized(image_document());
     auto& huge = oversized.descriptor_;
-    huge.canvas_width = std::numeric_limits<std::uint32_t>::max();
-    huge.canvas_height = std::numeric_limits<std::uint32_t>::max();
-    huge.frames.front().width = huge.canvas_width;
-    huge.frames.front().height = huge.canvas_height;
-    huge.frames.front().layout.planes.front().width = huge.canvas_width;
-    huge.frames.front().layout.planes.front().height = huge.canvas_height;
+    huge.width = std::numeric_limits<std::uint32_t>::max();
+    huge.height = std::numeric_limits<std::uint32_t>::max();
     auto huge_output = std::make_shared<std::vector<std::byte>>();
     const auto huge_result = service.encode(oversized, memory_output(huge_output), encode);
     require(
         !huge_result && huge_result.error().code == ErrorCode::limit_exceeded &&
             huge_output->empty() && oversized.next_row == 0,
         "TIFF classic size limits must reject overflowing row sources before allocation or reads.");
-    auto document = image_document();
-    const auto estimate = take(estimate_encode_resources(document, encode));
-    require(estimate.output_bytes >= bytes.size(), "TIFF estimates must cover the final artifact.");
-    SourceRows source(document);
-    ResourcePlanRequest request;
-    request.source = source.descriptor();
-    request.output = source.descriptor();
-    request.encode_options = encode;
-    request.raster_route = RasterEncodeRoute::native;
-    request.gpu_transform = false;
-    const auto plan = take(plan_resources(request));
-    require(plan.peak.artifact_bytes >= bytes.size(),
-            "TIFF resource plans must include container overhead.");
 }
 
 } // namespace

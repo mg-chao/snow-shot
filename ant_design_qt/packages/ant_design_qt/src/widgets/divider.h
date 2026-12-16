@@ -24,15 +24,12 @@ class AdDivider final : public QFrame {
 
   Q_PROPERTY(
       Orientation orientation READ orientation WRITE setOrientation NOTIFY orientationChanged)
-  Q_PROPERTY(Orientation type READ type WRITE setType NOTIFY typeChanged)
-  Q_PROPERTY(bool vertical READ vertical WRITE setVertical NOTIFY verticalChanged)
   Q_PROPERTY(qreal orientationMargin READ orientationMargin WRITE setOrientationMargin NOTIFY
                  orientationMarginChanged)
   Q_PROPERTY(Size dividerSize READ dividerSize WRITE setDividerSize NOTIFY sizeChanged)
   Q_PROPERTY(TitlePlacement titlePlacement READ titlePlacement WRITE setTitlePlacement NOTIFY
                  titlePlacementChanged)
   Q_PROPERTY(Variant variant READ variant WRITE setVariant NOTIFY variantChanged)
-  Q_PROPERTY(bool dashed READ dashed WRITE setDashed NOTIFY dashedChanged)
   Q_PROPERTY(bool plain READ plain WRITE setPlain NOTIFY plainChanged)
   Q_PROPERTY(QString text READ text WRITE setText NOTIFY textChanged)
   Q_PROPERTY(
@@ -56,9 +53,6 @@ class AdDivider final : public QFrame {
     Start,
     Center,
     End,
-    // Deprecated physical aliases retained for compatibility with Ant Design 5.x.
-    Left,
-    Right,
   };
   Q_ENUM(TitlePlacement)
 
@@ -127,25 +121,18 @@ class AdDivider final : public QFrame {
 
   Orientation orientation() const;
   void setOrientation(Orientation value);
-  Orientation type() const;
-  void setType(Orientation value);
-  bool vertical() const;
-  void setVertical(bool value);
 
   qreal orientationMargin() const;
   void setOrientationMargin(qreal value);
 
   Size dividerSize() const;
   void setDividerSize(Size value);
-  void setSize(Size value);
 
   TitlePlacement titlePlacement() const;
   void setTitlePlacement(TitlePlacement value);
 
   Variant variant() const;
   void setVariant(Variant value);
-  bool dashed() const;
-  void setDashed(bool value);
 
   bool plain() const;
   void setPlain(bool value);
@@ -176,13 +163,10 @@ class AdDivider final : public QFrame {
 
  signals:
   void orientationChanged(Orientation value);
-  void typeChanged(Orientation value);
-  void verticalChanged(bool value);
   void orientationMarginChanged(qreal value);
   void sizeChanged(Size value);
   void titlePlacementChanged(TitlePlacement value);
   void variantChanged(Variant value);
-  void dashedChanged(bool value);
   void plainChanged(bool value);
   void textChanged(const QString& value);
   void contentWidgetChanged(QWidget* widget);

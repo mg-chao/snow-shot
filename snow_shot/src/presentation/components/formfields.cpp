@@ -309,8 +309,7 @@ FormField::FormField(const Metadata& metadata, const Options& options, CustomBin
         if (!current.control) {
             return;
         }
-        // QWidget emits destroyed before deleting its children. Close owned popups while
-        // composite wrappers can still receive their native selectors' forwarded signals.
+        // Close owned popups before QWidget starts deleting the field's children.
         auto selectors = current.control->findChildren<AdSelect*>();
         if (auto* selector = qobject_cast<AdSelect*>(current.control)) {
             selectors.prepend(selector);
@@ -538,9 +537,6 @@ void FormField::retranslateUi() {
                 numberEditor->setPlaceholderText(placeholder);
             } else if (auto* selectEditor = qobject_cast<AdSelect*>(state.control)) {
                 selectEditor->setPlaceholder(placeholder);
-            } else if (auto* abstractSelector =
-                           qobject_cast<AdAbstractSelectWidget*>(state.control)) {
-                abstractSelector->setPlaceholder(placeholder);
             } else if (auto* pathEditor = qobject_cast<DirectoryPathInput*>(state.control)) {
                 pathEditor->setPlaceholderText(placeholder);
             }
@@ -728,13 +724,26 @@ Handle<AdTextEdit> textArea(const Metadata& metadata, const Options& options) {
     return {field, editor};
 }
 
-Handle<AdSelect> select(const Metadata& metadata, const QVector<Choice>& choices,
-                        const Options& options) {
+namespace {
+
+enum class SelectField { Single, ComboBox, Multiple };
+
+Handle<AdSelect> makeSelectField(SelectField kind, const Metadata& metadata,
+                                 const QVector<Choice>& choices, const Options& options) {
     auto* editor = new AdSelect;
-    editor->setControlSize(AdSelect::ControlSize::Middle);
-    editor->setVariant(AdSelect::Variant::Outlined);
-    editor->setSearchEnabled(options.searchEnabled);
-    editor->setSearchFilterFields({QStringLiteral("label")});
+    if (kind == SelectField::Multiple) {
+        editor->setMode(AdSelect::Mode::Multiple);
+        editor->setResponsiveMaxTagCount(true);
+    }
+    if (kind == SelectField::ComboBox) {
+        editor->setSearchEnabled(options.editable);
+        if (options.readOnly) {
+            editor->lineEdit()->setReadOnly(true);
+        }
+    } else {
+        editor->setSearchEnabled(options.searchEnabled);
+        editor->setSearchFilterFields({QStringLiteral("label")});
+    }
     editor->setAllowClear(options.allowClear);
     editor->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     if (options.popupInModal) {
@@ -763,123 +772,56 @@ Handle<AdSelect> select(const Metadata& metadata, const QVector<Choice>& choices
             return;
         }
         const QVariantList values = editor->currentValues();
-        const QVariant value = editor->currentValue();
         editor->setOptions(nativeOptions);
-        if (editor->mode() == AdSelect::Mode::Single) {
-            editor->setCurrentValue(value);
-        } else {
-            editor->setCurrentValues(values);
-        }
+        editor->setCurrentValues(values);
     });
     if (!choices.isEmpty()) {
         field->setChoices(choices);
     }
     const auto finish = commitOnFinish(field, options.commitPolicy);
-    QObject::connect(editor, &AdSelect::currentValueChanged, field, [field, editor, finish] {
-        if (editor->mode() == AdSelect::Mode::Single) {
-            field->notifyEdited();
-            finish();
-        }
-    });
+    const auto typing =
+        kind == SelectField::ComboBox && options.editable ? std::make_shared<bool>(false) : nullptr;
+    QObject::connect(editor, &AdSelect::currentValueChanged, field,
+                     [field, editor, typing, finish] {
+                         if (editor->mode() == AdSelect::Mode::Single) {
+                             field->notifyEdited();
+                             if (!typing || !*typing) {
+                                 finish();
+                             }
+                         }
+                     });
     QObject::connect(editor, &AdSelect::currentValuesChanged, field, [field, editor, finish] {
         if (editor->mode() != AdSelect::Mode::Single) {
             field->notifyEdited();
             finish();
         }
     });
-    return {field, editor};
-}
-
-Handle<AdComboBox> comboBox(const Metadata& metadata, const QVector<Choice>& choices,
-                            const Options& options) {
-    auto* editor = new AdComboBox;
-    editor->setControlSize(AdComboBox::ControlSize::Middle);
-    editor->setVariant(AdComboBox::Variant::Outlined);
-    editor->setEditable(options.editable);
-    editor->lineEdit()->setReadOnly(options.readOnly);
-    editor->setAllowClear(options.allowClear);
-    editor->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    if (options.popupInModal) {
-        editor->setPopupLayerMode(AdComboBox::PopupLayerMode::QtTool);
-    }
-    auto* field =
-        new FormField(metadata, options,
-                      {editor,
-                       editor,
-                       [editor] { return editor->currentValue(); },
-                       [editor](const QVariant& value) { editor->setCurrentValue(value); },
-                       {}},
-                      true);
-    field->setChoiceUpdater([editor](const QVector<Choice>& next) {
-        const auto nativeOptions = nativeChoices(next);
-        if (sameChoices(editor->options(), nativeOptions)) {
-            return;
-        }
-        const QVariant value = editor->currentValue();
-        editor->setOptions(nativeOptions);
-        editor->setCurrentValue(value);
-    });
-    if (!choices.isEmpty()) {
-        field->setChoices(choices);
-    }
-    auto typing = std::make_shared<bool>(false);
-    const auto finish = commitOnFinish(field, options.commitPolicy);
-    QObject::connect(editor, &AdComboBox::currentValueChanged, field, [field, typing, finish] {
-        field->notifyEdited();
-        if (!*typing) {
-            finish();
-        }
-    });
-    QObject::connect(editor->lineEdit(), &QLineEdit::textEdited, field,
-                     [editor, typing](const QString& value) {
-                         if (editor->editable()) {
+    if (typing) {
+        QObject::connect(editor->lineEdit(), &QLineEdit::textEdited, field,
+                         [editor, typing](const QString& value) {
                              const QScopedValueRollback<bool> guard(*typing, true);
                              editor->setCurrentValue(value);
-                         }
-                     });
-    QObject::connect(editor->lineEdit(), &QLineEdit::editingFinished, field, finish);
+                         });
+        QObject::connect(editor->lineEdit(), &QLineEdit::editingFinished, field, finish);
+    }
     return {field, editor};
 }
 
-Handle<AdMultiSelect> multiSelect(const Metadata& metadata, const QVector<Choice>& choices,
-                                  const Options& options) {
-    auto* editor = new AdMultiSelect;
-    editor->setControlSize(AdMultiSelect::ControlSize::Middle);
-    editor->setVariant(AdMultiSelect::Variant::Outlined);
-    editor->setSearchEnabled(options.searchEnabled);
-    editor->setSearchFilterFields({QStringLiteral("label")});
-    editor->setResponsiveMaxTagCount(true);
-    editor->setAllowClear(options.allowClear);
-    editor->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    if (options.popupInModal) {
-        editor->setPopupLayerMode(AdMultiSelect::PopupLayerMode::QtTool);
-    }
-    auto* field = new FormField(
-        metadata, options,
-        {editor,
-         editor,
-         [editor] { return QVariant(editor->selectedValues()); },
-         [editor](const QVariant& value) { editor->setSelectedValues(value.toList()); },
-         {}},
-        true);
-    field->setChoiceUpdater([editor](const QVector<Choice>& next) {
-        const auto nativeOptions = nativeChoices(next);
-        if (sameChoices(editor->options(), nativeOptions)) {
-            return;
-        }
-        const QVariantList values = editor->selectedValues();
-        editor->setOptions(nativeOptions);
-        editor->setSelectedValues(values);
-    });
-    if (!choices.isEmpty()) {
-        field->setChoices(choices);
-    }
-    QObject::connect(editor, &AdMultiSelect::selectedValuesChanged, field,
-                     [field, finish = commitOnFinish(field, options.commitPolicy)] {
-                         field->notifyEdited();
-                         finish();
-                     });
-    return {field, editor};
+} // namespace
+
+Handle<AdSelect> select(const Metadata& metadata, const QVector<Choice>& choices,
+                        const Options& options) {
+    return makeSelectField(SelectField::Single, metadata, choices, options);
+}
+
+Handle<AdSelect> comboBox(const Metadata& metadata, const QVector<Choice>& choices,
+                          const Options& options) {
+    return makeSelectField(SelectField::ComboBox, metadata, choices, options);
+}
+
+Handle<AdSelect> multiSelect(const Metadata& metadata, const QVector<Choice>& choices,
+                             const Options& options) {
+    return makeSelectField(SelectField::Multiple, metadata, choices, options);
 }
 
 Handle<AdSwitch> switchField(const Metadata& metadata, const Options& options) {

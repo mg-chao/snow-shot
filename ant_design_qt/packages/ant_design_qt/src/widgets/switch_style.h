@@ -74,7 +74,6 @@ struct SwitchGeometry {
 
 SwitchAppearance resolveSwitchAppearance(const SwitchAppearanceInput& input,
                                          const adqt::theme::ResolvedTheme& resolvedTheme);
-SwitchAppearance resolveSwitchAppearance(const SwitchAppearanceInput& input);
 
 SwitchGeometry buildSwitchGeometry(const QRectF& bounds, Qt::LayoutDirection direction,
                                    const SwitchAppearance& appearance,

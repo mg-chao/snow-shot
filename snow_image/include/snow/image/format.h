@@ -1,10 +1,7 @@
 #pragma once
 
-#include "snow/image/export.h"
-
 #include <cstdint>
 #include <limits>
-#include <span>
 #include <string_view>
 
 namespace snow::image {
@@ -99,43 +96,6 @@ struct EncoderInfo final {
     CodecCancellation cancellation = CodecCancellation::terminate_worker;
 };
 
-enum class CodecCapability : std::uint32_t {
-    none = 0,
-    inspect = 1U << 0U,
-    decode = 1U << 1U,
-    encode = 1U << 2U,
-    animation = 1U << 3U,
-    multiple_images = 1U << 4U,
-    streaming_decode = 1U << 5U,
-    metadata_decode = 1U << 6U,
-    hdr = 1U << 7U,
-    deep_data = 1U << 8U,
-    vector = 1U << 9U,
-};
-
-constexpr CodecCapability operator|(CodecCapability left, CodecCapability right) noexcept {
-    // Bitmask combinations do not require a matching named enumerator.
-    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-    return static_cast<CodecCapability>(static_cast<std::uint32_t>(left) |
-                                        static_cast<std::uint32_t>(right));
-}
-constexpr CodecCapability operator&(CodecCapability left, CodecCapability right) noexcept {
-    return static_cast<CodecCapability>(static_cast<std::uint32_t>(left) &
-                                        static_cast<std::uint32_t>(right));
-}
-constexpr bool has_capability(CodecCapability set, CodecCapability value) noexcept {
-    return (set & value) == value;
-}
-
-struct FormatCapability final {
-    Format format = Format::unknown;
-    CodecCapability capabilities = CodecCapability::none;
-    std::string_view codec_name;
-    std::span<const std::string_view> extensions;
-};
-
-SNOW_IMAGE_API std::string_view format_name(Format format) noexcept;
-SNOW_IMAGE_API Format format_from_extension(std::string_view extension) noexcept;
-SNOW_IMAGE_API std::span<const std::string_view> format_extensions(Format format) noexcept;
+Format format_from_extension(std::string_view extension) noexcept;
 
 } // namespace snow::image

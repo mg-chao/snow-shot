@@ -476,7 +476,7 @@ void themeAndActions() {
     for (const auto scheme : {adqt::theme::ThemeScheme::Light, adqt::theme::ThemeScheme::Dark}) {
         manager.setColorScheme(scheme);
         const auto resolved = manager.resolve(&f.owner);
-        const auto& a = resolved.theme.accents;
+        const auto& a = resolved.values;
         const QColor colors[] = {a.blue,     a.purple, a.cyan,   a.green,  a.magenta,
                                  a.pink,     a.red,    a.orange, a.yellow, a.volcano,
                                  a.geekblue, a.gold,   a.lime};

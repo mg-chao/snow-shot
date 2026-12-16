@@ -17,10 +17,7 @@ constexpr PixelFormat kPremultipliedRgba8{SampleType::unsigned_integer, ChannelL
 constexpr PixelFormat kPremultipliedBgra8{SampleType::unsigned_integer, ChannelLayout::bgra,
                                           AlphaMode::premultiplied, 8, true};
 bool hasCodec(Format format) {
-    const Service service;
-    return std::any_of(
-        service.formats().begin(), service.formats().end(),
-        [=](const FormatCapability& capability) { return capability.format == format; });
+    return Service{}.encoder_info(format) != nullptr;
 }
 void require(bool condition, const char* message) {
     if (!condition) {
@@ -220,12 +217,12 @@ void verifyPixelSnapshots(AnimationDecodeSession& session, const Image& native) 
         }
     }
 }
-Frame advance(AnimationDecodeSession& session) {
+Image advance(AnimationDecodeSession& session) {
     auto next = session.advance();
     require(bool(next) && next.value(), "advance animation");
-    auto frame = session.snapshot();
+    auto frame = session.snapshot_pixels(kPremultipliedRgba8);
     require(bool(frame), "snapshot animation");
-    verifyPixelSnapshots(session, frame.value().image);
+    verifyPixelSnapshots(session, frame.value());
     return std::move(frame).value();
 }
 void pixelSnapshotLifetime(const Bytes& encoded) {
@@ -254,7 +251,7 @@ void pixelSnapshotLifetime(const Bytes& encoded) {
     require(!cancelled && cancelled.error().code == ErrorCode::cancelled &&
                 session.frame_index() == 0,
             "cancelled pixel publication preserves the complete decoder frame");
-    verifyPixelSnapshots(session, first.image);
+    verifyPixelSnapshots(session, first);
     static_cast<void>(advance(session));
     require(pixel(retained.value(), 0, 0) == retainedPixel,
             "pixel-only snapshots survive mutable canvas advancement");
@@ -299,7 +296,8 @@ void basic(const Bytes& encoded, Format format) {
         session.advance({}, [&] { return ++checks >= (format == Format::webp ? 2 : 4); });
     require(!interrupted && interrupted.error().code == ErrorCode::cancelled,
             "in-progress row/decode cancellation");
-    require(!session.snapshot(), "interrupted canvas cannot be published");
+    require(!session.snapshot_pixels(kPremultipliedRgba8),
+            "interrupted canvas cannot be published");
     require(!session.snapshot_pixels(kPremultipliedBgra8),
             "interrupted canvas cannot publish pixel-only snapshots");
     require(bool(session.reset()) && bool(session.advance()), "cancelled session replay recovery");
@@ -550,10 +548,7 @@ void metadataSnapshots() {
             "pixel snapshots retain partial-alpha premultiplication");
     static_cast<void>(advance(session));
     session = AnimationDecodeSession{};
-    require(first.color.icc_profile == document.color.icc_profile &&
-                first.metadata.exif == document.metadata.exif &&
-                first.metadata.xmp == document.metadata.xmp,
-            "existing Frame snapshot still preserves independently owned source metadata");
+    require(pixel(first, 0, 0) == value, "published pixels outlive the session and its metadata");
     pixelSnapshotLifetime(encoded);
 }
 void boundsAndTruncation() {

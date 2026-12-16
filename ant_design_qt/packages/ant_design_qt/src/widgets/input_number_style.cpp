@@ -390,10 +390,4 @@ InputNumberVisualStyle resolveInputNumberVisualStyle(const InputNumberStyleInput
   return style;
 }
 
-InputNumberVisualStyle resolveInputNumberVisualStyle(const InputNumberStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveInputNumberVisualStyle(input, resolved);
-}
-
 }  // namespace adqt::widgets::detail

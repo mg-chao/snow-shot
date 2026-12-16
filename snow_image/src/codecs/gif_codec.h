@@ -9,12 +9,7 @@ class GifCodec final : public Codec {
     [[nodiscard]] Format format() const noexcept override {
         return Format::gif;
     }
-    [[nodiscard]] std::string_view name() const noexcept override {
-        return "giflib";
-    }
-    [[nodiscard]] CodecCapability capabilities() const noexcept override;
-    [[nodiscard]] int probe(std::span<const std::byte> header,
-                            std::string_view name_hint) const noexcept override;
+    [[nodiscard]] int probe(std::span<const std::byte> header, Format hint) const noexcept override;
     [[nodiscard]] Result<DocumentInfo> inspect(const Input& input, const DecodeOptions& options,
                                                std::stop_token stop) const override;
     [[nodiscard]] Result<Document> decode(const Input& input, const DecodeOptions& options,

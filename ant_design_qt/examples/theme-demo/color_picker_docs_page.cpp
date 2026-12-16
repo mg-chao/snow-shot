@@ -129,7 +129,7 @@ QString describeColor(const QColor& color) {
       .arg(color.red())
       .arg(color.green())
       .arg(color.blue())
-      .arg(formatAlpha(color.alphaF()));
+      .arg(formatAlpha(static_cast<double>(color.alphaF())));
 }
 
 QColor selectionPreviewColor(const adqt::widgets::AdColorValue& value) {
@@ -173,7 +173,7 @@ class DemoColorTrigger final : public QWidget {
     QWidget::paintEvent(event);
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    const QRectF frameRect = rect().adjusted(0.5, 0.5, -0.5, -0.5);
+    const QRectF frameRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     if (frameRect.width() <= 0.0 || frameRect.height() <= 0.0) {
       return;
     }
@@ -642,8 +642,8 @@ QWidget* ColorPickerDocsPage::buildFormatDemo() {
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(10);
 
-  auto buildRow = [this](AdColorPicker::Format format, const QString& initial,
-                         const QString& prefix) -> QWidget* {
+  auto buildRow = [](AdColorPicker::Format format, const QString& initial,
+                     const QString& prefix) -> QWidget* {
     auto* rowHost = new QWidget();
     auto* row = new QHBoxLayout(rowHost);
     row->setContentsMargins(0, 0, 0, 0);

@@ -1,6 +1,5 @@
 #pragma once
 
-#include "theme_palette.h"
 #include "theme_types.h"
 
 #include <QApplication>
@@ -22,10 +21,6 @@ class ThemeManager final : public QObject {
   void setConfig(const ThemeConfig& config);
   const ThemeConfig& config() const;
 
-  void setSeed(const ThemeSeedToken& seed);
-  const ThemeSeedToken& seed() const;
-
-  void setTheme(const AdTheme& theme);
   void setColorScheme(ThemeScheme scheme);
   void setDensity(ThemeDensity density);
   void setPreset(ThemeScheme scheme, ThemeDensity density = ThemeDensity::Comfortable);
@@ -34,18 +29,13 @@ class ThemeManager final : public QObject {
   ThemeOverride scopeOverride(const QObject* scope) const;
   void clearScopeOverride(QObject* scope);
 
-  const AdTheme& theme() const;
   const ResolvedTheme& globalResolvedTheme() const;
-  const ResolvedTheme& resolvedTheme() const;
   ResolvedTheme resolve(const QWidget* widget = nullptr,
                         const QWidget* logicalOwner = nullptr) const;
   ThemeMapToken resolveTheme(const QWidget* widget = nullptr,
                              const QWidget* logicalOwner = nullptr) const;
   qreal backgroundOpacity(const QWidget* widget = nullptr) const;
 
-  const QPalette& globalPalette() const;
-  const QPalette& palette() const;
-  const QStyle* style() const;
   quint64 themeRevision() const;
 
   void applyTo(QApplication& app);
@@ -65,7 +55,7 @@ class ThemeManager final : public QObject {
 
   explicit ThemeManager(QObject* parent = nullptr);
 
-  void refreshGlobalState(bool updateApplicationPalette);
+  void refreshGlobalState(const ThemeConfig& config);
   void applyApplicationTypography();
   void ensureApplicationStyle();
   ThemeConfig resolvedConfigFor(const QWidget* widget, const QWidget* logicalOwner = nullptr) const;
@@ -74,9 +64,7 @@ class ThemeManager final : public QObject {
   void restoreScopeState(QObject* scope, const ScopeState& state);
   void cleanupScope(QObject* scope);
 
-  ThemeConfig config_;
   ResolvedTheme resolved_;
-  QPalette palette_;
   QPointer<QApplication> app_;
   QPointer<QStyle> style_;
   QHash<QObject*, ScopeState> scopeStates_;

@@ -17,9 +17,9 @@ QColor validOr(const QColor& value, const QColor& fallback) {
 MessageVisualStyle resolveMessageVisualStyle(AdMessage::Type type, const QFont& baseFont,
                                              const AdMessage::ComponentTokens& componentTokens,
                                              const adqt::theme::ResolvedTheme& resolved) {
-  const adqt::theme::AdThemePalette& colors = resolved.theme.palette;
-  const adqt::theme::AdThemeMetrics& metrics = resolved.theme.metrics;
-  const adqt::theme::AdThemeMotion& motion = resolved.theme.motion;
+  const adqt::theme::ThemeColors& colors = resolved.values;
+  const adqt::theme::ThemeMetrics& metrics = resolved.values;
+  const adqt::theme::ThemeMotion& motion = resolved.values;
 
   MessageVisualStyle style;
   style.contentBackground = validOr(colors.colorBgElevated, QColor("#ffffff"));

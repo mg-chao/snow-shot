@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/crosshaircursor.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "../src/presentation/overlay/screenshotoverlaycursor.h"
 
@@ -61,7 +62,8 @@ void artworkAndScaling() {
 }
 
 void canvasLayers() {
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     snow_shot::presentation::configureCanvasCrosshairCursor(canvas);
     require(canvas.setCanvasTool(SnowCanvasTool::Shape), "activate a crosshair tool");
     const auto expected = snow_shot::presentation::crosshairCursor(canvas.devicePixelRatioF());

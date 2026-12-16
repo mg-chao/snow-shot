@@ -664,17 +664,11 @@ Result<void> write_loop_extension(GifFileType* file, std::uint32_t loop_count_va
 
 } // namespace
 
-CodecCapability GifCodec::capabilities() const noexcept {
-    return CodecCapability::inspect | CodecCapability::decode | CodecCapability::encode |
-           CodecCapability::animation | CodecCapability::streaming_decode |
-           CodecCapability::metadata_decode;
-}
-
-int GifCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
+int GifCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
     if (header.size() >= 6 && (std::memcmp(header.data(), "GIF87a", 6) == 0 ||
                                std::memcmp(header.data(), "GIF89a", 6) == 0))
         return 100;
-    return format_from_extension(name_hint) == Format::gif ? 10 : 0;
+    return hint == Format::gif ? 10 : 0;
 }
 
 Result<DocumentInfo> GifCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -756,7 +750,7 @@ Result<EncodedArtifactReceipt> GifCodec::encode_to_sink(const Document& document
         return Status::error(ErrorCode::invalid_argument, "GIF document or canvas is invalid.",
                              "giflib");
     }
-    GifWriteState state{output.sink.get(), {}};
+    GifWriteState state{output.get(), {}};
     int error = 0;
     GifWriteFile file(EGifOpen(&state, &gif_write, &error));
     if (!file)

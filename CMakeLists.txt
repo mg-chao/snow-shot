@@ -76,7 +76,6 @@ include(RustStaticLibrary)
 option(SNOW_APPS_BUILD_ANT_DESIGN_QT "Build the Ant Design Qt libraries." ON)
 option(SNOW_APPS_BUILD_SNOW_IMAGE "Build the Snow Image library." ON)
 option(SNOW_APPS_BUILD_DRAW_ENGINE "Build the Snow Draw Qt library." ON)
-option(SNOW_APPS_BUILD_DRAW_ENGINE_DEMO "Build the Snow Draw Qt demo." OFF)
 option(SNOW_APPS_BUILD_SNOW_SHOT "Build Snow Shot." ON)
 set(_snow_mini_default ${SNOW_APPS_BUILD_SNOW_SHOT})
 if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
@@ -162,13 +161,19 @@ elseif(SNOW_APPS_ENABLE_RELEASE_OPTIMIZATION)
 endif()
 
 # Resolve the Snow Image codec profile before any child project can configure
-# the shared snow_image target. Child-level cache writes would otherwise occur
+# the snow_image target. Child-level cache writes would otherwise occur
 # after target creation and leave the cache claiming codecs that were never
 # compiled into the library.
 if(NOT DEFINED SNOW_IMAGE_PROFILE OR SNOW_IMAGE_PROFILE STREQUAL "")
     set(SNOW_IMAGE_PROFILE "full" CACHE STRING
         "Snow Image codec profile used by the workspace." FORCE)
 endif()
+set_property(CACHE SNOW_IMAGE_PROFILE PROPERTY STRINGS full redistributable)
+if(NOT SNOW_IMAGE_PROFILE STREQUAL "full" AND
+   NOT SNOW_IMAGE_PROFILE STREQUAL "redistributable")
+    message(FATAL_ERROR "SNOW_IMAGE_PROFILE must be full or redistributable.")
+endif()
+
 set(_snow_workspace_all_image_codecs
     PNG JPEG GIF ICON XBITMAP SVG HEIF JXL EXR WEBP TIFF
 )
@@ -247,19 +252,8 @@ endif()
 if(SNOW_APPS_BUILD_SNOW_IMAGE)
     set(SNOW_IMAGE_BUILD_TESTS ${SNOW_APPS_BUILD_TESTS} CACHE BOOL
         "Build Snow Image tests." FORCE)
-    if(SNOW_APPS_RELEASE_STATIC)
-        set(SNOW_IMAGE_BUILD_SHARED OFF CACHE BOOL
-            "Build the shared Snow Image library." FORCE)
-    else()
-        set(SNOW_IMAGE_BUILD_SHARED ON CACHE BOOL
-            "Build the shared Snow Image library." FORCE)
-    endif()
-    set(SNOW_IMAGE_BUILD_STATIC ON CACHE BOOL
-        "Build the static Snow Image library." FORCE)
     set(SNOW_IMAGE_BUILD_BENCHMARKS ${SNOW_APPS_BUILD_BENCHMARKS} CACHE BOOL
         "Build Snow Image benchmarks." FORCE)
-    set(SNOW_IMAGE_ENABLE_INSTALL OFF CACHE BOOL
-        "Install Snow Image as a standalone package." FORCE)
     add_subdirectory(snow_image "${CMAKE_BINARY_DIR}/snow_image")
 endif()
 
@@ -281,8 +275,6 @@ if(SNOW_APPS_BUILD_ANT_DESIGN_QT)
 endif()
 
 if(SNOW_APPS_BUILD_DRAW_ENGINE)
-    set(SNOW_DRAW_QT_BUILD_DEMO ${SNOW_APPS_BUILD_DRAW_ENGINE_DEMO} CACHE BOOL
-        "Build the Snow Draw Qt demo." FORCE)
     set(SNOW_DRAW_QT_BUILD_TESTS ${SNOW_APPS_BUILD_TESTS} CACHE BOOL
         "Build Snow Draw Qt tests." FORCE)
     set(SNOW_DRAW_QT_BUILD_BENCHMARKS ${SNOW_APPS_BUILD_BENCHMARKS} CACHE BOOL
@@ -311,8 +303,6 @@ if(SNOW_APPS_BUILD_SNOW_SHOT)
         "Directory containing libclang.dll for Rust bindgen." FORCE)
     set(SNOW_SHOT_FFMPEG_BIN_DIR "${SNOW_FFMPEG_ROOT}/bin" CACHE PATH
         "Directory containing FFmpeg runtime DLLs." FORCE)
-    set(SNOW_DRAW_QT_BUILD_DEMO ${SNOW_APPS_BUILD_DRAW_ENGINE_DEMO} CACHE BOOL
-        "Build the nested draw engine demo." FORCE)
     set(SNOW_DRAW_QT_BUILD_TESTS ${SNOW_APPS_BUILD_TESTS} CACHE BOOL
         "Build nested draw engine tests." FORCE)
     set(SNOW_DRAW_QT_BUILD_BENCHMARKS ${SNOW_APPS_BUILD_BENCHMARKS} CACHE BOOL

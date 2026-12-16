@@ -5,8 +5,6 @@
 #include "alpha_analysis.h"
 #include "srgb_quantization.h"
 
-#include "snow/image/codec.h"
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -14,12 +12,11 @@
 #include <cstring>
 #include <limits>
 #include <new>
-#include <numeric>
+#include <optional>
 #include <mutex>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #if defined(_M_X64) || defined(__x86_64__)
@@ -87,11 +84,6 @@ Result<void> validate_processable_format(const PixelFormat& format) {
                              "Image processing does not support this channel layout.");
     }
     return {};
-}
-
-Result<void> validate_processable(const ImageView& view) {
-    Result<void> valid = view.validate();
-    return valid ? validate_processable_format(view.format) : valid;
 }
 
 Pixel read_pixel(const ImageView& view, std::uint32_t x, std::uint32_t y, bool linear_rgb) {
@@ -182,33 +174,6 @@ Pixel read_rgba8_pixel(const ImageView& view, std::uint32_t x, std::uint32_t y, 
     pixel.blue = linear_rgb ? linear_byte(source[bgra ? 0U : 2U]) : sample(bgra ? 0U : 2U);
     pixel.alpha = sample(3U);
     return pixel;
-}
-
-Result<Image> pack_rgba8(const snow::memory::PixelArray<Pixel>& pixels, std::uint32_t width,
-                         std::uint32_t height, bool linear_rgb) {
-    Result<MutableImage> allocated = MutableImage::allocate(width, height, kRgba8);
-    if (!allocated)
-        return allocated.error();
-    MutableImage image = std::move(allocated).value();
-    for (std::uint32_t y = 0; y < height; ++y) {
-        std::byte* row = image.pixels().data() + static_cast<std::size_t>(y) * image.row_stride();
-        for (std::uint32_t x = 0; x < width; ++x) {
-            Pixel pixel = pixels[static_cast<std::size_t>(y) * width + x];
-            if (linear_rgb) {
-                pixel.red = linear_to_srgb(pixel.red);
-                pixel.green = linear_to_srgb(pixel.green);
-                pixel.blue = linear_to_srgb(pixel.blue);
-            }
-            const std::size_t offset = static_cast<std::size_t>(x) * 4U;
-            row[offset] = static_cast<std::byte>(std::lround(clamp_unit(pixel.red) * 255.0F));
-            row[offset + 1U] =
-                static_cast<std::byte>(std::lround(clamp_unit(pixel.green) * 255.0F));
-            row[offset + 2U] = static_cast<std::byte>(std::lround(clamp_unit(pixel.blue) * 255.0F));
-            row[offset + 3U] =
-                static_cast<std::byte>(std::lround(clamp_unit(pixel.alpha) * 255.0F));
-        }
-    }
-    return std::move(image).freeze();
 }
 
 std::uint16_t float_to_half(float value) {
@@ -513,27 +478,14 @@ bool filter_horizontal_row(const ImageView& source, std::uint32_t source_y,
     return true;
 }
 
-Result<void>
-filter_horizontal_input_row(const ImageView* image_source, const RasterSource* raster_source,
-                            std::uint32_t source_width, const PixelFormat& source_format,
-                            std::size_t source_row_bytes, std::uint32_t source_y,
-                            const PackedWeights& horizontal, const ResizeOptions& options,
-                            bool specialized_rgba8, bool bgra8, std::span<Pixel> output,
-                            snow::memory::PixelArray<std::byte>& scratch, std::stop_token stop) {
-    if (image_source != nullptr) {
-        if (!filter_horizontal_row(*image_source, source_y, horizontal, options, specialized_rgba8,
-                                   bgra8, output, stop)) {
-            return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-        }
-        return {};
-    }
-    if (raster_source == nullptr) {
-        return Status::error(ErrorCode::internal_error, "Resize source is unavailable.");
-    }
+Result<void> filter_horizontal_input_row(
+    const RasterSource& source, std::uint32_t source_width, const PixelFormat& source_format,
+    std::size_t source_row_bytes, std::uint32_t source_y, const PackedWeights& horizontal,
+    const ResizeOptions& options, bool specialized_rgba8, bool bgra8, std::span<Pixel> output,
+    snow::memory::PixelArray<std::byte>& scratch, std::stop_token stop) {
     if (scratch.size() != source_row_bytes)
         scratch.resize(source_row_bytes);
-    Result<void> read =
-        raster_source->read_rows(0, 0, source_y, 1, source_row_bytes, scratch, stop);
+    Result<void> read = source.read_rows(source_y, 1, source_row_bytes, scratch, stop);
     if (!read)
         return read;
     const ImageView row_view{source_width, 1, source_format, source_row_bytes, scratch};
@@ -615,16 +567,12 @@ Result<ResizeTables> prepare_resize_tables(std::uint32_t source_width, std::uint
     return tables;
 }
 
-Result<void> resize_packed_into(const ImageView* image_source, const RasterSource* raster_source,
-                                std::uint32_t source_width, std::uint32_t source_height,
-                                const PixelFormat& source_format, const ResizeOptions& options,
-                                std::span<std::byte> output_pixels, std::size_t output_stride,
-                                std::stop_token stop, const ResizeTables* prepared = nullptr,
+Result<void> resize_packed_into(const RasterSource& source, std::uint32_t source_width,
+                                std::uint32_t source_height, const PixelFormat& source_format,
+                                const ResizeOptions& options, std::span<std::byte> output_pixels,
+                                std::size_t output_stride, std::stop_token stop,
+                                const ResizeTables* prepared = nullptr,
                                 std::uint32_t output_first = 0, std::uint32_t output_count = 0) {
-    if ((image_source == nullptr) == (raster_source == nullptr)) {
-        return Status::error(ErrorCode::internal_error,
-                             "Resize requires exactly one pixel source.");
-    }
     if (options.width == 0 || options.height == 0) {
         return Status::error(ErrorCode::invalid_argument, "Resize dimensions must be non-zero.");
     }
@@ -637,8 +585,7 @@ Result<void> resize_packed_into(const ImageView* image_source, const RasterSourc
     if (count > (std::uint64_t{1} << 32U)) {
         return Status::error(ErrorCode::limit_exceeded, "Resized image exceeds the pixel limit.");
     }
-    Result<void> processable = image_source != nullptr ? validate_processable(*image_source)
-                                                       : validate_processable_format(source_format);
+    Result<void> processable = validate_processable_format(source_format);
     if (!processable)
         return processable.error();
     if (source_width > static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
@@ -660,28 +607,14 @@ Result<void> resize_packed_into(const ImageView* image_source, const RasterSourc
         return Status::error(ErrorCode::invalid_argument, "Resize output storage is too small.");
     }
     if (source_width == options.width && source_height == options.height) {
-        if (image_source != nullptr) {
-            for (std::uint32_t y = 0; y < output_count; ++y) {
-                if (stop.stop_requested()) {
-                    return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-                }
-                std::memcpy(output_pixels.data() + static_cast<std::size_t>(y) * output_stride,
-                            image_source->pixels.data() +
-                                static_cast<std::size_t>(output_first + y) *
-                                    image_source->row_stride,
-                            row_bytes);
-            }
-            return {};
-        }
         constexpr std::uint32_t kRowsPerRead = 64;
         for (std::uint32_t first = 0; first < output_count; first += kRowsPerRead) {
             const std::uint32_t row_count = std::min(kRowsPerRead, output_count - first);
             const std::size_t offset = static_cast<std::size_t>(first) * output_stride;
             const std::size_t capacity =
                 static_cast<std::size_t>(row_count - 1U) * output_stride + row_bytes;
-            Result<void> read =
-                raster_source->read_rows(0, 0, output_first + first, row_count, output_stride,
-                                         output_pixels.subspan(offset, capacity), stop);
+            Result<void> read = source.read_rows(output_first + first, row_count, output_stride,
+                                                 output_pixels.subspan(offset, capacity), stop);
             if (!read)
                 return read;
         }
@@ -745,7 +678,7 @@ Result<void> resize_packed_into(const ImageView* image_source, const RasterSourc
                 if (first == last)
                     continue;
                 Result<void> filtered = filter_horizontal_input_row(
-                    image_source, raster_source, source_width, source_format,
+                    source, source_width, source_format,
                     static_cast<std::size_t>(source_width) * bytes_per_pixel.value(), source_y,
                     horizontal, options, specialized_rgba8, bgra8, horizontal_row, source_row,
                     stop);
@@ -806,8 +739,7 @@ Result<void> resize_packed_into(const ImageView* image_source, const RasterSourc
     }
 
     const std::uint32_t thread_count =
-        raster_source != nullptr &&
-                !has_access(raster_source->access(), RasterAccess::concurrent_reads)
+        !has_access(source.access(), RasterAccess::concurrent_reads)
             ? 1U
             : std::min(resize_thread_count(options, ring_bytes), output_count);
     std::stop_source failure_stop;
@@ -866,7 +798,7 @@ Result<void> resize_packed_into(const ImageView* image_source, const RasterSourc
                         source_slots.emplace(source_y, slot);
                     Pixel* horizontal_row = ring.data() + slot * options.width;
                     Result<void> filtered = filter_horizontal_input_row(
-                        image_source, raster_source, source_width, source_format,
+                        source, source_width, source_format,
                         static_cast<std::size_t>(source_width) * bytes_per_pixel.value(),
                         static_cast<std::uint32_t>(source_y), horizontal, options,
                         specialized_rgba8, bgra8, std::span<Pixel>(horizontal_row, options.width),
@@ -964,517 +896,23 @@ Result<void> resize_packed_into(const ImageView* image_source, const RasterSourc
     return {};
 }
 
-Result<void> resize_image_into(const Image& source, const ResizeOptions& options,
-                               std::span<std::byte> output_pixels, std::size_t output_stride,
-                               std::stop_token stop) {
-    const ImageView source_view = source.view();
-    return resize_packed_into(&source_view, nullptr, source.width(), source.height(),
-                              source.format(), options, output_pixels, output_stride, stop);
-}
-
-Result<Image> resize_image(const Image& source, const ResizeOptions& options,
-                           std::stop_token stop) {
-    if (options.width == 0 || options.height == 0) {
-        return Status::error(ErrorCode::invalid_argument, "Resize dimensions must be non-zero.");
-    }
-    if (source.width() == options.width && source.height() == options.height)
-        return source;
-    Result<MutableImage> allocated =
-        MutableImage::allocate(options.width, options.height, source.format());
-    if (!allocated)
-        return allocated.error();
-    MutableImage output = std::move(allocated).value();
-    Result<void> resized =
-        resize_image_into(source, options, output.pixels(), output.row_stride(), stop);
-    if (!resized)
-        return resized.error();
-    return std::move(output).freeze();
-}
-
-struct QuantizedColor final {
-    std::uint8_t red = 0;
-    std::uint8_t green = 0;
-    std::uint8_t blue = 0;
-    std::uint8_t alpha = 255;
-};
-
-int color_distance(const QuantizedColor& left, const QuantizedColor& right) {
-    const int red = static_cast<int>(left.red) - right.red;
-    const int green = static_cast<int>(left.green) - right.green;
-    const int blue = static_cast<int>(left.blue) - right.blue;
-    const int alpha = static_cast<int>(left.alpha) - right.alpha;
-    return red * red + green * green + blue * blue + alpha * alpha * 2;
-}
-
-Result<Image> reduce_palette(const Image& source, const PaletteOptions& options,
-                             std::stop_token stop) {
-    if (options.maximum_colors < 2U || options.maximum_colors > 256U ||
-        !std::isfinite(options.dithering) || options.dithering < 0.0F || options.dithering > 1.0F) {
-        return Status::error(ErrorCode::invalid_argument,
-                             "Palette colors or dithering are outside the supported range.");
-    }
-    const ImageView source_view = source.view();
-    Result<void> processable = validate_processable(source_view);
-    if (!processable)
-        return processable.error();
-    std::array<std::uint32_t, 32768> histogram{};
-    bool has_transparent = false;
-    for (std::uint32_t y = 0; y < source_view.height; ++y) {
-        if (stop.stop_requested()) {
-            return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-        }
-        for (std::uint32_t x = 0; x < source_view.width; ++x) {
-            const Pixel pixel = read_pixel(source_view, x, y, false);
-            const auto red = static_cast<std::uint32_t>(std::lround(clamp_unit(pixel.red) * 31.0F));
-            const auto green =
-                static_cast<std::uint32_t>(std::lround(clamp_unit(pixel.green) * 31.0F));
-            const auto blue =
-                static_cast<std::uint32_t>(std::lround(clamp_unit(pixel.blue) * 31.0F));
-            ++histogram[(red << 10U) | (green << 5U) | blue];
-            has_transparent = has_transparent || pixel.alpha < 0.5F;
-        }
-    }
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> bins;
-    for (std::uint32_t index = 0; index < histogram.size(); ++index) {
-        if (histogram[index] != 0U)
-            bins.emplace_back(index, histogram[index]);
-    }
-    if (bins.empty())
-        return source;
-
-    struct Box final {
-        std::vector<std::size_t> entries;
-    };
-    std::vector<Box> boxes(1);
-    boxes.front().entries.resize(bins.size());
-    std::iota(boxes.front().entries.begin(), boxes.front().entries.end(), 0U);
-    auto component = [&](std::size_t entry, int channel) {
-        const std::uint32_t code = bins[entry].first;
-        return channel == 0   ? static_cast<int>((code >> 10U) & 31U)
-               : channel == 1 ? static_cast<int>((code >> 5U) & 31U)
-                              : static_cast<int>(code & 31U);
-    };
-    while (boxes.size() < options.maximum_colors) {
-        std::size_t selected = boxes.size();
-        int selected_range = -1;
-        int selected_channel = 0;
-        for (std::size_t index = 0; index < boxes.size(); ++index) {
-            if (boxes[index].entries.size() < 2U)
-                continue;
-            for (int channel = 0; channel < 3; ++channel) {
-                int minimum = 31;
-                int maximum = 0;
-                for (std::size_t entry : boxes[index].entries) {
-                    minimum = std::min(minimum, component(entry, channel));
-                    maximum = std::max(maximum, component(entry, channel));
-                }
-                if (maximum - minimum > selected_range) {
-                    selected = index;
-                    selected_range = maximum - minimum;
-                    selected_channel = channel;
-                }
-            }
-        }
-        if (selected == boxes.size())
-            break;
-        auto& entries = boxes[selected].entries;
-        std::stable_sort(entries.begin(), entries.end(), [&](std::size_t left, std::size_t right) {
-            return component(left, selected_channel) < component(right, selected_channel);
-        });
-        std::uint64_t total = 0;
-        for (std::size_t entry : entries)
-            total += bins[entry].second;
-        std::uint64_t accumulated = 0;
-        std::size_t split = 1;
-        for (; split < entries.size(); ++split) {
-            accumulated += bins[entries[split - 1U]].second;
-            if (accumulated * 2U >= total)
-                break;
-        }
-        split = std::min(split, entries.size() - 1U);
-        Box second;
-        second.entries.assign(entries.begin() + static_cast<std::ptrdiff_t>(split), entries.end());
-        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(split), entries.end());
-        boxes.push_back(std::move(second));
-    }
-
-    std::vector<QuantizedColor> palette;
-    palette.reserve(boxes.size());
-    for (const Box& box : boxes) {
-        std::uint64_t red = 0, green = 0, blue = 0, count = 0;
-        for (std::size_t entry : box.entries) {
-            const std::uint32_t code = bins[entry].first;
-            const std::uint64_t weight = bins[entry].second;
-            red += ((code >> 10U) & 31U) * 255U * weight / 31U;
-            green += ((code >> 5U) & 31U) * 255U * weight / 31U;
-            blue += (code & 31U) * 255U * weight / 31U;
-            count += weight;
-        }
-        palette.push_back({static_cast<std::uint8_t>(red / count),
-                           static_cast<std::uint8_t>(green / count),
-                           static_cast<std::uint8_t>(blue / count), 255U});
-    }
-    if (has_transparent) {
-        if (palette.size() == options.maximum_colors)
-            palette.back() = {0, 0, 0, 0};
-        else
-            palette.push_back({0, 0, 0, 0});
-    }
-
-    const std::uint32_t width = source.width();
-    const std::uint32_t height = source.height();
-    Result<MutableImage> allocated = MutableImage::allocate(width, height, kRgba8);
-    if (!allocated)
-        return allocated.error();
-    MutableImage output = std::move(allocated).value();
-    snow::memory::PixelArray<std::array<float, 4>> next_error(width + 2U);
-    snow::memory::PixelArray<std::array<float, 4>> current_error(width + 2U);
-    for (std::uint32_t y = 0; y < height; ++y) {
-        if (stop.stop_requested()) {
-            return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-        }
-        std::fill(next_error.begin(), next_error.end(), std::array<float, 4>{});
-        const bool reverse = (y & 1U) != 0U;
-        std::byte* output_row =
-            output.pixels().data() + static_cast<std::size_t>(y) * output.row_stride();
-        for (std::uint32_t iteration = 0; iteration < width; ++iteration) {
-            const std::uint32_t x = reverse ? width - 1U - iteration : iteration;
-            Pixel value = read_pixel(source_view, x, y, false);
-            const auto& error = current_error[x + 1U];
-            value.red = clamp_unit(value.red + error[0] * options.dithering);
-            value.green = clamp_unit(value.green + error[1] * options.dithering);
-            value.blue = clamp_unit(value.blue + error[2] * options.dithering);
-            value.alpha = clamp_unit(value.alpha + error[3] * options.dithering);
-            QuantizedColor desired{static_cast<std::uint8_t>(std::lround(value.red * 255.0F)),
-                                   static_cast<std::uint8_t>(std::lround(value.green * 255.0F)),
-                                   static_cast<std::uint8_t>(std::lround(value.blue * 255.0F)),
-                                   static_cast<std::uint8_t>(std::lround(value.alpha * 255.0F))};
-            const auto nearest = std::min_element(
-                palette.cbegin(), palette.cend(), [&](const auto& left, const auto& right) {
-                    return color_distance(desired, left) < color_distance(desired, right);
-                });
-            Pixel quantized{normalized_byte(nearest->red), normalized_byte(nearest->green),
-                            normalized_byte(nearest->blue), normalized_byte(nearest->alpha)};
-            write_pixel(output_row + static_cast<std::size_t>(x) * 4U, quantized, kRgba8, false);
-            const std::array<float, 4> quantization_error{
-                value.red - quantized.red, value.green - quantized.green,
-                value.blue - quantized.blue, value.alpha - quantized.alpha};
-            const int direction = reverse ? -1 : 1;
-            auto diffuse = [&](snow::memory::PixelArray<std::array<float, 4>>& row, int position,
-                               float factor) {
-                if (position < 0 || position >= static_cast<int>(row.size()))
-                    return;
-                for (std::size_t channel = 0; channel < 4U; ++channel) {
-                    row[static_cast<std::size_t>(position)][channel] +=
-                        quantization_error[channel] * factor;
-                }
-            };
-            diffuse(current_error, static_cast<int>(x + 1U) + direction, 7.0F / 16.0F);
-            diffuse(next_error, static_cast<int>(x + 1U) - direction, 3.0F / 16.0F);
-            diffuse(next_error, static_cast<int>(x + 1U), 5.0F / 16.0F);
-            diffuse(next_error, static_cast<int>(x + 1U) + direction, 1.0F / 16.0F);
-        }
-        current_error.swap(next_error);
-    }
-    return std::move(output).freeze();
-}
-
-Pixel over(Pixel source, Pixel destination) {
-    const float alpha = source.alpha + destination.alpha * (1.0F - source.alpha);
-    if (alpha <= 0.000001F)
-        return {};
-    return {
-        (source.red * source.alpha + destination.red * destination.alpha * (1.0F - source.alpha)) /
-            alpha,
-        (source.green * source.alpha +
-         destination.green * destination.alpha * (1.0F - source.alpha)) /
-            alpha,
-        (source.blue * source.alpha +
-         destination.blue * destination.alpha * (1.0F - source.alpha)) /
-            alpha,
-        alpha};
-}
-
-struct FrameComposition {
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    snow::memory::PixelArray<Pixel> previous;
-};
-
-Result<FrameComposition> blend_frame(snow::memory::PixelArray<Pixel>& canvas, std::uint32_t width,
-                                     std::uint32_t height, const Frame& frame, bool another_frame,
-                                     std::stop_token stop) {
-    const ImageView source = frame.image.view();
-    Result<void> valid = validate_processable(source);
-    if (!valid)
-        return valid.error();
-    FrameComposition region;
-    region.width = frame.x < width ? std::min(source.width, width - frame.x) : 0U;
-    region.height =
-        region.width != 0 && frame.y < height ? std::min(source.height, height - frame.y) : 0U;
-    if (frame.disposal == FrameDisposal::previous && another_frame) {
-        // Only the clipped frame rectangle is modified. Preserve its pixels
-        // without initializing or retaining another full float canvas.
-        region.previous.reserve(static_cast<std::size_t>(region.width) * region.height);
-        for (std::uint32_t y = 0; y < region.height; ++y) {
-            if (stop.stop_requested())
-                return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-            const Pixel* row =
-                canvas.data() + static_cast<std::size_t>(frame.y + y) * width + frame.x;
-            region.previous.insert(region.previous.end(), row, row + region.width);
-        }
-    }
-    const bool rgba8 = source.format == kRgba8;
-    const bool bgra8 = source.format == kBgra8;
-    const bool replace = frame.blend == FrameBlend::source;
-    // Keep conversion and alpha blending in separate loops. Their vectorizable
-    // pixel traffic stays in a small reusable chunk instead of a full float plane.
-    constexpr std::uint32_t kPixelChunk = 4096;
-    snow::memory::PixelArray<Pixel> converted;
-    if (!replace)
-        converted.resize(std::min(region.width, kPixelChunk));
-    for (std::uint32_t y = 0; y < region.height; ++y) {
-        if (stop.stop_requested())
-            return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-        Pixel* row = canvas.data() + static_cast<std::size_t>(frame.y + y) * width + frame.x;
-        if (replace) {
-            for (std::uint32_t x = 0; x < region.width; ++x)
-                row[x] = rgba8 || bgra8 ? read_rgba8_pixel(source, x, y, bgra8, false)
-                                        : read_pixel(source, x, y, false);
-        } else {
-            for (std::uint32_t first = 0; first < region.width;) {
-                const std::uint32_t count = std::min(kPixelChunk, region.width - first);
-                for (std::uint32_t x = 0; x < count; ++x)
-                    converted[x] = rgba8 || bgra8
-                                       ? read_rgba8_pixel(source, first + x, y, bgra8, false)
-                                       : read_pixel(source, first + x, y, false);
-                for (std::uint32_t x = 0; x < count; ++x)
-                    row[first + x] = over(converted[x], row[first + x]);
-                first += count;
-            }
-        }
-    }
-    return region;
-}
-
-void dispose_frame(snow::memory::PixelArray<Pixel>& canvas, std::uint32_t width, const Frame& frame,
-                   const FrameComposition& region) {
-    for (std::uint32_t y = 0; y < region.height; ++y) {
-        Pixel* row = canvas.data() + static_cast<std::size_t>(frame.y + y) * width + frame.x;
-        if (frame.disposal == FrameDisposal::background)
-            std::fill_n(row, region.width, Pixel{});
-        else if (!region.previous.empty())
-            std::copy_n(region.previous.data() + static_cast<std::size_t>(y) * region.width,
-                        region.width, row);
-    }
-}
-
-Result<Document>
-compose_frames(const Document& document, std::stop_token stop,
-               std::size_t maximum_frames = std::numeric_limits<std::size_t>::max()) {
-    if (document.frames.empty()) {
-        return Status::error(ErrorCode::invalid_argument, "Document has no raster frames.");
-    }
-    const std::uint32_t width = document.canvas_width;
-    const std::uint32_t height = document.canvas_height;
-    if (width == 0 || height == 0) {
-        return Status::error(ErrorCode::invalid_argument, "Document canvas is empty.");
-    }
-    if (stop.stop_requested()) {
-        return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-    }
-    const std::size_t frame_count = std::min(maximum_frames, document.frames.size());
-    const Frame& first = document.frames.front();
-    // A full source replacement is already the composed first frame. Immutable
-    // pixel ownership can cross this boundary without a float canvas or a copy.
-    if (frame_count == 1 && first.x == 0 && first.y == 0 && first.image.width() == width &&
-        first.image.height() == height && first.blend == FrameBlend::source &&
-        first.image.format() == kRgba8 &&
-        first.image.row_stride() == static_cast<std::size_t>(width) * 4U &&
-        first.image.pixels().size() == first.image.row_stride() * height) {
-        Result<void> valid = first.image.view().validate();
-        if (!valid)
-            return valid.error();
-        Document result = document;
-        result.frames.resize(1);
-        result.frames.front().disposal = FrameDisposal::keep;
-        return result;
-    }
-    snow::memory::PixelArray<Pixel> canvas(static_cast<std::size_t>(width) * height);
-    Document result = document;
-    result.frames.clear();
-    for (const Frame& frame : document.frames) {
-        if (stop.stop_requested()) {
-            return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-        }
-        const bool another_frame = result.frames.size() + 1U < frame_count;
-        Result<FrameComposition> region =
-            blend_frame(canvas, width, height, frame, another_frame, stop);
-        if (!region)
-            return region.error();
-        Result<Image> packed = pack_rgba8(canvas, width, height, false);
-        if (!packed)
-            return packed.error();
-        Frame composed = frame;
-        composed.image = std::move(packed).value();
-        composed.x = 0;
-        composed.y = 0;
-        composed.blend = FrameBlend::source;
-        composed.disposal = FrameDisposal::keep;
-        result.frames.push_back(std::move(composed));
-        if (result.frames.size() >= maximum_frames)
-            break;
-        if (another_frame)
-            dispose_frame(canvas, width, frame, region.value());
-    }
-    return result;
-}
-
-Pixel convert_primaries_to_srgb(Pixel pixel, ColorPrimaries primaries) {
-    const float red = pixel.red;
-    const float green = pixel.green;
-    const float blue = pixel.blue;
-    if (primaries == ColorPrimaries::display_p3) {
-        pixel.red = 1.224745F * red - 0.224904F * green - 0.000000F * blue;
-        pixel.green = -0.042058F * red + 1.042081F * green + 0.000000F * blue;
-        pixel.blue = -0.019642F * red - 0.078655F * green + 1.098537F * blue;
-    } else if (primaries == ColorPrimaries::rec2020) {
-        pixel.red = 1.660491F * red - 0.587641F * green - 0.072850F * blue;
-        pixel.green = -0.124550F * red + 1.132900F * green - 0.008349F * blue;
-        pixel.blue = -0.018151F * red - 0.100579F * green + 1.118730F * blue;
-    } else if (primaries == ColorPrimaries::adobe_rgb) {
-        pixel.red = 1.398283F * red - 0.398283F * green;
-        pixel.green = -0.000010F * red + 1.000010F * green;
-        pixel.blue = -0.042939F * red - 0.072945F * green + 1.115884F * blue;
-    }
-    return pixel;
-}
-
-float aces_fitted(float value) {
-    constexpr float a = 2.51F;
-    constexpr float b = 0.03F;
-    constexpr float c = 2.43F;
-    constexpr float d = 0.59F;
-    constexpr float e = 0.14F;
-    value = std::max(0.0F, value);
-    return clamp_unit((value * (a * value + b)) / (value * (c * value + d) + e));
-}
-
-float pq_encode(float linear_sc_rgb) {
-    constexpr float m1 = 2610.0F / 16384.0F;
-    constexpr float m2 = 2523.0F / 32.0F;
-    constexpr float c1 = 3424.0F / 4096.0F;
-    constexpr float c2 = 2413.0F / 128.0F;
-    constexpr float c3 = 2392.0F / 128.0F;
-    const float normalized = std::max(0.0F, linear_sc_rgb) * (80.0F / 10000.0F);
-    const float powered = std::pow(normalized, m1);
-    return std::pow((c1 + c2 * powered) / (1.0F + c3 * powered), m2);
-}
-
-Pixel linear_srgb_to_rec2020_pq(Pixel pixel) {
-    const float red = pixel.red;
-    const float green = pixel.green;
-    const float blue = pixel.blue;
-    pixel.red = pq_encode(0.627404F * red + 0.329283F * green + 0.043313F * blue);
-    pixel.green = pq_encode(0.069097F * red + 0.919540F * green + 0.011362F * blue);
-    pixel.blue = pq_encode(0.016391F * red + 0.088013F * green + 0.895595F * blue);
-    return pixel;
-}
-
-bool frames_are_full_canvas_replacements(const Document& document) {
-    return !document.frames.empty() &&
-           std::all_of(document.frames.begin(), document.frames.end(), [&](const Frame& frame) {
-               return frame.x == 0 && frame.y == 0 &&
-                      frame.image.width() == document.canvas_width &&
-                      frame.image.height() == document.canvas_height &&
-                      frame.blend == FrameBlend::source;
-           });
-}
-
-Result<Document> transform_document(const Document& document, const TransformOptions& options,
-                                    std::stop_token stop) {
-    if (document.frames.empty()) {
-        return Status::error(ErrorCode::invalid_argument, "Document has no raster frames.");
-    }
-    if (stop.stop_requested()) {
-        return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-    }
-    const bool first_frame = options.animation_policy == AnimationPolicy::first_frame;
-    Document result;
-    if (frames_are_full_canvas_replacements(document)) {
-        result = document;
-        if (first_frame)
-            result.frames.resize(1);
-    } else {
-        Result<Document> composed =
-            compose_frames(document, stop, first_frame ? 1U : document.frames.size());
-        if (!composed)
-            return composed.error();
-        result = std::move(composed).value();
-    }
-    for (Frame& frame : result.frames) {
-        if (options.resize) {
-            Result<Image> resized = resize_image(frame.image, *options.resize, stop);
-            if (!resized)
-                return resized.error();
-            frame.image = std::move(resized).value();
-        }
-        if (options.palette) {
-            Result<Image> reduced = reduce_palette(frame.image, *options.palette, stop);
-            if (!reduced)
-                return reduced.error();
-            frame.image = std::move(reduced).value();
-        }
-    }
-    if (options.resize) {
-        result.canvas_width = options.resize->width;
-        result.canvas_height = options.resize->height;
-    }
-    if (first_frame) {
-        result.loop_count = 1;
-        result.frames.front().duration = {};
-    }
-    result.vector.reset();
-    return result;
-}
-
 } // namespace
 
 Result<void> resize_raster_into(const RasterSource& source, const ResizeOptions& options,
-                                MutablePlaneView destination, std::stop_token stop) {
+                                MutableImageView destination, std::stop_token stop) {
     try {
         Result<void> descriptor_status = source.descriptor().validate();
         if (!descriptor_status)
             return descriptor_status;
-        Result<void> destination_status = destination.validate();
-        if (!destination_status)
-            return destination_status;
-
-        const DocumentDescriptor& document = source.descriptor();
-        if (document.kind != DocumentKind::raster || document.frames.size() != 1U) {
-            return Status::error(ErrorCode::unsupported_feature,
-                                 "Resize requires exactly one raster frame.");
-        }
-        const RasterFrameDescriptor& frame = document.frames.front();
-        if (frame.x != 0 || frame.y != 0 || frame.width != document.canvas_width ||
-            frame.height != document.canvas_height || frame.layout.planes.size() != 1U) {
-            return Status::error(ErrorCode::unsupported_feature,
-                                 "Resize requires one full-canvas packed plane.");
-        }
-        const PlaneDescriptor& plane = frame.layout.planes.front();
-        if (plane.semantic != PlaneSemantic::packed || plane.width != frame.width ||
-            plane.height != frame.height) {
-            return Status::error(ErrorCode::unsupported_feature,
-                                 "Resize requires one full-canvas packed plane.");
-        }
+        const auto& frame = source.descriptor();
         if (destination.width != options.width || destination.height != options.height ||
-            destination.format != plane.format) {
+            destination.format != frame.format) {
             return Status::error(
                 ErrorCode::invalid_argument,
                 "Resize destination dimensions and format must match the requested output.");
         }
-        return resize_packed_into(nullptr, &source, frame.width, frame.height, plane.format,
-                                  options, destination.pixels, destination.row_stride, stop);
+        return resize_packed_into(source, frame.width, frame.height, frame.format, options,
+                                  destination.pixels, destination.row_stride, stop);
     } catch (const std::bad_alloc&) {
         return Status::error(ErrorCode::out_of_memory, "Raster resize ran out of memory.");
     } catch (...) {
@@ -1489,41 +927,36 @@ class PreparedResizeRaster final : public RasterSource {
                          ResizeTables tables)
         : source_(std::move(source)), options_(options), tables_(std::move(tables)),
           descriptor_(source_->descriptor()) {
-        auto& frame = descriptor_.frames.front();
-        descriptor_.canvas_width = frame.width = options_.width;
-        descriptor_.canvas_height = frame.height = options_.height;
-        frame.layout.planes.front().width = options_.width;
-        frame.layout.planes.front().height = options_.height;
+        descriptor_.width = options_.width;
+        descriptor_.height = options_.height;
     }
 
-    const DocumentDescriptor& descriptor() const noexcept override {
+    const RasterDescriptor& descriptor() const noexcept override {
         return descriptor_;
     }
     RasterAccess access() const noexcept override {
-        const auto reads = RasterAccess::random_rows | RasterAccess::random_regions;
+        const auto reads = RasterAccess::random_rows;
         return has_access(source_->access(), RasterAccess::concurrent_reads)
                    ? reads | RasterAccess::concurrent_reads
                    : reads;
     }
-    Result<void> read_rows(std::uint32_t frame, std::uint32_t plane, std::uint32_t first,
-                           std::uint32_t count, std::size_t stride,
+    Result<void> read_rows(std::uint32_t first, std::uint32_t count, std::size_t stride,
                            std::span<std::byte> destination, std::stop_token stop) const override {
-        if (frame != 0 || plane != 0 || count == 0 || first >= options_.height ||
-            count > options_.height - first)
+        if (count == 0 || first >= options_.height || count > options_.height - first)
             return Status::error(ErrorCode::invalid_argument,
                                  "Resize output row range is invalid.");
         if (stop.stop_requested())
             return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-        const auto& input = source_->descriptor().frames.front().layout.planes.front();
-        return resize_packed_into(nullptr, source_.get(), input.width, input.height, input.format,
-                                  options_, destination, stride, stop, &tables_, first, count);
+        const auto& input = source_->descriptor();
+        return resize_packed_into(*source_, input.width, input.height, input.format, options_,
+                                  destination, stride, stop, &tables_, first, count);
     }
 
   private:
     std::shared_ptr<const RasterSource> source_;
     ResizeOptions options_;
     ResizeTables tables_;
-    DocumentDescriptor descriptor_;
+    RasterDescriptor descriptor_;
 };
 } // namespace
 
@@ -1536,22 +969,11 @@ prepare_resized_raster(std::shared_ptr<const RasterSource> source, const ResizeO
         auto valid = source->descriptor().validate();
         if (!valid)
             return valid.error();
-        const auto& document = source->descriptor();
-        if (document.kind != DocumentKind::raster || document.frames.size() != 1U)
+        const auto& frame = source->descriptor();
+        if (!has_access(source->access(), RasterAccess::random_rows))
             return Status::error(ErrorCode::unsupported_feature,
-                                 "Resize requires exactly one raster frame.");
-        const auto& frame = document.frames.front();
-        if (frame.x != 0 || frame.y != 0 || frame.width != document.canvas_width ||
-            frame.height != document.canvas_height || frame.layout.planes.size() != 1U)
-            return Status::error(ErrorCode::unsupported_feature,
-                                 "Resize requires one full-canvas packed plane.");
-        const auto& plane = frame.layout.planes.front();
-        if (plane.semantic != PlaneSemantic::packed || plane.width != frame.width ||
-            plane.height != frame.height ||
-            !has_access(source->access(), RasterAccess::random_rows))
-            return Status::error(ErrorCode::unsupported_feature,
-                                 "Prepared resize requires one packed plane with random rows.");
-        valid = validate_processable_format(plane.format);
+                                 "Prepared resize requires random row access.");
+        valid = validate_processable_format(frame.format);
         if (!valid)
             return valid.error();
         if (options.width == 0 || options.height == 0 ||
@@ -1574,209 +996,6 @@ prepare_resized_raster(std::shared_ptr<const RasterSource> source, const ResizeO
     } catch (...) {
         return Status::error(ErrorCode::internal_error, "Resize preparation failed unexpectedly.");
     }
-}
-
-Result<Document> transform(const Document& document, const TransformOptions& options,
-                           std::stop_token stop) {
-    try {
-        return transform_document(document, options, stop);
-    } catch (const std::bad_alloc&) {
-        return Status::error(ErrorCode::out_of_memory, "Image processing ran out of memory.");
-    } catch (...) {
-        return Status::error(ErrorCode::internal_error, "Image processing failed unexpectedly.");
-    }
-}
-
-Result<void> transform_to_sink(const Document& document, const TransformOptions& options,
-                               PixelSink& sink, std::stop_token stop) {
-    try {
-        if (!document.frames.empty() && !options.palette &&
-            frames_are_full_canvas_replacements(document)) {
-            const bool first_frame = options.animation_policy == AnimationPolicy::first_frame;
-            const std::size_t frame_count = first_frame ? 1U : document.frames.size();
-            DocumentInfo info;
-            info.format = document.format;
-            info.canvas_width = options.resize ? options.resize->width : document.canvas_width;
-            info.canvas_height = options.resize ? options.resize->height : document.canvas_height;
-            if (info.canvas_width == 0 || info.canvas_height == 0) {
-                return Status::error(ErrorCode::invalid_argument,
-                                     "Resize dimensions must be non-zero.");
-            }
-            info.loop_count = first_frame ? 1U : document.loop_count;
-            info.metadata = document.metadata;
-            info.color = document.color;
-            info.frames.reserve(frame_count);
-            for (std::size_t index = 0; index < frame_count; ++index) {
-                const Frame& frame = document.frames[index];
-                info.frames.push_back({info.canvas_width, info.canvas_height, 0, 0,
-                                       first_frame ? std::chrono::nanoseconds{} : frame.duration,
-                                       frame.image.format(),
-                                       frame.image.format().alpha != AlphaMode::none,
-                                       frame.cursor_hotspot, frame.color, frame.metadata,
-                                       frame.blend, frame.disposal});
-            }
-            Result<void> status = sink.begin(info);
-            if (!status)
-                return status;
-            for (std::uint32_t index = 0; index < frame_count; ++index) {
-                if (stop.stop_requested()) {
-                    return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-                }
-                const Frame& frame = document.frames[index];
-                status = sink.begin_frame(index, info.frames[index]);
-                if (!status)
-                    return status;
-                Result<std::size_t> bytes_per_pixel = frame.image.format().bytes_per_pixel();
-                if (!bytes_per_pixel)
-                    return bytes_per_pixel.error();
-                if (info.canvas_width >
-                    std::numeric_limits<std::size_t>::max() / bytes_per_pixel.value()) {
-                    return Status::error(ErrorCode::limit_exceeded,
-                                         "Transform output row size overflows.");
-                }
-                const std::size_t stride =
-                    static_cast<std::size_t>(info.canvas_width) * bytes_per_pixel.value();
-                if (info.canvas_height > std::numeric_limits<std::size_t>::max() / stride) {
-                    return Status::error(ErrorCode::limit_exceeded,
-                                         "Transform output size overflows.");
-                }
-                const std::size_t byte_size = stride * info.canvas_height;
-                std::span<std::byte> storage = sink.frame_storage(index, stride, byte_size);
-                ResizeOptions resize =
-                    options.resize.value_or(ResizeOptions{frame.image.width(), frame.image.height(),
-                                                          ResamplingMethod::nearest, true, true});
-                if (storage.size() == byte_size) {
-                    status = resize_image_into(frame.image, resize, storage, stride, stop);
-                } else {
-                    Result<MutableImage> allocated = MutableImage::allocate(
-                        info.canvas_width, info.canvas_height, frame.image.format());
-                    if (!allocated)
-                        return allocated.error();
-                    MutableImage output = std::move(allocated).value();
-                    status = resize_image_into(frame.image, resize, output.pixels(),
-                                               output.row_stride(), stop);
-                    if (status) {
-                        status = sink.write_rows(0, output.height(), output.row_stride(),
-                                                 output.pixels());
-                    }
-                }
-                if (!status)
-                    return status;
-                status = sink.end_frame(index);
-                if (!status)
-                    return status;
-            }
-            return sink.end();
-        }
-        if (document.frames.empty() || document.canvas_width == 0 || document.canvas_height == 0) {
-            return Status::error(ErrorCode::invalid_argument, "Document has no raster frames.");
-        }
-        const bool first_frame = options.animation_policy == AnimationPolicy::first_frame;
-        const std::size_t frame_count = first_frame ? 1U : document.frames.size();
-        const bool compose = !frames_are_full_canvas_replacements(document);
-        DocumentInfo info;
-        info.format = document.format;
-        info.canvas_width = options.resize ? options.resize->width : document.canvas_width;
-        info.canvas_height = options.resize ? options.resize->height : document.canvas_height;
-        if (info.canvas_width == 0 || info.canvas_height == 0) {
-            return Status::error(ErrorCode::invalid_argument,
-                                 "Resize dimensions must be non-zero.");
-        }
-        info.loop_count = first_frame ? 1U : document.loop_count;
-        info.metadata = document.metadata;
-        info.color = document.color;
-        info.frames.reserve(frame_count);
-        for (std::size_t index = 0; index < frame_count; ++index) {
-            const Frame& frame = document.frames[index];
-            const PixelFormat format = options.palette || compose ? kRgba8 : frame.image.format();
-            info.frames.push_back({info.canvas_width, info.canvas_height, 0, 0,
-                                   first_frame ? std::chrono::nanoseconds{} : frame.duration,
-                                   format, format.alpha != AlphaMode::none, frame.cursor_hotspot,
-                                   frame.color, frame.metadata,
-                                   compose ? FrameBlend::source : frame.blend,
-                                   compose ? FrameDisposal::keep : frame.disposal});
-        }
-        Result<void> status = sink.begin(info);
-        if (!status)
-            return status;
-        snow::memory::PixelArray<Pixel> canvas;
-        if (compose) {
-            const std::uint64_t canvas_pixels =
-                static_cast<std::uint64_t>(document.canvas_width) * document.canvas_height;
-            if (canvas_pixels > std::numeric_limits<std::size_t>::max()) {
-                return Status::error(ErrorCode::limit_exceeded, "Animation canvas size overflows.");
-            }
-            canvas.resize(static_cast<std::size_t>(canvas_pixels));
-        }
-        for (std::uint32_t index = 0; index < frame_count; ++index) {
-            if (stop.stop_requested()) {
-                return Status::error(ErrorCode::cancelled, "Image operation was cancelled.");
-            }
-            const Frame& frame = document.frames[index];
-            FrameComposition region;
-            Image working = frame.image;
-            if (compose) {
-                Result<FrameComposition> blended =
-                    blend_frame(canvas, document.canvas_width, document.canvas_height, frame,
-                                index + 1U < frame_count, stop);
-                if (!blended)
-                    return blended.error();
-                region = std::move(blended).value();
-                Result<Image> packed =
-                    pack_rgba8(canvas, document.canvas_width, document.canvas_height, false);
-                if (!packed)
-                    return packed.error();
-                working = std::move(packed).value();
-            }
-            if (options.resize) {
-                Result<Image> resized = resize_image(working, *options.resize, stop);
-                if (!resized)
-                    return resized.error();
-                working = std::move(resized).value();
-            }
-            if (options.palette) {
-                Result<Image> reduced = reduce_palette(working, *options.palette, stop);
-                if (!reduced)
-                    return reduced.error();
-                working = std::move(reduced).value();
-            }
-            status = sink.begin_frame(index, info.frames[index]);
-            if (!status)
-                return status;
-            const std::size_t byte_size = working.pixels().size();
-            std::span<std::byte> storage =
-                sink.frame_storage(index, working.row_stride(), byte_size);
-            if (storage.size() == byte_size) {
-                std::memcpy(storage.data(), working.pixels().data(), byte_size);
-            } else {
-                status =
-                    sink.write_rows(0, working.height(), working.row_stride(), working.pixels());
-                if (!status)
-                    return status;
-            }
-            status = sink.end_frame(index);
-            if (!status)
-                return status;
-            if (compose && index + 1U < frame_count)
-                dispose_frame(canvas, document.canvas_width, frame, region);
-        }
-        return sink.end();
-    } catch (const std::bad_alloc&) {
-        return Status::error(ErrorCode::out_of_memory, "Image processing ran out of memory.");
-    } catch (...) {
-        return Status::error(ErrorCode::internal_error, "Image processing failed unexpectedly.");
-    }
-}
-
-Result<Document> flatten_animation(const Document& document, std::stop_token stop) {
-    Result<Document> composed = compose_frames(document, stop, 1U);
-    if (!composed)
-        return composed.error();
-    Document result = std::move(composed).value();
-    result.frames.resize(1);
-    result.loop_count = 1;
-    result.frames.front().duration = {};
-    return result;
 }
 
 Result<AlphaContent> classify_alpha(ImageView image, std::stop_token stop) {
@@ -1944,239 +1163,6 @@ Result<AlphaContent> classify_alpha(const Image& image, std::stop_token stop) {
         if (!changed) {
             return Status::error(ErrorCode::cancelled, "Alpha classification was cancelled.");
         }
-    }
-}
-
-Result<Document> composite_alpha(const Document& document, std::uint8_t red, std::uint8_t green,
-                                 std::uint8_t blue, bool linear_rgb, std::stop_token stop) {
-    try {
-        bool opaque = true;
-        for (const Frame& frame : document.frames) {
-            Result<AlphaContent> content = classify_alpha(frame.image, stop);
-            if (!content)
-                return content.error();
-            if (content.value() == AlphaContent::non_opaque) {
-                opaque = false;
-                break;
-            }
-        }
-        if (opaque)
-            return document;
-        Document result = document;
-        for (Frame& frame : result.frames) {
-            const ImageView source_view = frame.image.view();
-            Result<void> processable = validate_processable(source_view);
-            if (!processable)
-                return processable.error();
-            Result<MutableImage> allocated =
-                MutableImage::allocate(frame.image.width(), frame.image.height(), kRgba8);
-            if (!allocated)
-                return allocated.error();
-            MutableImage output = std::move(allocated).value();
-            Pixel background{normalized_byte(red), normalized_byte(green), normalized_byte(blue),
-                             1.0F};
-            if (linear_rgb) {
-                background.red = srgb_to_linear(background.red);
-                background.green = srgb_to_linear(background.green);
-                background.blue = srgb_to_linear(background.blue);
-            }
-            for (std::uint32_t y = 0; y < output.height(); ++y) {
-                if (stop.stop_requested()) {
-                    return Status::error(ErrorCode::cancelled, "Alpha compositing was cancelled.");
-                }
-                std::byte* output_row =
-                    output.pixels().data() + static_cast<std::size_t>(y) * output.row_stride();
-                for (std::uint32_t x = 0; x < output.width(); ++x) {
-                    Pixel pixel = read_pixel(source_view, x, y, linear_rgb);
-                    pixel.red = pixel.red * pixel.alpha + background.red * (1.0F - pixel.alpha);
-                    pixel.green =
-                        pixel.green * pixel.alpha + background.green * (1.0F - pixel.alpha);
-                    pixel.blue = pixel.blue * pixel.alpha + background.blue * (1.0F - pixel.alpha);
-                    pixel.alpha = 1.0F;
-                    write_pixel(output_row + static_cast<std::size_t>(x) * 4U, pixel, kRgba8,
-                                linear_rgb);
-                }
-            }
-            frame.image = std::move(output).freeze();
-        }
-        return result;
-    } catch (const std::bad_alloc&) {
-        return Status::error(ErrorCode::out_of_memory, "Alpha compositing ran out of memory.");
-    }
-}
-
-Result<Document> convert_to_sdr_srgb(const Document& document, const SdrConversionOptions& options,
-                                     std::stop_token stop) {
-    try {
-        const Result<std::size_t> output_pixel_bytes = options.output_format.bytes_per_pixel();
-        if (!output_pixel_bytes ||
-            options.output_format.sample_type != SampleType::unsigned_integer ||
-            options.output_format.bits_per_channel != 8 ||
-            options.output_format.channels == ChannelLayout::indexed ||
-            options.output_format.channels == ChannelLayout::cmyk ||
-            options.output_format.channels == ChannelLayout::gray_alpha) {
-            return Status::error(
-                ErrorCode::invalid_argument,
-                "Structured SDR conversion requires packed Gray/RGB/BGR/RGBA/BGRA 8-bit output.");
-        }
-        if (!options.background && options.verified_alpha_content == AlphaContent::non_opaque &&
-            options.output_format.alpha == AlphaMode::none) {
-            return Status::error(
-                ErrorCode::invalid_argument,
-                "Non-opaque SDR conversion requires alpha output or a background.");
-        }
-        const bool already_sdr_srgb =
-            document.color.dynamic_range == DynamicRange::standard &&
-            (document.color.primaries == ColorPrimaries::unknown ||
-             document.color.primaries == ColorPrimaries::srgb) &&
-            (document.color.transfer == TransferFunction::unknown ||
-             document.color.transfer == TransferFunction::srgb) &&
-            std::all_of(document.frames.begin(), document.frames.end(), [&](const Frame& frame) {
-                return frame.image.format().sample_type == SampleType::unsigned_integer &&
-                       frame.image.format().bits_per_channel == 8 &&
-                       frame.image.format() == options.output_format &&
-                       frame.color.dynamic_range == DynamicRange::standard &&
-                       (frame.color.primaries == ColorPrimaries::unknown ||
-                        frame.color.primaries == ColorPrimaries::srgb) &&
-                       (frame.color.transfer == TransferFunction::unknown ||
-                        frame.color.transfer == TransferFunction::srgb);
-            });
-        if (already_sdr_srgb &&
-            (!options.background || options.verified_alpha_content == AlphaContent::opaque))
-            return document;
-        Document result = document;
-        Pixel background{};
-        if (options.background) {
-            background = {normalized_byte((*options.background)[0]),
-                          normalized_byte((*options.background)[1]),
-                          normalized_byte((*options.background)[2]), 1.0F};
-            background.red = srgb_to_linear(background.red);
-            background.green = srgb_to_linear(background.green);
-            background.blue = srgb_to_linear(background.blue);
-        }
-        for (Frame& frame : result.frames) {
-            const ImageView source_view = frame.image.view();
-            Result<void> processable = validate_processable(source_view);
-            if (!processable)
-                return processable.error();
-            Result<MutableImage> allocated = MutableImage::allocate(
-                frame.image.width(), frame.image.height(), options.output_format);
-            if (!allocated)
-                return allocated.error();
-            MutableImage output = std::move(allocated).value();
-            const ColorPrimaries primaries = frame.color.primaries != ColorPrimaries::unknown
-                                                 ? frame.color.primaries
-                                                 : document.color.primaries;
-            const bool hdr = frame.color.dynamic_range == DynamicRange::high ||
-                             document.color.dynamic_range == DynamicRange::high ||
-                             frame.image.format().sample_type == SampleType::floating_point;
-            for (std::uint32_t y = 0; y < output.height(); ++y) {
-                if (stop.stop_requested()) {
-                    return Status::error(ErrorCode::cancelled, "SDR conversion was cancelled.");
-                }
-                std::byte* output_row =
-                    output.pixels().data() + static_cast<std::size_t>(y) * output.row_stride();
-                for (std::uint32_t x = 0; x < output.width(); ++x) {
-                    Pixel pixel =
-                        convert_primaries_to_srgb(read_pixel(source_view, x, y, true), primaries);
-                    if (hdr && options.tone_map_hdr) {
-                        pixel.red = aces_fitted(pixel.red);
-                        pixel.green = aces_fitted(pixel.green);
-                        pixel.blue = aces_fitted(pixel.blue);
-                    }
-                    if (options.background &&
-                        options.verified_alpha_content == AlphaContent::non_opaque) {
-                        pixel.red = pixel.red * pixel.alpha + background.red * (1.0F - pixel.alpha);
-                        pixel.green =
-                            pixel.green * pixel.alpha + background.green * (1.0F - pixel.alpha);
-                        pixel.blue =
-                            pixel.blue * pixel.alpha + background.blue * (1.0F - pixel.alpha);
-                        pixel.alpha = 1.0F;
-                    }
-                    write_pixel(output_row +
-                                    static_cast<std::size_t>(x) * output_pixel_bytes.value(),
-                                pixel, options.output_format, true);
-                }
-            }
-            frame.image = std::move(output).freeze();
-            frame.color.primaries = ColorPrimaries::srgb;
-            frame.color.transfer = TransferFunction::srgb;
-            frame.color.dynamic_range = DynamicRange::standard;
-            frame.color.icc_profile.clear();
-        }
-        result.color.primaries = ColorPrimaries::srgb;
-        result.color.transfer = TransferFunction::srgb;
-        result.color.dynamic_range = DynamicRange::standard;
-        result.color.icc_profile.clear();
-        return result;
-    } catch (const std::bad_alloc&) {
-        return Status::error(ErrorCode::out_of_memory, "SDR conversion ran out of memory.");
-    }
-}
-
-Result<Document> convert_to_sdr_srgb(const Document& document, bool tone_map_hdr,
-                                     std::stop_token stop) {
-    const bool already_sdr_srgb =
-        document.color.dynamic_range == DynamicRange::standard &&
-        (document.color.primaries == ColorPrimaries::unknown ||
-         document.color.primaries == ColorPrimaries::srgb) &&
-        (document.color.transfer == TransferFunction::unknown ||
-         document.color.transfer == TransferFunction::srgb) &&
-        std::all_of(document.frames.begin(), document.frames.end(), [](const Frame& frame) {
-            return frame.image.format().sample_type == SampleType::unsigned_integer &&
-                   frame.image.format().bits_per_channel == 8 &&
-                   frame.color.dynamic_range == DynamicRange::standard &&
-                   (frame.color.primaries == ColorPrimaries::unknown ||
-                    frame.color.primaries == ColorPrimaries::srgb) &&
-                   (frame.color.transfer == TransferFunction::unknown ||
-                    frame.color.transfer == TransferFunction::srgb);
-        });
-    if (already_sdr_srgb)
-        return document;
-    SdrConversionOptions options;
-    options.tone_map_hdr = tone_map_hdr;
-    options.verified_alpha_content = AlphaContent::non_opaque;
-    options.output_format = kRgba8;
-    return convert_to_sdr_srgb(document, options, stop);
-}
-
-Result<Document> convert_to_hdr_rec2020_pq16(const Document& document, std::stop_token stop) {
-    try {
-        Document result = document;
-        for (Frame& frame : result.frames) {
-            const ImageView source_view = frame.image.view();
-            Result<void> processable = validate_processable(source_view);
-            if (!processable)
-                return processable.error();
-            Result<MutableImage> allocated =
-                MutableImage::allocate(frame.image.width(), frame.image.height(), kRgba16);
-            if (!allocated)
-                return allocated.error();
-            MutableImage output = std::move(allocated).value();
-            for (std::uint32_t y = 0; y < output.height(); ++y) {
-                if (stop.stop_requested()) {
-                    return Status::error(ErrorCode::cancelled, "HDR conversion was cancelled.");
-                }
-                std::byte* row =
-                    output.pixels().data() + static_cast<std::size_t>(y) * output.row_stride();
-                for (std::uint32_t x = 0; x < output.width(); ++x) {
-                    Pixel value = linear_srgb_to_rec2020_pq(read_pixel(source_view, x, y, true));
-                    write_pixel(row + static_cast<std::size_t>(x) * 8U, value, kRgba16, false);
-                }
-            }
-            frame.image = std::move(output).freeze();
-            frame.color.primaries = ColorPrimaries::rec2020;
-            frame.color.transfer = TransferFunction::pq;
-            frame.color.dynamic_range = DynamicRange::high;
-            frame.color.icc_profile.clear();
-        }
-        result.color.primaries = ColorPrimaries::rec2020;
-        result.color.transfer = TransferFunction::pq;
-        result.color.dynamic_range = DynamicRange::high;
-        result.color.icc_profile.clear();
-        return result;
-    } catch (const std::bad_alloc&) {
-        return Status::error(ErrorCode::out_of_memory, "HDR conversion ran out of memory.");
     }
 }
 

@@ -99,12 +99,6 @@ QColor mixColor(const QColor& first, const QColor& second, double amountPercent)
   return QColor(toFastColor(first).mix(toFastColor(second), amountPercent).toHexString());
 }
 
-void copyAccents(ThemeAccents* target, const ThemeConfig& source) {
-#define ADQT_COPY_ACCENT(name) target->name = source.name;
-  ADQT_THEME_ACCENT_FIELDS(ADQT_COPY_ACCENT)
-#undef ADQT_COPY_ACCENT
-}
-
 void applyTypographyMetrics(ThemeMetrics* metrics) {
   metrics->fontHeight = metrics->fontSize * metrics->lineHeight;
   metrics->fontHeightLG = metrics->fontSizeLG * metrics->lineHeightLG;
@@ -286,69 +280,6 @@ ThemeSemanticPalette makeSemanticPalette(const ThemeColors& colors) {
   return semantic;
 }
 
-void flattenTheme(ThemeValues* values, const AdTheme& theme) {
-  values->scheme = theme.scheme;
-  values->density = theme.density;
-  values->appFont = theme.appFont;
-  values->codeFont = theme.codeFont;
-  values->wireframe = theme.wireframe;
-  values->motion = theme.motion.motion;
-
-#define ADQT_FLAT_ACCENT(name) values->name = theme.accents.name;
-  ADQT_THEME_ACCENT_FIELDS(ADQT_FLAT_ACCENT)
-#undef ADQT_FLAT_ACCENT
-
-#define ADQT_FLAT_COLOR(name) values->name = theme.palette.name;
-  ADQT_THEME_COLOR_FIELDS(ADQT_FLAT_COLOR)
-#undef ADQT_FLAT_COLOR
-
-#define ADQT_FLAT_DOUBLE(name) values->name = theme.metrics.name;
-  ADQT_THEME_DOUBLE_FIELDS(ADQT_FLAT_DOUBLE)
-#undef ADQT_FLAT_DOUBLE
-
-#define ADQT_FLAT_METRIC_INT(name) values->name = theme.metrics.name;
-  ADQT_THEME_METRIC_INT_FIELDS(ADQT_FLAT_METRIC_INT)
-#undef ADQT_FLAT_METRIC_INT
-
-#define ADQT_FLAT_MOTION_INT(name) values->name = theme.motion.name;
-  ADQT_THEME_MOTION_INT_FIELDS(ADQT_FLAT_MOTION_INT)
-#undef ADQT_FLAT_MOTION_INT
-
-#define ADQT_FLAT_EASING(name) values->name = theme.motion.name;
-  ADQT_THEME_EASING_FIELDS(ADQT_FLAT_EASING)
-#undef ADQT_FLAT_EASING
-}
-
-ThemeConfig themeConfigFromTheme(const AdTheme& theme) {
-  ThemeConfig config = defaultThemeConfig(theme.scheme, theme.density);
-
-#define ADQT_COPY_CONFIG_ACCENT(name) config.name = theme.accents.name;
-  ADQT_THEME_ACCENT_FIELDS(ADQT_COPY_CONFIG_ACCENT)
-#undef ADQT_COPY_CONFIG_ACCENT
-
-  config.primary = theme.palette.colorPrimary;
-  config.success = theme.palette.colorSuccess;
-  config.warning = theme.palette.colorWarning;
-  config.error = theme.palette.colorError;
-  config.info = theme.palette.colorInfo;
-  config.link = theme.palette.colorLink;
-  config.appFont = theme.appFont;
-  config.codeFont = theme.codeFont;
-  config.fontSize = theme.metrics.fontSize;
-  config.lineWidth = theme.metrics.lineWidth;
-  config.borderRadius = theme.metrics.borderRadius;
-  config.sizeUnit = theme.metrics.sizeUnit;
-  config.sizeStep = theme.metrics.sizeStep;
-  config.sizePopupArrow = theme.metrics.popupArrowSize;
-  config.controlHeight = theme.metrics.controlHeight;
-  config.zIndexPopupBase = theme.metrics.popupZIndexBase;
-  config.opacityImage = theme.metrics.opacityImage;
-  config.backgroundOpacity = theme.metrics.backgroundOpacity;
-  config.wireframe = theme.wireframe;
-  config.motion = theme.motion.motion;
-  return config;
-}
-
 ThemeConfig mergeThemeConfigImpl(const ThemeConfig& base, const ThemeOverride& overrideValue) {
   ThemeConfig merged = base;
 
@@ -431,10 +362,6 @@ ThemeConfig mergeThemeConfigImpl(const ThemeConfig& base, const ThemeOverride& o
   }
 
   return merged;
-}
-
-bool isEmptyThemeOverrideImpl(const ThemeOverride& overrideValue) {
-  return overrideValue == ThemeOverride{};
 }
 
 void applyLightSemanticColors(ThemeColors* colors, const ThemeConfig& config) {
@@ -708,8 +635,6 @@ void applyDarkSemanticColors(ThemeColors* colors, const ThemeConfig& config) {
   colors->colorWhite = QColor(Qt::white);
 }
 
-#define ADQT_EQ_FIELD(name) &&lhs.name == rhs.name
-
 }  // namespace
 
 ThemeConfig mergeThemeConfig(const ThemeConfig& base, const ThemeOverride& overrideValue) {
@@ -717,7 +642,7 @@ ThemeConfig mergeThemeConfig(const ThemeConfig& base, const ThemeOverride& overr
 }
 
 bool isEmptyThemeOverride(const ThemeOverride& overrideValue) {
-  return isEmptyThemeOverrideImpl(overrideValue);
+  return overrideValue == ThemeOverride{};
 }
 
 ThemeConfig defaultThemeConfig(ThemeScheme scheme, ThemeDensity density) {
@@ -760,183 +685,49 @@ ThemeConfig defaultThemeConfig(ThemeScheme scheme, ThemeDensity density) {
   return config;
 }
 
-ThemeSeedToken defaultSeedToken(ThemeScheme scheme, ThemeDensity density) {
-  return defaultThemeConfig(scheme, density);
-}
-
-AdTheme makeTheme(ThemeScheme scheme, ThemeDensity density) {
-  return makeTheme(defaultThemeConfig(scheme, density));
-}
-
-AdTheme makeTheme(const ThemeConfig& config) {
-  AdTheme theme;
-  theme.scheme = config.scheme;
-  theme.density = config.density;
-  theme.appFont = smoothOutlineFont(config.appFont);
-  theme.codeFont = smoothOutlineFont(config.codeFont);
-  theme.wireframe = config.wireframe;
-
-  copyAccents(&theme.accents, config);
-  applyDensityMetrics(&theme.metrics, config);
-  applyMotion(&theme.motion, config);
-
-  if (theme.scheme == ThemeScheme::Dark) {
-    applyDarkSemanticColors(&theme.palette, config);
-  } else {
-    applyLightSemanticColors(&theme.palette, config);
-  }
-  theme.semantic = makeSemanticPalette(theme.palette);
-
-  return theme;
-}
-
 ThemeMapToken resolveThemeValues(const ThemeConfig& config) {
-  ThemeValues values;
-  flattenTheme(&values, makeTheme(config));
+  ThemeMapToken values;
+  values.scheme = config.scheme;
+  values.density = config.density;
+  values.appFont = smoothOutlineFont(config.appFont);
+  values.codeFont = smoothOutlineFont(config.codeFont);
+  values.wireframe = config.wireframe;
+  static_cast<ThemeAccents&>(values) = config;
+  applyDensityMetrics(&values, config);
+  applyMotion(&values, config);
+  if (config.scheme == ThemeScheme::Dark) {
+    applyDarkSemanticColors(&values, config);
+  } else {
+    applyLightSemanticColors(&values, config);
+  }
   return values;
 }
 
-ResolvedTheme makeResolvedTheme(const ThemeConfig& config) {
+ResolvedTheme makeResolvedTheme(const ThemeConfig& config, const QPalette& basePalette) {
   ResolvedTheme resolved;
   resolved.config = config;
-  resolved.theme = makeTheme(config);
-  resolved.semantic = resolved.theme.semantic;
-  flattenTheme(&resolved.values, resolved.theme);
-  resolved.palette = buildPalette(resolved.theme);
+  resolved.values = resolveThemeValues(config);
+  resolved.semantic = makeSemanticPalette(resolved.values);
+  resolved.palette = buildPalette(resolved.semantic, basePalette);
   return resolved;
-}
-
-ResolvedTheme makeResolvedTheme(const AdTheme& theme) {
-  ResolvedTheme resolved;
-  resolved.config = themeConfigFromTheme(theme);
-  resolved.theme = theme;
-  resolved.semantic = theme.semantic;
-  flattenTheme(&resolved.values, theme);
-  resolved.palette = buildPalette(theme);
-  return resolved;
-}
-
-bool operator==(const ThemeAccents& lhs, const ThemeAccents& rhs) {
-  return true
-#define ADQT_EQ_ACCENT(name) ADQT_EQ_FIELD(name)
-      ADQT_THEME_ACCENT_FIELDS(ADQT_EQ_ACCENT)
-#undef ADQT_EQ_ACCENT
-          ;
-}
-
-bool operator==(const ThemeColors& lhs, const ThemeColors& rhs) {
-  return true
-#define ADQT_EQ_COLOR(name) ADQT_EQ_FIELD(name)
-      ADQT_THEME_COLOR_FIELDS(ADQT_EQ_COLOR)
-#undef ADQT_EQ_COLOR
-          ;
-}
-
-bool operator==(const ThemeSemanticPalette& lhs, const ThemeSemanticPalette& rhs) {
-  return true
-#define ADQT_EQ_SEMANTIC(name) ADQT_EQ_FIELD(name)
-      ADQT_THEME_SEMANTIC_FIELDS(ADQT_EQ_SEMANTIC)
-#undef ADQT_EQ_SEMANTIC
-          ;
-}
-
-bool operator==(const ThemeMetrics& lhs, const ThemeMetrics& rhs) {
-  return true
-#define ADQT_EQ_DOUBLE(name) ADQT_EQ_FIELD(name)
-      ADQT_THEME_DOUBLE_FIELDS(ADQT_EQ_DOUBLE)
-#undef ADQT_EQ_DOUBLE
-#define ADQT_EQ_METRIC_INT(name) ADQT_EQ_FIELD(name)
-          ADQT_THEME_METRIC_INT_FIELDS(ADQT_EQ_METRIC_INT)
-#undef ADQT_EQ_METRIC_INT
-              ;
-}
-
-bool operator==(const ThemeMotion& lhs, const ThemeMotion& rhs) {
-  return lhs.motion == rhs.motion
-#define ADQT_EQ_MOTION_INT(name) ADQT_EQ_FIELD(name)
-                           ADQT_THEME_MOTION_INT_FIELDS(ADQT_EQ_MOTION_INT)
-#undef ADQT_EQ_MOTION_INT
-#define ADQT_EQ_EASING(name) ADQT_EQ_FIELD(name)
-                               ADQT_THEME_EASING_FIELDS(ADQT_EQ_EASING)
-#undef ADQT_EQ_EASING
-      ;
 }
 
 bool operator==(const ThemeConfig& lhs, const ThemeConfig& rhs) {
   // Equal effective fonts can carry different overrides. Clearing a family must
   // still trigger a refresh when QFont() currently resolves to that same family.
   return lhs.appFont.resolveMask() == rhs.appFont.resolveMask() &&
-         lhs.codeFont.resolveMask() == rhs.codeFont.resolveMask() && lhs.scheme == rhs.scheme &&
-         lhs.density ==
-             rhs.density
-#define ADQT_EQ_CONFIG_ACCENT(name) ADQT_EQ_FIELD(name)
-                 ADQT_THEME_ACCENT_FIELDS(ADQT_EQ_CONFIG_ACCENT)
-#undef ADQT_EQ_CONFIG_ACCENT
-                     ADQT_EQ_FIELD(primary) ADQT_EQ_FIELD(success) ADQT_EQ_FIELD(warning)
-                         ADQT_EQ_FIELD(error) ADQT_EQ_FIELD(info) ADQT_EQ_FIELD(link)
-                             ADQT_EQ_FIELD(appFont) ADQT_EQ_FIELD(codeFont) ADQT_EQ_FIELD(fontSize)
-                                 ADQT_EQ_FIELD(lineWidth) ADQT_EQ_FIELD(borderRadius)
-                                     ADQT_EQ_FIELD(sizeUnit) ADQT_EQ_FIELD(sizeStep)
-                                         ADQT_EQ_FIELD(sizePopupArrow) ADQT_EQ_FIELD(controlHeight)
-                                             ADQT_EQ_FIELD(zIndexPopupBase)
-                                                 ADQT_EQ_FIELD(opacityImage)
-                                                     ADQT_EQ_FIELD(backgroundOpacity)
-                                                         ADQT_EQ_FIELD(wireframe)
-                                                             ADQT_EQ_FIELD(motion);
-}
-
-bool operator==(const ThemeOverride& lhs, const ThemeOverride& rhs) {
-  return lhs.scheme == rhs.scheme &&
-         lhs.density ==
-             rhs.density
-#define ADQT_EQ_OVERRIDE_ACCENT(name) ADQT_EQ_FIELD(name)
-                 ADQT_THEME_ACCENT_FIELDS(ADQT_EQ_OVERRIDE_ACCENT)
-#undef ADQT_EQ_OVERRIDE_ACCENT
-                     ADQT_EQ_FIELD(primary) ADQT_EQ_FIELD(success) ADQT_EQ_FIELD(warning)
-                         ADQT_EQ_FIELD(error) ADQT_EQ_FIELD(info) ADQT_EQ_FIELD(link)
-                             ADQT_EQ_FIELD(appFont) ADQT_EQ_FIELD(codeFont) ADQT_EQ_FIELD(fontSize)
-                                 ADQT_EQ_FIELD(lineWidth) ADQT_EQ_FIELD(borderRadius)
-                                     ADQT_EQ_FIELD(sizeUnit) ADQT_EQ_FIELD(sizeStep)
-                                         ADQT_EQ_FIELD(sizePopupArrow) ADQT_EQ_FIELD(controlHeight)
-                                             ADQT_EQ_FIELD(zIndexPopupBase)
-                                                 ADQT_EQ_FIELD(opacityImage)
-                                                     ADQT_EQ_FIELD(backgroundOpacity)
-                                                         ADQT_EQ_FIELD(wireframe)
-                                                             ADQT_EQ_FIELD(motion);
-}
-
-bool operator==(const AdTheme& lhs, const AdTheme& rhs) {
-  return lhs.scheme == rhs.scheme && lhs.density == rhs.density && lhs.accents == rhs.accents &&
-         lhs.semantic == rhs.semantic && lhs.palette == rhs.palette && lhs.metrics == rhs.metrics &&
-         lhs.motion == rhs.motion && lhs.appFont == rhs.appFont && lhs.codeFont == rhs.codeFont &&
-         lhs.wireframe == rhs.wireframe;
-}
-
-bool operator==(const ThemeValues& lhs, const ThemeValues& rhs) {
-  return lhs.scheme == rhs.scheme && lhs.density == rhs.density &&
-         lhs.motion == rhs.motion
-#define ADQT_EQ_VALUE_ACCENT(name) ADQT_EQ_FIELD(name)
-                           ADQT_THEME_ACCENT_FIELDS(ADQT_EQ_VALUE_ACCENT)
-#undef ADQT_EQ_VALUE_ACCENT
-#define ADQT_EQ_VALUE_COLOR(name) ADQT_EQ_FIELD(name)
-                               ADQT_THEME_COLOR_FIELDS(ADQT_EQ_VALUE_COLOR)
-#undef ADQT_EQ_VALUE_COLOR
-#define ADQT_EQ_VALUE_DOUBLE(name) ADQT_EQ_FIELD(name)
-                                   ADQT_THEME_DOUBLE_FIELDS(ADQT_EQ_VALUE_DOUBLE)
-#undef ADQT_EQ_VALUE_DOUBLE
-#define ADQT_EQ_VALUE_INT(name) ADQT_EQ_FIELD(name)
-                                       ADQT_THEME_INT_FIELDS(ADQT_EQ_VALUE_INT)
-#undef ADQT_EQ_VALUE_INT
-#define ADQT_EQ_VALUE_EASING(name) ADQT_EQ_FIELD(name)
-                                           ADQT_THEME_EASING_FIELDS(ADQT_EQ_VALUE_EASING)
-#undef ADQT_EQ_VALUE_EASING
-                                               ADQT_EQ_FIELD(appFont) ADQT_EQ_FIELD(codeFont)
-                                                   ADQT_EQ_FIELD(wireframe);
-}
-
-bool operator==(const ResolvedTheme& lhs, const ResolvedTheme& rhs) {
-  return lhs.config == rhs.config && lhs.theme == rhs.theme && lhs.semantic == rhs.semantic &&
-         lhs.values == rhs.values && lhs.palette == rhs.palette;
+         lhs.codeFont.resolveMask() == rhs.codeFont.resolveMask() &&
+         static_cast<const ThemeAccents&>(lhs) == static_cast<const ThemeAccents&>(rhs) &&
+         lhs.scheme == rhs.scheme && lhs.density == rhs.density && lhs.primary == rhs.primary &&
+         lhs.success == rhs.success && lhs.warning == rhs.warning && lhs.error == rhs.error &&
+         lhs.info == rhs.info && lhs.link == rhs.link && lhs.appFont == rhs.appFont &&
+         lhs.codeFont == rhs.codeFont && lhs.fontSize == rhs.fontSize &&
+         lhs.lineWidth == rhs.lineWidth && lhs.borderRadius == rhs.borderRadius &&
+         lhs.sizeUnit == rhs.sizeUnit && lhs.sizeStep == rhs.sizeStep &&
+         lhs.sizePopupArrow == rhs.sizePopupArrow && lhs.controlHeight == rhs.controlHeight &&
+         lhs.zIndexPopupBase == rhs.zIndexPopupBase && lhs.opacityImage == rhs.opacityImage &&
+         lhs.backgroundOpacity == rhs.backgroundOpacity && lhs.wireframe == rhs.wireframe &&
+         lhs.motion == rhs.motion;
 }
 
 }  // namespace adqt::theme

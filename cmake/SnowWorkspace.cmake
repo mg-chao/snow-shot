@@ -87,9 +87,6 @@ function(snow_workspace_configure_options)
 
     set(SNOW_IMAGE_STRICT_COMPILE ${SNOW_APPS_STRICT_COMPILE} CACHE BOOL
         "Strict Snow Image compilation." FORCE)
-    set(SNOW_IMAGE_DEFAULT_LINKAGE static CACHE STRING
-        "Default Snow Image target linkage." FORCE)
-
     # Static Qt kits can carry bundled image codecs. Avoid linking second
     # archives with the same symbols; production kits use the system codecs.
     # Read the resolved kit's imported targets rather than its generated files.

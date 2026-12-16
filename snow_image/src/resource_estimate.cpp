@@ -25,47 +25,6 @@ Result<std::uint64_t> checked_multiply(std::uint64_t left, std::uint64_t right) 
     return left * right;
 }
 
-Result<std::uint64_t> frame_bytes(std::uint32_t width, std::uint32_t height, PixelFormat format) {
-    auto bytes_per_pixel = format.bytes_per_pixel();
-    if (!bytes_per_pixel)
-        return bytes_per_pixel.error();
-    auto pixels = checked_multiply(width, height);
-    if (!pixels)
-        return pixels.error();
-    return checked_multiply(pixels.value(), bytes_per_pixel.value());
-}
-
-Result<std::uint64_t> document_bytes(const DocumentInfo& document) {
-    std::uint64_t total = 0;
-    for (const FrameInfo& frame : document.frames) {
-        auto bytes = frame_bytes(frame.width, frame.height, frame.native_format);
-        if (!bytes)
-            return bytes.error();
-        auto sum = checked_add(total, bytes.value());
-        if (!sum)
-            return sum.error();
-        total = sum.value();
-    }
-    return total;
-}
-
-DocumentInfo document_info(const Document& document) {
-    DocumentInfo info;
-    info.format = document.format;
-    info.canvas_width = document.canvas_width;
-    info.canvas_height = document.canvas_height;
-    info.loop_count = document.loop_count;
-    info.color = document.color;
-    info.frames.reserve(document.frames.size());
-    for (const Frame& frame : document.frames) {
-        info.frames.push_back({frame.image.width(), frame.image.height(), frame.x, frame.y,
-                               frame.duration, frame.image.format(),
-                               frame.image.format().alpha != AlphaMode::none, frame.cursor_hotspot,
-                               frame.color, frame.metadata, frame.blend, frame.disposal});
-    }
-    return info;
-}
-
 Result<std::uint64_t> scaled(std::uint64_t bytes, std::uint64_t factor, std::uint64_t headroom) {
     auto product = checked_multiply(bytes, factor);
     if (!product)
@@ -74,28 +33,6 @@ Result<std::uint64_t> scaled(std::uint64_t bytes, std::uint64_t factor, std::uin
 }
 
 } // namespace
-
-Result<std::uint64_t> ResourceEstimate::total_bytes() const {
-    auto resident = checked_add(private_memory_bytes, mapped_bytes);
-    if (!resident)
-        return resident.error();
-    return checked_add(resident.value(), output_bytes);
-}
-
-Result<ResourceEstimate> estimate_decode_resources(const DocumentInfo& document,
-                                                   const DecodeOptions& options) {
-    auto output = document_bytes(document);
-    if (!output)
-        return output.error();
-    if (output.value() > options.limits.maximum_owned_output_bytes) {
-        return Status::error(ErrorCode::limit_exceeded,
-                             "Decoded output exceeds the configured resource limit.");
-    }
-    auto private_memory = scaled(output.value(), 2, std::uint64_t{8} << 20U);
-    if (!private_memory)
-        return private_memory.error();
-    return ResourceEstimate{private_memory.value(), 0, output.value()};
-}
 
 Result<ResizeResourceEstimate> estimate_resize_resources(std::uint32_t source_width,
                                                          std::uint32_t source_height,
@@ -231,194 +168,55 @@ Result<ResizeResourceEstimate> estimate_resize_resources(std::uint32_t source_wi
     return ResizeResourceEstimate{retained.value(), total_working.value()};
 }
 
-Result<ResourceEstimate> estimate_transform_resources(const DocumentInfo& document,
-                                                      const TransformOptions& options) {
-    std::uint64_t output = 0;
-    std::uint64_t row_working = 0;
-    const std::size_t frame_count = options.animation_policy == AnimationPolicy::first_frame
-                                        ? std::min<std::size_t>(1, document.frames.size())
-                                        : document.frames.size();
-    for (std::size_t index = 0; index < frame_count; ++index) {
-        const FrameInfo& frame = document.frames[index];
-        const std::uint32_t width = options.resize ? options.resize->width : frame.width;
-        const std::uint32_t height = options.resize ? options.resize->height : frame.height;
-        auto bytes = frame_bytes(width, height, frame.native_format);
-        if (!bytes)
-            return bytes.error();
-        auto sum = checked_add(output, bytes.value());
-        if (!sum)
-            return sum.error();
-        output = sum.value();
-        auto bytes_per_pixel = frame.native_format.bytes_per_pixel();
-        if (!bytes_per_pixel)
-            return bytes_per_pixel.error();
-        auto row = checked_multiply(std::max(frame.width, width), bytes_per_pixel.value() * 16U);
-        if (!row)
-            return row.error();
-        std::uint64_t working = row.value();
-        if (options.resize) {
-            auto resize = estimate_resize_resources(frame.width, frame.height, frame.native_format,
-                                                    *options.resize);
-            if (!resize)
-                return resize.error();
-            auto combined =
-                checked_add(resize.value().retained_bytes, resize.value().working_bytes);
-            if (!combined)
-                return combined.error();
-            // The resize estimate already includes its private-memory headroom.
-            working = combined.value() - (std::uint64_t{8} << 20U);
-        }
-        row_working = std::max(row_working, working);
-    }
-    auto private_memory = checked_add(row_working, std::uint64_t{8} << 20U);
-    if (!private_memory)
-        return private_memory.error();
-    return ResourceEstimate{private_memory.value(), output, 0};
-}
+Result<std::uint64_t> estimate_rgba8_encode_resources(std::uint32_t width, std::uint32_t height,
+                                                      const EncodeOptions& options) {
+    if (width == 0 || height == 0 || options.format == Format::unknown)
+        return Status::error(ErrorCode::invalid_argument, "Invalid image dimensions or format.");
 
-Result<ResourceEstimate> estimate_export_resources(const DocumentInfo& document, Format format,
-                                                   bool reduce_palette) {
-    auto raw = document_bytes(document);
-    if (!raw)
-        return raw.error();
-    const bool high_precision = format == Format::avif || format == Format::jxl;
-    const std::uint64_t conversion_factor = high_precision ? 2U : 1U;
-    auto mapped = checked_multiply(raw.value(), conversion_factor);
-    if (!mapped)
-        return mapped.error();
-    auto private_memory = scaled(mapped.value(), reduce_palette ? 2U : 1U, std::uint64_t{8} << 20U);
-    if (!private_memory)
-        return private_memory.error();
-    return ResourceEstimate{private_memory.value(), mapped.value(), 0};
-}
+    constexpr std::uint64_t mib = 1U << 20U;
+    const auto pixels = std::uint64_t{width} * height;
+    const auto rgba = checked_multiply(pixels, 4U);
+    if (!rgba)
+        return rgba.error();
 
-Result<ResourceEstimate> estimate_preview_decode_resources(const DocumentInfo& document) {
-    auto raw = document_bytes(document);
-    if (!raw)
-        return raw.error();
-    auto private_memory = scaled(raw.value(), 2, std::uint64_t{8} << 20U);
-    if (!private_memory)
-        return private_memory.error();
-    return ResourceEstimate{private_memory.value(), raw.value(), 0};
-}
+    const bool jpeg = options.format == Format::jpeg;
+    const std::uint64_t row_bytes = std::uint64_t{width} * 4U;
+    std::uint64_t working =
+        std::max(row_bytes * (jpeg ? 16U : 256U), jpeg ? 2U * mib + (256U << 10U) : 32U * mib);
+    if (options.format == Format::png)
+        return working;
 
-Result<ResourceEstimate> estimate_encode_resources(const Document& document,
-                                                   const EncodeOptions& options) {
-    const DocumentInfo info = document_info(document);
-    auto raw = document_bytes(info);
-    if (!raw)
-        return raw.error();
-    std::uint64_t private_factor = 4;
-    std::uint64_t runtime_headroom = std::uint64_t{16} << 20U;
-    std::uint64_t private_floor = 0;
-    switch (options.format) {
-    case Format::jpeg:
-        private_factor = 0;
-        runtime_headroom = (std::uint64_t{2} << 20U) + (std::uint64_t{256} << 10U);
-        break;
-    case Format::png:
-        private_factor = 2;
-        break;
-    case Format::tiff:
-        private_factor = 0;
-        runtime_headroom = std::uint64_t{16} << 20U;
-        if (!document.frames.empty()) {
-            const auto& image = document.frames.front().image;
-            auto rows = checked_multiply(image.width(), image.format().channel_count() * 2U);
-            if (!rows)
-                return rows.error();
-            auto total = checked_add(runtime_headroom, rows.value());
-            if (!total)
-                return total.error();
-            runtime_headroom = total.value();
+    if (options.format == Format::webp) {
+        // Lossy libwebp retains ARGB while building luma, rounded-up chroma
+        // planes and, unless verified opaque, a separate alpha plane.
+        auto picture = checked_multiply(pixels, 6U);
+        if (!picture)
+            return picture.error();
+        if (!options.lossless) {
+            const auto chroma =
+                ((std::uint64_t{width} + 1U) / 2U) * ((std::uint64_t{height} + 1U) / 2U) * 2U;
+            const auto bytes = scaled(
+                pixels, options.verified_alpha_content == AlphaContent::opaque ? 5U : 6U, chroma);
+            if (!bytes)
+                return bytes.error();
+            picture = std::max(picture.value(), bytes.value());
         }
-        break;
-    case Format::webp:
-        private_factor = 6;
-        runtime_headroom = std::uint64_t{32} << 20U;
-        break;
-    case Format::heif:
-    case Format::avif:
-        private_factor = 10;
-        runtime_headroom = std::uint64_t{64} << 20U;
-        break;
-    case Format::jxl:
-        private_factor = 16;
-        runtime_headroom = std::uint64_t{64} << 20U;
-        // libjxl has a substantial fixed encoder working set, especially in Debug
-        // builds. A purely pixel-scaled estimate under-admits small images.
-        private_floor = std::uint64_t{640} << 20U;
-        break;
-    default:
-        break;
+        auto total = checked_add(picture.value(), 8U * mib);
+        if (!total)
+            return total.error();
+        working = total.value();
+    } else if (options.format == Format::avif || options.format == Format::heif ||
+               options.format == Format::jxl) {
+        // These encoders build full codec images even with row input.
+        const bool jxl = options.format == Format::jxl;
+        auto codec = scaled(rgba.value(), jxl ? 16U : 10U, 64U * mib);
+        if (!codec)
+            return codec.error();
+        working = std::max(working, codec.value());
+        if (jxl)
+            working = std::max(working, 640U * mib);
     }
-    auto private_memory = scaled(raw.value(), private_factor, runtime_headroom);
-    if (!private_memory)
-        return private_memory.error();
-    if (options.format == Format::png && !document.frames.empty()) {
-        const PixelFormat& format = document.frames.front().image.format();
-        const bool palette_eligible =
-            format.sample_type == SampleType::unsigned_integer && format.bits_per_channel == 8 &&
-            (format.channels == ChannelLayout::rgb || format.channels == ChannelLayout::rgba ||
-             format.channels == ChannelLayout::bgr || format.channels == ChannelLayout::bgra);
-        if (palette_eligible) {
-            auto pixels = checked_multiply(document.frames.front().image.width(),
-                                           document.frames.front().image.height());
-            if (!pixels)
-                return pixels.error();
-            // The automatic palette probe owns one byte per candidate pixel and a
-            // fixed lookup table, even when the 257th color rejects the conversion.
-            // PaletteSlot contains a 32-bit key and two one-byte fields.  Its
-            // alignment rounds the slot to eight bytes on the supported ABIs; use
-            // that padded size so the plan covers the actual fixed table.
-            auto table = checked_multiply(512U, 8U);
-            if (!table)
-                return table.error();
-            auto palette = checked_multiply(256U, sizeof(std::uint32_t));
-            if (!palette)
-                return palette.error();
-            auto extra = checked_add(pixels.value(), table.value());
-            if (!extra)
-                return extra.error();
-            extra = checked_add(extra.value(), palette.value());
-            if (!extra)
-                return extra.error();
-            private_memory = checked_add(private_memory.value(), extra.value());
-            if (!private_memory)
-                return private_memory.error();
-        }
-    }
-    // A raw-size bound plus container overhead is conservative for the editor codecs.
-    auto output = checked_add(raw.value(), std::uint64_t{1} << 20U);
-    if (!output)
-        return output.error();
-    if (options.format == Format::tiff) {
-        std::uint64_t metadata = 0;
-        if (options.preserve_metadata) {
-            auto total =
-                checked_add(document.color.icc_profile.size(), document.metadata.xmp.size());
-            if (!total)
-                return total.error();
-            total = checked_add(total.value(), document.metadata.comment.size());
-            if (!total)
-                return total.error();
-            metadata = total.value();
-        }
-        auto artifact = checked_add(output.value(), raw.value() / 100U);
-        if (!artifact)
-            return artifact.error();
-        artifact = checked_add(artifact.value(), metadata);
-        if (!artifact)
-            return artifact.error();
-        output = artifact.value();
-        auto metadata_working = checked_multiply(metadata, 2U);
-        if (!metadata_working)
-            return metadata_working.error();
-        private_memory = checked_add(private_memory.value(), metadata_working.value());
-        if (!private_memory)
-            return private_memory.error();
-    }
-    return ResourceEstimate{std::max(private_memory.value(), private_floor), 0, output.value()};
+    return checked_add(working, rgba.value());
 }
 
 } // namespace snow::image

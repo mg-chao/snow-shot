@@ -38,16 +38,15 @@ QString selectValueKey(const QVariant& value) {
       .arg(QString::fromLatin1(payload.toBase64()));
 }
 
-AdSelectTypes::Option materializeSelectOption(const QModelIndex& index,
-                                              const SelectRoleConfig& roles) {
-  AdSelectTypes::Option option;
+AdSelect::Option materializeSelectOption(const QModelIndex& index) {
+  AdSelect::Option option;
   if (!index.isValid() || !index.model()) {
     return option;
   }
 
-  QAbstractItemModel* model = const_cast<QAbstractItemModel*>(index.model());
-  const QVariant rawValue = model->data(index, roles.valueRole);
-  const QString labelFromRole = model->data(index, roles.labelRole).toString().trimmed();
+  const auto* model = index.model();
+  const QVariant rawValue = model->data(index, AdSelect::DefaultValueRole);
+  const QString labelFromRole = model->data(index, AdSelect::DefaultLabelRole).toString().trimmed();
   const QString displayText = model->data(index, Qt::DisplayRole).toString().trimmed();
 
   option.value = normalizeSelectValue(rawValue);
@@ -61,19 +60,20 @@ AdSelectTypes::Option materializeSelectOption(const QModelIndex& index,
 
   const Qt::ItemFlags flags = model->flags(index);
   option.disabled = !(flags & Qt::ItemIsEnabled) || !(flags & Qt::ItemIsSelectable);
-  option.group = model->data(index, roles.groupRole).toString().trimmed();
+  option.group = model->data(index, AdSelect::DefaultGroupRole).toString().trimmed();
 
-  const QVariant metadata = model->data(index, AdSelectTypes::DefaultMetadataRole);
+  const QVariant metadata = model->data(index, AdSelect::DefaultMetadataRole);
   if (metadata.isValid()) {
     option.metadata = metadata.toMap();
   }
 
-  const QString tagText = model->data(index, roles.tagTextRole).toString().trimmed();
+  const QString tagText = model->data(index, AdSelect::DefaultTagTextRole).toString().trimmed();
   if (!tagText.isEmpty()) {
     option.metadata.insert(QString::fromLatin1(kSelectTagTextMetadataKey), tagText);
   }
 
-  const QString selectedText = model->data(index, roles.selectedTextRole).toString().trimmed();
+  const QString selectedText =
+      model->data(index, AdSelect::DefaultSelectedTextRole).toString().trimmed();
   if (!selectedText.isEmpty()) {
     option.metadata.insert(QString::fromLatin1(kSelectSelectedTextMetadataKey), selectedText);
   }
@@ -96,16 +96,6 @@ AdSelectTypes::Option materializeSelectOption(const QModelIndex& index,
   }
 
   return option;
-}
-
-QString optionTagTextFromMetadata(const AdSelectTypes::Option& option) {
-  return option.metadata.value(QString::fromLatin1(kSelectTagTextMetadataKey)).toString().trimmed();
-}
-
-QString optionSelectedTextFromMetadata(const AdSelectTypes::Option& option) {
-  return option.metadata.value(QString::fromLatin1(kSelectSelectedTextMetadataKey))
-      .toString()
-      .trimmed();
 }
 
 }  // namespace adqt::widgets::detail

@@ -16,8 +16,8 @@ class SliderDocsPage final : public QWidget {
   const QStringList& sectionTitles() const;
 
  private:
-  using Mark = adqt::widgets::AdSliderMark;
-  using MarkMap = adqt::widgets::AdSliderMarkMap;
+  using Mark = adqt::widgets::AdMultiSlider::Mark;
+  using MarkMap = adqt::widgets::AdMultiSlider::MarkMap;
 
   void addSection(QVBoxLayout* root, const QString& title, const QString& description,
                   QWidget* content);

@@ -1,3 +1,4 @@
+#include "snow_draw_qt/snow_canvas_runtime.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_shot/presentation/screenshotfloatingtoolpalettewindow.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
@@ -3088,7 +3089,8 @@ void borderCursorSurvivesToolRestoration() {
     for (const auto tool : {Tool::Brush, Tool::Arrow, Tool::Shape, Tool::Select}) {
         QWidget overlay(nullptr, Qt::Tool | Qt::FramelessWindowHint);
         overlay.resize(800, 600);
-        SnowCanvasWidget canvas(&overlay);
+        SnowCanvasRuntime canvasRuntime;
+        SnowCanvasWidget canvas{canvasRuntime, &overlay};
         canvas.setGeometry(overlay.rect());
         overlay.show();
         NoOpToolbarCommands commands;

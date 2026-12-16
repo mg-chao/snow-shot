@@ -1,9 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(snow_image VERSION 1.0.0 LANGUAGES CXX)
+project(snow_image LANGUAGES CXX)
 
-include(GNUInstallDirs)
-include(CMakePackageConfigHelpers)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/SnowPixelBuffer.cmake")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -11,13 +9,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(SNOW_IMAGE_BUILD_TESTS "Build snow_image tests." ON)
-option(SNOW_IMAGE_BUILD_SHARED "Build the shared snow_image library." ON)
-option(SNOW_IMAGE_BUILD_STATIC "Build the static snow_image library." ON)
 option(SNOW_IMAGE_STRICT_COMPILE "Treat snow_image warnings as errors." ON)
 option(SNOW_IMAGE_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer." OFF)
 option(SNOW_IMAGE_BUILD_FUZZERS "Build libFuzzer codec entry points." OFF)
 option(SNOW_IMAGE_BUILD_BENCHMARKS "Build the command-line codec benchmark." OFF)
-option(SNOW_IMAGE_ENABLE_INSTALL "Install Snow Image as a standalone package." ON)
 option(SNOW_IMAGE_CODEC_PNG "Enable the libpng codec." OFF)
 option(SNOW_IMAGE_CODEC_JPEG "Enable the libjpeg-turbo codec." OFF)
 option(SNOW_IMAGE_CODEC_GIF "Enable the giflib codec." OFF)
@@ -37,41 +32,24 @@ option(SNOW_IMAGE_LINK_JPEG_DEPENDENCIES
     "Link JPEG dependencies into the static Snow Image target."
     ON
 )
-set(SNOW_IMAGE_PROFILE "full" CACHE STRING "Codec profile: full or redistributable.")
-set_property(CACHE SNOW_IMAGE_PROFILE PROPERTY STRINGS full redistributable)
-set(SNOW_IMAGE_DEFAULT_LINKAGE "static" CACHE STRING "Default snow_image target linkage.")
-set_property(CACHE SNOW_IMAGE_DEFAULT_LINKAGE PROPERTY STRINGS static shared)
-
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ProjectWarnings.cmake")
 if(SNOW_IMAGE_STRICT_COMPILE)
     snow_enable_strict_warnings()
 endif()
 snow_enable_clang_tidy()
 
-if(NOT SNOW_IMAGE_BUILD_STATIC AND NOT SNOW_IMAGE_BUILD_SHARED)
-    message(FATAL_ERROR "At least one of SNOW_IMAGE_BUILD_STATIC or SNOW_IMAGE_BUILD_SHARED must be ON.")
-endif()
-if(NOT SNOW_IMAGE_PROFILE STREQUAL "full" AND
-   NOT SNOW_IMAGE_PROFILE STREQUAL "redistributable")
-    message(FATAL_ERROR "SNOW_IMAGE_PROFILE must be full or redistributable.")
-endif()
-
 set(SNOW_IMAGE_PUBLIC_HEADERS
     include/snow/image/animation.h
     include/snow/image/codec.h
     include/snow/image/document.h
-    include/snow/image/export.h
     include/snow/image/format.h
     include/snow/image/image.h
     include/snow/image/io.h
     include/snow/image/processing.h
     include/snow/image/raster.h
-    include/snow/image/raster_conversion.h
     include/snow/image/result.h
     include/snow/image/resource_estimate.h
-    include/snow/image/resource_plan.h
     include/snow/image/service.h
-    include/snow/image/version.h
 )
 
 set(SNOW_IMAGE_SOURCES
@@ -88,31 +66,14 @@ set(SNOW_IMAGE_SOURCES
     src/exif_orientation.h
     src/image.cpp
     src/io.cpp
-    src/planar_raster_io.cpp
-    src/planar_raster_io.h
     src/processing.cpp
     src/raster.cpp
-    src/raster_buffer.cpp
-    src/raster_serialization.cpp
-    src/raster_serialization.h
-    src/raster_conversion.cpp
     src/resource_estimate.cpp
-    src/resource_plan.cpp
     src/service.cpp
 )
 
 set(SNOW_IMAGE_PRIVATE_LIBRARIES)
 set(SNOW_IMAGE_PRIVATE_DEFINITIONS)
-set(SNOW_IMAGE_PRIVATE_INCLUDE_DIRS)
-
-set(SNOW_IMAGE_LIBYUV_AVAILABLE OFF)
-find_package(libyuv CONFIG QUIET)
-if(TARGET yuv)
-    set(SNOW_IMAGE_LIBYUV_AVAILABLE ON)
-    list(APPEND SNOW_IMAGE_PRIVATE_LIBRARIES yuv)
-    list(APPEND SNOW_IMAGE_PRIVATE_DEFINITIONS SNOW_IMAGE_HAS_LIBYUV=1)
-endif()
-
 if(SNOW_IMAGE_ENABLE_SANITIZERS)
     add_library(snow_image_sanitizers INTERFACE)
     if(MSVC)
@@ -282,133 +243,86 @@ if(SNOW_IMAGE_CODEC_TIFF)
     list(APPEND SNOW_IMAGE_PRIVATE_DEFINITIONS SNOW_IMAGE_HAS_TIFF=1)
 endif()
 
-function(snow_image_configure_target target_name linkage)
-    add_library(${target_name} ${linkage} ${SNOW_IMAGE_PUBLIC_HEADERS} ${SNOW_IMAGE_SOURCES})
-    target_compile_features(${target_name} PUBLIC cxx_std_20)
-    target_link_libraries(${target_name} PRIVATE $<BUILD_INTERFACE:snow_pixel_buffer>)
-    target_include_directories(${target_name}
-        PUBLIC
-            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-        PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src
-            ${SNOW_IMAGE_PRIVATE_INCLUDE_DIRS}
-    )
-    target_compile_definitions(${target_name}
-        PRIVATE
-            SNOW_IMAGE_BUILDING_LIBRARY=1
-            ${SNOW_IMAGE_PRIVATE_DEFINITIONS}
-            $<$<STREQUAL:${SNOW_IMAGE_PROFILE},full>:SNOW_IMAGE_FULL_PROFILE=1>
-    )
-    set(_snow_image_target_libraries ${SNOW_IMAGE_PRIVATE_LIBRARIES})
-    if(linkage STREQUAL "STATIC" AND NOT SNOW_IMAGE_LINK_PNG_DEPENDENCIES)
-        # A static Qt kit without system_png already supplies the bundled PNG
-        # objects. Linking vcpkg's libpng as well creates duplicate png_*
-        # definitions in the final executable. Keep ZLIB::ZLIB because SVG
-        # gzip helpers require the zlib API directly.
-        list(REMOVE_ITEM _snow_image_target_libraries PNG::PNG)
-    endif()
-    if(linkage STREQUAL "STATIC" AND NOT SNOW_IMAGE_LINK_JPEG_DEPENDENCIES)
-        # The bundled Qt library and its headers must be selected together.
-        # Compiling with vcpkg's libjpeg-62 headers and resolving those symbols
-        # to Qt's libjpeg-80 fails at jpeg_create_compress (the structs differ).
-        include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/SnowQt.cmake")
-        snow_find_qt(COMPONENTS Core BundledLibjpeg)
-        find_path(_snow_image_qt_jpeg_include NAMES jpeglib.h
-            PATHS ${Qt6Core_INCLUDE_DIRS} PATH_SUFFIXES QtJpeg
-            NO_DEFAULT_PATH NO_CACHE REQUIRED)
-        target_include_directories(${target_name} BEFORE PRIVATE
-            "${_snow_image_qt_jpeg_include}")
-        list(FILTER _snow_image_target_libraries EXCLUDE
-            REGEX "TARGET_EXISTS:libjpeg-turbo::jpeg>")
-        list(PREPEND _snow_image_target_libraries Qt6::BundledLibjpeg)
-    endif()
-    target_link_libraries(${target_name} PRIVATE ${_snow_image_target_libraries})
-    unset(_snow_image_target_libraries)
-    if(SNOW_IMAGE_ENABLE_SANITIZERS)
-        target_link_libraries(${target_name} PUBLIC snow_image_sanitizers)
-    endif()
-    set_target_properties(${target_name} PROPERTIES
-        CXX_VISIBILITY_PRESET hidden
-        VISIBILITY_INLINES_HIDDEN YES
-        VERSION ${PROJECT_VERSION}
-        SOVERSION ${PROJECT_VERSION_MAJOR}
-    )
-    if(linkage STREQUAL "SHARED")
-        target_compile_definitions(${target_name} PUBLIC SNOW_IMAGE_SHARED=1)
-    endif()
-    if(MSVC)
-        target_compile_options(${target_name} PRIVATE
-            /utf-8
-            /permissive-
-            /Zc:__cplusplus
-            /EHsc
-            /W4
-        )
-        if(linkage STREQUAL "SHARED")
-            # The public C++20 API intentionally owns standard-library values. Consumers and
-            # the DLL use the same MSVC runtime; cross-toolchain ABI is not promised.
-            target_compile_options(${target_name} PRIVATE /wd4251)
-        endif()
-        if(SNOW_IMAGE_STRICT_COMPILE)
-            target_compile_options(${target_name} PRIVATE /WX)
-        endif()
-    else()
-        target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion)
-        if(SNOW_IMAGE_STRICT_COMPILE)
-            target_compile_options(${target_name} PRIVATE -Werror)
-        endif()
-    endif()
-endfunction()
-
-if(SNOW_IMAGE_BUILD_STATIC)
-    snow_image_configure_target(snow_image_static STATIC)
-    target_precompile_headers(snow_image_static PRIVATE
-        <algorithm>
-        <array>
-        <cstdint>
-        <memory>
-        <optional>
-        <span>
-        <string>
-        <vector>
-    )
-    snow_enable_unity_build(snow_image_static)
-    # These translation units intentionally use the same private helper names
-    # in separate anonymous namespaces. Keep them out of the unity source so
-    # those private definitions do not collide when included into one TU.
-    # Isolate the shared serializer as well to preserve the existing codec
-    # unity batches when adding its out-of-line implementation.
-    set_source_files_properties(
-        src/raster.cpp
-        src/animation.cpp
-        src/raster_buffer.cpp
-        src/raster_serialization.cpp
-        src/codecs/heif_codec.cpp
-        src/codecs/jxl_codec.cpp
-        src/codecs/tiff_codec.cpp
-        PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
-    )
-    add_library(snow_image::snow_image_static ALIAS snow_image_static)
+add_library(snow_image_static STATIC ${SNOW_IMAGE_PUBLIC_HEADERS} ${SNOW_IMAGE_SOURCES})
+add_library(snow_image::snow_image ALIAS snow_image_static)
+target_compile_features(snow_image_static PUBLIC cxx_std_20)
+target_include_directories(snow_image_static
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+set_target_properties(snow_image_static PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN YES
+)
+if(NOT SNOW_IMAGE_LINK_PNG_DEPENDENCIES)
+    # A static Qt kit without system_png already supplies the bundled PNG
+    # objects. Linking vcpkg's libpng as well creates duplicate png_*
+    # definitions in the final executable. Keep ZLIB::ZLIB because SVG
+    # gzip helpers require the zlib API directly.
+    list(REMOVE_ITEM SNOW_IMAGE_PRIVATE_LIBRARIES PNG::PNG)
 endif()
-if(SNOW_IMAGE_BUILD_SHARED)
-    snow_image_configure_target(snow_image_shared SHARED)
-    add_library(snow_image::snow_image_shared ALIAS snow_image_shared)
+if(NOT SNOW_IMAGE_LINK_JPEG_DEPENDENCIES)
+    # The bundled Qt library and its headers must be selected together.
+    # Compiling with vcpkg's libjpeg-62 headers and resolving those symbols
+    # to Qt's libjpeg-80 fails at jpeg_create_compress (the structs differ).
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/SnowQt.cmake")
+    snow_find_qt(COMPONENTS Core BundledLibjpeg)
+    find_path(_snow_image_qt_jpeg_include NAMES jpeglib.h
+        PATHS ${Qt6Core_INCLUDE_DIRS} PATH_SUFFIXES QtJpeg
+        NO_DEFAULT_PATH NO_CACHE REQUIRED)
+    target_include_directories(snow_image_static BEFORE PRIVATE
+        "${_snow_image_qt_jpeg_include}")
+    list(FILTER SNOW_IMAGE_PRIVATE_LIBRARIES EXCLUDE
+        REGEX "TARGET_EXISTS:libjpeg-turbo::jpeg>")
+    list(PREPEND SNOW_IMAGE_PRIVATE_LIBRARIES Qt6::BundledLibjpeg)
+endif()
+target_compile_definitions(snow_image_static PRIVATE ${SNOW_IMAGE_PRIVATE_DEFINITIONS})
+target_link_libraries(snow_image_static PRIVATE snow_pixel_buffer ${SNOW_IMAGE_PRIVATE_LIBRARIES})
+if(SNOW_IMAGE_ENABLE_SANITIZERS)
+    target_link_libraries(snow_image_static PUBLIC snow_image_sanitizers)
 endif()
 
-add_library(snow_image INTERFACE)
-if(SNOW_IMAGE_DEFAULT_LINKAGE STREQUAL "shared")
-    if(NOT TARGET snow_image_shared)
-        message(FATAL_ERROR "SNOW_IMAGE_DEFAULT_LINKAGE=shared requires SNOW_IMAGE_BUILD_SHARED=ON.")
+if(MSVC)
+    target_compile_options(snow_image_static PRIVATE
+        /utf-8
+        /permissive-
+        /Zc:__cplusplus
+        /EHsc
+        /W4
+    )
+    if(SNOW_IMAGE_STRICT_COMPILE)
+        target_compile_options(snow_image_static PRIVATE /WX)
     endif()
-    target_link_libraries(snow_image INTERFACE snow_image_shared)
 else()
-    if(NOT TARGET snow_image_static)
-        message(FATAL_ERROR "SNOW_IMAGE_DEFAULT_LINKAGE=static requires SNOW_IMAGE_BUILD_STATIC=ON.")
+    target_compile_options(snow_image_static PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion)
+    if(SNOW_IMAGE_STRICT_COMPILE)
+        target_compile_options(snow_image_static PRIVATE -Werror)
     endif()
-    target_link_libraries(snow_image INTERFACE snow_image_static)
 endif()
-add_library(snow_image::snow_image ALIAS snow_image)
+
+target_precompile_headers(snow_image_static PRIVATE
+    <algorithm>
+    <array>
+    <cstdint>
+    <memory>
+    <optional>
+    <span>
+    <string>
+    <vector>
+)
+snow_enable_unity_build(snow_image_static)
+# These translation units intentionally use the same private helper names
+# in separate anonymous namespaces. Keep them out of the unity source so
+# those private definitions do not collide when included into one TU.
+set_source_files_properties(
+    src/raster.cpp
+    src/animation.cpp
+    src/codecs/heif_codec.cpp
+    src/codecs/jxl_codec.cpp
+    src/codecs/tiff_codec.cpp
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
+)
 
 if(SNOW_IMAGE_BUILD_TESTS)
     enable_testing()
@@ -420,50 +334,4 @@ if(SNOW_IMAGE_BUILD_FUZZERS)
 endif()
 if(SNOW_IMAGE_BUILD_BENCHMARKS)
     add_subdirectory(tools)
-endif()
-
-if(SNOW_IMAGE_ENABLE_INSTALL)
-    set(SNOW_IMAGE_INSTALL_TARGETS snow_image)
-    if(TARGET snow_image_sanitizers)
-        list(APPEND SNOW_IMAGE_INSTALL_TARGETS snow_image_sanitizers)
-    endif()
-    if(TARGET snow_image_static)
-        list(APPEND SNOW_IMAGE_INSTALL_TARGETS snow_image_static)
-    endif()
-    if(TARGET snow_image_shared)
-        list(APPEND SNOW_IMAGE_INSTALL_TARGETS snow_image_shared)
-    endif()
-
-    install(TARGETS ${SNOW_IMAGE_INSTALL_TARGETS}
-        EXPORT snow_imageTargets
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-        INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-    )
-    install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-    install(EXPORT snow_imageTargets
-        FILE snow_imageTargets.cmake
-        NAMESPACE snow_image::
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/snow_image
-    )
-
-    configure_package_config_file(
-        cmake/snow_imageConfig.cmake.in
-        ${CMAKE_CURRENT_BINARY_DIR}/snow_imageConfig.cmake
-        INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/snow_image
-    )
-    write_basic_package_version_file(
-        ${CMAKE_CURRENT_BINARY_DIR}/snow_imageConfigVersion.cmake
-        VERSION ${PROJECT_VERSION}
-        COMPATIBILITY SameMajorVersion
-    )
-    install(FILES
-        ${CMAKE_CURRENT_BINARY_DIR}/snow_imageConfig.cmake
-        ${CMAKE_CURRENT_BINARY_DIR}/snow_imageConfigVersion.cmake
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/snow_image
-    )
-    install(FILES LICENSE COPYRIGHT
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/snow-image/licenses
-    )
 endif()

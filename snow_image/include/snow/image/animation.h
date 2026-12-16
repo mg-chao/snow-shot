@@ -22,7 +22,7 @@ struct AnimationInfo final {
 using AnimationCancellationCheck = std::function<bool()>;
 using AnimationAdmissionCheck = std::function<bool(const AnimationInfo&)>;
 
-class SNOW_IMAGE_API AnimationDecodeSession final {
+class AnimationDecodeSession final {
   public:
     AnimationDecodeSession();
     ~AnimationDecodeSession();
@@ -37,7 +37,6 @@ class SNOW_IMAGE_API AnimationDecodeSession final {
     // advance requires reset before further advancement.
     [[nodiscard]] Result<bool> advance(std::stop_token stop = {},
                                        const AnimationCancellationCheck& cancelled = {});
-    [[nodiscard]] Result<Frame> snapshot(std::stop_token stop = {}) const;
     // Publishes independent immutable pixels without copying document metadata.
     // Only premultiplied RGBA8 and BGRA8 are supported; color and orientation
     // declarations remain available through info().

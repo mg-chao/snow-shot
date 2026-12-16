@@ -67,10 +67,9 @@ void themeOpacityContract() {
   require(!(merged == config) && merged.backgroundOpacity == 0.4,
           "background opacity must merge into scoped theme config");
   const auto resolved = adqt::theme::makeResolvedTheme(merged);
-  require(resolved.theme.metrics.backgroundOpacity == 0.4 &&
-              resolved.values.backgroundOpacity == 0.4 &&
-              adqt::theme::makeResolvedTheme(resolved.theme).config.backgroundOpacity == 0.4,
-          "theme conversion must preserve component background opacity");
+  require(resolved.config == merged && resolved.values.backgroundOpacity == 0.4 &&
+              resolved.values == adqt::theme::resolveThemeValues(merged),
+          "scoped theme values must match direct token resolution and preserve opacity");
   for (const double opacity : {-1.0, 2.0, std::numeric_limits<double>::quiet_NaN(),
                                std::numeric_limits<double>::infinity()}) {
     config.backgroundOpacity = opacity;

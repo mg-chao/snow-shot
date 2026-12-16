@@ -59,9 +59,7 @@ struct ImageViewerStyleInput {
 
 ImageVisualStyle resolveImageVisualStyle(const ImageStyleInput& input,
                                          const adqt::theme::ResolvedTheme& resolvedTheme);
-ImageVisualStyle resolveImageVisualStyle(const ImageStyleInput& input);
 ImageVisualStyle resolveImageViewerVisualStyle(const ImageViewerStyleInput& input,
                                                const adqt::theme::ResolvedTheme& resolvedTheme);
-ImageVisualStyle resolveImageViewerVisualStyle(const ImageViewerStyleInput& input);
 
 }  // namespace adqt::widgets::detail

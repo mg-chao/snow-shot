@@ -21,7 +21,7 @@
 #include "widgets/popconfirm.h"
 #include "widgets/switch.h"
 #include "widgets/tag.h"
-#include "widgets/combo_box.h"
+#include "widgets/select.h"
 #include "widgets/spin.h"
 #include <QLineEdit>
 #include <QListView>
@@ -358,7 +358,7 @@ void widgetContracts(QApplication& application) {
         require(session.customAiModels().isEmpty(), "empty submission does not create a record");
         auto* name = modal->contentWidget()->findChild<AdLineEdit*>(QStringLiteral("modelName"));
         auto* url = modal->contentWidget()->findChild<AdLineEdit*>(QStringLiteral("apiUrl"));
-        auto* apiModel = modal->contentWidget()->findChild<AdComboBox*>(QStringLiteral("apiModel"));
+        auto* apiModel = modal->contentWidget()->findChild<AdSelect*>(QStringLiteral("apiModel"));
         auto* key = modal->contentWidget()->findChild<AdPasswordEdit*>(QStringLiteral("apiKey"));
         require(name && url && apiModel && key && !key->textVisible(),
                 "form has masked password input");
@@ -382,7 +382,7 @@ void widgetContracts(QApplication& application) {
         require(reasoning != nullptr && !reasoning->isChecked(),
                 "reasoning support starts disabled");
         auto* provider =
-            modal->contentWidget()->findChild<AdComboBox*>(QStringLiteral("providerType"));
+            modal->contentWidget()->findChild<AdSelect*>(QStringLiteral("providerType"));
         const QStringList providerIds{QStringLiteral("openai"),   QStringLiteral("qwen"),
                                       QStringLiteral("deepseek"), QStringLiteral("doubao"),
                                       QStringLiteral("kimi"),     QStringLiteral("gemini"),
@@ -391,7 +391,7 @@ void widgetContracts(QApplication& application) {
                                          QStringLiteral("DeepSeek"), QStringLiteral("Doubao"),
                                          QStringLiteral("Kimi"),     QStringLiteral("Gemini"),
                                          QStringLiteral("GLM")};
-        require(provider && !provider->editable() &&
+        require(provider && !provider->searchEnabled() &&
                     provider->options().size() == providerIds.size() &&
                     provider->currentValue() == QStringLiteral("openai") && !reasoning->isEnabled(),
                 "provider defaults to OpenAI with model-controlled reasoning");
@@ -456,7 +456,7 @@ void widgetContracts(QApplication& application) {
         apiModel->lineEdit()->setText(QStringLiteral("local-id"));
         emit apiModel->lineEdit()->textEdited(QStringLiteral("local-id"));
         key->setText(QStringLiteral("portable-secret"));
-        require(apiModel->editable() &&
+        require(apiModel->searchEnabled() &&
                     apiModel->currentValue().toString() == QStringLiteral("local-id"),
                 "typed custom model ID commits without selecting an option");
         QTcpServer server;
@@ -520,7 +520,7 @@ void widgetContracts(QApplication& application) {
                 "completed fetch removes Spin and restores the results list");
         require(apiModel->popupFooterWidget() == nullptr,
                 "successful model popup does not reserve an empty status footer");
-        require(apiModel->popupLayerMode() == AdComboBox::PopupLayerMode::QtTool &&
+        require(apiModel->popupLayerMode() == AdSelect::PopupLayerMode::QtTool &&
                     apiModel->view()->window()->isWindow() &&
                     apiModel->view()->window()->windowType() == Qt::Tool,
                 "model list opens in a native Qt tool window");
@@ -716,7 +716,7 @@ void widgetContracts(QApplication& application) {
         require(observer.frames.size() == 1, "populated editor is stable from its first paint");
         modal = widget->findChild<AdModal*>(QStringLiteral("customAiModelEditor"));
         url = modal->contentWidget()->findChild<AdLineEdit*>(QStringLiteral("apiUrl"));
-        apiModel = modal->contentWidget()->findChild<AdComboBox*>(QStringLiteral("apiModel"));
+        apiModel = modal->contentWidget()->findChild<AdSelect*>(QStringLiteral("apiModel"));
         key = modal->contentWidget()->findChild<AdPasswordEdit*>(QStringLiteral("apiKey"));
         url->setText(QStringLiteral("http://127.0.0.1:%1/v1/").arg(server.serverPort()));
         key->setText(QStringLiteral("changed-secret"));
@@ -746,7 +746,7 @@ void widgetContracts(QApplication& application) {
             QStringLiteral("customAiModelConcurrency"));
         require(reasoning != nullptr && reasoning->isChecked(),
                 "editor restores reasoning support");
-        provider = modal->contentWidget()->findChild<AdComboBox*>(QStringLiteral("providerType"));
+        provider = modal->contentWidget()->findChild<AdSelect*>(QStringLiteral("providerType"));
         require(provider->currentValue() == original.provider && reasoning->isEnabled(),
                 "editor restores the selected provider");
         provider->setCurrentValue(QStringLiteral("qwen"));

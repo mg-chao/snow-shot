@@ -65,6 +65,5 @@ struct PopoverStyleInput {
 
 PopoverVisualStyle resolvePopoverVisualStyle(const PopoverStyleInput& input,
                                              const adqt::theme::ResolvedTheme& resolvedTheme);
-PopoverVisualStyle resolvePopoverVisualStyle(const PopoverStyleInput& input);
 
 }  // namespace adqt::widgets::detail

@@ -135,51 +135,40 @@ class AdForm final : public QWidget {
   QString requiredMessageTemplate() const;
   void setRequiredMessageTemplate(const QString& value);
 
-  AdFormItem* addItem(const QString& label, QWidget* controlWidget,
-                      const QString& fieldName = QString());
   AdFormItem* addField(const QString& label, QWidget* editor, const QString& fieldKey = QString());
   void addItem(AdFormItem* item);
   void insertItem(int index, AdFormItem* item);
   void removeItem(AdFormItem* item);
   QVector<AdFormItem*> items() const;
-  AdFormItem* itemForName(const QString& fieldName) const;
-  AdFormItem* itemForNamePath(const QStringList& namePath) const;
   AdFormItem* field(const QString& fieldKey) const;
   AdFormItem* fieldAtPath(const QStringList& fieldPath) const;
-  QStringList fieldKeys() const;
 
   QVariantMap values() const;
-  QVariantMap fieldValues() const;
   QVariantMap flatValues() const;
   void setValues(const QVariantMap& values);
-  void setFieldValues(const QVariantMap& values);
-  QVariant value(const QString& fieldName) const;
-  QVariant value(const QStringList& namePath) const;
-  QVariant fieldValue(const QString& fieldKey) const;
-  QVariant fieldValue(const QStringList& fieldPath) const;
-  void setValue(const QString& fieldName, const QVariant& value);
-  void setValue(const QStringList& namePath, const QVariant& value);
-  void setFieldValue(const QString& fieldKey, const QVariant& value);
-  void setFieldValue(const QStringList& fieldPath, const QVariant& value);
+  QVariant value(const QString& fieldKey) const;
+  QVariant value(const QStringList& fieldPath) const;
+  void setValue(const QString& fieldKey, const QVariant& value);
+  void setValue(const QStringList& fieldPath, const QVariant& value);
 
   bool validate();
-  QVector<AdFormItem*> validateFields(const QStringList& fieldNames = QStringList());
-  bool validateField(const QString& fieldName);
-  bool validateField(const QStringList& namePath);
+  QVector<AdFormItem*> validateFields(const QStringList& fieldKeys = QStringList());
+  bool validateField(const QString& fieldKey);
+  bool validateField(const QStringList& fieldPath);
   QVector<AdFormItem*> invalidItems() const;
   void resetValidation();
   void resetFields();
-  void resetFields(const QStringList& fieldNames);
-  void resetField(const QString& fieldName);
-  void resetField(const QStringList& namePath);
-  bool isFieldTouched(const QString& fieldName) const;
-  bool isFieldTouched(const QStringList& namePath) const;
+  void resetFields(const QStringList& fieldKeys);
+  void resetField(const QString& fieldKey);
+  void resetField(const QStringList& fieldPath);
+  bool isFieldTouched(const QString& fieldKey) const;
+  bool isFieldTouched(const QStringList& fieldPath) const;
   bool isFieldsTouched(bool allTouched = false) const;
-  bool isFieldDirty(const QString& fieldName) const;
-  bool isFieldDirty(const QStringList& namePath) const;
+  bool isFieldDirty(const QString& fieldKey) const;
+  bool isFieldDirty(const QStringList& fieldPath) const;
   bool submit();
-  bool scrollToField(const QString& fieldName, bool focusControl = true);
-  bool scrollToField(const QStringList& namePath, bool focusControl = true);
+  bool scrollToField(const QString& fieldKey, bool focusControl = true);
+  bool scrollToField(const QStringList& fieldPath, bool focusControl = true);
 
  signals:
   void formLayoutChanged(FormLayout value);
@@ -197,8 +186,7 @@ class AdForm final : public QWidget {
   void requiredMessageTemplateChanged(const QString& value);
   void itemAdded(AdFormItem* item);
   void itemRemoved(AdFormItem* item);
-  void fieldValueChanged(const QString& fieldName, const QVariant& value);
-  void fieldChanged(const QString& fieldKey, const QVariant& value);
+  void fieldValueChanged(const QString& fieldKey, const QVariant& value);
   void fieldPathValueChanged(const QStringList& fieldPath, const QVariant& value);
   void valuesChanged(const QVariantMap& changedValues, const QVariantMap& allValues);
   void validationFinished(bool valid);
@@ -246,8 +234,6 @@ class AdFormItem final : public QWidget {
                  NOTIFY labelAccessoryWidgetChanged)
   Q_PROPERTY(QString fieldKey READ fieldKey WRITE setFieldKey NOTIFY fieldKeyChanged)
   Q_PROPERTY(QStringList fieldPath READ fieldPath WRITE setFieldPath NOTIFY fieldPathChanged)
-  Q_PROPERTY(QString fieldName READ fieldName WRITE setFieldName NOTIFY fieldNameChanged)
-  Q_PROPERTY(QStringList namePath READ namePath WRITE setNamePath NOTIFY namePathChanged)
   Q_PROPERTY(
       QStringList dependencies READ dependencies WRITE setDependencies NOTIFY dependenciesChanged)
   Q_PROPERTY(bool required READ required WRITE setRequired NOTIFY requiredChanged)
@@ -263,10 +249,6 @@ class AdFormItem final : public QWidget {
                  validateDebounceMsChanged)
   Q_PROPERTY(
       QVariant initialValue READ initialValue WRITE setInitialValue NOTIFY initialValueChanged)
-  Q_PROPERTY(QString valuePropertyName READ valuePropertyName WRITE setValuePropertyName NOTIFY
-                 valuePropertyNameChanged)
-  Q_PROPERTY(QString controlValueProperty READ controlValueProperty WRITE setControlValueProperty
-                 NOTIFY controlValuePropertyChanged)
   Q_PROPERTY(bool touched READ isTouched NOTIFY touchedChanged)
   Q_PROPERTY(bool dirty READ isDirty NOTIFY dirtyChanged)
   Q_PROPERTY(ValidateStatus validateStatus READ validateStatus WRITE setValidateStatus NOTIFY
@@ -313,7 +295,7 @@ class AdFormItem final : public QWidget {
 
   explicit AdFormItem(QWidget* parent = nullptr);
   explicit AdFormItem(const QString& label, QWidget* controlWidget,
-                      const QString& fieldName = QString(), QWidget* parent = nullptr);
+                      const QString& fieldKey = QString(), QWidget* parent = nullptr);
   ~AdFormItem() override;
 
   QString label() const;
@@ -326,14 +308,8 @@ class AdFormItem final : public QWidget {
   QString fieldKey() const;
   void setFieldKey(const QString& value);
 
-  QString fieldName() const;
-  void setFieldName(const QString& value);
-
   QStringList fieldPath() const;
   void setFieldPath(const QStringList& value);
-
-  QStringList namePath() const;
-  void setNamePath(const QStringList& value);
 
   QStringList dependencies() const;
   void setDependencies(const QStringList& value);
@@ -367,11 +343,6 @@ class AdFormItem final : public QWidget {
   void setInitialValue(const QVariant& value);
   bool hasInitialValue() const;
   void clearInitialValue();
-
-  QString valuePropertyName() const;
-  void setValuePropertyName(const QString& value);
-  QString controlValueProperty() const;
-  void setControlValueProperty(const QString& value);
 
   bool isTouched() const;
   bool isDirty() const;
@@ -434,9 +405,7 @@ class AdFormItem final : public QWidget {
   void labelChanged(const QString& value);
   void labelAccessoryWidgetChanged(QWidget* widget);
   void fieldKeyChanged(const QString& value);
-  void fieldNameChanged(const QString& value);
   void fieldPathChanged(const QStringList& value);
-  void namePathChanged(const QStringList& value);
   void dependenciesChanged(const QStringList& value);
   void requiredChanged(bool value);
   void requiredMessageChanged(const QString& value);
@@ -447,8 +416,6 @@ class AdFormItem final : public QWidget {
   void validateOnChangeChanged(bool value);
   void validateDebounceMsChanged(int value);
   void initialValueChanged(const QVariant& value);
-  void valuePropertyNameChanged(const QString& value);
-  void controlValuePropertyChanged(const QString& value);
   void touchedChanged(bool value);
   void dirtyChanged(bool value);
   void validateStatusChanged(ValidateStatus value);
@@ -461,7 +428,7 @@ class AdFormItem final : public QWidget {
   void itemLayoutChanged(ItemLayout value);
   void controlWidgetChanged(QWidget* value);
   void feedbackIconProviderChanged();
-  void valueChanged(const QString& fieldName, const QVariant& value);
+  void valueChanged(const QString& fieldKey, const QVariant& value);
   void validationStateChanged(ValidateStatus status, const QStringList& errors,
                               const QStringList& warnings);
 
@@ -491,7 +458,7 @@ class AdFormItem final : public QWidget {
   void writeControlValue(const QVariant& value);
   void emitCurrentValueChanged();
   void applyValidateStatus(ValidateStatus value, bool explicitStatus);
-  bool hasDependencyOn(const QStringList& sourceNamePath) const;
+  bool hasDependencyOn(const QStringList& sourceFieldPath) const;
   void setMetaState(bool touched, bool dirty);
   bool hasExplicitHelpText() const;
   bool hasVisibleHelpMessage() const;
@@ -513,7 +480,7 @@ class AdFormItem final : public QWidget {
   QString label_;
   QPointer<QWidget> labelAccessoryWidget_;
   QMetaObject::Connection labelAccessoryDestroyedConnection_;
-  QString fieldName_;
+  QString fieldKey_;
   QStringList dependencies_;
   bool required_ = false;
   QString requiredMessage_;
@@ -526,7 +493,6 @@ class AdFormItem final : public QWidget {
   int validateDebounceMs_ = 0;
   QVariant initialValue_;
   bool hasInitialValue_ = false;
-  QString valuePropertyName_ = QStringLiteral("value");
   bool touched_ = false;
   bool dirty_ = false;
   ValidateStatus validateStatus_ = ValidateStatus::None;

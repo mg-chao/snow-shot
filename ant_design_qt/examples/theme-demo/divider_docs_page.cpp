@@ -112,7 +112,7 @@ QWidget* DividerDocsPage::buildHorizontalDemo() {
   layout->addWidget(paragraph(QStringLiteral("Content before the divider.")));
   layout->addWidget(new AdDivider());
   auto* dashed = new AdDivider();
-  dashed->setDashed(true);
+  dashed->setVariant(AdDivider::Variant::Dashed);
   layout->addWidget(dashed);
   layout->addWidget(paragraph(QStringLiteral("Content after the divider.")));
   return box;
@@ -164,7 +164,7 @@ QWidget* DividerDocsPage::buildVerticalDemo() {
   layout->setSpacing(8);
   layout->addWidget(demoLabel(QStringLiteral("Text")));
   auto* first = new AdDivider();
-  first->setVertical(true);
+  first->setOrientation(AdDivider::Orientation::Vertical);
   layout->addWidget(first);
   layout->addWidget(demoLabel(QStringLiteral("Link")));
   auto* second = new AdDivider();

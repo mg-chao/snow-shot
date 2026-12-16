@@ -784,7 +784,8 @@ void overlayPreparationCachesContentAndInvalidatesTranslations() {
             "initialize overlay preparation storage");
     {
         NoopOverlayEventSink sink;
-        ScreenshotOverlayWindow overlay(sink, new SnowCanvasWidget);
+        SnowCanvasRuntime overlayRuntime;
+        ScreenshotOverlayWindow overlay(sink, new SnowCanvasWidget(overlayRuntime));
         overlay.resize(900, 700);
         overlay.show();
         StyleToolbarCommands commands;
@@ -857,7 +858,8 @@ void overlayPreparationCachesContentAndInvalidatesTranslations() {
                 "standalone host mouse tracking must preserve unchanged hint visibility");
 
         {
-            ScreenshotOverlayWindow secondOverlay(sink, new SnowCanvasWidget);
+            SnowCanvasRuntime secondOverlayRuntime;
+            ScreenshotOverlayWindow secondOverlay(sink, new SnowCanvasWidget(secondOverlayRuntime));
             secondOverlay.resize(900, 700);
             secondOverlay.show();
             const QPoint secondOutside = secondOverlay.mapToGlobal(QPoint(800, 20));
@@ -908,7 +910,8 @@ void overlayPreparationCachesContentAndInvalidatesTranslations() {
             toolbarPaints.paints == 1,
             "a prepared child toolbar must reveal its current state with one synchronous paint");
         {
-            ScreenshotOverlayWindow secondOverlay(sink, new SnowCanvasWidget);
+            SnowCanvasRuntime secondOverlayRuntime;
+            ScreenshotOverlayWindow secondOverlay(sink, new SnowCanvasWidget(secondOverlayRuntime));
             secondOverlay.resize(900, 700);
             secondOverlay.show();
             QApplication::processEvents();
@@ -975,8 +978,10 @@ void selectionToolbarVisibilitySurvivesCapturesAndRestarts() {
                 "selection toolbar visibility must default to shown and survive restarts");
         {
             NoopOverlayEventSink sink;
-            ScreenshotOverlayWindow first(sink, new SnowCanvasWidget);
-            ScreenshotOverlayWindow second(sink, new SnowCanvasWidget);
+            SnowCanvasRuntime firstRuntime;
+            ScreenshotOverlayWindow first(sink, new SnowCanvasWidget(firstRuntime));
+            SnowCanvasRuntime secondRuntime;
+            ScreenshotOverlayWindow second(sink, new SnowCanvasWidget(secondRuntime));
             first.setGeometry(0, 0, 1000, 700);
             second.setGeometry(1000, 0, 1000, 700);
             first.show();
@@ -1067,8 +1072,10 @@ void toolbarHoverKeepsScreenshotGuidesResponsive() {
         NoopOverlayEventSink sink;
         SnowCanvasRuntime canvas;
         snow_shot::presentation::WindowShortcutManager shortcuts;
-        ScreenshotOverlayWindow first(sink, new SnowCanvasWidget);
-        ScreenshotOverlayWindow second(sink, new SnowCanvasWidget);
+        SnowCanvasRuntime firstRuntime;
+        ScreenshotOverlayWindow first(sink, new SnowCanvasWidget(firstRuntime));
+        SnowCanvasRuntime secondRuntime;
+        ScreenshotOverlayWindow second(sink, new SnowCanvasWidget(secondRuntime));
         first.setCaptureGeometry(QRect(-1000, 80, 1000, 700));
         second.setCaptureGeometry(QRect(0, 80, 1000, 700));
         first.show();
@@ -1237,7 +1244,8 @@ void toolbarPopoversSuppressPickerAcrossWindowBoundaries() {
         NoopOverlayEventSink sink;
         SnowCanvasRuntime canvas;
         snow_shot::presentation::WindowShortcutManager shortcuts;
-        ScreenshotOverlayWindow overlay(sink, new SnowCanvasWidget);
+        SnowCanvasRuntime overlayRuntime;
+        ScreenshotOverlayWindow overlay(sink, new SnowCanvasWidget(overlayRuntime));
         overlay.setGeometry(0, 0, 1200, 800);
         overlay.show();
         CapturedDisplayModel display;
@@ -1481,8 +1489,10 @@ void screenshotStyleBindingFollowsToolbarAttachment() {
             "initialize isolated style storage");
     {
         NoopOverlayEventSink sink;
-        ScreenshotOverlayWindow first(sink, new SnowCanvasWidget);
-        ScreenshotOverlayWindow second(sink, new SnowCanvasWidget);
+        SnowCanvasRuntime firstRuntime;
+        ScreenshotOverlayWindow first(sink, new SnowCanvasWidget(firstRuntime));
+        SnowCanvasRuntime secondRuntime;
+        ScreenshotOverlayWindow second(sink, new SnowCanvasWidget(secondRuntime));
         StyleToolbarCommands commands;
         ScreenshotOverlayUiHost host;
         host.setToolbarCommandSinks(commands, commands);
@@ -1524,8 +1534,10 @@ void pickerLifetimeFollowsExplicitSessionOperations() {
                 .success,
             "storage must initialize");
     NoopOverlayEventSink sink;
-    ScreenshotOverlayWindow first(sink, new SnowCanvasWidget);
-    ScreenshotOverlayWindow second(sink, new SnowCanvasWidget);
+    SnowCanvasRuntime firstRuntime;
+    ScreenshotOverlayWindow first(sink, new SnowCanvasWidget(firstRuntime));
+    SnowCanvasRuntime secondRuntime;
+    ScreenshotOverlayWindow second(sink, new SnowCanvasWidget(secondRuntime));
     first.setGeometry(0, 0, 800, 600);
     second.setGeometry(800, 0, 800, 600);
     if (QGuiApplication::platformName() == QStringLiteral("windows")) {
@@ -1644,7 +1656,8 @@ void pickerLifetimeFollowsExplicitSessionOperations() {
     require(tracked.isNull(), "host destruction must release a detached picker");
     {
         ScreenshotOverlayUiHost host;
-        auto* owner = new ScreenshotOverlayWindow(sink, new SnowCanvasWidget);
+        SnowCanvasRuntime ownerRuntime;
+        auto* owner = new ScreenshotOverlayWindow(sink, new SnowCanvasWidget(ownerRuntime));
         host.createColorPicker();
         host.prepareColorPickerSurface(owner);
         tracked = host.colorPicker();
@@ -1660,7 +1673,8 @@ void visibleRecaptureWindowsIncludePicker() {
     NoopOverlayEventSink sink;
     SnowCanvasRuntime runtime;
     snow_shot::presentation::WindowShortcutManager shortcuts;
-    ScreenshotOverlayWindow overlay(sink, new SnowCanvasWidget);
+    SnowCanvasRuntime overlayRuntime;
+    ScreenshotOverlayWindow overlay(sink, new SnowCanvasWidget(overlayRuntime));
     overlay.setGeometry(0, 0, 320, 240);
     overlay.show();
     QApplication::processEvents();
@@ -1703,8 +1717,10 @@ void invocationMonitorOwnsThePreparedSurface() {
     // different from logical bounds to catch mixing coordinate systems.
     for (const QRect secondaryRect :
          {QRect(800, 0, 800, 600), QRect(-800, 0, 800, 600), QRect(0, -600, 800, 600)}) {
-        ScreenshotOverlayWindow primary(sink, new SnowCanvasWidget);
-        ScreenshotOverlayWindow secondary(sink, new SnowCanvasWidget);
+        SnowCanvasRuntime primaryRuntime;
+        ScreenshotOverlayWindow primary(sink, new SnowCanvasWidget(primaryRuntime));
+        SnowCanvasRuntime secondaryRuntime;
+        ScreenshotOverlayWindow secondary(sink, new SnowCanvasWidget(secondaryRuntime));
         primary.setGeometry(0, 0, 800, 600);
         secondary.setGeometry(secondaryRect);
         CapturedDisplayModel primaryDisplay;
@@ -1768,8 +1784,10 @@ void hiddenPickerSamplesWithoutPreparingPresentation() {
     NoopOverlayEventSink sink;
     SnowCanvasRuntime canvas;
     snow_shot::presentation::WindowShortcutManager shortcuts;
-    ScreenshotOverlayWindow first(sink, new SnowCanvasWidget);
-    ScreenshotOverlayWindow second(sink, new SnowCanvasWidget);
+    SnowCanvasRuntime firstRuntime;
+    ScreenshotOverlayWindow first(sink, new SnowCanvasWidget(firstRuntime));
+    SnowCanvasRuntime secondRuntime;
+    ScreenshotOverlayWindow second(sink, new SnowCanvasWidget(secondRuntime));
     first.setGeometry(0, 0, 80, 60);
     second.setGeometry(80, 0, 80, 60);
     first.show();
@@ -1901,8 +1919,10 @@ void startupPickerUsesResolvedOwnerWithoutSamplingNativeCursor() {
     NoopOverlayEventSink sink;
     SnowCanvasRuntime canvas;
     snow_shot::presentation::WindowShortcutManager shortcuts;
-    ScreenshotOverlayWindow first(sink, new SnowCanvasWidget);
-    ScreenshotOverlayWindow second(sink, new SnowCanvasWidget);
+    SnowCanvasRuntime firstRuntime;
+    ScreenshotOverlayWindow first(sink, new SnowCanvasWidget(firstRuntime));
+    SnowCanvasRuntime secondRuntime;
+    ScreenshotOverlayWindow second(sink, new SnowCanvasWidget(secondRuntime));
     first.setGeometry(0, 0, 80, 60);
     second.setGeometry(80, 0, 80, 60);
     CapturedDisplayModel left;

@@ -719,7 +719,7 @@ class AdPopconfirmPrivate {
     const adqt::theme::ThemeManager& themeManager = adqt::theme::ThemeManager::instance();
     const adqt::theme::ResolvedTheme resolved = themeManager.resolve(owner, owner);
     const adqt::theme::ThemeMapToken& map = resolved.values;
-    const adqt::theme::ThemeSeedToken& seed = resolved.config;
+    const adqt::theme::ThemeConfig& seed = resolved.config;
 
     style.titleMinWidth = 177;
     style.popupMaximumWidth = 320;

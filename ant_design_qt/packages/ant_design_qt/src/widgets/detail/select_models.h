@@ -9,22 +9,6 @@
 
 namespace adqt::widgets::detail {
 
-enum SelectPopupDataRole {
-  SelectPopupHeaderRole = Qt::UserRole + 201,
-  SelectPopupEmptyRole,
-  SelectPopupSelectedRole,
-  SelectPopupDisabledRole,
-};
-
-struct SelectPopupRow {
-  bool header = false;
-  bool empty = false;
-  AdSelectTypes::Option option;
-  QString optionText;
-  QString headerText;
-  bool selected = false;
-};
-
 class SelectCompositeModel final : public QAbstractListModel {
   Q_OBJECT
 
@@ -58,14 +42,12 @@ class SelectFilterProxyModel final : public QSortFilterProxyModel {
  public:
   explicit SelectFilterProxyModel(QObject* parent = nullptr);
 
-  void setRoleConfig(const SelectRoleConfig& roles);
   void setSearchEnabled(bool value);
   void setSearchText(const QString& value);
-  void setSearchPolicy(adqt::widgets::select::SearchPolicy value);
-  void setSearchRoles(const QList<int>& roles);
+  void setSearchPolicy(AdSelect::SearchPolicy value);
   void setSearchFilterFields(const QStringList& fields);
-  void setFilterPredicate(const AdSelectTypes::FilterPredicate& predicate);
-  void setSortComparator(const AdSelectTypes::SortComparator& comparator);
+  void setFilterPredicate(const AdSelect::FilterPredicate& predicate);
+  void setSortComparator(const AdSelect::SortComparator& comparator);
 
  protected:
   bool filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const override;
@@ -74,34 +56,12 @@ class SelectFilterProxyModel final : public QSortFilterProxyModel {
  private:
   void refreshFilter();
 
-  SelectRoleConfig roles_;
   bool searchEnabled_ = false;
   QString searchText_;
-  adqt::widgets::select::SearchPolicy searchPolicy_ =
-      adqt::widgets::select::SearchPolicy::LocalFilter;
-  QList<int> searchRoles_;
+  AdSelect::SearchPolicy searchPolicy_ = AdSelect::SearchPolicy::LocalFilter;
   QStringList searchFilterFields_;
-  AdSelectTypes::FilterPredicate filterPredicate_;
-  AdSelectTypes::SortComparator sortComparator_;
-};
-
-class SelectPopupListModel final : public QAbstractListModel {
-  Q_OBJECT
-
- public:
-  explicit SelectPopupListModel(QObject* parent = nullptr);
-
-  void setRoleConfig(const SelectRoleConfig& roles);
-  void setRows(const QVector<SelectPopupRow>& rows);
-  const SelectPopupRow* rowAt(int row) const;
-
-  int rowCount(const QModelIndex& parent = QModelIndex()) const override;
-  QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
-  Qt::ItemFlags flags(const QModelIndex& index) const override;
-
- private:
-  SelectRoleConfig roles_;
-  QVector<SelectPopupRow> rows_;
+  AdSelect::FilterPredicate filterPredicate_;
+  AdSelect::SortComparator sortComparator_;
 };
 
 }  // namespace adqt::widgets::detail

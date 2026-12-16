@@ -1,6 +1,5 @@
 #pragma once
 
-#include "snow/image/export.h"
 #include "snow/image/result.h"
 
 #include <cstddef>
@@ -74,56 +73,17 @@ struct MutableImageView final {
 
 class MutableImage;
 
-class SNOW_IMAGE_API SharedPixelBuffer final {
-  public:
-    SharedPixelBuffer() = default;
-
-    [[nodiscard]] static Result<SharedPixelBuffer> adopt(std::shared_ptr<const void> owner,
-                                                         std::span<const std::byte> pixels);
-
-    [[nodiscard]] bool empty() const noexcept {
-        return size_ == 0;
-    }
-    [[nodiscard]] const std::byte* data() const noexcept {
-        return data_;
-    }
-    [[nodiscard]] std::size_t size() const noexcept {
-        return size_;
-    }
-    [[nodiscard]] std::span<const std::byte> span() const noexcept {
-        return {data_, size_};
-    }
-    [[nodiscard]] const std::shared_ptr<const void>& owner() const noexcept {
-        return owner_;
-    }
-
-  private:
-    SharedPixelBuffer(std::shared_ptr<const void> owner, const std::byte* data,
-                      std::size_t size) noexcept;
-
-    std::shared_ptr<const void> owner_;
-    const std::byte* data_ = nullptr;
-    std::size_t size_ = 0;
-
-    friend class MutableImage;
-};
-
 enum class AlphaContent : std::uint8_t { opaque, non_opaque };
 
-class SNOW_IMAGE_API Image;
-[[nodiscard]] SNOW_IMAGE_API Result<AlphaContent> classify_alpha(const Image& image,
-                                                                 std::stop_token stop);
+class Image;
+[[nodiscard]] Result<AlphaContent> classify_alpha(const Image& image, std::stop_token stop);
 
-class SNOW_IMAGE_API Image final {
+class Image final {
   public:
     Image() = default;
 
-    [[nodiscard]] static Result<Image> adopt(std::uint32_t width, std::uint32_t height,
-                                             PixelFormat format, std::size_t row_stride,
-                                             SharedPixelBuffer pixels);
-
     [[nodiscard]] bool empty() const noexcept {
-        return pixels_.empty();
+        return !pixels_;
     }
     [[nodiscard]] std::uint32_t width() const noexcept {
         return width_;
@@ -138,30 +98,27 @@ class SNOW_IMAGE_API Image final {
         return row_stride_;
     }
     [[nodiscard]] std::span<const std::byte> pixels() const noexcept {
-        return pixels_.span();
-    }
-    [[nodiscard]] const SharedPixelBuffer& storage() const noexcept {
-        return pixels_;
+        return {pixels_.get(), pixels_ ? row_stride_ * height_ : 0};
     }
     [[nodiscard]] ImageView view() const noexcept;
 
   private:
     Image(std::uint32_t width, std::uint32_t height, PixelFormat format, std::size_t row_stride,
-          SharedPixelBuffer pixels,
+          std::shared_ptr<const std::byte> pixels,
           std::shared_ptr<detail::AlphaAnalysisState> alpha_analysis) noexcept;
 
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
     PixelFormat format_;
     std::size_t row_stride_ = 0;
-    SharedPixelBuffer pixels_;
+    std::shared_ptr<const std::byte> pixels_;
     std::shared_ptr<detail::AlphaAnalysisState> alpha_analysis_;
 
     friend class MutableImage;
-    friend SNOW_IMAGE_API Result<AlphaContent> classify_alpha(const Image&, std::stop_token);
+    friend Result<AlphaContent> classify_alpha(const Image&, std::stop_token);
 };
 
-class SNOW_IMAGE_API MutableImage final {
+class MutableImage final {
   public:
     MutableImage() = default;
     MutableImage(MutableImage&&) noexcept = default;
@@ -175,7 +132,7 @@ class SNOW_IMAGE_API MutableImage final {
     [[nodiscard]] static Result<MutableImage> copy(ImageView source, std::size_t row_alignment = 1);
 
     [[nodiscard]] bool empty() const noexcept {
-        return pixels_.empty();
+        return !pixels_;
     }
     [[nodiscard]] std::uint32_t width() const noexcept {
         return width_;
@@ -190,10 +147,10 @@ class SNOW_IMAGE_API MutableImage final {
         return row_stride_;
     }
     [[nodiscard]] std::span<const std::byte> pixels() const noexcept {
-        return pixels_.span();
+        return {pixels_.get(), pixels_ ? row_stride_ * height_ : 0};
     }
     [[nodiscard]] std::span<std::byte> pixels() noexcept {
-        return {writable_, pixels_.size()};
+        return {pixels_.get(), pixels_ ? row_stride_ * height_ : 0};
     }
     [[nodiscard]] ImageView view() const noexcept;
     [[nodiscard]] MutableImageView mutable_view() noexcept;
@@ -204,8 +161,7 @@ class SNOW_IMAGE_API MutableImage final {
     std::uint32_t height_ = 0;
     PixelFormat format_;
     std::size_t row_stride_ = 0;
-    SharedPixelBuffer pixels_;
-    std::byte* writable_ = nullptr;
+    std::shared_ptr<std::byte> pixels_;
     std::shared_ptr<detail::AlphaAnalysisState> alpha_analysis_;
 };
 

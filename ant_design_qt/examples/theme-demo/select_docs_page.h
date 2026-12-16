@@ -16,7 +16,7 @@ class SelectDocsPage final : public QWidget {
   const QStringList& sectionTitles() const;
 
  private:
-  using Option = adqt::widgets::AdComboBox::Option;
+  using Option = adqt::widgets::AdSelect::Option;
 
   void addSection(QVBoxLayout* root, const QString& title, const QString& description,
                   QWidget* content);

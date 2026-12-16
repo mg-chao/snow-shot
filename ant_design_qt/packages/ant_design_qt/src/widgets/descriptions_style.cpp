@@ -24,8 +24,8 @@ DescriptionsAppearance resolveDescriptionsAppearance(
     const AdDescriptions::SemanticStyles& semantics) {
   const adqt::theme::ResolvedTheme theme =
       adqt::theme::ThemeManager::instance().resolve(descriptions);
-  const auto& colors = theme.theme.palette;
-  const auto& metrics = theme.theme.metrics;
+  const adqt::theme::ThemeColors& colors = theme.values;
+  const adqt::theme::ThemeMetrics& metrics = theme.values;
 
   DescriptionsAppearance result;
   result.backgroundOpacity = theme.values.backgroundOpacity;
@@ -50,7 +50,7 @@ DescriptionsAppearance resolveDescriptionsAppearance(
   result.metrics.borderWidth = std::max(0, qRound(metrics.lineWidth));
   result.metrics.borderRadius = std::max(0, qRound(metrics.borderRadiusLG));
   result.metrics.lineHeight = std::max(1, qRound(metrics.fontSize * metrics.lineHeight));
-  result.metrics.textFont = theme.theme.appFont;
+  result.metrics.textFont = theme.values.appFont;
   if (result.metrics.textFont.family().isEmpty()) {
     result.metrics.textFont = descriptions->font();
   }

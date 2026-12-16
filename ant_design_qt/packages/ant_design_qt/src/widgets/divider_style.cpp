@@ -139,9 +139,4 @@ DividerAppearance resolveDividerAppearance(const DividerStyleInput& input,
   return appearance;
 }
 
-DividerAppearance resolveDividerAppearance(const DividerStyleInput& input) {
-  return resolveDividerAppearance(input,
-                                  adqt::theme::ThemeManager::instance().globalResolvedTheme());
-}
-
 }  // namespace adqt::widgets::detail

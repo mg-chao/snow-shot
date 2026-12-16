@@ -210,10 +210,4 @@ DatePickerVisualStyle resolveDatePickerVisualStyle(const DatePickerStyleInput& i
   return style;
 }
 
-DatePickerVisualStyle resolveDatePickerVisualStyle(const DatePickerStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveDatePickerVisualStyle(input, resolved);
-}
-
 }  // namespace adqt::widgets::detail

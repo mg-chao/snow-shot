@@ -30,22 +30,11 @@ template <typename T> T take(Result<T> result, std::string_view context) {
     return std::move(result).value();
 }
 
-DocumentDescriptor descriptorFor(std::uint32_t width, std::uint32_t height,
-                                 PixelFormat format = kRgba8) {
-    DocumentDescriptor descriptor;
-    descriptor.format = Format::png;
-    descriptor.canvas_width = width;
-    descriptor.canvas_height = height;
+RasterDescriptor descriptorFor(std::uint32_t width, std::uint32_t height,
+                               PixelFormat format = kRgba8) {
+    RasterDescriptor descriptor{width, height, format};
     descriptor.color.primaries = ColorPrimaries::srgb;
     descriptor.color.transfer = TransferFunction::srgb;
-    RasterFrameDescriptor frame;
-    frame.width = width;
-    frame.height = height;
-    frame.layout.color_model = ColorModel::rgb;
-    frame.layout.alpha = format.alpha;
-    frame.layout.planes.push_back(
-        {PlaneSemantic::packed, width, height, format, format.bits_per_channel});
-    descriptor.frames.push_back(std::move(frame));
     return descriptor;
 }
 
@@ -67,22 +56,20 @@ class RowSource final : public RasterSource {
         }
     }
 
-    const DocumentDescriptor& descriptor() const noexcept override {
+    const RasterDescriptor& descriptor() const noexcept override {
         return descriptor_;
     }
     RasterAccess access() const noexcept override {
         return RasterAccess::sequential_rows | RasterAccess::random_rows;
     }
-    Result<void> read_rows(std::uint32_t frame, std::uint32_t plane, std::uint32_t first,
-                           std::uint32_t count, std::size_t stride,
+    Result<void> read_rows(std::uint32_t first, std::uint32_t count, std::size_t stride,
                            std::span<std::byte> destination, std::stop_token stop) const override {
         const std::size_t row_bytes =
-            static_cast<std::size_t>(descriptor_.canvas_width) *
-            descriptor_.frames.front().layout.planes.front().format.channel_count();
+            static_cast<std::size_t>(descriptor_.width) * descriptor_.format.channel_count();
         if (stop.stop_requested())
             return Status::error(ErrorCode::cancelled, "row read cancelled");
-        if (frame != 0 || plane != 0 || count == 0 || first > descriptor_.canvas_height ||
-            count > descriptor_.canvas_height - first || stride < row_bytes ||
+        if (count == 0 || first > descriptor_.height || count > descriptor_.height - first ||
+            stride < row_bytes ||
             destination.size() < static_cast<std::size_t>(count - 1U) * stride + row_bytes) {
             return Status::error(ErrorCode::invalid_argument, "invalid row read");
         }
@@ -100,14 +87,13 @@ class RowSource final : public RasterSource {
 
     Document document(Format format = Format::png) const {
         MutableImage image =
-            take(MutableImage::allocate(descriptor_.canvas_width, descriptor_.canvas_height,
-                                        descriptor_.frames.front().layout.planes.front().format),
+            take(MutableImage::allocate(descriptor_.width, descriptor_.height, descriptor_.format),
                  "allocate image fixture");
         std::memcpy(image.pixels().data(), pixels_.data(), pixels_.size());
         Document document;
         document.format = format;
-        document.canvas_width = descriptor_.canvas_width;
-        document.canvas_height = descriptor_.canvas_height;
+        document.canvas_width = descriptor_.width;
+        document.canvas_height = descriptor_.height;
         document.color = descriptor_.color;
         Frame frame;
         frame.image = std::move(image).freeze();
@@ -115,23 +101,17 @@ class RowSource final : public RasterSource {
         return document;
     }
 
-    void setFormat(Format format) {
-        descriptor_.format = format;
-    }
     void setComment(std::string comment) {
         descriptor_.metadata.comment = std::move(comment);
     }
     void makeOpaque() {
-        if (descriptor_.frames.front().layout.planes.front().format.channel_count() != 4)
+        if (descriptor_.format.channel_count() != 4)
             return;
         for (std::size_t offset = 3; offset < pixels_.size(); offset += 4)
             pixels_[offset] = std::byte{255};
     }
     void setPixelFormat(PixelFormat format) {
-        RasterFrameDescriptor& frame = descriptor_.frames.front();
-        frame.layout.alpha = format.alpha;
-        frame.layout.planes.front().format = format;
-        frame.layout.planes.front().significant_bits = format.bits_per_channel;
+        descriptor_.format = format;
     }
     void resetMetrics() const {
         maximum_rows_ = 0;
@@ -149,12 +129,21 @@ class RowSource final : public RasterSource {
     }
 
   private:
-    DocumentDescriptor descriptor_;
+    RasterDescriptor descriptor_;
     std::vector<std::byte> pixels_;
     mutable std::uint32_t maximum_rows_ = 0;
     mutable std::vector<std::uint32_t> requested_rows_;
     mutable bool strictly_increasing_ = true;
 };
+
+Image resize(const RasterSource& source, const ResizeOptions& options) {
+    auto image =
+        take(MutableImage::allocate(options.width, options.height, source.descriptor().format),
+             "allocate resize destination");
+    require(resize_raster_into(source, options, image.mutable_view()).has_value(),
+            "resize into packed image");
+    return std::move(image).freeze();
+}
 
 void verifyResizeParity(std::uint32_t source_width, std::uint32_t source_height,
                         std::uint32_t output_width, std::uint32_t output_height,
@@ -164,19 +153,21 @@ void verifyResizeParity(std::uint32_t source_width, std::uint32_t source_height,
     resize.maximum_threads = 1;
     std::vector<std::byte> raster_pixels(static_cast<std::size_t>(output_width) * output_height *
                                          4U);
-    MutablePlaneView destination{output_width, output_height, kRgba8,
+    MutableImageView destination{output_width, output_height, kRgba8,
                                  static_cast<std::size_t>(output_width) * 4U, raster_pixels};
     Result<void> raster_status = resize_raster_into(source, resize, destination);
     require(raster_status.has_value(), "row-source resize failed");
-
-    TransformOptions transform_options;
-    transform_options.resize = resize;
-    Document transformed =
-        take(transform(source.document(), transform_options), "image-backed resize failed");
-    const ImageView expected = transformed.frames.front().image.view();
-    require(expected.pixels.size() == raster_pixels.size() &&
-                std::equal(expected.pixels.begin(), expected.pixels.end(), raster_pixels.begin()),
-            "row-source resize differs from image-backed resize");
+    auto prepared = take(
+        prepare_resized_raster(std::make_shared<RowSource>(source_width, source_height), resize),
+        "prepare resized rows");
+    std::vector<std::byte> expected(raster_pixels.size());
+    for (std::uint32_t row = 0; row < output_height; ++row) {
+        auto line =
+            std::span(expected).subspan(row * destination.row_stride, destination.row_stride);
+        require(prepared->read_rows(row, 1, destination.row_stride, line).has_value(),
+                "fetch single prepared row");
+    }
+    require(expected == raster_pixels, "prepared rows differ from direct resize");
 }
 
 void resizeParityAndValidation() {
@@ -192,7 +183,7 @@ void resizeParityAndValidation() {
     bounded.maximum_threads = 2;
     bounded.maximum_worker_cache_bytes = 1;
     std::vector<std::byte> output(2U * 3U * 4U);
-    MutablePlaneView destination{2, 3, kRgba8, 8, output};
+    MutableImageView destination{2, 3, kRgba8, 8, output};
     require(resize_raster_into(tall, bounded, destination).has_value(),
             "bounded tall resize failed");
     require(tall.maximumRows() == 1 && tall.readCount() <= 5000 && tall.strictlyIncreasing(),
@@ -204,7 +195,7 @@ void resizeParityAndValidation() {
     require(!cancelled && cancelled.error().code == ErrorCode::cancelled,
             "raster resize ignored cancellation");
 
-    MutablePlaneView wrong_format{2, 3, kBgra8, 8, output};
+    MutableImageView wrong_format{2, 3, kBgra8, 8, output};
     require(!resize_raster_into(tall, bounded, wrong_format),
             "raster resize accepted a mismatched destination format");
 
@@ -212,32 +203,12 @@ void resizeParityAndValidation() {
     ResizeOptions padded_options{2, 2, ResamplingMethod::linear};
     constexpr std::size_t padded_stride = 12;
     std::vector<std::byte> padded_output(padded_stride + 8U);
-    MutablePlaneView padded_destination{2, 2, kRgba8, padded_stride, padded_output};
+    MutableImageView padded_destination{2, 2, kRgba8, padded_stride, padded_output};
     require(resize_raster_into(padded_source, padded_options, padded_destination).has_value(),
             "raster resize rejected a valid destination without trailing row padding");
-
-    DocumentDescriptor invalid = tall.descriptor();
-    invalid.frames.push_back(invalid.frames.front());
-    class InvalidSource final : public RasterSource {
-      public:
-        explicit InvalidSource(DocumentDescriptor descriptor)
-            : descriptor_(std::move(descriptor)) {}
-        const DocumentDescriptor& descriptor() const noexcept override {
-            return descriptor_;
-        }
-        RasterAccess access() const noexcept override {
-            return RasterAccess::random_rows;
-        }
-        Result<void> read_rows(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
-                               std::size_t, std::span<std::byte>, std::stop_token) const override {
-            return Status::error(ErrorCode::internal_error, "unexpected invalid-source read");
-        }
-
-      private:
-        DocumentDescriptor descriptor_;
-    } invalid_source(std::move(invalid));
-    require(!resize_raster_into(invalid_source, bounded, destination),
-            "raster resize accepted multiple frames");
+    padded_destination.pixels = padded_destination.pixels.first(padded_output.size() - 1U);
+    require(!resize_raster_into(padded_source, padded_options, padded_destination),
+            "raster resize accepted a truncated final row");
 }
 
 void srgbByteQuantizationMatchesScalar() {
@@ -289,20 +260,16 @@ void resizePackedTransferParity() {
                     ResizeOptions options{size[0], size[1], method};
                     options.linear_rgb = linear;
                     options.maximum_threads = 1;
-                    TransformOptions transform_options;
-                    transform_options.resize = options;
                     source.setPixelFormat(packed);
-                    const auto specialized = take(transform(source.document(), transform_options),
-                                                  "resize packed transfer fixture");
+                    const auto specialized = resize(source, options);
                     // Byte order is immaterial for 8-bit samples. A different
                     // descriptor selects the generic scalar transfer-function path.
                     PixelFormat scalar = packed;
                     scalar.little_endian = !packed.little_endian;
                     source.setPixelFormat(scalar);
-                    const auto reference = take(transform(source.document(), transform_options),
-                                                "resize scalar transfer reference");
-                    const auto left = specialized.frames.front().image.view();
-                    const auto right = reference.frames.front().image.view();
+                    const auto reference = resize(source, options);
+                    const auto left = specialized.view();
+                    const auto right = reference.view();
                     require(left.pixels.size() == right.pixels.size() &&
                                 std::equal(left.pixels.begin(), left.pixels.end(),
                                            right.pixels.begin()),
@@ -334,15 +301,15 @@ void preparedResizeRowsMatchFullOutput() {
                                            "prepare reusable resize filter tables");
                 const auto weak = std::weak_ptr<const RasterSource>(source);
                 source.reset();
-                require(!weak.expired() && prepared->descriptor().canvas_width == 11 &&
-                            prepared->descriptor().canvas_height == 17 &&
+                require(!weak.expired() && prepared->descriptor().width == 11 &&
+                            prepared->descriptor().height == 17 &&
                             !has_access(prepared->access(), RasterAccess::concurrent_reads),
                         "prepared resize retains its source and its access capabilities");
                 for (const std::uint32_t first : {14U, 0U, 7U, 3U, 16U}) {
                     const auto count = std::min(3U, 17U - first);
                     constexpr std::size_t stride = 11U * 4U + 12U;
                     std::vector<std::byte> rows((count - 1U) * stride + 11U * 4U);
-                    require(prepared->read_rows(0, 0, first, count, stride, rows).has_value(),
+                    require(prepared->read_rows(first, count, stride, rows).has_value(),
                             "prepared resize reads arbitrary output row intervals");
                     for (std::uint32_t row = 0; row < count; ++row)
                         require(std::memcmp(rows.data() + row * stride,
@@ -355,10 +322,10 @@ void preparedResizeRowsMatchFullOutput() {
                 stopped.request_stop();
                 std::vector<std::byte> row(11U * 4U);
                 const auto cancelled =
-                    prepared->read_rows(0, 0, 1, 1, row.size(), row, stopped.get_token());
+                    prepared->read_rows(1, 1, row.size(), row, stopped.get_token());
                 require(!cancelled && cancelled.error().code == ErrorCode::cancelled &&
-                            !prepared->read_rows(0, 0, 17, 1, row.size(), row) &&
-                            !prepared->read_rows(0, 0, 0, 0, row.size(), row),
+                            !prepared->read_rows(17, 1, row.size(), row) &&
+                            !prepared->read_rows(0, 0, row.size(), row),
                         "prepared resize validates row intervals and cancellation");
             }
         }
@@ -369,9 +336,8 @@ void preparedResizeRowsMatchFullOutput() {
         take(prepare_resized_raster(identity_source, identity), "prepare identity resize");
     std::vector<std::byte> expected(19U * 4U * 3U);
     std::vector<std::byte> actual(expected.size());
-    require(identity_source->read_rows(0, 0, 5, 3, 19U * 4U, expected, {}).has_value() &&
-                identity_rows->read_rows(0, 0, 5, 3, 19U * 4U, actual).has_value() &&
-                expected == actual,
+    require(identity_source->read_rows(5, 3, 19U * 4U, expected, {}).has_value() &&
+                identity_rows->read_rows(5, 3, 19U * 4U, actual).has_value() && expected == actual,
             "identity prepared resize copies the requested source rows without filter work");
     std::stop_source stopped;
     stopped.request_stop();
@@ -392,17 +358,12 @@ void packedCodecStreamingAndOpacity() {
             RowSource source(257, 129);
             if (opaque)
                 source.makeOpaque();
-            source.setFormat(format);
             EncodeOptions options;
             options.format = format;
             options.lossless = true;
             options.quality = 100;
             options.verified_alpha_content =
                 opaque ? AlphaContent::opaque : AlphaContent::non_opaque;
-            if (format != Format::png)
-                require(take(service.raster_encode_route(source.descriptor(), options),
-                             "query packed streaming route") == RasterEncodeRoute::native,
-                        "packed encoding did not select its native route");
             auto rows = std::make_shared<std::vector<std::byte>>();
             require(service.encode(source, memory_output(rows), options).has_value(),
                     "packed streaming encoder failed");
@@ -447,17 +408,11 @@ void nativeCodecRoutesAndParity() {
         if (service.encoder_info(format) == nullptr)
             continue;
         RowSource source(8, 6);
-        source.setFormat(format);
         EncodeOptions options;
         options.format = format;
         options.lossless = true;
         options.quality = 100;
         options.verified_alpha_content = AlphaContent::non_opaque;
-        const RasterEncodeRoute route =
-            take(service.raster_encode_route(source.descriptor(), options), "query raster route");
-        require(route == RasterEncodeRoute::native,
-                "compatible raster did not select native route");
-
         auto raster_bytes = std::make_shared<std::vector<std::byte>>();
         Result<EncodeResult> raster_encoded =
             service.encode(source, memory_output(raster_bytes), options);
@@ -481,12 +436,6 @@ void nativeCodecRoutesAndParity() {
                     std::equal(left.pixels.begin(), left.pixels.end(), right.pixels.begin()),
                 "native raster codec output differs from document encoding");
 
-        DocumentDescriptor unsupported = source.descriptor();
-        unsupported.frames.front().layout.planes.front().format = kBgra8;
-        require(take(service.raster_encode_route(unsupported, options),
-                     "query unsupported raster route") == RasterEncodeRoute::materialized,
-                "unsupported packed descriptor did not select materialized fallback");
-
         source.setPixelFormat(kBgra8);
         source.resetMetrics();
         auto fallback_bytes = std::make_shared<std::vector<std::byte>>();
@@ -509,7 +458,6 @@ void packedBgrAndRgbCodecParity() {
                 continue;
             RowSource source(37, 65, pixels);
             source.makeOpaque();
-            source.setFormat(format);
             EncodeOptions options;
             options.format = format;
             options.lossless = format != Format::webp;
@@ -556,7 +504,7 @@ void largePngStripesPreserveEveryPixel() {
         require(result.bytes_written == png->size() &&
                     result.receipt.encoder_finalized_and_sink_flushed &&
                     source.strictlyIncreasing() &&
-                    source.maximumRows() < source.descriptor().canvas_height,
+                    source.maximumRows() < source.descriptor().height,
                 "striped PNG must consume the source once and finish its sink");
         DecodeOptions decode;
         decode.output_format = kRgba8;
@@ -577,21 +525,20 @@ void interruptedPngStripesPropagateTheSourceError() {
       public:
         InterruptedRows(const RowSource& source, std::stop_source* cancellation)
             : source_(source), cancellation_(cancellation) {}
-        const DocumentDescriptor& descriptor() const noexcept override {
+        const RasterDescriptor& descriptor() const noexcept override {
             return source_.descriptor();
         }
         RasterAccess access() const noexcept override {
             return RasterAccess::sequential_rows;
         }
-        Result<void> read_rows(std::uint32_t frame, std::uint32_t plane, std::uint32_t first,
-                               std::uint32_t count, std::size_t stride, std::span<std::byte> dst,
-                               std::stop_token stop) const override {
+        Result<void> read_rows(std::uint32_t first, std::uint32_t count, std::size_t stride,
+                               std::span<std::byte> dst, std::stop_token stop) const override {
             if (first > 0) {
                 if (!cancellation_)
                     return Status::error(ErrorCode::io_error, "interrupted PNG source");
                 cancellation_->request_stop();
             }
-            return source_.read_rows(frame, plane, first, count, stride, dst, stop);
+            return source_.read_rows(first, count, stride, dst, stop);
         }
 
       private:
@@ -625,49 +572,6 @@ void testPngStripes() {
 }
 #endif
 
-void mappedOnlyCodecParity() {
-    class MappedSource final : public RasterSource {
-      public:
-        explicit MappedSource(const RowSource& rows)
-            : descriptor_(rows.descriptor()),
-              document_(std::make_shared<Document>(rows.document())) {}
-        const DocumentDescriptor& descriptor() const noexcept override {
-            return descriptor_;
-        }
-        RasterAccess access() const noexcept override {
-            return RasterAccess::mapped_planes;
-        }
-        Result<void> read_rows(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
-                               std::size_t, std::span<std::byte>, std::stop_token) const override {
-            return Status::error(ErrorCode::internal_error, "mapped source must not copy rows");
-        }
-        Result<MappedPlane> map_plane(std::uint32_t, std::uint32_t) const override {
-            const auto& image = document_->frames.front().image;
-            return MappedPlane{document_, image.pixels(), image.row_stride()};
-        }
-
-      private:
-        DocumentDescriptor descriptor_;
-        std::shared_ptr<const Document> document_;
-    };
-    Service service;
-    for (const Format format : {Format::bmp, Format::webp}) {
-        if (!service.encoder_info(format))
-            continue;
-        RowSource rows(37, 65);
-        rows.setFormat(format);
-        MappedSource mapped(rows);
-        EncodeOptions options;
-        options.format = format;
-        options.lossless = true;
-        auto mapped_bytes = std::make_shared<std::vector<std::byte>>();
-        auto row_bytes = std::make_shared<std::vector<std::byte>>();
-        require(service.encode(mapped, memory_output(mapped_bytes), options).has_value() &&
-                    service.encode(rows, memory_output(row_bytes), options).has_value(),
-                "mapped-only native packed encoding failed");
-        require(*mapped_bytes == *row_bytes, "mapped-only packed encoding changed encoded bytes");
-    }
-}
 void pngSupportsVeryLongRasters() {
     Service service;
     constexpr std::uint32_t extent = 1'000'001;
@@ -685,14 +589,32 @@ void pngSupportsVeryLongRasters() {
             "a PNG beyond the default libpng axis limit must preserve its dimensions and pixels");
 }
 
+class UnreadableSource final : public RasterSource {
+  public:
+    explicit UnreadableSource(RasterDescriptor descriptor) : descriptor_(std::move(descriptor)) {}
+    const RasterDescriptor& descriptor() const noexcept override {
+        return descriptor_;
+    }
+    RasterAccess access() const noexcept override {
+        return RasterAccess::random_rows;
+    }
+    Result<void> read_rows(std::uint32_t, std::uint32_t, std::size_t, std::span<std::byte>,
+                           std::stop_token) const override {
+        ++reads;
+        return Status::error(ErrorCode::io_error, "unexpected pixel read");
+    }
+    mutable int reads = 0;
+
+  private:
+    RasterDescriptor descriptor_;
+};
+
 void firstFrameEncodersValidateOutputGeometry() {
     Service service;
     RowSource source(8, 4);
     source.makeOpaque();
     auto document = source.document();
     document.frames.push_back(document.frames.front());
-    auto descriptor = source.descriptor();
-    descriptor.frames.push_back(descriptor.frames.front());
     for (const auto format : {Format::bmp, Format::jpeg}) {
         EncodeOptions options;
         options.format = format;
@@ -706,15 +628,16 @@ void firstFrameEncodersValidateOutputGeometry() {
                         result.receipt.canvas_height == 4,
                     "the encoder must use the emitted frame for output dimensions and limits");
         }
-        descriptor.canvas_width = descriptor.canvas_height = 65'501;
-        take(service.raster_encode_route(descriptor, options), "query a first-frame encode route");
-        take(service.create_encoder(descriptor, memory_output(encoded), options),
-             "create a first-frame encoder session");
-
         auto oversized = descriptorFor(65'501, 1);
         if (format == Format::bmp)
             oversized = descriptorFor(32'768, 32'768);
-        const auto rejected = service.raster_encode_route(oversized, options);
+        UnreadableSource oversized_source(oversized);
+        const auto rejected = service.encode(oversized_source, memory_output(encoded), options);
+        require(oversized_source.reads == 0, "oversized inputs must be rejected before reading");
+        UnreadableSource empty(descriptorFor(0, 1));
+        const auto invalid = service.encode(empty, memory_output(encoded), options);
+        require(!invalid && invalid.error().code == ErrorCode::invalid_argument && empty.reads == 0,
+                "empty inputs must be rejected before reading");
         require(!rejected && rejected.error().code == ErrorCode::limit_exceeded,
                 "the emitted frame must still fit the encoder limits");
     }
@@ -742,7 +665,6 @@ int main(int argc, char* argv[]) {
         testPngStripes();
 #endif
         packedBgrAndRgbCodecParity();
-        mappedOnlyCodecParity();
         nativeCodecRoutesAndParity();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

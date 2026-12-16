@@ -127,42 +127,6 @@ int main(int argc, char** argv) {
     std::cout << iterations << " decode(s), " << elapsed.count() << " s, "
               << mebibytes / elapsed.count() << " MiB/s\n";
 
-    if (source.value().format == snow::image::Format::jpeg) {
-        for (const auto [name, layout] :
-             {std::pair{"packed", snow::image::RasterLayoutPolicy::packed},
-              std::pair{"native", snow::image::RasterLayoutPolicy::native}}) {
-            std::vector<double> samples;
-            samples.reserve(static_cast<std::size_t>(iterations));
-            std::uint64_t storeBytes = 0;
-            for (int iteration = 0; iteration < iterations; ++iteration) {
-                const std::filesystem::path path =
-                    std::filesystem::temp_directory_path() /
-                    ("snow-image-benchmark-" + std::string(name) + "-" +
-                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-                     ".srs");
-                std::error_code ignored;
-                std::filesystem::remove(path, ignored);
-                snow::image::DecodeOptions options;
-                options.raster_layout = layout;
-                const auto decodeStarted = std::chrono::steady_clock::now();
-                auto store = service.decode_to_store(input.value(), path, options);
-                const auto decodeElapsed = std::chrono::duration<double, std::milli>(
-                    std::chrono::steady_clock::now() - decodeStarted);
-                if (!store) {
-                    std::cerr << store.error().message << '\n';
-                    return 1;
-                }
-                samples.push_back(decodeElapsed.count());
-                storeBytes = store.value()->file_bytes();
-                store.value().reset();
-                std::filesystem::remove(path, ignored);
-            }
-            std::cout << "JPEG raster decode: layout=" << name << ", iterations=" << iterations
-                      << ", median=" << std::fixed << std::setprecision(3)
-                      << median_milliseconds(samples) << " ms, store-bytes=" << storeBytes << '\n';
-        }
-    }
-
     if (service.encoder_info(snow::image::Format::png)) {
         const std::string_view backend =
             snow::image::compression_backend_version(snow::image::Format::png);

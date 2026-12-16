@@ -35,10 +35,9 @@ ProgressVisualStyle resolveProgressVisualStyle(const AdProgress* widget,
       positive(tokens.metrics.circleTextFontSize.value_or(diameter * 0.15 + 6), 24);
   style.circleIconSize =
       positive(tokens.metrics.circleIconFontSize.value_or(style.circleTextSize * 14 / 12), 28);
-  style.lineHeight =
-      widget->progressSize().height() > 0
-          ? widget->progressSize().height()
-          : (widget->strokeWidth() > 0 ? widget->strokeWidth() : (small ? 6.0 : 8.0));
+  style.lineHeight = widget->progressSize().height() > 0
+                         ? widget->progressSize().height()
+                         : (small && widget->steps() == 0 ? 6.0 : 8.0);
   style.lineRadius = positive(tokens.metrics.lineBorderRadius.value_or(100), 100);
   if (tokens.metrics.lineBorderRadius == 0) style.lineRadius = 0;
   style.animationDurationMs =

@@ -112,7 +112,7 @@ RadiusValues deriveRadiusValues(double radiusBase) {
 ColorPickerVisualStyle resolveColorPickerVisualStyle(const ColorPickerStyleInput& input,
                                                      const adqt::theme::ResolvedTheme& resolved) {
   const adqt::theme::ThemeMapToken& map = resolved.values;
-  const adqt::theme::ThemeSemanticPalette& semantic = resolved.theme.semantic;
+  const adqt::theme::ThemeSemanticPalette& semantic = resolved.semantic;
   const QColor containerBg = toColor(map.colorBgContainer, QColor("#ffffff"));
   const QColor controlOutline =
       deriveAlphaColor(toColor(map.colorPrimaryBg, QColor("#e6f4ff")), containerBg);
@@ -298,12 +298,6 @@ ColorPickerVisualStyle resolveColorPickerVisualStyle(const ColorPickerStyleInput
         adqt::theme::applyBackgroundOpacity(style.triggerBackgroundDisabled, map.backgroundOpacity);
   }
   return style;
-}
-
-ColorPickerVisualStyle resolveColorPickerVisualStyle(const ColorPickerStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveColorPickerVisualStyle(input, resolved);
 }
 
 }  // namespace adqt::widgets::detail

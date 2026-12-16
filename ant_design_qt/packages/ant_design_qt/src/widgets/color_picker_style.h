@@ -104,6 +104,5 @@ struct ColorPickerStyleInput {
 
 ColorPickerVisualStyle resolveColorPickerVisualStyle(
     const ColorPickerStyleInput& input, const adqt::theme::ResolvedTheme& resolvedTheme);
-ColorPickerVisualStyle resolveColorPickerVisualStyle(const ColorPickerStyleInput& input);
 
 }  // namespace adqt::widgets::detail

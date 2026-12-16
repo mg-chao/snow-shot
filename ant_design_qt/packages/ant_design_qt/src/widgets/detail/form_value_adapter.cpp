@@ -7,12 +7,7 @@
 #include "widgets/segmented.h"
 
 #include <QAbstractButton>
-#include <QComboBox>
-#include <QDoubleSpinBox>
 #include <QLineEdit>
-#include <QPlainTextEdit>
-#include <QSpinBox>
-#include <QTextEdit>
 
 namespace adqt::widgets::detail {
 
@@ -28,22 +23,6 @@ bool segmentToListIndex(const QString& segment, int* indexOut = nullptr) {
     *indexOut = index;
   }
   return true;
-}
-
-QVariant widgetPropertyValue(QWidget* widget, const QString& propertyName) {
-  if (!widget || propertyName.trimmed().isEmpty()) {
-    return {};
-  }
-  const QByteArray propertyKey = propertyName.trimmed().toUtf8();
-  return widget->property(propertyKey.constData());
-}
-
-bool writeWidgetPropertyValue(QWidget* widget, const QString& propertyName, const QVariant& value) {
-  if (!widget || propertyName.trimmed().isEmpty()) {
-    return false;
-  }
-  const QByteArray propertyKey = propertyName.trimmed().toUtf8();
-  return widget->setProperty(propertyKey.constData(), value);
 }
 
 }  // namespace
@@ -183,7 +162,7 @@ QVariant setValueAtFieldPath(const QVariant& container, const QStringList& path,
   return map;
 }
 
-QVariant readWidgetValue(QWidget* widget, const QString& valuePropertyName) {
+QVariant readWidgetValue(QWidget* widget) {
   if (!widget) {
     return {};
   }
@@ -195,7 +174,7 @@ QVariant readWidgetValue(QWidget* widget, const QString& valuePropertyName) {
     return segmented->currentValue();
   }
   if (auto* select = qobject_cast<AdSelect*>(widget)) {
-    if (select->mode() == AdSelect::Mode::Multiple || select->mode() == AdSelect::Mode::Tags) {
+    if (select->mode() != AdSelect::Mode::Single) {
       return select->currentValues();
     }
     return select->currentValue();
@@ -214,46 +193,16 @@ QVariant readWidgetValue(QWidget* widget, const QString& valuePropertyName) {
   if (auto* textEdit = qobject_cast<AdTextEdit*>(widget)) {
     return textEdit->plainText();
   }
-  if (auto* plainTextEdit = qobject_cast<QPlainTextEdit*>(widget)) {
-    return plainTextEdit->toPlainText();
-  }
-  if (auto* textEdit = qobject_cast<QTextEdit*>(widget)) {
-    return textEdit->toPlainText();
-  }
   if (auto* button = qobject_cast<QAbstractButton*>(widget)) {
     if (button->isCheckable()) {
       return button->isChecked();
     }
   }
-  if (auto* comboBox = qobject_cast<QComboBox*>(widget)) {
-    const QVariant data = comboBox->currentData();
-    return data.isValid() ? data : QVariant(comboBox->currentText());
-  }
-  if (auto* spinBox = qobject_cast<QSpinBox*>(widget)) {
-    return spinBox->value();
-  }
-  if (auto* doubleSpinBox = qobject_cast<QDoubleSpinBox*>(widget)) {
-    return doubleSpinBox->value();
-  }
-
-  QVariant valueProperty = widgetPropertyValue(widget, valuePropertyName);
-  if (valueProperty.isValid()) {
-    return valueProperty;
-  }
-  if (valuePropertyName != QStringLiteral("value")) {
-    const QVariant defaultValueProperty = widgetPropertyValue(widget, QStringLiteral("value"));
-    if (defaultValueProperty.isValid()) {
-      return defaultValueProperty;
-    }
-  }
-  QVariant textProperty = widget->property("text");
-  if (textProperty.isValid()) {
-    return textProperty;
-  }
-  return {};
+  const QVariant value = widget->property("value");
+  return value.isValid() ? value : widget->property("text");
 }
 
-void writeWidgetValue(QWidget* widget, const QVariant& value, const QString& valuePropertyName) {
+void writeWidgetValue(QWidget* widget, const QVariant& value) {
   if (!widget) {
     return;
   }
@@ -298,46 +247,14 @@ void writeWidgetValue(QWidget* widget, const QVariant& value, const QString& val
     textEdit->setPlainText(value.toString());
     return;
   }
-  if (auto* plainTextEdit = qobject_cast<QPlainTextEdit*>(widget)) {
-    plainTextEdit->setPlainText(value.toString());
-    return;
-  }
-  if (auto* textEdit = qobject_cast<QTextEdit*>(widget)) {
-    textEdit->setPlainText(value.toString());
-    return;
-  }
   if (auto* button = qobject_cast<QAbstractButton*>(widget)) {
     if (button->isCheckable()) {
       button->setChecked(value.toBool());
       return;
     }
   }
-  if (auto* comboBox = qobject_cast<QComboBox*>(widget)) {
-    int index = comboBox->findData(value);
-    if (index < 0) {
-      index = comboBox->findText(value.toString());
-    }
-    if (index >= 0) {
-      comboBox->setCurrentIndex(index);
-    } else if (comboBox->isEditable()) {
-      comboBox->setCurrentText(value.toString());
-    }
-    return;
-  }
-  if (auto* spinBox = qobject_cast<QSpinBox*>(widget)) {
-    spinBox->setValue(value.toInt());
-    return;
-  }
-  if (auto* doubleSpinBox = qobject_cast<QDoubleSpinBox*>(widget)) {
-    doubleSpinBox->setValue(value.toDouble());
-    return;
-  }
-
-  if (widgetPropertyValue(widget, valuePropertyName).isValid()) {
-    writeWidgetPropertyValue(widget, valuePropertyName, value);
-  } else if (valuePropertyName != QStringLiteral("value") &&
-             widgetPropertyValue(widget, QStringLiteral("value")).isValid()) {
-    writeWidgetPropertyValue(widget, QStringLiteral("value"), value);
+  if (widget->property("value").isValid()) {
+    widget->setProperty("value", value);
   } else if (widget->property("text").isValid()) {
     widget->setProperty("text", value);
   }
@@ -366,8 +283,7 @@ QVector<QMetaObject::Connection> connectWidgetValueSignals(QWidget* widget, QObj
     return connections;
   }
   if (auto* select = qobject_cast<AdSelect*>(widget)) {
-    bind(QObject::connect(select, &AdSelect::currentValueChanged, receiver,
-                          [callback]() { callback(); }));
+    // This signal covers single selections too, including a change of the first value.
     bind(QObject::connect(select, &AdSelect::currentValuesChanged, receiver,
                           [callback]() { callback(); }));
     return connections;
@@ -389,36 +305,10 @@ QVector<QMetaObject::Connection> connectWidgetValueSignals(QWidget* widget, QObj
                           [callback]() { callback(); }));
     return connections;
   }
-  if (auto* plainTextEdit = qobject_cast<QPlainTextEdit*>(widget)) {
-    bind(QObject::connect(plainTextEdit, &QPlainTextEdit::textChanged, receiver,
-                          [callback]() { callback(); }));
-    return connections;
-  }
-  if (auto* textEdit = qobject_cast<QTextEdit*>(widget)) {
-    bind(QObject::connect(textEdit, &QTextEdit::textChanged, receiver,
-                          [callback]() { callback(); }));
-    return connections;
-  }
   if (auto* button = qobject_cast<QAbstractButton*>(widget)) {
     bind(QObject::connect(button, &QAbstractButton::toggled, receiver,
                           [callback]() { callback(); }));
     return connections;
-  }
-  if (auto* comboBox = qobject_cast<QComboBox*>(widget)) {
-    bind(QObject::connect(comboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), receiver,
-                          [callback]() { callback(); }));
-    bind(QObject::connect(comboBox, &QComboBox::currentTextChanged, receiver,
-                          [callback]() { callback(); }));
-    return connections;
-  }
-  if (auto* spinBox = qobject_cast<QSpinBox*>(widget)) {
-    bind(QObject::connect(spinBox, QOverload<int>::of(&QSpinBox::valueChanged), receiver,
-                          [callback]() { callback(); }));
-    return connections;
-  }
-  if (auto* doubleSpinBox = qobject_cast<QDoubleSpinBox*>(widget)) {
-    bind(QObject::connect(doubleSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
-                          receiver, [callback]() { callback(); }));
   }
   return connections;
 }

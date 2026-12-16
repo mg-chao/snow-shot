@@ -3427,7 +3427,8 @@ void pinnedToolbarLayoutReloadsAndResetsIndependently() {
     require(toolbarSettings.setLayout(kind, hidden),
             "must persist a hidden pinned layout before lazy creation");
     ScreenshotPinnedWindow window;
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     snow_shot::presentation::WindowShortcutManager manager;
     ScreenshotPinnedEditController controller(window, canvas, manager);
     require(controller.toolbarWindow() == nullptr,
@@ -3822,7 +3823,8 @@ void pinnedEditingRecognitionShortcutsUsePaletteCommands(bool hiddenTools = fals
                 "hide pinned action tools before entering edit mode");
     const auto savedLayout = toolbarSettings.layout(kind);
     ScreenshotPinnedWindow window;
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     snow_shot::presentation::WindowShortcutManager manager;
     manager.addScopeWindow(&canvas);
     ScreenshotPinnedEditController controller(window, canvas, manager);
@@ -4085,7 +4087,8 @@ void pinnedArrowLabelWheelReachesTextEditor() {
             snow_shot::presentation::persistScreenshotCanvasToolStyles(originalStyles));
     });
     ScreenshotPinnedWindow window;
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     snow_shot::presentation::WindowShortcutManager manager;
     ScreenshotPinnedEditController controller(window, canvas, manager);
     canvas.resize(300, 200);
@@ -4140,7 +4143,8 @@ void pinnedEditingRemembersLastFilterToolAcrossSessions() {
             "pinned filter memory test must start from the default preference");
 
     ScreenshotPinnedWindow window;
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     snow_shot::presentation::WindowShortcutManager manager;
     ScreenshotPinnedEditController controller(window, canvas, manager);
     canvas.show();
@@ -4189,7 +4193,8 @@ void pinnedEditStartsWithRememberedDrawingTool() {
     });
 
     ScreenshotPinnedWindow window;
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     snow_shot::presentation::WindowShortcutManager manager;
     ScreenshotPinnedEditController controller(window, canvas, manager);
     canvas.show();
@@ -19483,9 +19488,6 @@ void pinnedCtrlHoverKeepsWindowCursorOffscreen() {
     auto* canvas = window.findChild<SnowCanvasWidget*>();
     require(canvas != nullptr, "Ctrl hover fixture requires a canvas");
     canvas->setInteractionEnabled(false);
-    auto snapConfig = canvas->canvasSnapConfig();
-    snapConfig.enabled = true;
-    require(canvas->setCanvasSnapConfig(snapConfig), "enable snapping for hover regression");
 
     // Supply a hidden HWND for the native geometry query while Qt uses offscreen.
     // Dispatching the actual native handler preserves the hit-test/mouse-move order.
@@ -19518,10 +19520,7 @@ void pinnedCtrlHoverKeepsWindowCursorOffscreen() {
         }
     } changes;
     canvas->installEventFilter(&changes);
-    int snapChanges = 0;
-    QObject::connect(canvas, &SnowCanvasWidget::snapConfigChanged, &window, [&] { ++snapChanges; });
     const QByteArray document = Access::dragDocument(window);
-    const bool snapping = canvas->canvasSnapConfig().enabled;
     const QPoint center = window.rect().center();
     for (bool editing : {false, true}) {
         if (editing) {
@@ -19554,10 +19553,8 @@ void pinnedCtrlHoverKeepsWindowCursorOffscreen() {
         }
         QKeyEvent release(QEvent::KeyRelease, Qt::Key_Control, Qt::NoModifier);
         QCoreApplication::sendEvent(canvas, &release);
-        require(changes.count == 0 && snapChanges == 0 &&
-                    canvas->canvasSnapConfig().enabled == snapping &&
-                    Access::dragDocument(window) == document,
-                "disabled drawing input must preserve cursor, snapping, and document state");
+        require(changes.count == 0 && Access::dragDocument(window) == document,
+                "disabled drawing input must preserve cursor and document state");
         const QPoint resizeCorner = Access::contentViewport(window).topLeft().toPoint();
         require(hit(resizeCorner, Qt::NoModifier) == HTCLIENT &&
                     Access::decorationResizeHandle(window, resizeCorner) == 0 &&
@@ -22091,7 +22088,8 @@ void pinnedSelectionContentMatchesScreenshotSelection() {
 } // namespace
 
 void transparentSurfaceClearReplacesEveryPixel() {
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     ScreenshotCanvasRenderer renderer(canvas);
     for (const auto mode : {ScreenshotCanvasRenderer::RenderMode::PinnedResult,
                             ScreenshotCanvasRenderer::RenderMode::ScrollingCapture}) {

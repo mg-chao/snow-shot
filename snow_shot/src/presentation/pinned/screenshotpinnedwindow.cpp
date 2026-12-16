@@ -3455,7 +3455,6 @@ void ScreenshotPinnedWindow::createUi() {
     m_canvas->setAttribute(Qt::WA_NativeWindow, false);
     m_canvas->setAttribute(Qt::WA_OpaquePaintEvent, false);
     m_canvas->setMinimumSize(1, 1);
-    m_canvas->setWheelZoomEnabled(false);
     m_screenshotRenderer = std::make_unique<ScreenshotCanvasRenderer>(*m_canvas);
     m_canvas->setCustomRenderer(m_screenshotRenderer.get());
     // Child widgets participate in the translucent top-level backing store;

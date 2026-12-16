@@ -971,7 +971,6 @@ void AdDescriptions::setDescriptionSize(Size value) {
   d_->rebuild();
   emit sizeChanged(value);
 }
-void AdDescriptions::setSize(Size value) { setDescriptionSize(value); }
 
 AdDescriptions::LayoutMode AdDescriptions::layoutMode() const { return d_->layoutMode; }
 void AdDescriptions::setLayoutMode(LayoutMode value) {

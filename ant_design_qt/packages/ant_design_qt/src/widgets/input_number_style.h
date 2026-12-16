@@ -73,6 +73,5 @@ struct InputNumberStyleInput {
 
 InputNumberVisualStyle resolveInputNumberVisualStyle(
     const InputNumberStyleInput& input, const adqt::theme::ResolvedTheme& resolvedTheme);
-InputNumberVisualStyle resolveInputNumberVisualStyle(const InputNumberStyleInput& input);
 
 }  // namespace adqt::widgets::detail

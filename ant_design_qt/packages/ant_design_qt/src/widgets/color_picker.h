@@ -32,7 +32,7 @@ struct ColorPickerVisualStyle;
 
 class AdLineEdit;
 class AdInputNumber;
-class AdComboBox;
+class AdSelect;
 class AdMultiSlider;
 class AdSlider;
 class ColorSaturationPanel;
@@ -470,7 +470,7 @@ class AdColorPicker final : public QWidget {
   QPointer<AdSlider> alphaSlider_;
   QPointer<QWidget> previewSwatch_;
 
-  QPointer<AdComboBox> formatCombo_;
+  QPointer<AdSelect> formatCombo_;
   QPointer<QWidget> formatInputHost_;
   QPointer<QStackedLayout> formatInputStack_;
   QPointer<QWidget> rgbInputHost_;

@@ -295,14 +295,14 @@ void selectionResizeModalUsesTwoColumnGutter() {
     require(form != nullptr, "selection resize modal should create its normal form");
     layoutForm(*form, 452);
 
-    AdFormItem* x = form->itemForName(QStringLiteral("x"));
-    AdFormItem* y = form->itemForName(QStringLiteral("y"));
+    AdFormItem* x = form->field(QStringLiteral("x"));
+    AdFormItem* y = form->field(QStringLiteral("y"));
     require(x != nullptr && y != nullptr,
             "selection resize modal should create both position fields");
     require(y->geometry().x() - x->geometry().right() - 1 == 16,
             "selection resize modal should preserve the 16px two-column gutter");
     const auto field = [form](const char* name) {
-        const auto* item = form->itemForName(QString::fromLatin1(name));
+        const auto* item = form->field(QString::fromLatin1(name));
         require(item != nullptr, "the effect field must exist");
         return item->geometry();
     };
@@ -328,7 +328,7 @@ void selectionResizeModalAlignsColorPickerTriggerToControlStart() {
     require(form != nullptr, "selection resize modal should create its normal form");
     layoutForm(*form, 452);
 
-    AdFormItem* colorItem = form->itemForName(QStringLiteral("effectColor"));
+    AdFormItem* colorItem = form->field(QStringLiteral("effectColor"));
     require(colorItem != nullptr, "selection resize modal should create its color field");
     auto* picker = colorItem->findChild<adqt::widgets::AdColorPicker*>();
     auto* trigger =
@@ -351,8 +351,8 @@ void selectionResizeModalUsesSingleAspectRatioLockControl() {
     require(form != nullptr, "selection resize modal should create its normal form");
     layoutForm(*form, 452);
 
-    require(form->itemForName(QStringLiteral("lockAspectRatio")) == nullptr &&
-                form->itemForName(QStringLiteral("lockDragAspectRatio")) == nullptr,
+    require(form->field(QStringLiteral("lockAspectRatio")) == nullptr &&
+                form->field(QStringLiteral("lockDragAspectRatio")) == nullptr,
             "selection resize modal should not expose separate aspect-lock fields");
 
     auto* lockButton = content.findChild<adqt::widgets::AdButton*>(
@@ -366,8 +366,8 @@ void selectionResizeModalUsesSingleAspectRatioLockControl() {
     require(lockButton->accentRole() == adqt::widgets::AdButton::AccentRole::Neutral,
             "inactive aspect-lock button should use the neutral Ant Design color");
 
-    AdFormItem* widthItem = form->itemForName(QStringLiteral("width"));
-    AdFormItem* heightItem = form->itemForName(QStringLiteral("height"));
+    AdFormItem* widthItem = form->field(QStringLiteral("width"));
+    AdFormItem* heightItem = form->field(QStringLiteral("height"));
     require(widthItem != nullptr && heightItem != nullptr,
             "selection resize modal should create both size fields");
     require(widthItem->geometry().width() == 210 && heightItem->geometry().width() == 210,
@@ -440,7 +440,7 @@ void selectionResizeModalUsesSettledFirstFrameGeometry() {
     auto* form = content->findChild<AdForm*>();
     require(form, "the resize form is available on the first frame");
     for (const auto& name : {QStringLiteral("effectOffsetX"), QStringLiteral("effectOffsetY")}) {
-        auto* field = form->itemForName(name);
+        auto* field = form->field(name);
         auto* input = field ? field->findChild<adqt::widgets::AdInputNumber*>() : nullptr;
         require(input && input->visibleRegion().contains(input->rect()),
                 "both offset inputs must fit in the modal on its first frame");
@@ -470,7 +470,7 @@ void selectionResizeModalNavigatesEditorsWithTab() {
     auto* form = content->findChild<AdForm*>(QStringLiteral("selectionResizeForm"));
     require(form, "selection focus fixture exposes its form");
     const auto editor = [form](const char* key) {
-        auto* item = form->itemForName(QString::fromLatin1(key));
+        auto* item = form->field(QString::fromLatin1(key));
         return item ? item->findChild<QLineEdit*>() : nullptr;
     };
     auto* x = editor("x");
@@ -564,14 +564,15 @@ void selectionPresetSelectUsesPrimaryAddActionAndClearsAfterEdits() {
             "applied preset should remain visible until a form value changes");
 
     auto* form = content.findChild<AdForm*>(QStringLiteral("selectionResizeForm"));
-    auto* width = form == nullptr ? nullptr
-                                  : form->itemForName(QStringLiteral("width"))
-                                        ->findChild<adqt::widgets::AdInputNumber*>();
+    auto* width =
+        form == nullptr
+            ? nullptr
+            : form->field(QStringLiteral("width"))->findChild<adqt::widgets::AdInputNumber*>();
     require(width != nullptr && width->value() == 800.0,
             "selecting a preset should apply its values to the form");
     require(width->isEnabled() && !width->readOnly(),
             "selecting a preset should keep form fields editable");
-    form->setFieldValue(QStringLiteral("width"), 801);
+    form->setValue(QStringLiteral("width"), 801);
     require(!select->currentValue().isValid(),
             "changing a form value should clear the preset select");
 }
@@ -646,8 +647,7 @@ void selectionPresetCreateModalRequiresNameAndUsesCurrentDimensions() {
     auto* form = qobject_cast<AdForm*>(modal->contentWidget());
     auto* nameInput = modal->contentWidget()->findChild<adqt::widgets::AdLineEdit*>(
         QStringLiteral("selectionPresetNameInput"));
-    AdFormItem* nameItem =
-        form == nullptr ? nullptr : form->itemForName(QStringLiteral("presetName"));
+    AdFormItem* nameItem = form == nullptr ? nullptr : form->field(QStringLiteral("presetName"));
     require(nameInput != nullptr && nameInput->text() == QStringLiteral("640 x 360"),
             "preset name should default to the current width and height");
     require(nameItem != nullptr && nameItem->required(),

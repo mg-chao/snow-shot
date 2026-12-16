@@ -61,7 +61,8 @@ void runScreenshotCursorBenchmark() {
     QJsonArray scenarios;
     for (const QSize size : {QSize(1920, 1080), QSize(3840, 2160)}) {
         const auto display = cursorDisplay(size);
-        SnowCanvasWidget canvas;
+        SnowCanvasRuntime canvasRuntime;
+        SnowCanvasWidget canvas{canvasRuntime};
         canvas.resize(size);
         canvas.setClearBackgroundEnabled(false);
         static_cast<void>(canvas.setViewportCamera(size.width() / 2.0, size.height() / 2.0, 1.0));

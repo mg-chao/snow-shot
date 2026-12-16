@@ -2,7 +2,6 @@
 
 #include <snow/memory/pixel_array.h>
 #include "exif_orientation.h"
-#include "planar_raster_io.h"
 
 #include <webp/decode.h>
 #include <webp/demux.h>
@@ -123,10 +122,6 @@ std::pair<std::uint32_t, std::uint32_t> scaled_dimensions(const WebpFeatures& fe
     return {width, extent};
 }
 
-bool native_planar_supported(const WebpFeatures& features) noexcept {
-    return features.bitstream.has_animation == 0 && features.bitstream.format == 1;
-}
-
 Result<WEBP_CSP_MODE> packed_mode(const PixelFormat& format) {
     if (format == kRgba8)
         return MODE_RGBA;
@@ -148,46 +143,6 @@ DocumentInfo static_document_info(const WebpFeatures& features, const DecodeOpti
     document.frames.push_back({width, height, 0, 0, std::chrono::nanoseconds{0}, format,
                                features.bitstream.has_alpha != 0, std::nullopt});
     return document;
-}
-
-Result<DocumentDescriptor> native_descriptor(const WebpFeatures& features,
-                                             const DecodeOptions& options) {
-    if (!native_planar_supported(features))
-        return webp_error(ErrorCode::unsupported_feature,
-                          "This WebP bitstream has no native planar output.");
-    const auto [width, height] = scaled_dimensions(features, options);
-    const std::uint32_t chroma_width = (width + 1U) / 2U;
-    const std::uint32_t chroma_height = (height + 1U) / 2U;
-    DocumentDescriptor document;
-    document.format = Format::webp;
-    document.canvas_width = width;
-    document.canvas_height = height;
-    RasterFrameDescriptor frame;
-    frame.width = width;
-    frame.height = height;
-    frame.layout.color_model = ColorModel::ycbcr;
-    frame.layout.alpha = features.bitstream.has_alpha != 0 ? AlphaMode::straight : AlphaMode::none;
-    frame.layout.chroma_subsampling = ChromaSubsampling::yuv420;
-    frame.layout.color_range = ColorRange::limited;
-    frame.layout.planes = {{PlaneSemantic::luma, width, height, kGray8, 8},
-                           {PlaneSemantic::chroma_blue, chroma_width, chroma_height, kGray8, 8},
-                           {PlaneSemantic::chroma_red, chroma_width, chroma_height, kGray8, 8}};
-    if (features.bitstream.has_alpha != 0) {
-        frame.layout.planes.push_back({PlaneSemantic::alpha, width, height, kGray8, 8});
-    }
-    document.frames.push_back(std::move(frame));
-    Result<void> valid = document.validate();
-    if (!valid)
-        return valid.error();
-    return document;
-}
-
-bool matching_webp_descriptor(const DocumentDescriptor& left, const DocumentDescriptor& right) {
-    return left.canvas_width == right.canvas_width && left.canvas_height == right.canvas_height &&
-           left.frames.size() == 1 && right.frames.size() == 1 &&
-           left.frames.front().width == right.frames.front().width &&
-           left.frames.front().height == right.frames.front().height &&
-           left.frames.front().layout == right.frames.front().layout;
 }
 
 struct DecodeBufferGuard final {
@@ -499,51 +454,8 @@ int report_progress(int, const WebPPicture* picture) {
     return context && !context->stop.stop_requested();
 }
 
-bool native_webp_source(const RasterFrameDescriptor& frame) {
-    const RasterLayout& layout = frame.layout;
-    const bool has_alpha = layout.alpha == AlphaMode::straight;
-    if (layout.color_model != ColorModel::ycbcr ||
-        layout.chroma_subsampling != ChromaSubsampling::yuv420 ||
-        layout.color_range != ColorRange::limited ||
-        (layout.alpha != AlphaMode::none && !has_alpha) ||
-        layout.planes.size() != (has_alpha ? 4U : 3U))
-        return false;
-    const std::uint32_t chroma_width = (frame.width + 1U) / 2U;
-    const std::uint32_t chroma_height = (frame.height + 1U) / 2U;
-    constexpr std::array semantics{PlaneSemantic::luma, PlaneSemantic::chroma_blue,
-                                   PlaneSemantic::chroma_red};
-    for (std::size_t index = 0; index < semantics.size(); ++index) {
-        const PlaneDescriptor& plane = layout.planes[index];
-        const std::uint32_t width = index == 0 ? frame.width : chroma_width;
-        const std::uint32_t height = index == 0 ? frame.height : chroma_height;
-        if (plane.semantic != semantics[index] || plane.format != kGray8 ||
-            plane.significant_bits != 8 || plane.width != width || plane.height != height)
-            return false;
-    }
-    if (has_alpha) {
-        const PlaneDescriptor& alpha = layout.planes[3];
-        if (alpha.semantic != PlaneSemantic::alpha || alpha.format != kGray8 ||
-            alpha.significant_bits != 8 || alpha.width != frame.width ||
-            alpha.height != frame.height)
-            return false;
-    }
-    return true;
-}
-
-bool packed_webp_source(const DocumentDescriptor& descriptor) {
-    if (descriptor.frames.size() != 1U)
-        return false;
-    const auto& frame = descriptor.frames.front();
-    if (frame.x != 0 || frame.y != 0 || frame.width != descriptor.canvas_width ||
-        frame.height != descriptor.canvas_height || frame.layout.planes.size() != 1U)
-        return false;
-    const auto& plane = frame.layout.planes.front();
-    return plane.semantic == PlaneSemantic::packed &&
-           (plane.format == kRgba8 || plane.format == kBgra8);
-}
-
 Result<Picture> import_raster_picture(const RasterSource& source, std::stop_token stop) {
-    const auto& frame = source.descriptor().frames.front();
+    const auto& frame = source.descriptor();
     Picture picture(new WebPPicture{});
     if (!WebPPictureInit(picture.get()))
         return webp_error(ErrorCode::codec_unavailable, "The libwebp picture ABI is incompatible.");
@@ -552,7 +464,7 @@ Result<Picture> import_raster_picture(const RasterSource& source, std::stop_toke
     picture->height = static_cast<int>(frame.height);
     if (!WebPPictureAlloc(picture.get()))
         return webp_error(ErrorCode::out_of_memory, "Could not allocate WebP input pixels.");
-    const bool bgra = frame.layout.planes.front().format == kBgra8;
+    const bool bgra = frame.format == kBgra8;
     const std::size_t argb_stride = static_cast<std::size_t>(picture->argb_stride);
     const std::size_t stride = argb_stride * 4U;
     const std::size_t row_bytes = static_cast<std::size_t>(frame.width) * 4U;
@@ -562,7 +474,7 @@ Result<Picture> import_raster_picture(const RasterSource& source, std::stop_toke
         auto* destination =
             reinterpret_cast<std::byte*>(picture->argb) + static_cast<std::size_t>(first) * stride;
         Result<void> read = source.read_rows(
-            0, 0, first, count, stride,
+            first, count, stride,
             {destination, static_cast<std::size_t>(count - 1U) * stride + row_bytes}, stop);
         if (!read)
             return read.error();
@@ -666,20 +578,6 @@ void apply_metadata(DocumentInfo* document, WebpMetadata metadata, const DecodeO
     }
 }
 
-void apply_metadata(DocumentDescriptor* document, WebpMetadata metadata,
-                    const DecodeOptions& options) {
-    if (options.orientation == OrientationPolicy::apply) {
-        metadata.metadata.orientation = Orientation::identity;
-        (void)rewrite_exif_orientation(&metadata.metadata.exif, Orientation::identity);
-    }
-    document->metadata = std::move(metadata.metadata);
-    document->color = std::move(metadata.color);
-    for (RasterFrameDescriptor& frame : document->frames) {
-        frame.metadata = document->metadata;
-        frame.color = document->color;
-    }
-}
-
 bool webp_sdr_srgb(const ColorEncoding& color) noexcept {
     return color.dynamic_range == DynamicRange::standard &&
            (color.primaries == ColorPrimaries::unknown ||
@@ -710,7 +608,7 @@ Result<WebPConfig> encoder_config(const EncodeOptions& options) {
 
 Result<void> encode_picture(WebPPicture& picture, const Output& output, const WebPConfig& config,
                             std::stop_token stop) {
-    WriteContext context{output.sink.get(), stop, {}};
+    WriteContext context{output.get(), stop, {}};
     picture.writer = write_picture;
     picture.custom_ptr = &context;
     picture.progress_hook = report_progress;
@@ -737,18 +635,12 @@ Result<void> encode_static_picture(WebPPicture& picture, const Output& output,
                                    const ColorEncoding& color, const EncodeOptions& options,
                                    std::stop_token stop);
 
-CodecCapability WebpCodec::capabilities() const noexcept {
-    return CodecCapability::inspect | CodecCapability::decode | CodecCapability::encode |
-           CodecCapability::animation | CodecCapability::streaming_decode |
-           CodecCapability::metadata_decode;
-}
-
-int WebpCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
+int WebpCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
     if (header.size() >= 12U && std::memcmp(header.data(), "RIFF", 4U) == 0 &&
         std::memcmp(header.data() + 8U, "WEBP", 4U) == 0) {
         return 100;
     }
-    return format_from_extension(name_hint) == Format::webp ? 10 : 0;
+    return hint == Format::webp ? 10 : 0;
 }
 
 Result<DocumentInfo> WebpCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -783,34 +675,6 @@ Result<DocumentInfo> WebpCodec::inspect(const Input& input, const DecodeOptions&
         return document.error();
     apply_metadata(&document.value(), std::move(container_metadata).value(), options);
     return document;
-}
-
-Result<DocumentDescriptor> WebpCodec::inspect_raster(const Input& input,
-                                                     const DecodeOptions& options,
-                                                     std::stop_token stop) const {
-    if (stop.stop_requested())
-        return cancelled_status();
-    Result<InputBytes> bytes = input_bytes(input, options);
-    if (!bytes)
-        return bytes.error();
-    Result<WebpFeatures> features = read_features(bytes.value().bytes(), options.limits);
-    if (!features)
-        return features.error();
-    if (options.raster_layout == RasterLayoutPolicy::native && !options.output_format &&
-        native_planar_supported(features.value())) {
-        Result<WebpMetadata> metadata = read_webp_metadata(bytes.value().bytes(), options);
-        if (!metadata)
-            return metadata.error();
-        if (options.orientation == OrientationPolicy::apply &&
-            metadata.value().source_orientation != Orientation::identity)
-            return Codec::inspect_raster(input, options, stop);
-        Result<DocumentDescriptor> descriptor = native_descriptor(features.value(), options);
-        if (!descriptor)
-            return descriptor.error();
-        apply_metadata(&descriptor.value(), std::move(metadata).value(), options);
-        return descriptor;
-    }
-    return Codec::inspect_raster(input, options, stop);
 }
 
 Result<Document> WebpCodec::decode(const Input& input, const DecodeOptions& options,
@@ -1150,78 +1014,6 @@ Result<void> WebpCodec::decode_to_sink(const Input& input, PixelSink& sink,
     return sink.end();
 }
 
-Result<void> WebpCodec::decode_into(const Input& input, RasterWriter& writer,
-                                    const DecodeOptions& options, std::stop_token stop) const {
-    if (options.raster_layout != RasterLayoutPolicy::native || options.output_format)
-        return Codec::decode_into(input, writer, options, stop);
-    Result<InputBytes> bytes = input_bytes(input, options);
-    if (!bytes)
-        return bytes.error();
-    Result<WebpFeatures> features = read_features(bytes.value().bytes(), options.limits);
-    if (!features)
-        return features.error();
-    if (!native_planar_supported(features.value()))
-        return Codec::decode_into(input, writer, options, stop);
-    Result<DocumentDescriptor> descriptor = native_descriptor(features.value(), options);
-    if (!descriptor)
-        return descriptor.error();
-    Result<WebpMetadata> metadata = read_webp_metadata(bytes.value().bytes(), options);
-    if (!metadata)
-        return metadata.error();
-    if (options.orientation == OrientationPolicy::apply &&
-        metadata.value().source_orientation != Orientation::identity)
-        return Codec::decode_into(input, writer, options, stop);
-    apply_metadata(&descriptor.value(), std::move(metadata).value(), options);
-    if (!matching_webp_descriptor(writer.descriptor(), descriptor.value()))
-        return webp_error(ErrorCode::invalid_argument,
-                          "WebP native raster writer does not match the decoded plane layout.");
-    const RasterFrameDescriptor& frame = descriptor.value().frames.front();
-    Result<WritablePlaneSet> prepared =
-        prepare_writable_planes(writer, 0, frame, options.limits, "libwebp");
-    if (!prepared)
-        return prepared.error();
-    WritablePlaneSet planes = std::move(prepared).value();
-    WebPDecoderConfig config;
-    if (!WebPInitDecoderConfig(&config))
-        return webp_error(ErrorCode::codec_unavailable, "The libwebp decoder ABI is incompatible.");
-    DecodeBufferGuard guard(&config.output);
-    config.input = features.value().bitstream;
-    config.output.colorspace = frame.layout.alpha == AlphaMode::none ? MODE_YUV : MODE_YUVA;
-    config.output.is_external_memory = 1;
-    config.output.width = static_cast<int>(frame.width);
-    config.output.height = static_cast<int>(frame.height);
-    WebPYUVABuffer& output = config.output.u.YUVA;
-    output.y = planes.pointers[0];
-    output.u = planes.pointers[1];
-    output.v = planes.pointers[2];
-    output.a = planes.pointers.size() == 4 ? planes.pointers[3] : nullptr;
-    output.y_stride = planes.strides[0];
-    output.u_stride = planes.strides[1];
-    output.v_stride = planes.strides[2];
-    output.a_stride = planes.pointers.size() == 4 ? planes.strides[3] : 0;
-    output.y_size = static_cast<std::size_t>(planes.strides[0]) * frame.layout.planes[0].height;
-    output.u_size = static_cast<std::size_t>(planes.strides[1]) * frame.layout.planes[1].height;
-    output.v_size = static_cast<std::size_t>(planes.strides[2]) * frame.layout.planes[2].height;
-    output.a_size = planes.pointers.size() == 4 ? static_cast<std::size_t>(planes.strides[3]) *
-                                                      frame.layout.planes[3].height
-                                                : 0;
-    config.options.use_threads = 1;
-    if (frame.width != features.value().width || frame.height != features.value().height) {
-        config.options.use_scaling = 1;
-        config.options.scaled_width = static_cast<int>(frame.width);
-        config.options.scaled_height = static_cast<int>(frame.height);
-    }
-    if (stop.stop_requested())
-        return cancelled_status();
-    const VP8StatusCode decoded = WebPDecode(
-        reinterpret_cast<const std::uint8_t*>(bytes.value().data()), bytes.value().size(), &config);
-    if (decoded != VP8_STATUS_OK)
-        return webp_decode_error(decoded, "Could not decode native WebP planes.");
-    if (stop.stop_requested())
-        return cancelled_status();
-    return publish_writable_planes(writer, 0, frame, planes, stop);
-}
-
 Result<EncodedArtifactReceipt> WebpCodec::encode_to_sink(const Document& document,
                                                          const Output& output,
                                                          const EncodeOptions& options,
@@ -1286,8 +1078,7 @@ Result<EncodedArtifactReceipt> WebpCodec::encode_to_sink(const Document& documen
     if (!WebPAnimEncoderAssemble(encoder.get(), &encoded)) {
         return webp_error(ErrorCode::encode_failed, "Could not assemble WebP output.");
     }
-    Result<void> written =
-        output.sink->write(std::as_bytes(std::span(encoded.bytes, encoded.size)));
+    Result<void> written = output->write(std::as_bytes(std::span(encoded.bytes, encoded.size)));
     WebPDataClear(&encoded);
     if (!written)
         return written.error();
@@ -1298,123 +1089,31 @@ Result<EncodedArtifactReceipt> WebpCodec::encode_raster_to_sink(const RasterSour
                                                                 const Output& output,
                                                                 const EncodeOptions& options,
                                                                 std::stop_token stop) const {
-    const DocumentDescriptor& descriptor = source.descriptor();
-    if (packed_webp_source(descriptor) && webp_sdr_srgb(descriptor.color) &&
-        webp_sdr_srgb(descriptor.frames.front().color)) {
-        // Borrow mapped storage through the document adapter. A mapped-only
-        // provider need not implement row copies, and no packed raster is allocated.
-        if (has_access(source.access(), RasterAccess::mapped_planes))
-            return Codec::encode_raster_to_sink(source, output, options, stop);
-        const auto& frame = descriptor.frames.front();
-        if (frame.width > WEBP_MAX_DIMENSION || frame.height > WEBP_MAX_DIMENSION)
-            return webp_error(ErrorCode::limit_exceeded,
-                              "WebP image dimensions exceed codec limits.");
-        Result<void> metadata_status =
-            validate_webp_metadata(descriptor.metadata, descriptor.color, options);
-        if (!metadata_status)
-            return metadata_status.error();
-        Result<WebPConfig> configured = encoder_config(options);
-        if (!configured)
-            return configured.error();
-        Result<Picture> picture = import_raster_picture(source, stop);
-        if (!picture)
-            return picture.error();
-        Result<void> encoded =
-            encode_static_picture(*picture.value(), output, configured.value(), descriptor.metadata,
-                                  descriptor.color, options, stop);
-        if (!encoded)
-            return encoded.error();
-        return receipt_for_descriptor(descriptor, format());
-    }
-    if (options.lossless || descriptor.frames.size() != 1 ||
-        !native_webp_source(descriptor.frames.front()))
+    const auto& descriptor = source.descriptor();
+    if ((descriptor.format != kRgba8 && descriptor.format != kBgra8) ||
+        !webp_sdr_srgb(descriptor.color))
         return Codec::encode_raster_to_sink(source, output, options, stop);
-    if (!output.sink)
-        return webp_error(ErrorCode::invalid_argument, "WebP output is empty.");
+    if (descriptor.width > WEBP_MAX_DIMENSION || descriptor.height > WEBP_MAX_DIMENSION)
+        return webp_error(ErrorCode::limit_exceeded, "WebP image dimensions exceed codec limits.");
     Result<void> metadata_status =
         validate_webp_metadata(descriptor.metadata, descriptor.color, options);
     if (!metadata_status)
         return metadata_status.error();
-    const RasterFrameDescriptor& frame = descriptor.frames.front();
-    if (frame.width > WEBP_MAX_DIMENSION || frame.height > WEBP_MAX_DIMENSION)
-        return webp_error(ErrorCode::limit_exceeded, "WebP image dimensions exceed codec limits.");
-    Result<ReadablePlaneSet> prepared = prepare_readable_planes(
-        source, 0, frame, stop, std::numeric_limits<std::uint64_t>::max(), "libwebp");
-    if (!prepared)
-        return prepared.error();
-    ReadablePlaneSet planes = std::move(prepared).value();
-
-    Picture picture(new WebPPicture{});
-    if (!WebPPictureInit(picture.get()))
-        return webp_error(ErrorCode::codec_unavailable, "The libwebp picture ABI is incompatible.");
-    const bool has_alpha = frame.layout.alpha == AlphaMode::straight;
-    picture->use_argb = 0;
-    picture->colorspace = has_alpha ? WEBP_YUV420A : WEBP_YUV420;
-    picture->width = static_cast<int>(frame.width);
-    picture->height = static_cast<int>(frame.height);
-    if (has_access(source.access(), RasterAccess::mapped_planes)) {
-        // libwebp's SIMD readers are not safe against a page-bounded mapped view.
-        // Its own YUVA allocation provides the storage contract those readers
-        // require while still avoiding RGB conversion and RGBA materialization.
-        if (!WebPPictureAlloc(picture.get()))
-            return webp_error(ErrorCode::out_of_memory,
-                              "Could not allocate WebP native input planes.");
-        const std::array<unsigned char*, 4> destinations{picture->y, picture->u, picture->v,
-                                                         picture->a};
-        const std::array<int, 4> destination_strides{picture->y_stride, picture->uv_stride,
-                                                     picture->uv_stride, picture->a_stride};
-        for (std::size_t index = 0; index < planes.pointers.size(); ++index) {
-            const PlaneDescriptor& plane = frame.layout.planes[index];
-            for (std::uint32_t row = 0; row < plane.height; ++row) {
-                if (stop.stop_requested())
-                    return cancelled_status();
-                std::memcpy(
-                    destinations[index] + static_cast<std::size_t>(row) *
-                                              static_cast<std::size_t>(destination_strides[index]),
-                    planes.pointers[index] + static_cast<std::size_t>(row) *
-                                                 static_cast<std::size_t>(planes.strides[index]),
-                    plane.width);
-            }
-        }
-    } else {
-        if (planes.strides[1] != planes.strides[2])
-            return webp_error(ErrorCode::invalid_argument,
-                              "WebP chroma planes require a common row stride.");
-        picture->y = const_cast<unsigned char*>(planes.pointers[0]);
-        picture->u = const_cast<unsigned char*>(planes.pointers[1]);
-        picture->v = const_cast<unsigned char*>(planes.pointers[2]);
-        picture->a = has_alpha ? const_cast<unsigned char*>(planes.pointers[3]) : nullptr;
-        picture->y_stride = planes.strides[0];
-        picture->uv_stride = planes.strides[1];
-        picture->a_stride = has_alpha ? planes.strides[3] : 0;
-    }
     Result<WebPConfig> configured = encoder_config(options);
     if (!configured)
         return configured.error();
-    Result<void> encoded = encode_static_picture(
-        *picture, output, configured.value(), descriptor.metadata, descriptor.color, options, stop);
+    Result<Picture> picture = import_raster_picture(source, stop);
+    if (!picture)
+        return picture.error();
+    Result<void> encoded =
+        encode_static_picture(*picture.value(), output, configured.value(), descriptor.metadata,
+                              descriptor.color, options, stop);
     if (!encoded)
         return encoded.error();
     return receipt_for_descriptor(descriptor, format());
 }
-
-RasterEncodeRoute WebpCodec::raster_encode_route(const DocumentDescriptor& descriptor,
-                                                 const EncodeOptions& options) const noexcept {
-    if (packed_webp_source(descriptor) && webp_sdr_srgb(descriptor.color) &&
-        webp_sdr_srgb(descriptor.frames.front().color))
-        return RasterEncodeRoute::native;
-    if (options.lossless || descriptor.frames.size() != 1 || !webp_sdr_srgb(descriptor.color))
-        return RasterEncodeRoute::materialized;
-    const RasterFrameDescriptor& frame = descriptor.frames.front();
-    if (frame.x != 0 || frame.y != 0 || frame.width != descriptor.canvas_width ||
-        frame.height != descriptor.canvas_height || !webp_sdr_srgb(frame.color) ||
-        !native_webp_source(frame))
-        return RasterEncodeRoute::materialized;
-    return RasterEncodeRoute::native;
-}
-
 Result<void> validate_webp_document(const Document& document, const Output& output) {
-    if (!output.sink || document.frames.empty() || document.canvas_width == 0 ||
+    if (!output || document.frames.empty() || document.canvas_width == 0 ||
         document.canvas_height == 0)
         return webp_error(ErrorCode::invalid_argument, "WebP document is invalid.");
     if (document.canvas_width > WEBP_MAX_DIMENSION || document.canvas_height > WEBP_MAX_DIMENSION)
@@ -1515,7 +1214,7 @@ Result<void> encode_static_picture(WebPPicture& picture, const Output& output,
         return encode_picture(picture, output, config, stop);
 
     auto encoded = std::make_shared<std::vector<std::byte>>();
-    Output memory = memory_output(encoded, "static.webp");
+    Output memory = memory_output(encoded);
     Result<void> status = encode_picture(picture, memory, config, stop);
     if (!status)
         return status;
@@ -1541,7 +1240,7 @@ Result<void> encode_static_picture(WebPPicture& picture, const Output& output,
                                                                     : ErrorCode::encode_failed,
                           "Could not assemble the metadata-bearing WebP output.");
     }
-    status = output.sink->write(std::as_bytes(std::span(assembled.bytes, assembled.size)));
+    status = output->write(std::as_bytes(std::span(assembled.bytes, assembled.size)));
     WebPDataClear(&assembled);
     return status;
 }

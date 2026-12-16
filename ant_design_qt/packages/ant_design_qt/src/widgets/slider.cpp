@@ -3121,10 +3121,6 @@ AdSlider::AdSlider(QWidget* parent) : AdMultiSlider(parent) {
           });
 }
 
-void AdSlider::setRange(double minimum, double maximum) {
-  AdMultiSlider::setRange(minimum, maximum);
-}
-
 AdRangeSlider::AdRangeSlider(QWidget* parent) : AdMultiSlider(parent) {
   setMode(Mode::Range);
   setHandleEditingEnabled(false);
@@ -3225,10 +3221,6 @@ void AdRangeSlider::setUpperValue(double value) {
 
 void AdRangeSlider::setValues(double lowerValue, double upperValue) {
   AdMultiSlider::setHandleValues({lowerValue, upperValue});
-}
-
-void AdRangeSlider::setRange(double minimum, double maximum) {
-  AdMultiSlider::setRange(minimum, maximum);
 }
 
 }  // namespace adqt::widgets

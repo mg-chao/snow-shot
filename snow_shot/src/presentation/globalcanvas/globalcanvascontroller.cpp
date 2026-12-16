@@ -103,7 +103,6 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
         drawing->setAttribute(Qt::WA_OpaquePaintEvent, false);
         drawing->setClearBackgroundEnabled(false);
         drawing->setCustomRenderer(this);
-        drawing->setWheelZoomEnabled(false);
         drawing->installEventFilter(this);
         tools->setObjectName(QStringLiteral("globalCanvasToolbar"));
         tools->setTransientOwnerWindow(this);

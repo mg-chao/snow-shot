@@ -47,7 +47,7 @@ void applySemanticSlot(const AdTooltip::SemanticSlotStyle& slot, QColor* textCol
 TooltipVisualStyle resolveTooltipVisualStyle(const TooltipStyleInput& input,
                                              const adqt::theme::ResolvedTheme& resolved) {
   const adqt::theme::ThemeMapToken& map = resolved.values;
-  const adqt::theme::ThemeSeedToken& seed = resolved.config;
+  const adqt::theme::ThemeConfig& seed = resolved.config;
 
   TooltipVisualStyle style;
   style.surfaceBackground = toColor(map.colorBgSpotlight, QColor("#141414"));
@@ -122,12 +122,6 @@ TooltipVisualStyle resolveTooltipVisualStyle(const TooltipStyleInput& input,
   }
 
   return style;
-}
-
-TooltipVisualStyle resolveTooltipVisualStyle(const TooltipStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveTooltipVisualStyle(input, resolved);
 }
 
 }  // namespace adqt::widgets::detail

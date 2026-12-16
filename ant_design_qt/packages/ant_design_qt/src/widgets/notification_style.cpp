@@ -17,9 +17,9 @@ QColor validOr(const QColor& value, const QColor& fallback) {
 NotificationVisualStyle resolveNotificationVisualStyle(
     AdNotification::Type type, const QFont& baseFont, const AdNotification::ComponentTokens& tokens,
     const adqt::theme::ResolvedTheme& resolved) {
-  const adqt::theme::AdThemePalette& colors = resolved.theme.palette;
-  const adqt::theme::AdThemeMetrics& metrics = resolved.theme.metrics;
-  const adqt::theme::AdThemeMotion& motion = resolved.theme.motion;
+  const adqt::theme::ThemeColors& colors = resolved.values;
+  const adqt::theme::ThemeMetrics& metrics = resolved.values;
+  const adqt::theme::ThemeMotion& motion = resolved.values;
 
   NotificationVisualStyle style;
   style.backgroundColor = validOr(colors.colorBgElevated, QColor("#ffffff"));

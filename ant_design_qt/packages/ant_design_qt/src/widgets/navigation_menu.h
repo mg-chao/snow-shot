@@ -275,9 +275,6 @@ class AdNavigationMenu final : public QWidget, private detail::PopupInteractionO
   int indentation() const;
   void setIndentation(int value);
 
-  int indent() const;
-  void setIndent(int value);
-
   SelectionMode selectionMode() const;
   void setSelectionMode(SelectionMode value);
 
@@ -286,13 +283,9 @@ class AdNavigationMenu final : public QWidget, private detail::PopupInteractionO
 
   int submenuOpenDelayMs() const;
   void setSubmenuOpenDelayMs(int value);
-  int subMenuOpenDelayMs() const;
-  void setSubMenuOpenDelayMs(int value);
 
   int submenuCloseDelayMs() const;
   void setSubmenuCloseDelayMs(int value);
-  int subMenuCloseDelayMs() const;
-  void setSubMenuCloseDelayMs(int value);
 
   bool tooltipEnabled() const;
   void setTooltipEnabled(bool value);
@@ -345,13 +338,10 @@ class AdNavigationMenu final : public QWidget, private detail::PopupInteractionO
   void colorSchemeChanged(ColorScheme value);
   void collapsedChanged(bool value);
   void indentationChanged(int value);
-  void indentChanged(int value);
   void selectionModeChanged(SelectionMode value);
   void submenuTriggerChanged(TriggerSubMenuAction value);
   void submenuOpenDelayMsChanged(int value);
   void submenuCloseDelayMsChanged(int value);
-  void subMenuOpenDelayMsChanged(int value);
-  void subMenuCloseDelayMsChanged(int value);
   void tooltipEnabledChanged(bool value);
   void componentTokensChanged();
   void semanticStylesChanged();

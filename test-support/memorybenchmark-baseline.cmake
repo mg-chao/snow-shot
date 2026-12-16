@@ -1,4 +1,4 @@
-# Add current benchmark sources to an older checkout without modifying its
+# Add memory benchmark targets to an older checkout without modifying its
 # tracked files. Include at the named child projects through CMake's
 # CMAKE_PROJECT_<project-name>_INCLUDE cache options (see PERFORMANCE-BENCHMARKS.md).
 if(NOT SNOW_APPS_BUILD_BENCHMARKS)
@@ -36,8 +36,9 @@ if(PROJECT_NAME STREQUAL "snow_shot")
     cmake_language(DEFER CALL snow_add_baseline_screenshot_memory_benchmark)
     return()
 elseif(PROJECT_NAME STREQUAL "snow_image")
+    # Each revision builds its own row provider against its internal raster API.
     add_executable(snow-image-memory-performance-benchmark-baseline
-        "${SNOW_MEMORY_BENCHMARK_SOURCE_ROOT}/snow_image/tests/memory_performance_benchmark.cpp")
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/memory_performance_benchmark.cpp")
     target_link_libraries(snow-image-memory-performance-benchmark-baseline
         PRIVATE snow_image::snow_image)
     if(SNOW_IMAGE_CODEC_PNG AND NOT SNOW_IMAGE_LINK_PNG_DEPENDENCIES)

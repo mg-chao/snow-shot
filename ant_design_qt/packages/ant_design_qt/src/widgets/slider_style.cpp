@@ -85,7 +85,7 @@ int resolveMainAxisMargin(const SliderMetrics& metrics) {
 SliderVisualStyle resolveSliderVisualStyle(const SliderStyleInput& input,
                                            const adqt::theme::ResolvedTheme& resolved) {
   const adqt::theme::ThemeMapToken& map = resolved.values;
-  const adqt::theme::ThemeSeedToken& seed = resolved.config;
+  const adqt::theme::ThemeConfig& seed = resolved.config;
 
   SliderVisualStyle style;
   style.backgroundOpacity = map.backgroundOpacity;
@@ -286,12 +286,6 @@ SliderVisualStyle applySliderSemanticStyles(const SliderVisualStyle& baseStyle,
     }
   }
   return style;
-}
-
-SliderVisualStyle resolveSliderVisualStyle(const SliderStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveSliderVisualStyle(input, resolved);
 }
 
 }  // namespace adqt::widgets::detail

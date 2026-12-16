@@ -63,6 +63,5 @@ struct AlertStyleInput {
 
 AlertVisualStyle resolveAlertVisualStyle(const AlertStyleInput& input,
                                          const adqt::theme::ResolvedTheme& resolvedTheme);
-AlertVisualStyle resolveAlertVisualStyle(const AlertStyleInput& input);
 
 }  // namespace adqt::widgets::detail
