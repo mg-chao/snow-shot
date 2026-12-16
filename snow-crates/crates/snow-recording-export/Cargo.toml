@@ -15,17 +15,13 @@ snow-core = { path = "../snow-core" }
 snow-audio-recorder = { path = "../snow-audio-recorder" }
 snow-recording-model = { path = "../snow-recording-model" }
 snow-recording-effects = { path = "../snow-recording-effects" }
-snow-webcam = { path = "../snow-webcam" }
-bincode.workspace = true
 crossbeam-channel.workspace = true
 ffmpeg-next.workspace = true
 gif = { version = "0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
 rayon.workspace = true
 num_cpus.workspace = true
-serde.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-zstd.workspace = true
 uuid.workspace = true
 snow-media = { path = "../snow-media" }
 

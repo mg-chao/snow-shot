@@ -42,11 +42,11 @@ The backend was read only; no secrets, production logs, or databases were access
 - `capturehistoryrepository.cpp` and `pinnedwindowrepository.cpp` apply the history
   limits. Disabling history does not delete existing records and can pause
   cleanup. Clipboard images have a separate seven-day cleanup threshold.
-- Recording source and recovery files can remain beside outputs and are outside
-  capture-history cleanup. Editable recording sources retain mouse positions,
-  clicks, and timing even when mouse effects are hidden. Keyboard key events are
-  retained when the keyboard overlay is enabled. See `deferred.rs` and
-  `screenrecordingcontroller.cpp`.
+- Recording effects are composited during capture. New recordings contain no
+  separate input event log or webcam track. Trimming and interrupted exports can
+  leave a full recording outside capture-history cleanup. See
+  `screenrecordingcontroller.cpp` and `capture_export.rs`. Files from earlier
+  versions are left untouched.
 - Crashpad uploads are disabled. Diagnostic archives and crash dumps may contain
   sensitive content despite redaction. MCP starts disabled, authenticates local
   clients, and redacts credential fields in its settings export.

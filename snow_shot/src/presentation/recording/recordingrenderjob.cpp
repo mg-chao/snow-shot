@@ -6,6 +6,7 @@
 #include "snow_shot/presentation/components/modalwindow.h"
 #include "widgets/modal.h"
 #include <QCoreApplication>
+#include <QDir>
 #include <QFutureWatcher>
 #include <QPointer>
 #include <QPromise>
@@ -73,24 +74,32 @@ template <typename Work> auto runNotifying(QFutureWatcher<void>& watcher, Work w
 
 using snow_shot::presentation::recording::reserveRecordingPath;
 
-RecordingRenderJob::DeferredSource::DeferredSource(SnowRecordingSource* source, bool readOnly)
+RecordingRenderJob::PlaybackSource::PlaybackSource(
+    SnowRecordingSource* source, snow_shot::presentation::recording::RecordingPathLease reservation)
     : handle(source, snow_recording_source_destroy),
-      path(nativeString([source](char* buffer, size_t capacity) {
+      path(QDir::fromNativeSeparators(nativeString([source](char* buffer, size_t capacity) {
           return snow_recording_source_path(source, buffer, capacity);
-      })) {
-    lease = reserveRecordingPath(path, readOnly);
+      }))) {
+    lease =
+        reservation && *reservation == path ? std::move(reservation) : reserveRecordingPath(path);
 }
+
+RecordingRenderJob::PlaybackSource::PlaybackSource(
+    snow_shot::presentation::recording::RecordingPathLease reservation, Prepare retry)
+    : lease(std::move(reservation)), handle(nullptr, snow_recording_source_destroy), path(*lease),
+      retryPreparation(std::move(retry)) {}
 
 struct RecordingRenderJob::Impl {
     explicit Impl(RecordingRenderJob& owner, bool visible, QScreen* screen,
-                  const QRect& anchorGeometry, std::optional<DeferredSource> deferred,
+                  const QRect& anchorGeometry, std::optional<PlaybackSource> playback,
                   std::optional<Mp4Upgrade> upgrade)
         : owner(owner), visible(visible), screen(screen), anchorGeometry(anchorGeometry),
           upgrade(std::move(upgrade)) {
-        if (deferred) {
-            path = std::move(deferred->path);
-            sourceLease = std::move(deferred->lease);
-            source = deferred->handle.release();
+        if (playback) {
+            path = std::move(playback->path);
+            sourceLease = std::move(playback->lease);
+            source = playback->handle.release();
+            retryPreparation = std::move(playback->retryPreparation);
         } else {
             path = this->upgrade->path;
         }
@@ -148,7 +157,9 @@ struct RecordingRenderJob::Impl {
             owner.changed();
     }
     void setError(QString error, const char* fallback = nullptr) {
-        errorTranslation = (upgrade || error.isEmpty()) ? fallback : nullptr;
+        // Keep native details for diagnostics and unattended automation. The
+        // dialog resolves its translated message again on LanguageChange.
+        errorTranslation = (visible || upgrade || error.isEmpty()) ? fallback : nullptr;
         lastError = std::move(error);
         if (errorTranslation || !lastError.isEmpty())
             snow_shot::diagnostics::DiagnosticsService::instance().record(
@@ -205,27 +216,36 @@ struct RecordingRenderJob::Impl {
         renderActivity = snow_shot::runtime::RuntimeActivityTracker::shared().acquire();
         startFuture = runNotifying(
             startCompletion,
-            snow_shot::runtime::trackRuntimeWork([source = source, upgrade = upgrade]() mutable {
-                snow_shot::platform::applyApplicationQoSToCurrentThread();
-                StartResult result;
-                if (!source && upgrade) {
-                    if (snow_recording_prepare_mp4_upgrade(
-                            upgrade->path.toUtf8().constData(), &upgrade->capture, upgrade->preset,
-                            &result.preparedSource) != SNOW_RECORDING_RESULT_OK) {
+            snow_shot::runtime::trackRuntimeWork(
+                [source = source, upgrade = upgrade, prepare = retryPreparation]() mutable {
+                    snow_shot::platform::applyApplicationQoSToCurrentThread();
+                    StartResult result;
+                    if (!source && prepare) {
+                        if (prepare(&result.preparedSource) != SNOW_RECORDING_RESULT_OK ||
+                            !result.preparedSource) {
+                            result.error = nativeError();
+                            return result;
+                        }
+                        source = result.preparedSource;
+                    }
+                    if (!source && upgrade) {
+                        if (snow_recording_capture_prepare_mp4_upgrade(
+                                upgrade->published.get(), &upgrade->capture, upgrade->preset,
+                                &result.preparedSource) != SNOW_RECORDING_RESULT_OK) {
+                            result.error = nativeError();
+                            return result;
+                        }
+                        source = result.preparedSource;
+                        if (!source) {
+                            result.ready = true;
+                            return result;
+                        }
+                    }
+                    if (snow_recording_source_render_start(source, &result.task) !=
+                        SNOW_RECORDING_RESULT_OK)
                         result.error = nativeError();
-                        return result;
-                    }
-                    source = result.preparedSource;
-                    if (!source) {
-                        result.ready = true;
-                        return result;
-                    }
-                }
-                if (snow_recording_source_render_start(source, &result.task) !=
-                    SNOW_RECORDING_RESULT_OK)
-                    result.error = nativeError();
-                return result;
-            }));
+                    return result;
+                }));
         timer.start();
         openProgress();
     }
@@ -279,7 +299,8 @@ struct RecordingRenderJob::Impl {
         auto* retiring = source;
         source = nullptr;
         cleanupFuture = runNotifying(
-            cleanupCompletion, snow_shot::runtime::trackRuntimeWork([retiring, outcome] {
+            cleanupCompletion,
+            snow_shot::runtime::trackRuntimeWork([retiring, outcome, intermediate = !upgrade] {
                 snow_shot::platform::applyApplicationQoSToCurrentThread();
                 if (outcome == Outcome::UsedOriginal &&
                     snow_recording_source_verify_original(retiring) != SNOW_RECORDING_RESULT_OK)
@@ -287,6 +308,10 @@ struct RecordingRenderJob::Impl {
                 if (outcome == Outcome::Discarded &&
                     snow_recording_source_discard(retiring) != SNOW_RECORDING_RESULT_OK)
                     return CleanupResult{nativeError(), retiring};
+                // A published export remains successful if an external process has
+                // changed or locked the intermediate. Never remove a replacement.
+                if (intermediate && outcome == Outcome::Succeeded)
+                    static_cast<void>(snow_recording_source_discard(retiring));
                 if (retiring)
                     snow_recording_source_destroy(retiring);
                 return CleanupResult{};
@@ -308,7 +333,9 @@ struct RecordingRenderJob::Impl {
                     source = cleanup.retainedSource;
                     releasing.reset();
                     setError(cleanup.error,
-                             upgrade ? RecordingRenderDialog::sourceChangedMessage() : nullptr);
+                             upgrade ? RecordingRenderDialog::sourceChangedMessage()
+                                     : QT_TRANSLATE_NOOP("RecordingRenderDialog",
+                                                         "Unable to discard the source recording"));
                     retain();
                     return;
                 }
@@ -321,7 +348,6 @@ struct RecordingRenderJob::Impl {
                 return;
             }
             if (terminalSucceeded) {
-                // Successful publication owns source cleanup in the backend.
                 release(Outcome::Succeeded);
                 return;
             }
@@ -333,8 +359,11 @@ struct RecordingRenderJob::Impl {
                 return;
             auto result = startFuture.get();
             task = result.task;
-            if (result.preparedSource)
+            if (result.preparedSource) {
                 source = result.preparedSource;
+                // All further attempts must verify this same file identity.
+                retryPreparation = {};
+            }
             if (result.ready) {
                 terminalSucceeded = !cancelRequested;
                 release(cancelRequested ? Outcome::Canceled : Outcome::Succeeded);
@@ -395,6 +424,7 @@ struct RecordingRenderJob::Impl {
     }
     RecordingRenderJob& owner;
     SnowRecordingSource* source = nullptr;
+    PlaybackSource::Prepare retryPreparation;
     SnowRecordingRenderTask* task = nullptr;
     snow_shot::runtime::RuntimeActivityLease renderActivity;
     const bool visible;
@@ -425,7 +455,7 @@ struct RecordingRenderJob::Impl {
     RecordingRenderDialog* dialog = nullptr;
 };
 
-RecordingRenderJob::RecordingRenderJob(DeferredSource source, bool showDialog, QScreen* screen,
+RecordingRenderJob::RecordingRenderJob(PlaybackSource source, bool showDialog, QScreen* screen,
                                        QObject* parent, const QRect& anchorGeometry)
     : RecordingExportTask(parent),
       m_impl(std::make_unique<Impl>(*this, showDialog, screen, anchorGeometry, std::move(source),
@@ -509,7 +539,7 @@ RecordingExportState RecordingRenderJob::state() const {
                 result.actions |= Action::Retry;
             if (s.upgrade && s.source)
                 result.actions |= Action::Original;
-            if (!s.upgrade && s.sourceLease)
+            if (!s.upgrade && s.sourceLease && s.source)
                 result.actions |= Action::Discard;
         }
     } else {

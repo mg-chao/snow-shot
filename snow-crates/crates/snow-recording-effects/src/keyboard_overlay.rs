@@ -417,6 +417,22 @@ impl KeyboardOverlay {
     }
 
     /// Keep history below the playback badge without moving the bottom baseline.
+    pub fn reserve_playback_time(
+        mut self,
+        enabled: bool,
+        style: &KeyboardOverlayConfig,
+    ) -> Result<Self, String> {
+        if enabled {
+            let timer = crate::playback::PlaybackRenderer::from_font(
+                snow_recording_model::PlaybackOverlay::PlaybackTime { rgba: [255; 4] },
+                self.output,
+                style.font.clone(),
+            )?;
+            self.set_top_reservation(timer.top_reservation());
+        }
+        Ok(self)
+    }
+
     pub fn set_top_reservation(&mut self, pixels: u32) {
         self.top_reservation = pixels.min(self.output.1);
     }

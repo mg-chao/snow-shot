@@ -23,7 +23,6 @@ rayon.workspace = true
 num_cpus.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
-uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 snow-d3d11 = { path = "../snow-d3d11" }
@@ -44,6 +43,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+uuid.workspace = true
 snow-recording-effects = { path = "../snow-recording-effects", features = ["bench-experiments"] }
 snow-recording-export = { path = "../snow-recording-export", features = ["bench-experiments"] }
 anyhow.workspace = true
@@ -52,10 +52,6 @@ anyhow.workspace = true
 # that do not opt into the bench feature.
 [[example]]
 name = "realtime_recording_benchmark"
-required-features = ["bench-synthetic-input"]
-
-[[example]]
-name = "deferred_recording_benchmark"
 required-features = ["bench-synthetic-input"]
 
 [target.'cfg(windows)'.dev-dependencies]

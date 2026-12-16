@@ -1,12 +1,12 @@
 #![allow(clippy::missing_safety_doc)]
 use snow_audio_recorder::{AudioControlHandle, AudioLevelsSnapshot, AudioMonitor, AudioSourceKind};
 use snow_capture::error::FirstFrameTimeoutKind;
+mod capture_export;
 mod clip;
-mod deferred;
 #[cfg(test)]
 static SESSION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 use snow_capture::{backend::CaptureBackendKind, exclusions::SnowCaptureExclusions};
-use snow_recording_export::{ExportFormat, VideoCodec};
+use snow_recording_export::{ExportFormat, VideoCodec, streaming::PublishedCapture};
 use snow_recording_model::{VideoEncodeConfig, VideoEncodingSpeed};
 #[cfg(not(target_os = "macos"))]
 use snow_recording_runtime::DirectRecordingSession;
@@ -192,7 +192,8 @@ fn parse_capture_backend(value: u8) -> Result<CaptureBackendKind, String> {
 }
 
 pub struct SnowRecordingSessionImpl {
-    recording: Option<RecordingSessionKind>,
+    published: Option<PublishedCapture>,
+    recording: Option<DirectRecordingSession>,
     state: RecordingState,
 }
 
@@ -238,8 +239,7 @@ pub unsafe extern "C" fn snow_recording_session_follow_snapshot(
     }
     let snapshot = match unsafe { session.as_ref() }.and_then(|session| session.recording.as_ref())
     {
-        Some(RecordingSessionKind::Direct(recording)) => recording.follow_snapshot(),
-        Some(RecordingSessionKind::Deferred(recording)) => recording.follow_snapshot(),
+        Some(recording) => recording.follow_snapshot(),
         _ => None,
     };
     let Some(snapshot) = snapshot else { return 0 };
@@ -329,10 +329,7 @@ pub unsafe extern "C" fn snow_recording_session_request_exclusions(
         unsafe { std::slice::from_raw_parts(required_windows, required_count as usize) }.to_vec()
     };
     let result = match session.recording.as_ref() {
-        Some(RecordingSessionKind::Direct(recording)) => {
-            recording.request_exclusions(windows.to_vec(), processes.to_vec(), required)
-        }
-        Some(RecordingSessionKind::Deferred(recording)) => {
+        Some(recording) => {
             recording.request_exclusions(windows.to_vec(), processes.to_vec(), required)
         }
         _ => {
@@ -367,8 +364,7 @@ pub unsafe extern "C" fn snow_recording_session_exclusion_status(
         return 0;
     };
     let (requested_generation, applied_generation, state) = match session.recording.as_ref() {
-        Some(RecordingSessionKind::Direct(recording)) => recording.exclusion_status(),
-        Some(RecordingSessionKind::Deferred(recording)) => recording.exclusion_status(),
+        Some(recording) => recording.exclusion_status(),
         _ => {
             set_last_error("capture exclusions require an available recording session");
             return 0;
@@ -395,8 +391,7 @@ fn audio_source(value: u32) -> Result<AudioSourceKind, String> {
 fn recording_audio_control(session: *const SnowRecordingSessionImpl) -> Option<AudioControlHandle> {
     let session = recording_session_ref(session)?;
     match session.recording.as_ref() {
-        Some(RecordingSessionKind::Direct(recording)) => Some(recording.audio_control()),
-        Some(RecordingSessionKind::Deferred(recording)) => Some(recording.audio_control()),
+        Some(recording) => Some(recording.audio_control()),
         _ => {
             set_last_error("audio controls require an available recording session");
             None
@@ -596,11 +591,6 @@ pub unsafe extern "C" fn snow_recording_audio_monitor_take_levels(
     1
 }
 
-enum RecordingSessionKind {
-    Direct(Box<DirectRecordingSession>),
-    Deferred(Box<snow_recording_runtime::DeferredRecordingSession>),
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnowRecordingState {
@@ -656,7 +646,7 @@ pub struct SnowCaptureDirectRecordingConfig {
     enable_microphone: u8,
     enable_system_audio: u8,
     show_cursor: u8,
-    reserved0: u8,
+    retain_capture_identity: u8,
     mouse_trail_rgba: u32,
     mouse_click_rgba: u32,
     reserved: [u8; 64],
@@ -697,6 +687,8 @@ pub struct SnowCaptureDirectRecordingConfig {
     audio_bitrate_kbps: u32,
     mouse_effects_fps: u32,
     follow_mouse_optimize_full_screen: u32,
+    playback_overlay: u32,
+    animation_source: u32,
 }
 
 #[repr(C)]
@@ -706,7 +698,7 @@ struct OptionsHeader {
     struct_size: u32,
 }
 
-pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 22;
+pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 26;
 // All recording options begin with the same two u32 fields. Read only that
 // header until the caller's version and allocation size have been checked.
 unsafe fn read_options<T: Copy>(options: *const T, version: u32, label: &str) -> Result<T, String> {
@@ -790,10 +782,7 @@ pub extern "C" fn snow_recording_session_start(session: *mut SnowRecordingSessio
         set_last_error("recording session has already stopped");
         return 0;
     };
-    let result = match recording {
-        RecordingSessionKind::Direct(recording) => recording.start(),
-        RecordingSessionKind::Deferred(recording) => recording.start(),
-    };
+    let result = recording.start();
     match result {
         Ok(()) => {
             session.state = RecordingState::Running;
@@ -816,10 +805,7 @@ pub extern "C" fn snow_recording_session_pause(session: *mut SnowRecordingSessio
         set_last_error("recording session has already stopped");
         return 0;
     };
-    let result = match recording {
-        RecordingSessionKind::Direct(recording) => recording.pause(),
-        RecordingSessionKind::Deferred(recording) => recording.pause(),
-    };
+    let result = recording.pause();
     match result {
         Ok(()) => {
             session.state = RecordingState::Paused;
@@ -842,10 +828,7 @@ pub extern "C" fn snow_recording_session_resume(session: *mut SnowRecordingSessi
         set_last_error("recording session has already stopped");
         return 0;
     };
-    let result = match recording {
-        RecordingSessionKind::Direct(recording) => recording.resume(),
-        RecordingSessionKind::Deferred(recording) => recording.resume(),
-    };
+    let result = recording.resume();
     match result {
         Ok(()) => {
             session.state = RecordingState::Running;
@@ -872,8 +855,7 @@ pub unsafe extern "C" fn snow_recording_session_state(
         return 0;
     };
     let state = match session.recording.as_ref() {
-        Some(RecordingSessionKind::Direct(recording)) => recording.state(),
-        Some(RecordingSessionKind::Deferred(recording)) => recording.state(),
+        Some(recording) => recording.state(),
         None => session.state,
     };
     unsafe { *out_state = ffi_recording_state(state) };
@@ -966,22 +948,13 @@ fn parse_keyboard_config(
         }
     }
     Ok(Some(snow_recording_runtime::KeyboardOverlayConfig {
-        font: if !config.keyboard_font_family_utf8.is_null() {
-            if config.keyboard_cjk_font_family_utf8.is_null() {
-                return Err("missing keyboard CJK font family".into());
-            }
-            Some(snow_recording_runtime::KeyboardOverlayFont::new(
-                unsafe { CStr::from_ptr(config.keyboard_font_family_utf8) }
-                    .to_str()
-                    .map_err(|e| e.to_string())?,
-                unsafe { CStr::from_ptr(config.keyboard_cjk_font_family_utf8) }
-                    .to_str()
-                    .map_err(|e| e.to_string())?,
+        font: unsafe {
+            parse_font(
+                config.keyboard_font_family_utf8,
+                config.keyboard_cjk_font_family_utf8,
                 config.keyboard_font_weight,
-            )?)
-        } else {
-            None
-        },
+            )
+        }?,
         keycap_size: config.keyboard_size,
         background_rgba: packed_rgba(config.keyboard_background_rgba),
         text_rgba: packed_rgba(config.keyboard_text_rgba),
@@ -990,11 +963,37 @@ fn parse_keyboard_config(
     }))
 }
 
+unsafe fn parse_font(
+    family: *const c_char,
+    cjk: *const c_char,
+    weight: u32,
+) -> Result<Option<snow_recording_model::KeyboardOverlayFont>, String> {
+    if family.is_null() {
+        return Ok(None);
+    }
+    if cjk.is_null() {
+        return Err("missing keyboard CJK font family".into());
+    }
+    snow_recording_model::KeyboardOverlayFont::new(
+        unsafe { CStr::from_ptr(family) }
+            .to_str()
+            .map_err(|e| e.to_string())?,
+        unsafe { CStr::from_ptr(cjk) }
+            .to_str()
+            .map_err(|e| e.to_string())?,
+        weight,
+    )
+    .map(Some)
+}
+
 fn parse_direct_recording_config(
     config: &SnowCaptureDirectRecordingConfig,
 ) -> Result<DirectRecordingConfig, String> {
-    if config.reserved0 != 0 || config.reserved.iter().any(|byte| *byte != 0) {
+    if config.reserved.iter().any(|byte| *byte != 0) {
         return Err("direct recording reserved fields must be zero".to_string());
+    }
+    if config.retain_capture_identity > 1 {
+        return Err("invalid capture identity flag".into());
     }
     if config.enable_microphone > 1 || config.enable_system_audio > 1 {
         return Err("direct recording audio enable flags must be zero or one".into());
@@ -1008,6 +1007,16 @@ fn parse_direct_recording_config(
     };
     let common = DirectRecordingConfig {
         format,
+        playback_source: match config.playback_overlay {
+            0 => config.retain_capture_identity != 0,
+            1 | 2 => true,
+            _ => return Err("invalid playback overlay".into()),
+        },
+        animation_source: match config.animation_source {
+            0 => false,
+            1 => true,
+            _ => return Err("invalid animation source flag".into()),
+        },
         audio_mode,
         audio_bitrate_kbps: if config.audio_bitrate_kbps == 0 {
             160
@@ -1120,6 +1129,7 @@ fn parse_direct_recording_config(
         quality,
         prefer_hardware_encoder,
         show_cursor: config.show_cursor != 0,
+        reserve_playback_time: config.playback_overlay == 2,
         keyboard: parse_keyboard_config(config)?,
         keyboard_filter: snow_recording_runtime::KeyboardFilterConfig {
             record_number_keys: config.record_number_keys != 0,
@@ -1290,7 +1300,8 @@ pub unsafe extern "C" fn snow_recording_session_create_direct(
             LIVE_RECORDING_SESSIONS.fetch_add(1, Ordering::Relaxed);
             unsafe {
                 *out_session = Box::into_raw(Box::new(SnowRecordingSessionImpl {
-                    recording: Some(RecordingSessionKind::Direct(Box::new(recording))),
+                    published: None,
+                    recording: Some(recording),
                     state: RecordingState::Created,
                 }));
             }
@@ -1320,10 +1331,9 @@ pub extern "C" fn snow_recording_session_request_stop(
         return SnowRecordingResult::InvalidState;
     }
     let result = match session.recording.as_ref() {
-        Some(RecordingSessionKind::Direct(recording)) => recording.request_stop(),
-        Some(RecordingSessionKind::Deferred(recording)) => recording.request_stop(),
+        Some(recording) => recording.request_stop(),
         _ => {
-            set_last_error("request_stop is available for direct and deferred sessions");
+            set_last_error("recording session has already stopped");
             return SnowRecordingResult::Unsupported;
         }
     };
@@ -1354,17 +1364,16 @@ pub extern "C" fn snow_recording_session_stop(
         set_last_error("direct recording stop requires a running or paused session");
         return SnowRecordingResult::InvalidState;
     }
-    if !matches!(session.recording, Some(RecordingSessionKind::Direct(_))) {
-        set_last_error("recording session was not created with create_direct");
-        return SnowRecordingResult::InvalidState;
-    }
-    let Some(RecordingSessionKind::Direct(recording)) = session.recording.take() else {
+    let Some(recording) = session.recording.take() else {
         set_last_error("direct recording session is unavailable");
         return SnowRecordingResult::InternalError;
     };
     session.state = RecordingState::Stopped;
     match recording.stop() {
-        Ok(_) => {
+        Ok(report) => {
+            #[cfg(target_os = "macos")]
+            let report = report.encoder;
+            session.published = report.playback_source;
             clear_last_error();
             SnowRecordingResult::Ok
         }
@@ -1647,44 +1656,31 @@ mod tests {
         let mut config = direct_config(c"viewport.mp4");
         config.capture_backend = 0;
         config.follow_mouse = 1;
-        for deferred in [false, true] {
-            let config = parse_direct_recording_config(&config).unwrap();
-            let recording = if deferred {
-                RecordingSessionKind::Deferred(Box::new(
-                    snow_recording_runtime::DeferredRecordingSession::create(
-                        config,
-                        Default::default(),
-                    )
-                    .unwrap(),
-                ))
-            } else {
-                RecordingSessionKind::Direct(Box::new(
-                    DirectRecordingSession::create(config).unwrap(),
-                ))
-            };
-            let session = SnowRecordingSessionImpl {
-                recording: Some(recording),
-                state: RecordingState::Created,
-            };
-            let mut follow = SnowRecordingFollowSnapshot {
-                sequence: 99,
-                ..Default::default()
-            };
-            let untouched = follow;
-            assert_eq!(
-                unsafe { snow_recording_session_follow_snapshot(&session, &mut follow) },
-                0
-            );
-            assert_eq!(
-                unsafe { snow_recording_session_follow_snapshot(ptr::null(), &mut follow) },
-                0
-            );
-            assert_eq!(
-                unsafe { snow_recording_session_follow_snapshot(&session, ptr::null_mut()) },
-                0
-            );
-            assert_eq!(follow, untouched);
-        }
+        let config = parse_direct_recording_config(&config).unwrap();
+        let recording = DirectRecordingSession::create(config).unwrap();
+        let session = SnowRecordingSessionImpl {
+            published: None,
+            recording: Some(recording),
+            state: RecordingState::Created,
+        };
+        let mut follow = SnowRecordingFollowSnapshot {
+            sequence: 99,
+            ..Default::default()
+        };
+        let untouched = follow;
+        assert_eq!(
+            unsafe { snow_recording_session_follow_snapshot(&session, &mut follow) },
+            0
+        );
+        assert_eq!(
+            unsafe { snow_recording_session_follow_snapshot(ptr::null(), &mut follow) },
+            0
+        );
+        assert_eq!(
+            unsafe { snow_recording_session_follow_snapshot(&session, ptr::null_mut()) },
+            0
+        );
+        assert_eq!(follow, untouched);
     }
 
     #[test]
@@ -1893,16 +1889,69 @@ mod tests {
 
     #[test]
     fn direct_recording_exclusion_abi_layout() {
-        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 22);
+        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 26);
+        assert_eq!(
+            std::mem::offset_of!(SnowCaptureDirectRecordingConfig, animation_source),
+            348
+        );
         assert_eq!(
             std::mem::offset_of!(SnowCaptureDirectRecordingConfig, exclusions),
             192
         );
-        assert_eq!(DIRECT_RECORDING_CONFIG_SIZE, 344);
+        assert_eq!(DIRECT_RECORDING_CONFIG_SIZE, 352);
+        assert_eq!(
+            std::mem::offset_of!(SnowCaptureDirectRecordingConfig, playback_overlay),
+            344
+        );
         assert_eq!(
             std::mem::offset_of!(SnowCaptureDirectRecordingConfig, audio_mode),
             256
         );
+    }
+
+    #[test]
+    fn playback_capture_publishes_exclusively_and_reserves_only_the_timer() {
+        let mut config = direct_config(c"recording.mp4");
+        for overlay in 0..=2 {
+            config.playback_overlay = overlay;
+            let recording = parse_direct_recording_config(&config).unwrap();
+            assert_eq!(recording.playback_source, overlay != 0);
+            assert_eq!(recording.reserve_playback_time, overlay == 2);
+        }
+        config.playback_overlay = 3;
+        assert!(parse_direct_recording_config(&config).is_err());
+        config.playback_overlay = 0;
+        config.retain_capture_identity = 1;
+        let upgrade = parse_direct_recording_config(&config).unwrap();
+        assert!(upgrade.playback_source && !upgrade.reserve_playback_time);
+        config.retain_capture_identity = 2;
+        assert!(parse_direct_recording_config(&config).is_err());
+        let mut animation = direct_config(c"recording.gif");
+        animation.output_format = 1;
+        animation.playback_overlay = 1;
+        assert!(parse_direct_recording_config(&animation).is_err());
+    }
+
+    #[test]
+    fn animation_source_flag_only_applies_to_intermediate_mp4() {
+        let mut config = direct_config(c"recording.mp4");
+        assert!(
+            !parse_direct_recording_config(&config)
+                .unwrap()
+                .animation_source
+        );
+        config.animation_source = 1;
+        assert!(
+            parse_direct_recording_config(&config)
+                .unwrap()
+                .animation_source
+        );
+        config.animation_source = 2;
+        assert!(parse_direct_recording_config(&config).is_err());
+        let mut animation = direct_config(c"recording.gif");
+        animation.output_format = 1;
+        animation.animation_source = 1;
+        assert!(parse_direct_recording_config(&animation).is_err());
     }
 
     #[test]
@@ -2175,6 +2224,8 @@ mod tests {
             follow_mouse_smooth_movement: 0,
             follow_mouse_reduce_jitter: 0,
             follow_mouse_optimize_full_screen: 0,
+            playback_overlay: 0,
+            animation_source: 0,
             exclusions: Default::default(),
             audio_mode: 0,
             audio_bitrate_kbps: 0,
@@ -2202,7 +2253,7 @@ mod tests {
             enable_microphone: 1,
             enable_system_audio: 1,
             show_cursor: 1,
-            reserved0: 0,
+            retain_capture_identity: 0,
             mouse_trail_rgba: 0x11223344,
             mouse_click_rgba: 0xAABBCC80,
             mouse_highlight_rgba: 0,

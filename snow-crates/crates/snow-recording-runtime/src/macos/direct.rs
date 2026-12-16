@@ -91,12 +91,14 @@ pub(super) fn capture_geometry(
 ) -> Result<(DesktopConfig, PixelSize)> {
     let mut capture = capture_config(config)?;
     capture.cancellation = cancellation;
-    let output = resolve_dimensions(
-        &capture,
-        config.maximum_width,
-        config.maximum_height,
-        config.format,
-    )?;
+    let native = capture
+        .capabilities()
+        .map_err(native_error)?
+        .transform
+        .output;
+    let (width, height) = config.output_dimensions_for(native.width, native.height);
+    let output = PixelSize::new(width, height)
+        .map_err(|e| ScreenRecorderError::InvalidConfig(e.to_string()))?;
     Ok((capture, output))
 }
 
@@ -105,12 +107,7 @@ fn native_config(
     cancellation: snow_macos::CancellationToken,
 ) -> Result<NativeRecordingConfig> {
     let (capture, output) = capture_geometry(&config, cancellation)?;
-    let effects = config
-        .render_config(
-            (output.width, output.height),
-            snow_recording_model::PlaybackOverlay::None,
-        )
-        .effects;
+    let effects = config.effects_config();
     let audio = (config.format == ExportFormat::Mp4
         && (config.enable_microphone || config.enable_system_audio))
         .then(|| {
@@ -130,7 +127,9 @@ fn native_config(
         format: config.format,
         loop_animated_images: config.loop_animated_images,
         video: config.video_encoding(),
-        codec: config.codec,
+        codec: config.capture_codec(output.width, output.height),
+        playback_source: config.playback_source,
+        animation_source: config.animation_source,
         execution: if config.format == ExportFormat::Mp4 {
             config.encoder_mode()
         } else {
@@ -148,6 +147,7 @@ fn native_config(
             trail_rgba: effects.mouse_trail_rgba,
             trail_duration_ms: effects.mouse_trail_duration_ms,
             keyboard: effects.keyboard,
+            reserve_playback_time: config.reserve_playback_time,
             show_keyboard: effects.show_keyboard,
             record_mouse_clicks: effects.record_mouse_clicks,
             record_mouse_scrolling: effects.record_mouse_scrolling,
@@ -467,6 +467,9 @@ mod tests {
     fn config() -> DirectRecordingConfig {
         DirectRecordingConfig {
             keyboard_filter: Default::default(),
+            playback_source: false,
+            reserve_playback_time: false,
+            animation_source: false,
             webcam: None,
             audio_mode: Default::default(),
             audio_bitrate_kbps: 160,

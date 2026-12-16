@@ -82,7 +82,7 @@ fn measured_export(
         }
     }
     result?;
-    let exported = ClipSource::open(output, Some(source.config.clone()))?;
+    let exported = ClipSource::open(output, source.config.clone())?;
     let timing = source.output_timing(range, speed)?;
     let expected_us = timing.duration_us().map_err(anyhow::Error::msg)?;
     ensure!(
@@ -209,7 +209,7 @@ fn scenario(
         eprintln!("memory_scenario,{name},baseline,{base:.2}");
     }
     let start = Instant::now();
-    let source = ClipSource::open(&config.output_path, Some(config.clone()))?;
+    let source = ClipSource::open(&config.output_path, config.clone())?;
     let open_ms = start.elapsed().as_secs_f64() * 1000.0;
     let token = CancellationToken::default();
     let at = source.boundary((seconds * 60).saturating_sub(90));

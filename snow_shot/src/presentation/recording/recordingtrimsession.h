@@ -2,6 +2,7 @@
 #define SNOW_SHOT_RECORDINGTRIMSESSION_H
 
 #include "recordingclipexportjob.h"
+#include "recordingexportprofile.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include "snow_shot/storage/screenshotexportvariables.h"
 #include <QObject>
@@ -25,13 +26,13 @@ class RecordingTrimSession final : public QObject {
                          QObject* parent, bool chooseAtExport = false);
     ~RecordingTrimSession() override;
     void open(const QString& sourcePath, const QString& outputPath,
-              const SnowRecordingClipOptions& options, bool deferred, bool saveWhenReady,
-              snow_shot::storage::ScreenshotExportContext exportContext, uint32_t exportPreset = 0);
+              const snow_shot::presentation::recording::RecordingExportProfile& profile,
+              const snow_shot::presentation::recording::RecordingPlaybackSettings& playback,
+              std::shared_ptr<SnowRecordingCapture> published, bool saveWhenReady,
+              snow_shot::storage::ScreenshotExportContext exportContext);
     void exportClip(bool save);
     void detach();
     void prepareForSessionEnd();
-    [[nodiscard]] QString sourcePath() const;
-    [[nodiscard]] QString outputPath() const;
     [[nodiscard]] bool ready() const;
     [[nodiscard]] QString phase() const;
     std::function<void(const QString&)> reportError;
@@ -74,7 +75,8 @@ class RecordingTrimSession final : public QObject {
     snow_shot::runtime::RuntimeActivityLease m_mediaActivity;
     SnowRecordingClipInfo m_info{};
     SnowRecordingClipOptions m_options{};
-    uint32_t m_exportPreset = 0;
+    SnowRecordingClipExportOptions m_exportOptions{};
+    snow_shot::presentation::recording::RecordingPlaybackSettings m_playback;
     QString m_operation;
     int m_exportAttempt = 0;
     quint64 m_revision = 0;
@@ -90,7 +92,6 @@ class RecordingTrimSession final : public QObject {
         std::make_shared<RecordingClipExportCache>();
     QString m_outputPath;
     snow_shot::storage::ScreenshotExportContext m_exportContext;
-    bool m_deferred = false;
     bool m_busy = true;
     bool m_detached = false;
     bool m_saveWhenReady = false;

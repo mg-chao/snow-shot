@@ -1,4 +1,4 @@
-//! Shared codec policy and FFmpeg transport for live and replayed recordings.
+//! Shared codec policy and FFmpeg transport for live recording and clip exports.
 use crate::config::{
     ExportExecutionMode, ExportFormat, SoftwareH264Priority, VideoCodec, VideoEncodeConfig,
     VideoEncodingSpeed,
@@ -400,7 +400,6 @@ pub(crate) fn hardware_codec_candidates(codec: VideoCodec) -> Vec<ffmpeg::Codec>
 pub(crate) enum VideoEncoderPurpose {
     LiveOutput,
     OfflineOutput,
-    RecordingSource,
 }
 
 /// Only a rejected encoder configuration can benefit from changing options.
@@ -493,7 +492,6 @@ pub(crate) fn open_video_encoder(
     // Recording exports while capture runs, but is not a network livestream.
     // Let the selected preset use B-frames, lookahead and frame workers; stop
     // drains that finite codec tail instead of re-encoding the whole recording.
-    let source = purpose == VideoEncoderPurpose::RecordingSource;
     let offline = purpose == VideoEncoderPurpose::OfflineOutput;
     let mut options = ffmpeg::Dictionary::new();
     if matches!(
@@ -504,16 +502,10 @@ pub(crate) fn open_video_encoder(
         // explicitly enabled. Media Foundation uses it to time each input sample.
         options.set("flags", "+frame_duration");
     }
-    if source || is_hardware_video_encoder(codec) {
+    if is_hardware_video_encoder(codec) {
         // Allow longer prediction chains after capture. Software presets already
         // choose their own GOP and scene cuts.
-        let seconds = if rate.compact && offline {
-            8
-        } else if source {
-            1
-        } else {
-            2
-        };
+        let seconds = if rate.compact && offline { 8 } else { 2 };
         video_encoder.set_gop(rate.fps.saturating_mul(seconds).min(i32::MAX as u32));
         if !offline {
             video_encoder.set_max_b_frames(0);
@@ -535,21 +527,6 @@ pub(crate) fn open_video_encoder(
             unsafe {
                 (*video_encoder.as_mut_ptr()).rc_buffer_size =
                     target.saturating_mul(4).min(i32::MAX as usize) as i32;
-            }
-        }
-        if source {
-            options.set("tune", "zerolatency");
-            if should_use_x264_options(codec) {
-                options.set("rc-lookahead", "0");
-            } else {
-                // x265's worker pool is independent of its frame threads. Honor
-                // the single-thread budget for auxiliary sources such as webcams.
-                let params = if video_encoder.threading().count == 1 {
-                    "bframes=0:rc-lookahead=0:pools=none"
-                } else {
-                    "bframes=0:rc-lookahead=0"
-                };
-                options.set("x265-params", params);
             }
         }
     } else if apply_hardware_encoder_options(
@@ -825,7 +802,6 @@ mod tests {
             (true, VideoEncoderPurpose::OfflineOutput, true),
             (false, VideoEncoderPurpose::OfflineOutput, false),
             (true, VideoEncoderPurpose::LiveOutput, false),
-            (true, VideoEncoderPurpose::RecordingSource, false),
         ] {
             let mut attempts = Vec::new();
             let result = open_with_hardware_compatibility(purpose, hardware, |profile| {
@@ -893,7 +869,6 @@ mod tests {
         for purpose in [
             VideoEncoderPurpose::LiveOutput,
             VideoEncoderPurpose::OfflineOutput,
-            VideoEncoderPurpose::RecordingSource,
         ] {
             let mut options = ffmpeg::Dictionary::new();
             assert!(apply_hardware_encoder_options(
@@ -1066,7 +1041,7 @@ mod tests {
     }
 
     #[test]
-    fn live_output_and_clean_sources_share_hardware_fallback_presets() {
+    fn live_output_uses_hardware_fallback_presets() {
         for (name, key, expected) in [
             ("h264_nvenc", "preset", "p4"),
             ("hevc_nvenc", "preset", "p4"),
@@ -1075,23 +1050,19 @@ mod tests {
             ("h264_qsv", "preset", "medium"),
             ("hevc_qsv", "preset", "medium"),
         ] {
-            for purpose in [
-                VideoEncoderPurpose::LiveOutput,
-                VideoEncoderPurpose::RecordingSource,
-            ] {
-                let mut options = ffmpeg::Dictionary::new();
-                apply_hardware_encoder_options(
-                    &mut options,
-                    name,
-                    ffmpeg::format::Pixel::NV12,
-                    80,
-                    purpose,
-                    false,
-                    None,
-                );
-                assert_eq!(options.get(key), Some(expected));
-                assert_eq!(options.get("bf"), Some("0"));
-            }
+            let purpose = VideoEncoderPurpose::LiveOutput;
+            let mut options = ffmpeg::Dictionary::new();
+            apply_hardware_encoder_options(
+                &mut options,
+                name,
+                ffmpeg::format::Pixel::NV12,
+                80,
+                purpose,
+                false,
+                None,
+            );
+            assert_eq!(options.get(key), Some(expected));
+            assert_eq!(options.get("bf"), Some("0"));
         }
     }
 

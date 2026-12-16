@@ -133,6 +133,10 @@
             <translation>This file is in use by another export</translation>
         </message>
         <message>
+            <source>Unable to discard the source recording</source>
+            <translation>Unable to discard the source recording</translation>
+        </message>
+        <message>
             <source>Unable to export the recording with the selected preset</source>
             <translation>Unable to export the recording with the selected preset</translation>
         </message>
@@ -312,10 +316,6 @@
             <translation>%1 is unavailable.</translation>
         </message>
         <message>
-            <source>A recording was interrupted when Windows ended the session. Recover the saved recording or open its folder</source>
-            <translation>A recording was interrupted when Windows ended the session. Recover the saved recording or open its folder</translation>
-        </message>
-        <message>
             <source>Enable the microphone or system audio before starting an M4A recording.</source>
             <translation>Enable the microphone or system audio before starting an M4A recording.</translation>
         </message>
@@ -332,24 +332,12 @@
             <translation>Motion preview unavailable: %1</translation>
         </message>
         <message>
-            <source>Open folder</source>
-            <translation>Open folder</translation>
-        </message>
-        <message>
             <source>Recorded audio was saved to %1.</source>
             <translation>Recorded audio was saved to %1.</translation>
         </message>
         <message>
-            <source>Recover</source>
-            <translation>Recover</translation>
-        </message>
-        <message>
             <source>Screen recording</source>
             <translation>Screen recording</translation>
-        </message>
-        <message>
-            <source>Screen recording recovery</source>
-            <translation>Screen recording recovery</translation>
         </message>
         <message>
             <source>System audio</source>

@@ -8,7 +8,6 @@
 #include "snow_shot/diagnostics/diagnostics.h"
 #include "snow_shot/presentation/screenshotcursorimagesource.h"
 #include "../pinned/screenshotclipboardplacementgeometry.h"
-#include "../recording/recordingrecovery.h"
 #include "snow_shot/presentation/screenshotstylebinding.h"
 #include "snow_shot/presentation/screenshotqrcontroller.h"
 #include "snow_shot/presentation/screenshotencodingsettings.h"
@@ -153,7 +152,6 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QProcessEnvironment>
-#include "snow_shot/app/distribution.h"
 #include <QPointer>
 #include <QRectF>
 #include <QScreen>
@@ -8001,13 +7999,6 @@ void ScreenshotController::setRecordingPreviewPermissionSnapshot(
 void ScreenshotController::prepareForSessionEnd(int timeoutMs) {
     if (m_impl->m_screenRecordingController)
         m_impl->m_screenRecordingController->prepareForSessionEnd(timeoutMs);
-}
-
-void ScreenshotController::offerRecordingRecovery() {
-    const auto markers = snow_shot::presentation::recording::recordingRecoveryMarkers(
-        snow_shot::app::distribution::writableDataDirectory());
-    if (!markers.isEmpty() && m_impl->ensureRecordingFeature())
-        m_impl->m_screenRecordingController->offerRecordingRecovery(markers);
 }
 
 void ScreenshotController::captureAndStartScreenRecording() {

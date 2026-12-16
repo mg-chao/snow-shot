@@ -1,4 +1,4 @@
-//! Bounded capture history shared by direct and deferred recording.
+//! Bounded capture history for real-time recording.
 use std::collections::VecDeque;
 
 // One current image, two inbox images, two stream images and one in-flight

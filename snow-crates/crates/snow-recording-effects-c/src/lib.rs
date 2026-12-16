@@ -347,38 +347,24 @@ pub unsafe extern "C" fn snow_recording_effects_playback_preview_with_size(
             2 => PlaybackOverlay::PlaybackTime { rgba: [255; 4] },
             _ => return Err("invalid playback preview overlay".into()),
         };
-        let rasterizer = if matches!(overlay, PlaybackOverlay::PlaybackTime { .. }) {
-            let font = if font_family_utf8.is_null() {
-                None
-            } else {
-                if cjk_font_family_utf8.is_null() {
-                    return Err("missing playback CJK font family".into());
-                }
-                Some(KeyboardOverlayFont::new(
-                    unsafe { CStr::from_ptr(font_family_utf8) }
-                        .to_str()
-                        .map_err(|e| e.to_string())?,
-                    unsafe { CStr::from_ptr(cjk_font_family_utf8) }
-                        .to_str()
-                        .map_err(|e| e.to_string())?,
-                    font_weight,
-                )?)
-            };
-            Some(snow_recording_effects::keyboard_rasterizer::create(
-                &KeyboardOverlayConfig {
-                    font,
-                    keycap_size: 64,
-                    background_rgba: [0; 4],
-                    text_rgba: [255; 4],
-                    border_rgba: [0; 4],
-                    labels: Default::default(),
-                },
-            )?)
-        } else {
+        let font = if font_family_utf8.is_null() {
             None
+        } else {
+            if cjk_font_family_utf8.is_null() {
+                return Err("missing playback CJK font family".into());
+            }
+            Some(KeyboardOverlayFont::new(
+                unsafe { CStr::from_ptr(font_family_utf8) }
+                    .to_str()
+                    .map_err(|e| e.to_string())?,
+                unsafe { CStr::from_ptr(cjk_font_family_utf8) }
+                    .to_str()
+                    .map_err(|e| e.to_string())?,
+                font_weight,
+            )?)
         };
         let mut renderer =
-            snow_recording_effects::playback::PlaybackRenderer::new(overlay, output, rasterizer)?;
+            snow_recording_effects::playback::PlaybackRenderer::from_font(overlay, output, font)?;
         let mut surface = snow_recording_effects::surface::TileSurface::new(output);
         renderer.draw_zero_preview(&mut surface)?;
         Ok(PreviewFrame {

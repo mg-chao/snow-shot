@@ -1537,13 +1537,7 @@ class ApplicationController::Impl {
                                        controller->prewarmResources();
                                },
                                [this] { restorePinnedWindows(); },
-                               [this] { applyOcrConfiguration(); },
-                               [this] {
-                                   if (distribution::isStoreManaged()) {
-                                       if (auto* controller = ensureScreenshotController())
-                                           controller->offerRecordingRecovery();
-                                   }
-                               }});
+                               [this] { applyOcrConfiguration(); }});
     }
 
     ScreenshotController* ensureScreenshotController() {

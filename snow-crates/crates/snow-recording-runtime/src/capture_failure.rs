@@ -53,7 +53,6 @@ mod tests {
             encode_threads: 1,
             audio: Vec::new(),
         })
-        .recording_source()
         .software_only()
         .create()
         .unwrap();

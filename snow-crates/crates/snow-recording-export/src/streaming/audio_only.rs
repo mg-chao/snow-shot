@@ -128,7 +128,7 @@ impl AudioOnlyEncoder {
                 error
             });
         }
-        self.staging.publish(token, timeline)?;
+        self.staging.publish(token, false, timeline)?;
         Ok(self.report)
     }
 }

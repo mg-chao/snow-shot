@@ -26,7 +26,6 @@ class DeferredStartup final {
         Action prewarmCapture;
         Action restorePins;
         Action configureOcr;
-        Action offerRecordingRecovery;
     };
 
     DeferredStartup(QObject& context, std::function<bool()> available)
@@ -46,9 +45,9 @@ class DeferredStartup final {
         if (state->started || state->stopped)
             return;
         state->started = true;
-        state->steps = {std::move(steps.startUpdates),   std::move(steps.maintainRegistrations),
+        state->steps = {std::move(steps.startUpdates), std::move(steps.maintainRegistrations),
                         std::move(steps.prewarmCapture), std::move(steps.restorePins),
-                        std::move(steps.configureOcr),   std::move(steps.offerRecordingRecovery)};
+                        std::move(steps.configureOcr)};
         schedule(state);
     }
 
@@ -66,7 +65,7 @@ class DeferredStartup final {
     struct State {
         QPointer<QObject> context;
         std::function<bool()> available;
-        std::array<Action, 6> steps;
+        std::array<Action, 5> steps;
         std::size_t next = 0;
         bool started = false;
         bool stopped = false;

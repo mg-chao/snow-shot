@@ -125,8 +125,35 @@ SnowRecordingClipOptions RecordingExportProfile::clipOptions() const {
     return options;
 }
 
+void RecordingPlaybackSettings::applyTo(SnowRecordingClipExportOptions& options) const {
+    if (options.target.version && options.target.format == SNOW_RECORDING_OUTPUT_FORMAT_M4A)
+        return;
+    options.playback.overlay = overlay;
+    options.playback.progress_bar_rgba = barColor;
+    options.playback.progress_bar_size = barSize;
+    if (font)
+        font->applyTo(options.playback);
+}
+
+SnowRecordingClipOptions RecordingExportProfile::captureOptions(bool postProcessing) const {
+    auto options = clipOptions();
+    if (postProcessing && video) {
+        // An animation has no requested video codec. Use H.264 for the temporary
+        // recording so even small regions can be encoded with software.
+        if (format != SNOW_RECORDING_OUTPUT_FORMAT_MP4)
+            options.codec = SNOW_CAPTURE_VIDEO_CODEC_H264;
+        options.format = SNOW_RECORDING_OUTPUT_FORMAT_MP4;
+        options.quality = snow_recording_reencode_source_quality(options.quality);
+    }
+    return options;
+}
+
 SnowRecordingClipExportOptions RecordingExportProfile::exportOptions() const {
     SnowRecordingClipExportOptions options{};
+    options.version = SNOW_RECORDING_CLIP_EXPORT_OPTIONS_VERSION;
+    options.struct_size = sizeof(options);
+    options.speed_percent = 100;
+    options.volume_percent = 100;
     options.target = clipOptions();
     if (video) {
         options.maximum_width = static_cast<uint32_t>(video->maximumSize.width());

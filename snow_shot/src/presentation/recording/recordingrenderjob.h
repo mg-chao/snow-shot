@@ -4,6 +4,7 @@
 #include "snow_recording.h"
 #include "recordingexporttask.h"
 #include <QRect>
+#include <functional>
 #include <memory>
 
 class QScreen;
@@ -14,16 +15,23 @@ class QWidget;
 class RecordingRenderJob final : public RecordingExportTask {
   public:
     // Acquire the file reservation as soon as native finalization returns, before GUI handoff.
-    struct DeferredSource {
-        explicit DeferredSource(SnowRecordingSource* source, bool readOnly = false);
+    struct PlaybackSource {
+        using Prepare = std::function<SnowRecordingResult(SnowRecordingSource**)>;
+        explicit PlaybackSource(
+            SnowRecordingSource* source,
+            snow_shot::presentation::recording::RecordingPathLease reservation = {});
+        PlaybackSource(snow_shot::presentation::recording::RecordingPathLease reservation,
+                       Prepare retry);
         snow_shot::presentation::recording::RecordingPathLease lease;
         std::unique_ptr<SnowRecordingSource, decltype(&snow_recording_source_destroy)> handle;
         QString path;
+        Prepare retryPreparation;
     };
-    RecordingRenderJob(DeferredSource source, bool showDialog, QScreen* screen, QObject* parent,
+    RecordingRenderJob(PlaybackSource source, bool showDialog, QScreen* screen, QObject* parent,
                        const QRect& anchorGeometry = {});
     struct Mp4Upgrade {
         QString path;
+        std::shared_ptr<SnowRecordingCapture> published;
         SnowRecordingClipOptions capture;
         uint32_t preset;
     };

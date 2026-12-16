@@ -1,9 +1,7 @@
 //! Portable rendering policy and an explicitly finalized, pause-free media timeline.
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyboardOverlayConfig {
     pub font: Option<KeyboardOverlayFont>,
     pub keycap_size: u32,
@@ -13,7 +11,7 @@ pub struct KeyboardOverlayConfig {
     pub labels: BTreeMap<u16, String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyboardOverlayFont {
     pub family: String,
     pub cjk_family: String,
@@ -42,7 +40,7 @@ pub const MOUSE_HIGHLIGHT_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 8..=128;
 pub const DEFAULT_MOUSE_TRAIL_DURATION_MS: u64 = 500;
 pub const MOUSE_TRAIL_DURATION_MS: std::ops::RangeInclusive<u64> = 100..=2000;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectsConfig {
     pub show_cursor: bool,
     pub keyboard: Option<KeyboardOverlayConfig>,
@@ -96,7 +94,7 @@ impl EffectsConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlaybackOverlay {
     #[default]
     None,
@@ -126,32 +124,6 @@ impl PlaybackOverlay {
     }
 }
 
-/// Pixel dimensions describe the final encoded canvas, never desktop coordinates.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RenderConfig {
-    pub output_width: u32,
-    pub output_height: u32,
-    pub output_fps: u32,
-    pub effects: EffectsConfig,
-    pub playback_overlay: PlaybackOverlay,
-}
-
-impl RenderConfig {
-    pub fn validate(&self) -> Result<(), String> {
-        if [self.output_width, self.output_height]
-            .into_iter()
-            .any(|value| value == 0 || value > 32768)
-        {
-            return Err("render dimensions must be between 1 and 32768 pixels".into());
-        }
-        if self.output_fps == 0 || self.output_fps > 1000 {
-            return Err("render frame rate must be between 1 and 1000".into());
-        }
-        self.playback_overlay.validate()?;
-        self.effects.validate()
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderFrame {
     pub index: u64,
@@ -161,7 +133,7 @@ pub struct RenderFrame {
 }
 
 /// A compact rational schedule. Its memory use does not depend on duration or FPS.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FinalizedTimeline {
     duration_ms: u64,
     fps: u32,
@@ -169,6 +141,14 @@ pub struct FinalizedTimeline {
 }
 
 impl FinalizedTimeline {
+    /// Keep the exact output grid. Rounding a partial final frame to milliseconds first
+    /// can move the last timer tick or prevent the bar from reaching the right edge.
+    pub fn for_output(timing: crate::RetimedFrameTiming, fps: u32) -> Result<Self, String> {
+        let mut timeline = Self::new((timing.duration_us()? / 1000).max(1), fps)?;
+        timeline.frames = timing.frame_count_at(fps)?;
+        Ok(timeline)
+    }
+
     pub fn new(duration_ms: u64, fps: u32) -> Result<Self, String> {
         if duration_ms == 0 || fps == 0 || fps > 1000 {
             return Err(
@@ -219,109 +199,6 @@ impl FinalizedTimeline {
             next: 0,
         }
     }
-
-    pub fn validate(self) -> Result<(), String> {
-        if Self::new(self.duration_ms, self.fps)? != self {
-            return Err("finalized timeline frame count disagrees with duration".into());
-        }
-        Ok(())
-    }
-}
-
-/// Versioned rendering settings and timeline stored with a deferred recording.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RenderMetadata {
-    pub render: RenderConfig,
-    pub timeline: FinalizedTimeline,
-    pub coded_width: u32,
-    pub coded_height: u32,
-}
-
-impl RenderMetadata {
-    pub fn validate(&self) -> Result<(), String> {
-        self.render.validate()?;
-        self.timeline.validate()?;
-        if self.timeline.fps() != self.render.output_fps {
-            return Err("render frame rate disagrees with finalized timeline".into());
-        }
-        if [self.coded_width, self.coded_height]
-            .into_iter()
-            .any(|value| value == 0 || value > 32768)
-        {
-            return Err("coded source dimensions must be between 1 and 32768 pixels".into());
-        }
-        Ok(())
-    }
-}
-
-const RENDER_METADATA_MAGIC: &[u8] = b"SNOWRENDER\0\x04";
-const MAX_RENDER_METADATA_BYTES: u64 = 4 * 1024 * 1024;
-
-pub fn write_render_metadata(
-    path: &std::path::Path,
-    metadata: &RenderMetadata,
-) -> crate::Result<()> {
-    use std::io::Write;
-    metadata
-        .validate()
-        .map_err(crate::RecordingModelError::Decode)?;
-    let mut output = std::io::BufWriter::new(std::fs::File::create(path)?);
-    output.write_all(RENDER_METADATA_MAGIC)?;
-    bincode::serialize_into(&mut output, metadata)
-        .map_err(|error| crate::RecordingModelError::Decode(error.to_string()))?;
-    output.flush()?;
-    Ok(())
-}
-
-pub fn read_render_metadata(path: &std::path::Path) -> crate::Result<RenderMetadata> {
-    decode_render_metadata(std::fs::File::open(path)?)
-}
-
-pub fn read_bundle_render_metadata(
-    path: &std::path::Path,
-) -> crate::Result<Option<RenderMetadata>> {
-    use std::io::{Read, Seek};
-    let footer = crate::read_recording_bundle_footer(path)?;
-    let Some(asset) = footer.asset(crate::BundleAssetKind::RenderMetadata, None) else {
-        return Ok(None);
-    };
-    if asset.len > MAX_RENDER_METADATA_BYTES {
-        return Err(crate::RecordingModelError::Decode(
-            "render metadata exceeds maximum size".into(),
-        ));
-    }
-    let mut input = std::fs::File::open(path)?;
-    input.seek(std::io::SeekFrom::Start(asset.offset))?;
-    decode_render_metadata(input.take(asset.len)).map(Some)
-}
-
-fn decode_render_metadata(input: impl std::io::Read) -> crate::Result<RenderMetadata> {
-    use bincode::Options;
-    use std::io::Read;
-    let mut input = std::io::BufReader::new(input);
-    let mut magic = [0u8; 12];
-    input.read_exact(&mut magic)?;
-    if magic != RENDER_METADATA_MAGIC {
-        return Err(crate::RecordingModelError::Decode(
-            "unsupported render metadata format".into(),
-        ));
-    }
-    let options = bincode::DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_limit(MAX_RENDER_METADATA_BYTES);
-    let metadata: RenderMetadata = options
-        .deserialize_from(&mut input)
-        .map_err(|error| crate::RecordingModelError::Decode(error.to_string()))?;
-    metadata
-        .validate()
-        .map_err(crate::RecordingModelError::Decode)?;
-    let mut trailing = [0];
-    if input.read(&mut trailing)? != 0 {
-        return Err(crate::RecordingModelError::Decode(
-            "render metadata has trailing bytes".into(),
-        ));
-    }
-    Ok(metadata)
 }
 
 pub struct TimelineFrames {
@@ -381,88 +258,5 @@ mod tests {
         assert_eq!(frames.len(), 31);
         assert_eq!(frames[30].timestamp_ms, 1000);
         assert_eq!(frames[1].timestamp_ms, 33);
-    }
-
-    #[test]
-    fn render_extension_preserves_captured_fonts_and_rejects_inconsistent_timeline() {
-        let path = std::env::temp_dir().join(format!("snow-render-{}", uuid::Uuid::new_v4()));
-        let mut metadata = RenderMetadata {
-            render: RenderConfig {
-                output_width: 1920,
-                output_height: 1080,
-                output_fps: 30,
-                effects: EffectsConfig {
-                    mouse_highlight_radius: 96,
-                    keyboard: Some(KeyboardOverlayConfig {
-                        font: Some(
-                            KeyboardOverlayFont::new("Captured font", "Captured Han", 500).unwrap(),
-                        ),
-                        keycap_size: 64,
-                        background_rgba: [31, 31, 31, 204],
-                        text_rgba: [255; 4],
-                        border_rgba: [0; 4],
-                        labels: BTreeMap::from([(0x20, "Space".into())]),
-                    }),
-                    ..EffectsConfig::default()
-                },
-                playback_overlay: PlaybackOverlay::PlaybackTime { rgba: [255; 4] },
-            },
-            timeline: FinalizedTimeline::new(125_000, 30).unwrap(),
-            coded_width: 3840,
-            coded_height: 2160,
-        };
-        write_render_metadata(&path, &metadata).unwrap();
-        assert_eq!(read_render_metadata(&path).unwrap(), metadata);
-        metadata.render.output_fps = 60;
-        assert!(metadata.validate().is_err());
-        let mut bytes = std::fs::read(&path).unwrap();
-        bytes.push(0);
-        std::fs::write(&path, bytes).unwrap();
-        assert!(read_render_metadata(&path).is_err());
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn render_metadata_requires_current_version_and_preserves_selected_bar_height() {
-        let mut metadata = RenderMetadata {
-            render: RenderConfig {
-                output_width: 640,
-                output_height: 480,
-                output_fps: 30,
-                playback_overlay: PlaybackOverlay::None,
-                effects: EffectsConfig {
-                    record_mouse_scrolling: true,
-                    ..Default::default()
-                },
-            },
-            timeline: FinalizedTimeline::new(1000, 30).unwrap(),
-            coded_width: 640,
-            coded_height: 480,
-        };
-        for version in 1..=3 {
-            let mut bytes = RENDER_METADATA_MAGIC.to_vec();
-            *bytes.last_mut().unwrap() = version;
-            bincode::serialize_into(&mut bytes, &metadata).unwrap();
-            assert!(decode_render_metadata(bytes.as_slice()).is_err());
-        }
-        for radius in [0, 7, 129, u32::MAX] {
-            let mut effects = metadata.render.effects.clone();
-            effects.mouse_highlight_radius = radius;
-            assert!(effects.validate().is_err());
-        }
-        for height in [2, 3, 32, 33] {
-            metadata.render.playback_overlay = PlaybackOverlay::ProgressBar {
-                rgba: [1, 2, 3, 4],
-                height,
-            };
-            let mut bytes = RENDER_METADATA_MAGIC.to_vec();
-            bincode::serialize_into(&mut bytes, &metadata).unwrap();
-            let decoded = decode_render_metadata(bytes.as_slice());
-            if (3..=32).contains(&height) {
-                assert_eq!(decoded.unwrap(), metadata);
-            } else {
-                assert!(decoded.is_err());
-            }
-        }
     }
 }

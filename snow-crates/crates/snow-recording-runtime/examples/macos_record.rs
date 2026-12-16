@@ -36,6 +36,8 @@ fn main() {
                     config
                 });
             let config = NativeRecordingConfig {
+                playback_source: false,
+                animation_source: false,
                 webcam: None,
                 audio_mode: Default::default(),
                 audio_bitrate_kbps: 160,

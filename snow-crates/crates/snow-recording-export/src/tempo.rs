@@ -427,7 +427,7 @@ mod tests {
             .push_audio_track_pcm_i16_at_frame(&config.audio[0].track_id, 0, &samples)
             .unwrap();
         encoder.finish_at_duration_ms(2000).unwrap();
-        let source = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
+        let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
         (directory, source)
     }
 

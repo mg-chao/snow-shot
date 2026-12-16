@@ -108,10 +108,16 @@ impl StagedOutput {
     pub(super) fn publish(
         self,
         cancellation: Option<&CancellationToken>,
+        playback_source: bool,
         timeline: impl FnOnce() -> String,
-    ) -> Result<()> {
-        publish_unless_canceled(self.path(), &self.destination, cancellation)
-            .map_err(|error| self.fail(error, cancellation, timeline))
+    ) -> Result<Option<PublishedCapture>> {
+        publish_unless_canceled(
+            self.path(),
+            &self.destination,
+            cancellation,
+            playback_source,
+        )
+        .map_err(|error| self.fail(error, cancellation, timeline))
     }
 
     pub(super) fn fail(
@@ -211,7 +217,7 @@ mod tests {
         let path = output.path().to_owned();
         fs::write(&path, b"recoverable audio").unwrap();
         fs::write(path.with_extension("recovery"), b"occupied").unwrap();
-        let error = output.publish(None, String::new).unwrap_err();
+        let error = output.publish(None, false, String::new).unwrap_err();
         assert!(error.to_string().ends_with(path.to_str().unwrap()));
 
         let abandoned = create_staging_path(&destination).unwrap();

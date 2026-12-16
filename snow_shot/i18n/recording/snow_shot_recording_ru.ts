@@ -133,6 +133,10 @@
             <translation>Этот файл занят другой задачей экспорта</translation>
         </message>
         <message>
+            <source>Unable to discard the source recording</source>
+            <translation>Не удалось удалить исходную запись</translation>
+        </message>
+        <message>
             <source>Unable to export the recording with the selected preset</source>
             <translation>Не удалось экспортировать запись с выбранным пресетом</translation>
         </message>
@@ -312,10 +316,6 @@
             <translation>Источник недоступен (%1).</translation>
         </message>
         <message>
-            <source>A recording was interrupted when Windows ended the session. Recover the saved recording or open its folder</source>
-            <translation>Запись была прервана, когда Windows завершила сеанс. Восстановите сохранённую запись или откройте её папку</translation>
-        </message>
-        <message>
             <source>Enable the microphone or system audio before starting an M4A recording.</source>
             <translation>Чтобы начать запись в M4A, включите микрофон или системный звук.</translation>
         </message>
@@ -332,24 +332,12 @@
             <translation>Предпросмотр анимации недоступен: %1</translation>
         </message>
         <message>
-            <source>Open folder</source>
-            <translation>Открыть папку</translation>
-        </message>
-        <message>
             <source>Recorded audio was saved to %1.</source>
             <translation>Записанный звук сохранён в %1.</translation>
         </message>
         <message>
-            <source>Recover</source>
-            <translation>Восстановить</translation>
-        </message>
-        <message>
             <source>Screen recording</source>
             <translation>Запись экрана</translation>
-        </message>
-        <message>
-            <source>Screen recording recovery</source>
-            <translation>Восстановление записи экрана</translation>
         </message>
         <message>
             <source>System audio</source>

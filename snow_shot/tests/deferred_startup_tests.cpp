@@ -18,7 +18,7 @@ void require(bool condition, const char* message) {
 }
 
 void dispatchStartup() {
-    // Each of the six finite steps is posted separately. No wall-clock/native work is needed.
+    // Each of the five finite steps is posted separately. No wall-clock/native work is needed.
     for (int i = 0; i != 12; ++i)
         QCoreApplication::processEvents(QEventLoop::AllEvents);
 }
@@ -34,13 +34,12 @@ void preservesOrderAndPausesBetweenSteps() {
                        available = false;
                    },
                    [&] { sequence.push_back(2); }, [&] { sequence.push_back(3); },
-                   [&] { sequence.push_back(4); }, [&] { sequence.push_back(5); },
-                   [&] { sequence.push_back(6); }});
+                   [&] { sequence.push_back(4); }, [&] { sequence.push_back(5); }});
     require(sequence.empty(), "first-file completion returns before background work starts");
     dispatchStartup();
     require(sequence == std::vector<int>{1},
             "reentrant pause during update startup defers native registration maintenance");
-    startup.start({[&] { sequence.push_back(99); }, {}, {}, {}, {}, {}});
+    startup.start({[&] { sequence.push_back(99); }, {}, {}, {}, {}});
     startup.resume();
     dispatchStartup();
     require(sequence == std::vector<int>{1}, "duplicate continuation cannot replace paused work");
@@ -48,11 +47,11 @@ void preservesOrderAndPausesBetweenSteps() {
     startup.resume();
     startup.resume();
     dispatchStartup();
-    require(sequence == std::vector<int>({1, 2, 3, 4, 5, 6}),
+    require(sequence == std::vector<int>({1, 2, 3, 4, 5}),
             "restoration runs remaining work once with maintenance before prewarm and restores");
     startup.resume();
     dispatchStartup();
-    require(sequence.size() == 6, "completed startup cannot be replayed");
+    require(sequence.size() == 5, "completed startup cannot be replayed");
 }
 
 void dispatchObservesNewPauseAndShutdown() {
@@ -61,7 +60,7 @@ void dispatchObservesNewPauseAndShutdown() {
     bool available = true;
     int calls = 0;
     DeferredStartup startup(context, [&] { return available; });
-    startup.start({[&] { ++calls; }, {}, {}, {}, {}, {}});
+    startup.start({[&] { ++calls; }, {}, {}, {}, {}});
     available = false;
     dispatchStartup();
     require(calls == 0, "a new pause after scheduling prevents delayed work from starting");
@@ -70,7 +69,7 @@ void dispatchObservesNewPauseAndShutdown() {
     startup.stop();
     dispatchStartup();
     startup.resume();
-    startup.start({[&] { ++calls; }, {}, {}, {}, {}, {}});
+    startup.start({[&] { ++calls; }, {}, {}, {}, {}});
     dispatchStartup();
     require(calls == 0, "terminal shutdown discards paused and queued startup work");
 }
@@ -80,14 +79,14 @@ void externalStepsMayRetireTheirOwners() {
     QObject context;
     int calls = 0;
     auto startup = std::make_unique<DeferredStartup>(context, [] { return true; });
-    startup->start({[&] { startup.reset(); }, [&] { ++calls; }, {}, {}, {}, {}});
+    startup->start({[&] { startup.reset(); }, [&] { ++calls; }, {}, {}, {}});
     dispatchStartup();
     require(!startup && calls == 0,
             "destruction during an external step cancels maintenance without expired owner access");
 
     auto transient = std::make_unique<QObject>();
     DeferredStartup orphaned(*transient, [] { return true; });
-    orphaned.start({[&] { ++calls; }, {}, {}, {}, {}, {}});
+    orphaned.start({[&] { ++calls; }, {}, {}, {}, {}});
     transient.reset();
     dispatchStartup();
     orphaned.resume();
@@ -99,7 +98,7 @@ void externalStepsMayRetireTheirOwners() {
         checked.reset();
         return true;
     });
-    checked->start({[&] { ++calls; }, {}, {}, {}, {}, {}});
+    checked->start({[&] { ++calls; }, {}, {}, {}, {}});
     dispatchStartup();
     require(!checked && calls == 0,
             "admission callback destruction cannot invoke expired startup work");
@@ -118,7 +117,6 @@ void nestedEventsCannotStartTheNextStep() {
                                "reentrant restoration cannot overlap an executing startup step");
                    },
                    [&] { sequence.push_back(2); },
-                   {},
                    {},
                    {},
                    {}});

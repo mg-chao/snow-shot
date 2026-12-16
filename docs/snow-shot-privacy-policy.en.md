@@ -19,9 +19,9 @@ Snow Shot works with the images, files, clipboard content, text, and annotations
 capture, open, or select. Recordings can include system audio, microphone audio,
 webcam video, and keyboard or mouse overlays when you enable those features.
 
-Editable recording source files can retain mouse positions, clicks, and timing
-even when mouse effects are hidden. Keyboard key events are retained when the
-keyboard overlay is enabled.
+New recordings include enabled overlays and webcam video in the recorded
+picture. Snow Shot does not save a separate log of mouse or keyboard events
+with these recordings. Older recording source files may still contain those events.
 
 The app saves settings, screenshot history, pinned content, recordings, thumbnails,
 and temporary files locally. Screenshot history may include the original screen
@@ -38,10 +38,10 @@ controls to remove saved items.
 
 Images kept for clipboard use are normally cleaned up after seven days when the
 app runs. Backups of damaged settings files are normally cleaned up after 30 days
-when the app runs. Recording source and recovery files can remain alongside your
-recordings and are outside the history limits. Remove them when you no longer need
-to edit or recover the recording. Files you export or keep in custom folders remain
-under your control.
+when the app runs. A full recording can remain alongside a trimmed clip or
+after an interrupted export. These files are outside the history limits.
+You can remove them when you no longer need them. Files you export or keep in
+custom folders remain under your control.
 
 ## Online features and services you choose
 

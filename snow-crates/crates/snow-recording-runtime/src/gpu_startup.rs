@@ -88,15 +88,8 @@ fn finish_probe(
 }
 
 #[cfg(windows)]
-pub(crate) enum ProbePurpose {
-    LiveOutput,
-    RecordingSource,
-}
-
-#[cfg(windows)]
 pub(crate) fn probe_encoder(
     mut settings: snow_recording_export::StreamingEncoderConfig,
-    purpose: ProbePurpose,
     device: snow_d3d11::SharedDevice,
     diagnostics: &mut Negotiation,
     mut compose: impl FnMut(u64, &snow_recording_export::gpu::GpuEncoderFrame) -> Result<()>,
@@ -111,12 +104,9 @@ pub(crate) fn probe_encoder(
     let path = directory.path().join("probe.mp4");
     settings.output_path = path.clone();
     settings.audio.clear();
-    let builder = StreamingEncoder::builder(settings).gpu_input(GpuInputConfig { device });
-    let mut encoder = match purpose {
-        ProbePurpose::LiveOutput => builder,
-        ProbePurpose::RecordingSource => builder.recording_source(),
-    }
-    .create()?;
+    let mut encoder = StreamingEncoder::builder(settings)
+        .gpu_input(GpuInputConfig { device })
+        .create()?;
     for pts in 0..4 {
         diagnostics.stage = Some("surface_allocation".into());
         let surface = encoder
@@ -203,7 +193,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     #[ignore = "requires an offscreen D3D11 device and a native H.264 encoder"]
-    fn hardware_shared_probe_covers_direct_and_recording_source() -> anyhow::Result<()> {
+    fn hardware_probe_submits_composited_frames() -> anyhow::Result<()> {
         use crate::gpu::{Nv12Writer, shader::Graphics};
         use snow_d3d11::SharedDevice;
         use windows::Win32::Graphics::Direct3D11::*;
@@ -231,40 +221,32 @@ mod tests {
             D3D11_BIND_SHADER_RESOURCE.0 as u32,
         )?;
         let directory = tempfile::tempdir()?;
-        for purpose in [ProbePurpose::LiveOutput, ProbePurpose::RecordingSource] {
-            let mut config = settings(directory.path().join("unused.mp4"));
-            config.width = size.0;
-            config.height = size.1;
-            config.execution_mode = ExportExecutionMode::HardwarePreferred;
-            config.prefer_hardware_h264 = true;
-            let mut diagnostics = Negotiation::default();
-            probe_encoder(
-                config,
-                purpose,
-                device.clone(),
-                &mut diagnostics,
-                |pts, output| {
-                    let _lock = device.lock();
-                    if pts == 0 {
-                        assert!(video.convert(&undersized, output).is_err());
-                    }
-                    let pixels = [pts as u8 * 50, 32, 210, 255].repeat((size.0 * size.1) as usize);
-                    unsafe {
-                        device.context().UpdateSubresource(
-                            texture.raw(),
-                            0,
-                            None,
-                            pixels.as_ptr().cast(),
-                            size.0 * 4,
-                            0,
-                        )
-                    };
-                    video.convert(&texture, output)
-                },
-            )?;
-            assert!(diagnostics.stage.is_none());
-            assert_eq!(diagnostics.encoder_attempts.len(), 1);
-        }
+        let mut config = settings(directory.path().join("unused.mp4"));
+        config.width = size.0;
+        config.height = size.1;
+        config.execution_mode = ExportExecutionMode::HardwarePreferred;
+        config.prefer_hardware_h264 = true;
+        let mut diagnostics = Negotiation::default();
+        probe_encoder(config, device.clone(), &mut diagnostics, |pts, output| {
+            let _lock = device.lock();
+            if pts == 0 {
+                assert!(video.convert(&undersized, output).is_err());
+            }
+            let pixels = [pts as u8 * 50, 32, 210, 255].repeat((size.0 * size.1) as usize);
+            unsafe {
+                device.context().UpdateSubresource(
+                    texture.raw(),
+                    0,
+                    None,
+                    pixels.as_ptr().cast(),
+                    size.0 * 4,
+                    0,
+                )
+            };
+            video.convert(&texture, output)
+        })?;
+        assert!(diagnostics.stage.is_none());
+        assert_eq!(diagnostics.encoder_attempts.len(), 1);
         // Probe media never publishes to the caller's recording destination.
         assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
         Ok(())

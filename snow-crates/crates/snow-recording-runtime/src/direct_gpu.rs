@@ -18,13 +18,15 @@ mod overlay;
 use overlay::{Highlight, OverlayRenderer, Overlays};
 
 pub(super) fn eligible(config: &DirectRecordingConfig) -> bool {
+    let (width, height) = config.output_dimensions();
     config.format == ExportFormat::Mp4
         && config.prefer_hardware_encoder
+        && (width | height) & 1 == 0
         && !crate::capture_policy::recording_gpu_backends(config.capture_backend).is_empty()
 }
 
 pub(crate) use crate::gpu_startup::Negotiation;
-use crate::gpu_startup::{ProbePurpose, prepare_capture, probe_encoder};
+use crate::gpu_startup::{prepare_capture, probe_encoder};
 
 pub(super) fn prepare(
     config: &DirectRecordingConfig,
@@ -51,7 +53,6 @@ pub(super) fn prepare(
     probe_config.show_cursor = true;
     probe_encoder(
         config.streaming_config(),
-        ProbePurpose::LiveOutput,
         device.clone(),
         diagnostics,
         |pts, surface| {
@@ -471,6 +472,9 @@ mod tests {
             follow_mouse_optimize_full_screen: false,
             follow_mouse_options: Default::default(),
             keyboard_filter: Default::default(),
+            playback_source: false,
+            reserve_playback_time: false,
+            animation_source: false,
             webcam: None,
             audio_mode: Default::default(),
             audio_bitrate_kbps: 160,
@@ -903,6 +907,12 @@ mod tests {
         assert!(eligible(&config));
         config.codec = VideoCodec::H265;
         assert!(eligible(&config));
+        config.animation_source = true;
+        config.region.width = 641;
+        assert!(!eligible(&config));
+        config.region.width = 640;
+        assert!(eligible(&config));
+        config.animation_source = false;
         config.prefer_hardware_encoder = false;
         assert!(!eligible(&config));
         config.prefer_hardware_encoder = true;

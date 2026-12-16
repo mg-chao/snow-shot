@@ -1120,6 +1120,9 @@ fn run_sample(
         follow_mouse_optimize_full_screen: false,
         follow_mouse_options: options.follow_mouse_options,
         keyboard_filter: Default::default(),
+        playback_source: false,
+        reserve_playback_time: false,
+        animation_source: false,
         webcam: options
             .webcam_size
             .map(|size| {

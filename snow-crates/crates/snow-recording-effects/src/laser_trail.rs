@@ -5,9 +5,7 @@
 //! outline. This keeps sharp turns bounded and allows a reusable coverage union:
 //! translucent overlaps are composited once, never darkened by repeated stamps.
 use crate::surface::{RgbaSurface, Surface, TILE_SIZE};
-use snow_recording_model::input::{
-    DesktopPointerSample, PixelRect, PointerTrailEdge, PointerViewport,
-};
+use snow_recording_model::input::{DesktopPointerSample, PixelRect, PointerViewport};
 use snow_recording_model::render::{DEFAULT_MOUSE_TRAIL_DURATION_MS, MOUSE_TRAIL_DURATION_MS};
 use std::collections::VecDeque;
 
@@ -146,18 +144,6 @@ impl LaserTrail {
         self.mapping?.desktop
     }
 
-    pub(crate) fn desktop_clip(&self) -> Option<PixelRect> {
-        self.mapping
-            .filter(|mapping| mapping.desktop.is_some())
-            .map(TrailMapping::clip)
-    }
-
-    pub(crate) fn forget_desktop_view(&mut self) {
-        if self.desktop_viewport().is_some() {
-            self.mapping = None;
-        }
-    }
-
     fn set_mapping(&mut self, mapping: TrailMapping) {
         if self.mapping == Some(mapping) {
             return;
@@ -175,26 +161,7 @@ impl LaserTrail {
 
     pub(crate) fn observe_desktop(&mut self, sample: DesktopPointerSample) {
         if let Some(mapping) = self.mapping.filter(|m| m.desktop.is_some()) {
-            self.admit(
-                sample.position,
-                sample.at_ms,
-                sample.break_before,
-                mapping,
-                true,
-            );
-        }
-    }
-
-    pub(crate) fn observe_edge(&mut self, edge: PointerTrailEdge) {
-        if let Some(mapping) = self.mapping.filter(|m| m.desktop.is_some()) {
-            // Preserve the clipped intersection even when the smoothing anchor is far from it.
-            self.admit(
-                Some(edge.position),
-                edge.at_ms,
-                edge.break_before,
-                mapping,
-                false,
-            );
+            self.admit(sample.position, sample.at_ms, sample.break_before, mapping);
         }
     }
 
@@ -279,7 +246,6 @@ impl LaserTrail {
             timestamp_ms,
             false,
             mapping,
-            true,
         );
     }
 
@@ -289,7 +255,6 @@ impl LaserTrail {
         timestamp_ms: u64,
         break_before: bool,
         mapping: TrailMapping,
-        smooth: bool,
     ) {
         // A delayed observation is valid until a newer observation from this stream has arrived.
         if timestamp_ms < self.last_observation_ms {
@@ -298,11 +263,7 @@ impl LaserTrail {
         self.last_observation_ms = timestamp_ms;
         self.expire(timestamp_ms);
         let previous = std::mem::replace(&mut self.last_position, position);
-        let Some(raw) = position.filter(|&raw| {
-            break_before
-                || previous != Some(raw)
-                || (!smooth && self.points.back().is_some_and(|last| last.position != raw))
-        }) else {
+        let Some(raw) = position.filter(|&raw| break_before || previous != Some(raw)) else {
             return;
         };
         let len = self.points.len();
@@ -318,7 +279,7 @@ impl LaserTrail {
             );
         }
         let connected = !overflow && !break_before && previous.is_some() && !self.points.is_empty();
-        let position = if connected && smooth {
+        let position = if connected {
             self.smooth(raw, timestamp_ms, mapping.desktop.is_some())
         } else {
             raw

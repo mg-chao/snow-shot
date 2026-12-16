@@ -918,9 +918,7 @@ mod tests {
                 .controller()
                 .mark_pause(start + Duration::from_millis(10_037));
             let mut encoder = RecordingEncoder::new(
-                StreamingEncoder::builder(config(path.clone()))
-                    .recording_source()
-                    .software_only(),
+                StreamingEncoder::builder(config(path.clone())).software_only(),
                 None,
                 (false, false),
                 clock,
@@ -1004,7 +1002,6 @@ mod tests {
             let path = directory.path().join(format!("static-{asynchronous}.mp4"));
             let mut encoder = RecordingEncoder::new(
                 StreamingEncoder::builder(config(path.clone()))
-                    .recording_source()
                     .recoverable()
                     .software_only(),
                 None,
@@ -1043,7 +1040,9 @@ mod tests {
                 .streams()
                 .best(ffmpeg_next::media::Type::Video)
                 .unwrap();
-            let time_base = stream.time_base();
+            // MP4 packet durations follow decode order. With B-frames the presentation
+            // endpoint is the track duration, not the largest PTS plus decode duration.
+            let end = stream.duration().rescale(stream.time_base(), (1, 10));
             let mut decoder =
                 ffmpeg_next::codec::context::Context::from_parameters(stream.parameters())
                     .unwrap()
@@ -1052,10 +1051,7 @@ mod tests {
                     .unwrap();
             let mut decoded = ffmpeg_next::frame::Video::empty();
             let mut decoded_count = 0;
-            let mut end = 0;
             for (_, packet) in media.packets() {
-                end = end
-                    .max((packet.pts().unwrap() + packet.duration()).rescale(time_base, (1, 10)));
                 decoder.send_packet(&packet).unwrap();
                 while decoder.receive_frame(&mut decoded).is_ok() {
                     decoded_count += 1;

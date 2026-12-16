@@ -153,10 +153,6 @@ if(SNOW_SHOT_BUILD_TESTS)
     target_link_libraries(snow-shot-store-distribution-tests PRIVATE snow_shot_store_lifecycle)
     add_test(NAME snow-shot-store-distribution-tests COMMAND snow-shot-store-distribution-tests)
     set_tests_properties(snow-shot-store-distribution-tests PROPERTIES LABELS "unit" TIMEOUT 30)
-    add_executable(snow-shot-recording-recovery-tests tests/recording_recovery_tests.cpp)
-    target_link_libraries(snow-shot-recording-recovery-tests PRIVATE Qt6::Core)
-    add_test(NAME snow-shot-recording-recovery-tests COMMAND snow-shot-recording-recovery-tests)
-    set_tests_properties(snow-shot-recording-recovery-tests PROPERTIES LABELS "unit" TIMEOUT 15)
 endif()
 
 add_library(snow_shot_canvas_status_readout STATIC
@@ -9425,7 +9421,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     # opening capture devices, recording the desktop, or exporting media.
     target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
         screenshotWindowNamesAtPoint=test_recording_window_names_at_point)
-    foreach(_operation create_direct create_deferred finalize_deferred destroy start pause resume request_stop stop state set_audio_gain set_audio_metering take_audio_levels follow_snapshot request_exclusions exclusion_status)
+    foreach(_operation create_direct destroy start pause resume request_stop stop state set_audio_gain set_audio_metering take_audio_levels follow_snapshot request_exclusions exclusion_status)
         target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
             "snow_recording_session_${_operation}=test_recording_session_${_operation}")
     endforeach()
@@ -9448,7 +9444,11 @@ if(SNOW_SHOT_BUILD_TESTS)
             "snow_recording_clip_${_operation}=test_recording_clip_${_operation}")
     endforeach()
     target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
-        snow_recording_prepare_mp4_upgrade=test_recording_prepare_mp4_upgrade
+        snow_recording_session_take_capture=test_recording_session_take_capture
+        snow_recording_capture_destroy=test_recording_capture_destroy
+        snow_recording_capture_open_clip=test_recording_capture_open_clip
+        snow_recording_capture_prepare_export=test_recording_capture_prepare_export
+        snow_recording_capture_prepare_mp4_upgrade=test_recording_capture_prepare_mp4_upgrade
         snow_recording_source_verify_original=test_recording_source_verify_original
         snow_recording_source_render_start=test_recording_source_render_start
         snow_recording_source_path=test_recording_source_path
@@ -11588,7 +11588,7 @@ if(SNOW_SHOT_BUILD_BENCHMARKS AND TARGET snow-shot-screen-recording-area-window-
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()
 
-# Synthetic clean sources exercise deferred replay without desktop capture permissions.
+# Synthetic MP4 recordings exercise playback overlays without desktop capture permissions.
 if(SNOW_SHOT_BUILD_BENCHMARKS AND (WIN32 OR APPLE))
     set(_snow_postprocessing_benchmark_environment)
     if(WIN32)
@@ -11768,14 +11768,6 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
             "${CARGO_EXECUTABLE}" build --locked --release
             --target ${SNOW_SHOT_RUST_TARGET}
             --package snow-recording-effects --example effects_benchmark
-        WORKING_DIRECTORY "${SNOW_SHOT_CAPTURE_CRATES_DIR}"
-        USES_TERMINAL VERBATIM)
-    add_custom_target(snow-shot-recording-postprocessing-performance-benchmark
-        COMMAND "${CMAKE_COMMAND}" -E env ${_snow_shot_benchmark_environment}
-            "CARGO_TARGET_DIR=${SNOW_RUST_CARGO_TARGET_DIR}"
-            "${CARGO_EXECUTABLE}" build --locked --release
-            --target ${SNOW_SHOT_RUST_TARGET}
-            --package snow-recording-effects --example postprocessing_benchmark
         WORKING_DIRECTORY "${SNOW_SHOT_CAPTURE_CRATES_DIR}"
         USES_TERMINAL VERBATIM)
     if(WIN32 AND TARGET snow-shot-screen-recording-controller-tests)
