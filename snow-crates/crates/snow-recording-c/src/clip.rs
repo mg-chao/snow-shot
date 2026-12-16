@@ -8,9 +8,11 @@ use snow_recording_export::playback::{ClipExportTask, Playback};
 use snow_recording_export::{ExportExecutionMode, SoftwareH264Priority, StreamingEncoderConfig};
 use std::sync::Arc;
 
+const CLIP_EXPORT_OPTIONS_VERSION: u32 = 2;
 const CLIP_EXPORT_PRESET_INHERIT: u32 = 6;
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct SnowRecordingClipOptions {
     version: u32,
     struct_size: u32,
@@ -23,6 +25,7 @@ pub struct SnowRecordingClipOptions {
     loop_images: u32,
 }
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct SnowRecordingClipExportOptions {
     version: u32,
     struct_size: u32,
@@ -63,23 +66,8 @@ impl SnowRecordingClipOptions {
 unsafe fn export_options(
     options: *const SnowRecordingClipExportOptions,
 ) -> Result<ClipExportOptions, String> {
-    if options.is_null() {
-        return Err("clip export options are null".into());
-    }
-    let header =
-        unsafe { ptr::read_unaligned(options.cast::<SnowCaptureDirectRecordingConfigHeader>()) };
-    let prefix = std::mem::offset_of!(SnowRecordingClipExportOptions, export_preset);
-    let required = match header.version {
-        1 => prefix,
-        2 => std::mem::size_of::<SnowRecordingClipExportOptions>(),
-        _ => return Err("unsupported clip export options".into()),
-    };
-    if (header.struct_size as usize) < required {
-        return Err("unsupported clip export options".into());
-    }
-    let mut value: SnowRecordingClipExportOptions = unsafe { std::mem::zeroed() };
-    unsafe { ptr::copy_nonoverlapping(options.cast::<u8>(), (&raw mut value).cast(), required) };
-    let options = &value;
+    let options =
+        unsafe { read_options(options, CLIP_EXPORT_OPTIONS_VERSION, "clip export options") }?;
     let target = &options.target;
     let target = if target.version == 0 {
         None
@@ -112,11 +100,10 @@ unsafe fn export_options(
             audio_bitrate_kbps: options.audio_bitrate_kbps as u16,
         })
     };
-    let export_preset = match (header.version, options.export_preset) {
-        (1, _) if target.is_none() => ClipExportPreset::Inherit,
-        (1, _) | (_, 0) => ClipExportPreset::Disabled,
-        (_, CLIP_EXPORT_PRESET_INHERIT) => ClipExportPreset::Inherit,
-        (_, preset) => ClipExportPreset::HigherEffort(
+    let export_preset = match options.export_preset {
+        0 => ClipExportPreset::Disabled,
+        CLIP_EXPORT_PRESET_INHERIT => ClipExportPreset::Inherit,
+        preset => ClipExportPreset::HigherEffort(
             video_preset(preset - 1).ok_or("invalid export encoding preset")?,
         ),
     };
@@ -176,15 +163,7 @@ pub(super) unsafe fn recorded_config(
     Ok(if options.is_null() {
         None
     } else {
-        let header = unsafe {
-            ptr::read_unaligned(options.cast::<SnowCaptureDirectRecordingConfigHeader>())
-        };
-        if header.version != 1
-            || (header.struct_size as usize) < std::mem::size_of::<SnowRecordingClipOptions>()
-        {
-            return Err("unsupported clip options".into());
-        }
-        let options = unsafe { &*options };
+        let options = unsafe { read_options(options, 1, "clip options") }?;
         let format = parse_output_format(options.format)?;
         if format == ExportFormat::M4a {
             Some(StreamingEncoderConfig::audio_only(
@@ -401,32 +380,6 @@ pub unsafe extern "C" fn snow_recording_clip_error(
         )
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn snow_recording_clip_export_start(
-    clip: *const SnowRecordingClipImpl,
-    first: u64,
-    end: u64,
-    destination: *const c_char,
-) -> *mut SnowRecordingClipExportImpl {
-    unsafe { snow_recording_clip_export_start_with_speed(clip, first, end, destination, 100) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn snow_recording_clip_export_start_with_speed(
-    clip: *const SnowRecordingClipImpl,
-    first: u64,
-    end: u64,
-    destination: *const c_char,
-    speed_percent: u32,
-) -> *mut SnowRecordingClipExportImpl {
-    let options = PlaybackSpeed::from_percent(speed_percent).map(|speed| ClipExportOptions {
-        speed,
-        ..Default::default()
-    });
-    let plan = options.and_then(|edits| prepare(unsafe { clip.as_ref() }, first, end, &edits));
-    into_handle(plan.and_then(|plan| start_plan(plan, unsafe { path(destination) }?)))
-}
-
 fn prepare(
     clip: Option<&SnowRecordingClipImpl>,
     first: u64,
@@ -438,45 +391,6 @@ fn prepare(
     ClipExportPlan::new(Arc::clone(&clip.source), range, edits).map_err(|e| e.to_string())
 }
 
-fn start_plan(plan: ClipExportPlan, path: PathBuf) -> Result<SnowRecordingClipExportImpl, String> {
-    ClipExportTask::start_prepared(plan, path)
-        .map(|task| SnowRecordingClipExportImpl { task })
-        .map_err(|e| e.to_string())
-}
-
-unsafe fn prepare_with_options(
-    clip: *const SnowRecordingClipImpl,
-    first: u64,
-    end: u64,
-    options: *const SnowRecordingClipExportOptions,
-) -> Result<ClipExportPlan, String> {
-    let edits = unsafe { export_options(options) }?;
-    prepare(unsafe { clip.as_ref() }, first, end, &edits)
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn snow_recording_clip_can_reuse_source(
-    clip: *const SnowRecordingClipImpl,
-    first: u64,
-    end: u64,
-    options: *const SnowRecordingClipExportOptions,
-) -> u8 {
-    unsafe { prepare_with_options(clip, first, end, options) }
-        .is_ok_and(|plan| plan.reuses_source()) as u8
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn snow_recording_clip_export_start_with_options(
-    clip: *const SnowRecordingClipImpl,
-    first: u64,
-    end: u64,
-    destination: *const c_char,
-    options: *const SnowRecordingClipExportOptions,
-) -> *mut SnowRecordingClipExportImpl {
-    let plan = unsafe { prepare_with_options(clip, first, end, options) };
-    into_handle(plan.and_then(|plan| start_plan(plan, unsafe { path(destination) }?)))
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn snow_recording_clip_prepare_export(
     clip: *const SnowRecordingClipImpl,
@@ -484,7 +398,8 @@ pub unsafe extern "C" fn snow_recording_clip_prepare_export(
     end: u64,
     options: *const SnowRecordingClipExportOptions,
 ) -> *mut SnowRecordingClipExportPlanImpl {
-    let result = unsafe { prepare_with_options(clip, first, end, options) };
+    let result = unsafe { export_options(options) }
+        .and_then(|edits| prepare(unsafe { clip.as_ref() }, first, end, &edits));
     into_handle(result.map(SnowRecordingClipExportPlanImpl))
 }
 
@@ -520,17 +435,6 @@ pub unsafe extern "C" fn snow_recording_clip_export_plan_matches(
         (Some(a), Some(b)) => a.0.same_output(&b.0) as u8,
         _ => 0,
     }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn snow_recording_clip_export_plan_start(
-    plan: *const SnowRecordingClipExportPlanImpl,
-    destination: *const c_char,
-) -> *mut SnowRecordingClipExportImpl {
-    let result = unsafe { plan.as_ref() }
-        .ok_or_else(|| "export plan is null".to_string())
-        .and_then(|plan| start_plan(plan.0.clone(), unsafe { path(destination) }?));
-    into_handle(result)
 }
 
 #[unsafe(no_mangle)]
@@ -695,9 +599,13 @@ mod tests {
             export_preset: 3,
         };
         let preset = |options| unsafe { export_options(options) }.unwrap().export_preset;
-        assert_eq!(preset(&options), ClipExportPreset::Inherit);
-        options.version = 2;
+        assert!(unsafe { export_options(&options) }.is_err());
+        options.version = CLIP_EXPORT_OPTIONS_VERSION;
+        assert!(unsafe { export_options(&options) }.is_err());
         options.struct_size = std::mem::size_of::<SnowRecordingClipExportOptions>() as u32;
+        options.version = 1;
+        assert!(unsafe { export_options(&options) }.is_err());
+        options.version = CLIP_EXPORT_OPTIONS_VERSION;
         assert_eq!(
             preset(&options),
             ClipExportPreset::HigherEffort(VideoEncodingSpeed::Medium)
@@ -825,7 +733,7 @@ mod tests {
             let clip = snow_recording_clip_open(file.as_ptr(), &options);
             assert!(!clip.is_null());
             let mut edits = SnowRecordingClipExportOptions {
-                version: 1,
+                version: CLIP_EXPORT_OPTIONS_VERSION,
                 struct_size: std::mem::size_of::<SnowRecordingClipExportOptions>() as u32,
                 target: options,
                 maximum_width: 32,
@@ -835,12 +743,9 @@ mod tests {
                 volume_percent: 100,
                 export_preset: 0,
             };
-            assert_eq!(snow_recording_clip_can_reuse_source(clip, 0, 5, &edits), 1);
             let original = snow_recording_clip_prepare_export(clip, 0, 5, &edits);
             assert_eq!(snow_recording_clip_export_plan_reuses_source(original), 1);
             edits.export_preset = 3;
-            assert_eq!(snow_recording_clip_can_reuse_source(clip, 0, 5, &edits), 1);
-            edits.version = 2;
             let upgrade = snow_recording_clip_prepare_export(clip, 0, 5, &edits);
             assert_eq!(
                 snow_recording_clip_export_plan_is_preset_upgrade(upgrade),
@@ -888,16 +793,6 @@ mod tests {
             );
             snow_recording_clip_export_plan_destroy(equivalent);
             edits.struct_size = 8;
-            assert!(
-                snow_recording_clip_export_start_with_options(
-                    clip,
-                    0,
-                    5,
-                    destination.as_ptr(),
-                    &edits
-                )
-                .is_null()
-            );
             assert!(snow_recording_clip_prepare_export(clip, 0, 5, &edits).is_null());
             edits.struct_size = std::mem::size_of_val(&edits) as u32;
             edits.volume_percent = 201;
@@ -927,31 +822,22 @@ mod tests {
                 assert!(start.elapsed().as_secs() < 5);
                 std::thread::yield_now();
             };
-            let export = snow_recording_clip_export_start(clip, 1, 3, destination.as_ptr());
+            edits.volume_percent = 100;
+            edits.speed_percent = 250;
+            assert!(snow_recording_clip_prepare_export(clip, 1, 3, &edits).is_null());
+            let mut start_export = |speed, path| {
+                edits.speed_percent = speed;
+                let plan = snow_recording_clip_prepare_export(clip, 1, 3, &edits);
+                assert!(!plan.is_null());
+                let task = snow_recording_clip_export_plan_deliver(plan, path, 0);
+                snow_recording_clip_export_plan_destroy(plan);
+                task
+            };
+            let export = start_export(100, destination.as_ptr());
             assert!(!export.is_null());
-            assert!(
-                snow_recording_clip_export_start_with_speed(
-                    clip,
-                    1,
-                    3,
-                    fast_destination.as_ptr(),
-                    250
-                )
-                .is_null()
-            );
-            let fast = snow_recording_clip_export_start_with_speed(
-                clip,
-                1,
-                3,
-                fast_destination.as_ptr(),
-                300,
-            );
+            let fast = start_export(300, fast_destination.as_ptr());
             assert!(!fast.is_null());
             snow_recording_clip_destroy(clip);
-            let copied_path = directory.join("reused.mp4");
-            let copied_name = CString::new(copied_path.to_str().unwrap()).unwrap();
-            let copied = snow_recording_clip_export_plan_start(original, copied_name.as_ptr());
-            assert!(!copied.is_null());
             let reuse_path = directory.join("no_duplicate.mp4");
             let reuse_name = CString::new(reuse_path.to_str().unwrap()).unwrap();
             let reuse_task =
@@ -993,17 +879,6 @@ mod tests {
             }
             assert_eq!(snow_recording_clip_export_poll(fast, &mut percent), 1);
             snow_recording_clip_export_destroy(fast);
-            while snow_recording_clip_export_poll(copied, &mut percent) == 0 {
-                assert!(start.elapsed().as_secs() < 10);
-                std::thread::yield_now();
-            }
-            assert_eq!(snow_recording_clip_export_poll(copied, &mut percent), 1);
-            snow_recording_clip_export_destroy(copied);
-            assert_eq!(
-                std::fs::read(&copied_path).unwrap(),
-                std::fs::read(&config.output_path).unwrap()
-            );
-            std::fs::remove_file(copied_path).unwrap();
             snow_recording_clip_destroy(ptr::null_mut());
         }
         assert!(config.output_path.exists());

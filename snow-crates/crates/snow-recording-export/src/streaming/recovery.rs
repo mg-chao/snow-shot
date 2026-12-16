@@ -862,9 +862,9 @@ mod tests {
             .recoverable()
             .software_only()
             .create()?;
-        let pixels = [80, 80, 80, 255].repeat(32 * 32);
+        let pixels: RasterBuffer = [80, 80, 80, 255].repeat(32 * 32).into();
         assert!(encoder.needs_video_frame(false));
-        encoder.push_owned_rgba_frame_at_pts(0, pixels.clone())?;
+        encoder.push_raster_rgba_frame_at_pts(0, pixels.clone())?;
         assert!(encoder.pending.is_some());
         assert_eq!(encoder.report.video_packets, 0);
         assert!(encoder.needs_video_frame(false));
@@ -873,7 +873,7 @@ mod tests {
         // drive the pending image through the real codec to a durable packet.
         let mut pts = 1;
         while pts < 32 && encoder.needs_video_frame(false) {
-            encoder.push_owned_rgba_frame_at_pts(pts, pixels.clone())?;
+            encoder.push_raster_rgba_frame_at_pts(pts, pixels.clone())?;
             pts += 1;
         }
         assert!(!encoder.needs_video_frame(false));
@@ -958,7 +958,7 @@ mod tests {
             .create()?;
         assert!(!encoder.needs_video_frame(false));
         assert!(encoder.needs_video_frame(true));
-        encoder.push_owned_rgba_frame_at_pts(0, [80, 80, 80, 255].repeat(32 * 32))?;
+        encoder.push_raster_rgba_frame_at_pts(0, [80, 80, 80, 255].repeat(32 * 32).into())?;
         assert!(encoder.pending.is_some());
         assert_eq!(encoder.report.video_packets, 0);
         assert!(!encoder.needs_video_frame(false));
@@ -999,9 +999,9 @@ mod tests {
             );
             for pts in 0..8 {
                 encoder
-                    .push_owned_rgba_frame_at_pts(
+                    .push_raster_rgba_frame_at_pts(
                         pts + u64::from(recovered) * 10,
-                        vec![pts as u8 * 20; 32 * 32 * 4],
+                        vec![pts as u8 * 20; 32 * 32 * 4].into(),
                     )
                     .unwrap();
             }
@@ -1170,14 +1170,14 @@ mod tests {
             encoder.retain_failed_output();
             for pts in 0..8 {
                 encoder
-                    .push_owned_rgba_frame_at_pts(pts, vec![50; 32 * 32 * 4])
+                    .push_raster_rgba_frame_at_pts(pts, vec![50; 32 * 32 * 4].into())
                     .unwrap();
             }
             if recovered {
                 encoder.recover_to_software("injected device loss").unwrap();
                 for pts in 8..16 {
                     encoder
-                        .push_owned_rgba_frame_at_pts(pts, vec![150; 32 * 32 * 4])
+                        .push_raster_rgba_frame_at_pts(pts, vec![150; 32 * 32 * 4].into())
                         .unwrap();
                 }
             }
@@ -1228,14 +1228,14 @@ mod tests {
                 .unwrap();
             for pts in 0..8 {
                 encoder
-                    .push_owned_rgba_frame_at_pts(pts, vec![80; 32 * 32 * 4])
+                    .push_raster_rgba_frame_at_pts(pts, vec![80; 32 * 32 * 4].into())
                     .unwrap();
             }
             if recovered {
                 encoder.recover_to_software("injected device loss").unwrap();
                 for pts in 8..16 {
                     encoder
-                        .push_owned_rgba_frame_at_pts(pts, vec![160; 32 * 32 * 4])
+                        .push_raster_rgba_frame_at_pts(pts, vec![160; 32 * 32 * 4].into())
                         .unwrap();
                 }
             }
@@ -1287,13 +1287,13 @@ mod tests {
                 .unwrap();
             for pts in 0..8 {
                 encoder
-                    .push_owned_rgba_frame_at_pts(pts, vec![50; 32 * 32 * 4])
+                    .push_raster_rgba_frame_at_pts(pts, vec![50; 32 * 32 * 4].into())
                     .unwrap();
             }
             if recovered {
                 encoder.recover_to_software("injected device loss").unwrap();
                 encoder
-                    .push_owned_rgba_frame_at_pts(8, vec![150; 32 * 32 * 4])
+                    .push_raster_rgba_frame_at_pts(8, vec![150; 32 * 32 * 4].into())
                     .unwrap();
             }
             encoder.retain_failed_output();
@@ -1320,7 +1320,7 @@ mod tests {
         // independently of the selected preset's initial buffering delay.
         for pts in 0..48 {
             encoder
-                .push_owned_rgba_frame_at_pts(pts, vec![50; 32 * 32 * 4])
+                .push_raster_rgba_frame_at_pts(pts, vec![50; 32 * 32 * 4].into())
                 .unwrap();
         }
         let emitted = encoder.report.video_packets;
@@ -1389,13 +1389,13 @@ mod tests {
             .create()
             .unwrap();
         encoder
-            .push_owned_rgba_frame_at_pts(0, vec![50; 32 * 32 * 4])
+            .push_raster_rgba_frame_at_pts(0, vec![50; 32 * 32 * 4].into())
             .unwrap();
         encoder
             .recover_to_software("failure before first packet")
             .unwrap();
         encoder
-            .push_owned_rgba_frame_at_pts(5, vec![200; 32 * 32 * 4])
+            .push_raster_rgba_frame_at_pts(5, vec![200; 32 * 32 * 4].into())
             .unwrap();
         let report = encoder.finish_at_pts(10).unwrap();
         assert_eq!(report.abandoned_frames, 1);
@@ -1425,7 +1425,7 @@ mod tests {
             .unwrap();
         for pts in [3, 7] {
             encoder
-                .push_owned_rgba_frame_at_pts(pts, vec![50; 32 * 32 * 4])
+                .push_raster_rgba_frame_at_pts(pts, vec![50; 32 * 32 * 4].into())
                 .unwrap();
         }
         let report = encoder.finish_at_pts(10).unwrap();
@@ -1633,7 +1633,7 @@ mod tests {
             .unwrap();
         for pts in [0, 2, 4] {
             encoder
-                .push_owned_rgba_frame_at_pts(pts, vec![50; 32 * 32 * 4])
+                .push_raster_rgba_frame_at_pts(pts, vec![50; 32 * 32 * 4].into())
                 .unwrap();
         }
         encoder.push_audio_pcm_i16(0, &vec![300; 48_000]).unwrap();
@@ -1641,7 +1641,7 @@ mod tests {
         assert!(encoder.recover_to_software("second loss").is_err());
         for pts in [8, 10] {
             encoder
-                .push_owned_rgba_frame_at_pts(pts, vec![200; 32 * 32 * 4])
+                .push_raster_rgba_frame_at_pts(pts, vec![200; 32 * 32 * 4].into())
                 .unwrap();
         }
         encoder.push_audio_pcm_i16(500, &vec![300; 67_200]).unwrap();
@@ -1708,7 +1708,7 @@ mod tests {
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
         let mut encoder = make();
         encoder
-            .push_owned_rgba_frame_at_pts(0, vec![50; 32 * 32 * 4])
+            .push_raster_rgba_frame_at_pts(0, vec![50; 32 * 32 * 4].into())
             .unwrap();
         fs::write(&path, b"existing file").unwrap();
         let failure = encoder.finish_at_pts(2).unwrap_err().to_string();

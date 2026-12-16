@@ -228,7 +228,7 @@ impl FinalizedTimeline {
     }
 }
 
-/// Versioned extension metadata; the version-2 session manifest wire stays unchanged.
+/// Versioned rendering settings and timeline stored with a deferred recording.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RenderMetadata {
     pub render: RenderConfig,
@@ -254,126 +254,8 @@ impl RenderMetadata {
     }
 }
 
-const LEGACY_RENDER_METADATA_MAGIC: &[u8] = b"SNOWRENDER\0\x01";
-const V2_RENDER_METADATA_MAGIC: &[u8] = b"SNOWRENDER\0\x02";
-const V3_RENDER_METADATA_MAGIC: &[u8] = b"SNOWRENDER\0\x03";
 const RENDER_METADATA_MAGIC: &[u8] = b"SNOWRENDER\0\x04";
 const MAX_RENDER_METADATA_BYTES: u64 = 4 * 1024 * 1024;
-
-// Bincode encodes fields positionally. Keep the version-1 layout explicit so adding
-// highlight geometry does not reinterpret existing deferred recording metadata.
-#[derive(Serialize, Deserialize)]
-struct LegacyEffectsConfig {
-    show_cursor: bool,
-    keyboard: Option<KeyboardOverlayConfig>,
-    show_keyboard: bool,
-    record_mouse_clicks: bool,
-    mouse_trail_rgba: [u8; 4],
-    mouse_trail_duration_ms: u64,
-    mouse_click_rgba: [u8; 4],
-    mouse_highlight_rgba: [u8; 4],
-}
-
-// Versions 1 through 3 stored only the bar color.
-#[derive(Clone, Copy, Serialize, Deserialize)]
-enum LegacyPlaybackOverlay {
-    None,
-    ProgressBar { rgba: [u8; 4] },
-    PlaybackTime { rgba: [u8; 4] },
-}
-
-impl From<LegacyPlaybackOverlay> for PlaybackOverlay {
-    fn from(overlay: LegacyPlaybackOverlay) -> Self {
-        match overlay {
-            LegacyPlaybackOverlay::None => Self::None,
-            LegacyPlaybackOverlay::ProgressBar { rgba } => Self::ProgressBar {
-                rgba,
-                height: Self::DEFAULT_BAR_HEIGHT,
-            },
-            LegacyPlaybackOverlay::PlaybackTime { rgba } => Self::PlaybackTime { rgba },
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct LegacyRenderConfig<E> {
-    output_width: u32,
-    output_height: u32,
-    output_fps: u32,
-    effects: E,
-    playback_overlay: LegacyPlaybackOverlay,
-}
-
-#[derive(Serialize, Deserialize)]
-struct LegacyRenderMetadata<E> {
-    render: LegacyRenderConfig<E>,
-    timeline: FinalizedTimeline,
-    coded_width: u32,
-    coded_height: u32,
-}
-
-impl<E: Into<EffectsConfig>> From<LegacyRenderMetadata<E>> for RenderMetadata {
-    fn from(legacy: LegacyRenderMetadata<E>) -> Self {
-        Self {
-            render: RenderConfig {
-                output_width: legacy.render.output_width,
-                output_height: legacy.render.output_height,
-                output_fps: legacy.render.output_fps,
-                playback_overlay: legacy.render.playback_overlay.into(),
-                effects: legacy.render.effects.into(),
-            },
-            timeline: legacy.timeline,
-            coded_width: legacy.coded_width,
-            coded_height: legacy.coded_height,
-        }
-    }
-}
-
-impl From<LegacyEffectsConfig> for EffectsConfig {
-    fn from(effects: LegacyEffectsConfig) -> Self {
-        Self {
-            show_cursor: effects.show_cursor,
-            keyboard: effects.keyboard,
-            show_keyboard: effects.show_keyboard,
-            record_mouse_clicks: effects.record_mouse_clicks,
-            record_mouse_scrolling: false,
-            mouse_trail_rgba: effects.mouse_trail_rgba,
-            mouse_trail_duration_ms: effects.mouse_trail_duration_ms,
-            mouse_click_rgba: effects.mouse_click_rgba,
-            mouse_highlight_rgba: effects.mouse_highlight_rgba,
-            mouse_highlight_radius: DEFAULT_MOUSE_HIGHLIGHT_RADIUS,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct V2EffectsConfig {
-    show_cursor: bool,
-    keyboard: Option<KeyboardOverlayConfig>,
-    show_keyboard: bool,
-    record_mouse_clicks: bool,
-    mouse_trail_rgba: [u8; 4],
-    mouse_trail_duration_ms: u64,
-    mouse_click_rgba: [u8; 4],
-    mouse_highlight_rgba: [u8; 4],
-    mouse_highlight_radius: u32,
-}
-impl From<V2EffectsConfig> for EffectsConfig {
-    fn from(e: V2EffectsConfig) -> Self {
-        Self {
-            show_cursor: e.show_cursor,
-            keyboard: e.keyboard,
-            show_keyboard: e.show_keyboard,
-            record_mouse_clicks: e.record_mouse_clicks,
-            record_mouse_scrolling: false,
-            mouse_trail_rgba: e.mouse_trail_rgba,
-            mouse_trail_duration_ms: e.mouse_trail_duration_ms,
-            mouse_click_rgba: e.mouse_click_rgba,
-            mouse_highlight_rgba: e.mouse_highlight_rgba,
-            mouse_highlight_radius: e.mouse_highlight_radius,
-        }
-    }
-}
 
 pub fn write_render_metadata(
     path: &std::path::Path,
@@ -419,11 +301,7 @@ fn decode_render_metadata(input: impl std::io::Read) -> crate::Result<RenderMeta
     let mut input = std::io::BufReader::new(input);
     let mut magic = [0u8; 12];
     input.read_exact(&mut magic)?;
-    if magic != RENDER_METADATA_MAGIC
-        && magic != LEGACY_RENDER_METADATA_MAGIC
-        && magic != V3_RENDER_METADATA_MAGIC
-        && magic != V2_RENDER_METADATA_MAGIC
-    {
+    if magic != RENDER_METADATA_MAGIC {
         return Err(crate::RecordingModelError::Decode(
             "unsupported render metadata format".into(),
         ));
@@ -431,22 +309,9 @@ fn decode_render_metadata(input: impl std::io::Read) -> crate::Result<RenderMeta
     let options = bincode::DefaultOptions::new()
         .with_fixint_encoding()
         .with_limit(MAX_RENDER_METADATA_BYTES);
-    let metadata: RenderMetadata = if magic == LEGACY_RENDER_METADATA_MAGIC {
-        options
-            .deserialize_from::<_, LegacyRenderMetadata<LegacyEffectsConfig>>(&mut input)
-            .map(RenderMetadata::from)
-    } else if magic == V2_RENDER_METADATA_MAGIC {
-        options
-            .deserialize_from::<_, LegacyRenderMetadata<V2EffectsConfig>>(&mut input)
-            .map(RenderMetadata::from)
-    } else if magic == V3_RENDER_METADATA_MAGIC {
-        options
-            .deserialize_from::<_, LegacyRenderMetadata<EffectsConfig>>(&mut input)
-            .map(RenderMetadata::from)
-    } else {
-        options.deserialize_from(&mut input)
-    }
-    .map_err(|error| crate::RecordingModelError::Decode(error.to_string()))?;
+    let metadata: RenderMetadata = options
+        .deserialize_from(&mut input)
+        .map_err(|error| crate::RecordingModelError::Decode(error.to_string()))?;
     metadata
         .validate()
         .map_err(crate::RecordingModelError::Decode)?;
@@ -483,40 +348,6 @@ impl Iterator for TimelineFrames {
 mod tests {
     use super::*;
 
-    #[test]
-    fn version_two_metadata_disables_scrolling_and_current_metadata_preserves_it() {
-        let old = LegacyRenderMetadata {
-            render: LegacyRenderConfig {
-                output_width: 640,
-                output_height: 480,
-                output_fps: 30,
-                playback_overlay: LegacyPlaybackOverlay::None,
-                effects: V2EffectsConfig {
-                    show_cursor: true,
-                    keyboard: None,
-                    show_keyboard: false,
-                    record_mouse_clicks: false,
-                    mouse_trail_rgba: [0; 4],
-                    mouse_trail_duration_ms: 500,
-                    mouse_click_rgba: [0; 4],
-                    mouse_highlight_rgba: [0; 4],
-                    mouse_highlight_radius: 96,
-                },
-            },
-            timeline: FinalizedTimeline::new(1000, 30).unwrap(),
-            coded_width: 640,
-            coded_height: 480,
-        };
-        let mut bytes = V2_RENDER_METADATA_MAGIC.to_vec();
-        bincode::serialize_into(&mut bytes, &old).unwrap();
-        let mut metadata = decode_render_metadata(bytes.as_slice()).unwrap();
-        assert!(!metadata.render.effects.record_mouse_scrolling);
-        assert_eq!(metadata.render.effects.mouse_highlight_radius, 96);
-        metadata.render.effects.record_mouse_scrolling = true;
-        let mut bytes = RENDER_METADATA_MAGIC.to_vec();
-        bincode::serialize_into(&mut bytes, &metadata).unwrap();
-        assert_eq!(decode_render_metadata(bytes.as_slice()).unwrap(), metadata);
-    }
     #[test]
     fn rational_timeline_is_compact_and_has_exact_endpoints() {
         for fps in [1, 24, 30, 60, 144, 1000] {
@@ -592,29 +423,33 @@ mod tests {
     }
 
     #[test]
-    fn v3_progress_bars_restore_the_original_height_and_v4_keeps_the_selection() {
-        let legacy = LegacyRenderMetadata {
-            render: LegacyRenderConfig {
+    fn render_metadata_requires_current_version_and_preserves_selected_bar_height() {
+        let mut metadata = RenderMetadata {
+            render: RenderConfig {
                 output_width: 640,
                 output_height: 480,
                 output_fps: 30,
-                effects: EffectsConfig::default(),
-                playback_overlay: LegacyPlaybackOverlay::ProgressBar { rgba: [1, 2, 3, 4] },
+                playback_overlay: PlaybackOverlay::None,
+                effects: EffectsConfig {
+                    record_mouse_scrolling: true,
+                    ..Default::default()
+                },
             },
             timeline: FinalizedTimeline::new(1000, 30).unwrap(),
             coded_width: 640,
             coded_height: 480,
         };
-        let mut bytes = V3_RENDER_METADATA_MAGIC.to_vec();
-        bincode::serialize_into(&mut bytes, &legacy).unwrap();
-        let mut metadata = decode_render_metadata(bytes.as_slice()).unwrap();
-        assert_eq!(
-            metadata.render.playback_overlay,
-            PlaybackOverlay::ProgressBar {
-                rgba: [1, 2, 3, 4],
-                height: 12
-            }
-        );
+        for version in 1..=3 {
+            let mut bytes = RENDER_METADATA_MAGIC.to_vec();
+            *bytes.last_mut().unwrap() = version;
+            bincode::serialize_into(&mut bytes, &metadata).unwrap();
+            assert!(decode_render_metadata(bytes.as_slice()).is_err());
+        }
+        for radius in [0, 7, 129, u32::MAX] {
+            let mut effects = metadata.render.effects.clone();
+            effects.mouse_highlight_radius = radius;
+            assert!(effects.validate().is_err());
+        }
         for height in [2, 3, 32, 33] {
             metadata.render.playback_overlay = PlaybackOverlay::ProgressBar {
                 rgba: [1, 2, 3, 4],
@@ -628,52 +463,6 @@ mod tests {
             } else {
                 assert!(decoded.is_err());
             }
-        }
-    }
-
-    #[test]
-    fn version_one_metadata_keeps_original_highlight_geometry() {
-        let legacy = LegacyRenderMetadata {
-            render: LegacyRenderConfig {
-                output_width: 1920,
-                output_height: 1080,
-                output_fps: 30,
-                playback_overlay: LegacyPlaybackOverlay::ProgressBar { rgba: [1, 2, 3, 4] },
-                effects: LegacyEffectsConfig {
-                    show_cursor: true,
-                    keyboard: None,
-                    show_keyboard: false,
-                    record_mouse_clicks: false,
-                    mouse_trail_rgba: [0; 4],
-                    mouse_trail_duration_ms: 500,
-                    mouse_click_rgba: [0; 4],
-                    mouse_highlight_rgba: [255, 255, 0, 128],
-                },
-            },
-            timeline: FinalizedTimeline::new(1000, 30).unwrap(),
-            coded_width: 1920,
-            coded_height: 1080,
-        };
-        let mut bytes = LEGACY_RENDER_METADATA_MAGIC.to_vec();
-        bincode::serialize_into(&mut bytes, &legacy).unwrap();
-        let decoded = decode_render_metadata(bytes.as_slice()).unwrap();
-        assert_eq!(decoded.render.effects.mouse_highlight_radius, 41);
-        assert_eq!(
-            decoded.render.effects.mouse_highlight_rgba,
-            [255, 255, 0, 128]
-        );
-        assert_eq!(
-            decoded.render.playback_overlay,
-            PlaybackOverlay::ProgressBar {
-                rgba: [1, 2, 3, 4],
-                height: 12
-            }
-        );
-        assert_eq!(decoded.timeline, legacy.timeline);
-        for radius in [0, 7, 129, u32::MAX] {
-            let mut effects = decoded.render.effects.clone();
-            effects.mouse_highlight_radius = radius;
-            assert!(effects.validate().is_err());
         }
     }
 }

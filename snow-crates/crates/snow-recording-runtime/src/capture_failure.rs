@@ -107,7 +107,10 @@ mod tests {
                         if encoder.needs_video_frame(pts == 0 || (changed && pts == u64::from(fps)))
                         {
                             encoder
-                                .push_owned_rgba_frame_at_pts(pts, vec![pts as u8; 16 * 16 * 4])
+                                .push_raster_rgba_frame_at_pts(
+                                    pts,
+                                    vec![pts as u8; 16 * 16 * 4].into(),
+                                )
                                 .unwrap();
                         }
                     }
@@ -146,7 +149,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let mut encoder = encoder(directory.path().join("source.mp4"), 10);
             encoder
-                .push_owned_rgba_frame_at_pts(0, vec![80; 16 * 16 * 4])
+                .push_raster_rgba_frame_at_pts(0, vec![80; 16 * 16 * 4].into())
                 .unwrap();
             let start = Instant::now();
             let cause = if native {

@@ -27,7 +27,30 @@ impl ClipVolume {
     }
 
     pub(crate) fn apply(self, samples: &mut [i16]) {
-        crate::editing::scale_samples_i16_in_place(samples, self.0 as f32 / 100.0);
+        scale_samples_i16_in_place(samples, self.0 as f32 / 100.0);
+    }
+}
+
+fn scale_samples_i16_in_place(samples: &mut [i16], volume: f32) {
+    use rayon::prelude::*;
+    if samples.is_empty() {
+        return;
+    }
+    let volume = volume.clamp(0.0, 2.0);
+    if (volume - 1.0).abs() < f32::EPSILON {
+        return;
+    }
+
+    if samples.len() >= 262_144 {
+        samples.par_iter_mut().for_each(|sample| {
+            let scaled = *sample as f32 * volume;
+            *sample = scaled.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        });
+    } else {
+        for sample in samples {
+            let scaled = *sample as f32 * volume;
+            *sample = scaled.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        }
     }
 }
 

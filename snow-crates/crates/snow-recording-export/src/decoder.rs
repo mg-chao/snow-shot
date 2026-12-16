@@ -9,9 +9,6 @@ use std::{ffi::c_void, ptr};
 
 enum SdrSource {
     Recording,
-    // The original Matroska writer used swscale's BT.601 default. The same
-    // container can also be embedded in a .snowrec file.
-    LegacyMatroska,
     // Camera tracks have their own full-range BT.709 replay policy.
     Camera,
 }
@@ -29,19 +26,6 @@ impl Drop for SdrToRgba {
 }
 
 impl SdrToRgba {
-    pub(crate) fn from_input(input: &ffmpeg::format::context::Input) -> Result<Self> {
-        let mut scaler = Self::new()?;
-        if input
-            .format()
-            .name()
-            .split(',')
-            .any(|name| name == "matroska")
-        {
-            scaler.source = SdrSource::LegacyMatroska;
-        }
-        Ok(scaler)
-    }
-
     pub(crate) fn new() -> Result<Self> {
         // SAFETY: the dynamic frame API initializes and caches the scaler
         // from each frame's format, dimensions, range, matrix and chroma location.
@@ -64,17 +48,14 @@ impl SdrToRgba {
     }
 
     fn colors(&self, frame: &Video) -> (Space, Range) {
-        if crate::hdr::is_rgb(frame.format()) {
+        if crate::color::is_rgb(frame.format()) {
             return (Space::RGB, Range::JPEG);
         }
         if matches!(self.source, SdrSource::Camera) {
             return (Space::BT709, Range::JPEG);
         }
         let matrix = match frame.color_space() {
-            Space::RGB | Space::Unspecified | Space::Reserved => match self.source {
-                SdrSource::LegacyMatroska => Space::SMPTE170M,
-                _ => Space::BT709,
-            },
+            Space::RGB | Space::Unspecified | Space::Reserved => Space::BT709,
             matrix => matrix,
         };
         let range = match frame.color_range() {
@@ -82,11 +63,6 @@ impl SdrToRgba {
             range => range,
         };
         (matrix, range)
-    }
-
-    /// Both the native overlay and the prepared video encoder expect limited BT.709.
-    pub(crate) fn can_use_native_yuv(&self, frame: &Video) -> bool {
-        self.colors(frame) == (Space::BT709, Range::MPEG)
     }
 
     pub(crate) fn convert(
@@ -168,7 +144,6 @@ pub(crate) struct HardwareDecodeState {
     pub(crate) device_ctx: *mut ffmpeg::ffi::AVBufferRef,
     pub(crate) _selection: Box<HardwareDecodeSelection>,
     pub(crate) hw_pixel_format: ffmpeg::format::Pixel,
-    pub(crate) device_name: &'static str,
 }
 
 impl Drop for HardwareDecodeState {
@@ -252,32 +227,25 @@ pub(crate) unsafe extern "C" fn select_hardware_decoder_pixel_format(
     unsafe { ffmpeg::ffi::avcodec_default_get_format(codec_ctx, pixel_formats) }
 }
 
-pub(crate) fn preferred_hardware_decode_device_types()
--> &'static [(ffmpeg::ffi::AVHWDeviceType, &'static str)] {
+pub(crate) fn preferred_hardware_decode_device_types() -> &'static [ffmpeg::ffi::AVHWDeviceType] {
     #[cfg(target_os = "windows")]
     {
         &[
-            (
-                ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA,
-                "d3d11va",
-            ),
-            (ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_DXVA2, "dxva2"),
-            (ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_QSV, "qsv"),
+            ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA,
+            ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_DXVA2,
+            ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_QSV,
         ]
     }
     #[cfg(target_os = "macos")]
     {
-        &[(
-            ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
-            "videotoolbox",
-        )]
+        &[ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX]
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         &[
-            (ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI, "vaapi"),
-            (ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_QSV, "qsv"),
-            (ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA, "cuda"),
+            ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
+            ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_QSV,
+            ffmpeg::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA,
         ]
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
@@ -320,7 +288,7 @@ pub(crate) fn try_open_hardware_video_decoder(
         return Ok(None);
     };
 
-    for (device_type, device_name) in preferred_hardware_decode_device_types() {
+    for device_type in preferred_hardware_decode_device_types() {
         let Some(hw_pix_fmt) = find_hardware_decoder_pixel_format(codec, *device_type) else {
             continue;
         };
@@ -329,7 +297,6 @@ pub(crate) fn try_open_hardware_video_decoder(
             device_ctx: ptr::null_mut(),
             _selection: Box::new(HardwareDecodeSelection { hw_pix_fmt }),
             hw_pixel_format: ffmpeg::format::Pixel::from(hw_pix_fmt),
-            device_name,
         };
         let create_status = unsafe {
             ffmpeg::ffi::av_hwdevice_ctx_create(
@@ -395,20 +362,6 @@ pub(crate) fn open_source_video_decoder(
         decoder,
         hardware: None,
     })
-}
-
-pub(crate) fn decoder_software_output_format(
-    decoder: &ffmpeg::decoder::Video,
-    hw_state: Option<&HardwareDecodeState>,
-) -> ffmpeg::format::Pixel {
-    if hw_state.is_some() {
-        let sw_format = unsafe { ffmpeg::format::Pixel::from((*decoder.as_ptr()).sw_pix_fmt) };
-        if sw_format != ffmpeg::format::Pixel::None {
-            return sw_format;
-        }
-    }
-
-    decoder.format()
 }
 
 pub(crate) fn normalize_decoded_video_frame<'a>(

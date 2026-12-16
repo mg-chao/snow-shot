@@ -11,7 +11,6 @@ members = [
     "crates/snow-diagnostics",
     "crates/snow-diagnostics-test",
     "crates/snow-cursor",
-    "crates/snow-pipeline",
     "crates/snow-capture",
     "crates/snow-capture-c",
     "crates/snow-recording-c",
@@ -29,7 +28,6 @@ members = [
     "crates/snow-recording-effects",
     "crates/snow-recording-effects-c",
     "crates/snow-recording-export",
-    "crates/snow-screen-recorder",
 ]
 # Keep the independent OCR submodule on its own nightly toolchain and lockfile.
 exclude = ["crates/simd-paddle-ocr-rs"]

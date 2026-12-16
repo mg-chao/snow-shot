@@ -6,10 +6,9 @@ use ffmpeg_next as ffmpeg;
 
 use crate::error::{RecordingExportError, Result};
 
-/// Recording downscales use pixel-area coverage, including the RGB48
-/// intermediate used by HDR overlays. Native conversion and any enlarged axis
-/// keep the caller's filter; color-conversion options are always preserved.
-pub(crate) fn recording_scaler(
+/// Downscaling uses pixel-area coverage. Native conversion and any enlarged
+/// axis keep the caller's filter and color-conversion options.
+fn recording_scaler(
     input: ffmpeg::format::Pixel,
     input_width: u32,
     input_height: u32,
@@ -384,117 +383,6 @@ mod tests {
                     .flat_map(|pixel| pixel[..3].iter().copied())
                     .collect::<Vec<_>>();
                 assert_eq!(rgb_pixels(&actual), native);
-            }
-        }
-    }
-
-    #[test]
-    fn rgb48_reduction_preserves_thin_stroke_coverage_and_channel_precision() {
-        crate::ffmpeg_util::ensure_ffmpeg_initialized().unwrap();
-        let background = [60_000_u16, 40_000, 65_000];
-        let stroke = [1_000_u16, 8_192, 12_345];
-        let average: [u16; 3] = std::array::from_fn(|channel| {
-            (u32::from(background[channel]) + u32::from(stroke[channel])).div_ceil(2) as u16
-        });
-        let control = |color: [u16; 3]| {
-            let mut source = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB48LE, 32, 24);
-            let stride = source.stride(0);
-            source.data_mut(0).fill(0);
-            for row in source.data_mut(0).chunks_mut(stride).take(24) {
-                for pixel in row[..32 * 6].chunks_exact_mut(6) {
-                    for (channel, value) in pixel.chunks_exact_mut(2).zip(color) {
-                        channel.copy_from_slice(&value.to_le_bytes());
-                    }
-                }
-            }
-            // Use the preexisting BICUBIC path with a constant image: there is
-            // no geometric coverage decision to reproduce or accommodate.
-            // libswscale's RGB48 scaling converts through Y/UV with 15-bit
-            // forward and 13-bit inverse matrix coefficients. Its existing
-            // round-trip color bias remains even with ACCURATE_RND.
-            let mut scaler = ffmpeg::software::scaling::Context::get(
-                ffmpeg::format::Pixel::RGB48LE,
-                32,
-                24,
-                ffmpeg::format::Pixel::RGB48LE,
-                16,
-                12,
-                ffmpeg::software::scaling::Flags::BICUBIC,
-            )
-            .unwrap();
-            let mut output = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB48LE, 16, 12);
-            scaler.run(&source, &mut output).unwrap();
-            let converted: [u16; 3] = std::array::from_fn(|channel| {
-                let from = channel * 2;
-                u16::from_le_bytes([output.data(0)[from], output.data(0)[from + 1]])
-            });
-            for (&actual, &expected) in converted.iter().zip(&color) {
-                // One 12-bit code is 16 codes in this 16-bit buffer. This tight
-                // precision check bounds the quantized matrix round trip and
-                // rejects an 8-bit intermediate for these distinct colors.
-                assert!(
-                    actual.abs_diff(expected) <= 16,
-                    "RGB48 matrix precision: {actual} vs {expected}"
-                );
-            }
-            converted
-        };
-        let converted_background = control(background);
-        let converted_average = control(average);
-        for vertical in [false, true] {
-            for phase in 0..2 {
-                let mut source = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB48LE, 32, 24);
-                let stride = source.stride(0);
-                source.data_mut(0).fill(0);
-                for y in 0..24 {
-                    for x in 0..32 {
-                        let position = if vertical { x } else { y };
-                        let color = if position % 8 == phase {
-                            stroke
-                        } else {
-                            background
-                        };
-                        let pixel = &mut source.data_mut(0)[y * stride + x * 6..][..6];
-                        for (channel, value) in pixel.chunks_exact_mut(2).zip(color) {
-                            channel.copy_from_slice(&value.to_le_bytes());
-                        }
-                    }
-                }
-                let mut scaler = recording_scaler(
-                    ffmpeg::format::Pixel::RGB48LE,
-                    32,
-                    24,
-                    ffmpeg::format::Pixel::RGB48LE,
-                    16,
-                    12,
-                    ffmpeg::software::scaling::Flags::BICUBIC,
-                )
-                .unwrap();
-                let mut output = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB48LE, 16, 12);
-                scaler.run(&source, &mut output).unwrap();
-                let stride = output.stride(0);
-                for y in 0..12 {
-                    for x in 0..16 {
-                        let covered = (if vertical { x } else { y }) % 4 == 0;
-                        let pixel = &output.data(0)[y * stride + x * 6..][..6];
-                        for (channel, bytes) in pixel.chunks_exact(2).enumerate() {
-                            let expected = if covered {
-                                converted_average[channel]
-                            } else {
-                                converted_background[channel]
-                            };
-                            let actual = u16::from_le_bytes([bytes[0], bytes[1]]);
-                            // Isolate geometric coverage from that existing
-                            // color interpretation. Keep the two-code bound on
-                            // filtering/rounding rather than broadening it to
-                            // absorb the matrix's constant-color error.
-                            assert!(
-                                actual.abs_diff(expected) <= 2,
-                                "RGB48 coverage at ({x}, {y}), channel={channel}, phase={phase}, vertical={vertical}: {actual} vs {expected}"
-                            );
-                        }
-                    }
-                }
             }
         }
     }

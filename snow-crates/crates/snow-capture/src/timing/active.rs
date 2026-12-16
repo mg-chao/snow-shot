@@ -2,9 +2,11 @@
 //! feature.
 
 use std::cell::RefCell;
+#[cfg(windows)]
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use crate::frame::Frame;
 
 /// A single measured stage inside a capture call.
@@ -18,6 +20,7 @@ pub struct StageTiming {
 }
 
 struct StageRecorder {
+    #[cfg(any(windows, test))]
     last_mark: Instant,
     timings: Vec<StageTiming>,
 }
@@ -33,10 +36,12 @@ thread_local! {
 /// Dropping the scope without calling [`StageScope::finish`] discards the
 /// entries and uninstalls the recorder, so early error returns and unwinds
 /// cannot leak recorder state into later captures on the same thread.
+#[cfg(any(windows, test))]
 pub(crate) struct StageScope {
     installed: bool,
 }
 
+#[cfg(any(windows, test))]
 impl StageScope {
     /// Install a recorder for one capture call when `enabled` is `true`.
     pub(crate) fn enter(enabled: bool) -> Self {
@@ -76,6 +81,7 @@ impl StageScope {
     }
 }
 
+#[cfg(any(windows, test))]
 impl Drop for StageScope {
     fn drop(&mut self) {
         self.take_timings();
@@ -83,6 +89,7 @@ impl Drop for StageScope {
 }
 
 /// Attach the scope's recorded entries to a frame's metadata.
+#[cfg(windows)]
 pub(crate) fn attach_stage_timings(frame: &mut Frame, scope: StageScope) {
     frame.metadata.stage_timings = scope.finish();
 }
@@ -93,6 +100,7 @@ pub(crate) fn stage_recording() -> bool {
 }
 
 /// Close the span from the previous mark (or scope entry) until now.
+#[cfg(any(windows, test))]
 pub(crate) fn stage_mark(name: &'static str) {
     STAGE_RECORDER.with_borrow_mut(|slot| {
         let Some(recorder) = slot.as_mut() else {

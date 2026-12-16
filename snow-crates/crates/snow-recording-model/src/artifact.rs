@@ -2,8 +2,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
-use crate::read_recording_bundle_footer;
 use crate::shared::{IntermediateRecordingProfile, VideoEncodeConfig};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -79,52 +77,4 @@ pub struct SessionManifest {
     pub capture_origin_y: i32,
     pub audio_tracks: Vec<AudioTrackManifest>,
     pub pause_intervals: Vec<PauseInterval>,
-}
-
-#[derive(Clone, Debug)]
-pub struct LocalRecordingPaths {
-    pub temp_dir: PathBuf,
-    pub video_intermediate_path: PathBuf,
-    pub video_index_path: PathBuf,
-    pub mouse_path: PathBuf,
-}
-
-#[derive(Clone, Debug)]
-pub struct RecordingArtifact {
-    pub session_id: String,
-    pub output_dir: PathBuf,
-    pub local_paths: LocalRecordingPaths,
-    pub bundle_path: PathBuf,
-    pub audio_tracks: Vec<AudioTrackManifest>,
-}
-
-impl RecordingArtifact {
-    /// Open a self-contained bundle in version 2, 3, or 4. FFmpeg reads its video payload
-    /// directly; auxiliary assets are resolved from the checked footer.
-    pub fn open(bundle_path: PathBuf) -> Result<Self> {
-        let footer = read_recording_bundle_footer(&bundle_path)?;
-        Ok(Self {
-            session_id: footer.manifest.session_id,
-            output_dir: bundle_path
-                .parent()
-                .unwrap_or(std::path::Path::new("."))
-                .to_path_buf(),
-            local_paths: LocalRecordingPaths {
-                temp_dir: PathBuf::new(),
-                video_intermediate_path: bundle_path.clone(),
-                video_index_path: PathBuf::new(),
-                mouse_path: PathBuf::new(),
-            },
-            bundle_path,
-            audio_tracks: footer.manifest.audio_tracks,
-        })
-    }
-
-    pub fn load_manifest(&self) -> Result<SessionManifest> {
-        self.read_embedded_manifest()
-    }
-
-    pub fn read_embedded_manifest(&self) -> Result<SessionManifest> {
-        Ok(read_recording_bundle_footer(&self.bundle_path)?.manifest)
-    }
 }

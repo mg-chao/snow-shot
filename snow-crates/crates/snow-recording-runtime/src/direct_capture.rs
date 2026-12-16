@@ -194,14 +194,15 @@ impl DirectCapture {
         include_cursor: bool,
         #[cfg(windows)] deadline: FirstFrameDeadline,
     ) -> Result<Self> {
-        let system = crate::capture_policy::recording_capture_system(
-            crate::capture_policy::RecordingCapturePath::Direct,
-            config.capture_backend,
-        )?;
-        let session = system.open_session(
-            resolve_capture_target(&RecordingTarget::Region(config.region))?,
-            capture_options(config),
-        )?;
+        let system = crate::capture_policy::recording_capture_system(config.capture_backend)?;
+        let region = config.region;
+        let target = snow_capture::CaptureTarget::Region(snow_capture::CaptureRegion::new(
+            region.x,
+            region.y,
+            region.width,
+            region.height,
+        )?);
+        let session = system.open_session(target, capture_options(config))?;
         let stream = stream_config(config, include_cursor);
         #[cfg(windows)]
         return Ok(Self::Cpu(CaptureStream::spawn_with_deadline(

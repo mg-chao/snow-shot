@@ -68,9 +68,6 @@ mod perf_ffi_tests {
     }
 }
 const DEFAULT_MAX_OUTPUT_PIXELS: u64 = 3_840 * 2_160 * 512;
-const DEFAULT_MIN_OVERLAP_ROWS: u32 = 48;
-const DEFAULT_MIN_OVERLAP_RATIO: f32 = 0.15;
-const DEFAULT_ACCEPTED_HISTORY_CAPACITY: usize = 4;
 
 #[derive(Clone, Copy)]
 struct FrameDimensions {
@@ -285,133 +282,35 @@ impl StitchImageSnapshot {
             })
     }
 
-    fn slice_rows(&self, top: u32, bottom: u32) -> Result<Self, StitchError> {
-        if top >= bottom || bottom > self.height() {
-            return Err(StitchError::InvalidFrame {
-                message: format!(
-                    "row range {top}..{bottom} is outside snapshot height {}",
-                    self.height()
-                ),
-            });
-        }
-        Ok(Self {
-            canvas: self.canvas.slice_rows(top, bottom)?,
-        })
-    }
-
-    fn slice_axis(&self, start: u32, end: u32) -> Result<Self, StitchError> {
-        Ok(Self {
-            canvas: self.canvas.slice_axis(start, end)?,
-        })
-    }
-
     fn materialize(&self) -> Result<RgbaImage, StitchError> {
         Ok(RgbaImage {
             frame: self.canvas.materialize()?,
         })
     }
-
-    fn render_scaled(&self, width: u32, height: u32) -> Result<RgbaImage, StitchError> {
-        Ok(RgbaImage {
-            frame: self.canvas.render_scaled(width, height)?,
-        })
-    }
-}
-
-#[derive(Clone)]
-struct StitchConfig {
-    axis: StitchAxis,
-    max_output_pixels: u64,
-    min_overlap_rows: u32,
-    min_overlap_ratio: f32,
-    accepted_history_capacity: usize,
-}
-
-impl Default for StitchConfig {
-    fn default() -> Self {
-        Self {
-            axis: StitchAxis::Vertical,
-            max_output_pixels: DEFAULT_MAX_OUTPUT_PIXELS,
-            min_overlap_rows: DEFAULT_MIN_OVERLAP_ROWS,
-            min_overlap_ratio: DEFAULT_MIN_OVERLAP_RATIO,
-            accepted_history_capacity: DEFAULT_ACCEPTED_HISTORY_CAPACITY,
-        }
-    }
-}
-
-impl StitchConfig {
-    fn validate(&self) -> Result<(), StitchError> {
-        if self.max_output_pixels == 0 {
-            return Err(StitchError::InvalidOptions {
-                message: "output pixel limit must be greater than zero".to_owned(),
-            });
-        }
-        if self.min_overlap_rows == 0
-            || !(0.0..=0.5).contains(&self.min_overlap_ratio)
-            || !(1..=8).contains(&self.accepted_history_capacity)
-        {
-            return Err(StitchError::InvalidOptions {
-                message: "invalid compatibility stitching configuration".to_owned(),
-            });
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-enum FrameEvent {
-    Initial,
-    ExtendedTop,
-    ExtendedBottom,
-    ExtendedLeft,
-    ExtendedRight,
-    Covered,
-    Duplicate,
-    Unmatched,
-}
-
-#[derive(Clone, Copy)]
-enum UnmatchedReason {
-    InsufficientOverlap,
-    LowInformation,
-    Ambiguous,
-    ConflictingReferences,
-    VerificationFailed,
-}
-
-#[derive(Clone, Copy, Default)]
-struct MatchMetrics {
-    score: f32,
-    second_score: f32,
-    content_coverage: f32,
-    inlier_ratio: f32,
-    feature_support: u32,
-    reference_count: u32,
-}
-
-#[derive(Clone, Copy)]
-struct FrameOutcome {
-    event: FrameEvent,
-    matched_reference_offset: Option<i32>,
-    unmatched_reason: Option<UnmatchedReason>,
-    metrics: MatchMetrics,
-    added_extent: u32,
-    output_dimensions: FrameDimensions,
-    viewport_start: u32,
-    delta_start: u32,
-    delta_extent: u32,
 }
 
 struct StitchSession {
-    config: StitchConfig,
+    axis: StitchAxis,
     stitcher: Stitcher,
     execution: execution::Execution,
 }
 
 impl StitchSession {
-    fn new(config: StitchConfig) -> Result<Self, StitchError> {
-        config.validate()?;
-        let axis = config.axis;
+    fn new(config: &SnowStitchConfig) -> Result<Self, StitchError> {
+        let axis = match config.axis {
+            value if value == SnowStitchAxis::Vertical as u32 => StitchAxis::Vertical,
+            value if value == SnowStitchAxis::Horizontal as u32 => StitchAxis::Horizontal,
+            value => {
+                return Err(StitchError::InvalidOptions {
+                    message: format!("unknown SnowStitchAxis value {value}"),
+                });
+            }
+        };
+        if config.max_output_pixels == 0 {
+            return Err(StitchError::InvalidOptions {
+                message: "output pixel limit must be greater than zero".to_owned(),
+            });
+        }
         Ok(Self {
             stitcher: Stitcher::new_with_pixel_limit(
                 StitchOptions {
@@ -420,7 +319,7 @@ impl StitchSession {
                 },
                 config.max_output_pixels,
             )?,
-            config,
+            axis,
             execution: execution::Execution::default(),
         })
     }
@@ -432,7 +331,7 @@ impl StitchSession {
     fn push_owned_frame(
         &mut self,
         frame: Result<Frame, StitchError>,
-    ) -> Result<FrameOutcome, StitchError> {
+    ) -> Result<(SnowStitchFrameOutcome, u32), StitchError> {
         let frame = frame?;
         let initial = self.stitcher.input_count() == 0;
         // The seed frame only initializes the canvas. Start workers when
@@ -447,74 +346,40 @@ impl StitchSession {
             .stitcher
             .image_dimensions()
             .expect("a successful push initializes the stitcher");
-        let output_extent = self.config.axis.primary_extent(width, height);
-        let dimensions = FrameDimensions { width, height };
         let Some(decision) = decision else {
-            return Ok(FrameOutcome {
-                event: FrameEvent::Initial,
-                matched_reference_offset: None,
-                unmatched_reason: None,
-                metrics: MatchMetrics::default(),
-                added_extent: output_extent,
-                output_dimensions: dimensions,
-                viewport_start: 0,
-                delta_start: 0,
-                delta_extent: output_extent,
-            });
+            let extent = self.axis.primary_extent(width, height);
+            let outcome = SnowStitchFrameOutcome {
+                event: SnowStitchFrameEvent::Initial,
+                unmatched_reason: SnowStitchUnmatchedReason::None,
+                metrics: SnowStitchMatchMetrics::default(),
+                added_rows: extent,
+                output_width: width,
+                output_height: height,
+                delta_top: 0,
+                delta_rows: extent,
+            };
+            return Ok((outcome, 0));
         };
-        frame_outcome(&decision, dimensions, self.config.axis)
-    }
-
-    fn copy_rows(&self, top: u32, rows: u32, destination: &mut [u8]) -> Result<(), StitchError> {
-        let (width, height) = self
-            .stitcher
-            .image_dimensions()
-            .ok_or(StitchError::EmptyInput)?;
-        let bottom = top.checked_add(rows).ok_or(StitchError::Arithmetic {
-            operation: "calculating copied row range",
+        let viewport_start = u32::try_from(decision.after.viewport_position).map_err(|_| {
+            StitchError::Arithmetic {
+                operation: "converting committed viewport position",
+            }
         })?;
-        if bottom > height {
-            return Err(StitchError::InvalidFrame {
-                message: "copied row range is outside the stitched image".to_owned(),
-            });
-        }
-        let row_bytes = width as usize * 4;
-        let expected = rows as usize * row_bytes;
-        if destination.len() != expected {
-            return Err(StitchError::InvalidFrame {
-                message: format!("row copy needs {expected} bytes, got {}", destination.len()),
-            });
-        }
-        self.stitcher.copy_rows(top, rows, destination)
+        Ok((
+            frame_outcome(&decision, width, height, self.axis),
+            viewport_start,
+        ))
     }
 
-    fn snapshot(&self, top: u32, bottom: u32) -> Result<StitchImageSnapshot, StitchError> {
+    fn snapshot(&self, start: u32, end: u32) -> Result<StitchImageSnapshot, StitchError> {
         Ok(StitchImageSnapshot {
-            canvas: self.stitcher.snapshot_axis(top, bottom)?,
-        })
-    }
-
-    fn materialize_rows(&self, top: u32, bottom: u32) -> Result<RgbaImage, StitchError> {
-        Ok(RgbaImage {
-            frame: self.stitcher.materialize_rows(top, bottom)?,
+            canvas: self.stitcher.snapshot_axis(start, end)?,
         })
     }
 
     fn materialize_axis(&self, start: u32, end: u32) -> Result<RgbaImage, StitchError> {
         Ok(RgbaImage {
             frame: self.stitcher.materialize_axis(start, end)?,
-        })
-    }
-
-    fn render_scaled_rows(
-        &self,
-        top: u32,
-        rows: u32,
-        width: u32,
-        height: u32,
-    ) -> Result<RgbaImage, StitchError> {
-        Ok(RgbaImage {
-            frame: self.stitcher.render_scaled_rows(top, rows, width, height)?,
         })
     }
 
@@ -535,20 +400,24 @@ impl StitchSession {
 
 fn frame_outcome(
     event: &StitchDecision,
-    dimensions: FrameDimensions,
+    width: u32,
+    height: u32,
     axis: StitchAxis,
-) -> Result<FrameOutcome, StitchError> {
+) -> SnowStitchFrameOutcome {
     let frame_event = match (axis, event.branch) {
-        (StitchAxis::Vertical, StitchBranch::Append) => FrameEvent::ExtendedBottom,
-        (StitchAxis::Vertical, StitchBranch::Prepend) => FrameEvent::ExtendedTop,
-        (StitchAxis::Horizontal, StitchBranch::Append) => FrameEvent::ExtendedRight,
-        (StitchAxis::Horizontal, StitchBranch::Prepend) => FrameEvent::ExtendedLeft,
-        (_, StitchBranch::Contained) => FrameEvent::Covered,
-        (_, StitchBranch::Skip) => FrameEvent::Duplicate,
-        (_, StitchBranch::NoMovement) => FrameEvent::Unmatched,
+        (StitchAxis::Vertical, StitchBranch::Append) => SnowStitchFrameEvent::ExtendedBottom,
+        (StitchAxis::Vertical, StitchBranch::Prepend) => SnowStitchFrameEvent::ExtendedTop,
+        (StitchAxis::Horizontal, StitchBranch::Append) => SnowStitchFrameEvent::ExtendedRight,
+        (StitchAxis::Horizontal, StitchBranch::Prepend) => SnowStitchFrameEvent::ExtendedLeft,
+        (_, StitchBranch::Contained) => SnowStitchFrameEvent::Covered,
+        (_, StitchBranch::Skip) => SnowStitchFrameEvent::Duplicate,
+        (_, StitchBranch::NoMovement) => SnowStitchFrameEvent::Unmatched,
     };
-    let unmatched_reason = (event.branch == StitchBranch::NoMovement)
-        .then(|| unmatched_reason(event.motion_diagnostics.as_ref()));
+    let unmatched_reason = if event.branch == StitchBranch::NoMovement {
+        unmatched_reason(event.motion_diagnostics.as_ref())
+    } else {
+        SnowStitchUnmatchedReason::None
+    };
     let metrics = event
         .motion_diagnostics
         .as_ref()
@@ -563,41 +432,39 @@ fn frame_outcome(
         StitchBranch::Prepend => 0,
         StitchBranch::Contained | StitchBranch::Skip | StitchBranch::NoMovement => 0,
     };
-    Ok(FrameOutcome {
+    SnowStitchFrameOutcome {
         event: frame_event,
-        matched_reference_offset: event.accepted_offset,
         unmatched_reason,
         metrics,
-        added_extent: event.growth,
-        output_dimensions: dimensions,
-        delta_start,
-        delta_extent: band,
-        viewport_start: u32::try_from(event.after.viewport_position).map_err(|_| {
-            StitchError::Arithmetic {
-                operation: "converting committed viewport position",
-            }
-        })?,
-    })
+        added_rows: event.growth,
+        output_width: width,
+        output_height: height,
+        delta_top: delta_start,
+        delta_rows: band,
+    }
 }
 
-fn unmatched_reason(diagnostics: Option<&MotionDiagnostics>) -> UnmatchedReason {
+fn unmatched_reason(diagnostics: Option<&MotionDiagnostics>) -> SnowStitchUnmatchedReason {
     match diagnostics.map(|diagnostics| diagnostics.stage) {
         Some(MotionStage::InputTooSmall | MotionStage::EmptyDescriptors) => {
-            UnmatchedReason::LowInformation
+            SnowStitchUnmatchedReason::LowInformation
         }
-        Some(MotionStage::NoMatches) => UnmatchedReason::InsufficientOverlap,
-        Some(MotionStage::NoCandidates) => UnmatchedReason::ConflictingReferences,
-        Some(MotionStage::LowConfidence) => UnmatchedReason::Ambiguous,
+        Some(MotionStage::NoMatches) => SnowStitchUnmatchedReason::InsufficientOverlap,
+        Some(MotionStage::NoCandidates) => SnowStitchUnmatchedReason::ConflictingReferences,
+        Some(MotionStage::LowConfidence) => SnowStitchUnmatchedReason::Ambiguous,
         Some(MotionStage::SceneCut | MotionStage::SelectedNoMotion) => {
-            UnmatchedReason::VerificationFailed
+            SnowStitchUnmatchedReason::VerificationFailed
         }
         Some(MotionStage::IdenticalInterior | MotionStage::Selected) | None => {
-            UnmatchedReason::VerificationFailed
+            SnowStitchUnmatchedReason::VerificationFailed
         }
     }
 }
 
-fn match_metrics(confidence: Option<f32>, diagnostics: &MotionDiagnostics) -> MatchMetrics {
+fn match_metrics(
+    confidence: Option<f32>,
+    diagnostics: &MotionDiagnostics,
+) -> SnowStitchMatchMetrics {
     let selected = diagnostics.selected_offset.and_then(|offset| {
         diagnostics
             .candidates
@@ -610,7 +477,7 @@ fn match_metrics(confidence: Option<f32>, diagnostics: &MotionDiagnostics) -> Ma
         .map(|candidate| candidate.score)
         .collect::<Vec<_>>();
     scores.sort_by(|left, right| right.total_cmp(left));
-    MatchMetrics {
+    SnowStitchMatchMetrics {
         score: confidence.unwrap_or_default(),
         second_score: scores.get(1).copied().unwrap_or_default(),
         content_coverage: selected.map_or(0.0, |candidate| candidate.spatial_coverage),
@@ -675,16 +542,22 @@ pub enum SnowStitchUnmatchedReason {
 #[derive(Clone, Copy)]
 pub struct SnowStitchConfig {
     struct_size: u32,
-    max_output_pixels: u64,
-    min_overlap_rows: u32,
-    min_overlap_ratio: f32,
-    accepted_history_capacity: u32,
     axis: u32,
-    reserved: [u32; 8],
+    max_output_pixels: u64,
+}
+
+impl Default for SnowStitchConfig {
+    fn default() -> Self {
+        Self {
+            struct_size: size_of::<Self>() as u32,
+            axis: SnowStitchAxis::Vertical as u32,
+            max_output_pixels: DEFAULT_MAX_OUTPUT_PIXELS,
+        }
+    }
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct SnowStitchMatchMetrics {
     score: f32,
     second_score: f32,
@@ -716,9 +589,6 @@ pub struct SnowStitchImageInfo {
 pub struct SnowStitchFrameOutcome {
     event: SnowStitchFrameEvent,
     unmatched_reason: SnowStitchUnmatchedReason,
-    matched_reference_offset_y: i32,
-    has_matched_reference_offset_y: u8,
-    reserved: [u8; 3],
     metrics: SnowStitchMatchMetrics,
     added_rows: u32,
     output_width: u32,
@@ -809,102 +679,6 @@ fn set_last_push_error(error: StitchError) {
 
 fn clear_last_error() {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = (CString::default(), SnowStitchErrorKind::Other));
-}
-
-fn ffi_config(config: StitchConfig) -> SnowStitchConfig {
-    SnowStitchConfig {
-        struct_size: size_of::<SnowStitchConfig>() as u32,
-        max_output_pixels: config.max_output_pixels,
-        min_overlap_rows: config.min_overlap_rows,
-        min_overlap_ratio: config.min_overlap_ratio,
-        accepted_history_capacity: config.accepted_history_capacity as u32,
-        axis: match config.axis {
-            StitchAxis::Vertical => SnowStitchAxis::Vertical as u32,
-            StitchAxis::Horizontal => SnowStitchAxis::Horizontal as u32,
-        },
-        reserved: [0; 8],
-    }
-}
-
-fn rust_config(config: &SnowStitchConfig) -> Result<StitchConfig, String> {
-    if config.struct_size < size_of::<SnowStitchConfig>() as u32 {
-        return Err(format!(
-            "SnowStitchConfig.struct_size is {}, expected at least {}",
-            config.struct_size,
-            size_of::<SnowStitchConfig>()
-        ));
-    }
-    let accepted_history_capacity = usize::try_from(config.accepted_history_capacity)
-        .map_err(|_| "accepted_history_capacity does not fit size_t".to_owned())?;
-    let axis = match config.axis {
-        value if value == SnowStitchAxis::Vertical as u32 => StitchAxis::Vertical,
-        value if value == SnowStitchAxis::Horizontal as u32 => StitchAxis::Horizontal,
-        value => return Err(format!("unknown SnowStitchAxis value {value}")),
-    };
-    let config = StitchConfig {
-        axis,
-        max_output_pixels: config.max_output_pixels,
-        min_overlap_rows: config.min_overlap_rows,
-        min_overlap_ratio: config.min_overlap_ratio,
-        accepted_history_capacity,
-    };
-    config.validate().map_err(|error| error.to_string())?;
-    Ok(config)
-}
-
-fn ffi_event(event: FrameEvent) -> SnowStitchFrameEvent {
-    match event {
-        FrameEvent::Initial => SnowStitchFrameEvent::Initial,
-        FrameEvent::ExtendedTop => SnowStitchFrameEvent::ExtendedTop,
-        FrameEvent::ExtendedBottom => SnowStitchFrameEvent::ExtendedBottom,
-        FrameEvent::ExtendedLeft => SnowStitchFrameEvent::ExtendedLeft,
-        FrameEvent::ExtendedRight => SnowStitchFrameEvent::ExtendedRight,
-        FrameEvent::Covered => SnowStitchFrameEvent::Covered,
-        FrameEvent::Duplicate => SnowStitchFrameEvent::Duplicate,
-        FrameEvent::Unmatched => SnowStitchFrameEvent::Unmatched,
-    }
-}
-
-fn ffi_unmatched_reason(reason: Option<UnmatchedReason>) -> SnowStitchUnmatchedReason {
-    match reason {
-        None => SnowStitchUnmatchedReason::None,
-        Some(UnmatchedReason::InsufficientOverlap) => {
-            SnowStitchUnmatchedReason::InsufficientOverlap
-        }
-        Some(UnmatchedReason::LowInformation) => SnowStitchUnmatchedReason::LowInformation,
-        Some(UnmatchedReason::Ambiguous) => SnowStitchUnmatchedReason::Ambiguous,
-        Some(UnmatchedReason::ConflictingReferences) => {
-            SnowStitchUnmatchedReason::ConflictingReferences
-        }
-        Some(UnmatchedReason::VerificationFailed) => SnowStitchUnmatchedReason::VerificationFailed,
-    }
-}
-
-fn ffi_metrics(metrics: MatchMetrics) -> SnowStitchMatchMetrics {
-    SnowStitchMatchMetrics {
-        score: metrics.score,
-        second_score: metrics.second_score,
-        content_coverage: metrics.content_coverage,
-        inlier_ratio: metrics.inlier_ratio,
-        feature_support: metrics.feature_support,
-        reference_count: metrics.reference_count,
-    }
-}
-
-fn ffi_outcome(outcome: FrameOutcome) -> SnowStitchFrameOutcome {
-    SnowStitchFrameOutcome {
-        event: ffi_event(outcome.event),
-        unmatched_reason: ffi_unmatched_reason(outcome.unmatched_reason),
-        matched_reference_offset_y: outcome.matched_reference_offset.unwrap_or_default(),
-        has_matched_reference_offset_y: u8::from(outcome.matched_reference_offset.is_some()),
-        reserved: [0; 3],
-        metrics: ffi_metrics(outcome.metrics),
-        added_rows: outcome.added_extent,
-        output_width: outcome.output_dimensions.width,
-        output_height: outcome.output_dimensions.height,
-        delta_top: outcome.delta_start,
-        delta_rows: outcome.delta_extent,
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -1037,25 +811,25 @@ pub unsafe extern "C" fn snow_stitch_config_default(out_config: *mut SnowStitchC
         set_last_error("stitch config is null");
         return 0;
     }
-    unsafe { *out_config = ffi_config(StitchConfig::default()) };
+    unsafe { *out_config = SnowStitchConfig::default() };
     clear_last_error();
     1
 }
 
 #[unsafe(no_mangle)]
 /// # Safety
-/// `config` must point to a readable `SnowStitchConfig` whose
-/// `struct_size` covers the current structure.
+/// `config` must be null or start with a readable size field. A matching size
+/// requires an initialized `SnowStitchConfig` for the duration of the call.
 pub unsafe extern "C" fn snow_stitch_session_create(
     config: *const SnowStitchConfig,
 ) -> *mut SnowStitchSessionImpl {
-    let Some(config) = (unsafe { config.as_ref() }) else {
-        set_last_error("stitch config is null");
+    if config.is_null()
+        || unsafe { config.cast::<u32>().read() } != size_of::<SnowStitchConfig>() as u32
+    {
+        set_last_error("missing or incorrectly sized stitch config");
         return ptr::null_mut();
-    };
-    let result = rust_config(config)
-        .and_then(|config| StitchSession::new(config).map_err(|error| error.to_string()));
-    match result {
+    }
+    match StitchSession::new(unsafe { &*config }) {
         Ok(session) => {
             clear_last_error();
             Box::into_raw(Box::new(SnowStitchSessionImpl { session }))
@@ -1121,8 +895,8 @@ pub unsafe extern "C" fn snow_stitch_session_push_owned(
     };
 
     match session.session.push_owned_frame(buffer.freeze()) {
-        Ok(outcome) => {
-            unsafe { *out_outcome = ffi_outcome(outcome) };
+        Ok((outcome, _)) => {
+            unsafe { *out_outcome = outcome };
             clear_last_error();
             1
         }
@@ -1211,11 +985,11 @@ pub unsafe extern "C" fn snow_stitch_session_push_external_rgba_with_viewport(
     let frame = Frame::from_shared_buffer(width, height, PixelFormat::Rgba8, pixels);
     preparation.finish();
     match session.session.push_owned_frame(frame) {
-        Ok(outcome) => {
+        Ok((outcome, viewport_start)) => {
             unsafe {
-                *out_outcome = ffi_outcome(outcome);
+                *out_outcome = outcome;
                 if !out_viewport_start.is_null() {
-                    *out_viewport_start = outcome.viewport_start;
+                    *out_viewport_start = viewport_start;
                 }
             }
             clear_last_error();
@@ -1226,53 +1000,6 @@ pub unsafe extern "C" fn snow_stitch_session_push_external_rgba_with_viewport(
             0
         }
     }
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-/// `session` must remain live and unmodified during the call. `destination`
-/// must be writable for exactly `destination_len` bytes.
-pub unsafe extern "C" fn snow_stitch_session_copy_rows(
-    session: *const SnowStitchSessionImpl,
-    top: u32,
-    rows: u32,
-    destination: *mut u8,
-    destination_len: usize,
-) -> u8 {
-    if destination.is_null() {
-        set_last_error("row destination is null");
-        return 0;
-    }
-    let Some(session) = (unsafe { session.as_ref() }) else {
-        set_last_error("stitch session is null");
-        return 0;
-    };
-    let bytes = unsafe { slice::from_raw_parts_mut(destination, destination_len) };
-    match session.session.copy_rows(top, rows, bytes) {
-        Ok(()) => {
-            clear_last_error();
-            1
-        }
-        Err(error) => {
-            set_last_error(error);
-            0
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-/// `session` must remain live and unmodified during the call.
-pub unsafe extern "C" fn snow_stitch_session_materialize_rows(
-    session: *const SnowStitchSessionImpl,
-    top: u32,
-    bottom: u32,
-) -> *mut SnowStitchOwnedImageImpl {
-    let Some(session) = (unsafe { session.as_ref() }) else {
-        set_last_error("stitch session is null");
-        return ptr::null_mut();
-    };
-    owned_image(session.session.materialize_rows(top, bottom))
 }
 
 #[unsafe(no_mangle)]
@@ -1288,23 +1015,6 @@ pub unsafe extern "C" fn snow_stitch_session_materialize_axis(
         return ptr::null_mut();
     };
     owned_image(session.session.materialize_axis(start, end))
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-/// `session` must remain live and unmodified during the call.
-pub unsafe extern "C" fn snow_stitch_session_render_scaled_rows(
-    session: *const SnowStitchSessionImpl,
-    top: u32,
-    rows: u32,
-    width: u32,
-    height: u32,
-) -> *mut SnowStitchOwnedImageImpl {
-    let Some(session) = (unsafe { session.as_ref() }) else {
-        set_last_error("stitch session is null");
-        return ptr::null_mut();
-    };
-    owned_image(session.session.render_scaled_rows(top, rows, width, height))
 }
 
 #[unsafe(no_mangle)]
@@ -1326,30 +1036,6 @@ pub unsafe extern "C" fn snow_stitch_session_render_scaled_axis(
             .session
             .render_scaled_axis(start, span, width, height),
     )
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-/// `session` must remain live and unmodified for the duration of the call.
-pub unsafe extern "C" fn snow_stitch_session_snapshot(
-    session: *const SnowStitchSessionImpl,
-    trim_top: u32,
-    trim_bottom: u32,
-) -> *mut SnowStitchSnapshotImpl {
-    let Some(session) = (unsafe { session.as_ref() }) else {
-        set_last_error("stitch session is null");
-        return ptr::null_mut();
-    };
-    match session.session.snapshot(trim_top, trim_bottom) {
-        Ok(snapshot) => {
-            clear_last_error();
-            Box::into_raw(Box::new(SnowStitchSnapshotImpl { snapshot }))
-        }
-        Err(error) => {
-            set_last_error(error);
-            ptr::null_mut()
-        }
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -1452,54 +1138,6 @@ pub unsafe extern "C" fn snow_stitch_snapshot_copy_rows(
     }
 }
 
-#[unsafe(no_mangle)]
-/// # Safety
-/// `snapshot` must remain live and unmodified for the duration of the call.
-pub unsafe extern "C" fn snow_stitch_snapshot_slice_rows(
-    snapshot: *const SnowStitchSnapshotImpl,
-    top: u32,
-    bottom: u32,
-) -> *mut SnowStitchSnapshotImpl {
-    let Some(snapshot) = (unsafe { snapshot.as_ref() }) else {
-        set_last_error("stitch snapshot is null");
-        return ptr::null_mut();
-    };
-    match snapshot.snapshot.slice_rows(top, bottom) {
-        Ok(snapshot) => {
-            clear_last_error();
-            Box::into_raw(Box::new(SnowStitchSnapshotImpl { snapshot }))
-        }
-        Err(error) => {
-            set_last_error(error);
-            ptr::null_mut()
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-/// `snapshot` must remain live and unmodified for the duration of the call.
-pub unsafe extern "C" fn snow_stitch_snapshot_slice_axis(
-    snapshot: *const SnowStitchSnapshotImpl,
-    start: u32,
-    end: u32,
-) -> *mut SnowStitchSnapshotImpl {
-    let Some(snapshot) = (unsafe { snapshot.as_ref() }) else {
-        set_last_error("stitch snapshot is null");
-        return ptr::null_mut();
-    };
-    match snapshot.snapshot.slice_axis(start, end) {
-        Ok(snapshot) => {
-            clear_last_error();
-            Box::into_raw(Box::new(SnowStitchSnapshotImpl { snapshot }))
-        }
-        Err(error) => {
-            set_last_error(error);
-            ptr::null_mut()
-        }
-    }
-}
-
 fn owned_image(image: Result<RgbaImage, impl ToString>) -> *mut SnowStitchOwnedImageImpl {
     match image {
         Ok(image) => {
@@ -1524,21 +1162,6 @@ pub unsafe extern "C" fn snow_stitch_snapshot_materialize(
         return ptr::null_mut();
     };
     owned_image(snapshot.snapshot.materialize())
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-/// `snapshot` must remain live and unmodified for the duration of the call.
-pub unsafe extern "C" fn snow_stitch_snapshot_render_scaled(
-    snapshot: *const SnowStitchSnapshotImpl,
-    width: u32,
-    height: u32,
-) -> *mut SnowStitchOwnedImageImpl {
-    let Some(snapshot) = (unsafe { snapshot.as_ref() }) else {
-        set_last_error("stitch snapshot is null");
-        return ptr::null_mut();
-    };
-    owned_image(snapshot.snapshot.render_scaled(width, height))
 }
 
 #[unsafe(no_mangle)]
@@ -1609,9 +1232,9 @@ mod tests {
         };
         assert!(matches!(
             unmatched_reason(Some(&diagnostics)),
-            UnmatchedReason::VerificationFailed
+            SnowStitchUnmatchedReason::VerificationFailed
         ));
-        let metrics = ffi_metrics(match_metrics(Some(0.25), &diagnostics));
+        let metrics = match_metrics(Some(0.25), &diagnostics);
         assert_eq!(metrics.score, 0.25);
     }
 
@@ -1628,31 +1251,34 @@ mod tests {
     #[test]
     fn default_limits_allow_tall_and_wide_results_beyond_the_old_axis_limit() {
         for (axis, width, height) in [
-            (StitchAxis::Vertical, 5, 70_901),
-            (StitchAxis::Horizontal, 70_901, 5),
+            (SnowStitchAxis::Vertical, 5, 70_901),
+            (SnowStitchAxis::Horizontal, 70_901, 5),
         ] {
-            let config = StitchConfig {
-                axis,
-                ..StitchConfig::default()
+            let config = SnowStitchConfig {
+                axis: axis as u32,
+                ..SnowStitchConfig::default()
             };
             assert_eq!(config.max_output_pixels, 4_246_732_800);
-            let mut session = StitchSession::new(config).unwrap();
+            let mut session = StitchSession::new(&config).unwrap();
             let frame = Frame::new(
                 width,
                 height,
                 PixelFormat::Rgba8,
                 vec![0x5a; (width * height * 4) as usize],
             );
-            let outcome = session.push_owned_frame(frame).unwrap();
-            assert_eq!(outcome.output_dimensions.width, width);
-            assert_eq!(outcome.output_dimensions.height, height);
+            let (outcome, viewport_start) = session.push_owned_frame(frame).unwrap();
+            assert_eq!(viewport_start, 0);
+            assert_eq!(outcome.output_width, width);
+            assert_eq!(outcome.output_height, height);
         }
     }
 
     #[test]
     fn oversized_external_frame_reports_typed_error() {
-        let mut config = ffi_config(StitchConfig::default());
-        config.max_output_pixels = 24;
+        let config = SnowStitchConfig {
+            max_output_pixels: 24,
+            ..Default::default()
+        };
         let session = unsafe { snow_stitch_session_create(&config) };
         let released = Arc::new(AtomicUsize::new(0));
         let (bytes, context) = external_test_pixels(&released);
@@ -1695,11 +1321,12 @@ mod tests {
 
     #[test]
     fn external_frame_retains_pixels_until_reset_and_snapshot_outlives_input() {
-        let mut config = StitchConfig::default();
-        for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
-            config.axis = axis;
-            let ffi_config = ffi_config(config.clone());
-            let session = unsafe { snow_stitch_session_create(&ffi_config) };
+        for axis in [SnowStitchAxis::Vertical, SnowStitchAxis::Horizontal] {
+            let config = SnowStitchConfig {
+                axis: axis as u32,
+                ..Default::default()
+            };
+            let session = unsafe { snow_stitch_session_create(&config) };
             let released = Arc::new(AtomicUsize::new(0));
             let (bytes, context) = external_test_pixels(&released);
             let mut viewport = u32::MAX;
@@ -1763,7 +1390,7 @@ mod tests {
 
     #[test]
     fn external_frame_failure_releases_context_exactly_once() {
-        let config = ffi_config(StitchConfig::default());
+        let config = SnowStitchConfig::default();
         let session = unsafe { snow_stitch_session_create(&config) };
         let released = Arc::new(AtomicUsize::new(0));
         for case in 0..6 {
@@ -1810,17 +1437,22 @@ mod tests {
     }
 
     #[test]
-    fn config_is_sized_and_rejects_truncated_callers() {
-        let mut config = ffi_config(StitchConfig::default());
-        assert_eq!(config.struct_size as usize, size_of::<SnowStitchConfig>());
-        config.struct_size -= 1;
-        let session = unsafe { snow_stitch_session_create(&config) };
-        assert!(session.is_null());
+    fn config_rejects_wrong_sizes_before_reading_fields_and_rejects_zero_limit() {
+        assert!(unsafe { snow_stitch_session_create(ptr::null()) }.is_null());
+        let size = size_of::<SnowStitchConfig>() as u32;
+        for bad_size in [4, size - 1, size + 1] {
+            assert!(unsafe { snow_stitch_session_create((&raw const bad_size).cast()) }.is_null());
+        }
+        let config = SnowStitchConfig {
+            max_output_pixels: 0,
+            ..Default::default()
+        };
+        assert!(unsafe { snow_stitch_session_create(&config) }.is_null());
     }
 
     #[test]
     fn config_defaults_vertical_and_rejects_unknown_axis() {
-        let mut config = ffi_config(StitchConfig::default());
+        let mut config = SnowStitchConfig::default();
         assert_eq!(config.axis, SnowStitchAxis::Vertical as u32);
         config.axis = 99;
         let session = unsafe { snow_stitch_session_create(&config) };
@@ -1830,7 +1462,7 @@ mod tests {
     #[test]
     fn owned_frame_is_consumed_and_snapshot_survives_session() {
         let pool = snow_stitch_frame_pool_create(5, 5, 2);
-        let config = ffi_config(StitchConfig::default());
+        let config = SnowStitchConfig::default();
         let session = unsafe { snow_stitch_session_create(&config) };
         assert!(!pool.is_null() && !session.is_null());
         let mut frame = unsafe { snow_stitch_frame_pool_acquire(pool) };
@@ -1849,10 +1481,7 @@ mod tests {
         let mut outcome = SnowStitchFrameOutcome {
             event: SnowStitchFrameEvent::Unmatched,
             unmatched_reason: SnowStitchUnmatchedReason::None,
-            matched_reference_offset_y: 0,
-            has_matched_reference_offset_y: 0,
-            reserved: [0; 3],
-            metrics: ffi_metrics(MatchMetrics::default()),
+            metrics: SnowStitchMatchMetrics::default(),
             added_rows: 0,
             output_width: 0,
             output_height: 0,
@@ -1864,11 +1493,12 @@ mod tests {
             1
         );
         assert!(frame.is_null());
-        let snapshot = unsafe { snow_stitch_session_snapshot(session, 0, 5) };
+        let snapshot = unsafe { snow_stitch_session_snapshot_axis(session, 0, 5) };
         assert!(!snapshot.is_null());
-        let slice = unsafe { snow_stitch_snapshot_slice_rows(snapshot, 0, 1) };
+        let slice = unsafe { snow_stitch_session_snapshot_axis(session, 0, 1) };
         assert!(!slice.is_null());
-        assert!(unsafe { snow_stitch_snapshot_slice_rows(snapshot, 1, 1) }.is_null());
+        assert!(unsafe { snow_stitch_session_snapshot_axis(session, 1, 1) }.is_null());
+        let scaled = unsafe { snow_stitch_session_render_scaled_axis(session, 0, 1, 1, 3) };
         unsafe { snow_stitch_session_destroy(session) };
         let mut copied = [0_u8; 24];
         assert_eq!(
@@ -1888,7 +1518,6 @@ mod tests {
         assert!(copied[20..].iter().all(|byte| *byte == 0));
         let image = unsafe { snow_stitch_snapshot_materialize(snapshot) };
         assert!(!image.is_null());
-        let scaled = unsafe { snow_stitch_snapshot_render_scaled(slice, 1, 3) };
         assert!(!scaled.is_null());
         let mut scaled_info = SnowStitchImageInfo {
             width: 0,

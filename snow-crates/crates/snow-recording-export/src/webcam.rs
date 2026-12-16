@@ -87,13 +87,12 @@ impl WebcamReplay {
             video,
             index,
             timeline,
-            false,
             (coded, coded),
             (side, side),
             cancel,
             1,
         )?;
-        decoder.recorded_sdr_colors()?;
+        decoder.use_camera_colors();
         Ok(decoder)
     }
     pub fn style(&self) -> WebcamStyle {

@@ -8,17 +8,20 @@ fn main() {
     use snow_recording_export::{ExportExecutionMode, VideoCodec};
     use snow_recording_runtime::macos::{NativeRecordingConfig, NativeRecordingSession};
     use std::time::{Duration, Instant};
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let path = args
-        .first()
-        .expect("usage: macos_record OUTPUT.mp4 [hdr] [system-audio] [separate] [effects] [pause] [editable] [microphone] [software|preferred]")
-        .clone();
+    let mut arguments = std::env::args().skip(1);
+    let path = arguments
+        .next()
+        .expect("usage: macos_record OUTPUT.mp4 [hevc] [system-audio] [separate] [effects] [pause] [microphone] [software|preferred]");
+    let args: Vec<_> = arguments.collect();
     let worker = std::thread::spawn(
         move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let mut capture = DesktopConfig::new(DesktopTarget::PrimaryDisplay);
-            let hdr = args.iter().any(|arg| arg == "hdr");
-            if hdr {
-                capture.dynamic_range = snow_media::DynamicRange::Hdr;
+            for arg in &args {
+                match arg.as_str() {
+                    "hevc" | "system-audio" | "separate" | "effects" | "pause" | "microphone"
+                    | "software" | "preferred" => {}
+                    _ => return Err(format!("Unknown recording option: {arg}").into()),
+                }
             }
             if args.iter().any(|arg| arg == "separate") {
                 capture.cursor = snow_media::CursorMode::Separate;
@@ -49,7 +52,7 @@ fn main() {
                 output: snow_media::geometry::PixelSize::new(1280, 720)?,
                 output_path: path.into(),
                 fps: 30,
-                codec: if hdr {
+                codec: if args.iter().any(|arg| arg == "hevc") {
                     VideoCodec::H265
                 } else {
                     VideoCodec::H264
@@ -63,13 +66,7 @@ fn main() {
                 },
                 audio,
             };
-            let mut recording = if args.iter().any(|arg| arg == "editable") {
-                Session::Editable(Box::new(
-                    snow_recording_runtime::macos::NativeEditableSession::start(config)?,
-                ))
-            } else {
-                Session::Direct(Box::new(NativeRecordingSession::start(config)?))
-            };
+            let mut recording = NativeRecordingSession::start(config)?;
             let begin = Instant::now();
             let mut paused = false;
             let mut resumed = false;
@@ -105,49 +102,5 @@ fn main() {
     if let Err(error) = worker.join().expect("recording worker panicked") {
         eprintln!("{error}");
         std::process::exit(1);
-    }
-}
-
-#[cfg(target_os = "macos")]
-enum Session {
-    Direct(Box<snow_recording_runtime::macos::NativeRecordingSession>),
-    Editable(Box<snow_recording_runtime::macos::NativeEditableSession>),
-}
-#[cfg(target_os = "macos")]
-impl Session {
-    fn step(
-        &mut self,
-        timeout: std::time::Duration,
-    ) -> Result<
-        snow_recording_runtime::macos::NativeRecordingEvent,
-        snow_recording_runtime::ScreenRecorderError,
-    > {
-        match self {
-            Self::Direct(s) => s.step(timeout),
-            Self::Editable(s) => s.step(timeout),
-        }
-    }
-    fn pause(&mut self) {
-        match self {
-            Self::Direct(s) => s.pause(),
-            Self::Editable(s) => s.pause(),
-        }
-    }
-    fn resume(&mut self) {
-        match self {
-            Self::Direct(s) => s.resume(),
-            Self::Editable(s) => s.resume(),
-        }
-    }
-    fn finish(
-        self,
-    ) -> Result<
-        snow_recording_runtime::macos::NativeRecordingReport,
-        snow_recording_runtime::ScreenRecorderError,
-    > {
-        match self {
-            Self::Direct(s) => s.finish(),
-            Self::Editable(s) => s.finish().map(|r| r.recording),
-        }
     }
 }

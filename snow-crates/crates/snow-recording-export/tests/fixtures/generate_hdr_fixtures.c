@@ -99,11 +99,10 @@ static void generate(const char* path, int frames, int step) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        fprintf(stderr, "Usage: generate_hdr_fixtures two-frame.mp4 sparse.mp4\n");
+    if (argc != 2) {
+        fprintf(stderr, "Usage: generate_hdr_fixtures sparse.mp4\n");
         return 1;
     }
-    generate(argv[1], 2, 15);
-    generate(argv[2], 3, 30);
+    generate(argv[1], 3, 30);
     return 0;
 }

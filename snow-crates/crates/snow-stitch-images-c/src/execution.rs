@@ -204,10 +204,10 @@ mod tests {
             return;
         }
 
-        let mut session = StitchSession::new(StitchConfig::default()).unwrap();
+        let mut session = StitchSession::new(&SnowStitchConfig::default()).unwrap();
         let frame = Frame::new(1024, 256, PixelFormat::Rgba8, vec![0; 1024 * 256 * 4]);
-        let outcome = session.push_owned_frame(frame).unwrap();
-        assert!(matches!(outcome.event, FrameEvent::Initial));
+        let (outcome, _) = session.push_owned_frame(frame).unwrap();
+        assert!(matches!(outcome.event, SnowStitchFrameEvent::Initial));
         assert!(session.execution.pool.get().is_none());
         rayon::ThreadPoolBuilder::new()
             .num_threads(1)
@@ -259,7 +259,7 @@ mod tests {
         }
 
         let frame_pool = snow_stitch_frame_pool_create(5, 5, 1);
-        let config = ffi_config(StitchConfig::default());
+        let config = SnowStitchConfig::default();
         let session = unsafe { snow_stitch_session_create(&config) };
         assert!(!session.is_null() && !frame_pool.is_null());
         assert_eq!(unsafe { snow_stitch_session_reset(session) }, 1);
@@ -337,7 +337,7 @@ mod tests {
         #[cfg(feature = "perf-instrumentation")]
         snow_stitch_images::perf::reset();
         let frame_pool = snow_stitch_frame_pool_create(5, 5, 1);
-        let config = ffi_config(StitchConfig::default());
+        let config = SnowStitchConfig::default();
         let session = unsafe { snow_stitch_session_create(&config) };
         assert!(!frame_pool.is_null() && !session.is_null());
         let mut frame = unsafe { snow_stitch_frame_pool_acquire(frame_pool) };
@@ -365,7 +365,7 @@ mod tests {
             *released.lock().unwrap(),
             [(QOS_CLASS_DEFAULT, true), (QOS_CLASS_DEFAULT, true)]
         );
-        let snapshot = unsafe { snow_stitch_session_snapshot(session, 0, 5) };
+        let snapshot = unsafe { snow_stitch_session_snapshot_axis(session, 0, 5) };
         assert!(!snapshot.is_null());
         assert_eq!(unsafe { snow_stitch_session_reset(session) }, 1);
         assert_eq!(released.lock().unwrap().last(), Some(&(caller_qos, false)));

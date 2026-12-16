@@ -6,9 +6,6 @@ license.workspace = true
 build = "build.rs"
 
 [features]
-default = ["hdr-encoding"]
-# Snow Shot captures SDR on both platforms. Standalone builds retain HDR output.
-hdr-encoding = []
 bench-timing = []
 bench-experiments = []
 

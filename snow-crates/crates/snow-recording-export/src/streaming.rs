@@ -137,16 +137,11 @@ pub fn reencode_source_quality(quality: u8) -> u8 {
 enum VideoInput {
     Rgba,
     SrgbRgba,
-    Hdr10P010,
     #[cfg(target_os = "macos")]
     Native(snow_media::PixelFormat),
 }
 
 impl VideoInput {
-    fn is_cpu_hdr(self) -> bool {
-        cfg!(feature = "hdr-encoding") && self == Self::Hdr10P010
-    }
-
     fn validate(
         self,
         config: &StreamingEncoderConfig,
@@ -162,11 +157,10 @@ impl VideoInput {
             }
             if config.format != ExportFormat::Mp4
                 || config.execution_mode == ExportExecutionMode::SoftwareOnly
-                || !(format == PixelFormat::Nv12
-                    || (format == PixelFormat::P010 && config.codec == VideoCodec::H265))
+                || format != PixelFormat::Nv12
             {
                 return Err(RecordingExportError::InvalidConfig(
-                    "native input requires hardware MP4 with NV12 SDR or HEVC P010 HDR10".into(),
+                    "native input requires hardware MP4 with NV12 SDR".into(),
                 ));
             }
         }
@@ -174,17 +168,6 @@ impl VideoInput {
             return Err(RecordingExportError::InvalidConfig(
                 "sRGB recording input requires MP4".into(),
             ));
-        }
-        #[cfg(not(feature = "hdr-encoding"))]
-        {
-            let hdr = self == Self::Hdr10P010;
-            #[cfg(target_os = "macos")]
-            let hdr = hdr || self == Self::Native(snow_media::PixelFormat::P010);
-            if hdr {
-                return Err(RecordingExportError::InvalidConfig(
-                    "HDR encoding is not enabled in this recording profile".into(),
-                ));
-            }
         }
         Ok(())
     }
@@ -240,29 +223,17 @@ impl StreamingEncoderBuilder {
         self.input = VideoInput::SrgbRgba;
         self
     }
-    /// Accept completed NV12 SDR or P010 HDR10 surfaces for live MP4.
+    /// Accept completed NV12 SDR surfaces for live MP4.
     /// Convert BGRA with the recording compositor before submission.
     #[cfg(target_os = "macos")]
     pub fn native_input(mut self, format: snow_media::PixelFormat) -> Self {
         self.input = VideoInput::Native(format);
         self
     }
-    /// CPU P010 input already rendered as BT.2020/PQ. No SDR relabeling.
-    /// Creation rejects this input when the HDR capability is disabled.
-    pub fn hdr10_cpu_input(mut self) -> Self {
-        self.input = VideoInput::Hdr10P010;
-        self
-    }
-    /// Both editable bundle versions render from the manifest's source color.
-    /// HDR10 rendered to SDR produces sRGB desktop pixels.
-    pub(crate) fn bundle_input(self, color: snow_media::ColorDescription) -> Self {
-        let hdr = color == snow_media::ColorDescription::HDR10;
-        if crate::preserves_hdr_output(hdr, self.config.format, self.config.codec) {
-            return self.hdr10_cpu_input();
-        }
+    pub(crate) fn bundle_input(self, _color: snow_media::ColorDescription) -> Self {
         #[cfg(target_os = "macos")]
         if self.config.format == ExportFormat::Mp4
-            && (hdr || color.transfer == snow_media::TransferFunction::Srgb)
+            && _color.transfer == snow_media::TransferFunction::Srgb
         {
             return self.srgb_input();
         }
@@ -319,7 +290,7 @@ impl StreamingEncoderBuilder {
         #[cfg(target_os = "macos")]
         if let VideoInput::Native(format) = self.input {
             self.input = match format {
-                snow_media::PixelFormat::P010 => VideoInput::Hdr10P010,
+                snow_media::PixelFormat::P010 => return self,
                 snow_media::PixelFormat::Bgra8 | snow_media::PixelFormat::Nv12 => {
                     VideoInput::SrgbRgba
                 }
@@ -421,13 +392,45 @@ pub fn scaled_output_dimensions(
     if format == ExportFormat::M4a {
         return (0, 0);
     }
-    crate::editing::output_dimensions(
+    output_dimensions(
         source_width,
         source_height,
         maximum_width,
         maximum_height,
         format.requires_even_dimensions(),
     )
+}
+
+fn output_dimensions(
+    src_w: u32,
+    src_h: u32,
+    maximum_width: Option<u32>,
+    maximum_height: Option<u32>,
+    force_even: bool,
+) -> (u32, u32) {
+    let mut w = src_w.max(1);
+    let mut h = src_h.max(1);
+
+    if let (Some(maximum_width), Some(maximum_height)) = (maximum_width, maximum_height) {
+        let maximum_width = maximum_width.max(1);
+        let maximum_height = maximum_height.max(1);
+        if w > maximum_width || h > maximum_height {
+            let scale = (maximum_width as f64 / w as f64).min(maximum_height as f64 / h as f64);
+            w = ((w as f64 * scale).floor() as u32).max(1);
+            h = ((h as f64 * scale).floor() as u32).max(1);
+        }
+    }
+
+    if force_even {
+        if !w.is_multiple_of(2) {
+            w = w.saturating_sub(1).max(2);
+        }
+        if !h.is_multiple_of(2) {
+            h = h.saturating_sub(1).max(2);
+        }
+    }
+
+    (w, h)
 }
 
 impl StreamingEncoderConfig {
@@ -627,8 +630,6 @@ pub struct StreamingEncoder {
     input: VideoInput,
     #[cfg(windows)]
     hardware_frames: Option<crate::gpu::HardwareFrames>,
-    #[cfg(feature = "hdr-encoding")]
-    hdr_source: Option<ffmpeg::frame::Video>,
     encode_frame: ffmpeg::frame::Video,
     width: u32,
     height: u32,
@@ -753,9 +754,6 @@ impl StreamingEncoder {
         input: VideoInput,
         fragmented: bool,
     ) -> Result<Self> {
-        // Make HDR-only encoder selection, conversion and fallback branches
-        // unreachable in SDR builds, including callers inside recovery.
-        let cpu_hdr_input = input.is_cpu_hdr();
         let staging_path = staging.path();
         let mut output = ffmpeg::format::output(&staging_path).map_err(|error| {
             RecordingExportError::Export(format!(
@@ -798,7 +796,7 @@ impl StreamingEncoder {
         let (opened, requested_video_encoder, video_encoder, pixel_format) = if config.format
             == ExportFormat::Gif
         {
-            if gpu_enabled || cpu_hdr_input {
+            if gpu_enabled {
                 return Err(RecordingExportError::InvalidConfig(
                     "GIF requires CPU SDR input".into(),
                 ));
@@ -855,13 +853,6 @@ impl StreamingEncoder {
                     RecordingExportError::Encode("VideoToolbox encoder absent from FFmpeg".into())
                 })?;
             }
-            if cpu_hdr_input
-                && (config.codec != VideoCodec::H265 || config.format != ExportFormat::Mp4)
-            {
-                return Err(RecordingExportError::InvalidConfig(
-                    "CPU HDR input requires HEVC MP4".into(),
-                ));
-            }
             let requested_video_encoder = video_codec.name().to_owned();
             // Quality and the bitrate budget stay fixed across codec and profile retries.
             let bit_rate = target_rate.or_else(|| {
@@ -910,21 +901,12 @@ impl StreamingEncoder {
                         } else {
                             ffmpeg::color::TransferCharacteristic::BT709
                         };
-                        crate::hdr::context(&mut encoder, transfer);
+                        crate::color::context(&mut encoder, transfer);
                     }
                     VideoInput::Rgba => {}
-                    #[cfg(feature = "hdr-encoding")]
-                    VideoInput::Hdr10P010 => crate::hdr::context(
-                        &mut encoder,
-                        ffmpeg::color::TransferCharacteristic::SMPTE2084,
-                    ),
-                    #[cfg(not(feature = "hdr-encoding"))]
-                    VideoInput::Hdr10P010 => unreachable!("HDR input rejected during validation"),
-                    VideoInput::SrgbRgba => crate::hdr::srgb_video_context(&mut encoder),
+                    VideoInput::SrgbRgba => crate::color::srgb_video_context(&mut encoder),
                     #[cfg(target_os = "macos")]
-                    VideoInput::Native(format) => {
-                        crate::videotoolbox::configure(&mut encoder, format)
-                    }
+                    VideoInput::Native(_) => crate::videotoolbox::configure(&mut encoder),
                 }
                 // Resolve against the codec being opened, never an already-opened
                 // hardware context's effective thread count. The fallback may also
@@ -988,9 +970,6 @@ impl StreamingEncoder {
                         codec.name()
                     ))
                 })?;
-                if cpu_hdr_input {
-                    return crate::hdr::pixel_format(video);
-                }
                 if input == VideoInput::SrgbRgba {
                     return crate::frame_converter::srgb_pixel_format(
                         video,
@@ -1160,7 +1139,7 @@ impl StreamingEncoder {
                     "1"
                 },
             ),
-            ExportFormat::Mp4 | ExportFormat::Avi | ExportFormat::M4a => {}
+            ExportFormat::Mp4 | ExportFormat::M4a => {}
         }
         if fragmented {
             options.set("movflags", "frag_every_frame+empty_moov+default_base_moof");
@@ -1283,8 +1262,6 @@ impl StreamingEncoder {
             last_video_mux_dts: None,
             conversion,
             input,
-            #[cfg(feature = "hdr-encoding")]
-            hdr_source: None,
             #[cfg(windows)]
             hardware_frames,
             encode_frame: if gpu_enabled {
@@ -1330,15 +1307,6 @@ impl StreamingEncoder {
     }
 
     pub(crate) fn configure_conversion_threads(&mut self, threads: u8) -> Result<()> {
-        if self.input.is_cpu_hdr() {
-            return if threads == 0 {
-                Ok(())
-            } else {
-                Err(RecordingExportError::InvalidConfig(
-                    "RGBA conversion workers do not support P010 HDR input".into(),
-                ))
-            };
-        }
         if matches!(self.conversion, Conversion::Surface) {
             return if threads == 0 {
                 Ok(())
@@ -1412,26 +1380,12 @@ impl StreamingEncoder {
         Ok(())
     }
 
-    /// Transfer an RGBA image at an integer frame index and return recyclable storage.
-    /// Returned pixels are no longer referenced by the encoder. The first call may
-    /// return an empty vector; subsequent calls return the previous image's storage.
-    /// Storage may grow on first use to provide FFmpeg's SIMD tail padding.
-    pub fn push_owned_rgba_frame_at_pts(&mut self, pts: u64, rgba: Vec<u8>) -> Result<Vec<u8>> {
-        self.push_raster_rgba_frame_at_pts(pts, rgba.into())
-            .map(RasterBuffer::into_vec)
-    }
-
     /// Transfer mapped raster ownership and return the previous reusable buffer.
     pub fn push_raster_rgba_frame_at_pts(
         &mut self,
         pts: u64,
         rgba: RasterBuffer,
     ) -> Result<RasterBuffer> {
-        if self.input.is_cpu_hdr() {
-            return Err(RecordingExportError::InvalidConfig(
-                "HDR encoder requires P010 BT.2020/PQ input".into(),
-            ));
-        }
         if matches!(self.conversion, Conversion::Surface) {
             return Err(RecordingExportError::InvalidConfig(
                 "GPU encoder requires a GPU surface".into(),
@@ -1691,79 +1645,6 @@ impl StreamingEncoder {
             .allocate()
     }
 
-    /// Explicit software HDR transport. Conversion preserves limited-range PQ
-    /// code values; this never infers HDR from an SDR image or just changes tags.
-    #[cfg(feature = "hdr-encoding")]
-    pub fn push_cpu_hdr_frame_at_pts(
-        &mut self,
-        pts: u64,
-        image: &snow_media::CpuFrame,
-    ) -> Result<()> {
-        if !self.input.is_cpu_hdr()
-            || self.finished
-            || self.output.is_none()
-            || image.format != snow_media::PixelFormat::P010
-            || image.color != snow_media::ColorDescription::HDR10
-            || image.size.width != self.width
-            || image.size.height != self.height
-            || image.planes.len() != 2
-        {
-            return Err(RecordingExportError::InvalidConfig(
-                "CPU HDR frame does not match the encoder layout/color".into(),
-            ));
-        }
-        let source = self.hdr_source.get_or_insert_with(|| {
-            ffmpeg::frame::Video::new(ffmpeg::format::Pixel::P010LE, self.width, self.height)
-        });
-        for index in 0..2 {
-            let rows = self.height as usize / if index == 0 { 1 } else { 2 };
-            let row_bytes = self.width as usize * 2;
-            let layout = image.planes[index];
-            let bytes = image
-                .plane_bytes(index)
-                .ok_or_else(|| RecordingExportError::InvalidConfig("truncated HDR plane".into()))?;
-            if layout.height != rows
-                || layout.row_bytes != row_bytes
-                || layout.width != self.width as usize / if index == 0 { 1 } else { 2 }
-            {
-                return Err(RecordingExportError::InvalidConfig(
-                    "invalid HDR plane dimensions".into(),
-                ));
-            }
-            let stride = source.stride(index);
-            for row in 0..rows {
-                source.data_mut(index)[row * stride..row * stride + row_bytes]
-                    .copy_from_slice(&bytes[row * layout.stride..row * layout.stride + row_bytes]);
-            }
-        }
-        crate::hdr::frame(source, true);
-        ensure_video_frame_writable(&mut self.encode_frame)?;
-        self.conversion.run(source, &mut self.encode_frame)?;
-        crate::hdr::frame(&mut self.encode_frame, true);
-        // av_frame_ref shares immutable pixels until the encoder releases them.
-        // make_writable above allocates only when the previous lease is retained.
-        let mut frame = ffmpeg::frame::Video::empty();
-        let result =
-            unsafe { ffmpeg::ffi::av_frame_ref(frame.as_mut_ptr(), self.encode_frame.as_ptr()) };
-        if result < 0 {
-            return Err(RecordingExportError::Encode(
-                ffmpeg::Error::from(result).to_string(),
-            ));
-        }
-        self.admit_prepared_frame(pts, frame)
-    }
-
-    #[cfg(not(feature = "hdr-encoding"))]
-    pub fn push_cpu_hdr_frame_at_pts(
-        &mut self,
-        _pts: u64,
-        _image: &snow_media::CpuFrame,
-    ) -> Result<()> {
-        Err(RecordingExportError::InvalidConfig(
-            "HDR encoding is not enabled in this recording profile".into(),
-        ))
-    }
-
     #[cfg(target_os = "macos")]
     pub fn push_native_frame_at_pts(
         &mut self,
@@ -1832,7 +1713,6 @@ impl StreamingEncoder {
     ) -> Result<ffmpeg::frame::Video> {
         if self.finished
             || self.output.is_none()
-            || self.input.is_cpu_hdr()
             || frame.format() != ffmpeg::format::Pixel::RGBA
             || frame.width() != self.width
             || frame.height() != self.height
@@ -1844,7 +1724,7 @@ impl StreamingEncoder {
         ensure_video_frame_writable(&mut self.encode_frame)?;
         self.conversion.run(frame, &mut self.encode_frame)?;
         if !self.uses_srgb_input() {
-            crate::hdr::frame(&mut self.encode_frame, false);
+            crate::color::frame(&mut self.encode_frame);
         }
         let mut retained = ffmpeg::frame::Video::empty();
         let status =
@@ -1909,9 +1789,9 @@ impl StreamingEncoder {
             unsafe { (*frame.as_mut_ptr()).flags &= !ffmpeg::ffi::AV_FRAME_FLAG_KEY };
         }
         if self.uses_srgb_input() {
-            crate::hdr::srgb_video_frame(&mut frame);
+            crate::color::srgb_video_frame(&mut frame);
         } else {
-            crate::hdr::frame(&mut frame, self.input.is_cpu_hdr());
+            crate::color::frame(&mut frame);
         }
         self.admit_prepared_frame(pts, frame)
     }
@@ -2026,13 +1906,6 @@ impl StreamingEncoder {
         }
         #[cfg(feature = "bench-timing")]
         {
-            #[cfg(target_os = "macos")]
-            let stage = if self.input.is_cpu_hdr() {
-                "encode.cpu_hdr_send"
-            } else {
-                "encode.gpu_send"
-            };
-            #[cfg(windows)]
             let stage = "encode.gpu_send";
             self.report.timings.record(stage, send_started);
         }
@@ -2112,11 +1985,7 @@ impl StreamingEncoder {
             self.report.timings.packet(packet.pts());
             packet.set_stream(self.stream_index);
             packet.rescale_ts(self.video_time_base, self.stream_time_base);
-            // AVI retains its fixed-rate grid. Rounding a sparse final hold to
-            // the nearest tick would discard the last partial presentation slot.
-            if let Some(duration_us) = self.final_duration_us
-                && self.format != ExportFormat::Avi
-            {
+            if let Some(duration_us) = self.final_duration_us {
                 use ffmpeg::Rescale;
                 let end = (duration_us.min(i64::MAX as u64) as i64)
                     .rescale(ffmpeg::Rational(1, 1_000_000), self.stream_time_base);
@@ -3254,38 +3123,6 @@ fn is_direct_staging_name(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[cfg(not(feature = "hdr-encoding"))]
-    #[test]
-    fn sdr_profile_rejects_explicit_hdr_before_creating_output_or_staging() {
-        let directory = tempfile::tempdir().unwrap();
-        let missing = directory.path().join("not-created");
-        let output = missing.join("hdr.mp4");
-        let mut config = encoder_config(output, ExportFormat::Mp4);
-        config.codec = VideoCodec::H265;
-        let result = StreamingEncoder::builder(config)
-            .hdr10_cpu_input()
-            .software_only()
-            .create();
-        assert!(matches!(
-            result,
-            Err(RecordingExportError::InvalidConfig(message))
-                if message.contains("HDR encoding is not enabled")
-        ));
-        assert!(!missing.exists());
-
-        let destination = directory.path().join("existing.mp4");
-        fs::write(&destination, b"existing recording").unwrap();
-        let mut config = encoder_config(destination.clone(), ExportFormat::Mp4);
-        config.codec = VideoCodec::H265;
-        assert!(
-            StreamingEncoder::builder(config)
-                .hdr10_cpu_input()
-                .create()
-                .is_err()
-        );
-        assert_eq!(fs::read(destination).unwrap(), b"existing recording");
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
-    }
     use ffmpeg::Rescale;
     use ffmpeg::codec::packet::Mut;
     use std::sync::Arc;
@@ -3340,6 +3177,27 @@ mod tests {
         drop(packet);
         assert_eq!(releases.load(Ordering::SeqCst), 0);
         encoder
+    }
+
+    #[test]
+    fn output_dimensions_preserve_aspect_ratio_and_do_not_upscale() {
+        assert_eq!(
+            output_dimensions(3840, 2160, Some(1920), Some(1080), true),
+            (1920, 1080)
+        );
+        assert_eq!(
+            output_dimensions(1920, 1080, Some(3840), Some(2160), true),
+            (1920, 1080)
+        );
+        assert_eq!(
+            output_dimensions(1080, 1920, Some(1080), Some(1920), true),
+            (1080, 1920)
+        );
+        assert_eq!(
+            output_dimensions(3000, 2000, Some(1920), Some(1080), true),
+            (1620, 1080)
+        );
+        assert_eq!(output_dimensions(1001, 777, None, None, true), (1000, 776));
     }
 
     #[test]
@@ -4079,7 +3937,7 @@ mod tests {
                         assert_eq!(loops, Some(u16::from(!enabled)));
                         assert_eq!(frames, 3);
                     }
-                    ExportFormat::Mp4 | ExportFormat::Avi | ExportFormat::M4a => unreachable!(),
+                    ExportFormat::Mp4 | ExportFormat::M4a => unreachable!(),
                 }
                 normalized_files.push(bytes);
             }
@@ -4834,7 +4692,7 @@ mod tests {
         let mut encoder =
             StreamingEncoder::create(encoder_config(path.clone(), ExportFormat::Mp4)).unwrap();
         encoder.set_frame_reuse(VideoFrameReuse::Coalesce);
-        let mut pixels = vec![0; 16 * 16 * 4];
+        let mut pixels = RasterBuffer::zeroed(16 * 16 * 4);
         for pts in 0..31 {
             let value = if pts < 7 {
                 80
@@ -4845,7 +4703,7 @@ mod tests {
             };
             pixels.resize(16 * 16 * 4, value);
             pixels.fill(value);
-            pixels = encoder.push_owned_rgba_frame_at_pts(pts, pixels).unwrap();
+            pixels = encoder.push_raster_rgba_frame_at_pts(pts, pixels).unwrap();
         }
         let report = encoder.finish().unwrap();
         assert_eq!(report.encoded_frames, 3);
@@ -4969,13 +4827,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         for (format, extension) in [
             (ExportFormat::Mp4, "mp4"),
-            (ExportFormat::Avi, "avi"),
             (ExportFormat::Gif, "gif"),
             (ExportFormat::Apng, "apng"),
         ] {
-            if format == ExportFormat::Avi && !crate::has_avi_compatibility() {
-                continue;
-            }
             let path = directory.path().join(format!("prepared.{extension}"));
             let mut encoder =
                 StreamingEncoder::create(encoder_config(path.clone(), format)).unwrap();
@@ -5035,14 +4889,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         for format in [
             ExportFormat::Mp4,
-            ExportFormat::Avi,
             ExportFormat::Gif,
             ExportFormat::Apng,
             ExportFormat::Webp,
         ] {
-            if format == ExportFormat::Avi && !crate::has_avi_compatibility() {
-                continue;
-            }
             for keep_pts in [false, true] {
                 for prepared in [false, true] {
                     let mut outputs = Vec::new();
@@ -5351,18 +5201,20 @@ mod tests {
             let path = directory.path().join(format!("owned-{owned}.mp4"));
             let mut encoder =
                 StreamingEncoder::create(encoder_config(path.clone(), ExportFormat::Mp4)).unwrap();
-            let mut storage = vec![0; 16 * 16 * 4];
+            let mut storage = RasterBuffer::zeroed(16 * 16 * 4);
             let mut pointers = Vec::new();
             for index in 0..12 {
                 storage.resize(16 * 16 * 4, 0);
                 // Reserve SIMD tail room before checking pointer identity. First-use
                 // growth is permitted; adequately sized storage must recycle in place.
-                storage.reserve_exact(ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize);
+                storage
+                    .try_reserve(ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize)
+                    .unwrap();
                 storage.fill((index * 17) as u8);
                 if owned {
                     pointers.push(storage.as_ptr());
                     storage = encoder
-                        .push_owned_rgba_frame_at_pts(index, storage)
+                        .push_raster_rgba_frame_at_pts(index, storage)
                         .unwrap();
                     if index > 0 {
                         assert_eq!(storage.as_ptr(), pointers[index as usize - 1]);
@@ -5425,7 +5277,7 @@ mod tests {
         let mut encoder =
             StreamingEncoder::create(encoder_config(path.clone(), ExportFormat::Mp4)).unwrap();
         encoder
-            .push_owned_rgba_frame_at_pts(3, vec![80; 16 * 16 * 4])
+            .push_raster_rgba_frame_at_pts(3, vec![80; 16 * 16 * 4].into())
             .unwrap();
         assert!(encoder.finish_at_pts(3).is_err());
         assert!(!path.exists());
@@ -5662,7 +5514,7 @@ mod tests {
         let mut encoder = StreamingEncoder::create(config).unwrap();
         for (pts, value) in [(0, 60), (3, 120), (6, 180)] {
             encoder
-                .push_owned_rgba_frame_at_pts(pts, vec![value; 64 * 64 * 4])
+                .push_raster_rgba_frame_at_pts(pts, vec![value; 64 * 64 * 4].into())
                 .unwrap();
         }
         assert_eq!(encoder.finish_at_pts(12).unwrap().encoded_frames, 3);

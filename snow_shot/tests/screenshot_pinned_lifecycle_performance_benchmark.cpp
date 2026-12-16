@@ -5,7 +5,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/pinnedwindowrepository.h"
 #include "snow_shot/storage/settingsadapters.h"
-#include "../../snow_draw_qt/src/core/snow_canvas_runtime_access.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 
 #include <QApplication>
 #include <QAction>
@@ -304,42 +304,24 @@ QJsonObject distribution(std::vector<double> values, QStringView unit = u"ms") {
             {QStringLiteral("max_%1").arg(unit), values.back()}};
 }
 
-QByteArray serializeTwoPass(SnowCanvasRuntime& runtime) {
-    const auto handle = snow_canvas_runtime::Access::handle(runtime);
-    std::size_t size = 0;
-    require(snow_runtime_serialize_document_session(handle, nullptr, 0, &size) == SNOW_OK,
-            "query reference session size");
-    QByteArray bytes(qsizetype(size), Qt::Uninitialized);
-    require(snow_runtime_serialize_document_session(
-                handle, reinterpret_cast<std::uint8_t*>(bytes.data()), size, &size) == SNOW_OK,
-            "serialize reference session");
-    return bytes;
-}
-
 QJsonObject measureSerialization(const QByteArray& session, int count) {
     SnowCanvasRuntime runtime;
     require(session.isEmpty() || runtime.restoreDocumentSession(session),
             "restore serialization fixture");
-    const auto expected = serializeTwoPass(runtime);
-    std::vector<double> reference;
-    std::vector<double> current;
+    const auto expected = runtime.serializeDocumentSession();
+    require(!expected.isEmpty(), "serialize lifecycle fixture");
+    std::vector<double> samples;
     for (int cycle = -3; cycle < count; ++cycle) {
-        // Alternate order so either implementation pays the same cold-cache costs.
-        for (int index = 0; index < 2; ++index) {
-            const bool twoPass = (cycle + index) % 2 == 0;
-            QElapsedTimer timer;
-            timer.start();
-            const auto bytes =
-                twoPass ? serializeTwoPass(runtime) : runtime.serializeDocumentSession();
-            const double elapsed = double(timer.nsecsElapsed()) / 1'000'000.;
-            require(bytes == expected, "serialization preserves every document/history byte");
-            if (cycle >= 0)
-                (twoPass ? reference : current).push_back(elapsed);
-        }
+        QElapsedTimer timer;
+        timer.start();
+        const auto bytes = runtime.serializeDocumentSession();
+        const double elapsed = double(timer.nsecsElapsed()) / 1'000'000.;
+        require(bytes == expected, "repeated session serialization produces identical bytes");
+        if (cycle >= 0)
+            samples.push_back(elapsed);
     }
     return {{QStringLiteral("session_bytes"), expected.size()},
-            {QStringLiteral("two_pass_reference"), distribution(std::move(reference))},
-            {QStringLiteral("qt_snapshot"), distribution(std::move(current))}};
+            {QStringLiteral("qt_snapshot"), distribution(std::move(samples))}};
 }
 
 QJsonObject measurePreparedShell(QScreen& screen, int count) {
@@ -433,6 +415,7 @@ int runPinnedLifecyclePerformanceBenchmark(QApplication& application) {
             }
             require(runtime.canUndo(), "edited lifecycle fixture has history");
             source.canvasSession = runtime.serializeDocumentSession();
+            require(!source.canvasSession.isEmpty(), "serialize edited lifecycle fixture");
         }
         if (scenarioIndex == 0 || scenarioIndex == 1)
             serialization[edited ? QStringLiteral("edited") : QStringLiteral("empty")] =

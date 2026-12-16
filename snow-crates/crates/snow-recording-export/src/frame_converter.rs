@@ -7,12 +7,7 @@ use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
 use snow_memory::RasterBuffer;
 
-const YUV420_FORMATS: [Pixel; 4] = [
-    Pixel::YUV420P,
-    Pixel::NV12,
-    Pixel::YUV420P10LE,
-    Pixel::P010LE,
-];
+const YUV420_FORMATS: [Pixel; 2] = [Pixel::YUV420P, Pixel::NV12];
 
 pub(crate) fn is_supported_yuv420(pixel: Pixel) -> bool {
     YUV420_FORMATS.contains(&pixel)
@@ -42,14 +37,9 @@ pub(crate) fn srgb_pixel_format(
         })
 }
 
-pub(crate) fn offline_conversion_threads(
-    config: &StreamingEncoderConfig,
-    output_hdr: bool,
-    cores: usize,
-) -> u8 {
+pub(crate) fn offline_conversion_threads(config: &StreamingEncoderConfig, cores: usize) -> u8 {
     let pixels = u64::from(config.width) * u64::from(config.height);
-    if output_hdr
-        || cores < 6
+    if cores < 6
         || !(1280 * 720..=4096 * 2160).contains(&pixels)
         || config.format != ExportFormat::Mp4
     {
@@ -157,7 +147,7 @@ impl FrameConverter {
     ) -> Result<Self> {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) || !is_supported_yuv420(pixel) {
             return Err(RecordingExportError::InvalidConfig(
-                "sRGB recording conversion requires even 4:2:0 video".into(),
+                "sRGB recording conversion requires even-sized 8-bit 4:2:0 video".into(),
             ));
         }
         let mut converter = Self::create(width, height, pixel, threads, true)?;
@@ -334,7 +324,7 @@ impl FrameConverter {
         }
         if self.left_sited {
             correct_border(input, output);
-            crate::hdr::srgb_video_frame(output);
+            crate::color::srgb_video_frame(output);
         }
         Ok(())
     }
@@ -355,23 +345,11 @@ fn correct_border(input: &ffmpeg::frame::Video, output: &mut ffmpeg::frame::Vide
             let chroma = snow_media::color::left_sited_chroma([a, b], x);
             for (c, sample) in chroma.into_iter().enumerate() {
                 let (plane, index) = match output.format() {
-                    Pixel::NV12 | Pixel::P010LE => (1, x + c),
+                    Pixel::NV12 => (1, x + c),
                     _ => (1 + c, x / 2),
                 };
                 let row = y * output.stride(plane);
-                match output.format() {
-                    Pixel::YUV420P10LE | Pixel::P010LE => {
-                        let shift = if output.format() == Pixel::P010LE {
-                            6
-                        } else {
-                            0
-                        };
-                        let value = ((sample * 4.0).round() as u16) << shift;
-                        let at = row + index * 2;
-                        output.data_mut(plane)[at..at + 2].copy_from_slice(&value.to_le_bytes());
-                    }
-                    _ => output.data_mut(plane)[row + index] = sample.round() as u8,
-                }
+                output.data_mut(plane)[row + index] = sample.round() as u8;
             }
         }
     }
@@ -380,6 +358,16 @@ fn correct_border(input: &ffmpeg::frame::Video, output: &mut ffmpeg::frame::Vide
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn srgb_recording_rejects_ten_bit_conversion() {
+        for format in [Pixel::YUV420P10LE, Pixel::P010LE] {
+            assert!(matches!(
+                FrameConverter::srgb(32, 24, format, 1),
+                Err(RecordingExportError::InvalidConfig(_))
+            ));
+        }
+    }
 
     #[test]
     fn srgb_matches_reference_chroma_across_odd_strokes_edges_and_strides() {
@@ -404,12 +392,7 @@ mod tests {
                     pixel[3] = 255;
                 }
             }
-            for format in [
-                Pixel::YUV420P,
-                Pixel::NV12,
-                Pixel::YUV420P10LE,
-                Pixel::P010LE,
-            ] {
+            for format in YUV420_FORMATS {
                 for threads in [1, 2, 4] {
                     let mut converter = FrameConverter::srgb(w, h, format, threads).unwrap();
                     let mut output = ffmpeg::frame::Video::new(format, w, h);
@@ -422,23 +405,11 @@ mod tests {
                                 snow_media::color::left_sited_chroma([rows[y], rows[y + 1]], x);
                             for (c, expected) in expected.into_iter().enumerate() {
                                 let (p, col) = match format {
-                                    Pixel::NV12 | Pixel::P010LE => (1, x + c),
+                                    Pixel::NV12 => (1, x + c),
                                     _ => (c + 1, x / 2),
                                 };
                                 let row = &output.data(p)[y / 2 * output.stride(p)..];
-                                let value = match format {
-                                    Pixel::P010LE | Pixel::YUV420P10LE => {
-                                        let word =
-                                            u16::from_le_bytes([row[col * 2], row[col * 2 + 1]]);
-                                        let code = if format == Pixel::P010LE {
-                                            word >> 6
-                                        } else {
-                                            word
-                                        };
-                                        f32::from(code) / 4.0
-                                    }
-                                    _ => f32::from(row[col]),
-                                };
+                                let value = f32::from(row[col]);
                                 assert!(
                                     (value - expected).abs() <= 1.0,
                                     "{w}x{h} {format:?} workers={threads} ({x},{y}) channel={c}: {value} vs {expected}"

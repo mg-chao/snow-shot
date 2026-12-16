@@ -160,14 +160,18 @@ fn initialize_engine(
 
 fn session_config(payload: &[u8]) -> io::Result<Config> {
     let mut d = Decoder::new(payload);
-    // Preserve the protocol 8 field and ignore either historical resize value.
-    wire_boolean(d.u8()?)?;
+    if d.u8()? != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "nonzero reserved OCR byte",
+        ));
+    }
     let text_detection_processing = TextDetectionProcessing::from_wire(d.u8()?)?;
     let hardware_acceleration = wire_boolean(d.u8()?)?;
     let detector_model = PathBuf::from(d.string()?);
     let recognizer_model = PathBuf::from(d.string()?);
-    // Protocol 8 retains the historical dictionary path field.
-    d.string()?;
+    // Snow Shot sends the dictionary path in protocol 8. The recognizer embeds its own.
+    let _dictionary_path = d.string()?;
     if !d.done() {
         return Err(io::Error::other("invalid OCR session configuration"));
     }
@@ -597,34 +601,34 @@ mod tests {
         assert!(event_rx.recv().is_err());
     }
 
-    fn session_payload(
-        legacy_resize: u8,
-        text_detection_processing: u8,
-        reserved: &str,
-    ) -> Vec<u8> {
+    fn session_payload(text_detection_processing: u8, dictionary: &str) -> Vec<u8> {
         let mut payload = Vec::new();
-        put_u8(&mut payload, legacy_resize);
+        put_u8(&mut payload, 0);
         put_u8(&mut payload, text_detection_processing);
         put_u8(&mut payload, 0);
-        for path in ["det.onnx", "rec.onnx", reserved] {
+        for path in ["det.onnx", "rec.onnx", dictionary] {
             put_string(&mut payload, path);
         }
         payload
     }
 
     #[test]
-    fn session_config_ignores_legacy_resize_policy() {
-        let default = session_config(&session_payload(0, 0, "")).unwrap();
-        let legacy = session_config(&session_payload(1, 0, "")).unwrap();
-        assert!(default == legacy);
-        assert!(session_config(&session_payload(2, 0, "")).is_err());
+    fn session_config_rejects_nonzero_reserved_byte() {
+        let mut payload = session_payload(0, "");
+        for value in [1, 2, 255] {
+            payload[0] = value;
+            assert_eq!(
+                session_config(&payload).err().unwrap().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
     }
 
     #[test]
-    fn session_config_ignores_legacy_dictionary_path() {
-        let empty = session_config(&session_payload(0, 0, "")).unwrap();
-        let old = session_config(&session_payload(0, 0, "legacy.txt")).unwrap();
-        assert!(empty == old);
+    fn session_config_accepts_the_clients_optional_dictionary_path() {
+        let empty = session_config(&session_payload(0, "")).unwrap();
+        let supplied = session_config(&session_payload(0, "keys.txt")).unwrap();
+        assert!(empty == supplied);
     }
 
     #[test]
@@ -633,7 +637,7 @@ mod tests {
             (0, TextDetectionProcessing::AccuracyFirst),
             (1, TextDetectionProcessing::SpeedFirst),
         ] {
-            let mut payload = session_payload(0, wire, "");
+            let mut payload = session_payload(wire, "");
             let config = session_config(&payload).unwrap();
             assert_eq!(config.text_detection_processing, expected);
             assert_eq!(config.detector_model, PathBuf::from("det.onnx"));
@@ -648,7 +652,7 @@ mod tests {
 
     #[test]
     fn session_acceleration_is_explicit_and_strictly_boolean() {
-        let mut payload = session_payload(0, 0, "");
+        let mut payload = session_payload(0, "");
         assert!(!session_config(&payload).unwrap().hardware_acceleration);
         payload[2] = 1;
         assert!(session_config(&payload).unwrap().hardware_acceleration);
@@ -662,7 +666,7 @@ mod tests {
     #[test]
     fn session_config_rejects_missing_processing_and_truncated_paths() {
         for processing in [0, 1] {
-            let payload = session_payload(0, processing, "legacy.txt");
+            let payload = session_payload(processing, "keys.txt");
             for length in 0..payload.len() {
                 assert_eq!(
                     session_config(&payload[..length]).err().unwrap().kind(),

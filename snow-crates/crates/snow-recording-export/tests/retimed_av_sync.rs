@@ -12,9 +12,9 @@ use snow_recording_export::{
 };
 use snow_recording_model::{
     AudioSampleFormat, AudioTrackManifest, AudioTrackRole, BundleAssetKind, EffectsConfig,
-    FinalizedTimeline, InputStoreWriter, IntermediateRecordingProfile, MouseStore, PlaybackOverlay,
+    FinalizedTimeline, InputStoreWriter, IntermediateRecordingProfile, PlaybackOverlay,
     RecordingBundleAsset, RenderConfig, RenderMetadata, SessionManifest, VideoEncodeConfig,
-    VideoEncodingSpeed, write_mouse_records, write_recording_bundle, write_render_metadata,
+    VideoEncodingSpeed, write_recording_bundle, write_render_metadata,
 };
 
 const FPS: u32 = 60;
@@ -153,8 +153,6 @@ impl Fixture {
         let output_config = config(&root.join("deferred-output.mp4"));
         let inputs = root.join("inputs.bin");
         InputStoreWriter::new(&inputs).unwrap().finish().unwrap();
-        let mouse = root.join("mouse.bin");
-        write_mouse_records(&mouse, &MouseStore::new()).unwrap();
         let metadata = RenderMetadata {
             render: RenderConfig {
                 output_width: 32,
@@ -239,11 +237,6 @@ impl Fixture {
                 kind: BundleAssetKind::VideoIndex,
                 asset_id: None,
                 path: &index,
-            },
-            RecordingBundleAsset {
-                kind: BundleAssetKind::MouseStore,
-                asset_id: None,
-                path: &mouse,
             },
             RecordingBundleAsset {
                 kind: BundleAssetKind::InputEvents,

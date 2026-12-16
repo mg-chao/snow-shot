@@ -1,8 +1,6 @@
 //! Bounded, cancellable preview. A single worker owns every decoder and audio device.
 use crate::ExportFormat;
-use crate::clip::{
-    ClipExportOptions, ClipExportOutcome, ClipExportPlan, ClipSource, ClipVolume, VideoReader,
-};
+use crate::clip::{ClipExportOutcome, ClipExportPlan, ClipSource, ClipVolume, VideoReader};
 use crate::error::{RecordingExportError, Result};
 use crate::tempo::RetimedAudioReader;
 use snow_core::cancellation::CancellationToken;
@@ -446,45 +444,6 @@ pub struct ClipExportTask {
     worker: Option<JoinHandle<()>>,
 }
 impl ClipExportTask {
-    pub fn start(
-        source: ClipSource,
-        range: snow_recording_model::TrimRange,
-        path: std::path::PathBuf,
-    ) -> Result<Self> {
-        Self::start_with_speed(source, range, path, PlaybackSpeed::default())
-    }
-
-    pub fn start_with_speed(
-        source: ClipSource,
-        range: snow_recording_model::TrimRange,
-        path: std::path::PathBuf,
-        speed: PlaybackSpeed,
-    ) -> Result<Self> {
-        Self::start_with_options(
-            source,
-            range,
-            path,
-            ClipExportOptions {
-                speed,
-                ..Default::default()
-            },
-        )
-    }
-
-    pub fn start_with_options(
-        source: ClipSource,
-        range: snow_recording_model::TrimRange,
-        path: std::path::PathBuf,
-        options: ClipExportOptions,
-    ) -> Result<Self> {
-        let plan = ClipExportPlan::new(Arc::new(source), range, &options)?;
-        Self::start_prepared(plan, path)
-    }
-
-    pub fn start_prepared(plan: ClipExportPlan, path: std::path::PathBuf) -> Result<Self> {
-        Self::spawn(move |token, progress| plan.materialize(&path, token, progress))
-    }
-
     pub fn start_delivery(
         plan: ClipExportPlan,
         path: std::path::PathBuf,

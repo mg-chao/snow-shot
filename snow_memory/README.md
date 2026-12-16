@@ -41,8 +41,8 @@ Rust's `snow-memory` crate provides `RasterBuffer` and sealed numeric
 `RasterArray` owners with the same threshold. They support capture copy-on-write,
 frame recycling, initialized capacity headroom, scrolling tiles and staging,
 recording compositors/export/playback, and OCR input storage. Windows retains
-capture's large-page attempt with ordinary VM-page fallback. Legacy public Vec
-adapters are explicit boundaries; the application uses owned buffers internally.
+capture's large-page attempt with ordinary VM-page fallback. Stitched frames
+transfer their owned buffers directly, keeping large rasters out of the heap.
 
 Existing bounded pools retain storage while active and release it with their
 owner. Codec/framework/model allocations, GPU textures, public EXR sample

@@ -19,9 +19,8 @@ are listed below rather than implied by a successful compilation.
 - `snow-capture`: the common capture facade and a macOS native extension.
   Snapshots use `SCScreenshotManager` sample buffers; continuous sources use
   persistent `SCStream` instances.
-- `snow-recording-runtime::macos`: fixed-size native direct recording and
-  version-2 editable recording. The recording worker submits completed NV12
-  or P010 surfaces to FFmpeg VideoToolbox without mapping capture pixels.
+- `snow-recording-runtime::macos` handles direct and deferred SDR recording.
+  Native hardware recording submits NV12 surfaces to FFmpeg VideoToolbox.
 - `snow-recording-export`: encoding, muxing, editable transcoding and export.
 - `snow-capture-c`: capture-only static library, independently buildable without
   FFmpeg. `snow-recording-c`: recording/export static library. Windows C callers
@@ -52,9 +51,8 @@ count, native format, available CPU formats and exclusion support without starti
 a stream or acquiring pixels. It shares validation with session startup and
 requires screen permission on a worker thread. `CaptureSupport::current()` queries
 OS, architecture and Metal support without requesting permission. Capability
-snapshots are not target reservations. The C equivalent is
-`snow_capture_macos_query_capabilities`. Display filters accept excluded window IDs
-and process IDs. Independent-window capture rejects display exclusions.
+snapshots are not target reservations. Display filters accept excluded window
+IDs and process IDs. Independent-window capture rejects display exclusions.
 
 `Configuration` precedes a frame in the new geometry generation. Composition
 retains each source timestamp; several monitors are not an atomic acquisition.
@@ -69,17 +67,15 @@ instead of retaining unlimited ScreenCaptureKit buffers. Retained leases survive
 session shutdown. CPU mapping is explicit, read-only, and respects row/plane
 strides. A completed GPU render precedes lease publication.
 `PixelBuffer::to_cpu_format` explicitly selects BGRA8, RGBA8 or floating-point
-HDR without implicit tone mapping. C callers use
-`snow_capture_macos_frame_map_format`; mappings are cached for the lease lifetime.
-Concurrent native and converted mappings share one CPU readback. Conversion
-preserves alpha and readable plane offsets/padding; native access never maps CPU
-pixels.
+HDR without implicit tone mapping. The macOS-specific C interface serves live
+window pins. It captures native-size SDR at 30 fps with a hidden cursor.
+`snow_capture_macos_frame_pixel_buffer` borrows the native buffer without a CPU
+readback. `snow_capture_macos_frame_map_rgba` caches one RGBA8 readback per
+lease, shared by all retained frame handles.
 
 SDR defaults to sRGB BGRA8, with RGBA8 CPU conversion available. Explicit HDR
 capture uses ScreenCaptureKit canonical HDR on Apple Silicon and floating-point
-CPU output. Intel reports HDR capture unsupported. Canonical recording output is
-P010 BT.2020/PQ with video range and HEVC Main10 metadata; it is converted rather
-than relabeled.
+CPU output. Intel reports HDR capture unsupported. Snow Shot records in SDR.
 
 ## Threading, permissions and errors
 
@@ -91,9 +87,6 @@ GUI applications should retain their normal event loop.
 Permission checks do not prompt. Screen, microphone and input permission requests
 are explicit. A host using microphone capture must supply
 `NSMicrophoneUsageDescription`; the harness plist includes usage metadata.
-The C microphone permission request is asynchronous. Its callback/context must
-remain valid until its one invocation, potentially on an arbitrary OS queue.
-Device-enumeration visitor strings are borrowed only during the synchronous call.
 
 Do not automatically retry permission errors. Targets that disappear are reported
 unavailable. Public cursor sampling may withhold the system cursor shape; separate
@@ -121,11 +114,9 @@ upper bounds for every call.
 
 ## Recording and export
 
-Snow Shot records SDR with H.264 or HEVC. Its macOS build disables the
-`hdr-encoding` Cargo feature and uses 8-bit x265. Existing HDR sources are
-tone-mapped to SDR on re-encode. Whole-file copies preserve the original bytes.
-The HDR recording and output paths described below apply to standalone builds
-with `hdr-encoding`. ScreenCaptureKit HDR snapshots are independent of this feature.
+Snow Shot records SDR with H.264 or HEVC. The app and the recording harness
+use the same 8-bit x265 build. Recording and clip export accept SDR sources.
+HDR snapshot capture remains available independently.
 
 For hardware MP4 recording, the worker composites SDR in sRGB BGRA and uses
 `snow_macos::compositor::Nv12Writer` to convert each changed frame on Metal.
@@ -134,11 +125,9 @@ The output is limited-range BT.709 NV12 with sRGB transfer and left-sited chroma
 The horizontal filter weights adjacent columns 1, 2, 1 around each even column,
 replicating the left edge. It averages the two rows vertically. Software and
 deferred MP4 conversion of sRGB recordings use the same filter and color tags.
-HDR10 uses BT.2020/PQ P010 directly.
 
-Rust callers using `StreamingEncoder` directly should replace
-`.native_input(PixelFormat::Bgra8)` with `.native_input(PixelFormat::Nv12)`
-and submit the result of `Nv12Writer::convert`. The live pool holds four surfaces.
+Native `StreamingEncoder` input uses `.native_input(PixelFormat::Nv12)` with
+the result of `Nv12Writer::convert`. The live pool holds four surfaces.
 For native input, live output uses VideoToolbox's speed versus quality hint.
 Buffered compression presets can hold all four surfaces while waiting for
 future frames. CPU input and offline exports retain full preset selection.
@@ -147,29 +136,17 @@ committing a frame. Buffered offline encoding can retain more surfaces than the
 pool allows, so the builder rejects native offline input. Use `.srgb_input()`
 and RGBA pixels for offline SDR. This still supports VideoToolbox encoding.
 
-`NativeRecordingSession` writes only the requested media output (MP4, AVI, GIF,
-APNG or WebP). Color, cursor mode, geometry/destination changes and timeline
-discontinuities are returned in memory in `NativeRecordingReport::media`; no
-standalone sidecar is created. Editable recordings embed this metadata in their
-bundle, whose path is returned in `NativeEditableReport::artifact.bundle_path`.
-The former `NativeRecordingReport::manifest_path` field is removed. Rust callers
-needing a standalone manifest can explicitly use `RecordedMedia::write_to` with
-a caller-owned path. Existing sidecar files are neither overwritten nor deleted.
-Source resize preserves the configured even output dimensions and aspect ratio
-against black. Default cursor mode is ScreenCaptureKit embedded.
+`NativeRecordingSession` writes the requested media file and returns recording
+metadata in `NativeRecordingReport`. Source resize preserves the configured
+even output dimensions and aspect ratio against black. Default cursor mode
+is ScreenCaptureKit embedded.
 
-`NativeEditableSession` writes a self-contained version-2 bundle. The intermediate
-uses native H.264 SDR or HEVC Main10 HDR. Frame-index writes are incremental;
-audio is stored as separate PCM assets using the same pause-aware recording
-clock. Only one ScreenCaptureKit system-audio source is started. System audio
+Only one ScreenCaptureKit system-audio source is started. System audio
 means desktop playback, independent of a selected video window, excluding the
 recording process. A default microphone may follow a newly selected default;
 an explicitly selected UID never silently retargets. Device changes reset
-conversion state and produce a source-restarted event. Required audio-source
-policy is preserved in editable recording. PCM gaps and overflow silence are
-reported in sample time and included in the editable media manifest. Pause/resume
-alignment uses the same recording clock. Audio workers honor broadcast
-cancellation, including while paused and when native packets complete late.
+conversion state and produce a source-restarted event. Audio workers honor broadcast cancellation, including while paused and when
+native packets complete late.
 
 Microphone startup uses the selected device's hardware input rate and channel
 count for a planar Float32 tap. AVAudioEngine setup and cleanup run behind an
@@ -179,42 +156,16 @@ native exception names/reasons, operation, device ID and input/output formats
 before optional-source handling reduces the failure to an unavailable status.
 Snow Shot records these as `microphone.native_failed` in its diagnostic logs.
 
-Editable recording supports embedded, hidden and separate cursors. Separate
-cursor shapes, positions, click events (including the middle button), and trail
-observations are spooled incrementally to disk. The in-memory shape cache holds
-at most eight shapes. Assets retain scaled hotspots and straight alpha, and are
-mapped into the fixed output canvas. Input events use the pause-aware host clock;
-input loss emits an interruption instead of silently inventing observations.
-Editable keyboard assets remain unsupported. Direct recording supports click,
-trail and keyboard tiles composed through Metal without capture-pixel readback.
+Direct recording supports click, trail and keyboard tiles composed through
+Metal without capture-pixel readback. Hardware-only mode fails if the encoder
+is unavailable. Hardware-preferred mode can fall back to software. Software
+encoding, animated export and editable transcoding use CPU conversion or
+readback.
 
-`RecordingArtifact::open` opens a completed bundle. `EditingSession` defaults to
-the intermediate's codec. With `hdr-encoding`, HEVC export from HDR preserves
-10-bit BT.2020/PQ. H.264 and animated outputs explicitly tone-map. The tone
-mapper uses ST2084 absolute luminance, a 203-nit reference/1000-nit Reinhard
-shoulder, linear BT.2020→BT.709 conversion, gamut clipping and sRGB transfer.
-This fixed rendering policy is implemented in `snow-media::color` and tested
-against its scalar reference.
-Editable HDR cursor/click/trail overlays blend in linear BT.2020 light at a
-203-nit SDR reference white before PQ encoding or SDR tone mapping. Video resize
-runs once per decoded source; repeated output frames start from an immutable
-base and evaluate the retimed mouse state independently. RGB row padding is
-preserved. Destination-dependent XOR/masked cursor operations fail explicitly
-for HDR. Separate macOS cursor assets use alpha blending.
-
-Hardware-only never opens a software encoder on failure. Hardware-preferred
-may fall back if the software encoder accepts the required pixel depth. Native
-HDR software recording/fallback accepts padded P010 with explicit HDR10 color
-metadata using the standalone media profile's Main10 x265. The encoder rejects SDR or
-RGBA input submitted to that path. Software encoding performs a reported CPU
-readback; native hardware recording retains its no-readback path. Live software
-HDR uses one x265 frame worker, no lookahead and no B-frame reordering, with WPP
-parallelism within the frame. Offline export keeps its compression settings.
-Animated export and
-editable transcoding currently use CPU conversion/readback. The no-readback
-contract applies to the supported **native direct/intermediate recording** path.
-
-Version-1 bundles are rejected explicitly; no compatibility decoder is provided.
+`ClipSource::open` reads the current deferred bundle for trimming and recovery.
+The recording payload uses MP4. The footer uses version 4 when an audio track
+is packed and version 3 otherwise. The clip reader validates render metadata
+against the recording dimensions and frame rate before playback.
 
 ## Standalone build
 
@@ -258,8 +209,7 @@ build/macos-media/aarch64-apple-darwin/SnowMediaHarness.app/Contents/MacOS/SnowM
 build/macos-media/aarch64-apple-darwin/SnowMediaHarness.app/Contents/MacOS/SnowMediaHarness snapshot hdr
 build/macos-media/aarch64-apple-darwin/SnowMediaHarness.app/Contents/MacOS/SnowMediaHarness stream
 build/macos-media/aarch64-apple-darwin/SnowMediaHarness.app/Contents/MacOS/SnowMediaHarness benchmark
-build/macos-media/aarch64-apple-darwin/SnowRecordingHarness.app/Contents/MacOS/SnowRecordingHarness /tmp/native.mp4 hdr system-audio pause
-build/macos-media/aarch64-apple-darwin/SnowRecordingHarness.app/Contents/MacOS/SnowRecordingHarness /tmp/editable.snowrec hdr system-audio editable
+build/macos-media/aarch64-apple-darwin/SnowRecordingHarness.app/Contents/MacOS/SnowRecordingHarness /tmp/native.mp4 hevc system-audio pause
 ```
 
 Explicit permission commands are `request-screen`, `request-input`, and
@@ -272,7 +222,10 @@ Export uses `macos_export INPUT.snowrec OUTPUT [hevc|h264|gif|apng|webp]` from t
 Rust examples directory, with `DYLD_LIBRARY_PATH="$FFMPEG_DIR/lib"` when running
 that unbundled executable.
 
-## Validation record (2026-09-16)
+## Historical validation record (2026-09-16)
+
+These results predate the removal of HDR video processing, the original
+editable recording API and the version 2 bundle reader.
 
 Only affected crate tests and filtered CTest targets were run. No full workspace
 or repository suite was run.
@@ -402,7 +355,7 @@ ctest --test-dir build/macos-media/cmake-native -R '^(snow-capture-c|snow-record
 2. Complete serialized native control and strict end-to-end startup/reconfigure/
    stop/cancel deadlines. Associate window geometry with the exact frame, and
    validate all sleep/wake, lock, display removal, and permission-revocation paths.
-3. Persist editable keyboard assets and implement GPU editable-export composition.
+3. Evaluate GPU composition for clip export.
    Validate prolonged cursor/input-asset recording, real input interruptions,
    and CPU/Metal agreement across more displays, formats and effect overlaps.
 4. Validate audio device reconfiguration, pause/resume, drift, overflow silence

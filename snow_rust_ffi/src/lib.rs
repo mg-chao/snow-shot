@@ -1,57 +1,26 @@
-#![allow(clippy::missing_safety_doc)]
+//! Snow Shot links the C entry points of these crates in one static archive.
+//! Mini omits the two translation dependencies.
+use snow_capture_c as _;
+use snow_draw_engine_c as _;
+#[cfg(feature = "full")]
+use snow_language_detection_c as _;
+use snow_recording_c as _;
+use snow_recording_effects_c as _;
+#[cfg(feature = "full")]
+use snow_selected_text_c as _;
+use snow_stitch_images_c as _;
+#[cfg(any(windows, target_os = "macos"))]
+use snow_ui_selector_c as _;
+use snow_visual_region_detector_c as _;
+use snow_webcam as _;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn snow_diagnostics_install_panic_hook(callback: snow_diagnostics::PanicCallback) {
     snow_diagnostics::install_panic_hook(callback);
 }
 
-// Public module re-exports keep shared C-ABI entry points reachable while Cargo
-// packages the FFI crates and the Rust runtime into one static archive. Full
-// enables selected-text and language detection; Mini keeps the default feature-free archive.
-#[cfg(feature = "selected-text")]
-pub mod selected_text {
-    pub use snow_selected_text_c::*;
-}
-
-#[cfg(feature = "language-detection")]
-pub mod language_detection {
-    pub use snow_language_detection_c::*;
-}
-
-pub mod capture {
-    pub use snow_capture_c::*;
-}
-
-pub mod draw_engine {
-    pub use snow_draw_engine_c::*;
-}
-
-pub mod stitch_images {
-    pub use snow_stitch_images_c::*;
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-pub mod ui_selector {
-    pub use snow_ui_selector_c::*;
-}
-
-pub mod recording_effects {
-    pub use snow_recording_effects_c::*;
-}
-
-pub mod visual_region_detector {
-    pub use snow_visual_region_detector_c::*;
-}
-
-pub mod recording {
-    pub use snow_recording_c::*;
-}
-
-pub mod webcam {
-    pub use snow_webcam::ffi::*;
-}
-
 // Launch-scoped policy shared by native Qt workers and Rust workers.
+#[cfg(target_os = "macos")]
 #[unsafe(no_mangle)]
 pub extern "C" fn snow_application_qos_initialize(
     level: u32,
@@ -67,11 +36,13 @@ pub extern "C" fn snow_application_qos_initialize(
     }
 }
 
+#[cfg(target_os = "macos")]
 #[unsafe(no_mangle)]
 pub extern "C" fn snow_application_qos_apply_current_thread() -> i32 {
     snow_core::qos::apply_current_thread_result()
 }
 
+#[cfg(target_os = "macos")]
 #[unsafe(no_mangle)]
 pub extern "C" fn snow_application_qos_active() -> u32 {
     snow_core::qos::active_application_qos().map_or(u32::MAX, |qos| qos as u32)

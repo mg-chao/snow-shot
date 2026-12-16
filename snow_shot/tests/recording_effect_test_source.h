@@ -14,6 +14,7 @@ struct RecordingEffectTestState {
     quint64 generation = 0;
     quint64 revision = 0;
     QSize output;
+    QSize recordingSize;
     uint32_t keyboardSize = 0;
     QByteArray keyboardFontFamily;
     QByteArray keyboardCjkFontFamily;
@@ -102,6 +103,8 @@ class RecordingEffectTestSource final : public RecordingEffectsSource {
         state->webcamOrientation = config.webcam_orientation;
         state->webcamOffset = QPoint(static_cast<int>(config.webcam_offset_left),
                                      static_cast<int>(config.webcam_offset_bottom));
+        state->recordingSize =
+            QSize(static_cast<int>(config.output_width), static_cast<int>(config.output_height));
         state->output = QSize(qRound(config.width * config.canvas_scale),
                               qRound(config.height * config.canvas_scale));
         if (state->autoPublish)

@@ -366,7 +366,7 @@ mod tests {
                 .unwrap();
             for pts in 0..frames {
                 encoder
-                    .push_owned_rgba_frame_at_pts(pts, vec![pts as u8 * 50; 16 * 16 * 4])
+                    .push_raster_rgba_frame_at_pts(pts, vec![pts as u8 * 50; 16 * 16 * 4].into())
                     .unwrap();
             }
             let mut diagnostics = Negotiation::default();

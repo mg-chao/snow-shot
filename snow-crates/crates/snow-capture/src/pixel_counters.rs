@@ -33,6 +33,7 @@ impl PixelCounters {
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn readback() {
     READBACKS.fetch_add(1, Ordering::Relaxed);
 }
