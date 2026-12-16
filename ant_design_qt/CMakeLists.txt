@@ -878,6 +878,16 @@ if(ADQT_BUILD_TESTS)
 endif()
 
 if(ADQT_BUILD_BENCHMARKS)
+    add_executable(adqt-interaction-overlay-benchmark
+        tests/interaction_overlay_performance_benchmark.cpp)
+    target_link_libraries(adqt-interaction-overlay-benchmark PRIVATE adqt::widgets Qt6::Widgets)
+    if(TARGET Qt6::QOffscreenIntegrationPlugin)
+        qt_import_plugins(adqt-interaction-overlay-benchmark INCLUDE Qt6::QOffscreenIntegrationPlugin)
+    endif()
+    add_test(NAME adqt-interaction-overlay-benchmark COMMAND adqt-interaction-overlay-benchmark
+        CONFIGURATIONS Release)
+    set_tests_properties(adqt-interaction-overlay-benchmark PROPERTIES
+        LABELS "benchmark" ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
     add_executable(adqt-context-menu-performance-benchmark
         tests/context_menu_performance_benchmark.cpp)
     target_link_libraries(adqt-context-menu-performance-benchmark PRIVATE adqt::widgets Qt6::Widgets)

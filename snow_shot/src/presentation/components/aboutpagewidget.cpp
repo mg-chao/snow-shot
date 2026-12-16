@@ -842,10 +842,20 @@ void AboutPageWidget::refreshUpdateStatus() {
                                : QString();
     m_ui->updateStatus->setToolTip(showReason ? status.error : detail);
     m_ui->updateStatus->setAccessibleDescription(m_ui->updateStatus->toolTip());
+    const auto setActionState = [this](AdButton* button, bool visible, bool enabled) {
+        // Keep Tab navigation at the update status. Hiding or disabling a focused
+        // button would otherwise advance focus to the website link.
+        if ((!visible || !enabled) && button->hasFocus()) {
+            m_ui->updateStatus->setFocus(Qt::OtherFocusReason);
+        }
+        button->setVisible(visible);
+        button->setEnabled(enabled);
+    };
+    const bool canCheck = m_ui->updates->canCheck();
     m_ui->updateCheck->setToolTip(checkAction);
     m_ui->updateCheck->setAccessibleName(checkAction);
-    m_ui->updateCheck->setVisible(!storeManaged && status.state == UpdateState::Available);
-    m_ui->updateCheck->setEnabled(m_ui->updates->canCheck());
+    setActionState(m_ui->updateCheck, !storeManaged && status.state == UpdateState::Available,
+                   canCheck);
     m_ui->updateAction->setText(m_ui->compactActions ? compactAction : action);
     m_ui->updateAction->setAccessibleName(action);
     m_ui->updateAction->setIconRef(actionIcon);
@@ -859,10 +869,8 @@ void AboutPageWidget::refreshUpdateStatus() {
     const bool checkState = status.state == UpdateState::Idle ||
                             status.state == UpdateState::Failed ||
                             (status.state == UpdateState::Unavailable && !status.error.isEmpty());
-    const bool showAction =
-        storeManaged || primaryAction || (checkState && m_ui->updates->canCheck());
-    m_ui->updateAction->setEnabled(showAction);
-    m_ui->updateAction->setVisible(showAction);
+    const bool showAction = storeManaged || primaryAction || (checkState && canCheck);
+    setActionState(m_ui->updateAction, showAction, showAction);
     m_ui->updateAction->setToolTip(storeManaged
                                        ? QStringLiteral("ms-windows-store://downloadsandupdates")
                                        : (m_ui->compactActions ? action : QString()));
@@ -871,7 +879,7 @@ void AboutPageWidget::refreshUpdateStatus() {
     m_ui->updateCancel->setAccessibleName(cancel);
     m_ui->updateCancel->setToolTip(m_ui->compactActions ? cancel : QString());
     const bool cancelable = m_ui->downloading && m_ui->updates->canCancel();
-    m_ui->updateCancel->setVisible(cancelable);
+    setActionState(m_ui->updateCancel, cancelable, true);
     m_ui->updateActionRow->setVisible(cancelable || showAction);
 }
 

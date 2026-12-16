@@ -4,6 +4,7 @@
 #include "widgets/select.h"
 
 #include <QApplication>
+#include <QBackingStore>
 #include <QImage>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -35,6 +36,22 @@ void setMotion(bool enabled) {
   auto config = themes.config();
   config.motion = enabled;
   themes.setConfig(config);
+}
+
+class VisibilityEvents final : public QObject {
+ public:
+  int changes = 0;
+  bool eventFilter(QObject*, QEvent* event) override {
+    if (event->type() == QEvent::Show || event->type() == QEvent::Hide) ++changes;
+    return false;
+  }
+};
+
+QImage displayedPixels(QWidget& window, const QRect& area) {
+  // A grab would repaint the window and conceal stale pixels outside the new mask.
+  auto* device = window.backingStore()->paintDevice();
+  require(device && device->devType() == QInternal::Image, "fixture requires a raster buffer");
+  return static_cast<const QImage*>(device)->copy(area);
 }
 
 QRegion ringPixels(QWidget& window) {
@@ -135,6 +152,49 @@ void focusClipsToViewport(bool surface) {
           "resizing the viewport must update clipping even when the control does not move");
 }
 
+void focusFollowsViewportMaskResize(bool surface) {
+  class MaskedScrollArea final : public QScrollArea {
+   public:
+    using QScrollArea::QScrollArea;
+
+   protected:
+    void resizeEvent(QResizeEvent* event) override {
+      QScrollArea::resizeEvent(event);
+      viewport()->setMask(QRegion(viewport()->rect().adjusted(2, 2, -2, -2)));
+    }
+  };
+
+  setMotion(false);
+  QWidget window;
+  window.resize(420, 300);
+  MaskedScrollArea area(&window);
+  area.setGeometry(40, 40, 300, 200);
+  area.setFrameShape(QFrame::NoFrame);
+  area.setProperty("adqt.interaction.surface", surface);
+  QWidget control(area.viewport());
+  control.setGeometry(140, 110, 100, 36);
+  window.show();
+  settle();
+  focus(control);
+  const QRegion ring = ringPixels(window);
+  const QRegion footprint = overlayFootprint(window);
+  require(!ring.isEmpty(), "masked viewport must initially show the full focus ring");
+
+  area.resize(200, 200);
+  settle();
+  const QRegion clip =
+      area.viewport()->mask().translated(area.viewport()->mapTo(&window, QPoint()));
+  require(sameCoverage(overlayFootprint(window), footprint & clip) &&
+              sameCoverage(ringPixels(window), ring & clip),
+          "shrinking the viewport must clip the focus ring to its updated mask");
+
+  area.resize(300, 200);
+  settle();
+  require(
+      sameCoverage(overlayFootprint(window), footprint) && sameCoverage(ringPixels(window), ring),
+      "growing the viewport must restore the full ring without another focus request");
+}
+
 void focusTracksAncestorLifecycle(bool surface) {
   setMotion(false);
   ScrollFixture fixture(surface);
@@ -200,6 +260,74 @@ void wavesFollowOwnerGeometry(bool surface) {
   const QRegion painted = ringPixels(fixture.window);
   require(!painted.isEmpty() && (painted - overlayFootprint(fixture.window)).isEmpty(),
           "wave painting must use the same geometry and clipping as its footprint");
+}
+
+void removingWaveClearsBackingStore(bool surface, bool keepFocus) {
+  setMotion(true);
+  ScrollFixture fixture(surface);
+  QWidget other(fixture.content);
+  other.setGeometry(65, 55, 60, 28);
+  other.show();
+  settle();
+  const QRect area(fixture.control.mapTo(&fixture.window, QPoint()), fixture.control.size());
+  const auto pixels = [&] { return displayedPixels(fixture.window, area.adjusted(-8, -8, 8, 8)); };
+  const QImage before = pixels();
+  InteractionWaveRequest wave;
+  wave.owner = &fixture.control;
+  wave.baseRectInWindow = area;
+  wave.color = QColor(255, 0, 255);
+  triggerInteractionWave(wave);
+  settle();
+  require(pixels() != before, "wave must appear on the backing store");
+  if (keepFocus) focus(other);
+  fixture.control.setEnabled(false);
+  stopInteractionWaveForOwner(&fixture.control);
+  fixture.control.hide();
+  settle();
+  require(overlayFootprint(fixture.window).isEmpty() == !keepFocus,
+          "only the remaining focus request should keep the overlay visible");
+  require(pixels() == before, "retiring a wave must clear its pixels outside the control");
+}
+
+void movingFocusRepaintsWithoutVisibilityChanges(bool surface) {
+  setMotion(false);
+  ScrollFixture fixture(surface);
+  QWidget first(fixture.content);
+  QWidget last(fixture.content);
+  first.setGeometry(22, 74, 40, 22);
+  last.setGeometry(252, 190, 24, 20);
+  first.show();
+  last.show();
+  focus(fixture.control);
+  settle();
+  VisibilityEvents events;
+  for (auto* widget : fixture.window.findChildren<QWidget*>()) {
+    if (widget->property("adqt.interaction.overlay").toBool()) widget->installEventFilter(&events);
+  }
+  const auto verify = [&](const char* step) {
+    settle();
+    const QRect area = fixture.viewportRegion().boundingRect();
+    const auto actual = displayedPixels(fixture.window, area).convertToFormat(QImage::Format_RGB32);
+    const auto expected = fixture.window.grab(area).toImage().convertToFormat(QImage::Format_RGB32);
+    require(actual == expected, step);
+  };
+  fixture.area.verticalScrollBar()->setValue(125);
+  verify("partial clipping must leave no stale focus pixels");
+  fixture.area.verticalScrollBar()->setValue(55);
+  verify("scrolling must leave no stale focus pixels");
+  fixture.control.move(145, 120);
+  verify("moving the owner must leave no stale focus pixels");
+  // The outer rings keep the overall bounds fixed as the middle ring moves and disappears.
+  focus(first);
+  focus(last);
+  verify("extending the overlay must paint all three rings");
+  fixture.control.move(120, 125);
+  verify("moving the middle ring must erase its old position");
+  last.move(258, 190);
+  verify("extending one edge must erase the previous outline");
+  stopInteractionFocusForOwner(&fixture.control);
+  verify("removing the middle ring must restore the underlying viewport");
+  require(events.changes == 0, "an active overlay must stay visible while its coverage changes");
 }
 
 void retiredOwnersAndReparentedContainersLeaveNoRing() {
@@ -373,8 +501,13 @@ int main(int argc, char* argv[]) {
   }
   for (const bool surface : {false, true}) {
     check([&] { focusClipsToViewport(surface); });
+    check([&] { focusFollowsViewportMaskResize(surface); });
     check([&] { focusTracksAncestorLifecycle(surface); });
     check([&] { wavesFollowOwnerGeometry(surface); });
+    check([&] { movingFocusRepaintsWithoutVisibilityChanges(surface); });
+    for (const bool keepFocus : {false, true}) {
+      check([&] { removingWaveClearsBackingStore(surface, keepFocus); });
+    }
     check([&] { overlaysFollowSiblingStacking(surface); });
     check([&] { reparentingWithinHostUpdatesObservers(surface); });
   }
