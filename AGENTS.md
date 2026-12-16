@@ -7,6 +7,11 @@
 - `snow-crates/crates/*` – Rust workspace (`snow-capture`, `snow-ocr-process`, …); `snow_rust_ffi/` bundles the C FFI static library consumed by CMake.
 - `cmake/` – shared modules, `vcpkg-overlay-ports/`, `vcpkg-overlay-triplets/`, `test-support/`. `scripts/` – PowerShell entry points. `build/<preset>/` and `.tools/vcpkg/` are generated; never commit them.
 
+## Library Compatibility
+- Design project-owned libraries, crates, and FFI interfaces for Snow Shot. Do not preserve source or binary compatibility for hypothetical external callers.
+- When replacing an API or implementation, find and migrate all in-repo callers, including tests, examples, and benchmarks, in the same change. Remove the superseded API and implementation along with obsolete build options and documentation.
+- Add or retain compatibility code (aliases, forwarding overloads, deprecated entry points, or legacy fallback paths) only when an explicit user request or a concrete Snow Shot requirement calls for it. State which requirement it serves.
+
 ## Build, Test, and Development Commands
 - Toolchain: VS 2026 x64 or ARM64 developer tools, CMake 4.2+, MSVC 14.51, Rust 1.97.1, repository-managed vcpkg/Qt. Windows ARM64 requires the ARM64 compiler/SDK and host-matching Qt tools/libclang; see `docs-windows-arm64-build.md`.
 - `scripts/bootstrap.ps1` – installs vcpkg deps and validates Qt/MSVC once per machine.
