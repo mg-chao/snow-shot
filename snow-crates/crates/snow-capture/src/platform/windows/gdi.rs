@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::ptr::null_mut;
+use std::ptr::{NonNull, null_mut};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -184,12 +184,8 @@ unsafe fn convert_gdi_bgra_surface_to_rgba(
         return;
     }
     if output_pixel_format == CapturePixelFormat::Bgra8 {
-        unsafe {
-            std::ptr::copy_nonoverlapping(src, dst, pixel_count * 4);
-            for index in 0..pixel_count {
-                *dst.add(index * 4 + 3) = 255;
-            }
-        }
+        // The mask changes only alpha, so this also preserves BGRA byte order.
+        unsafe { convert::copy_opaque_rgba_row(src, dst, pixel_count) };
         return;
     }
     if mode == CaptureMode::Snapshot {
@@ -1185,6 +1181,56 @@ fn build_window_capture_attempts(
     (attempts, attempt_count)
 }
 
+/// Top-down, packed BGRA storage. Keep the allocation and its pointer together
+/// when swapping history surfaces or transferring a snapshot to a frame.
+struct DibSection {
+    handle: HBITMAP,
+    bits: NonNull<u8>,
+    len: usize,
+}
+
+impl Drop for DibSection {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.handle.into());
+        }
+    }
+}
+
+/// A completed DIB that has been removed from its DC and is never selected again.
+pub(crate) struct DetachedBitmap(DibSection);
+
+// SAFETY: The only constructor flushes GDI and deselects the bitmap before
+// publication. No handle or mutable pointer escapes the immutable frame.
+unsafe impl Send for DetachedBitmap {}
+unsafe impl Sync for DetachedBitmap {}
+
+impl AsRef<[u8]> for DetachedBitmap {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: The detached allocation remains alive until the last frame drops.
+        unsafe { std::slice::from_raw_parts(self.0.bits.as_ptr(), self.0.len) }
+    }
+}
+
+fn acquire_gdi_frame(
+    acquisition: &Acquisition,
+    draw: impl FnOnce() -> CaptureResult<()>,
+    flush: impl FnOnce() -> bool,
+) -> CaptureResult<()> {
+    // GDI can batch drawing. Pixels are ready for CPU access only after the
+    // flush succeeds within the same first-frame budget as the native draw.
+    acquisition.blocking_call(|| {
+        draw()?;
+        if !flush() {
+            return Err(CaptureError::platform(anyhow::anyhow!(
+                "GDI could not flush the capture bitmap"
+            )));
+        }
+        Ok(())
+    })?;
+    acquisition.acquired_native_frame()
+}
+
 struct GdiResources {
     acquisition: Acquisition,
     screen_color_transform: Option<crate::color_effect::ScreenColorTransform>,
@@ -1192,13 +1238,11 @@ struct GdiResources {
     screen_dc: HDC,
     screen_dc_owned: bool,
     mem_dc: HDC,
-    capture_bitmap: Option<HBITMAP>,
-    history_bitmap: Option<HBITMAP>,
+    capture_bitmap: Option<DibSection>,
+    history_bitmap: Option<DibSection>,
     original_bitmap: Option<HGDIOBJ>,
     window_dc: Option<HDC>,
     window_dc_owner: Option<HWND>,
-    bits: *mut u8,
-    history_bits: *mut u8,
     history_surface_valid: bool,
     width: i32,
     height: i32,
@@ -1215,6 +1259,25 @@ struct GdiResources {
 }
 
 impl GdiResources {
+    fn bits(&self) -> *mut u8 {
+        self.capture_bitmap
+            .as_ref()
+            .expect("GDI surface is allocated")
+            .bits
+            .as_ptr()
+    }
+
+    fn draw_frame(
+        &mut self,
+        draw: impl FnOnce(&mut Self) -> CaptureResult<()>,
+    ) -> CaptureResult<()> {
+        acquire_gdi_frame(
+            &self.acquisition.clone(),
+            || draw(self),
+            || unsafe { windows::Win32::Graphics::Gdi::GdiFlush() }.as_bool(),
+        )
+    }
+
     fn resolve_pending_screen_color_transform(&mut self) {
         if let Some(snapshot) = self.pending_screen_color_transform.take() {
             let transform = snapshot.resolve();
@@ -1284,8 +1347,6 @@ impl GdiResources {
             original_bitmap: None,
             window_dc: None,
             window_dc_owner: None,
-            bits: null_mut(),
-            history_bits: null_mut(),
             history_surface_valid: false,
             width: 0,
             height: 0,
@@ -1348,8 +1409,12 @@ impl GdiResources {
         Ok(window_dc)
     }
 
-    fn create_dib_bitmap(&self, width: i32, height: i32) -> CaptureResult<(HBITMAP, *mut u8)> {
+    fn create_dib_bitmap(&self, width: i32, height: i32) -> CaptureResult<DibSection> {
         crate::admit_raster(width as u32, height as u32)?;
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(BGRA_BYTES_PER_PIXEL))
+            .ok_or(CaptureError::BufferOverflow)?;
         let mut info = BITMAPINFO::default();
         info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
         info.bmiHeader.biWidth = width;
@@ -1372,28 +1437,30 @@ impl GdiResources {
         }
         .context("CreateDIBSection failed")
         .map_err(CaptureError::platform)?;
-        if bits.is_null() {
+        let Some(bits) = NonNull::new(bits.cast::<u8>()) else {
             unsafe {
                 let _ = DeleteObject(bitmap.into());
             }
             return Err(CaptureError::platform(anyhow::anyhow!(
                 "CreateDIBSection returned a null pixel buffer"
             )));
-        }
-        Ok((bitmap, bits.cast()))
+        };
+        Ok(DibSection {
+            handle: bitmap,
+            bits,
+            len,
+        })
     }
 
     fn ensure_history_surface(&mut self) -> CaptureResult<()> {
         if self.width <= 0 || self.height <= 0 {
             return Ok(());
         }
-        if self.history_bitmap.is_some() && !self.history_bits.is_null() {
+        if self.history_bitmap.is_some() {
             return Ok(());
         }
 
-        let (history_bitmap, history_bits) = self.create_dib_bitmap(self.width, self.height)?;
-        self.history_bitmap = Some(history_bitmap);
-        self.history_bits = history_bits;
+        self.history_bitmap = Some(self.create_dib_bitmap(self.width, self.height)?);
         self.history_surface_valid = false;
         Ok(())
     }
@@ -1401,16 +1468,11 @@ impl GdiResources {
     fn swap_capture_and_history_surfaces(&mut self) -> CaptureResult<()> {
         self.ensure_history_surface()?;
 
-        let Some(current_bitmap) = self.capture_bitmap else {
+        let (Some(current), Some(next)) = (&self.capture_bitmap, &self.history_bitmap) else {
             return Ok(());
         };
-        let Some(next_bitmap) = self.history_bitmap else {
-            return Ok(());
-        };
-        if current_bitmap == next_bitmap {
-            return Ok(());
-        }
-
+        let current_bitmap = current.handle;
+        let next_bitmap = next.handle;
         let selected = unsafe { SelectObject(self.mem_dc, next_bitmap.into()) };
         if selected.0.is_null() {
             return Err(CaptureError::platform(anyhow::anyhow!(
@@ -1426,9 +1488,7 @@ impl GdiResources {
             )));
         }
 
-        self.capture_bitmap = Some(next_bitmap);
-        self.history_bitmap = Some(current_bitmap);
-        std::mem::swap(&mut self.bits, &mut self.history_bits);
+        std::mem::swap(&mut self.capture_bitmap, &mut self.history_bitmap);
         self.history_surface_valid = true;
         Ok(())
     }
@@ -1446,13 +1506,9 @@ impl GdiResources {
 
         self.release_bitmap();
 
-        let (bitmap, bits) = self.create_dib_bitmap(width, height)?;
-
-        let selected = unsafe { SelectObject(self.mem_dc, bitmap.into()) };
+        let bitmap = self.create_dib_bitmap(width, height)?;
+        let selected = unsafe { SelectObject(self.mem_dc, bitmap.handle.into()) };
         if selected.0.is_null() {
-            unsafe {
-                let _ = DeleteObject(bitmap.into());
-            }
             return Err(CaptureError::platform(anyhow::anyhow!(
                 "SelectObject failed for gdi capture bitmap"
             )));
@@ -1460,7 +1516,6 @@ impl GdiResources {
 
         self.capture_bitmap = Some(bitmap);
         self.original_bitmap = Some(selected);
-        self.bits = bits;
         self.history_surface_valid = false;
         self.width = width;
         self.height = height;
@@ -1521,9 +1576,10 @@ impl GdiResources {
         compare_row: RowCompareKernel,
     ) -> DirtyScanResult {
         self.ensure_dirty_row_flags(height);
+        let bits = self.bits().cast_const();
         let dirty_rows = scan_dirty_row_flags_parallel(
             &mut self.dirty_row_flags[..height],
-            self.bits.cast_const(),
+            bits,
             self.stride,
             history_base,
             history_stride,
@@ -1560,8 +1616,9 @@ impl GdiResources {
         self.ensure_dirty_row_spans(height);
         self.dirty_row_spans[..height].fill(DirtyRowSpan::default());
         let mode_hint = self.parallel_span_mode_hint;
+        let bits = self.bits().cast_const();
         let scan_mode = select_parallel_span_scan_mode(
-            self.bits.cast_const(),
+            bits,
             self.stride,
             history_base.cast_const(),
             history_stride,
@@ -1574,7 +1631,7 @@ impl GdiResources {
 
         let (dirty_rows, dirty_pixels) = scan_dirty_row_spans_parallel(
             &mut self.dirty_row_spans[..height],
-            self.bits.cast_const(),
+            bits,
             self.stride,
             history_base,
             history_stride,
@@ -1647,7 +1704,7 @@ impl GdiResources {
                 .ok_or(CaptureError::BufferOverflow)?;
             let is_duplicate = unsafe {
                 compare_row(
-                    self.bits.cast_const(),
+                    self.bits().cast_const(),
                     history_base.cast_const(),
                     total_bytes,
                 )
@@ -1678,7 +1735,7 @@ impl GdiResources {
             && self.incremental_too_dirty_hint
             && unsafe {
                 incremental_too_dirty_probe(
-                    self.bits.cast_const(),
+                    self.bits().cast_const(),
                     self.stride,
                     history_base.cast_const(),
                     history_stride,
@@ -1735,7 +1792,7 @@ impl GdiResources {
         let mut dirty_rows = 0usize;
         let mut dirty_pixels = 0usize;
         let mut run_start = None::<usize>;
-        let mut src_row = self.bits.cast_const();
+        let mut src_row = self.bits().cast_const();
         let mut history_row = history_base;
         let span_single_scan = spans_enabled;
 
@@ -1865,7 +1922,7 @@ impl GdiResources {
         width: usize,
     ) -> CaptureResult<()> {
         let converter = self.row_converter();
-        let src_base = self.bits.cast_const();
+        let src_base = self.bits().cast_const();
         let dst_addr = dst_ptr as usize;
 
         for run in &self.dirty_row_runs {
@@ -1901,7 +1958,7 @@ impl GdiResources {
         dst_pitch: usize,
     ) -> CaptureResult<()> {
         let converter = self.row_converter();
-        let src_base = self.bits.cast_const();
+        let src_base = self.bits().cast_const();
         let dst_addr = dst_ptr as usize;
 
         for run in &self.dirty_span_runs {
@@ -1999,14 +2056,18 @@ impl GdiResources {
         if dst_pitch < row_bytes {
             return Err(CaptureError::BufferOverflow);
         }
-        if !self.history_surface_valid || self.history_bits.is_null() {
+        let Some(history) = self
+            .history_bitmap
+            .as_ref()
+            .filter(|_| self.history_surface_valid)
+        else {
             return Ok(IncrementalConvertStatus::NotAvailable);
-        }
+        };
 
         let dirty_scan = self.scan_dirty_row_runs(
             row_bytes,
             height,
-            self.history_bits,
+            history.bits.as_ptr(),
             self.stride,
             false,
             self.incremental_duplicate_hint,
@@ -2047,6 +2108,15 @@ impl GdiResources {
     ) -> CaptureResult<Frame> {
         diagnostics::set_stage(Stage::Conversion);
         self.resolve_pending_screen_color_transform();
+        if mode == CaptureMode::Snapshot
+            && self.acquisition.is_desktop_snapshot()
+            && self.output_pixel_format == CapturePixelFormat::Bgra8
+            && reuse.is_none()
+            && self.screen_color_transform.is_none()
+            && let Some(frame) = self.detach_desktop_bitmap()?
+        {
+            return Ok(frame);
+        }
         let width_u32 = u32::try_from(width).map_err(|_| CaptureError::BufferOverflow)?;
         let height_u32 = u32::try_from(height).map_err(|_| CaptureError::BufferOverflow)?;
         let width = usize::try_from(width_u32).map_err(|_| CaptureError::BufferOverflow)?;
@@ -2131,7 +2201,7 @@ impl GdiResources {
         let convert_begin = stage_checkpoint();
         unsafe {
             convert_gdi_bgra_surface_to_rgba(
-                self.bits.cast_const(),
+                self.bits().cast_const(),
                 frame.as_mut_rgba_ptr(),
                 (width, height),
                 mode,
@@ -2151,6 +2221,29 @@ impl GdiResources {
         Ok(frame)
     }
 
+    fn detach_desktop_bitmap(&mut self) -> CaptureResult<Option<Frame>> {
+        let (Some(bitmap), Some(original)) = (&self.capture_bitmap, self.original_bitmap) else {
+            return Ok(None);
+        };
+        if unsafe { SelectObject(self.mem_dc, original) }.0 != bitmap.handle.0 {
+            // Keep ownership in the DC cleanup path and copy as usual.
+            return Ok(None);
+        }
+        let width = self.width as u32;
+        let height = self.height as u32;
+        self.original_bitmap = None;
+        let bitmap = self
+            .capture_bitmap
+            .take()
+            .expect("deselected capture bitmap");
+        self.release_bitmap();
+        // SAFETY: draw_frame completed all GDI writes. The bitmap is deselected
+        // and exclusively owned here until it is published as read-only storage.
+        let pixels = unsafe { std::slice::from_raw_parts_mut(bitmap.bits.as_ptr(), bitmap.len) };
+        super::surface::force_rgba_alpha_opaque(pixels);
+        Frame::from_mapped_bgra(width, height, DetachedBitmap(bitmap)).map(Some)
+    }
+
     fn capture_to_rgba(
         &mut self,
         geometry: MonitorGeometry,
@@ -2167,15 +2260,15 @@ impl GdiResources {
 
         diagnostics::set_stage(Stage::FirstFrame);
         let bitblt_begin = stage_checkpoint();
-        self.acquisition.clone().blocking_call(|| {
+        self.draw_frame(|surface| {
             unsafe {
                 BitBlt(
-                    self.mem_dc,
+                    surface.mem_dc,
                     0,
                     0,
                     geometry.width,
                     geometry.height,
-                    Some(self.screen_dc),
+                    Some(surface.screen_dc),
                     geometry.left,
                     geometry.top,
                     SRCCOPY,
@@ -2184,7 +2277,6 @@ impl GdiResources {
             .context("BitBlt failed during GDI monitor capture")
             .map_err(CaptureError::platform)
         })?;
-        self.acquisition.acquired_native_frame()?;
         stage_record_since("gdi.sys.bitblt", bitblt_begin);
         self.read_surface_to_rgba(
             geometry.width,
@@ -2233,15 +2325,15 @@ impl GdiResources {
             .blocking_call(|| self.ensure_surface(copy_w_i32, copy_h_i32))?;
 
         diagnostics::set_stage(Stage::FirstFrame);
-        self.acquisition.clone().blocking_call(|| {
+        self.draw_frame(|surface| {
             unsafe {
                 BitBlt(
-                    self.mem_dc,
+                    surface.mem_dc,
                     0,
                     0,
                     copy_w_i32,
                     copy_h_i32,
-                    Some(self.screen_dc),
+                    Some(surface.screen_dc),
                     source_x,
                     source_y,
                     SRCCOPY,
@@ -2250,7 +2342,6 @@ impl GdiResources {
             .context("BitBlt failed during GDI region capture")
             .map_err(CaptureError::platform)
         })?;
-        self.acquisition.acquired_native_frame()?;
 
         diagnostics::set_stage(Stage::Conversion);
         self.resolve_pending_screen_color_transform();
@@ -2340,7 +2431,7 @@ impl GdiResources {
         if dst_pitch == row_bytes {
             unsafe {
                 convert_gdi_bgra_surface_to_rgba(
-                    self.bits.cast_const(),
+                    self.bits().cast_const(),
                     dst_ptr,
                     (copy_w, copy_h),
                     mode,
@@ -2356,7 +2447,7 @@ impl GdiResources {
                 convert::convert_surface_to_rgba_unchecked(
                     convert::SurfacePixelFormat::Bgra8,
                     convert::SurfaceLayout::new(
-                        self.bits.cast_const(),
+                        self.bits().cast_const(),
                         self.stride,
                         dst_ptr,
                         dst_pitch,
@@ -2481,12 +2572,9 @@ impl GdiResources {
         for &path in &attempts[..attempt_count] {
             diagnostics::set_stage(Stage::FirstFrame);
             match self
-                .acquisition
-                .clone()
-                .blocking_call(|| self.try_capture_window_path(hwnd, width, height, path))
+                .draw_frame(|surface| surface.try_capture_window_path(hwnd, width, height, path))
             {
                 Ok(()) => {
-                    self.acquisition.acquired_native_frame()?;
                     let frame = self.read_surface_to_rgba(
                         width,
                         height,
@@ -2555,18 +2643,8 @@ impl GdiResources {
                 let _ = SelectObject(self.mem_dc, original_bitmap);
             }
         }
-        if let Some(capture_bitmap) = self.capture_bitmap.take() {
-            unsafe {
-                let _ = DeleteObject(capture_bitmap.into());
-            }
-        }
-        if let Some(history_bitmap) = self.history_bitmap.take() {
-            unsafe {
-                let _ = DeleteObject(history_bitmap.into());
-            }
-        }
-        self.bits = null_mut();
-        self.history_bits = null_mut();
+        self.capture_bitmap = None;
+        self.history_bitmap = None;
         self.history_surface_valid = false;
         self.width = 0;
         self.height = 0;
@@ -3081,7 +3159,7 @@ mod tests {
         resources.screen_color_transform = ScreenColorTransform::from_magnifier_matrix(&matrix);
         let raw = [100u8, 120, 140, 255].repeat(800 * 400);
         unsafe {
-            std::ptr::copy_nonoverlapping(raw.as_ptr(), resources.bits, raw.len());
+            std::ptr::copy_nonoverlapping(raw.as_ptr(), resources.bits(), raw.len());
         }
         let first = resources.read_surface_to_rgba(
             800,
@@ -3092,7 +3170,7 @@ mod tests {
         )?;
         assert_eq!(&first.as_rgba_bytes()[..4], &[115, 135, 155, 255]);
         unsafe {
-            std::ptr::copy_nonoverlapping(raw.as_ptr(), resources.bits, raw.len());
+            std::ptr::copy_nonoverlapping(raw.as_ptr(), resources.bits(), raw.len());
         }
         let duplicate = resources.read_surface_to_rgba(
             800,
@@ -3104,7 +3182,7 @@ mod tests {
         assert!(duplicate.metadata.is_duplicate);
         assert_eq!(&duplicate.as_rgba_bytes()[..4], &[115, 135, 155, 255]);
         unsafe {
-            *resources.bits.add(200 * 800 * 4 + 20 * 4) = 50;
+            *resources.bits().add(200 * 800 * 4 + 20 * 4) = 50;
         }
         let changed = resources.read_surface_to_rgba(
             800,
@@ -3130,12 +3208,19 @@ mod tests {
         for format in [CapturePixelFormat::Rgba8, CapturePixelFormat::Bgra8] {
             let mut resources = GdiResources::new()?;
             resources.ensure_surface(4, 4)?;
+            let desktop = Arc::new(crate::capture_session::DesktopSnapshotContext::default());
+            resources.acquisition = Acquisition::desktop_snapshot(
+                crate::first_frame::FirstFrameDeadline::snapshot(
+                    &crate::CaptureTarget::PrimaryMonitor,
+                ),
+                &desktop,
+            );
             resources.output_pixel_format = format;
             let raw = [25u8, 50, 75, 255].repeat(16);
             // Supply acquired pixels directly; no desktop pixels or global
             // Magnifier settings are needed for this conversion test.
             unsafe {
-                std::ptr::copy_nonoverlapping(raw.as_ptr(), resources.bits, raw.len());
+                std::ptr::copy_nonoverlapping(raw.as_ptr(), resources.bits(), raw.len());
             }
             for correct in [true, false] {
                 let query = ScreenColorQuery::start_with(move || {
@@ -3150,6 +3235,10 @@ mod tests {
                 resources.pending_screen_color_transform = Some(query.snapshot());
                 let frame =
                     resources.read_surface_to_rgba(4, 4, None, CaptureMode::Snapshot, false)?;
+                assert_eq!(
+                    resources.capture_bitmap.is_none(),
+                    format == CapturePixelFormat::Bgra8 && !correct
+                );
                 let expected = match (format, correct) {
                     (CapturePixelFormat::Rgba8, true) => [180, 205, 230, 255],
                     (CapturePixelFormat::Bgra8, true) => [230, 205, 180, 255],
@@ -3168,6 +3257,138 @@ mod tests {
         Ok(())
     }
     use super::*;
+
+    #[test]
+    fn gdi_pixels_are_ready_only_after_a_successful_in_budget_flush() {
+        use crate::error::FirstFrameTimeoutKind;
+        use crate::first_frame::FirstFrameDeadline;
+        use std::time::Duration;
+
+        let (deadline, clock) = FirstFrameDeadline::test_clock(
+            &crate::CaptureTarget::PrimaryMonitor,
+            crate::CaptureWorkload::Snapshot,
+            Duration::from_secs(1),
+        );
+        let source = Acquisition::one_shot(deadline.clone())
+            .source(CaptureBackendKind::Gdi)
+            .unwrap();
+        let failed = acquire_gdi_frame(&source, || Ok(()), || false);
+        assert!(matches!(failed, Err(CaptureError::Platform(_))));
+        let error = acquire_gdi_frame(
+            &source,
+            || Ok(()),
+            || {
+                *clock.lock().unwrap() = deadline.expires_at();
+                true
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.first_frame_timeout_kind(),
+            Some(FirstFrameTimeoutKind::BlockingCall)
+        );
+        assert!(source.check().is_err());
+    }
+
+    #[test]
+    fn detached_desktop_bitmap_outlives_dc_and_detaches_on_write() -> CaptureResult<()> {
+        let mut resources = GdiResources::new()?;
+        resources.ensure_surface(3, 2)?;
+        let original = resources.bits();
+        let mut expected = Vec::new();
+        for i in 0..6u8 {
+            expected.extend_from_slice(&[i, i + 1, i + 2, 255]);
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    [i, i + 1, i + 2, 0].as_ptr(),
+                    original.add(i as usize * 4),
+                    4,
+                );
+            }
+        }
+        let desktop = Arc::new(crate::capture_session::DesktopSnapshotContext::default());
+        resources.acquisition = Acquisition::desktop_snapshot(
+            crate::first_frame::FirstFrameDeadline::snapshot(&crate::CaptureTarget::PrimaryMonitor),
+            &desktop,
+        );
+        resources.output_pixel_format = CapturePixelFormat::Bgra8;
+        let mut frame = resources.read_surface_to_rgba(3, 2, None, CaptureMode::Snapshot, false)?;
+        assert_eq!(frame.as_bytes().as_ptr(), original.cast_const());
+        assert_eq!(frame.pixel_format(), CapturePixelFormat::Bgra8);
+        assert_eq!(frame.dimensions(), (3, 2));
+        assert!(resources.capture_bitmap.is_none() && resources.original_bitmap.is_none());
+        resources.ensure_surface(3, 2)?;
+        drop(resources);
+        let clone = frame.clone();
+        let lease = frame.shared_bytes();
+        assert!(Arc::ptr_eq(&lease, &clone.shared_bytes()));
+        frame.as_mut_bytes()[0] = 99;
+        assert_eq!(clone.as_bytes(), expected);
+        std::thread::spawn(move || drop(clone)).join().unwrap();
+        assert_eq!(lease.as_slice(), expected);
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_bitmap_copy_preserves_a_reusable_destination() -> CaptureResult<()> {
+        let mut resources = GdiResources::new()?;
+        resources.ensure_surface(3, 2)?;
+        let desktop = Arc::new(crate::capture_session::DesktopSnapshotContext::default());
+        resources.acquisition = Acquisition::desktop_snapshot(
+            crate::first_frame::FirstFrameDeadline::snapshot(&crate::CaptureTarget::PrimaryMonitor),
+            &desktop,
+        );
+        resources.output_pixel_format = CapturePixelFormat::Bgra8;
+        resources.draw_frame(|surface| {
+            // Write the memory DC only. The test needs no visible window or desktop capture.
+            unsafe {
+                windows::Win32::Graphics::Gdi::PatBlt(
+                    surface.mem_dc,
+                    0,
+                    0,
+                    3,
+                    2,
+                    windows::Win32::Graphics::Gdi::BLACKNESS,
+                )
+            }
+            .ok()
+            .map_err(CaptureError::platform)
+        })?;
+        let reuse = Frame::from_bgra8(3, 2, vec![123; 24])?;
+        let original = reuse.as_bytes().as_ptr();
+        let frame =
+            resources.read_surface_to_rgba(3, 2, Some(reuse), CaptureMode::Snapshot, false)?;
+        assert_eq!(frame.as_bytes().as_ptr(), original);
+        assert_eq!(frame.as_bytes(), [0, 0, 0, 255].repeat(6));
+        assert!(resources.capture_bitmap.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn fused_bgra_copy_handles_misalignment_tail_and_alpha() {
+        let mut source = [0u8; 1 + 37 * 4];
+        for (i, v) in source.iter_mut().enumerate() {
+            *v = i as u8;
+        }
+        let mut dest = [0xa5; 3 + 37 * 4];
+        unsafe {
+            convert_gdi_bgra_surface_to_rgba(
+                source.as_ptr().add(1),
+                dest.as_mut_ptr().add(2),
+                (37, 1),
+                CaptureMode::Snapshot,
+                false,
+                CapturePixelFormat::Bgra8,
+                None,
+            );
+        }
+        assert_eq!(&dest[..2], &[0xa5; 2]);
+        for (a, b) in source[1..].chunks_exact(4).zip(dest[2..].chunks_exact(4)) {
+            assert_eq!(&a[..3], &b[..3]);
+            assert_eq!(b[3], 255);
+        }
+        assert_eq!(dest.last(), Some(&0xa5));
+    }
 
     #[test]
     fn screenshot_mode_prefers_window_dc_paths() {

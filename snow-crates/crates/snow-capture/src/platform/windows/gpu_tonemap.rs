@@ -193,6 +193,7 @@ const SMALL_TEXTURE_THRESHOLD: u32 = 512;
 /// Encapsulates the D3D11 resources and caching logic common to both
 /// texture/UAV management, SRV caching, and the dispatch call.
 struct GpuComputePass {
+    shared: Option<snow_d3d11::SharedDevice>,
     cs: ID3D11ComputeShader,
     /// 1D compute shader for small textures (256x1 thread groups).
     cs_1d: Option<ID3D11ComputeShader>,
@@ -252,6 +253,7 @@ impl GpuComputePass {
             .map_err(CaptureError::platform)?;
 
         Ok(Self {
+            shared: None,
             cs,
             cs_1d,
             cbuf,
@@ -421,6 +423,9 @@ impl GpuComputePass {
         uav: &ID3D11UnorderedAccessView,
     ) {
         unsafe {
+            // Other outputs may prepare their own shaders, LUTs, textures and
+            // constant buffers concurrently. Only the binding sequence is global.
+            let _guard = self.shared.as_ref().map(snow_d3d11::SharedDevice::lock);
             let use_1d = (width < SMALL_TEXTURE_THRESHOLD || height < SMALL_TEXTURE_THRESHOLD)
                 && self.cs_1d.is_some();
 
@@ -482,6 +487,12 @@ pub(crate) struct GpuTonemapper {
 }
 
 impl GpuTonemapper {
+    pub(super) fn for_capture(gpu: &super::d3d11::CaptureDevice) -> CaptureResult<Self> {
+        let mut converter = Self::new(gpu.device())?;
+        converter.pass.shared = gpu.shared().cloned();
+        Ok(converter)
+    }
+
     pub(crate) fn new(device: &ID3D11Device) -> CaptureResult<Self> {
         let bytecode = cached_bytecode().as_ref().map_err(|e| {
             CaptureError::platform(anyhow::anyhow!("shader compilation failed: {e}"))
@@ -695,6 +706,12 @@ pub(crate) struct GpuF16Converter {
 }
 
 impl GpuF16Converter {
+    pub(super) fn for_capture(gpu: &super::d3d11::CaptureDevice) -> CaptureResult<Self> {
+        let mut converter = Self::new(gpu.device())?;
+        converter.pass.shared = gpu.shared().cloned();
+        Ok(converter)
+    }
+
     pub(crate) fn new(device: &ID3D11Device) -> CaptureResult<Self> {
         let bytecode = cached_bytecode_f16().as_ref().map_err(|e| {
             CaptureError::platform(anyhow::anyhow!("F16 shader compilation failed: {e}"))
@@ -1287,6 +1304,37 @@ mod tests {
             context.Unmap(&staging, 0);
             Ok(pixel)
         }
+    }
+
+    #[test]
+    fn shared_snapshot_dispatches_keep_monitor_pixels_separate() -> anyhow::Result<()> {
+        use super::super::d3d11::CaptureDevice;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory4};
+
+        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
+        let adapter = unsafe { factory.EnumWarpAdapter()? };
+        let shared = snow_d3d11::SharedDevice::create_compute(&adapter)?;
+        let render = |channel: usize| -> anyhow::Result<()> {
+            let gpu = CaptureDevice::Shared(shared.clone());
+            let mut converter = GpuF16Converter::for_capture(&gpu)?;
+            let mut pixel = [0, 0, 0, half::f16::ONE.to_bits()];
+            pixel[channel] = half::f16::ONE.to_bits();
+            let (source, desc) = hdr_source_from_pixels(gpu.device(), 4, 4, &[pixel; 16])?;
+            let mut expected = [0, 0, 0, 255];
+            expected[channel] = 255;
+            for _ in 0..8 {
+                let output =
+                    converter.convert(gpu.device(), gpu.context(), &source, &desc, None)?;
+                assert_eq!(read_pixel(gpu.device(), gpu.context(), output)?, expected);
+            }
+            Ok(())
+        };
+        std::thread::scope(|scope| {
+            let red = scope.spawn(|| render(0));
+            let blue = render(2);
+            red.join().unwrap()?;
+            blue
+        })
     }
 
     #[test]

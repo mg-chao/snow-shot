@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
 use snow_capture::backend::AutoBackendPolicy;
+#[cfg(windows)]
+use snow_capture::capture_session::DesktopSnapshotContext;
 use snow_capture::color_effect::{ColorCorrection, PendingScreenColorTransform};
 use snow_capture::cursor_snapshot::ScreenshotCursorSnapshot;
 use snow_capture::error::{CaptureError, FirstFrameTimeoutKind};
@@ -1123,19 +1125,26 @@ impl TargetSnapshot {
     }
 
     fn capture(self, session: &mut CaptureSession) -> Result<Frame, CaptureFailure> {
-        self.capture_for_delivery(session).map(|(frame, _)| frame)
+        self.capture_for_delivery(
+            session,
+            #[cfg(windows)]
+            None,
+        )
+        .map(|(frame, _)| frame)
     }
 
     fn capture_for_delivery(
         self,
         session: &mut CaptureSession,
+        #[cfg(windows)] desktop: Option<&Arc<DesktopSnapshotContext>>,
     ) -> Result<(Frame, SnapshotCleanup), CaptureFailure> {
         #[cfg(windows)]
-        let (frame, cleanup) = session.capture_snapshot_for_delivery(
+        let (frame, cleanup) = session.capture_snapshot_with_context(
             self.include_cursor,
             self.cancellation,
             self.correction,
             self.deadline,
+            desktop,
         )?;
         #[cfg(not(windows))]
         let cleanup = ();

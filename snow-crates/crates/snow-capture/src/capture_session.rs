@@ -28,6 +28,14 @@ use snow_core::timestamp::TickFormat;
 use snow_cursor::CursorShapeState;
 use snow_cursor::{CursorProjector, CursorSampler, CursorSnapshot, CursorTargetInfo};
 
+/// Resources shared by monitor workers for a single desktop dispatch.
+/// Keep the context alive through frame delivery, then release it on the workers.
+#[cfg(windows)]
+#[derive(Debug, Default)]
+pub struct DesktopSnapshotContext {
+    pub(crate) devices: crate::platform::windows::d3d11::DesktopSnapshotDevices,
+}
+
 // Fixed Windows backends bypass automatic selection. Start their record
 // before creating/configuring the capturer so early errors are included.
 struct FixedBackendAttempt {
@@ -1231,7 +1239,25 @@ impl CaptureSession {
         correction: Option<crate::color_effect::PendingScreenColorTransform>,
         deadline: FirstFrameDeadline,
     ) -> CaptureResult<(Frame, SnapshotCleanup)> {
-        self.capture_snapshot_impl(include_cursor, cancellation, correction, Some(deadline))
+        self.capture_snapshot_with_context(include_cursor, cancellation, correction, deadline, None)
+    }
+
+    /// A desktop dispatch can share passive resources across sibling outputs.
+    /// The target deadline remains valid across dispatches and layout retries.
+    #[cfg(windows)]
+    pub fn capture_snapshot_with_context(
+        &mut self,
+        include_cursor: bool,
+        cancellation: snow_core::cancellation::CancellationToken,
+        correction: Option<crate::color_effect::PendingScreenColorTransform>,
+        deadline: FirstFrameDeadline,
+        desktop: Option<&Arc<DesktopSnapshotContext>>,
+    ) -> CaptureResult<(Frame, SnapshotCleanup)> {
+        let acquisition = match desktop {
+            Some(context) => Acquisition::desktop_snapshot(deadline, context),
+            None => Acquisition::one_shot(deadline),
+        };
+        self.capture_snapshot_impl(include_cursor, cancellation, correction, Some(acquisition))
     }
 
     fn capture_snapshot_impl(
@@ -1239,7 +1265,7 @@ impl CaptureSession {
         include_cursor: bool,
         cancellation: snow_core::cancellation::CancellationToken,
         snapshot: Option<crate::color_effect::PendingScreenColorTransform>,
-        #[cfg(windows)] deadline: Option<FirstFrameDeadline>,
+        #[cfg(windows)] acquisition: Option<Acquisition>,
     ) -> CaptureResult<(Frame, SnapshotCleanup)> {
         if cancellation.is_canceled() {
             self.release_idle_resources();
@@ -1258,9 +1284,13 @@ impl CaptureSession {
         };
         #[cfg(windows)]
         let result = {
-            let deadline = deadline.unwrap_or_else(|| FirstFrameDeadline::snapshot(&self.target));
-            deadline.bind_cancellation(cancellation.clone());
-            self.with_acquisition(Acquisition::one_shot(deadline), capture)
+            let acquisition = acquisition.unwrap_or_else(|| {
+                Acquisition::one_shot(FirstFrameDeadline::snapshot(&self.target))
+            });
+            if let Some(deadline) = acquisition.deadline() {
+                deadline.bind_cancellation(cancellation.clone());
+            }
+            self.with_acquisition(acquisition, capture)
         };
         #[cfg(not(windows))]
         let result = capture(self);

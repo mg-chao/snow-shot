@@ -217,6 +217,11 @@ void ScreenshotCaptureWorker::capture(const ScreenshotCaptureRequest& request,
     const size_t count = snow_capture_screenshot_result_display_count(nativeResult);
     captureResult.displays.reserve(static_cast<int>(count));
     bool valid = count != 0;
+#if defined(SNOW_SHOT_CAPTURE_PERF_INSTRUMENTATION)
+    qint64 dxgiDisplays = 0;
+    qint64 wgcDisplays = 0;
+    qint64 gdiDisplays = 0;
+#endif
     for (size_t index = 0; index < count; ++index) {
         SnowCaptureFrameInfo info{};
         if (snow_capture_screenshot_result_display_info(nativeResult, index, &info) == 0 ||
@@ -270,9 +275,20 @@ void ScreenshotCaptureWorker::capture(const ScreenshotCaptureRequest& request,
         }
         display.active = true;
         display.backend = backendFromNative(info.backend_kind);
+#if defined(SNOW_SHOT_CAPTURE_PERF_INSTRUMENTATION)
+        if (info.is_primary)
+            SNOW_SHOT_CAPTURE_PERF_COUNTER("capture.primary_backend", info.backend_kind);
+        dxgiDisplays += info.backend_kind == SNOW_CAPTURE_BACKEND_DXGI;
+        wgcDisplays += info.backend_kind == SNOW_CAPTURE_BACKEND_WGC;
+        gdiDisplays += info.backend_kind == SNOW_CAPTURE_BACKEND_GDI;
+#endif
         captureResult.displays.push_back(std::move(display));
     }
 
+    SNOW_SHOT_CAPTURE_PERF_COUNTER("capture.display_count", static_cast<qint64>(count));
+    SNOW_SHOT_CAPTURE_PERF_COUNTER("capture.backend.dxgi", dxgiDisplays);
+    SNOW_SHOT_CAPTURE_PERF_COUNTER("capture.backend.wgc", wgcDisplays);
+    SNOW_SHOT_CAPTURE_PERF_COUNTER("capture.backend.gdi", gdiDisplays);
     if (!valid && !captureResult.failure.failed()) {
         captureResult.failure =
             snow_shot::lastCaptureFailure("Screenshot capture returned invalid data");

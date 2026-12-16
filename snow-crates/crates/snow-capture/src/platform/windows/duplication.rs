@@ -1962,11 +1962,10 @@ fn dxgi_frame_has_no_metadata(info: &DXGI_OUTDUPL_FRAME_INFO) -> bool {
 }
 
 struct OutputCapturer {
+    gpu: d3d11::CaptureDevice,
     acquisition: Acquisition,
     screen_color_transform: Option<crate::color_effect::ScreenColorTransform>,
     pending_screen_color_transform: Option<crate::color_effect::PendingScreenColorTransform>,
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
     /// Active desktop-duplication access. The D3D environment stays warm,
     /// but this interface is opened lazily and dropped after one-shot work.
     duplication: Option<IDXGIOutputDuplication>,
@@ -2066,17 +2065,20 @@ impl OutputCapturer {
         self.last_present_time = 0;
     }
     fn new(resolved: &ResolvedMonitor, acquisition: &Acquisition) -> CaptureResult<Self> {
-        let (device, context) = acquisition
-            .blocking_call(|| d3d11::create_d3d11_device_for_adapter(&resolved.adapter, true))?;
+        let gpu = d3d11::CaptureDevice::open(
+            acquisition,
+            CaptureBackendKind::DxgiDuplication,
+            resolved.key.adapter_luid,
+            &resolved.adapter,
+        )?;
         let output_desc = unsafe { resolved.output.GetDesc() }
             .context("IDXGIOutput::GetDesc failed")
             .map_err(CaptureError::platform)?;
         let hdr_to_sdr = hdr_to_sdr_params(resolved.hdr_metadata);
         Ok(Self {
             screen_color_transform: None,
+            gpu,
             pending_screen_color_transform: None,
-            device,
-            context,
             duplication: None,
             duplication_format: None,
             output_rotation: DXGI_MODE_ROTATION_IDENTITY,
@@ -2156,7 +2158,7 @@ impl OutputCapturer {
             (bounds.right - bounds.left).max(0) as u32,
             (bounds.bottom - bounds.top).max(0) as u32,
         )?;
-        let duplication = create_duplication(&self.acquisition, &self.output, &self.device)?;
+        let duplication = create_duplication(&self.acquisition, &self.output, self.gpu.device())?;
         // DXGI always acquires an unrotated surface. Read the actual duplication
         // rotation on every open, including recovery after a display change.
         // https://learn.microsoft.com/windows/win32/direct3ddxgi/desktop-dup-api#rotating-the-desktop-image
@@ -2427,13 +2429,13 @@ impl OutputCapturer {
         if self.gpu_hdr_conversion_enabled {
             if let Some(params) = self.hdr_to_sdr {
                 if self.gpu_tonemapper.is_none() {
-                    self.gpu_tonemapper = Some(GpuTonemapper::new(&self.device)?);
+                    self.gpu_tonemapper = Some(GpuTonemapper::for_capture(&self.gpu)?);
                 }
                 if let Some(tonemapper) = self.gpu_tonemapper.as_mut() {
                     tonemapper.set_rotation(self.output_rotation);
                     let output = tonemapper.tonemap(
-                        &self.device,
-                        &self.context,
+                        self.gpu.device(),
+                        self.gpu.context(),
                         desktop_texture,
                         &src_desc,
                         params.sanitized(),
@@ -2448,12 +2450,12 @@ impl OutputCapturer {
             }
 
             if self.gpu_f16_converter.is_none() {
-                self.gpu_f16_converter = GpuF16Converter::new(&self.device).ok();
+                self.gpu_f16_converter = GpuF16Converter::for_capture(&self.gpu).ok();
             }
             if let Some(converter) = self.gpu_f16_converter.as_mut() {
                 let output = converter.convert(
-                    &self.device,
-                    &self.context,
+                    self.gpu.device(),
+                    self.gpu.context(),
                     desktop_texture,
                     &src_desc,
                     self.screen_color_transform,
@@ -2482,7 +2484,7 @@ impl OutputCapturer {
             slot.staging_key = Some(key);
         }
         region_pipeline::ensure_region_slot_texture(
-            &self.device,
+            self.gpu.device(),
             slot,
             region_desc,
             needs_recreate,
@@ -2506,7 +2508,7 @@ impl OutputCapturer {
 
         slot.staging_key = Some(key);
         let staging = surface::ensure_staging_texture(
-            &self.device,
+            self.gpu.device(),
             &mut slot.staging,
             region_desc,
             StagingSampleDesc::SingleSample,
@@ -2522,7 +2524,7 @@ impl OutputCapturer {
 
     fn maybe_flush_region_after_submit(&self, write_slot: usize, read_slot: usize) {
         region_pipeline::maybe_flush_region_after_submit(
-            &self.context,
+            self.gpu.context(),
             write_slot,
             read_slot,
             &self.region.slots[read_slot],
@@ -2532,7 +2534,7 @@ impl OutputCapturer {
 
     fn wait_for_region_slot_copy(&mut self, slot_idx: usize) {
         self.region.adaptive_spin_polls = region_pipeline::wait_for_region_slot_copy(
-            &self.context,
+            self.gpu.context(),
             &self.region.slots[slot_idx],
             self.region.adaptive_spin_polls,
             false,
@@ -2551,7 +2553,7 @@ impl OutputCapturer {
             "failed to cast region source texture to ID3D11Resource",
             |source_resource| {
                 region_pipeline::copy_region_source_to_slot(
-                    &self.context,
+                    self.gpu.context(),
                     &self.region.slots[slot_idx],
                     source_resource,
                     blit,
@@ -2650,7 +2652,7 @@ impl OutputCapturer {
             if write_full_slot_direct {
                 surface::map_staging_to_frame(
                     &self.acquisition,
-                    &self.context,
+                    self.gpu.context(),
                     staging,
                     Some(staging_resource),
                     &source_desc,
@@ -2666,7 +2668,7 @@ impl OutputCapturer {
             } else {
                 surface::map_staging_rect_to_frame(
                     &self.acquisition,
-                    &self.context,
+                    self.gpu.context(),
                     staging,
                     Some(staging_resource),
                     &source_desc,
@@ -2692,7 +2694,7 @@ impl OutputCapturer {
             let dirty_map_result = if write_full_slot_direct {
                 surface::map_staging_dirty_rects_to_frame(
                     &self.acquisition,
-                    &self.context,
+                    self.gpu.context(),
                     staging,
                     Some(staging_resource),
                     &source_desc,
@@ -2710,7 +2712,7 @@ impl OutputCapturer {
             } else {
                 surface::map_staging_dirty_rects_to_frame_with_offset(
                     &self.acquisition,
-                    &self.context,
+                    self.gpu.context(),
                     staging,
                     Some(staging_resource),
                     &source_desc,
@@ -2799,7 +2801,7 @@ impl OutputCapturer {
         if write_full_slot_direct {
             surface::map_staging_to_frame_blocking(
                 &self.acquisition,
-                &self.context,
+                self.gpu.context(),
                 staging,
                 Some(staging_resource),
                 &source_desc,
@@ -2814,7 +2816,7 @@ impl OutputCapturer {
         } else {
             surface::map_staging_rect_to_frame_blocking(
                 &self.acquisition,
-                &self.context,
+                self.gpu.context(),
                 staging,
                 Some(staging_resource),
                 &source_desc,
@@ -3143,7 +3145,7 @@ impl OutputCapturer {
                 }
 
                 self.copy_region_source_to_slot(write_slot, &effective_source, blit, false)?;
-                unsafe { self.context.Flush() };
+                unsafe { self.gpu.context().Flush() };
                 let sample =
                     self.read_region_slot_into_output_blocking(write_slot, destination, blit)?;
                 self.region.pending_slot = None;
@@ -3762,7 +3764,7 @@ impl OutputCapturer {
                     self.monitor_low_latency_dirty_gpu_active = true;
 
                     self.staging_ring
-                        .ensure_slots(&self.device, &effective_desc, 1)?;
+                        .ensure_slots(self.gpu.device(), &effective_desc, 1)?;
                     let desc_key = (
                         effective_desc.Width,
                         effective_desc.Height,
@@ -3783,7 +3785,7 @@ impl OutputCapturer {
                             && current_dirty_strategy.cpu;
                         self.staging_ring.copy_and_read_with_strategy(
                             &self.acquisition,
-                            &self.context,
+                            self.gpu.context(),
                             &effective_source,
                             &effective_desc,
                             &mut frame,
@@ -3810,8 +3812,11 @@ impl OutputCapturer {
                         self.staging_ring.reset_pipeline();
                     }
 
-                    self.staging_ring
-                        .ensure_slots(&self.device, &effective_desc, STAGING_SLOTS)?;
+                    self.staging_ring.ensure_slots(
+                        self.gpu.device(),
+                        &effective_desc,
+                        STAGING_SLOTS,
+                    )?;
                     let pending_slot_compatible = self.pending_desc.as_ref().is_some_and(|desc| {
                         desc.Width == effective_desc.Width
                             && desc.Height == effective_desc.Height
@@ -3847,7 +3852,7 @@ impl OutputCapturer {
                     } else {
                         let submitted_read_slot = self
                             .staging_ring
-                            .submit_copy(&self.context, &effective_source)?;
+                            .submit_copy(self.gpu.context(), &effective_source)?;
                         if let (Some(slot), Some(prev_desc)) =
                             (submitted_read_slot, self.pending_desc.as_ref())
                         {
@@ -3878,7 +3883,7 @@ impl OutputCapturer {
                         && read_dirty_cpu_copy_preferred;
                     self.staging_ring.read_slot_with_strategy(
                         &self.acquisition,
-                        &self.context,
+                        self.gpu.context(),
                         read_slot,
                         &read_desc,
                         &mut frame,
@@ -3929,10 +3934,10 @@ impl OutputCapturer {
                         self.staging_ring.reset_pipeline();
                     } else {
                         self.staging_ring
-                            .ensure_screenshot_slot(&self.device, &effective_desc)?;
+                            .ensure_screenshot_slot(self.gpu.device(), &effective_desc)?;
                         self.staging_ring.copy_and_read_with_strategy(
                             &self.acquisition,
-                            &self.context,
+                            self.gpu.context(),
                             &effective_source,
                             &effective_desc,
                             &mut frame,
@@ -3945,10 +3950,10 @@ impl OutputCapturer {
                     }
                 } else {
                     self.staging_ring
-                        .ensure_screenshot_slot(&self.device, &effective_desc)?;
+                        .ensure_screenshot_slot(self.gpu.device(), &effective_desc)?;
                     self.staging_ring.copy_and_read_blocking(
                         &self.acquisition,
-                        &self.context,
+                        self.gpu.context(),
                         &effective_source,
                         &effective_desc,
                         &mut frame,
