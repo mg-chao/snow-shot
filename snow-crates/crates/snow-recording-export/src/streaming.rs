@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::presets::{AppliedPreset, PresetRequest, RatePolicy, SourceVideoEncoding};
+use crate::presets::{AppliedPreset, PresetRequest, SourceVideoEncoding};
 use ffmpeg_next as ffmpeg;
 use serde::{Deserialize, Serialize};
 use snow_recording_model::{VideoCodec, VideoEncodeConfig, VideoEncodingSpeed};
@@ -120,6 +120,15 @@ pub struct StreamingEncoderConfig {
     pub encode_threads: u8,
     /// Ordered output tracks; an empty collection produces video only.
     pub audio: Vec<StreamingAudioConfig>,
+}
+
+/// Give a first pass some headroom for the next lossy encode. Leave invalid
+/// values alone so configuration validation can still reject them.
+pub fn reencode_source_quality(quality: u8) -> u8 {
+    if quality > 100 {
+        return quality;
+    }
+    (quality + 10).min(100)
 }
 
 /// Pixel transport and color policy are selected together. The source codec's
@@ -255,11 +264,9 @@ impl StreamingEncoderBuilder {
         }
         self
     }
-    /// A high-quality, bounded-delay clean source for deterministic later rendering.
+    /// Raise source quality and bound delay and seek distance for replay.
     pub fn recording_source(mut self) -> Self {
         self.purpose = VideoEncoderPurpose::RecordingSource;
-        self.config.video.quality = self.config.video.quality.max(95);
-        self.config.video.speed = snow_recording_model::VideoEncodingSpeed::VeryFast;
         self
     }
     /// Enable buffered compression for rendering after capture has finished.
@@ -267,8 +274,7 @@ impl StreamingEncoderBuilder {
     pub fn offline_output(self) -> Self {
         self.offline_output_with_preset(None)
     }
-    /// Use the offline profile. A preset requests compact MP4 output, which
-    /// increases effort when possible and reduces quality for separate copies.
+    /// An MP4 export preset can increase compression effort without changing the selected quality.
     pub fn offline_output_with_preset(mut self, preset: Option<VideoEncodingSpeed>) -> Self {
         self.purpose = VideoEncoderPurpose::OfflineOutput;
         self.export_preset = preset;
@@ -341,7 +347,7 @@ impl StreamingEncoderBuilder {
         self
     }
 
-    pub fn create(self) -> Result<StreamingEncoder> {
+    pub fn create(mut self) -> Result<StreamingEncoder> {
         if self.config.format == ExportFormat::M4a {
             return Err(RecordingExportError::InvalidConfig(
                 "M4A requires the audio-only encoder".into(),
@@ -374,6 +380,13 @@ impl StreamingEncoderBuilder {
             return Err(RecordingExportError::InvalidConfig(
                 "native input recovery is not available".into(),
             ));
+        }
+        // Apply this once, before recovery takes its snapshot. Reopened segments
+        // and hardware fallbacks must use the same first-pass quality.
+        if self.purpose == VideoEncoderPurpose::RecordingSource
+            && self.config.format == ExportFormat::Mp4
+        {
+            self.config.video.quality = reencode_source_quality(self.config.video.quality);
         }
         if self.recoverable {
             return recovery::create(self);
@@ -782,12 +795,7 @@ impl StreamingEncoder {
             base: config.video.speed,
             export: export_preset,
         };
-        let rate = match source_encoding {
-            Some(source) => source.rate,
-            None if request.compact() => RatePolicy::Compact { target_rate: None },
-            None => RatePolicy::CaptureQuality,
-        };
-        let (effective_video, target_rate) = rate.resolve(config.video);
+        let target_rate = source_encoding.and_then(|source| source.target_rate);
         let (opened, requested_video_encoder, video_encoder, pixel_format) = if config.format
             == ExportFormat::Gif
         {
@@ -861,18 +869,13 @@ impl StreamingEncoder {
                 if config.format.is_animated_image() {
                     return None;
                 }
-                let bitrate = smart_quality_bitrate_bps(
+                Some(smart_quality_bitrate_bps(
                     config.width,
                     config.height,
                     config.fps,
-                    &effective_video,
+                    &config.video,
                     false,
-                );
-                Some(if purpose == VideoEncoderPurpose::RecordingSource {
-                    bitrate.saturating_mul(2).clamp(1_200_000, 240_000_000)
-                } else {
-                    bitrate
-                })
+                ))
             });
             let open_encoder = |codec: ffmpeg::Codec,
                                 pixel: ffmpeg::format::Pixel,
@@ -954,7 +957,7 @@ impl StreamingEncoder {
                 open_video_encoder(
                     encoder,
                     &codec,
-                    &effective_video,
+                    &config.video,
                     purpose,
                     crate::codec::VideoRateControl {
                         fps: config.fps,
@@ -1006,8 +1009,7 @@ impl StreamingEncoder {
                 crate::codec::open_with_hardware_compatibility(purpose, hardware, |profile| {
                     let open = |preset| {
                         let encoder = open_encoder(codec, pixel, profile, preset)?;
-                        let applied = (config.format == ExportFormat::Mp4
-                            && profile != VideoEncoderPurpose::RecordingSource)
+                        let applied = (config.format == ExportFormat::Mp4)
                             .then(|| {
                                 AppliedPreset::opened(&encoder, config.video.speed, preset, profile)
                             })
@@ -4660,9 +4662,7 @@ mod tests {
                 .offline_output_with_preset(budgeted.then_some(VideoEncodingSpeed::Placebo))
                 .source_encoding(budgeted.then_some(SourceVideoEncoding {
                     preferred_encoder: None,
-                    rate: RatePolicy::Compact {
-                        target_rate: Some(2_000_000),
-                    },
+                    target_rate: Some(2_000_000),
                     srgb: false,
                     display_matrix: None,
                 }))
@@ -5707,8 +5707,128 @@ mod tests {
     }
 
     #[test]
+    fn reencoding_boosts_only_the_first_pass_and_caps_quality() {
+        for (quality, expected) in [
+            (0, 10),
+            (42, 52),
+            (80, 90),
+            (90, 100),
+            (99, 100),
+            (100, 100),
+        ] {
+            assert_eq!(reencode_source_quality(quality), expected);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = encoder_config(directory.path().join("source.mp4"), ExportFormat::Mp4);
+        (config.width, config.height, config.fps) = (640, 360, 30);
+        let builder = StreamingEncoder::builder(config.clone()).software_only();
+        let source = builder.clone().recording_source();
+        let export = source
+            .clone()
+            .offline_output_with_preset(Some(VideoEncodingSpeed::Medium));
+        let original = crate::presets::OriginalVideo {
+            encoder: None,
+            export_preset: None,
+            export_base: None,
+            bit_rate: 10_000_000,
+            srgb: false,
+            display_matrix: None,
+        };
+        let budget = original.compact_encoding(&config, original.bit_rate);
+        let ceiling = smart_quality_bitrate_bps(
+            config.width,
+            config.height,
+            config.fps,
+            &config.video,
+            false,
+        );
+        for (pass, quality, max_rate) in [
+            (builder, 80, 0),
+            (source.clone().recording_source(), 90, 0),
+            (source.offline_output(), 80, 0),
+            (export.clone(), 80, 0),
+            (export.source_encoding(Some(budget)), 80, ceiling as i64),
+        ] {
+            let encoder = pass.create().unwrap();
+            let context = unsafe { &*encoder.encoder.ffmpeg().unwrap().as_ptr() };
+            assert_eq!(context.rc_max_rate, max_rate);
+            let mut crf = 0.0;
+            assert!(
+                unsafe {
+                    ffmpeg::ffi::av_opt_get_double(context.priv_data, c"crf".as_ptr(), 0, &mut crf)
+                } >= 0
+            );
+            assert_eq!(
+                crf,
+                f64::from(crate::video_quality::quality_to_h264_crf(quality))
+            );
+        }
+        config.video.quality = 101;
+        assert!(
+            StreamingEncoder::builder(config)
+                .recording_source()
+                .create()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn x265_source_threads_are_bounded_for_software_and_hardware_fallback() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let automatic = crate::codec::auto_thread_count_from_physical_cores().min(16);
+        for (requested, fallback, expected) in [
+            (0, None, automatic),
+            (1, None, 1),
+            (17, None, 16),
+            (2, Some(1), 1),
+            (2, Some(24), 16),
+        ] {
+            let mut config = encoder_config(directory.path().join("source.mp4"), ExportFormat::Mp4);
+            config.codec = VideoCodec::H265;
+            config.encode_threads = requested;
+            if fallback.is_some() {
+                config.prefer_hardware_h264 = true;
+                config.execution_mode = ExportExecutionMode::HardwarePreferred;
+            }
+            let mut builder = StreamingEncoder::builder(config).recording_source();
+            if let Some(threads) = fallback {
+                builder = builder.software_fallback_threads(threads);
+                builder.force_hardware_failure = true;
+            }
+            let mut encoder = builder.create()?;
+            assert_eq!(encoder.opened_video_encoder(), ("libx265", false));
+            assert_eq!(encoder.report.effective_encode_threads, expected);
+            // SAFETY: the encoder is open and FFmpeg returns an owned copy of its options.
+            let params = unsafe {
+                let mut dict = std::ptr::null_mut();
+                let context = encoder.encoder.ffmpeg().unwrap().as_ptr();
+                assert_eq!(
+                    ffmpeg::ffi::av_opt_get_dict_val(
+                        (*context).priv_data,
+                        c"x265-params".as_ptr(),
+                        0,
+                        &mut dict,
+                    ),
+                    0
+                );
+                ffmpeg::Dictionary::own(dict)
+            };
+            assert_eq!(params.get("pools"), (expected == 1).then_some("none"));
+            assert_eq!(params.get("bframes"), Some("0"));
+            assert_eq!(params.get("rc-lookahead"), Some("0"));
+            encoder.push_rgba_frame_at_pts(0, &[128; 16 * 16 * 4])?;
+            encoder.finish_at_pts(1)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn hevc_hardware_failure_preserves_codec_quality_audio_and_cleanup() {
-        for offline in [false, true] {
+        for purpose in [
+            VideoEncoderPurpose::LiveOutput,
+            VideoEncoderPurpose::RecordingSource,
+            VideoEncoderPurpose::OfflineOutput,
+        ] {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("hevc-fallback.mp4");
             let mut config = encoder_config(path.clone(), ExportFormat::Mp4);
@@ -5716,31 +5836,53 @@ mod tests {
             config.width = 64;
             config.height = 64;
             config.video.quality = 65;
+            config.video.speed = VideoEncodingSpeed::Medium;
             config.prefer_hardware_h264 = true;
             config.execution_mode = ExportExecutionMode::HardwarePreferred;
             config.audio = vec![StreamingAudioConfig::default()];
-            let mut builder = StreamingEncoder::builder(config).software_fallback_threads(2);
-            if offline {
-                builder = builder.offline_output();
+            let mut expected = config.video;
+            if purpose == VideoEncoderPurpose::RecordingSource {
+                expected.quality = 75;
             }
+            let budget = smart_quality_bitrate_bps(
+                config.width,
+                config.height,
+                config.fps,
+                &expected,
+                false,
+            );
+            let builder = StreamingEncoder::builder(config).software_fallback_threads(2);
+            let mut builder = match purpose {
+                VideoEncoderPurpose::LiveOutput => builder,
+                VideoEncoderPurpose::RecordingSource => builder.recording_source(),
+                VideoEncoderPurpose::OfflineOutput => builder.offline_output(),
+            };
             builder.force_hardware_failure = true;
             let mut encoder = builder.create().unwrap();
             assert_eq!(encoder.opened_video_encoder(), ("libx265", false));
             assert_eq!(encoder.report.effective_encode_threads, 2);
+            assert!(
+                encoder
+                    .applied_preset
+                    .as_ref()
+                    .unwrap()
+                    .matches_tier(expected.speed)
+            );
+            let context = unsafe { &*encoder.encoder.ffmpeg().unwrap().as_ptr() };
+            assert_eq!(context.bit_rate, budget as i64);
+            if purpose == VideoEncoderPurpose::RecordingSource {
+                assert_eq!(context.max_b_frames, 0);
+                assert_eq!(context.gop_size, 10);
+            }
             let mut crf = 0.0;
             assert!(
                 unsafe {
-                    ffmpeg::ffi::av_opt_get_double(
-                        (*encoder.encoder.ffmpeg().unwrap().as_ptr()).priv_data,
-                        c"crf".as_ptr(),
-                        0,
-                        &mut crf,
-                    )
+                    ffmpeg::ffi::av_opt_get_double(context.priv_data, c"crf".as_ptr(), 0, &mut crf)
                 } >= 0
             );
             assert_eq!(
                 crf,
-                f64::from(crate::video_quality::quality_to_h264_crf(65))
+                f64::from(crate::video_quality::quality_to_h264_crf(expected.quality))
             );
             for (pts, value) in [(0, 40), (3, 90), (6, 150)] {
                 encoder

@@ -1653,6 +1653,14 @@ pub unsafe extern "C" fn snow_recording_region_output_dimensions(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn snow_recording_reencode_source_quality(quality: u32) -> u32 {
+    u8::try_from(quality)
+        .map(snow_recording_export::streaming::reencode_source_quality)
+        .map(u32::from)
+        .unwrap_or(quality)
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn snow_recording_session_create_direct(
     config: *const SnowCaptureDirectRecordingConfig,
     out_session: *mut *mut SnowRecordingSessionImpl,

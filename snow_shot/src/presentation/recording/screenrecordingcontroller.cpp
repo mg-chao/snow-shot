@@ -1746,7 +1746,11 @@ struct ScreenRecordingController::Impl {
                 config.maximum_height = static_cast<uint32_t>(video->maximumSize.height());
                 config.codec = video->codec;
                 config.preset = video->preset;
-                config.quality = video->quality;
+                // Deferred sources adjust their own first pass. Keep the original profile for
+                // trimming and export, including retries after a failed MP4 upgrade.
+                config.quality = !sessionDeferred && sessionOutputSettings.profile.exportPreset != 0
+                                     ? snow_recording_reencode_source_quality(video->quality)
+                                     : video->quality;
                 config.encoder_preference = video->useHardwareEncoder
                                                 ? SNOW_CAPTURE_ENCODER_PREFERENCE_HARDWARE
                                                 : SNOW_CAPTURE_ENCODER_PREFERENCE_SOFTWARE;

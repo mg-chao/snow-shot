@@ -2,10 +2,8 @@
 use crate::deferred::FrameIndexWriter;
 use crate::{DirectRecordingConfig, ScreenRecorderError, error::Result};
 use snow_core::recording_clock::RecordingClock;
-use snow_recording_export::{
-    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoder,
-};
-use snow_recording_model::{VideoCodec, VideoEncodingSpeed, webcam::WebcamMetadata};
+use snow_recording_export::{StreamingEncoder, StreamingEncoderConfig};
+use snow_recording_model::webcam::WebcamMetadata;
 use std::{
     path::Path,
     thread::JoinHandle,
@@ -23,6 +21,24 @@ struct Product {
     metadata: WebcamMetadata,
 }
 
+// The camera and the replay metadata both support at most 30 fps.
+fn webcam_fps(fps: u32) -> u32 {
+    fps.min(30)
+}
+
+fn webcam_encoding(
+    config: &DirectRecordingConfig,
+    directory: &Path,
+    size: u32,
+) -> StreamingEncoderConfig {
+    let side = size.div_ceil(2) * 2;
+    let mut encoding = config.source_config(directory.join("webcam.mp4"), (side, side));
+    encoding.fps = webcam_fps(config.output_fps);
+    // Keep the small auxiliary track from competing with the screen for CPU workers.
+    encoding.encode_threads = 1;
+    encoding
+}
+
 impl DeferredWebcam {
     pub fn start(
         config: &DirectRecordingConfig,
@@ -34,21 +50,7 @@ impl DeferredWebcam {
         let (stop, finish) = crossbeam_channel::bounded(1);
         let path = directory.to_path_buf();
         let worker_path = path.clone();
-        let mut encoding = config.streaming_config();
-        encoding.output_path = path.join("webcam.mp4");
-        encoding.format = ExportFormat::Mp4;
-        encoding.width = webcam.style.size.div_ceil(2) * 2;
-        encoding.height = encoding.width;
-        encoding.fps = config.output_fps.min(30);
-        encoding.codec = VideoCodec::H264;
-        encoding.audio.clear();
-        // A tiny source is cheaper on the CPU than a second hardware-encoder session.
-        encoding.prefer_hardware_h264 = false;
-        encoding.execution_mode = ExportExecutionMode::SoftwareOnly;
-        encoding.software_h264_priority = SoftwareH264Priority::X264First;
-        encoding.video.quality = 95;
-        encoding.video.speed = VideoEncodingSpeed::VeryFast;
-        encoding.encode_threads = 1;
+        let encoding = webcam_encoding(config, &path, webcam.style.size);
         let source = webcam.source.clone();
         let failure_source = source.clone();
         let worker = std::thread::Builder::new()
@@ -190,7 +192,7 @@ impl CaptureLease {
             webcam.source.retry_failed();
             let _ = webcam.source.configure(snow_webcam::CaptureOptions {
                 size: webcam.style.size,
-                fps: fps.min(30),
+                fps: webcam_fps(fps),
             });
             webcam.source.set_active(true);
         }
@@ -237,6 +239,58 @@ mod tests {
             assert!(Instant::now() < deadline, "camera did not retire");
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn webcam_track_uses_screen_encoding_with_camera_dimensions_and_rate() -> anyhow::Result<()> {
+        use snow_recording_export::{ExportExecutionMode, ExportFormat};
+        use snow_recording_model::{VideoCodec, VideoEncodingSpeed};
+        let directory = tempfile::tempdir()?;
+        let mut config = DirectRecordingConfig {
+            format: ExportFormat::Mp4,
+            region: crate::RecordingRegion::new(0, 0, 640, 480),
+            capture_fps: 60,
+            output_fps: 60,
+            codec: VideoCodec::H265,
+            quality: 61,
+            preset: VideoEncodingSpeed::Medium,
+            enable_microphone: true,
+            ..DirectRecordingConfig::audio_only(directory.path().join("recording.mp4"))
+        };
+        let encoding = webcam_encoding(&config, directory.path(), 50);
+        assert_eq!(
+            (encoding.width, encoding.height, encoding.fps),
+            (50, 50, 30)
+        );
+        assert_eq!(encoding.video, config.video_encoding());
+        assert_eq!(encoding.execution_mode, ExportExecutionMode::SoftwareOnly);
+        assert_eq!(encoding.encode_threads, 1);
+        assert!(encoding.audio.is_empty());
+        let mut encoder = StreamingEncoder::builder(encoding)
+            .recording_source()
+            .create()?;
+        assert_eq!(encoder.opened_video_encoder(), ("libx265", false));
+        encoder.push_rgba_frame_at_pts(0, &[128; 50 * 50 * 4])?;
+        encoder.finish_at_pts(1)?;
+
+        config.prefer_hardware_encoder = true;
+        config.quality = 100;
+        config.preset = VideoEncodingSpeed::Slow;
+        config.output_fps = 15;
+        let encoding = webcam_encoding(&config, directory.path(), 151);
+        assert_eq!(
+            (encoding.width, encoding.height, encoding.fps),
+            (152, 152, 15)
+        );
+        assert_eq!(encoding.codec, config.codec);
+        assert_eq!(encoding.video, config.video_encoding());
+        assert_eq!(encoding.encode_threads, 1);
+        assert!(encoding.prefer_hardware_h264);
+        assert_eq!(
+            encoding.execution_mode,
+            ExportExecutionMode::HardwarePreferred
+        );
+        Ok(())
     }
 
     #[test]

@@ -12,6 +12,37 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
+fn native_source_config(
+    config: &DirectRecordingConfig,
+    mut capture: DesktopConfig,
+    coded: PixelSize,
+    path: PathBuf,
+) -> NativeRecordingConfig {
+    let source = config.source_config(path, (coded.width, coded.height));
+    capture.cursor = snow_media::CursorMode::Hidden;
+    // Preserve 10-bit HDR until the renderer applies the output color policy.
+    let codec = match capture.dynamic_range {
+        DynamicRange::Hdr => VideoCodec::H265,
+        DynamicRange::Sdr => source.codec,
+    };
+    NativeRecordingConfig {
+        capture,
+        output: coded,
+        output_path: source.output_path,
+        format: source.format,
+        loop_animated_images: false,
+        fps: source.fps,
+        video: source.video,
+        codec,
+        execution: source.execution_mode,
+        audio: None,
+        audio_mode: config.audio_mode,
+        audio_bitrate_kbps: config.audio_bitrate_kbps,
+        effects: NativeEffectsConfig::default(),
+        webcam: None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_capture(
     config: &DirectRecordingConfig,
@@ -23,8 +54,7 @@ pub(crate) fn run_capture(
     control_clock: Arc<Mutex<Option<RecordingClock>>>,
     capture_controls: DeferredCaptureControls,
 ) -> Result<CaptureProduct> {
-    let mut native = super::direct::native_config(config.clone(), Default::default())?;
-    let logical = native.output;
+    let (capture, logical) = super::direct::capture_geometry(config, Default::default())?;
     let coded = PixelSize::new(
         logical.width.div_ceil(2) * 2,
         logical.height.div_ceil(2) * 2,
@@ -33,21 +63,7 @@ pub(crate) fn run_capture(
     let video = path.join("source.mp4");
     let inputs = path.join("inputs.bin");
     let index = path.join("video.index");
-    native.output = coded;
-    native.output_path = video.clone();
-    native.format = ExportFormat::Mp4;
-    native.effects = NativeEffectsConfig::default();
-    native.audio = None;
-    native.capture.cursor = snow_media::CursorMode::Hidden;
-    native.execution = ExportExecutionMode::HardwarePreferred;
-    native.video.quality = config.quality.max(95);
-    native.video.speed = snow_recording_model::VideoEncodingSpeed::VeryFast;
-    native.webcam = None;
-    native.codec = if native.capture.dynamic_range == DynamicRange::Hdr {
-        VideoCodec::H265
-    } else {
-        VideoCodec::H264
-    };
+    let native = native_source_config(config, capture, coded, video.clone());
     let source_codec = native.codec;
     let mut recording = NativeRecordingSession::start_source(native, logical)?;
     recording
@@ -284,4 +300,41 @@ pub(crate) fn run_capture(
         source_codec,
         encoder_report: report.encoder,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snow_macos::desktop::DesktopTarget;
+    use snow_recording_model::VideoEncodingSpeed;
+
+    #[test]
+    fn native_source_preserves_the_recording_profile_and_requires_hevc_for_hdr() {
+        let size = PixelSize::new(642, 360).unwrap();
+        for (range, requested, expected, hardware) in [
+            (DynamicRange::Sdr, VideoCodec::H265, VideoCodec::H265, false),
+            (DynamicRange::Sdr, VideoCodec::H264, VideoCodec::H264, true),
+            (DynamicRange::Hdr, VideoCodec::H264, VideoCodec::H265, false),
+        ] {
+            let config = DirectRecordingConfig {
+                format: ExportFormat::Gif,
+                output_fps: 24,
+                quality: 64,
+                preset: VideoEncodingSpeed::Slow,
+                codec: requested,
+                prefer_hardware_encoder: hardware,
+                ..DirectRecordingConfig::audio_only("output.gif".into())
+            };
+            let mut capture = DesktopConfig::new(DesktopTarget::PrimaryDisplay);
+            capture.dynamic_range = range;
+            let native = native_source_config(&config, capture, size, "source.mp4".into());
+            assert_eq!(native.format, ExportFormat::Mp4);
+            assert_eq!(native.codec, expected);
+            assert_eq!(native.execution, config.encoder_mode());
+            assert_eq!(native.video, config.video_encoding());
+            assert_eq!(native.fps, 24);
+            assert_eq!(native.capture.cursor, snow_media::CursorMode::Hidden);
+            assert!(native.audio.is_none() && native.webcam.is_none());
+        }
+    }
 }
