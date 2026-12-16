@@ -189,13 +189,9 @@ impl NativeRecordingSession {
                 "recording requires 1..240 fps and even output dimensions".into(),
             ));
         }
-        let hdr = config.capture.dynamic_range == DynamicRange::Hdr;
-        if hdr
-            && (!cfg!(feature = "hdr-encoding")
-                || !snow_recording_export::preserves_hdr_output(hdr, config.format, config.codec))
-        {
+        if config.capture.dynamic_range == DynamicRange::Hdr {
             return Err(ScreenRecorderError::UnsupportedFeature(
-                "HDR recording requires HEVC Main10 encoding".into(),
+                "HDR recording is unsupported".into(),
             ));
         }
         if config
@@ -248,8 +244,7 @@ impl NativeRecordingSession {
                 })
                 .unwrap_or_default(),
         };
-        let (mut encoder, video_output) =
-            VideoOutput::open(encode_config, config.capture.dynamic_range, source)?;
+        let (mut encoder, video_output) = VideoOutput::open(encode_config, source)?;
         encoder.retain_failed_output();
         let audio = config
             .audio
@@ -290,11 +285,7 @@ impl NativeRecordingSession {
             webcam: Default::default(),
             _webcam_capture: webcam_capture,
             media: snow_recording_model::media::RecordedMedia::new(
-                if hdr {
-                    snow_media::ColorDescription::HDR10
-                } else {
-                    snow_media::ColorDescription::SRGB
-                },
+                snow_media::ColorDescription::SRGB,
                 config.capture.cursor,
                 Vec::new(),
             ),
@@ -556,7 +547,7 @@ impl NativeRecordingSession {
                         effect_overlays(effects.highlight_tiles()),
                     )
                 });
-        let output_format = self.video_output.composition_format();
+        let output_format = PixelFormat::Bgra8;
         let image = if can_skip_composition(
             (size, frame.image.format(), frame.image.color()),
             self.config.output,
@@ -897,13 +888,6 @@ fn overlay_cursor_mode(cursor: snow_media::CursorMode, overlay: bool) -> snow_me
 
 mod cursor_rasterizer;
 pub(crate) mod deferred;
-#[cfg(feature = "legacy-capture")]
-mod editable;
-#[cfg(feature = "legacy-capture")]
-mod editable_cursor;
-#[cfg(feature = "legacy-capture")]
-pub use editable::{NativeEditableReport, NativeEditableSession};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -925,7 +909,6 @@ mod tests {
             ExportFormat::Apng,
             ExportFormat::Webp,
             ExportFormat::Mp4,
-            ExportFormat::Avi,
         ] {
             for sidecar_kind in ["absent", "file", "directory", "symlink"] {
                 let directory = tempfile::tempdir().unwrap();

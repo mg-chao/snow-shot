@@ -1,25 +1,24 @@
-# Recording build profiles
+# Snow Shot recording API
 
-Standalone `snow-recording-c`, `snow-screen-recorder`, and `snow-recording-runtime`
-builds enable the `legacy-capture` and `hdr-encoding` Cargo features by default.
-The two features can be selected independently. `legacy-capture` provides
-`RecordingSession`, `snow_recording_session_create`,
-`snow_recording_session_stop_and_export`, and the synchronous macOS C interface.
+Build the C library and Snow Shot together using the same
+[`snow_recording.h`](include/snow_recording.h). Initialize each versioned
+configuration with its current version constant and the size of that structure.
+A mismatched configuration fails validation.
 
-Snow Shot uses `default-features = false` on Windows and macOS. Both application
-builds support SDR direct and deferred recording, editing, trim, playback and
-recovery of existing bundles. Re-encoding HDR sources produces tone-mapped SDR.
-An unchanged whole-file copy preserves the original bytes. Explicit P010 encoder
-input fails before output or staging files are created.
+Use `snow_recording_session_create_direct` for a final output or
+`snow_recording_session_create_deferred` to choose the output after capture.
+For trimming, prepare an export plan, check whether it can reuse the source,
+then deliver it to the selected destination.
 
-On macOS, `ffmpeg[snow-shot-macos-minimal]` uses 8-bit software HEVC and retains
-VideoToolbox hardware encoding. The standalone `ffmpeg[snow-macos-media]` profile
-provides Main10 for the HDR recording harness.
+Windows and macOS record SDR. MP4 supports H.264 and 8-bit HEVC. Snow Shot also
+exports GIF, APNG, WebP and M4A. When hardware encoding is requested but
+unavailable, Snow Shot can use software with the same codec.
 
-On Windows, `ffmpeg[snow-shot-minimal]` provides the application's MP4, GIF,
-APNG, and WebP outputs, including 8-bit SDR H.265 and audio. It retains Matroska
-input for old `.snowrec` bundles. Standalone users that create old Matroska
-intermediates or export AVI should use `ffmpeg[snow-recording-compat]`, which
-extends that profile with Main10 encoding, Matroska/AVI muxing, MPEG4/MP3 encoding,
-and MP3 parsing and decoding. HDR output also requires the `hdr-encoding` Cargo
-feature.
+Trimming and interrupted-session recovery use the same clip reader. Current
+recordings have a version 3 or 4 bundle footer, version 4 render metadata,
+version 6 input events and, when present, version 3 webcam metadata. The reader
+rejects earlier formats and HDR video. The encoder rejects P010 input before
+creating output or staging files.
+
+The Windows FFmpeg profile is `snow-shot-minimal`. The macOS app and media
+harness share `snow-shot-macos-minimal`, including VideoToolbox support.

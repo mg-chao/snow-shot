@@ -381,7 +381,6 @@ fn check_cancel(cancellation: &CancellationToken) -> Result<()> {
     }
 }
 
-/// The same replay engine is available to an EditingSession opened from a kept v3 source.
 pub(crate) fn render_bundle(
     path: &Path,
     config: StreamingEncoderConfig,
@@ -459,8 +458,6 @@ pub(crate) fn render_planned_video(
     check_cancel(cancellation)?;
     crate::ffmpeg_util::ensure_ffmpeg_initialized()?;
     let footer = read_recording_bundle_footer(path)?;
-    let source_hdr = plan.source.hdr;
-    let output_hdr = crate::preserves_hdr_output(source_hdr, config.format, config.codec);
     let canvas = plan.source.canvas();
     let fixed_rate_retime = speed != PlaybackSpeed::default() && !config.format.is_animated_image();
     let timing = plan.timing;
@@ -486,7 +483,7 @@ pub(crate) fn render_planned_video(
         ));
     }
     let resizing = canvas != (config.width, config.height);
-    let resize = (resizing && !output_hdr).then(|| {
+    let resize = resizing.then(|| {
         crate::resize::RecordingResizePlan::new(canvas.0, canvas.1, config.width, config.height)
     });
     let mut scaled = RasterBuffer::new();
@@ -527,13 +524,11 @@ pub(crate) fn render_planned_video(
     encoder.configure_conversion_threads(deferred_conversion_threads(
         config,
         software_threads,
-        output_hdr,
         cores,
     ))?;
     let mut video = SequentialVideoSource::open(
         path,
         metadata.timeline,
-        source_hdr,
         (metadata.coded_width, metadata.coded_height),
         canvas,
         cancellation,
@@ -547,36 +542,8 @@ pub(crate) fn render_planned_video(
     let mut webcam = crate::webcam::WebcamReplay::open(path, cancellation)?;
     let mut audio = ExportAudioReplay::open(plan, &footer, config)?;
     // Allocate only when composition needs storage. A wholly held output never
-    // needs a second canvas, and HDR composition never uses an RGBA canvas.
+    // needs a second canvas.
     let mut rgba = RasterBuffer::default();
-    let mut hdr_conversion = if output_hdr {
-        let mut conversion = ffmpeg::software::scaling::Context::get(
-            ffmpeg::format::Pixel::RGB48LE,
-            canvas.0,
-            canvas.1,
-            encoder.input_pixel_format(),
-            config.width,
-            config.height,
-            ffmpeg::software::scaling::Flags::BICUBIC,
-        )
-        .map_err(|e| decode(e.to_string()))?;
-        crate::hdr::scaler_colors(&mut conversion, true, false)?;
-        Some(conversion)
-    } else {
-        None
-    };
-    let mut hdr_rgb = output_hdr
-        .then(|| ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB48LE, canvas.0, canvas.1));
-    let mut hdr_encoded = output_hdr.then(|| {
-        ffmpeg::frame::Video::new(encoder.input_pixel_format(), config.width, config.height)
-    });
-    let mut previous_hdr = output_hdr
-        .then(|| ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB48LE, canvas.0, canvas.1));
-    let mut hdr_valid = false;
-    #[cfg(feature = "bench-timing")]
-    let mut hdr_conversions = 0u64;
-    #[cfg(feature = "bench-timing")]
-    let mut hdr_reuse_checks = 0u64;
     #[cfg(feature = "bench-timing")]
     {
         stage_times[0] = started.elapsed();
@@ -678,48 +645,6 @@ pub(crate) fn render_planned_video(
             {
                 stage_times[3] += stage_started.elapsed();
             }
-        } else if let Some(conversion) = &mut hdr_conversion {
-            let rgb = hdr_rgb.as_mut().expect("HDR composition frame");
-            video.copy_rgb48(rgb)?;
-            let tiles = effects
-                .render_tiles_at_playback_time(frame, playback_ms)
-                .map_err(RecordingExportError::Export)?;
-            blend_hdr_tiles(rgb, &tiles);
-            let converted = hdr_encoded.as_mut().expect("HDR encode frame");
-            let reusable = reusable_effect_frame(&mut effects, frame.timestamp_ms);
-            #[cfg(feature = "bench-timing")]
-            if reusable && playback_unchanged && hdr_valid {
-                hdr_reuse_checks += 1;
-            }
-            let unchanged = reusable
-                && playback_unchanged
-                && previous_hdr
-                    .as_ref()
-                    .is_some_and(|previous| hdr_valid && equal_rgb48(rgb, previous));
-            if !unchanged {
-                #[cfg(feature = "bench-timing")]
-                {
-                    hdr_conversions += 1;
-                }
-                crate::codec::ensure_video_frame_writable(converted)?;
-                conversion
-                    .run(rgb, converted)
-                    .map_err(|e| decode(e.to_string()))?;
-                cache_rgb48(rgb, &mut previous_hdr, &mut hdr_valid, reusable);
-            }
-            #[cfg(feature = "bench-timing")]
-            {
-                stage_times[2] += stage_started.elapsed();
-            }
-            #[cfg(feature = "bench-timing")]
-            let stage_started = Instant::now();
-            if !unchanged || fixed_rate_retime {
-                encoder.push_prepared_video_frame_ref_at_pts(frame.pts, converted)?;
-            }
-            #[cfg(feature = "bench-timing")]
-            {
-                stage_times[3] += stage_started.elapsed();
-            }
         } else {
             rgba.resize(canvas.0 as usize * canvas.1 as usize * 4, 0);
             video.copy_rgba(&mut rgba)?;
@@ -795,19 +720,11 @@ pub(crate) fn render_planned_video(
     )?;
     #[cfg(feature = "bench-timing")]
     {
-        let conversions = if output_hdr {
-            hdr_conversions
-        } else {
-            report.timings.cpu_conversions
-        };
+        let conversions = report.timings.cpu_conversions;
         eprintln!(
             "deferred prepared pixels: slots={total}, conversions={conversions}, reused={}, equality_checks={}, coalesced={}",
             total.saturating_sub(conversions),
-            if output_hdr {
-                hdr_reuse_checks
-            } else {
-                report.timings.cpu_reuse_checks
-            },
+            report.timings.cpu_reuse_checks,
             total.saturating_sub(report.encoded_frames),
         );
         eprintln!("deferred composition: skipped={skipped_compositions}");
@@ -866,15 +783,13 @@ fn deferred_software_threads(config: &StreamingEncoderConfig, physical: usize) -
 fn deferred_conversion_threads(
     config: &StreamingEncoderConfig,
     software_threads: Option<u8>,
-    output_hdr: bool,
     cores: usize,
 ) -> u8 {
-    // Share the measured automatic 4K/60 domain with the encoder policy. HDR
-    // retains its P010 scaler; low-core machines retain the serial converter.
-    if !output_hdr && config.fps == 60 && software_threads.is_some_and(|threads| threads >= 4) {
+    // Share the measured automatic 4K/60 domain with the encoder policy.
+    if config.fps == 60 && software_threads.is_some_and(|threads| threads >= 4) {
         4
     } else {
-        crate::frame_converter::offline_conversion_threads(config, output_hdr, cores)
+        crate::frame_converter::offline_conversion_threads(config, cores)
     }
 }
 
@@ -900,72 +815,6 @@ fn reusable_effect_frame(effects: &mut RecordedEffects, at_ms: u64) -> bool {
     !effects.needs_frame(at_ms)
 }
 
-fn equal_rgb48(a: &ffmpeg::frame::Video, b: &ffmpeg::frame::Video) -> bool {
-    let width = a.width() as usize * 6;
-    (0..a.height() as usize).all(|y| {
-        a.data(0)[y * a.stride(0)..y * a.stride(0) + width]
-            == b.data(0)[y * b.stride(0)..y * b.stride(0) + width]
-    })
-}
-
-fn cache_rgb48(
-    pixels: &mut ffmpeg::frame::Video,
-    previous: &mut Option<ffmpeg::frame::Video>,
-    valid: &mut bool,
-    reusable: bool,
-) {
-    // Animated frames have no reusable history. Cache the first eligible frame
-    // after animation settles before comparing again, avoiding a full copy while busy.
-    *valid = false;
-    if reusable && let Some(previous) = previous.as_mut() {
-        // The composition buffer and history exchange ownership; no canvas
-        // copy is needed, and the encoder retains only converted immutable pixels.
-        std::mem::swap(pixels, previous);
-        *valid = true;
-    }
-}
-
-fn blend_hdr_tiles(
-    frame: &mut ffmpeg::frame::Video,
-    tiles: &[snow_recording_effects::surface::Tile],
-) {
-    use snow_recording_effects::surface::TILE_SIZE;
-    let width = frame.width();
-    let height = frame.height();
-    let stride = frame.stride(0);
-    for tile in tiles {
-        for y in 0..TILE_SIZE.min(height.saturating_sub(tile.y)) {
-            for x in 0..TILE_SIZE.min(width.saturating_sub(tile.x)) {
-                let from = ((y * TILE_SIZE + x) * 4) as usize;
-                let alpha = tile.pixels[from + 3];
-                if alpha == 0 {
-                    continue;
-                }
-                // Sparse surfaces store premultiplied RGB; PQ blending consumes straight alpha.
-                let mut color = [0, 0, 0, alpha];
-                for (c, channel) in color.iter_mut().enumerate().take(3) {
-                    *channel = ((u32::from(tile.pixels[from + c]) * 255 + u32::from(alpha) / 2)
-                        / u32::from(alpha))
-                    .min(255) as u8;
-                }
-                let to = (tile.y + y) as usize * stride + (tile.x + x) as usize * 6;
-                let pixel: &mut [u8; 6] = (&mut frame.data_mut(0)[to..to + 6])
-                    .try_into()
-                    .expect("HDR pixel");
-                snow_media::color::blend_srgb_into_pq(pixel, color);
-            }
-        }
-    }
-}
-
-enum SourceConversion {
-    Sdr {
-        scaler: SdrToRgba,
-        coded: (u32, u32),
-    },
-    Hdr(ffmpeg::software::scaling::Context),
-}
-
 pub(crate) struct SequentialVideoSource {
     input: ffmpeg::format::context::Input,
     decoder: ffmpeg::decoder::Video,
@@ -979,24 +828,19 @@ pub(crate) struct SequentialVideoSource {
     next: Option<(u64, ffmpeg::frame::Video)>,
     current: Option<ffmpeg::frame::Video>,
     converted: ffmpeg::frame::Video,
-    tone_mapped: RasterBuffer,
-    tone_mapped_valid: bool,
-    conversion: SourceConversion,
+    scaler: SdrToRgba,
+    coded: (u32, u32),
     output: (u32, u32),
     decoder_name: String,
 }
 impl SequentialVideoSource {
-    pub(crate) fn recorded_sdr_colors(&mut self) -> Result<()> {
-        let SourceConversion::Sdr { scaler, .. } = &mut self.conversion else {
-            return Err(decode("expected an SDR camera track"));
-        };
-        scaler.use_camera_colors();
-        Ok(())
+    pub(crate) fn use_camera_colors(&mut self) {
+        self.scaler.use_camera_colors();
     }
+
     fn open(
         path: &Path,
         timeline: FinalizedTimeline,
-        hdr: bool,
         coded: (u32, u32),
         output: (u32, u32),
         cancellation: &CancellationToken,
@@ -1012,7 +856,6 @@ impl SequentialVideoSource {
             path,
             index,
             timeline,
-            hdr,
             coded,
             output,
             cancellation,
@@ -1024,7 +867,6 @@ impl SequentialVideoSource {
         path: &Path,
         mut index: VideoIndexReader,
         timeline: FinalizedTimeline,
-        hdr: bool,
         coded: (u32, u32),
         output: (u32, u32),
         cancellation: &CancellationToken,
@@ -1072,25 +914,6 @@ impl SequentialVideoSource {
         {
             return Err(decode("source coded dimensions disagree with metadata"));
         }
-        let conversion = if hdr {
-            let mut scaler = ffmpeg::software::scaling::Context::get(
-                decoder.format(),
-                coded.0,
-                coded.1,
-                ffmpeg::format::Pixel::RGB48LE,
-                coded.0,
-                coded.1,
-                ffmpeg::software::scaling::Flags::BICUBIC,
-            )
-            .map_err(|e| decode(e.to_string()))?;
-            crate::hdr::scaler_colors(&mut scaler, true, true)?;
-            SourceConversion::Hdr(scaler)
-        } else {
-            SourceConversion::Sdr {
-                scaler: SdrToRgba::from_input(&input)?,
-                coded,
-            }
-        };
         let decoder_name = decoder
             .codec()
             .map(|c| c.name().to_string())
@@ -1108,9 +931,8 @@ impl SequentialVideoSource {
             next: None,
             current: None,
             converted: ffmpeg::frame::Video::empty(),
-            tone_mapped: RasterBuffer::default(),
-            tone_mapped_valid: false,
-            conversion,
+            scaler: SdrToRgba::new()?,
+            coded,
             output,
             decoder_name,
         };
@@ -1220,71 +1042,31 @@ impl SequentialVideoSource {
             self.next = self.decode_next(cancellation)?;
         }
         if changed {
-            self.tone_mapped_valid = false;
             let frame = self.current.as_ref().expect("decoded source");
-            match &mut self.conversion {
-                SourceConversion::Sdr { scaler, coded } => {
-                    if (frame.width(), frame.height()) != *coded {
-                        return Err(decode("source coded dimensions disagree with metadata"));
-                    }
-                    scaler.convert(
-                        frame,
-                        &mut self.converted,
-                        *coded,
-                        ffmpeg::software::scaling::Flags::BICUBIC,
-                    )?;
-                }
-                SourceConversion::Hdr(scaler) => scaler
-                    .run(frame, &mut self.converted)
-                    .map_err(|e| decode(e.to_string()))?,
+            if (frame.width(), frame.height()) != self.coded {
+                return Err(decode("source coded dimensions disagree with metadata"));
             }
+            self.scaler.convert(
+                frame,
+                &mut self.converted,
+                self.coded,
+                ffmpeg::software::scaling::Flags::BICUBIC,
+            )?;
         }
         if self.current.is_none() {
             return Err(decode("clean source contains no video frames"));
         }
         Ok(changed)
     }
-    pub(crate) fn copy_rgba(&mut self, output: &mut [u8]) -> Result<()> {
-        let hdr = matches!(self.conversion, SourceConversion::Hdr(_));
-        if hdr && self.tone_mapped_valid {
-            output.copy_from_slice(&self.tone_mapped);
-            return Ok(());
-        }
+    pub(crate) fn copy_rgba(&self, output: &mut [u8]) -> Result<()> {
         let stride = self.converted.stride(0);
-        for y in 0..self.output.1 as usize {
-            let row = &self.converted.data(0)
-                [y * stride..y * stride + self.output.0 as usize * if hdr { 6 } else { 4 }];
-            let dest =
-                &mut output[y * self.output.0 as usize * 4..(y + 1) * self.output.0 as usize * 4];
-            if hdr {
-                snow_media::color::tone_map_rgb48_row(row, dest).map_err(decode)?;
-            } else {
-                dest.copy_from_slice(row);
-            }
+        let row_bytes = self.output.0 as usize * 4;
+        if output.len() != row_bytes * self.output.1 as usize {
+            return Err(decode("incorrect RGBA buffer size"));
         }
-        if hdr {
-            // Tone mapping is source work. Repeated composition (e.g. a moving
-            // playback bar over a held HDR picture) must not redo it per slot.
-            // Allocate lazily so HDR-preserving exports need no SDR canvas.
-            self.tone_mapped.resize(output.len(), 0);
-            self.tone_mapped.copy_from_slice(output);
-            self.tone_mapped_valid = true;
+        for (y, dest) in output.chunks_exact_mut(row_bytes).enumerate() {
+            dest.copy_from_slice(&self.converted.data(0)[y * stride..y * stride + row_bytes]);
         }
-        Ok(())
-    }
-    fn copy_rgb48(&self, result: &mut ffmpeg::frame::Video) -> Result<()> {
-        if !matches!(self.conversion, SourceConversion::Hdr(_)) {
-            return Err(decode("HDR source expected"));
-        }
-        crate::codec::ensure_video_frame_writable(result)?;
-        let from_stride = self.converted.stride(0);
-        let to_stride = result.stride(0);
-        for y in 0..self.output.1 as usize {
-            let len = self.output.0 as usize * 6;
-            result.data_mut(0)[y * to_stride..y * to_stride + len]
-                .copy_from_slice(&self.converted.data(0)[y * from_stride..y * from_stride + len]);
-        }
-        crate::hdr::frame(result, true);
         Ok(())
     }
 }

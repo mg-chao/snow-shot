@@ -446,6 +446,7 @@ fn parse_window_handle(raw: &str) -> Result<isize> {
     Ok(parsed_u64 as isize)
 }
 
+#[cfg(windows)]
 fn window_under_cursor() -> Result<WindowId> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -561,7 +562,7 @@ fn print_usage() {
   --recording-adaptive-fps          enable adaptive fps for recording stream
   --recording-min-fps <n>           min fps when adaptive mode is enabled (default: {DEFAULT_RECORDING_MIN_FPS})
   --recording-frame-timeout-ms <n>  timeout while waiting for stream events (default: {DEFAULT_RECORDING_FRAME_TIMEOUT_MS})
-  --window-under-cursor             benchmark the window under the cursor
+  --window-under-cursor             benchmark the window under the cursor (Windows)
   --window-handle <hwnd>            benchmark a specific top-level window
   --region <x,y,w,h>                benchmark a fixed region in virtual desktop coordinates
   --region-center <wxh>             benchmark a centered region on the primary monitor
@@ -664,6 +665,7 @@ fn parse_args() -> Result<Config> {
                 backends = parse_backends(raw)?;
                 i += 2;
             }
+            #[cfg(windows)]
             "--window-under-cursor" => {
                 target = BenchTarget::Window(window_under_cursor()?);
                 i += 1;

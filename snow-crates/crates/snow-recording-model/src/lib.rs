@@ -6,7 +6,7 @@ pub mod model;
 pub mod mouse;
 pub mod render;
 pub mod shared;
-pub mod source;
+mod source;
 pub mod trim;
 pub mod video_index;
 pub mod webcam;
@@ -17,8 +17,7 @@ pub use trim::{
 pub use webcam::{WebcamOrientation, WebcamShape, WebcamStyle};
 
 pub use artifact::{
-    AudioSampleFormat, AudioTrackManifest, AudioTrackRole, LocalRecordingPaths, PauseInterval,
-    RecordingArtifact, SessionManifest,
+    AudioSampleFormat, AudioTrackManifest, AudioTrackRole, PauseInterval, SessionManifest,
 };
 pub use bundle::{
     BundleAssetKind, BundleAssetRecord, BundleAudioReader, RecordingBundleAsset,
@@ -31,18 +30,13 @@ pub use input::{
     PointerTransform, RecordedInput, RecordedInputEvent, RecordedMouseClick,
 };
 pub use model::StoredFrame;
-pub use mouse::{
-    ClickEventRecord, CursorFrameRecord, CursorShapeCompositionMode, CursorShapeRecord,
-    MouseButton, MouseStore, MouseStoreWriter, decode_mouse_records, read_mouse_records,
-    write_mouse_records,
-};
+pub use mouse::{CursorFrameRecord, CursorShapeCompositionMode, CursorShapeRecord};
 pub use render::{
     EffectsConfig, FinalizedTimeline, KeyboardOverlayConfig, KeyboardOverlayFont, PlaybackOverlay,
     RenderConfig, RenderFrame, RenderMetadata, read_bundle_render_metadata, read_render_metadata,
     write_render_metadata,
 };
 pub use shared::{IntermediateRecordingProfile, VideoCodec, VideoEncodeConfig, VideoEncodingSpeed};
-pub use source::SourceDescription;
 pub use video_index::{
     VIDEO_INDEX_MAGIC, VIDEO_INDEX_RECORD_BYTES, VideoIndexEntry, VideoIndexReader,
 };

@@ -1,4 +1,4 @@
-//! Seekable lossless PCM assets. Raw version-2 and version-3 assets use the same reader.
+//! Seekable raw and packed PCM assets for deferred recordings.
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;

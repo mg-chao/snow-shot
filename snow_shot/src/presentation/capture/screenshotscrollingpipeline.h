@@ -61,16 +61,11 @@ nativeScrollingSource(QRect physicalSelection, bool restoreOriginalColors,
 struct ScrollingPipelineFrame {
     quint64 generation = 0;
     ScrollClock::duration processingDuration{};
-    bool changed = false;
     bool fatalError = false;
     CaptureFailure::Kind failureKind = CaptureFailure::Kind::Other;
     int event = -1;
-    ScreenshotScrollingStitchChange change = ScreenshotScrollingStitchChange::Replaced;
-    int addedRows = 0;
-    QImage previewImage;
-    QSize sourceSize;
-    int replacedPreviewRows = 0;
-    bool previewReplaced = false;
+    // No update for duplicate, unmatched or failed frames.
+    std::optional<ScreenshotScrollingPreviewUpdate> preview;
     scrolling_perf::FrameTrace trace;
 };
 

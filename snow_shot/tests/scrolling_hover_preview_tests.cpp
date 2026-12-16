@@ -104,7 +104,7 @@ void croppingPausesAutoScrollAndRefreshesPresentation() {
     h.preview.setHoverRect(viewport(0));
     require(h.pauses.empty(), "auto-scroll must suppress ordinary hover previews");
     h.preview.setHoverRect(viewport(-150), 0);
-    require(h.pauses.size() == 1 && h.requests.empty(),
+    require(h.pauses.size() == 1 && h.requests.empty() && h.preview.draggedBoundary() == 0,
             "cropping must pause auto-scroll before extracting an out-of-bounds viewport");
     h.pauses[0]();
     require(h.requests.size() == 1 && h.requests[0].rect == viewport(-150),
@@ -113,7 +113,7 @@ void croppingPausesAutoScrollAndRefreshesPresentation() {
     require(h.draggedBoundary == 0 && h.presented == 1,
             "crop presentation must carry the exact source boundary");
     h.preview.setHoverRect(viewport(-150));
-    require(!h.preview.paused() && h.events.back() == "resume",
+    require(!h.preview.paused() && !h.preview.draggedBoundary() && h.events.back() == "resume",
             "releasing the crop must clear the preview before auto-scroll resumes");
 
     h.preview.setEnabled(true);

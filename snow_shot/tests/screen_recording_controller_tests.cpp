@@ -3403,7 +3403,7 @@ void staleRetinaSizingCannotConfigureAnotherRegion() {
     deadline.restart();
     while (!state->active && deadline.elapsed() < 3000)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-    require(state->active && state->output == QSize(802, 602),
+    require(state->active && state->recordingSize == QSize(802, 602),
             "only the latest region's native Retina dimensions may configure preview");
     dimensionsScale = 1;
     palette()->recordingCloseRequested();
@@ -4373,23 +4373,6 @@ size_t snow_recording_clip_error(const SnowRecordingClip*, char* buffer, size_t 
         qstrncpy(buffer, clipPreviewError.constData(), capacity);
     return static_cast<size_t>(clipPreviewError.size()) + 1;
 }
-SnowRecordingClipExport* snow_recording_clip_export_start(const SnowRecordingClip*, uint64_t first,
-                                                          uint64_t end, const char* path) {
-    clipFirst = first;
-    clipEnd = end;
-    ++clipExports;
-    QFile file(QString::fromUtf8(path));
-    require(file.open(QIODevice::WriteOnly), "trim export creates durable output");
-    file.write("trim fixture");
-    return new SnowRecordingClipExport;
-}
-SnowRecordingClipExport* snow_recording_clip_export_start_with_speed(const SnowRecordingClip* clip,
-                                                                     uint64_t first, uint64_t end,
-                                                                     const char* path,
-                                                                     uint32_t percent) {
-    clipExportSpeed = percent;
-    return snow_recording_clip_export_start(clip, first, end, path);
-}
 uint32_t snow_recording_clip_export_poll(const SnowRecordingClipExport* task, float* percent) {
     if (task->originalDeliveryState) {
         *percent = 100;
@@ -4441,12 +4424,6 @@ uint8_t snow_recording_clip_export_plan_is_preset_upgrade(const SnowRecordingCli
 }
 uint8_t snow_recording_clip_export_plan_reuses_source(const SnowRecordingClipExportPlan* plan) {
     return plan->reuse;
-}
-SnowRecordingClipExport*
-snow_recording_clip_export_plan_start(const SnowRecordingClipExportPlan* plan, const char* path) {
-    lastClipExport = plan->edits;
-    return snow_recording_clip_export_start_with_speed(plan->clip, plan->first, plan->end, path,
-                                                       plan->edits.speed_percent);
 }
 SnowRecordingClipExport*
 snow_recording_clip_export_plan_deliver(const SnowRecordingClipExportPlan* plan, const char* path,

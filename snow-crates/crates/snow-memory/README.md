@@ -9,9 +9,8 @@ is available; failure uses ordinary OS pages.
 Keep the owner throughout a raster pipeline. Slice consumers borrow it directly;
 `Arc<RasterBuffer>` supports sharing and mapped copy-on-write via `Arc::make_mut`.
 `clear`/`truncate` retain capacity for active pools. Dropping the pool releases it.
-`into_vec` is a compatibility boundary and copies mapped storage, so production
-raster paths should use buffer-aware entry points. Fallible constructors return
-allocation errors instead of silently falling back to the heap.
+Transfer ownership as `RasterBuffer` when recycling frames or handing them to
+the encoder. Fallible constructors return allocation errors if mapping fails.
 
 The optional `serde` feature serializes the same byte sequence as `Vec<u8>`.
 Legacy vector interoperability is tested for the repository's bincode and JSON

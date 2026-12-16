@@ -442,10 +442,6 @@ impl Frame {
         &self.pixels
     }
 
-    pub fn into_pixels(self) -> Vec<u8> {
-        self.into_buffer().into_vec()
-    }
-
     pub fn into_buffer(self) -> RasterBuffer {
         self.pixels.into_buffer()
     }
@@ -664,7 +660,7 @@ mod tests {
         assert_eq!(frame.row(1).unwrap(), &[0x5a; 8]);
         assert_eq!(frame.crop(0, 1, 2, 1).unwrap().pixels(), &[0x5a; 8]);
         clone.pixels_mut()[0] = 0x7f;
-        assert_eq!(frame.into_pixels(), vec![0x5a; 16]);
+        assert_eq!(frame.into_buffer(), vec![0x5a; 16]);
         assert_eq!(reads.load(Ordering::Relaxed), 1);
     }
 
@@ -695,7 +691,7 @@ mod tests {
         let frame = Frame::from_shared_buffer(2, 2, PixelFormat::Rgba8, pixels.clone()).unwrap();
         assert_eq!(frame.row(1).unwrap(), &[0x5a; 8]);
         assert_eq!(frame.crop(0, 1, 2, 1).unwrap().pixels(), &[0x5a; 8]);
-        assert_eq!(frame.into_pixels(), *pixels);
+        assert_eq!(frame.into_buffer(), *pixels);
     }
 
     fn sample_frame(pixel_format: PixelFormat) -> Frame {

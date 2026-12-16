@@ -194,7 +194,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     .create()?;
     let setup_ms = setup.elapsed().as_secs_f64() * 1000.0;
-    let mut pixels = vec![0; 1920 * 1080 * 4];
+    let mut pixels = snow_memory::RasterBuffer::zeroed(1920 * 1080 * 4);
     let mut samples = Vec::new();
     let started = Instant::now();
     let mut index = 0;
@@ -202,7 +202,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pixels.resize(1920 * 1080 * 4, 0);
         source(&mut pixels, index, scene);
         let at = Instant::now();
-        pixels = encoder.push_owned_rgba_frame_at_pts(index, pixels)?;
+        pixels = encoder.push_raster_rgba_frame_at_pts(index, pixels)?;
         samples.push(at.elapsed().as_secs_f64() * 1000.0);
         index += 1;
     }

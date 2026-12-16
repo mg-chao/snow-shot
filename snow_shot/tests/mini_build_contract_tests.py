@@ -13,14 +13,14 @@ CONTRACT = REPOSITORY / "cmake/SnowShotMiniBuildContract.cmake"
 
 
 class MiniBuildContractTests(unittest.TestCase):
-    def test_shared_rust_archive_does_not_compile_full_only_translation_dependencies(self):
+    def rust_archive_packages(self, *flags):
         compiler = subprocess.run(["rustc", "-vV"], capture_output=True, text=True)
         self.assertEqual(compiler.returncode, 0, compiler.stderr)
         host = next(line.removeprefix("host: ") for line in compiler.stdout.splitlines()
                     if line.startswith("host: "))
         result = subprocess.run(
             ["cargo", "metadata", "--locked", "--offline", "--format-version", "1",
-             "--filter-platform", host,
+             "--filter-platform", host, *flags,
              "--manifest-path", str(REPOSITORY / "snow_rust_ffi/Cargo.toml")],
             capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -34,9 +34,14 @@ class MiniBuildContractTests(unittest.TestCase):
             if package in visited:
                 continue
             visited.add(package)
-            self.assertNotIn(packages[package], (
-                "snow-selected-text", "snow-selected-text-c", "snow-language-detection-c", "whatlang"))
             pending.extend(dependency["pkg"] for dependency in nodes[package]["deps"])
+        return {packages[package] for package in visited}
+
+    def test_shared_rust_archive_does_not_compile_full_only_translation_dependencies(self):
+        translation = {"snow-selected-text", "snow-selected-text-c",
+                       "snow-language-detection-c", "whatlang"}
+        self.assertFalse(translation & self.rust_archive_packages())
+        self.assertTrue(translation <= self.rust_archive_packages("--features", "full"))
 
     def configure(self, fixture, succeeds=True):
         with tempfile.TemporaryDirectory(prefix="snow-mini-contract-") as directory:

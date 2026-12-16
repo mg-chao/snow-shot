@@ -1,7 +1,5 @@
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use std::{io, ptr::NonNull};
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(super) struct PageAllocation {
     pointer: NonNull<u8>,
     pub(super) capacity: usize,
@@ -9,12 +7,9 @@ pub(super) struct PageAllocation {
 
 // Only a unique RasterBuffer can expose mutable bytes. An allocation has a
 // stable address and may be released by a different thread on all platforms.
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 unsafe impl Send for PageAllocation {}
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 unsafe impl Sync for PageAllocation {}
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 impl PageAllocation {
     pub(super) fn as_slice(&self, len: usize) -> &[u8] {
         debug_assert!(len <= self.capacity);
@@ -157,7 +152,7 @@ impl Drop for PageAllocation {
     }
 }
 
-#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
+#[cfg(test)]
 mod tests {
     use crate::{MIN_PAGE_BUFFER_BYTES, RasterBuffer};
     #[test]

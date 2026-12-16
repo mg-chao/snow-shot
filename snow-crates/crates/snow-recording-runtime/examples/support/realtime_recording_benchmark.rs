@@ -157,7 +157,6 @@ struct Options {
     partial_composition: bool,
     restoration_only: bool,
     skip_unneeded_cursor: bool,
-    half_resize: bool,
     direct_output: bool,
     resize_threads: Option<u8>,
     align_capture: Option<bool>,
@@ -186,7 +185,6 @@ bench-stage-timing,bench-compositor-timing,bench-pipeline-timing \
   --conversion-threads <n>   experimental frame converter: 1, 2, or 4 workers; 0 uses legacy\n\
   --async-encoder            experimental encoder worker with one waiting video frame\n\
   --automatic-policies       opt in to provisional validated-domain policy selection\n\
-  --half-resize              legacy flag; filtered 2:1 specialization is always enabled\n\
   --direct-output            experimental direct resize when overlays are absent\n\
   --partial-composition      experimental conservative damage updates and restoration\n\
   --restoration-only         restore overlays only while the background is unchanged\n\
@@ -254,7 +252,6 @@ fn parse_args() -> Result<Options> {
         partial_composition: false,
         restoration_only: false,
         skip_unneeded_cursor: false,
-        half_resize: false,
         direct_output: false,
         resize_threads: None,
         align_capture: None,
@@ -338,7 +335,6 @@ fn parse_args() -> Result<Options> {
             }
             "--follow-mouse-smooth-movement" => options.follow_mouse_options.smooth_movement = true,
             "--follow-mouse-reduce-jitter" => options.follow_mouse_options.reduce_jitter = true,
-            "--half-resize" => options.half_resize = true,
             "--direct-output" => options.direct_output = true,
             "--skip-unneeded-cursor" => options.skip_unneeded_cursor = true,
             "--partial-composition" => options.partial_composition = true,
@@ -702,7 +698,7 @@ pub(crate) fn run() -> Result<()> {
     fs::write(
         options.output_directory.join("run-metadata.txt"),
         format!(
-            "schema_version=10\nrevision={}\nrelease={}\nbackend={:?}\nworkload={}\naudio={}\nsynthetic_input={}\nfeatures=stage:{},compose:{},pipeline:{}\nencode_threads={}\nencode_threads_override={:?}\nalign_capture_override={:?}\nresize_threads_override={:?}\n",
+            "schema_version=11\nrevision={}\nrelease={}\nbackend={:?}\nworkload={}\naudio={}\nsynthetic_input={}\nfeatures=stage:{},compose:{},pipeline:{}\nencode_threads={}\nencode_threads_override={:?}\nalign_capture_override={:?}\nresize_threads_override={:?}\n",
             option_env!("SNOW_BENCH_REVISION").unwrap_or("unknown"),
             !cfg!(debug_assertions),
             options.backend,
@@ -1207,7 +1203,7 @@ fn run_sample(
     session.set_bench_partial_composition(options.partial_composition)?;
     session.set_bench_restoration_only(options.restoration_only)?;
     session.set_bench_skip_unneeded_cursor(options.skip_unneeded_cursor)?;
-    session.set_bench_pixel_paths(options.half_resize, options.direct_output)?;
+    session.set_bench_direct_output(options.direct_output)?;
     if let Some(threads) = options.resize_threads {
         session.set_resize_threads(threads)?;
     }
@@ -1600,14 +1596,10 @@ fn write_summary_csv(output_directory: &Path, rows: &[SampleResult]) -> Result<P
                     String::new()
                 },
             ),
-            ("schema_version".into(), "10".into()),
+            ("schema_version".into(), "11".into()),
             (
                 "requested_video_encoder".into(),
                 row.report.requested_video_encoder.clone(),
-            ),
-            (
-                "half_resize".into(),
-                u8::from(row.report.half_resize).to_string(),
             ),
             (
                 "direct_output".into(),
@@ -2367,7 +2359,7 @@ mod synthetic_input_tests {
             })
             .unwrap();
             encoder
-                .push_owned_rgba_frame_at_pts(0, vec![128; 16 * 16 * 4])
+                .push_raster_rgba_frame_at_pts(0, vec![128; 16 * 16 * 4].into())
                 .unwrap();
             for block in 0..100u64 {
                 let samples: Vec<i16> = (0..960)

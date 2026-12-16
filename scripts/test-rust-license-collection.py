@@ -46,12 +46,12 @@ class RustLicenseCollection(unittest.TestCase):
         with patch.object(collector.subprocess, 'run', side_effect=responses) as run:
             selected = collector.resolved_packages(
                 'cargo', Path(root['manifest_path']), 'root', 'aarch64-apple-darwin',
-                'selected-text,language-detection', True)
+                'full,perf-instrumentation', True)
         self.assertEqual(selected, [runtime])
         for call in run.call_args_list:
             command = call.args[0]
             for argument in ('--locked', '--offline', '--no-default-features',
-                             'selected-text,language-detection', 'aarch64-apple-darwin'):
+                             'full,perf-instrumentation', 'aarch64-apple-darwin'):
                 self.assertIn(argument, command)
         self.assertIn('normal,build', run.call_args_list[1].args[0])
 
@@ -142,7 +142,7 @@ class RustLicenseCollection(unittest.TestCase):
             "    print(package + ' v1.0.0\\ntransitive v1.0.0')\n"
             "    if package == 'shared':\n"
             "        print('shared-dependency v1.0.0')\n"
-            "    if '--features' in sys.argv and 'language-detection' in sys.argv:\n"
+            "    if '--features' in sys.argv and 'full' in sys.argv:\n"
             "        print('whatlang v0.18.0')\n", encoding='utf-8')
         cargo.chmod(0o755)
         (self.root / 'CMakeLists.txt').write_text(f'''
@@ -158,7 +158,7 @@ foreach(edition IN ITEMS Full Mini Shared)
         SNOW_RUST_TARGET aarch64-apple-darwin
         SNOW_RUST_FEATURES "")
 endforeach()
-set_target_properties(Full PROPERTIES SNOW_RUST_FEATURES language-detection)
+set_target_properties(Full PROPERTIES SNOW_RUST_FEATURES full)
 set_target_properties(Shared PROPERTIES SNOW_RUST_PACKAGE shared)
 snow_install_rust_licenses(COMPONENT Full DESTINATION full/cargo TARGETS Full Shared)
 snow_install_rust_licenses(COMPONENT Mini DESTINATION mini/cargo TARGETS Mini Shared)

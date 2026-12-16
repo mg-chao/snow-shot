@@ -302,7 +302,7 @@ function Get-SnowShotExpectedFfmpegComponents {
         ENCODER = @("AAC", "APNG", "H264_MF", "H264_AMF", "H264_NVENC", "H264_QSV", "HEVC_MF", "HEVC_AMF", "HEVC_NVENC", "HEVC_QSV", "LIBWEBP_ANIM", "LIBX264", "LIBX265")
         HWACCEL = @("H264_D3D11VA", "H264_D3D11VA2", "H264_DXVA2", "HEVC_D3D11VA", "HEVC_D3D11VA2", "HEVC_DXVA2")
         PARSER = @("AAC", "AC3", "GIF", "H264", "HEVC")
-        DEMUXER = @("APNG", "GIF", "MATROSKA", "MOV", "WEBP_ANIM")
+        DEMUXER = @("APNG", "GIF", "MOV", "WEBP_ANIM")
         MUXER = @("APNG", "GIF", "MOV", "MP4", "WEBP")
         PROTOCOL = @("FILE")
         # Buffer sources/sinks are intrinsic libavfilter API, absent from config_components.h.
@@ -513,7 +513,7 @@ if (-not $store) { $licenseManifests += $updaterCargoManifest }
     -VcpkgPrefix $staticVcpkgPrefix `
     -QtPrefix $qtPrefix `
     -CargoManifest $licenseManifests `
-    -CargoOptions @{ (Join-Path $repoRoot "snow_rust_ffi\Cargo.toml") = @('--features', 'selected-text,language-detection');
+    -CargoOptions @{ (Join-Path $repoRoot "snow_rust_ffi\Cargo.toml") = @('--features', 'full');
         # The runtime ships the raw-pixel worker without convenience dependencies.
         $ocrCargoManifest = @('--no-default-features', '--features',
         'crash-diagnostics,gpu') } `

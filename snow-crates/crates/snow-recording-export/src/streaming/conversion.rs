@@ -31,16 +31,17 @@ impl Conversion {
             }
             return Ok(Self::Frames(converter));
         }
-        let hdr = input.is_cpu_hdr();
-        let source = if hdr { Pixel::P010LE } else { Pixel::RGBA };
-        let mut scaler =
-            OutputScaler::get(source, width, height, pixel, width, height, Flags::BICUBIC)
-                .map_err(|error| {
-                    RecordingExportError::Encode(format!("streaming scaler: {error}"))
-                })?;
-        if hdr {
-            crate::hdr::scaler_colors(&mut scaler, true, false)?;
-        } else if !format.is_animated_image() {
+        let mut scaler = OutputScaler::get(
+            Pixel::RGBA,
+            width,
+            height,
+            pixel,
+            width,
+            height,
+            Flags::BICUBIC,
+        )
+        .map_err(|error| RecordingExportError::Encode(format!("streaming scaler: {error}")))?;
+        if !format.is_animated_image() {
             // SAFETY: the scaler exclusively owns this initialized context.
             unsafe { configure_bt709_scaler(scaler.as_mut_ptr())? };
         }

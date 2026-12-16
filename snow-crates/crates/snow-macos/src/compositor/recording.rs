@@ -146,23 +146,10 @@ mod tests {
 
     #[test]
     fn recording_cache_matches_fresh_composition_across_independent_revisions() {
-        check_recording_cache(PixelFormat::Bgra8);
-    }
-
-    #[test]
-    fn recording_cache_preserves_hdr_composition() {
-        check_recording_cache(PixelFormat::P010);
-    }
-
-    fn check_recording_cache(format: PixelFormat) {
+        let format = PixelFormat::Bgra8;
         let size = PixelSize::new(66, 38).unwrap();
         let source_size = PixelSize::new(137, 85).unwrap();
-        let capture_format = if format == PixelFormat::P010 {
-            PixelFormat::Rgba16Float
-        } else {
-            PixelFormat::Bgra8
-        };
-        let mut producer = Compositor::new(source_size, capture_format, 4).unwrap();
+        let mut producer = Compositor::new(source_size, format, 4).unwrap();
         let full = PixelRect::from_size((source_size.width, source_size.height));
         let chart: Vec<_> = (0..137 * 85)
             .flat_map(|i| [i as u8, (i * 7) as u8, (i / 5) as u8, 255])

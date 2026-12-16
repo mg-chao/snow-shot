@@ -4,11 +4,7 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
-use crate::MIN_PAGE_BUFFER_BYTES;
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-use crate::RasterBuffer;
-use crate::allocation_failed;
+use crate::{MIN_PAGE_BUFFER_BYTES, RasterBuffer, allocation_failed};
 
 mod sealed {
     pub trait Element {}
@@ -23,13 +19,10 @@ macro_rules! elements {
         impl RasterElement for $element {}
     )* };
 }
-elements!(
-    u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64
-);
+elements!(u8, u16, u32, i16, i32, f32);
 
 enum Storage<T> {
     Heap(Vec<T>),
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     Pages(RasterBuffer),
 }
 
@@ -48,7 +41,6 @@ impl<T: RasterElement> RasterArray<T> {
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "raster array size overflow")
             })?;
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if bytes >= MIN_PAGE_BUFFER_BYTES {
             let buffer = RasterBuffer::try_zeroed(bytes)?;
             debug_assert!(buffer.is_page_backed());
@@ -58,7 +50,6 @@ impl<T: RasterElement> RasterArray<T> {
                 len,
             });
         }
-        let _ = bytes;
         let mut values = Vec::new();
         values.try_reserve_exact(len).map_err(io::Error::other)?;
         values.resize(len, T::default());
@@ -78,11 +69,7 @@ impl<T: RasterElement> RasterArray<T> {
     }
 
     pub fn is_page_backed(&self) -> bool {
-        match &self.storage {
-            Storage::Heap(_) => false,
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            Storage::Pages(_) => true,
-        }
+        matches!(self.storage, Storage::Pages(_))
     }
 }
 
@@ -91,7 +78,6 @@ impl<T: RasterElement> Deref for RasterArray<T> {
     fn deref(&self) -> &[T] {
         match &self.storage {
             Storage::Heap(values) => values,
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             Storage::Pages(bytes) => {
                 // Native pages are aligned for all sealed numeric elements.
                 // Every bit pattern of these types is valid; len was checked
@@ -105,7 +91,6 @@ impl<T: RasterElement> DerefMut for RasterArray<T> {
     fn deref_mut(&mut self) -> &mut [T] {
         match &mut self.storage {
             Storage::Heap(values) => values,
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             Storage::Pages(bytes) => unsafe {
                 std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<T>(), self.len)
             },
@@ -143,9 +128,8 @@ mod tests {
             values[0] = 1.0;
             assert_eq!(copy[0], 0.5);
             assert_eq!(copy.is_page_backed(), values.is_page_backed());
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             assert_eq!(values.is_page_backed(), len * 4 >= MIN_PAGE_BUFFER_BYTES);
         }
-        assert!(RasterArray::<u64>::try_zeroed(usize::MAX).is_err());
+        assert!(RasterArray::<u32>::try_zeroed(usize::MAX).is_err());
     }
 }

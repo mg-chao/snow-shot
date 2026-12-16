@@ -8,12 +8,9 @@ from a library search path. The dynamic-depth patch affects both `x265_api_get` 
 `x265_api_query`; unavailable depths return null and the query reports
 `X265_API_QUERY_ERR_LIB_NOT_FOUND`.
 
-`main10` remains an independent feature. The standalone profiles
-`ffmpeg[snow-recording-compat]` on Windows and `ffmpeg[snow-macos-media]` on
-macOS request it for HDR callers.
-`main8` and `main10` can be selected together to build the combined API. This
-preserves the compatibility profile's inherited application codecs. The Windows
-application packaging audit rejects a prefix containing that combined encoder.
+The recording harness uses the same 8-bit profile. The x265 port can also
+build a combined API for codec tests. The Windows application packaging
+audit rejects a prefix containing that combined encoder.
 
 The installed `share/x265/snow-encoder-capabilities.json` uses schema version 2.
 Its `bitDepth8`, `bitDepth10`, `bitDepth12`, `singlePublicApi`, and

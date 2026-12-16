@@ -47,40 +47,6 @@ impl RecordedMedia {
             discontinuities: Vec::new(),
         }
     }
-    /// Standalone direct-recording metadata. Bundled editable recordings store
-    /// the same structure inside SessionManifest instead.
-    pub fn write_to(&self, path: &std::path::Path) -> crate::error::Result<()> {
-        self.validate()
-            .map_err(crate::error::RecordingModelError::Decode)?;
-        let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
-        use std::io::Write;
-        file.write_all(b"SNOWMEDIA\0\x02")?;
-        bincode::serialize_into(&mut file, self)
-            .map_err(|e| crate::error::RecordingModelError::Decode(e.to_string()))?;
-        file.flush()?;
-        Ok(())
-    }
-    pub fn read_from(path: &std::path::Path) -> crate::error::Result<Self> {
-        use bincode::Options;
-        use std::io::Read;
-        let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
-        let mut magic = [0; 11];
-        file.read_exact(&mut magic)?;
-        if &magic != b"SNOWMEDIA\0\x02" {
-            return Err(crate::error::RecordingModelError::Decode(
-                "unsupported media manifest format".into(),
-            ));
-        }
-        let value: Self = bincode::DefaultOptions::new()
-            .with_fixint_encoding()
-            .with_limit(64 * 1024 * 1024)
-            .deserialize_from(file)
-            .map_err(|e| crate::error::RecordingModelError::Decode(e.to_string()))?;
-        value
-            .validate()
-            .map_err(crate::error::RecordingModelError::Decode)?;
-        Ok(value)
-    }
     pub fn validate(&self) -> Result<(), String> {
         if self.format_version != RECORDING_FORMAT_VERSION {
             return Err(format!(
@@ -133,7 +99,7 @@ mod tests {
     use snow_media::geometry::{DesktopRect, DesktopSpace, PixelSize};
     fn sample() -> RecordedMedia {
         RecordedMedia::new(
-            ColorDescription::HDR10,
+            ColorDescription::SRGB,
             CursorMode::Embedded,
             vec![GeometryChange {
                 timestamp_ms: 0,
@@ -159,21 +125,12 @@ mod tests {
         )
     }
     #[test]
-    fn standalone_manifest_roundtrip() {
-        let path =
-            std::env::temp_dir().join(format!("snow-media-{}.snowmedia", uuid::Uuid::new_v4()));
-        sample().write_to(&path).unwrap();
-        let loaded = RecordedMedia::read_from(&path).unwrap();
-        assert_eq!(loaded.color, ColorDescription::HDR10);
-        std::fs::remove_file(path).unwrap();
-    }
-    #[test]
     fn media_roundtrip_preserves_retina_color_and_cursor() {
         let media = sample();
         let bytes = bincode::serialize(&media).unwrap();
         let decoded: RecordedMedia = bincode::deserialize(&bytes).unwrap();
         decoded.validate().unwrap();
-        assert_eq!(decoded.color, ColorDescription::HDR10);
+        assert_eq!(decoded.color, ColorDescription::SRGB);
         assert_eq!(decoded.cursor, CursorMode::Embedded);
         assert_eq!(decoded.geometry[0].transform, media.geometry[0].transform);
     }

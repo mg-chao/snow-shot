@@ -1,5 +1,5 @@
 //! Portable deterministic deferred-export benchmark. Release with `bench-timing` only.
-//! Prepare outside measurement: `prepare DIR WIDTH HEIGHT static|moving|cursor|stationary|hdr`.
+//! Prepare outside measurement: `prepare DIR WIDTH HEIGHT static|moving|cursor|stationary`.
 //! Measure in a fresh process: `render DIR OUTPUT none|bar|time|trail|combined 0|1 THREADS [SPEED]`.
 //! Three seconds at 60 FPS; no capture, audio, webcam, or desktop permissions.
 use std::{fs, path::Path, time::Instant};
@@ -14,11 +14,10 @@ use snow_recording_export::{
 };
 use snow_recording_model::{
     BundleAssetKind, EffectsConfig, FinalizedTimeline, InputMouseButton, InputStoreWriter,
-    IntermediateRecordingProfile, KeyboardOverlayConfig, MouseStore, PlaybackOverlay,
-    PlaybackSpeed, RecordedInput, RecordedInputEvent, RecordedMouseClick, RecordingBundleAsset,
-    RenderConfig, RenderMetadata, SessionManifest, TrimRange, VideoEncodeConfig,
-    VideoEncodingSpeed, read_bundle_render_metadata, write_mouse_records, write_recording_bundle,
-    write_render_metadata,
+    IntermediateRecordingProfile, KeyboardOverlayConfig, PlaybackOverlay, PlaybackSpeed,
+    RecordedInput, RecordedInputEvent, RecordedMouseClick, RecordingBundleAsset, RenderConfig,
+    RenderMetadata, SessionManifest, TrimRange, VideoEncodeConfig, VideoEncodingSpeed,
+    read_bundle_render_metadata, write_recording_bundle, write_render_metadata,
 };
 
 const FPS: u32 = 60;
@@ -37,14 +36,12 @@ fn style() -> KeyboardOverlayConfig {
 }
 
 fn prepare(root: &Path, width: u32, height: u32, scene: &str) -> Result<()> {
-    let hdr = scene == "hdr";
     let (moving, cursor, stationary) = match scene {
         "static" => (false, false, false),
         "moving" => (true, false, false),
         "cursor" => (false, true, false),
         "stationary" => (false, false, true),
-        "hdr" => (false, false, true),
-        _ => bail!("source must be static, moving, cursor, stationary, or hdr"),
+        _ => bail!("source must be static, moving, cursor, or stationary"),
     };
     if width < 256 || height < 256 || width > 4096 || height > 4096 {
         bail!("fixture dimensions must be in 256..=4096");
@@ -74,15 +71,10 @@ fn prepare(root: &Path, width: u32, height: u32, scene: &str) -> Result<()> {
     };
     let mut source_config = config.clone();
     source_config.output_path = video.clone();
-    if hdr {
-        source_config.codec = VideoCodec::H265;
-    }
-    let mut builder = StreamingEncoder::builder(source_config).recording_source();
-    if hdr {
-        builder = builder.hdr10_cpu_input();
-    }
-    let mut encoder = builder.create()?;
-    let mut pixels = vec![0; width as usize * height as usize * 4];
+    let mut encoder = StreamingEncoder::builder(source_config)
+        .recording_source()
+        .create()?;
+    let mut pixels = snow_memory::RasterBuffer::zeroed(width as usize * height as usize * 4);
     let mut index_bytes = snow_recording_model::video_index::VIDEO_INDEX_MAGIC.to_vec();
     let count = if moving { FRAMES } else { 1 };
     for index in 0..count {
@@ -100,24 +92,7 @@ fn prepare(root: &Path, width: u32, height: u32, scene: &str) -> Result<()> {
                 pixel.copy_from_slice(&color);
             }
         }
-        if hdr {
-            let format = encoder.input_pixel_format();
-            let mut frame = ffmpeg_next::frame::Video::new(format, width, height);
-            for plane in 0..frame.planes() {
-                let value = if plane == 0 { 600u16 } else { 512u16 };
-                let value = if format == ffmpeg_next::format::Pixel::P010LE {
-                    value << 6
-                } else {
-                    value
-                };
-                for sample in frame.data_mut(plane).chunks_exact_mut(2) {
-                    sample.copy_from_slice(&value.to_le_bytes());
-                }
-            }
-            encoder.push_prepared_video_frame_at_pts(index, frame)?;
-        } else {
-            pixels = encoder.push_owned_rgba_frame_at_pts(index, pixels)?;
-        }
+        pixels = encoder.push_raster_rgba_frame_at_pts(index, pixels)?;
         pixels.resize(width as usize * height as usize * 4, 0);
         let at = index * 1000 / u64::from(FPS);
         let next = if index + 1 == count {
@@ -224,27 +199,17 @@ fn prepare(root: &Path, width: u32, height: u32, scene: &str) -> Result<()> {
     };
     let render = root.join("render.bin");
     let settings = root.join("settings.bin");
-    let mouse = root.join("mouse.bin");
     let index = root.join("index.bin");
     write_render_metadata(&render, &metadata)?;
     write_deferred_output_settings(&settings, &config)?;
-    write_mouse_records(&mouse, &MouseStore::new())?;
     fs::write(&index, index_bytes)?;
     let manifest = SessionManifest {
         media: snow_recording_model::media::RecordedMedia::new(
-            if hdr {
-                snow_media::ColorDescription::HDR10
-            } else {
-                snow_media::ColorDescription::SRGB
-            },
+            snow_media::ColorDescription::SRGB,
             snow_media::CursorMode::Separate,
             Vec::new(),
         ),
-        video_codec: if hdr {
-            VideoCodec::H265
-        } else {
-            VideoCodec::H264
-        },
+        video_codec: VideoCodec::H264,
         session_id: "postprocessing-benchmark".into(),
         output_dir: root.to_path_buf(),
         keep_temp_files: false,
@@ -260,7 +225,6 @@ fn prepare(root: &Path, width: u32, height: u32, scene: &str) -> Result<()> {
     };
     let assets: Vec<_> = [
         (BundleAssetKind::VideoIndex, &index),
-        (BundleAssetKind::MouseStore, &mouse),
         (BundleAssetKind::InputEvents, &input),
         (BundleAssetKind::RenderMetadata, &render),
         (BundleAssetKind::OutputSettings, &settings),
@@ -397,7 +361,7 @@ fn main() -> Result<()> {
             )
         }
         _ => bail!(
-            "usage: prepare DIR WIDTH HEIGHT static|moving|cursor|stationary|hdr; render DIR OUTPUT none|bar|time|trail|combined 0|1 THREADS [SPEED_PERCENT]"
+            "usage: prepare DIR WIDTH HEIGHT static|moving|cursor|stationary; render DIR OUTPUT none|bar|time|trail|combined 0|1 THREADS [SPEED_PERCENT]"
         ),
     }
 }

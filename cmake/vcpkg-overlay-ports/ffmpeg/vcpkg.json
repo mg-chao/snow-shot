@@ -629,24 +629,6 @@
         "libsrt"
       ]
     },
-    "snow-recording-compat": {
-      "description": "Extend the Snow Shot profile for standalone legacy capture, AVI export, and software Main10 encoding",
-      "supports": "windows & !uwp",
-      "dependencies": [
-        {
-          "name": "ffmpeg",
-          "default-features": false,
-          "features": [
-            "snow-shot-minimal"
-          ]
-        },
-        {
-          "name": "x265",
-          "features": ["main10"],
-          "platform": "x64 | arm64"
-        }
-      ]
-    },
     "snow-shot-minimal": {
       "description": "Build only the codecs, containers, and hardware paths used by Snow Shot",
       "supports": "windows & !uwp",
@@ -822,35 +804,8 @@
         "zeromq"
       ]
     },
-    "snow-macos-media": {
-      "description": "Standalone macOS capture recording and export codecs with VideoToolbox and software fallbacks",
-      "supports": "osx",
-      "dependencies": [
-        {
-          "name": "ffmpeg",
-          "default-features": false,
-          "features": [
-            "avcodec",
-            "avfilter",
-            "avformat",
-            "swresample",
-            "swscale",
-            "webp",
-            "x264",
-            "x265",
-            "zlib"
-          ]
-        },
-        {
-          "name": "x265",
-          "features": [
-            "main10"
-          ]
-        }
-      ]
-    },
     "snow-shot-macos-minimal": {
-      "description": "Snow Shot macOS recording and export without standalone compatibility outputs",
+      "description": "Snow Shot macOS recording and export with VideoToolbox and software encoders",
       "supports": "osx",
       "dependencies": [
         {

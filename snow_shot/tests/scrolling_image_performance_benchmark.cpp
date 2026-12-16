@@ -163,16 +163,14 @@ int main(int argc, char** argv) {
                     loop.quit();
                     return;
                 }
-                if (frame.changed) {
+                if (frame.preview) {
 #if defined(SNOW_SHOT_SCROLLING_PERF_DETAIL)
                     perf::TraceContext context(frame.trace);
 #endif
                     {
                         perf::Scope scope(frame.trace, perf::Stage::ThumbnailUpdate);
-                        thumbnail.setStitchedImage(frame.previewImage, frame.sourceSize,
-                                                   frame.change, {0, frame.sourceSize.height()},
-                                                   frame.previewReplaced,
-                                                   frame.replacedPreviewRows);
+                        thumbnail.applyPreview(*frame.preview,
+                                               {0, frame.preview->sourceSize.height()});
                     }
                     {
                         perf::Scope scope(frame.trace, perf::Stage::ThumbnailPaint);
@@ -193,7 +191,7 @@ int main(int argc, char** argv) {
                     frame.trace->record(perf::Stage::MotionToPaint,
                                         frame.trace->paintedAt - frame.trace->motionAt);
                     frame.trace->disposition = "painted";
-                    outputSize = frame.sourceSize;
+                    outputSize = frame.preview->sourceSize;
                     if (!initialPainted) {
                         initialPainted = true;
                         initialization[QStringLiteral("first_thumbnail_ns")] =

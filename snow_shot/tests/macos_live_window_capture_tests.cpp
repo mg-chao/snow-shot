@@ -35,13 +35,10 @@ void snow_capture_macos_cancellation_cancel(const SnowMacCancellation*) {
 void snow_capture_macos_cancellation_release(SnowMacCancellation* token) {
     delete token;
 }
-SnowMacStatus snow_capture_macos_live_window_stream_create(const SnowMacCaptureConfig* config,
+SnowMacStatus snow_capture_macos_live_window_stream_create(uint32_t windowId,
+                                                           const SnowMacCancellation* cancellation,
                                                            SnowMacStream** output) {
-    require(config->struct_size == sizeof(*config) && config->target_kind == 2 &&
-                config->target_id == 42 && config->fps == 30 && !config->cursor_mode &&
-                !config->dynamic_range && !config->output_width && !config->output_height &&
-                config->cancellation,
-            "The native adapter requests persistent window capture at native SDR resolution.");
+    require(windowId == 42 && cancellation, "Live pins pass the window ID and cancellation token.");
     ++creates;
     *output = new SnowMacStream;
     return SNOW_MAC_OK;
@@ -88,9 +85,7 @@ void snow_capture_macos_frame_release(SnowMacFrame* frame) {
         delete frame;
     }
 }
-SnowMacStatus snow_capture_macos_frame_map_format(const SnowMacFrame* frame, uint32_t format,
-                                                  uint32_t plane, SnowMacPlane* output) {
-    require(format == 0 && plane == 0, "Image actions explicitly request RGBA pixels.");
+SnowMacStatus snow_capture_macos_frame_map_rgba(const SnowMacFrame* frame, SnowMacPlane* output) {
     ++readbacks;
     *output = {frame->pixels.data(), frame->pixels.size(), 2, 1, 8};
     return SNOW_MAC_OK;

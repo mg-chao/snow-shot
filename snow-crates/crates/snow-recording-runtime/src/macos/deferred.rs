@@ -303,7 +303,6 @@ mod tests {
     use snow_macos::desktop::DesktopTarget;
     use snow_recording_model::VideoEncodingSpeed;
 
-    #[cfg(not(feature = "hdr-encoding"))]
     #[test]
     fn sdr_profile_rejects_hdr_before_starting_native_capture() {
         let directory = tempfile::tempdir().unwrap();

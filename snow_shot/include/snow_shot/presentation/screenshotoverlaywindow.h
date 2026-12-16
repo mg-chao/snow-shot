@@ -110,10 +110,8 @@ class ScreenshotOverlayWindow final : public QWidget {
         const QRect& localSelection,
         ScreenshotScrollingRecognitionMode mode = ScreenshotScrollingRecognitionMode::Vertical,
         const QSize& captureViewportSize = {});
-    void updateScrollingThumbnail(const QImage& previewImage, const QSize& sourceSize,
-                                  ScreenshotScrollingStitchChange change,
-                                  ScreenshotScrollingTrimRange trim, bool replacePreview = false,
-                                  int replacedPreviewRows = 0);
+    void updateScrollingThumbnail(const ScreenshotScrollingPreviewUpdate& preview,
+                                  ScreenshotScrollingTrimRange trim);
     void reanchorScrollingThumbnail(const QRect& localSelection);
     void clearScrollingThumbnail();
     [[nodiscard]] QWidget* scrollingThumbnailWindow() const;

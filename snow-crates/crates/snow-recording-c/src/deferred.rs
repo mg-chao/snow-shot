@@ -1,13 +1,15 @@
 //! Versioned, explicitly owned deferred sources and cancellable render tasks.
 use super::clip::SnowRecordingClipOptions;
 use super::*;
+use snow_recording_export::ExportStage;
 use snow_recording_export::{
     RecordingExportError, StreamingEncoderConfig,
     clip::{CaptureFile, ClipExportOptions, ClipExportPlan, ClipExportPreset, ClipSource},
 };
-use snow_screen_recorder::{
+use snow_recording_model::PlaybackOverlay;
+use snow_recording_runtime::{
     DeferredRecordingOptions, DeferredRecordingSession, DeferredRecordingSource,
-    DeferredRenderState, DeferredRenderTask, ExportStage, PlaybackOverlay,
+    DeferredRenderState, DeferredRenderTask,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -127,24 +129,7 @@ impl Drop for SnowRecordingRenderTaskImpl {
 unsafe fn parse_options(
     options: *const SnowRecordingDeferredOptions,
 ) -> Result<DeferredRecordingOptions, String> {
-    if options.is_null() {
-        return Err("deferred recording options are null".into());
-    }
-    let header =
-        unsafe { ptr::read_unaligned(options.cast::<SnowCaptureDirectRecordingConfigHeader>()) };
-    let required = match header.version {
-        1 => std::mem::offset_of!(SnowRecordingDeferredOptions, progress_bar_size),
-        2 => std::mem::offset_of!(SnowRecordingDeferredOptions, export_preset),
-        OPTIONS_VERSION => std::mem::size_of::<SnowRecordingDeferredOptions>(),
-        _ => return Err("unsupported deferred recording options version".into()),
-    };
-    if (header.struct_size as usize) < required {
-        return Err("deferred recording options are too small".into());
-    }
-    // Read just the supplied prefix. Version 1 ends after the directory pointer.
-    let mut value: SnowRecordingDeferredOptions = unsafe { std::mem::zeroed() };
-    unsafe { ptr::copy_nonoverlapping(options.cast::<u8>(), (&raw mut value).cast(), required) };
-    let options = value;
+    let options = unsafe { read_options(options, OPTIONS_VERSION, "deferred recording options") }?;
     let playback_overlay = match options.overlay {
         0 => PlaybackOverlay::None,
         1 => PlaybackOverlay::ProgressBar {
@@ -221,6 +206,7 @@ pub unsafe extern "C" fn snow_recording_session_create_deferred(
                 recording: Some(RecordingSessionKind::Deferred(Box::new(recording))),
                 state: RecordingState::Created,
             };
+            #[cfg(test)]
             LIVE_RECORDING_SESSIONS.fetch_add(1, Ordering::Relaxed);
             unsafe { *out_session = Box::into_raw(Box::new(session)) };
             clear_last_error();
@@ -468,8 +454,7 @@ pub unsafe extern "C" fn snow_recording_render_task_poll(
     if progress.is_null() {
         return SnowRecordingResult::InvalidArgument;
     }
-    let header =
-        unsafe { ptr::read_unaligned(progress.cast::<SnowCaptureDirectRecordingConfigHeader>()) };
+    let header = unsafe { ptr::read_unaligned(progress.cast::<OptionsHeader>()) };
     if header.version != PROGRESS_VERSION
         || (header.struct_size as usize) < std::mem::size_of::<SnowRecordingRenderProgress>()
     {
@@ -533,23 +518,6 @@ pub unsafe extern "C" fn snow_recording_render_task_source_changed(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn snow_recording_render_task_output_path(
-    task: *const SnowRecordingRenderTaskImpl,
-    buffer: *mut c_char,
-    capacity: usize,
-) -> usize {
-    let Some(task) = (unsafe { task.as_ref() }) else {
-        return 0;
-    };
-    let snapshot = task.task.snapshot();
-    let output = snapshot
-        .output_path
-        .as_deref()
-        .map(|path| path.to_string_lossy());
-    unsafe { copy_text(output.as_deref().unwrap_or(""), buffer, capacity) }
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn snow_recording_render_task_destroy(
     task: *mut SnowRecordingRenderTaskImpl,
 ) {
@@ -578,8 +546,8 @@ mod tests {
 
     #[test]
     fn options_validate_header_without_reading_later_fields() {
-        let header = SnowCaptureDirectRecordingConfigHeader {
-            version: 1,
+        let header = OptionsHeader {
+            version: OPTIONS_VERSION,
             struct_size: 8,
         };
         assert!(unsafe { parse_options((&raw const header).cast()) }.is_err());
@@ -587,111 +555,86 @@ mod tests {
     }
 
     #[test]
-    fn deferred_creation_accepts_every_supported_c_prefix_and_owns_strings() {
+    fn deferred_creation_owns_strings_and_applies_audio_settings() {
         let _guard = SESSION_TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        for version in 1..=DIRECT_RECORDING_CONFIG_VERSION {
-            let output = CString::new("retained.mp4").unwrap();
-            let mut raw = crate::tests::direct_config(&output);
-            raw.version = version;
-            raw.struct_size = direct_config_size(version).unwrap();
-            raw.system_audio_gain_db = -9;
-            raw.microphone_gain_db = 6;
-            if version == 2 {
-                raw.mouse_trail_duration_ms = 0;
-            }
-            let prefix = unsafe {
-                std::slice::from_raw_parts((&raw const raw).cast::<u8>(), raw.struct_size as usize)
-            }
-            .to_vec();
-            let options = SnowRecordingDeferredOptions {
-                version: OPTIONS_VERSION,
-                struct_size: std::mem::size_of::<SnowRecordingDeferredOptions>() as u32,
-                overlay: 2,
-                progress_bar_rgba: 0x1677ffff,
-                progress_bar_size: 0,
-                export_preset: 0,
-                working_directory_utf8: ptr::null(),
-            };
-            let mut session = ptr::null_mut();
-            assert_eq!(
-                unsafe {
-                    snow_recording_session_create_deferred(
-                        prefix.as_ptr().cast(),
-                        &options,
-                        &mut session,
-                    )
-                },
-                SnowRecordingResult::Ok,
-                "version={version}"
-            );
-            drop(output);
-            drop(prefix);
-            assert!(!session.is_null());
-            let control = recording_audio_control(session).unwrap();
-            assert_eq!(
-                control.gain_db(AudioSourceKind::System),
-                if version >= 11 { -9 } else { 0 }
-            );
-            assert_eq!(
-                control.gain_db(AudioSourceKind::Microphone),
-                if version >= 11 { 6 } else { 0 }
-            );
-            assert_eq!(snow_recording_session_set_audio_gain(session, 0, 12), 1);
-            assert_eq!(snow_recording_session_set_audio_gain(session, 1, -12), 1);
-            assert_eq!(snow_recording_session_set_audio_gain(session, 1, 25), 0);
-            assert_eq!(control.gain_db(AudioSourceKind::System), 12);
-            assert_eq!(control.gain_db(AudioSourceKind::Microphone), -12);
-            assert_eq!(snow_recording_session_set_audio_metering(session, 3), 1);
-            assert_eq!(snow_recording_session_set_audio_metering(session, 4), 0);
-            let mut levels = SnowRecordingAudioLevels::default();
-            assert_eq!(
-                unsafe { snow_recording_session_take_audio_levels(session, &mut levels) },
-                1
-            );
-            assert_eq!(levels.system_audio.status, 0);
-            assert_eq!(levels.microphone.peak, 0.0);
-            let windows = [10u32, 20];
-            let exclusions = SnowCaptureExclusions {
-                windows: windows.as_ptr(),
-                window_count: windows.len(),
-                processes: ptr::null(),
-                process_count: 0,
-            };
-            let mut generation = 0;
-            assert_eq!(
-                unsafe {
-                    snow_recording_session_request_exclusions(
-                        session,
-                        &exclusions,
-                        windows.as_ptr(),
-                        1,
-                        &mut generation,
-                    )
-                },
-                1
-            );
-            let mut status = SnowRecordingExclusionStatus::default();
-            assert_eq!(
-                unsafe { snow_recording_session_exclusion_status(session, &mut status) },
-                1
-            );
-            assert_eq!(status.requested_generation, generation);
-            #[cfg(not(target_os = "macos"))]
-            assert_eq!(status.applied_generation, generation);
-            assert_eq!(
-                snow_recording_session_request_stop(session),
-                SnowRecordingResult::InvalidState
-            );
-            let mut source = ptr::null_mut();
-            assert_eq!(
-                unsafe { snow_recording_session_finalize_deferred(session, &mut source) },
-                SnowRecordingResult::InvalidState
-            );
-            assert!(source.is_null());
-            unsafe { snow_recording_session_destroy(session) };
-        }
+        let output = CString::new("retained.mp4").unwrap();
+        let mut raw = crate::tests::direct_config(&output);
+        raw.system_audio_gain_db = -9;
+        raw.microphone_gain_db = 6;
+        let options = SnowRecordingDeferredOptions {
+            version: OPTIONS_VERSION,
+            struct_size: std::mem::size_of::<SnowRecordingDeferredOptions>() as u32,
+            overlay: 2,
+            progress_bar_rgba: 0x1677ffff,
+            progress_bar_size: 0,
+            export_preset: 0,
+            working_directory_utf8: ptr::null(),
+        };
+        let mut session = ptr::null_mut();
+        assert_eq!(
+            unsafe { snow_recording_session_create_deferred(&raw, &options, &mut session,) },
+            SnowRecordingResult::Ok,
+        );
+        drop(output);
+        assert!(!session.is_null());
+        let control = recording_audio_control(session).unwrap();
+        assert_eq!(control.gain_db(AudioSourceKind::System), -9);
+        assert_eq!(control.gain_db(AudioSourceKind::Microphone), 6);
+        assert_eq!(snow_recording_session_set_audio_gain(session, 0, 12), 1);
+        assert_eq!(snow_recording_session_set_audio_gain(session, 1, -12), 1);
+        assert_eq!(snow_recording_session_set_audio_gain(session, 1, 25), 0);
+        assert_eq!(control.gain_db(AudioSourceKind::System), 12);
+        assert_eq!(control.gain_db(AudioSourceKind::Microphone), -12);
+        assert_eq!(snow_recording_session_set_audio_metering(session, 3), 1);
+        assert_eq!(snow_recording_session_set_audio_metering(session, 4), 0);
+        let mut levels = SnowRecordingAudioLevels::default();
+        assert_eq!(
+            unsafe { snow_recording_session_take_audio_levels(session, &mut levels) },
+            1
+        );
+        assert_eq!(levels.system_audio.status, 0);
+        assert_eq!(levels.microphone.peak, 0.0);
+        let windows = [10u32, 20];
+        let exclusions = SnowCaptureExclusions {
+            windows: windows.as_ptr(),
+            window_count: windows.len(),
+            processes: ptr::null(),
+            process_count: 0,
+        };
+        let mut generation = 0;
+        assert_eq!(
+            unsafe {
+                snow_recording_session_request_exclusions(
+                    session,
+                    &exclusions,
+                    windows.as_ptr(),
+                    1,
+                    &mut generation,
+                )
+            },
+            1
+        );
+        let mut status = SnowRecordingExclusionStatus::default();
+        assert_eq!(
+            unsafe { snow_recording_session_exclusion_status(session, &mut status) },
+            1
+        );
+        assert_eq!(status.requested_generation, generation);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(status.applied_generation, generation);
+        assert_eq!(
+            snow_recording_session_request_stop(session),
+            SnowRecordingResult::InvalidState
+        );
+        let mut source = ptr::null_mut();
+        assert_eq!(
+            unsafe { snow_recording_session_finalize_deferred(session, &mut source) },
+            SnowRecordingResult::InvalidState
+        );
+        assert!(source.is_null());
+        unsafe { snow_recording_session_destroy(session) };
     }
 
     #[test]
@@ -717,10 +660,6 @@ mod tests {
         assert_eq!(
             unsafe { snow_recording_render_task_poll(ptr::null_mut(), ptr::null_mut()) },
             SnowRecordingResult::InvalidArgument
-        );
-        assert_eq!(
-            unsafe { snow_recording_render_task_output_path(ptr::null_mut(), ptr::null_mut(), 0) },
-            0
         );
         unsafe {
             snow_recording_source_destroy(ptr::null_mut());
@@ -754,15 +693,23 @@ mod tests {
                 height: 29
             }
         ));
-        let legacy = SnowRecordingDeferredOptions {
-            version: 1,
-            struct_size: std::mem::offset_of!(SnowRecordingDeferredOptions, progress_bar_size)
-                as u32,
+        for version in [1, 2, OPTIONS_VERSION + 1] {
+            let invalid = SnowRecordingDeferredOptions {
+                version,
+                working_directory_utf8: ptr::null(),
+                ..raw
+            };
+            assert!(unsafe { parse_options(&invalid) }.is_err());
+        }
+        let default_size = SnowRecordingDeferredOptions {
+            progress_bar_size: 0,
             working_directory_utf8: ptr::null(),
             ..raw
         };
         assert!(matches!(
-            unsafe { parse_options(&legacy) }.unwrap().playback_overlay,
+            unsafe { parse_options(&default_size) }
+                .unwrap()
+                .playback_overlay,
             PlaybackOverlay::ProgressBar { height: 12, .. }
         ));
         for size in [2, 33] {

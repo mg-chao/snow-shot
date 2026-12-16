@@ -336,8 +336,7 @@ endif()
 
 if(NOT TARGET snow_recording_c)
     snow_add_rust_static_library(snow_recording_c PACKAGE snow-recording-c
-        MANIFEST_DIR "${SNOW_SHOT_CAPTURE_CRATES_DIR}" OUTPUT_NAME snow_recording_c
-        NO_DEFAULT_FEATURES)
+        MANIFEST_DIR "${SNOW_SHOT_CAPTURE_CRATES_DIR}" OUTPUT_NAME snow_recording_c)
 endif()
 
 if(NOT TARGET snow_visual_region_detector_c)
@@ -9440,8 +9439,8 @@ if(SNOW_SHOT_BUILD_TESTS)
             "snow_webcam_${_operation}=test_recording_webcam_${_operation}")
     endforeach()
     foreach(_operation open destroy info boundary seek set_speed set_presentation acquire frame_destroy
-            error export_start export_start_with_speed prepare_export export_plan_matches
-            export_plan_reuses_source export_plan_is_preset_upgrade export_plan_start
+            error prepare_export export_plan_matches
+            export_plan_reuses_source export_plan_is_preset_upgrade
             export_plan_deliver export_plan_deliver_original export_plan_destroy export_result
             export_result_reuses_source
             export_result_matches export_result_destroy export_poll export_error export_source_changed
@@ -11475,7 +11474,6 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
     )
     target_include_directories(snow-shot-file-pin-batch-performance-benchmark PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
-        "${SNOW_DRAW_ENGINE_DIR}/crates/snow-draw-engine-c/include"
     )
     target_link_libraries(snow-shot-file-pin-batch-performance-benchmark PRIVATE
         snow_shot_file_manager
@@ -12074,7 +12072,7 @@ if(WIN32)
     set(SNOW_SHOT_FFMPEG_BIN_DIR
         "${SNOW_FFMPEG_ROOT}/bin"
         CACHE PATH
-        "Directory containing the FFmpeg runtime DLLs used by snow-screen-recorder."
+        "Directory containing the FFmpeg runtime DLLs used by Snow Shot recording."
     )
     if(VCPKG_HOST_TRIPLET)
         set(_snow_pkgconf_host_triplet "${VCPKG_HOST_TRIPLET}")

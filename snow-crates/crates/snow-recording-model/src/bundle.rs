@@ -12,7 +12,7 @@ pub use audio::BundleAudioReader;
 
 const BUNDLE_FOOTER_MAGIC: &[u8; 16] = b"SNOWREC_BUNDLE\0\x03";
 const BUNDLE_FOOTER_MAGIC_V4: &[u8; 16] = b"SNOWREC_BUNDLE\0\x04";
-const BUNDLE_FOOTER_MAGIC_V2: &[u8; 16] = b"SNOWREC_BUNDLE\0\x02";
+
 const MAX_BUNDLE_FOOTER_BYTES: u64 = 64 * 1024 * 1024;
 const BUNDLE_COPY_BUFFER_BYTES: usize = 256 * 1024;
 
@@ -28,7 +28,7 @@ pub enum BundleAssetKind {
     /// `AudioTrackManifest` (looked up by `asset_id`); the asset carries no
     /// header, so `len / AudioTrackManifest::frame_bytes()` is the frame count.
     AudioTrack,
-    /// Serialized mouse/cursor event store.
+    /// Reserved wire tag. New recordings store cursor observations in InputEvents.
     MouseStore,
     /// Versioned, length-prefixed input observations with bounded-memory replay.
     InputEvents,
@@ -197,10 +197,7 @@ pub fn read_recording_bundle_footer(bundle_path: &Path) -> Result<RecordingBundl
             "unsupported recording format version 1; expected 2 through 4".into(),
         ));
     }
-    if &magic != BUNDLE_FOOTER_MAGIC
-        && &magic != BUNDLE_FOOTER_MAGIC_V2
-        && &magic != BUNDLE_FOOTER_MAGIC_V4
-    {
+    if &magic != BUNDLE_FOOTER_MAGIC && &magic != BUNDLE_FOOTER_MAGIC_V4 {
         return Err(RecordingModelError::Decode(format!(
             "invalid bundle footer magic in {}",
             bundle_path.display()
@@ -236,20 +233,6 @@ pub fn read_recording_bundle_footer(bundle_path: &Path) -> Result<RecordingBundl
         .media
         .validate()
         .map_err(RecordingModelError::Decode)?;
-    if &magic == BUNDLE_FOOTER_MAGIC_V2
-        && footer.assets.iter().any(|asset| {
-            matches!(
-                asset.kind,
-                BundleAssetKind::InputEvents
-                    | BundleAssetKind::RenderMetadata
-                    | BundleAssetKind::OutputSettings
-            )
-        })
-    {
-        return Err(RecordingModelError::Decode(
-            "version-2 bundle contains version-3 assets".into(),
-        ));
-    }
     if &magic != BUNDLE_FOOTER_MAGIC_V4
         && footer
             .assets
@@ -392,13 +375,13 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
 
         let bundle_path = root.join("session.snowrec");
-        let video_bytes = b"matroska-video-payload";
+        let video_bytes = b"mp4-video-payload";
         fs::write(&bundle_path, video_bytes).unwrap();
 
         let video_index_path = root.join("video_index.bin");
-        let mouse_path = root.join("mouse.bin");
+        let inputs_path = root.join("inputs.bin");
         fs::write(&video_index_path, b"video-index").unwrap();
-        fs::write(&mouse_path, b"mouse-store").unwrap();
+        fs::write(&inputs_path, b"input-events").unwrap();
 
         let manifest = SessionManifest {
             video_codec: crate::VideoCodec::H264,
@@ -440,9 +423,9 @@ mod tests {
                     path: &video_index_path,
                 },
                 RecordingBundleAsset {
-                    kind: BundleAssetKind::MouseStore,
+                    kind: BundleAssetKind::InputEvents,
                     asset_id: None,
-                    path: &mouse_path,
+                    path: &inputs_path,
                 },
             ],
         )
@@ -459,20 +442,17 @@ mod tests {
             b"video-index"
         );
         assert_eq!(
-            read_recording_bundle_asset(&bundle_path, BundleAssetKind::MouseStore, None)
+            read_recording_bundle_asset(&bundle_path, BundleAssetKind::InputEvents, None)
                 .unwrap()
                 .unwrap(),
-            b"mouse-store"
+            b"input-events"
         );
-        // Version 2 has the same original manifest/asset wire. Its reader remains
-        // explicit rather than accidentally depending on the current writer version.
+        // A current payload with a retired footer must still be rejected.
         let mut legacy = fs::read(&bundle_path).unwrap();
         let magic_offset = legacy.len() - BUNDLE_FOOTER_MAGIC.len();
-        legacy[magic_offset..].copy_from_slice(BUNDLE_FOOTER_MAGIC_V2);
+        legacy[magic_offset..].copy_from_slice(b"SNOWREC_BUNDLE\0\x02");
         fs::write(&bundle_path, legacy).unwrap();
-        let legacy_footer = read_recording_bundle_footer(&bundle_path).unwrap();
-        assert_eq!(legacy_footer.assets, footer.assets);
-        assert_eq!(legacy_footer.manifest.width, 1920);
+        assert!(read_recording_bundle_footer(&bundle_path).is_err());
 
         // A track that cannot shrink keeps the original asset and footer encoding.
         let pcm_path = root.join("uncompressible.pcm");

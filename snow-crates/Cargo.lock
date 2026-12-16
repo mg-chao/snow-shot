@@ -2280,29 +2280,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "snow-pipeline"
-version = "0.1.0"
-dependencies = [
- "crossbeam-channel",
- "proptest",
- "smallvec",
- "snow-audio-recorder",
- "snow-capture",
- "snow-core",
-]
-
-[[package]]
 name = "snow-recording-c"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "snow-audio-recorder",
  "snow-capture",
  "snow-macos",
  "snow-media",
  "snow-memory",
  "snow-recording-export",
- "snow-screen-recorder",
+ "snow-recording-model",
+ "snow-recording-runtime",
  "snow-webcam",
 ]
 
@@ -2378,7 +2366,6 @@ dependencies = [
  "crossbeam-channel",
  "ffmpeg-next",
  "num_cpus",
- "proptest",
  "rayon",
  "smallvec",
  "snow-audio-recorder",
@@ -2389,7 +2376,6 @@ dependencies = [
  "snow-macos",
  "snow-media",
  "snow-memory",
- "snow-pipeline",
  "snow-recording-effects",
  "snow-recording-export",
  "snow-recording-model",
@@ -2397,21 +2383,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "uuid",
- "windows",
-]
-
-[[package]]
-name = "snow-screen-recorder"
-version = "0.1.0"
-dependencies = [
- "crossbeam-channel",
- "ffmpeg-next",
- "proptest",
- "serde_json",
- "snow-recording-export",
- "snow-recording-model",
- "snow-recording-runtime",
- "tempfile",
  "windows",
 ]
 

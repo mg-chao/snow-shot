@@ -145,18 +145,9 @@ impl Compositor {
                     },
                     kCGColorSpaceExtendedLinearSRGB,
                 ),
-                PixelFormat::P010
-                    if size.width.is_multiple_of(2) && size.height.is_multiple_of(2) =>
-                {
-                    (
-                        kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
-                        ColorDescription::HDR10,
-                        kCGColorSpaceITUR_2100_PQ,
-                    )
-                }
                 _ => {
                     return Err(MacError::Unsupported(
-                        "Metal output requires BGRA8, RGBA16Float, or even-sized P010".into(),
+                        "Metal output requires BGRA8 or RGBA16Float".into(),
                     ));
                 }
             };
@@ -560,29 +551,6 @@ impl Compositor {
             let buffer = self.pool.allocate()?;
             let bounds = rect(0.0, 0.0, self.size.width as f64, self.size.height as f64);
             let result = build(self, bounds);
-            if self.color == ColorDescription::HDR10 {
-                for (key, value) in [
-                    (
-                        kCVImageBufferColorPrimariesKey,
-                        kCVImageBufferColorPrimaries_ITU_R_2020,
-                    ),
-                    (
-                        kCVImageBufferTransferFunctionKey,
-                        kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
-                    ),
-                    (
-                        kCVImageBufferYCbCrMatrixKey,
-                        kCVImageBufferYCbCrMatrix_ITU_R_2020,
-                    ),
-                ] {
-                    buffer.set_attachment(key, value.as_ref(), CVAttachmentMode::ShouldPropagate);
-                }
-            }
-            // Configure the destination YCbCr matrix before rendering. Setting
-            // it afterward labels pixels already converted with the default
-            // matrix and produces incorrect HDR colors on the first pool use.
-            // Core Image converts from each source's color attachments into the
-            // requested output color space (including linear HDR -> BT.2020/PQ).
             self.context.render_toCVPixelBuffer_bounds_colorSpace(
                 &result,
                 &buffer,
@@ -966,11 +934,7 @@ mod tests {
             0, 0, 20, 10, 240, 255, 10, 5, 120, 128, 0, 0, 0, 0,
         ];
         let foreground = [255; 4 * 4 * 4];
-        for format in [
-            PixelFormat::Bgra8,
-            PixelFormat::Rgba16Float,
-            PixelFormat::P010,
-        ] {
+        for format in [PixelFormat::Bgra8, PixelFormat::Rgba16Float] {
             let mut cached = Compositor::new(size, format, 2).unwrap();
             let mut reference = Compositor::new(size, format, 2).unwrap();
             for (x, y) in [(2, 3), (15, 15), (7, 5)] {
@@ -1085,11 +1049,7 @@ mod tests {
                 bytes,
             })
             .collect();
-        for format in [
-            PixelFormat::Bgra8,
-            PixelFormat::Rgba16Float,
-            PixelFormat::P010,
-        ] {
+        for format in [PixelFormat::Bgra8, PixelFormat::Rgba16Float] {
             let mut compositor = Compositor::new(size, format, 4).unwrap();
             for opaque in [false, true] {
                 for mixed_layers in [false, true] {

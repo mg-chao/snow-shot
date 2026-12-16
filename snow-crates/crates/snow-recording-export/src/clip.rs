@@ -178,7 +178,6 @@ pub struct ClipSource {
     /// Whole-file playback duration for delivery, including track offsets.
     pub(crate) playback_duration_us: u64,
     pub metadata: Option<RenderMetadata>,
-    pub hdr: bool,
     original_video: Option<crate::presets::OriginalVideo>,
     capture_file: Option<CaptureFile>,
     export_preset: Option<snow_recording_model::VideoEncodingSpeed>,
@@ -247,7 +246,6 @@ impl ClipSource {
                 duration_us: timeline.duration_us(),
                 playback_duration_us: container_duration_us.max(timeline.duration_us()),
                 metadata: None,
-                hdr: false,
                 original_video: None,
                 capture_file: None,
                 export_preset: None,
@@ -282,15 +280,18 @@ impl ClipSource {
         let parameters = stream.parameters();
         // Container parameters already describe a finalized recording. Opening a
         // second decoder just for metadata would allocate unnecessary worker state.
-        let (width, height, hdr) = unsafe {
+        let (width, height) = unsafe {
             let video = &*parameters.as_ptr();
-            (
-                video.width.max(0) as u32,
-                video.height.max(0) as u32,
-                video.color_trc == ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084,
-            )
+            if matches!(
+                video.color_trc,
+                ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084
+                    | ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67
+            ) {
+                return Err(media_error("expected an SDR recording"));
+            }
+            (video.width.max(0) as u32, video.height.max(0) as u32)
         };
-        let original_video = crate::presets::OriginalVideo::read(&input, &stream, &config, hdr);
+        let original_video = crate::presets::OriginalVideo::read(&input, &stream, &config);
         config.width = width;
         config.height = height;
         let mut boundaries = Vec::new();
@@ -336,7 +337,6 @@ impl ClipSource {
             duration_us,
             playback_duration_us: container_duration_us.max(duration_us),
             metadata: None,
-            hdr,
             original_video,
             capture_file,
             export_preset: None,
@@ -379,15 +379,14 @@ impl ClipSource {
         export_preset: Option<snow_recording_model::VideoEncodingSpeed>,
         footer: &snow_recording_model::RecordingBundleFooter,
     ) -> Result<Self> {
-        let description =
-            snow_recording_model::SourceDescription::deferred(&footer.manifest, &metadata)?;
-        let duration_us = description
+        metadata.validate_source(&footer.manifest)?;
+        let duration_us = metadata
             .timeline
             .duration_ms()
             .checked_mul(1000)
             .ok_or_else(|| media_error("recording duration exceeds the clip clock"))?;
-        let timeline = FixedFrameTimeline::new(duration_us, description.timeline.fps())
-            .map_err(media_error)?;
+        let timeline =
+            FixedFrameTimeline::new(duration_us, metadata.timeline.fps()).map_err(media_error)?;
         Ok(Self {
             path: path.into(),
             config,
@@ -397,7 +396,6 @@ impl ClipSource {
             capture_file: None,
             export_preset,
             metadata: Some(metadata),
-            hdr: description.media.color == snow_media::ColorDescription::HDR10,
             boundaries: Arc::default(),
             fixed_timeline: Some(timeline),
         })
@@ -535,7 +533,6 @@ pub struct VideoReader {
     next: Option<(u64, ffmpeg::frame::Video)>,
     scaler: SdrToRgba,
     converted: ffmpeg::frame::Video,
-    tone_mapper: crate::hdr::ToneMapper,
     webcam: Option<crate::webcam::WebcamReplay>,
     webcam_overlay: snow_recording_effects::webcam::WebcamOverlay,
     hardware: bool,
@@ -594,7 +591,7 @@ impl VideoReader {
             stream: stream.index(),
             time_base: stream.time_base(),
             source_offset_us,
-            scaler: SdrToRgba::from_input(&input)?,
+            scaler: SdrToRgba::new()?,
             source,
             input,
             decoder,
@@ -603,7 +600,6 @@ impl VideoReader {
             current: None,
             next: None,
             converted: ffmpeg::frame::Video::empty(),
-            tone_mapper: Default::default(),
             hardware,
         })
     }
@@ -794,11 +790,6 @@ impl VideoReader {
             .as_ref()
             .ok_or_else(|| media_error("no current frame"))?
             .1;
-        let frame = if self.source.hdr {
-            self.tone_mapper.convert(frame)?
-        } else {
-            frame
-        };
         let (width, height) = self.source.canvas();
         if frame.width() < width || frame.height() < height {
             return Err(media_error(
@@ -2451,49 +2442,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_matroska_input_remains_decodable_and_trimmable() {
-        // Legacy recordings use this input container. Creating Matroska during
-        // the test would require its intentionally omitted application muxer.
-        let bytes = include_bytes!("../tests/fixtures/legacy-matroska-h264.mkv");
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("legacy.mkv");
-        std::fs::write(&path, bytes).unwrap();
-        let mut config = fixture(directory.path(), ExportFormat::Mp4);
-        config.width = 16;
-        config.height = 16;
-        let source = ClipSource::open(&path, Some(config.clone())).unwrap();
-        assert_eq!((source.config.width, source.config.height), (16, 16));
-        assert_eq!(source.frame_count(), 3);
-        let full = source.range(0, source.frame_count()).unwrap();
-        let options = ClipExportOptions {
-            export_preset: ClipExportPreset::HigherEffort(VideoEncodingSpeed::Medium),
-            ..Default::default()
-        };
-        assert!(options.can_reuse_source(&source, full));
-        let token = CancellationToken::default();
-        let mut reader = VideoReader::open(source.clone(), false).unwrap();
-        let mut pixels = Vec::new();
-        let mut last = 0;
-        for at in [0, 100_000, 200_000] {
-            reader.read(at, &token).unwrap();
-            reader.copy_rgba(&mut pixels).unwrap();
-            assert!(pixels[0] > last + 40, "legacy source picture at {at}");
-            last = pixels[0];
-        }
-        let destination = directory.path().join("trimmed.mp4");
-        source
-            .export(source.range(1, 3).unwrap(), &destination, &token, |_| {})
-            .unwrap();
-        let trimmed = ClipSource::open(&destination, Some(config)).unwrap();
-        assert_eq!(trimmed.frame_count(), 2);
-        let mut reader = VideoReader::open(trimmed, false).unwrap();
-        reader.read(0, &token).unwrap();
-        reader.copy_rgba(&mut pixels).unwrap();
-        assert!((105..=135).contains(&pixels[0]));
-        assert_eq!(std::fs::read(path).unwrap(), bytes);
-    }
-
-    #[test]
     fn clip_trim_preserves_frames_and_sources_in_every_recording_format() {
         for format in [
             ExportFormat::Mp4,
@@ -2915,111 +2863,18 @@ mod tests {
     }
 
     #[test]
-    fn partial_hdr_trim_preserves_sparse_pictures_and_applies_output_color_policy() {
+    fn clips_reject_hdr_input_before_export() {
         let directory = tempfile::tempdir().unwrap();
-        let mut config = fixture(directory.path(), ExportFormat::Mp4);
-        config.codec = crate::VideoCodec::H265;
-        config.fps = 30;
+        let config = fixture(directory.path(), ExportFormat::Mp4);
         std::fs::write(
             &config.output_path,
             include_bytes!("../tests/fixtures/hdr10-sparse.mp4"),
         )
         .unwrap();
-        let source = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
-        assert!(source.hdr);
-        assert_eq!(source.duration_us, 3_000_000);
-        let copy = directory.path().join("hdr-copy.mp4");
-        source
-            .export(
-                source.range(0, source.frame_count()).unwrap(),
-                &copy,
-                &CancellationToken::default(),
-                |_| {},
-            )
-            .unwrap();
-        assert_eq!(
-            std::fs::read(copy).unwrap(),
-            include_bytes!("../tests/fixtures/hdr10-sparse.mp4")
-        );
-        let mut reference = VideoReader::open(source.clone(), false).unwrap();
-        let destination = directory.path().join("sparse-hdr-trim.mp4");
-        let token = CancellationToken::default();
-        source
-            .export(source.range(15, 75).unwrap(), &destination, &token, |_| {})
-            .unwrap();
-        let mut input = open_input(&destination).unwrap();
-        let video = input.streams().best(ffmpeg::media::Type::Video).unwrap();
-        let index = video.index();
-        let time_base = video.time_base();
-        let mut timestamps: Vec<_> = input
-            .packets()
-            .filter(|(stream, _)| stream.index() == index)
-            .map(|(_, packet)| packet.pts().unwrap().rescale(time_base, (1, 30)))
-            .collect();
-        timestamps.sort_unstable();
-        assert_eq!(timestamps, [0, 15, 45]);
-        let output = ClipSource::open(&destination, Some(config)).unwrap();
-        assert_eq!(output.hdr, cfg!(feature = "hdr-encoding"));
-        assert_eq!(output.duration_us, 2_000_000);
-        assert_eq!(output.frame_count(), 60);
-        let mut reader = VideoReader::open(output, false).unwrap();
-        for (at, expected) in [
-            (0, 256u16),
-            (500_000, 512),
-            (1_500_000, 768),
-            (1_999_999, 768),
-        ] {
-            reader.read(at, &token).unwrap();
-            let frame = reader.current_frame().unwrap();
-            if cfg!(feature = "hdr-encoding") {
-                assert_eq!(frame.format(), ffmpeg::format::Pixel::YUV420P10LE);
-                assert_eq!(
-                    frame.color_transfer_characteristic(),
-                    ffmpeg::color::TransferCharacteristic::SMPTE2084
-                );
-                let actual = u16::from_le_bytes(frame.data(0)[..2].try_into().unwrap());
-                assert!(
-                    actual.abs_diff(expected) <= 4,
-                    "{at}: {actual} vs {expected}"
-                );
-            } else {
-                if cfg!(target_os = "macos") {
-                    // The macOS x265 build can store tone-mapped SDR in Main10.
-                    assert!(matches!(
-                        frame.format(),
-                        ffmpeg::format::Pixel::YUV420P | ffmpeg::format::Pixel::YUV420P10LE
-                    ));
-                    assert_eq!(
-                        frame.color_transfer_characteristic(),
-                        ffmpeg::color::TransferCharacteristic::IEC61966_2_1
-                    );
-                    assert_eq!(frame.chroma_location(), ffmpeg::chroma::Location::Left);
-                } else {
-                    assert_eq!(frame.format(), ffmpeg::format::Pixel::YUV420P);
-                    assert_eq!(
-                        frame.color_transfer_characteristic(),
-                        ffmpeg::color::TransferCharacteristic::BT709
-                    );
-                }
-                assert_eq!(frame.color_space(), ffmpeg::color::Space::BT709);
-                assert_eq!(frame.color_range(), ffmpeg::color::Range::MPEG);
-                assert_eq!(frame.color_primaries(), ffmpeg::color::Primaries::BT709);
-                reference.read(at + 500_000, &token).unwrap();
-                let mut expected_rgba = Vec::new();
-                reference.copy_rgba(&mut expected_rgba).unwrap();
-                let mut actual_rgba = Vec::new();
-                reader.copy_rgba(&mut actual_rgba).unwrap();
-                assert!(
-                    actual_rgba
-                        .iter()
-                        .zip(&expected_rgba)
-                        .all(|(actual, expected)| actual.abs_diff(*expected) <= 4),
-                    "SDR trim must encode the tone-mapped pixels at {at}: {:?} vs {:?}",
-                    &actual_rgba[..4],
-                    &expected_rgba[..4]
-                );
-            }
-        }
+        assert!(matches!(
+            ClipSource::open(&config.output_path, Some(config.clone())),
+            Err(Error::Decode(_))
+        ));
     }
 
     #[test]
@@ -3111,14 +2966,13 @@ mod tests {
     #[test]
     fn preview_rejects_decoded_frames_smaller_than_the_recording_canvas() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("legacy.mkv");
-        std::fs::write(
-            &path,
-            include_bytes!("../tests/fixtures/legacy-matroska-h264.mkv"),
-        )
-        .unwrap();
-        let mut source =
-            ClipSource::open(&path, Some(fixture(directory.path(), ExportFormat::Mp4))).unwrap();
+        let config = fixture(directory.path(), ExportFormat::Mp4);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        encoder
+            .push_rgba_frame_at_pts(0, &[20, 220, 20, 255].repeat(32 * 24))
+            .unwrap();
+        encoder.finish_at_duration_ms(500).unwrap();
+        let mut source = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
         source.config.height += 1;
         let mut reader = VideoReader::open(source, false).unwrap();
         reader.read(0, &CancellationToken::default()).unwrap();

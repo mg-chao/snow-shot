@@ -165,12 +165,11 @@ QJsonObject replay(const std::vector<Slice>& slices, const QImage& expected,
     pipeline = std::make_unique<ScreenshotScrollingPipeline>(
         [&](ScrollingPipelineFrame frame) {
             const int height = slices.front().frame.height() + slices.at(index).offset;
-            require(frame.changed && !frame.fatalError &&
-                        frame.sourceSize == QSize(expected.width(), height),
+            require(!frame.fatalError && frame.preview && frame.preview->patch &&
+                        frame.preview->viewportStart == slices.at(index).offset &&
+                        frame.preview->sourceSize == QSize(expected.width(), height),
                     "Pipeline displacement differs from steps.json.");
-            thumbnail.setStitchedImage(frame.previewImage, frame.sourceSize, frame.change,
-                                       {0, frame.sourceSize.height()}, frame.previewReplaced,
-                                       frame.replacedPreviewRows);
+            thumbnail.applyPreview(*frame.preview, {0, height});
             if (painted.size() != thumbnail.size())
                 painted = QImage(thumbnail.size(), QImage::Format_ARGB32_Premultiplied);
             painted.fill(Qt::transparent);
