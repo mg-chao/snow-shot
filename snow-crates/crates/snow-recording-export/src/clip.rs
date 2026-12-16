@@ -308,23 +308,12 @@ impl ClipSource {
             (video.width.max(0) as u32, video.height.max(0) as u32)
         };
         let original_video = crate::presets::OriginalVideo::read(&input, &stream, &config);
-        // Accept only padding the capture encoder would have added. Arbitrary
-        // metadata must not expand or crop unrelated pictures.
         let animation_canvas = input
             .metadata()
             .get(crate::streaming::CANVAS_METADATA)
-            .and_then(|value| value.split_once('x'))
-            .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
-            .filter(|&(w, h)| {
-                config.format == crate::ExportFormat::Mp4
-                    && w > 0
-                    && h > 0
-                    && parameters.id() == crate::codec::mp4_codec_id(config.codec)
-                    && crate::streaming::animation_coded_dimensions(
-                        (w, h),
-                        config.codec,
-                        config.video.speed,
-                    ) == (width, height)
+            .filter(|_| config.format == crate::ExportFormat::Mp4)
+            .and_then(|value| {
+                crate::streaming::parse_animation_canvas(value, parameters.id(), (width, height))
             });
         config.width = width;
         config.height = height;
@@ -2473,6 +2462,35 @@ mod tests {
             reader.read(at, &Default::default()).unwrap();
             reader.copy_rgba(&mut pixels).unwrap();
             assert!(pixels[0].abs_diff(gray) < 12, "at {at} got {}", pixels[0]);
+        }
+    }
+
+    #[test]
+    fn animation_canvas_survives_reopening_hevc_with_default_mp4_settings() {
+        for (width, height, speed, coded) in [
+            (319, 239, VideoEncodingSpeed::UltraFast, (320, 240)),
+            (11, 9, VideoEncodingSpeed::UltraFast, (16, 16)),
+            (11, 9, VideoEncodingSpeed::Placebo, (32, 32)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = fixture(dir.path(), ExportFormat::Mp4);
+            (config.width, config.height) = (width, height);
+            config.codec = VideoCodec::H265;
+            config.video.speed = speed;
+            let path = config.output_path.clone();
+            let profile = StreamingEncoderConfig::mp4(path.clone(), 0, 0, config.fps);
+            let mut encoder = StreamingEncoder::builder(config)
+                .pad_animation_canvas()
+                .create()
+                .unwrap();
+            encoder
+                .push_rgba_frame_at_pts(0, &vec![128; (width * height * 4) as usize])
+                .unwrap();
+            encoder.finish_at_duration_ms(500).unwrap();
+
+            let source = ClipSource::open(&path, profile).unwrap();
+            assert_eq!((source.config.width, source.config.height), coded);
+            assert_eq!(source.canvas(), (width, height));
         }
     }
 

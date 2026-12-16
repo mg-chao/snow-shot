@@ -6149,7 +6149,7 @@ void recordingExportPresetLifecycle(const QString& directory) {
                 "capture always uses the base preset");
         require(lastDirectConfig.quality == (upgrade ? 90u : 80u) && settings.videoQuality() == 80,
                 "only a direct MP4 awaiting re-encoding raises its capture quality");
-        require(lastDirectConfig.retain_capture_identity == upgrade,
+        require(lastDirectConfig.retain_capture_identity == (upgrade ? 1u : 0u),
                 "direct MP4 upgrades must track the published capture");
         failUpgradePreparation = QByteArrayView(requested) == "medium";
         recordingToolbarButton("Copy recording")->click();
@@ -6298,8 +6298,10 @@ void recordingEncoderProfiles() {
             const auto source = profile.captureOptions(true);
             const auto codec = encoder.startsWith(u"h265") ? SNOW_CAPTURE_VIDEO_CODEC_H265
                                                            : SNOW_CAPTURE_VIDEO_CODEC_H264;
+            const auto hardware = encoder.endsWith(u"_hw") ? 1u : 0u;
             for (const auto& options : {direct, source, target}) {
-                require(options.codec == codec && options.hardware == encoder.endsWith(u"_hw") &&
+                require(options.codec == static_cast<uint32_t>(codec) &&
+                            options.hardware == hardware &&
                             options.preset == SNOW_CAPTURE_VIDEO_ENCODING_PRESET_PLACEBO &&
                             options.fps == target.fps,
                         "capture and export preserve the selected encoder and preset");
@@ -8613,7 +8615,7 @@ void recordingChooseAtExportTests(const QString& directory) {
         waitForRecording(controller);
         require(
             lastDirectConfig.output_format == SNOW_RECORDING_OUTPUT_FORMAT_MP4 &&
-                lastDirectConfig.animation_source == postProcessing &&
+                lastDirectConfig.animation_source == (postProcessing ? 1u : 0u) &&
                 lastDirectConfig.codec == SNOW_CAPTURE_VIDEO_CODEC_H265 &&
                 lastDirectConfig.encoder_preference == SNOW_CAPTURE_ENCODER_PREFERENCE_HARDWARE &&
                 lastDirectConfig.width == 640 && lastDirectConfig.height == 360 &&

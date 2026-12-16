@@ -142,7 +142,7 @@ pub(crate) const CANVAS_METADATA: &str = "snow_animation_canvas";
 
 /// Only MP4 intermediates can grow to satisfy the codec. The editor restores
 /// the logical size before drawing playback effects or scaling for export.
-pub(crate) fn animation_coded_dimensions(
+fn animation_coded_dimensions(
     (width, height): (u32, u32),
     codec: VideoCodec,
     speed: VideoEncodingSpeed,
@@ -156,6 +156,29 @@ pub(crate) fn animation_coded_dimensions(
     };
     let align = |side: u32| side.saturating_add(side & 1).max(minimum);
     (align(width), align(height))
+}
+
+pub(crate) fn parse_animation_canvas(
+    value: &str,
+    stream_codec: ffmpeg::codec::Id,
+    coded: (u32, u32),
+) -> Option<(u32, u32)> {
+    let codec = match stream_codec {
+        ffmpeg::codec::Id::H264 => VideoCodec::H264,
+        ffmpeg::codec::Id::HEVC => VideoCodec::H265,
+        _ => return None,
+    };
+    let (width, height) = value.split_once('x')?;
+    let canvas = (width.parse().ok()?, height.parse().ok()?);
+    if canvas.0 == 0 || canvas.1 == 0 {
+        return None;
+    }
+    // The opening profile may contain defaults. Only Placebo changes the HEVC
+    // minimum, and both axes must match the same capture preset.
+    [VideoEncodingSpeed::UltraFast, VideoEncodingSpeed::Placebo]
+        .into_iter()
+        .any(|speed| animation_coded_dimensions(canvas, codec, speed) == coded)
+        .then_some(canvas)
 }
 
 /// Startup policies separate from the stable streaming configuration. This
@@ -4051,6 +4074,21 @@ mod tests {
             let report = encoder.finish().unwrap();
             assert_eq!(report.requested_video_encoder, name);
             assert!(!report.hardware_fallback);
+        }
+    }
+
+    #[test]
+    fn animation_canvas_rejects_padding_the_stream_cannot_produce() {
+        use ffmpeg::codec::Id;
+
+        for (tag, codec, coded) in [
+            ("11x9", Id::H264, (16, 16)),
+            ("11x9", Id::HEVC, (16, 32)),
+            ("11x9", Id::HEVC, (10, 8)),
+            ("0x9", Id::HEVC, (16, 16)),
+            ("11x9", Id::VP9, (12, 10)),
+        ] {
+            assert_eq!(parse_animation_canvas(tag, codec, coded), None);
         }
     }
 
