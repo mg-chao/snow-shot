@@ -830,7 +830,8 @@ adqt::icons::IconRef fillStyleIcon(SnowCanvasFillStyle style) {
 }
 
 void drawColorSwatch(QPainter* painter, const QRectF& swatchRect, qreal physicalScale,
-                     const QColor& color, const QColor& border, bool borderVisible) {
+                     const QColor& color, const QColor& border, bool borderVisible,
+                     bool showSlash = false) {
     if (painter == nullptr || swatchRect.isEmpty()) {
         return;
     }
@@ -864,7 +865,7 @@ void drawColorSwatch(QPainter* painter, const QRectF& swatchRect, qreal physical
         painter->restore();
     }
     painter->fillPath(path, color);
-    if (color.alpha() == 0) {
+    if (showSlash || color.alpha() == 0) {
         painter->save();
         painter->setClipPath(path);
         painter->setPen(QPen(errorColor, std::max<qreal>(0.5, 1.5 * physicalScale)));
@@ -1320,6 +1321,10 @@ qreal ColorSwatchButton::swatchPhysicalScale() const {
 }
 
 void ColorSwatchButton::paintEvent(QPaintEvent* event) {
+    paintSwatch(event, false);
+}
+
+void ColorSwatchButton::paintSwatch(QPaintEvent* event, bool showSlash) {
     adqt::widgets::AdButton::paintEvent(event);
 
     const auto scheme = snow_shot::presentation::styles::generateThemeColorScheme();
@@ -1339,7 +1344,8 @@ void ColorSwatchButton::paintEvent(QPaintEvent* event) {
         qMin<qreal>(STYLE_ICON_SIZE * m_physicalScale, qMin(width(), height()) - inset);
     const QRectF swatchRect(QRectF(rect()).center().x() - swatchSide / 2.0,
                             QRectF(rect()).center().y() - swatchSide / 2.0, swatchSide, swatchSide);
-    drawColorSwatch(&painter, swatchRect, m_physicalScale, swatch, border, m_swatchBorderVisible);
+    drawColorSwatch(&painter, swatchRect, m_physicalScale, swatch, border, m_swatchBorderVisible,
+                    showSlash);
 }
 
 ColorPickerSamplerButton::ColorPickerSamplerButton(QWidget* parent) : ColorSwatchButton(parent) {
@@ -1400,6 +1406,13 @@ void ColorPickerTrigger::setPreviewFillColor(const QColor& color) {
     }
 }
 
+void ColorPickerTrigger::setNoFill(bool noFill) {
+    if (m_noFill != noFill) {
+        m_noFill = noFill;
+        update();
+    }
+}
+
 void ColorPickerTrigger::setMixed(bool mixed) {
     if (m_mixed != mixed) {
         m_mixed = mixed;
@@ -1418,7 +1431,7 @@ void ColorPickerTrigger::updateAccessibleValue() {
 
 void ColorPickerTrigger::paintEvent(QPaintEvent* event) {
     if ((m_preview == Preview::Swatch || m_preview == Preview::Fill) && !m_mixed) {
-        ColorSwatchButton::paintEvent(event);
+        paintSwatch(event, m_noFill);
         return;
     }
     adqt::widgets::AdButton::paintEvent(event);
@@ -1438,7 +1451,8 @@ void ColorPickerTrigger::paintEvent(QPaintEvent* event) {
         const QColor color = scheme.map.colorTextSecondary.isValid()
                                  ? scheme.map.colorTextSecondary
                                  : QColor(QStringLiteral("#595959"));
-        drawMixedValueMark(&painter, QRectF(rect()), color, scale);
+        drawMixedValueMark(&painter, QRectF(rect()), m_noFill ? scheme.map.colorError : color,
+                           scale);
         return;
     }
     if (m_preview == Preview::Stroke) {

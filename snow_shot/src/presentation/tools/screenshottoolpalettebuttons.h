@@ -266,6 +266,7 @@ class ColorSwatchButton : public adqt::widgets::AdButton {
   protected:
     void paintEvent(QPaintEvent* event) override;
 
+    void paintSwatch(QPaintEvent* event, bool showSlash);
     [[nodiscard]] qreal swatchPhysicalScale() const;
 
   private:
@@ -312,6 +313,7 @@ class ColorPickerTrigger final : public ColorSwatchButton {
     void setStrokeStyle(SnowCanvasStrokeStyle style);
     void setStrokeWidth(double width);
     void setPreviewFillColor(const QColor& color);
+    void setNoFill(bool noFill);
     void setMixed(bool mixed);
 
   protected:
@@ -323,6 +325,7 @@ class ColorPickerTrigger final : public ColorSwatchButton {
     SnowCanvasStrokeStyle m_strokeStyle = SnowCanvasStrokeStyle::Solid;
     QColor m_previewFillColor;
     double m_strokeWidth = 2.0;
+    bool m_noFill = false;
     bool m_mixed = false;
 };
 

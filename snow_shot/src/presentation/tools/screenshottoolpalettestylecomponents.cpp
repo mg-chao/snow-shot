@@ -1080,6 +1080,7 @@ void ScreenshotToolPaletteFillEditor::build(
         parent, config.accessibleName, initialColor, true, config.observePopup, services, receiver);
     m_trigger = createScreenshotToolPaletteColorPickerTrigger(
         m_picker, config.accessibleName, initialColor, metrics, ColorPickerTrigger::Preview::Fill);
+    m_trigger->setNoFill(initialStyle == SnowCanvasFillStyle::Border);
 
     QObject::connect(m_picker, &adqt::widgets::AdColorPicker::popupOpening, receiver,
                      [this, popupMetrics]() { ensurePopupContent(popupMetrics); });
@@ -1124,6 +1125,7 @@ void ScreenshotToolPaletteFillEditor::update(const QColor& color, SnowCanvasFill
     }
     if (m_trigger != nullptr) {
         m_trigger->setSwatchColor(color);
+        m_trigger->setNoFill(!styleMixed && style == SnowCanvasFillStyle::Border);
         m_trigger->setMixed(colorMixed);
     }
     m_colorPresets.update(color, colorMixed);

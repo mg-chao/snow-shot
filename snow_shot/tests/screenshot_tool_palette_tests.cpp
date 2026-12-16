@@ -210,6 +210,24 @@ void translucentColorSwatchesShowCheckerboardUnderlay() {
             adqt::widgets::AdControlScaleContext::fromDprsAndContentScale(1.0, 1.0, scale);
         triggerScope.publishScale(context);
         referenceScope.publishScale(context);
+        const QImage transparent = renderButton(*referenceTrigger);
+        drawingTrigger->setNoFill(true);
+        require(renderButton(*drawingTrigger) == transparent,
+                "a transparent No fill swatch must draw the slash only once");
+        const QColor stored(23, 67, 109);
+        drawingTrigger->setSwatchColor(stored);
+        const QImage noFill = renderButton(*drawingTrigger);
+        for (const int offset : {-4, 0, 4}) {
+            const int x = noFill.width() / 2 + qRound(offset * scale);
+            const int y = noFill.height() - 1 - x;
+            require(noFill.pixelColor(x, y) == transparent.pixelColor(x, y) &&
+                        noFill.pixelColor(x, y) == scheme.map.colorError,
+                    "No fill must use the transparent swatch's red diagonal at every scale");
+        }
+        const QPoint sample = noFill.rect().center() - QPoint(qRound(3 * scale), qRound(3 * scale));
+        require(noFill.pixelColor(sample) == stored && drawingTrigger->swatchColor() == stored,
+                "No fill must leave the stored color visible under the slash");
+        drawingTrigger->setNoFill(false);
         for (const bool summary : {false, true}) {
             std::unique_ptr<ColorSwatchButton> button(createScreenshotToolPaletteColorButton(
                 nullptr, nullptr, Qt::red, summary, true, metrics));
@@ -9890,6 +9908,22 @@ void mixedColorsKeepUniformStyleButtonsActive() {
     palette.setStyleToolbarState(selectedState);
     requireControlActive(palette, "No fill",
                          "uniform Border mode stays active when stored fill colors differ");
+    const QImage mixedSwatch = renderButton(*fillPicker->triggerContent());
+    require(mixedSwatch.pixelColor(mixedSwatch.width() / 2, (mixedSwatch.height() - 1) / 2) ==
+                snow_shot::presentation::styles::generateThemeColorScheme().map.colorError,
+            "uniform No fill shows a red diagonal even when the stored colors differ");
+    int edits = 0;
+    quint32 properties = 0;
+    observePaletteStyleEdit<SnowCanvasShapeEdit>(palette,
+                                                 [&](const SnowCanvasShapeStyle&, quint32 flags) {
+                                                     ++edits;
+                                                     properties = flags;
+                                                 });
+    fillPicker->commitValue(adqt::widgets::AdColorValue::solid(QColor(42, 99, 101)));
+    require(edits == 1 && properties == (SnowCanvasShapeStylePropertyFillColor |
+                                         SnowCanvasShapeStylePropertyFillStyle),
+            "resolving mixed colors under No fill must also enable Solid fill");
+    requireControlActive(palette, "Solid fill", "resolving mixed colors activates Solid fill");
     const QColor color(QStringLiteral("#FFCCC7"));
     selectedState.shapeStyle.fill = color;
     selectedState.shapeStyleMixed = SnowCanvasShapeStylePropertyFillStyle;
@@ -9897,6 +9931,10 @@ void mixedColorsKeepUniformStyleButtonsActive() {
     const QImage triggerImage = renderButton(*fillPicker->triggerContent());
     require(triggerImage.pixelColor(triggerImage.rect().center()) == color,
             "mixed fill styles retain the uniform color block in the color trigger");
+    require(edits == 1, "loading mixed fill styles must not issue an edit");
+    fillPicker->commitValue(adqt::widgets::AdColorValue::solid(QColor(23, 67, 109)));
+    require(edits == 2 && properties == SnowCanvasShapeStylePropertyFillColor,
+            "a color change must preserve mixed fill styles");
 }
 
 void rectangleStyleUsesScreenshotCreationDefaults() {
@@ -18634,12 +18672,28 @@ void borderFillControlsRetainColorAndSavedPreferences() {
     }
 
     using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette::Options options;
+    options.showTextTool = true;
+    options.showSequenceNumberTool = true;
+    ScreenshotToolPalette palette(options);
+    int edits = 0;
+    quint32 properties = 0;
+    QColor editedColor;
+    SnowCanvasFillStyle editedStyle = SnowCanvasFillStyle::Border;
+    const auto record = [&](const auto& style, quint32 flags) {
+        ++edits;
+        properties = flags;
+        editedColor = style.fill;
+        editedStyle = style.fillStyle;
+    };
+    observePaletteStyleEdit<SnowCanvasShapeEdit>(palette, record);
+    observePaletteStyleEdit<SnowCanvasTextEdit>(palette, record);
+    observePaletteStyleEdit<SnowCanvasSerialNumberEdit>(palette, record);
+    const auto errorColor =
+        snow_shot::presentation::styles::generateThemeColorScheme().map.colorError;
     for (auto tool : {Tool::Shape, Tool::SpeechBubble, Tool::Line, Tool::Brush, Tool::Text,
                       Tool::SequenceNumber}) {
-        ScreenshotToolPalette::Options options;
-        options.showTextTool = true;
-        options.showSequenceNumberTool = true;
-        ScreenshotToolPalette palette(options);
+        edits = 0;
         palette.setActiveTool(tool);
         const bool text = tool == Tool::Text;
         const bool serial = tool == Tool::SequenceNumber;
@@ -18653,28 +18707,74 @@ void borderFillControlsRetainColorAndSavedPreferences() {
         auto* trigger = picker->triggerContent();
         require(trigger != nullptr, "fill color trigger should be present");
         const QImage initialSwatch = renderButton(*trigger);
-        require(initialSwatch.pixelColor(initialSwatch.rect().center()) == QColor("#FFCCC7"),
-                "Border mode displays the stored fill color as a solid block");
+        require(initialSwatch.pixelColor(initialSwatch.width() / 2,
+                                         (initialSwatch.height() - 1) / 2) == errorColor,
+                "No fill starts with a slash over the stored color");
+        const char* solid = text     ? "Solid text background"
+                            : serial ? "Solid sequence number background"
+                                     : "Solid fill";
+        const quint32 fillProperties =
+            text ? SnowCanvasTextStyleMixedFill | SnowCanvasTextStyleMixedFillStyle
+            : serial
+                ? SnowCanvasSerialNumberStyleMixedFill | SnowCanvasSerialNumberStyleMixedFillStyle
+                : SnowCanvasShapeStylePropertyFillColor | SnowCanvasShapeStylePropertyFillStyle;
+        const auto requireSolidEdit = [&](const QColor& color) {
+            require(edits == 1 && properties == fillProperties && editedColor == color &&
+                        editedStyle == SnowCanvasFillStyle::Solid,
+                    "a color change from No fill must commit color and Solid in one edit");
+            requireControlActive(palette, solid, "changing a color must activate Solid fill");
+        };
+
+        picker->setPopupLayerMode(adqt::widgets::AdColorPicker::PopupLayerMode::InWindow);
+        picker->setPopupVisible(true);
+        QCoreApplication::processEvents();
+        auto* popup = picker->popupContent();
+        require(popup != nullptr, "the fill picker should materialize its presets");
+        ColorSwatchButton* same = nullptr;
+        ColorSwatchButton* transparent = nullptr;
+        for (auto* button : popup->findChildren<adqt::widgets::AdButton*>()) {
+            if (auto* swatch = dynamic_cast<ColorSwatchButton*>(button)) {
+                if (swatch->swatchColor() == picker->value().solidColor)
+                    same = swatch;
+                if (swatch->swatchColor().alpha() == 0)
+                    transparent = swatch;
+            }
+        }
+        require(same && transparent, "the saved and transparent fill presets should be present");
+        same->click();
+        require(edits == 0, "choosing the stored color must leave No fill unchanged");
+        transparent->click();
+        requireSolidEdit(transparent->swatchColor());
+        picker->setPopupVisible(false);
+        clickStyleControl(palette, "No fill");
+        edits = 0;
         const QColor chosen(23, 67, 109, 128);
         picker->commitValue(adqt::widgets::AdColorValue::solid(chosen));
-        requireControlActive(palette, "No fill", "choosing a color retains Border mode");
+        requireSolidEdit(chosen);
         const QImage chosenSwatch = renderButton(*trigger);
-        for (const char* tooltip : {text     ? "Solid text background"
-                                    : serial ? "Solid sequence number background"
-                                             : "Solid fill",
-                                    text     ? "Crosshatched text background"
+        for (const char* tooltip : {text     ? "Crosshatched text background"
                                     : serial ? "Crosshatched sequence number background"
                                              : "Crosshatched fill",
                                     text     ? "Hatched text background"
                                     : serial ? "Hatched sequence number background"
                                              : "Hatched fill",
-                                    "No fill"}) {
+                                    solid}) {
             clickStyleControl(palette, tooltip);
             require(picker->value().solidColor == chosen,
                     "switching fill styles retains the chosen color");
             require(renderButton(*trigger) == chosenSwatch,
-                    "fill style changes preserve the color block in the trigger");
+                    "solid and hatched fills display the same unslashed color block");
         }
+        clickStyleControl(palette, "No fill");
+        require(picker->value().solidColor == chosen && renderButton(*trigger) != chosenSwatch,
+                "returning to No fill restores the slash and preserves the color");
+        edits = 0;
+        const QColor opaque(23, 67, 109);
+        picker->commitValue(adqt::widgets::AdColorValue::solid(opaque));
+        requireSolidEdit(opaque);
+        const QImage solidSwatch = renderButton(*trigger);
+        require(solidSwatch.pixelColor(solidSwatch.rect().center()) == opaque,
+                "an alpha-only change from No fill removes the slash");
     }
     const auto original = snow_shot::presentation::screenshotCanvasToolStyleDefaults();
     const auto restore = qScopeGuard([&] {
@@ -20665,6 +20765,9 @@ void drawingColorsPreserveAlphaAcrossEditsAndToolSwitches() {
         ScreenshotToolPalette::Options options;
         options.showTextTool = true;
         options.showSequenceNumberTool = true;
+        options.styleDefaults.rectangle.fillStyle = SnowCanvasFillStyle::Solid;
+        options.styleDefaults.text.fillStyle = SnowCanvasFillStyle::Line;
+        options.styleDefaults.serialNumber.fillStyle = SnowCanvasFillStyle::CrossLine;
         test.color(options.styleDefaults) = QColor(23, 67, 109, 0);
         ScreenshotToolPalette palette(options);
         palette.setActiveTool(test.tool);
