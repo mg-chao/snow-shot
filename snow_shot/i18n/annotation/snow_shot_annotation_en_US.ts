@@ -907,6 +907,10 @@
             <translation>Mouse click color transparent</translation>
         </message>
         <message>
+            <source>Mouse effects frame rate</source>
+            <translation>Mouse effects frame rate</translation>
+        </message>
+        <message>
             <source>Mouse highlight</source>
             <translation>Mouse highlight</translation>
         </message>
@@ -1273,6 +1277,10 @@
         <message>
             <source>Sequence number type</source>
             <translation>Sequence number type</translation>
+        </message>
+        <message>
+            <source>Set how often mouse positions are sampled for effects such as trails. Sampling runs at least as fast as video</source>
+            <translation>Set how often mouse positions are sampled for effects such as trails. Sampling runs at least as fast as video</translation>
         </message>
         <message>
             <source>Settings</source>
@@ -1703,6 +1711,10 @@
             <translation>Watermark text</translation>
         </message>
         <message>
+            <source>Webcam frame rate</source>
+            <translation>Webcam frame rate</translation>
+        </message>
+        <message>
             <source>Webcam size</source>
             <translation>Webcam size</translation>
         </message>
@@ -1721,6 +1733,10 @@
         <message>
             <source>cm</source>
             <translation>cm</translation>
+        </message>
+        <message>
+            <source>fps</source>
+            <translation>fps</translation>
         </message>
         <message>
             <source>ft</source>

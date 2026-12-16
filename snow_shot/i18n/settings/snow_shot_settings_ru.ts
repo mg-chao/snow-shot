@@ -3953,10 +3953,6 @@
             <translation>Сочетания кнопок мыши для действий со скриншотами</translation>
         </message>
         <message>
-            <source>Mouse effects frame rate</source>
-            <translation>Частота кадров эффектов мыши</translation>
-        </message>
-        <message>
             <source>Mouse gestures for screenshots and pinned windows</source>
             <translation>Жесты мыши для снимков экрана и закреплённых окон</translation>
         </message>
@@ -5045,10 +5041,6 @@
             <translation>Настроить шаг изменения непрозрачности закреплённого окна при Ctrl+колесе мыши</translation>
         </message>
         <message>
-            <source>Set how often mouse positions are sampled for effects such as trails. Sampling runs at least as fast as video</source>
-            <translation>Задайте частоту замера положения указателя для эффектов, например следа. Она будет не ниже частоты кадров видео</translation>
-        </message>
-        <message>
             <source>Set quality for image files saved outside the Snow Shot dialog</source>
             <translation>Задать качество для файлов изображений, сохраняемых вне диалога Snow Shot</translation>
         </message>
@@ -6011,10 +6003,6 @@
         <message>
             <source>Zip archives (*.zip);;All files (*.*)</source>
             <translation>Архивы Zip (*.zip);;Все файлы (*.*)</translation>
-        </message>
-        <message>
-            <source>fps</source>
-            <translation>кадр/с</translation>
         </message>
         <message>
             <source>px</source>

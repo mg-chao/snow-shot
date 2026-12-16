@@ -133,6 +133,8 @@ class RecordingEffectSettingsScrollArea final : public QScrollArea {
 
 // Match the color picker triggers in the selection-area editor.
 constexpr int kRecordingSettingsColorPickerWidth = 154;
+constexpr int kMouseEffectsFrameRateMinimum = 30;
+constexpr int kMouseEffectsFrameRateMaximum = 120;
 [[maybe_unused]] constexpr const char* kScreenshotToolPaletteTranslations[] = {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Print"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Pin window to screen"),
@@ -2553,6 +2555,19 @@ int ScreenshotToolPalette::recordingMouseTrailDurationMs() const {
     return m_recordingMouseTrailDurationMs;
 }
 
+void ScreenshotToolPalette::setRecordingMouseEffectsFrameRate(int fps) {
+    m_recordingMouseEffectsFrameRate =
+        std::clamp(fps, kMouseEffectsFrameRateMinimum, kMouseEffectsFrameRateMaximum);
+    if (m_recordMouseEffectsFrameRateInput) {
+        const QSignalBlocker blocker(m_recordMouseEffectsFrameRateInput);
+        m_recordMouseEffectsFrameRateInput->setValue(m_recordingMouseEffectsFrameRate);
+    }
+}
+
+int ScreenshotToolPalette::recordingMouseEffectsFrameRate() const {
+    return m_recordingMouseEffectsFrameRate;
+}
+
 void ScreenshotToolPalette::setRecordingStartDelaySeconds(int seconds) {
     seconds = std::clamp(seconds, 0, 10);
     m_recordingStartDelaySeconds = seconds;
@@ -2655,6 +2670,16 @@ void ScreenshotToolPalette::setRecordingWebcamSize(int size) {
 }
 int ScreenshotToolPalette::recordingWebcamSize() const {
     return m_recordingWebcamSize;
+}
+void ScreenshotToolPalette::setRecordingWebcamFrameRate(int fps) {
+    m_recordingWebcamFrameRate = std::clamp(fps, 1, 30);
+    if (m_recordWebcamFrameRateInput) {
+        const QSignalBlocker blocker(m_recordWebcamFrameRateInput);
+        m_recordWebcamFrameRateInput->setValue(m_recordingWebcamFrameRate);
+    }
+}
+int ScreenshotToolPalette::recordingWebcamFrameRate() const {
+    return m_recordingWebcamFrameRate;
 }
 void ScreenshotToolPalette::setRecordingWebcamShape(const QString& shape) {
     m_recordingWebcamShape = shape == QStringLiteral("circle") ? shape : QStringLiteral("square");
@@ -8064,8 +8089,10 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                 m_recordSettingsModal = nullptr;
                 m_recordSettingsForm = nullptr;
                 m_recordTrailDurationInput = nullptr;
+                m_recordMouseEffectsFrameRateInput = nullptr;
                 m_recordKeyboardSizeInput = nullptr;
                 m_recordWebcamSizeInput = nullptr;
+                m_recordWebcamFrameRateInput = nullptr;
                 m_recordKeyboardBackgroundPicker = nullptr;
                 m_recordKeyboardForegroundPicker = nullptr;
                 // finalizeClose() still inspects the modal after emitting finished,
@@ -8108,6 +8135,16 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                 setRecordingWebcamSize(qRound(value));
                 if (previous != m_recordingWebcamSize)
                     emit recordingWebcamSizeChanged(m_recordingWebcamSize);
+            });
+    m_recordWebcamFrameRateInput =
+        addNumber(QStringLiteral("screenRecordingWebcamFrameRate"), tr("Webcam frame rate"),
+                  QStringLiteral("webcamFrameRate"), 1, 30, 1, m_recordingWebcamFrameRate);
+    connect(m_recordWebcamFrameRateInput, &adqt::widgets::AdInputNumber::valueChanged, this,
+            [this](double value) {
+                const int previous = m_recordingWebcamFrameRate;
+                setRecordingWebcamFrameRate(qRound(value));
+                if (previous != m_recordingWebcamFrameRate)
+                    emit recordingWebcamFrameRateChanged(m_recordingWebcamFrameRate);
             });
     m_recordKeyboardSizeInput =
         addNumber(QStringLiteral("screenRecordingKeyboardSize"), tr("Keyboard size"),
@@ -8160,6 +8197,17 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                     emit recordingMouseHighlightRadiusChanged(m_recordingMouseHighlightRadius);
                 }
             });
+    m_recordMouseEffectsFrameRateInput = addNumber(
+        QStringLiteral("screenRecordingMouseEffectsFrameRate"), tr("Mouse effects frame rate"),
+        QStringLiteral("mouseEffectsFrameRate"), kMouseEffectsFrameRateMinimum,
+        kMouseEffectsFrameRateMaximum, 1, m_recordingMouseEffectsFrameRate);
+    connect(m_recordMouseEffectsFrameRateInput, &adqt::widgets::AdInputNumber::valueChanged, this,
+            [this](double value) {
+                const int previous = m_recordingMouseEffectsFrameRate;
+                setRecordingMouseEffectsFrameRate(qRound(value));
+                if (previous != m_recordingMouseEffectsFrameRate)
+                    emit recordingMouseEffectsFrameRateChanged(m_recordingMouseEffectsFrameRate);
+            });
     m_recordHighlightSwatch = new QLabel(form);
     m_recordHighlightSwatch->setObjectName(QStringLiteral("screenRecordingMouseHighlightSwatch"));
     m_recordHighlightSwatch->setAccessibleName(tr("Mouse highlight preview"));
@@ -8205,12 +8253,14 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
     };
     place(QStringLiteral("duration"), 0, 0);
     place(QStringLiteral("webcamSize"), 1, 0);
+    place(QStringLiteral("webcamFrameRate"), 1, 1);
     place(QStringLiteral("keyboardSize"), 2, 0);
     place(QStringLiteral("background"), 2, 1);
     place(QStringLiteral("foreground"), 3, 0);
     place(QStringLiteral("highlightColor"), 4, 0);
     place(QStringLiteral("highlightRadius"), 4, 1);
-    place(QStringLiteral("highlightPreview"), 5, 0);
+    place(QStringLiteral("mouseEffectsFrameRate"), 5, 0);
+    place(QStringLiteral("highlightPreview"), 5, 1);
     place(QStringLiteral("progressBarSize"), 6, 0);
     place(QStringLiteral("progressBarColor"), 6, 1);
     static_cast<QVBoxLayout*>(form->layout())->addLayout(grid);
@@ -8265,6 +8315,17 @@ void ScreenshotToolPalette::refreshRecordingEffectSettingsModalText() {
     m_recordHighlightRadiusInput->setSuffixText(tr("px"));
     m_recordSettingsForm->field(QStringLiteral("highlightRadius"))
         ->setLabel(tr("Mouse highlight radius"));
+    const auto mouseRateLabel = tr("Mouse effects frame rate");
+    const auto mouseRateDescription =
+        tr("Set how often mouse positions are sampled for effects such as trails. Sampling runs "
+           "at least as fast as video");
+    auto* mouseRateField = m_recordSettingsForm->field(QStringLiteral("mouseEffectsFrameRate"));
+    mouseRateField->setLabel(mouseRateLabel);
+    mouseRateField->setTooltipText(mouseRateDescription);
+    m_recordMouseEffectsFrameRateInput->setAccessibleName(mouseRateLabel);
+    m_recordMouseEffectsFrameRateInput->setAccessibleDescription(mouseRateDescription);
+    m_recordMouseEffectsFrameRateInput->setToolTip(mouseRateDescription);
+    m_recordMouseEffectsFrameRateInput->setSuffixText(tr("fps"));
     m_recordHighlightSwatch->setAccessibleName(tr("Mouse highlight preview"));
     m_recordSettingsForm->field(QStringLiteral("highlightColor"))
         ->setLabel(tr("Mouse highlight color"));
@@ -8276,6 +8337,10 @@ void ScreenshotToolPalette::refreshRecordingEffectSettingsModalText() {
     m_recordWebcamSizeInput->setAccessibleName(tr("Webcam size"));
     m_recordWebcamSizeInput->setSuffixText(tr("px"));
     m_recordSettingsForm->field(QStringLiteral("webcamSize"))->setLabel(tr("Webcam size"));
+    m_recordWebcamFrameRateInput->setAccessibleName(tr("Webcam frame rate"));
+    m_recordWebcamFrameRateInput->setSuffixText(tr("fps"));
+    m_recordSettingsForm->field(QStringLiteral("webcamFrameRate"))
+        ->setLabel(tr("Webcam frame rate"));
     m_recordKeyboardSizeInput->setAccessibleName(tr("Keyboard size"));
     m_recordKeyboardSizeInput->setSuffixText(tr("px"));
     m_recordTrailDurationInput->setSuffixText(tr("ms"));

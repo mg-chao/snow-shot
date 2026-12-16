@@ -79,6 +79,29 @@ pub fn request_access() -> Receiver<bool> {
     receiver
 }
 
+/// Retain the native image until the camera worker admits its timestamp.
+pub struct Sample(PixelBuffer);
+impl Sample {
+    pub fn copy_center_bgra(&self, pixels: &mut Vec<u8>) -> Result<u32, String> {
+        let size = self.0.size();
+        let side = size.width.min(size.height);
+        if side == 0 || size.width > 8192 || size.height > 8192 {
+            return Err("Invalid webcam frame dimensions.".into());
+        }
+        let rect = snow_media::geometry::PixelRect {
+            x: (size.width - side) / 2,
+            y: (size.height - side) / 2,
+            width: side,
+            height: side,
+        };
+        pixels.resize(side as usize * side as usize * 4, 0);
+        self.0
+            .copy_packed_region(rect, pixels, self.0.format() == PixelFormat::Rgba8)
+            .map_err(|error| error.to_string())?;
+        Ok(side)
+    }
+}
+
 pub struct Frame {
     pub width: u32,
     pub height: u32,
@@ -206,8 +229,13 @@ impl Stream {
         })
     }
     pub fn poll(&self, timeout: Duration) -> Result<Option<Frame>, String> {
+        self.poll_sample(timeout)?
+            .map(|(at, sample)| rgba_frame(&sample.0, at))
+            .transpose()
+    }
+    pub fn poll_sample(&self, timeout: Duration) -> Result<Option<(Instant, Sample)>, String> {
         match self.frames.recv_timeout(timeout) {
-            Ok((image, at)) => rgba_frame(&image, at).map(Some),
+            Ok((image, at)) => Ok(Some((at, Sample(image)))),
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => Ok(None),
             Err(_) => Err("The camera disconnected.".into()),
         }
@@ -279,6 +307,11 @@ mod tests {
             (2, 3, 8, at)
         );
         assert_eq!(frame.rgba, pixels);
+        let mut crop = Vec::new();
+        assert_eq!(Sample(native).copy_center_bgra(&mut crop).unwrap(), 2);
+        for (src, dst) in pixels.chunks_exact(4).zip(crop.chunks_exact(4)) {
+            assert_eq!(dst, [src[2], src[1], src[0], 255]);
+        }
     }
 
     #[test]

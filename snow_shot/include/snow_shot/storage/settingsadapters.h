@@ -644,6 +644,8 @@ class RecordingSettings final {
     bool setWebcamEnabled(bool enabled) const;
     [[nodiscard]] int webcamSize() const;
     bool setWebcamSize(int size) const;
+    [[nodiscard]] int webcamFrameRate() const;
+    bool setWebcamFrameRate(int fps) const;
     [[nodiscard]] int webcamOffsetLeft() const;
     [[nodiscard]] int webcamOffsetBottom() const;
     bool setWebcamLayout(int size, const QPoint& offset) const;

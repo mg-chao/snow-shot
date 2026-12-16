@@ -1236,6 +1236,7 @@ void recordingEffectSettingsModal() {
     auto* webcam =
         palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingWebcam"));
     require(webcam && !palette.recordingWebcamEnabled() && palette.recordingWebcamSize() == 150 &&
+                palette.recordingWebcamFrameRate() == 30 &&
                 palette.recordingWebcamShape() == QStringLiteral("square"),
             "webcam controls default off at 150 px square");
     auto* follow = palette.recordingFollowMousePopover()->sourceWidget();
@@ -1307,6 +1308,7 @@ void recordingEffectSettingsModal() {
         adqt::widgets::AdModal* modal = nullptr;
         adqt::widgets::AdForm* form = nullptr;
         adqt::widgets::AdInputNumber* duration = nullptr;
+        adqt::widgets::AdInputNumber* mouseRate = nullptr;
         adqt::widgets::AdInputNumber* keyboardSize = nullptr;
         adqt::widgets::AdColorPicker* background = nullptr;
         adqt::widgets::AdColorPicker* foreground = nullptr;
@@ -1338,6 +1340,11 @@ void recordingEffectSettingsModal() {
         require(webcamSize && webcamSize->minimum() == 50 && webcamSize->maximum() == 500 &&
                     webcamSize->value() == palette.recordingWebcamSize(),
                 "dialog recreation restores webcam size");
+        auto* rate = settings.modal->contentWidget()->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("screenRecordingWebcamFrameRate"));
+        require(rate && rate->minimum() == 1 && rate->maximum() == 30 &&
+                    rate->value() == palette.recordingWebcamFrameRate(),
+                "dialog recreation restores webcam frame rate");
         require(settings.modal != nullptr && settings.modal->isOpen(),
                 "clicking Settings must build and open the modal");
         auto* surface = settings.modal->contentWidget()->window();
@@ -1358,6 +1365,11 @@ void recordingEffectSettingsModal() {
                 "webcam shape lives on the toolbar instead of the effect form");
         settings.duration = settings.form->findChild<adqt::widgets::AdInputNumber*>(
             QStringLiteral("screenRecordingMouseTrailDuration"));
+        settings.mouseRate = settings.form->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("screenRecordingMouseEffectsFrameRate"));
+        require(settings.mouseRate &&
+                    settings.mouseRate->value() == palette.recordingMouseEffectsFrameRate(),
+                "opening effect settings restores the mouse effects frame rate");
         settings.keyboardSize = settings.form->findChild<adqt::widgets::AdInputNumber*>(
             QStringLiteral("screenRecordingKeyboardSize"));
         settings.background = settings.form->findChild<adqt::widgets::AdColorPicker*>(
@@ -1418,6 +1430,14 @@ void recordingEffectSettingsModal() {
     require(webcamSize->value() == 50, "webcam size clamps to 50");
     palette.setRecordingWebcamSize(501);
     require(webcamSize->value() == 500, "webcam size clamps to 500");
+    auto* webcamRate = form->findChild<adqt::widgets::AdInputNumber*>(
+        QStringLiteral("screenRecordingWebcamFrameRate"));
+    webcamRate->setValue(12);
+    require(palette.recordingWebcamFrameRate() == 12, "webcam frame rate applies immediately");
+    palette.setRecordingWebcamFrameRate(0);
+    require(webcamRate->value() == 1, "webcam rate clamps to 1 fps");
+    palette.setRecordingWebcamFrameRate(31);
+    require(webcamRate->value() == 30, "webcam rate clamps to 30 fps");
     int sizeChanges = 0;
     int lastSize = 0;
     QObject::connect(&palette, &ScreenshotToolPalette::recordingKeyboardSizeChanged, &palette,
@@ -1453,11 +1473,11 @@ void recordingEffectSettingsModal() {
     }
     const QList<QStringList> rows{
         {QStringLiteral("duration")},
-        {QStringLiteral("webcamSize")},
+        {QStringLiteral("webcamSize"), QStringLiteral("webcamFrameRate")},
         {QStringLiteral("keyboardSize"), QStringLiteral("background")},
         {QStringLiteral("foreground")},
         {QStringLiteral("highlightColor"), QStringLiteral("highlightRadius")},
-        {QStringLiteral("highlightPreview")},
+        {QStringLiteral("mouseEffectsFrameRate"), QStringLiteral("highlightPreview")},
         {QStringLiteral("progressBarSize"), QStringLiteral("progressBarColor")},
     };
     int previousBottom = -1;
@@ -1557,6 +1577,22 @@ void recordingEffectSettingsModal() {
     require(snow_shot::storage::ApplicationStorage::instance().configuration().snapshot() ==
                 configuration,
             "progress bar color must not write recording configuration");
+    auto* mouseRate = opened.mouseRate;
+    require(mouseRate->minimum() == 30 && mouseRate->maximum() == 120 &&
+                mouseRate->decimals() == 0 && mouseRate->singleStep() == 1 &&
+                mouseRate->value() == 60 && mouseRate->suffixText() == QStringLiteral("fps"),
+            "mouse effects use an integer input from 30 through 120 fps with a 60 fps default");
+    int mouseRateChanges = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingMouseEffectsFrameRateChanged,
+                     &palette, [&](int) { ++mouseRateChanges; });
+    mouseRate->setValue(95);
+    require(mouseRateChanges == 1 && palette.recordingMouseEffectsFrameRate() == 95,
+            "mouse effects frame rate edits apply immediately");
+    palette.setRecordingMouseEffectsFrameRate(29);
+    require(mouseRate->value() == 30, "mouse effects frame rate clamps to 30 fps");
+    palette.setRecordingMouseEffectsFrameRate(121);
+    require(mouseRate->value() == 120 && mouseRateChanges == 1,
+            "mouse effects frame rate clamps to 120 fps without emitting edits");
     auto& language = snow_shot::presentation::LanguageManager::instance();
     for (const auto& locale :
          {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"), QStringLiteral("en_US")}) {
@@ -1584,6 +1620,21 @@ void recordingEffectSettingsModal() {
         require(form->field(QStringLiteral("webcamSize"))->label() == webcamSizeLabel &&
                     webcamSize->accessibleName() == webcamSizeLabel,
                 "webcam size label and accessible name retranslate in place");
+        const auto rateLabel =
+            QCoreApplication::translate("ScreenshotToolPalette", "Webcam frame rate");
+        require(form->field(QStringLiteral("webcamFrameRate"))->label() == rateLabel &&
+                    webcamRate->accessibleName() == rateLabel,
+                "webcam frame rate label and accessible name retranslate in place");
+        const auto mouseRateLabel =
+            QCoreApplication::translate("ScreenshotToolPalette", "Mouse effects frame rate");
+        auto* mouseRateField = form->field(QStringLiteral("mouseEffectsFrameRate"));
+        require(mouseRateField->label() == mouseRateLabel &&
+                    mouseRate->accessibleName() == mouseRateLabel &&
+                    mouseRate->suffixText() ==
+                        QCoreApplication::translate("ScreenshotToolPalette", "fps") &&
+                    !mouseRateField->tooltipText().isEmpty() &&
+                    mouseRateField->tooltipText() == mouseRate->accessibleDescription(),
+                "mouse effects frame rate label, units and help stay localized while open");
     }
     require(background->width() == 154 && foreground->width() == 154 &&
                 background->triggerTextVisible() && foreground->triggerTextVisible() &&
@@ -1663,6 +1714,7 @@ void recordingEffectSettingsModal() {
     const int foregroundChangesBeforeRebuild = foregroundChanges;
     const Settings reopened = openSettings();
     require(reopened.duration->value() == 1200 && reopened.keyboardSize->value() == 48 &&
+                reopened.mouseRate->value() == 120 && mouseRateChanges == 1 &&
                 reopened.background->value().solidColor == QColor(40, 80, 120, 128) &&
                 reopened.foreground->value().solidColor == QColor(Qt::white) &&
                 reopened.progressSize->value() == 32 && progressSizeChanges == 2 &&

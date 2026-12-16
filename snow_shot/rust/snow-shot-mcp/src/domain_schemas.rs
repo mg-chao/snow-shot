@@ -77,6 +77,7 @@ limited_integer!(HistoryPageSize, 1, 200);
 limited_integer!(TrailDuration, 100, 2000);
 limited_integer!(KeyboardSize, 32, 128);
 limited_integer!(WebcamSize, 50, 500);
+limited_integer!(WebcamFrameRate, 1, 30);
 limited_integer!(ProgressBarSize, 3, 32);
 limited_integer!(MouseHighlightRadius, 8, 128);
 limited_integer!(Percentage, 0, 100);
@@ -432,6 +433,7 @@ recording_options! {
     mouse_highlight: bool,
     webcam: bool,
     webcam_size: WebcamSize,
+    webcam_frame_rate: WebcamFrameRate,
     webcam_shape: WebcamShape,
     record_mouse_clicks: bool,
     record_mouse_scrolling: bool,
@@ -1768,7 +1770,8 @@ mod webcam_tests {
                         "snow_shot_recording_start",
                         Some(json!({
                             "region": [0, 0, 320, 240],
-                            "options": {"webcam": true, "webcam_size": size, "webcam_shape": shape}
+                            "options": {"webcam": true, "webcam_size": size, "webcam_shape": shape,
+                                        "webcam_frame_rate": 12}
                         }))
                     )
                     .is_ok()
@@ -1780,6 +1783,9 @@ mod webcam_tests {
             ("webcam_size", json!(49)),
             ("webcam_size", json!(501)),
             ("webcam_size", json!(150.5)),
+            ("webcam_frame_rate", json!(0)),
+            ("webcam_frame_rate", json!(31)),
+            ("webcam_frame_rate", json!(12.5)),
             ("webcam_shape", json!("oval")),
         ] {
             let mut input = json!({"region": [0, 0, 320, 240], "options": {}});

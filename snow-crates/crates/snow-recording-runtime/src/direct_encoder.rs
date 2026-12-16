@@ -526,6 +526,20 @@ impl RecordingEncoder {
         }
     }
 
+    pub(super) fn prefer_conversion_threads(&mut self, workers: u8) {
+        if workers == 0 {
+            return;
+        }
+        match self.driver.as_mut().expect("encoder driver") {
+            Driver::Inline(owned) => {
+                // An optional converter must never prevent recording startup.
+                let _ = owned.encoder.set_conversion_threads(workers);
+            }
+            #[cfg(any(test, feature = "bench-synthetic-input"))]
+            Driver::Threaded(_) => {}
+        }
+    }
+
     pub(super) fn opened_video_encoder(&self) -> (&str, bool) {
         match self.driver.as_ref().expect("encoder driver") {
             Driver::Inline(owned) => owned.encoder.opened_video_encoder(),

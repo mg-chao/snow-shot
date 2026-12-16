@@ -1,34 +1,41 @@
-use crate::{CameraBackend, CaptureOptions, RawFrame};
+use crate::{Capture, CaptureOptions, resize::CropResize};
 use snow_macos::webcam;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-struct Camera {
+pub(super) struct Camera {
+    square: Vec<u8>,
     options: CaptureOptions,
     stream: Option<webcam::Stream>,
     permission: Option<crossbeam_channel::Receiver<bool>>,
 }
-pub fn open(options: CaptureOptions) -> Result<Box<dyn CameraBackend>, String> {
+pub(super) fn open(options: CaptureOptions) -> Result<Camera, String> {
     match webcam::authorization() {
         Some(false) => {
             Err("Camera access was denied. Enable camera access in System Settings.".into())
         }
-        Some(true) => Ok(Box::new(Camera {
+        Some(true) => Ok(Camera {
+            square: Vec::new(),
             options,
             stream: Some(webcam::Stream::open(options.size, options.fps)?),
             permission: None,
-        })),
-        None => Ok(Box::new(Camera {
+        }),
+        None => Ok(Camera {
+            square: Vec::new(),
             options,
             stream: None,
             permission: Some(webcam::request_access()),
-        })),
+        }),
     }
 }
-impl CameraBackend for Camera {
+impl Capture for Camera {
+    type Sample = webcam::Sample;
     fn starting(&self) -> bool {
         self.permission.is_some()
     }
-    fn poll(&mut self, timeout: Duration) -> Result<Option<RawFrame>, String> {
+    fn poll_sample(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<(Instant, webcam::Sample)>, String> {
         if let Some(permission) = &self.permission {
             match permission.recv_timeout(timeout) {
                 Ok(true) => {
@@ -43,14 +50,19 @@ impl CameraBackend for Camera {
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => return Ok(None),
             }
         }
-        self.stream.as_ref().unwrap().poll(timeout).map(|frame| {
-            frame.map(|frame| RawFrame {
-                width: frame.width,
-                height: frame.height,
-                stride: frame.stride,
-                rgba: frame.rgba,
-                at: frame.at,
-            })
-        })
+        self.stream.as_ref().unwrap().poll_sample(timeout)
+    }
+
+    fn convert(
+        &mut self,
+        sample: webcam::Sample,
+        filter: &mut CropResize,
+        size: u32,
+        pixels: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let side = sample.copy_center_bgra(&mut self.square)?;
+        drop(sample);
+        filter.convert_bgra(&self.square, side, size, pixels);
+        Ok(())
     }
 }

@@ -292,6 +292,7 @@
         "preserve_keyboard_shortcuts",
         "webcam",
         "webcam_size",
+        "webcam_frame_rate",
         "webcam_shape",
         "mouse_highlight",
         "record_mouse_clicks",
@@ -465,6 +466,11 @@
           "type": "integer",
           "minimum": 50,
           "maximum": 500
+        },
+        "webcam_frame_rate": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
         },
         "webcam_shape": {
           "type": "string",

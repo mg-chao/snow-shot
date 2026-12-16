@@ -2515,7 +2515,7 @@ void featureLinksAdvancedControlsAndResets(const settings::SettingsRegistry& reg
     require(session.reset(settings::SettingsSectionReset::ScreenRecordingVideo) &&
                 configuration.value(video) ==
                     snow_shot::storage::ConfigurationSchema::defaultValue(video) &&
-                configuration.value(mouseRate).toInt() == 60 &&
+                configuration.value(mouseRate).toInt() == 101 &&
                 configuration.value(animation).toInt() == 5 &&
                 configuration.value(codec).toString() == QStringLiteral("h265") &&
                 configuration.value(overlay).toBool(),

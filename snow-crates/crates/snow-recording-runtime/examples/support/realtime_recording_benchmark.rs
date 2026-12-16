@@ -138,6 +138,7 @@ struct Options {
     follow_mouse: Option<FollowMouseMode>,
     follow_mouse_options: FollowMouseOptions,
     webcam_size: Option<u32>,
+    webcam_fps: u32,
     webcam_shape: snow_webcam::WebcamShape,
     webcam_orientation: snow_webcam::WebcamOrientation,
     region_size: Option<(u32, u32)>,
@@ -205,6 +206,7 @@ bench-stage-timing,bench-compositor-timing,bench-pipeline-timing \
   --workload <name>          continuous, static, or sparse (default: continuous)\n\
   --region-size <WxH>        source region within the leftmost monitor, at least 528x96\n\
   --webcam-size <px>         add a synthetic moving camera, 50..500 pixels\n\
+  --webcam-fps <n>           limit camera processing to 1..30 fps (default: 30)\n\
   --webcam-shape <shape>     square or circle (default: square)\n\
   --webcam-orientation <n>   quarter-turns in bits 0..1, mirror in bit 2 (0..7)\n\
   --audio                    include system audio in the recording\n\
@@ -233,6 +235,7 @@ fn parse_args() -> Result<Options> {
         follow_mouse: None,
         follow_mouse_options: FollowMouseOptions::default(),
         webcam_size: None,
+        webcam_fps: 30,
         webcam_shape: snow_webcam::WebcamShape::Square,
         webcam_orientation: snow_webcam::WebcamOrientation::Identity,
         region_size: None,
@@ -287,6 +290,12 @@ fn parse_args() -> Result<Options> {
                     bail!("webcam size must be 50..500");
                 }
                 options.webcam_size = Some(size);
+            }
+            "--webcam-fps" => {
+                options.webcam_fps = next_value("--webcam-fps", &args, &mut index)?.parse()?;
+                if !(1..=30).contains(&options.webcam_fps) {
+                    bail!("webcam frame rate must be 1..30");
+                }
             }
             "--webcam-orientation" => {
                 options.webcam_orientation = snow_webcam::WebcamOrientation::from_raw(
@@ -717,8 +726,11 @@ pub(crate) fn run() -> Result<()> {
     fs::write(
         options.output_directory.join("webcam-metadata.txt"),
         format!(
-            "size={:?}\nshape={:?}\norientation={:?}\n",
-            options.webcam_size, options.webcam_shape, options.webcam_orientation
+            "size={:?}\nshape={:?}\norientation={:?}\nfps={}\n",
+            options.webcam_size,
+            options.webcam_shape,
+            options.webcam_orientation,
+            options.webcam_fps.min(options.fps)
         ),
     )?;
     fs::write(
@@ -1129,7 +1141,7 @@ fn run_sample(
                 let source = snow_webcam::Source::with_backend(
                     snow_webcam::CaptureOptions {
                         size,
-                        fps: options.fps.min(30),
+                        fps: options.webcam_fps,
                     },
                     |options| {
                         Ok(Box::new(BenchmarkCamera {
