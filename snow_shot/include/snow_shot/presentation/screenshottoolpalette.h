@@ -62,7 +62,8 @@ class AdSlider;
 
 namespace snow_shot::presentation {
 class ScreenshotToolPaletteColorPresets;
-}
+class ScreenshotToolPaletteColorEditor;
+} // namespace snow_shot::presentation
 
 class RecordingAudioGainPopover;
 class ScreenshotToolPaletteStyleControls;
@@ -350,7 +351,7 @@ class ScreenshotToolPalette final : public QWidget,
     void setStyleEditHandler(std::function<bool(const SnowCanvasStyleEdit&)> handler);
     void setStylePreviewHandlers(std::function<bool(const SnowCanvasStyleEdit&)> preview,
                                  std::function<bool()> finish, std::function<void()> cancel);
-    void cancelNumericSliderEdits();
+    void cancelStylePreviews();
     void releaseCapturePopups();
     bool setShadowMargins(const QMargins& margins);
     bool setPhysicalScale(qreal scale);
@@ -739,12 +740,15 @@ class ScreenshotToolPalette final : public QWidget,
     std::function<bool(const SnowCanvasStyleEdit&)> m_stylePreviewHandler;
     std::function<bool()> m_finishStylePreview;
     std::function<void()> m_cancelStylePreview;
+    QPointer<adqt::widgets::AdColorPicker> m_filterColorPreviewPicker;
     bool routeNumericSliderWheel(QWidget* trigger, QWheelEvent* event);
     ScreenshotToolPaletteNumericSliderConfig numericSliderConfig(const char* label, int minimum,
                                                                  int maximum,
                                                                  std::function<void(int)> commit);
     void setSelectionBackgroundOpacityPreview(std::optional<int> percent);
     [[nodiscard]] bool submitStyleEdit(const SnowCanvasStyleEdit& edit);
+    [[nodiscard]] SnowCanvasFilterEdit filterStyleEdit(const SnowCanvasFilterStyle& style,
+                                                       quint32 properties) const;
     void notifyFilterStyleChanged(const SnowCanvasFilterStyle& style, quint32 properties);
     void setFilterStrength(double strength);
     void setBrushFilterStrokeWidth(double width);
@@ -939,10 +943,12 @@ class ScreenshotToolPalette final : public QWidget,
         adqt::widgets::AdSelect* fillRegionsSelect = nullptr;
         QLabel* intensityIcon = nullptr;
         adqt::widgets::AdSlider* intensitySlider = nullptr;
+        snow_shot::presentation::ScreenshotToolPaletteColorEditor* colorEditor = nullptr;
         Tool tool = Tool::RectangleFilter;
     };
 
     void updateFilterIntensityIcon(FilterEditor& editor);
+    void updateFilterValueEditor(FilterEditor& editor);
 
     FilterEditor& filterEditorForTool(Tool tool);
     void createFilterEditor(Tool tool, const ScreenshotToolPaletteStyleFamilyHost& host);

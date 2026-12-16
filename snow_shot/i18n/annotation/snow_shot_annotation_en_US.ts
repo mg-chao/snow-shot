@@ -1347,6 +1347,14 @@
             <translation>Solid fill</translation>
         </message>
         <message>
+            <source>Solid fill color</source>
+            <translation>Solid fill color</translation>
+        </message>
+        <message>
+            <source>Solid fill color %1</source>
+            <translation>Solid fill color %1</translation>
+        </message>
+        <message>
             <source>Solid sequence number background</source>
             <translation>Solid sequence number background</translation>
         </message>

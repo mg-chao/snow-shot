@@ -1347,6 +1347,14 @@
             <translation>純色填滿</translation>
         </message>
         <message>
+            <source>Solid fill color</source>
+            <translation>填滿顏色</translation>
+        </message>
+        <message>
+            <source>Solid fill color %1</source>
+            <translation>填滿顏色 %1</translation>
+        </message>
+        <message>
             <source>Solid sequence number background</source>
             <translation>純色序號背景</translation>
         </message>

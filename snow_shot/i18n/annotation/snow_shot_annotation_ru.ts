@@ -1347,6 +1347,14 @@
             <translation>Сплошная заливка</translation>
         </message>
         <message>
+            <source>Solid fill color</source>
+            <translation>Цвет сплошной заливки</translation>
+        </message>
+        <message>
+            <source>Solid fill color %1</source>
+            <translation>Цвет сплошной заливки %1</translation>
+        </message>
+        <message>
             <source>Solid sequence number background</source>
             <translation>Сплошной фон нумерации</translation>
         </message>
