@@ -86,6 +86,12 @@ constexpr double kFontSizeSliderMaximum = 83.0;
 constexpr double kMinWatermarkFontSize = snow_canvas_style_limits::minimumFontSize;
 constexpr double kMaxWatermarkFontSize = snow_canvas_style_limits::maximumWatermarkFontSize;
 
+bool shouldEnableSolidFill(const QColor& color, const QColor& currentColor,
+                           SnowCanvasFillStyle style, bool colorMixed, bool styleMixed) {
+    return !styleMixed && style == SnowCanvasFillStyle::Border && color.isValid() &&
+           (colorMixed || color != currentColor);
+}
+
 QString encodeWatermarkToolbarText(const QString& value) {
     QString summary;
     summary.reserve(value.size());
@@ -7093,10 +7099,20 @@ void ScreenshotToolPaletteStyleControls::setStrokeRenderingStyle(
 }
 
 void ScreenshotToolPaletteStyleControls::setFillColor(const QColor& color) {
-    commitShapeProperty(SnowCanvasShapeStylePropertyFillColor,
-                        [color](ScreenshotToolPaletteRectangleStyleModel& style) {
-                            return style.setFillColor(color);
-                        });
+    const auto& current = activeShapeStyle();
+    const bool enableFill =
+        !m_state.m_highlightControlsActive &&
+        shouldEnableSolidFill(color, current.fillColor(), current.fillStyle(),
+                              hasMixedProperty(SnowCanvasShapeStylePropertyFillColor),
+                              hasMixedProperty(SnowCanvasShapeStylePropertyFillStyle));
+    quint32 properties = SnowCanvasShapeStylePropertyFillColor;
+    if (enableFill)
+        properties |= SnowCanvasShapeStylePropertyFillStyle;
+    commitShapeProperty(
+        properties, [color, enableFill](ScreenshotToolPaletteRectangleStyleModel& style) {
+            const bool changed = style.setFillColor(color);
+            return enableFill ? style.setFillStyle(SnowCanvasFillStyle::Solid) : changed;
+        });
 }
 
 void ScreenshotToolPaletteStyleControls::setFillStyle(SnowCanvasFillStyle fillStyle) {
@@ -7406,9 +7422,18 @@ void ScreenshotToolPaletteStyleControls::setTextStrokeWidth(double strokeWidth) 
 }
 
 void ScreenshotToolPaletteStyleControls::setTextFillColor(const QColor& color) {
-    commitTextProperty(
-        SnowCanvasTextStyleMixedFill,
-        [color](ScreenshotToolPaletteTextStyleModel& style) { return style.setFillColor(color); });
+    const auto& current = m_state.m_textStyle.textStyle();
+    const quint32 mixed = m_state.m_textStyleMixed;
+    const bool enableFill = shouldEnableSolidFill(color, current.fill, current.fillStyle,
+                                                  (mixed & SnowCanvasTextStyleMixedFill) != 0,
+                                                  (mixed & SnowCanvasTextStyleMixedFillStyle) != 0);
+    quint32 properties = SnowCanvasTextStyleMixedFill;
+    if (enableFill)
+        properties |= SnowCanvasTextStyleMixedFillStyle;
+    commitTextProperty(properties, [color, enableFill](ScreenshotToolPaletteTextStyleModel& style) {
+        const bool changed = style.setFillColor(color);
+        return enableFill ? style.setFillStyle(SnowCanvasFillStyle::Solid) : changed;
+    });
 }
 
 void ScreenshotToolPaletteStyleControls::setTextFillStyle(SnowCanvasFillStyle fillStyle) {
@@ -7929,12 +7954,22 @@ void ScreenshotToolPaletteStyleControls::setSequenceNumberType(SnowCanvasSerialN
 }
 
 void ScreenshotToolPaletteStyleControls::setSequenceNumberFillColor(const QColor& color) {
-    commitSequenceNumberProperty(SnowCanvasSerialNumberStyleMixedFill,
-                                 [color](SnowCanvasSerialNumberStyle& style) {
-                                     if (!color.isValid() || style.fill == color) {
+    const auto& current = m_state.m_sequenceNumberStyle;
+    const quint32 mixed = m_state.m_sequenceNumberStyleMixed;
+    const bool enableFill = shouldEnableSolidFill(
+        color, current.fill, current.fillStyle, (mixed & SnowCanvasSerialNumberStyleMixedFill) != 0,
+        (mixed & SnowCanvasSerialNumberStyleMixedFillStyle) != 0);
+    quint32 properties = SnowCanvasSerialNumberStyleMixedFill;
+    if (enableFill)
+        properties |= SnowCanvasSerialNumberStyleMixedFillStyle;
+    commitSequenceNumberProperty(properties,
+                                 [color, enableFill](SnowCanvasSerialNumberStyle& style) {
+                                     if (!color.isValid() || (style.fill == color && !enableFill)) {
                                          return false;
                                      }
                                      style.fill = color;
+                                     if (enableFill)
+                                         style.fillStyle = SnowCanvasFillStyle::Solid;
                                      return true;
                                  });
 }
