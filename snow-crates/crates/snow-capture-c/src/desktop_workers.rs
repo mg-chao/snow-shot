@@ -21,6 +21,8 @@ pub(super) enum WorkerCommand {
     Capture {
         reply: mpsc::Sender<Result<Frame, CaptureFailure>>,
         snapshot: TargetSnapshot,
+        #[cfg(windows)]
+        desktop: Arc<DesktopSnapshotContext>,
     },
     ResetToPrepared(mpsc::Sender<Result<(), String>>),
     ActiveCaptureAccessCount(mpsc::Sender<Result<usize, String>>),
@@ -84,11 +86,22 @@ impl MonitorSession {
                     });
                 let _ = reply.send(result);
             }
-            WorkerCommand::Capture { reply, snapshot } => {
+            WorkerCommand::Capture {
+                reply,
+                snapshot,
+                #[cfg(windows)]
+                desktop,
+            } => {
                 let started = Instant::now();
                 let result = snapshot
                     .open(|| self.get())
-                    .and_then(|session| snapshot.capture_for_delivery(session))
+                    .and_then(|session| {
+                        snapshot.capture_for_delivery(
+                            session,
+                            #[cfg(windows)]
+                            Some(&desktop),
+                        )
+                    })
                     .map_err(|error| {
                         let message = capture_stage_error(
                             "monitor frame acquisition",
@@ -98,6 +111,10 @@ impl MonitorSession {
                         error.with_message(message)
                     });
                 send_snapshot(reply, result);
+                // Release passive D3D handles after publishing, on the last
+                // monitor worker, before taking another command.
+                #[cfg(windows)]
+                drop(desktop);
             }
             WorkerCommand::ResetToPrepared(reply) => {
                 let result = self
@@ -169,12 +186,15 @@ impl MonitorWorker {
     fn request_capture(
         &self,
         snapshot: TargetSnapshot,
+        #[cfg(windows)] desktop: Arc<DesktopSnapshotContext>,
     ) -> Result<mpsc::Receiver<Result<Frame, CaptureFailure>>, CaptureFailure> {
         let (tx, rx) = mpsc::channel();
         self.tx
             .send(WorkerCommand::Capture {
                 reply: tx,
                 snapshot,
+                #[cfg(windows)]
+                desktop,
             })
             .map_err(|_| "capture worker is not running")?;
         Ok(rx)
@@ -388,6 +408,8 @@ impl DesktopAttempt {
                     .is_some_and(|entry| frame.matches_display(entry))
             });
         }
+        #[cfg(windows)]
+        let desktop = Arc::new(DesktopSnapshotContext::default());
         let mut pending = Vec::with_capacity(workers.len());
         for worker in workers {
             if self.frames.contains_key(&worker.entry.id) {
@@ -401,15 +423,21 @@ impl DesktopAttempt {
                     FirstFrameDeadline::snapshot(&CaptureTarget::Monitor(worker.entry.id.clone()))
                 })
                 .clone();
-            let reply = worker.request_capture(TargetSnapshot {
-                correction: correction.clone(),
-                include_cursor,
-                cancellation: cancellation.clone(),
+            let reply = worker.request_capture(
+                TargetSnapshot {
+                    correction: correction.clone(),
+                    include_cursor,
+                    cancellation: cancellation.clone(),
+                    #[cfg(windows)]
+                    deadline,
+                },
                 #[cfg(windows)]
-                deadline,
-            });
+                desktop.clone(),
+            );
             pending.push((worker, reply));
         }
+        #[cfg(windows)]
+        drop(desktop);
         let mut errors = Vec::new();
         for (worker, reply) in pending {
             let result = reply.and_then(|rx| {
@@ -579,14 +607,36 @@ mod tests {
         assert_eq!(rx.try_recv(), Ok(Err("canceled")));
     }
 
-    fn worker(id: u32, fail_first: bool, observed: mpsc::Sender<(u32, Instant)>) -> MonitorWorker {
+    struct ObservedCapture {
+        deadline: Instant,
+        desktop: std::sync::Weak<DesktopSnapshotContext>,
+    }
+
+    fn worker(
+        id: u32,
+        fail_first: bool,
+        observed: mpsc::Sender<(u32, ObservedCapture)>,
+    ) -> MonitorWorker {
         let (tx, rx) = mpsc::channel();
         let mut entry = super::super::tests::test_entry();
         entry.id = MonitorId::from_name(id as isize, format!("monitor-{id}"), id == 1);
         let join = thread::spawn(move || {
             let mut fail = fail_first;
-            while let Ok(WorkerCommand::Capture { snapshot, reply }) = rx.recv() {
-                observed.send((id, snapshot.deadline.expires_at())).unwrap();
+            while let Ok(WorkerCommand::Capture {
+                snapshot,
+                reply,
+                desktop,
+            }) = rx.recv()
+            {
+                observed
+                    .send((
+                        id,
+                        ObservedCapture {
+                            deadline: snapshot.deadline.expires_at(),
+                            desktop: Arc::downgrade(&desktop),
+                        },
+                    ))
+                    .unwrap();
                 let frame = if std::mem::take(&mut fail) {
                     Err(CaptureError::MonitorLost.into())
                 } else {
@@ -622,8 +672,14 @@ mod tests {
         request.capture(&mut workers, &None, false, &token).unwrap();
         let retried: HashMap<_, _> = observed.try_iter().collect();
         assert_eq!(retried.len(), 2);
-        assert_eq!(retried[&2], first_deadlines[&2]);
-        assert!(retried.contains_key(&3));
+        assert_eq!(retried[&2].deadline, first_deadlines[&2].deadline);
+        assert!(
+            first_deadlines[&1]
+                .desktop
+                .ptr_eq(&first_deadlines[&2].desktop)
+        );
+        assert!(retried[&2].desktop.ptr_eq(&retried[&3].desktop));
+        assert!(!retried[&2].desktop.ptr_eq(&first_deadlines[&2].desktop));
         let frames = request.finish(&workers).unwrap();
         assert_eq!(
             frames
@@ -647,7 +703,9 @@ mod tests {
         workers[0].entry.x += 1;
         attempt.capture(&mut workers, &None, false, &token).unwrap();
         assert!(removed.upgrade().is_none());
-        assert_eq!(observed.try_iter().collect::<Vec<_>>(), [(1, first[&1])]);
+        let retried: HashMap<_, _> = observed.try_iter().collect();
+        assert_eq!(retried.len(), 1);
+        assert_eq!(retried[&1].deadline, first[&1].deadline);
         assert_eq!(
             attempt.finish(&workers).unwrap()[0].entry.x,
             workers[0].entry.x

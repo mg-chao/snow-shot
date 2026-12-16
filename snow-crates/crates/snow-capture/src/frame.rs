@@ -229,18 +229,23 @@ impl Clone for Frame {
     }
 }
 
+#[cfg(windows)]
+use crate::platform::windows::gdi::DetachedBitmap as MappedPackedPixels;
+#[cfg(target_os = "macos")]
+use snow_media::macos::MappedPackedPixels;
+
 /// Reference-counted CPU pixels. Writable buffers recycle their capacity.
 /// Writes detach from shared or read-only storage.
 #[derive(Clone)]
 enum FrameBuffer {
     Owned(Arc<RasterBuffer>),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     Mapped(Arc<MappedFrame>),
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 struct MappedFrame {
-    pixels: snow_media::macos::MappedPackedPixels,
+    pixels: MappedPackedPixels,
     owned: std::sync::OnceLock<Arc<RasterBuffer>>,
 }
 
@@ -263,7 +268,7 @@ impl FrameBuffer {
     fn make_unique_with_len(&mut self, len: usize, preserve_pixels: bool) {
         let unique = match self {
             Self::Owned(storage) => Arc::get_mut(storage),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Mapped(_) => None,
         };
         if let Some(storage) = unique {
@@ -291,7 +296,7 @@ impl FrameBuffer {
     fn shared_bytes(&self) -> Arc<RasterBuffer> {
         match self {
             Self::Owned(storage) => Arc::clone(storage),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Mapped(mapped) => Arc::clone(mapped.owned.get_or_init(|| {
                 let source = mapped.pixels.as_ref();
                 let mut storage = allocate_frame_buffer_storage(source.len());
@@ -317,7 +322,7 @@ impl FrameBuffer {
     fn as_slice(&self) -> &[u8] {
         match self {
             Self::Owned(storage) => storage.as_slice(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Mapped(mapped) => mapped.pixels.as_ref(),
         }
     }
@@ -328,7 +333,7 @@ impl FrameBuffer {
             Self::Owned(storage) => Arc::get_mut(storage)
                 .expect("writable frame buffer is unique")
                 .as_mut_slice(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Mapped(_) => unreachable!("writable frame buffer owns its pixels"),
         }
     }
@@ -413,11 +418,11 @@ impl Frame {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn from_mapped_bgra(
         width: u32,
         height: u32,
-        pixels: snow_media::macos::MappedPackedPixels,
+        pixels: MappedPackedPixels,
     ) -> CaptureResult<Self> {
         crate::admit_raster(width, height)?;
         if pixels.as_ref().len() != packed_8bit_len(width, height)? {

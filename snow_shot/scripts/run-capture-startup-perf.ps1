@@ -15,10 +15,44 @@ param(
     [string]$RevealStrategy = "",
     [switch]$SkipBuild,
     [switch]$SelfTest,
-    [ValidateSet("x64", "arm64")][string]$Architecture = "x64"
+    [ValidateSet("x64", "arm64")][string]$Architecture = "x64",
+    [ValidateSet("auto", "gdi", "wgc", "dxgi")][string]$Backend = "auto",
+    [ValidateRange(0, 2147483647)][int]$ExpectedDisplayCount = 0
 )
 
 $ErrorActionPreference = "Stop"
+
+function Test-SnowCaptureBackendSample($Counters, [string]$Requested, [int]$DisplayCount) {
+    if (!$Counters) { return $false }
+    $total = $Counters["capture.display_count"]
+    $observed = 0
+    foreach ($api in "dxgi", "wgc", "gdi") {
+        $count = $Counters["capture.backend.$api"]
+        if ($null -eq $count -or $count -lt 0) { return $false }
+        $observed += $count
+    }
+    if ($total -lt 1 -or $observed -ne $total -or ($DisplayCount -gt 0 -and $total -ne $DisplayCount)) {
+        return $false
+    }
+    # Auto may legitimately mix APIs. An explicit run measures one API on every output.
+    return $Requested -eq "auto" -or $Counters["capture.backend.$($Requested.ToLowerInvariant())"] -eq $total
+}
+
+function Test-SnowCaptureBackendValidation {
+    $mixed = @{ "capture.display_count" = 2; "capture.backend.wgc" = 1
+                "capture.backend.gdi" = 1; "capture.backend.dxgi" = 0; "capture.primary_backend" = 2 }
+    $single = @{ "capture.display_count" = 1; "capture.backend.wgc" = 0
+                 "capture.backend.gdi" = 0; "capture.backend.dxgi" = 1 }
+    $mixed = ($mixed | ConvertTo-Json | ConvertFrom-Json -AsHashtable)
+    if (!(Test-SnowCaptureBackendSample $mixed auto 2) -or
+        (Test-SnowCaptureBackendSample $mixed wgc 2) -or
+        (Test-SnowCaptureBackendSample $mixed auto 1) -or
+        !(Test-SnowCaptureBackendSample $single dxgi 1) -or
+        (Test-SnowCaptureBackendSample @{} auto 0)) {
+        throw "Capture backend validation self-test failed."
+    }
+}
+
 $shot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $workspace = (Resolve-Path (Join-Path $shot "..")).Path
 . (Join-Path $PSScriptRoot "performance-environment.ps1")
@@ -89,6 +123,7 @@ try {
             system = @{ auto_start_at_boot = $false; context_menu_mode = "disabled" }
             updates = @{ mode = "manual" }
             global_shortcuts = @{ screenshot = @("F22") }
+            screenshot = @{ api_mode = $Backend.ToLowerInvariant() }
             screenshot_selection = @{ smart_selection = $SelectionMode }
         } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $profile "config.json") -Encoding utf8
     }
@@ -99,12 +134,27 @@ try {
         "--timeout-ms", $TimeoutMilliseconds.ToString(), "--selection-mode", $SelectionMode)
     if ($GlobalShortcut) { $arguments += "--global-shortcut" }
     if (![string]::IsNullOrWhiteSpace($RevealStrategy)) { $arguments += @("--reveal-strategy", $RevealStrategy) }
-    if ($SelfTest) { $arguments += "--self-test" }
-    Write-Host "The benchmark controls the mouse cursor; do not touch the machine while it runs."
+    if ($SelfTest) {
+        Test-SnowCaptureBackendValidation
+        $arguments += "--self-test"
+    } else {
+        Write-Host "The benchmark controls the mouse cursor; do not touch the machine while it runs."
+    }
     & $benchmark @arguments; $exitCode = $LASTEXITCODE
+    if (!$SelfTest -and $exitCode -eq 0) {
+        $sample = 0
+        foreach ($line in Get-Content -LiteralPath (Join-Path $OutputDirectory "raw.jsonl")) {
+            $sample++
+            $counters = ($line | ConvertFrom-Json -AsHashtable)["counters"]
+            if (!(Test-SnowCaptureBackendSample $counters $Backend $ExpectedDisplayCount)) {
+                throw "Sample $sample failed display or backend validation for $Backend. Inspect capture.display_count and capture.backend.* in raw.jsonl."
+            }
+        }
+        if ($sample -ne $Captures * $Launches) { throw "Unexpected sample count in raw.jsonl ($sample)." }
+    }
 }
 finally {
-    [System.Windows.Forms.Cursor]::Position = $cursor
+    if (!$SelfTest) { [System.Windows.Forms.Cursor]::Position = $cursor }
     Restore-SnowPerformanceQtRuntime -Snapshot $qtRuntime
     $env:SNOW_SHOT_CAPTURE_PERF_TRACE = $savedTrace
 }

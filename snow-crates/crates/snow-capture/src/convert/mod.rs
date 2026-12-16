@@ -1651,7 +1651,7 @@ pub(crate) unsafe fn copy_mapped_opaque_rgba(layout: SurfaceLayout) {
 }
 
 #[cfg(windows)]
-unsafe fn copy_opaque_rgba_row(src: *const u8, dst: *mut u8, pixel_count: usize) {
+pub(crate) unsafe fn copy_opaque_rgba_row(src: *const u8, dst: *mut u8, pixel_count: usize) {
     let src = src.cast::<u32>();
     let dst = dst.cast::<u32>();
     let opaque = u32::from_ne_bytes([0, 0, 0, 255]);

@@ -32,7 +32,7 @@ fn mark_frame_srgb(frame: &mut Frame) {
 }
 
 #[inline]
-fn force_rgba_alpha_opaque(bytes: &mut [u8]) {
+pub(super) fn force_rgba_alpha_opaque(bytes: &mut [u8]) {
     debug_assert_eq!(bytes.len() % 4, 0);
 
     let (prefix, pixels, suffix) = unsafe { bytes.align_to_mut::<u32>() };
