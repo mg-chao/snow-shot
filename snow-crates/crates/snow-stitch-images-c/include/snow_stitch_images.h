@@ -73,13 +73,9 @@ typedef enum SnowStitchErrorKind {
 
 typedef struct SnowStitchConfig {
     uint32_t struct_size;
+    uint32_t axis;
     /* Inclusive limit on the total stitched pixel count. */
     uint64_t max_output_pixels;
-    uint32_t min_overlap_rows;
-    float min_overlap_ratio;
-    uint32_t accepted_history_capacity;
-    uint32_t axis;
-    uint32_t reserved[8];
 } SnowStitchConfig;
 
 typedef struct SnowStitchMatchMetrics {
@@ -94,9 +90,6 @@ typedef struct SnowStitchMatchMetrics {
 typedef struct SnowStitchFrameOutcome {
     SnowStitchFrameEvent event;
     SnowStitchUnmatchedReason unmatched_reason;
-    int32_t matched_reference_offset_y;
-    uint8_t has_matched_reference_offset_y;
-    uint8_t reserved[3];
     SnowStitchMatchMetrics metrics;
     uint32_t added_rows;
     uint32_t output_width;
@@ -196,26 +189,16 @@ uint8_t snow_stitch_session_push_external_rgba_with_viewport(
     SnowStitchSession* session, uint32_t width, uint32_t height, const uint8_t* rgba_bytes,
     size_t rgba_len, void (*release)(void*), void* context, SnowStitchFrameOutcome* out_outcome,
     uint32_t* out_viewport_start);
-uint8_t snow_stitch_session_copy_rows(const SnowStitchSession* session, uint32_t top, uint32_t rows,
-                                      uint8_t* destination, size_t destination_len);
-SnowStitchOwnedImage* snow_stitch_session_materialize_rows(const SnowStitchSession* session,
-                                                           uint32_t top, uint32_t bottom);
 SnowStitchOwnedImage* snow_stitch_session_materialize_axis(const SnowStitchSession* session,
                                                            uint32_t start, uint32_t end);
-SnowStitchOwnedImage* snow_stitch_session_render_scaled_rows(const SnowStitchSession* session,
-                                                             uint32_t top, uint32_t rows,
-                                                             uint32_t width, uint32_t height);
 SnowStitchOwnedImage* snow_stitch_session_render_scaled_axis(const SnowStitchSession* session,
                                                              uint32_t start, uint32_t span,
                                                              uint32_t width, uint32_t height);
-SnowStitchSnapshot* snow_stitch_session_snapshot(const SnowStitchSession* session,
-                                                 uint32_t trim_top, uint32_t trim_bottom);
 SnowStitchSnapshot* snow_stitch_session_snapshot_axis(const SnowStitchSession* session,
                                                       uint32_t start, uint32_t end);
 
-/* Snapshots retain shared immutable canvas tiles and do not depend on session lifetime.
- * Creating
- * or slicing a snapshot does not copy canvas pixels; materialization does. */
+/* Snapshots share immutable canvas tiles and outlive their session.
+ * Only materialization copies the full raster. */
 void snow_stitch_snapshot_destroy(SnowStitchSnapshot* snapshot);
 uint8_t snow_stitch_snapshot_info(const SnowStitchSnapshot* snapshot,
                                   SnowStitchImageInfo* out_info);
@@ -223,13 +206,7 @@ uint8_t snow_stitch_snapshot_info(const SnowStitchSnapshot* snapshot,
 uint8_t snow_stitch_snapshot_copy_rows(const SnowStitchSnapshot* snapshot, uint32_t top,
                                        uint32_t rows, size_t destination_stride,
                                        uint8_t* destination, size_t destination_len);
-SnowStitchSnapshot* snow_stitch_snapshot_slice_rows(const SnowStitchSnapshot* snapshot,
-                                                    uint32_t top, uint32_t bottom);
-SnowStitchSnapshot* snow_stitch_snapshot_slice_axis(const SnowStitchSnapshot* snapshot,
-                                                    uint32_t start, uint32_t end);
 SnowStitchOwnedImage* snow_stitch_snapshot_materialize(const SnowStitchSnapshot* snapshot);
-SnowStitchOwnedImage* snow_stitch_snapshot_render_scaled(const SnowStitchSnapshot* snapshot,
-                                                         uint32_t width, uint32_t height);
 
 uint8_t snow_stitch_owned_image_info(const SnowStitchOwnedImage* image,
                                      SnowStitchImageInfo* out_info);

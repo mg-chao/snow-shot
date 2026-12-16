@@ -116,7 +116,7 @@ SharedSnapshot makeSnapshot() {
         fail("could not seed stitch benchmark snapshot");
     }
     SnowStitchSnapshot* rawSnapshot =
-        snow_stitch_session_snapshot(session, 0, outcome.output_height);
+        snow_stitch_session_snapshot_axis(session, 0, outcome.output_height);
     snow_stitch_session_destroy(session);
     snow_stitch_frame_pool_destroy(pool);
     if (rawSnapshot == nullptr) {

@@ -302,7 +302,7 @@ int main(int argc, char* argv[]) {
             config.preset = SNOW_CAPTURE_VIDEO_ENCODING_PRESET_VERYFAST;
             config.encoder_preference = arguments.contains(u"software")
                                             ? SNOW_CAPTURE_ENCODER_PREFERENCE_SOFTWARE
-                                            : SNOW_CAPTURE_ENCODER_PREFERENCE_H264_HARDWARE;
+                                            : SNOW_CAPTURE_ENCODER_PREFERENCE_HARDWARE;
             config.enable_system_audio = static_cast<uint8_t>(arguments.contains(u"system-audio"));
             config.enable_microphone = static_cast<uint8_t>(arguments.contains(u"microphone"));
             config.show_cursor = 1;

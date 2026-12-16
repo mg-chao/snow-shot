@@ -9,13 +9,12 @@ use std::{
 mod array;
 mod pages;
 
-pub use array::{RasterArray, RasterElement};
+pub use array::RasterArray;
 
 pub const MIN_PAGE_BUFFER_BYTES: usize = 1024 * 1024;
 
 enum Storage {
     Heap(Vec<u8>),
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     Pages(pages::PageAllocation),
 }
 
@@ -41,7 +40,6 @@ impl RasterBuffer {
                 "raster capacity overflow",
             ));
         }
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if capacity >= MIN_PAGE_BUFFER_BYTES {
             // Leave a small initialized SIMD tail so consumers such as swscale
             // can append padding without reallocating an entire large raster.
@@ -90,17 +88,12 @@ impl RasterBuffer {
     pub fn capacity(&self) -> usize {
         match &self.storage {
             Storage::Heap(bytes) => bytes.len(),
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             Storage::Pages(pages) => pages.capacity,
         }
     }
 
     pub fn is_page_backed(&self) -> bool {
-        match &self.storage {
-            Storage::Heap(_) => false,
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            Storage::Pages(_) => true,
-        }
+        matches!(self.storage, Storage::Pages(_))
     }
 
     pub fn try_reserve(&mut self, additional: usize) -> io::Result<()> {
@@ -168,19 +161,6 @@ impl RasterBuffer {
         self[old_len..].copy_from_slice(bytes);
     }
 
-    /// Legacy ownership boundary for consumers that require a `Vec`. Raster
-    /// pipelines should retain this buffer to avoid copying mapped pixels.
-    pub fn into_vec(self) -> Vec<u8> {
-        match self.storage {
-            Storage::Heap(mut bytes) => {
-                bytes.truncate(self.len);
-                bytes
-            }
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            Storage::Pages(pages) => pages.as_slice(self.len).to_vec(),
-        }
-    }
-
     pub fn as_slice(&self) -> &[u8] {
         self
     }
@@ -210,7 +190,6 @@ impl Deref for RasterBuffer {
     fn deref(&self) -> &[u8] {
         match &self.storage {
             Storage::Heap(bytes) => &bytes[..self.len],
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             Storage::Pages(pages) => pages.as_slice(self.len),
         }
     }
@@ -219,7 +198,6 @@ impl DerefMut for RasterBuffer {
     fn deref_mut(&mut self) -> &mut [u8] {
         match &mut self.storage {
             Storage::Heap(bytes) => &mut bytes[..self.len],
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             Storage::Pages(pages) => pages.as_mut_slice(self.len),
         }
     }
@@ -234,10 +212,7 @@ impl From<Vec<u8>> for RasterBuffer {
         // Imported vectors can have been truncated while retaining a large
         // heap allocation. Rebuild from live bytes so those allocations are
         // released instead of being initialized and retained as small rasters.
-        if bytes.capacity() >= MIN_PAGE_BUFFER_BYTES
-            && (cfg!(any(windows, target_os = "macos", target_os = "linux"))
-                || bytes.len() < MIN_PAGE_BUFFER_BYTES)
-        {
+        if bytes.capacity() >= MIN_PAGE_BUFFER_BYTES {
             return Self::from(bytes.as_slice());
         }
         let len = bytes.len();
@@ -400,7 +375,6 @@ mod tests {
         let mut small = RasterBuffer::from([1, 2, 3]);
         assert!(!small.is_page_backed());
         small.resize(MIN_PAGE_BUFFER_BYTES + 7, 0x5a);
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         assert!(small.is_page_backed());
         assert_eq!(&small[..3], &[1, 2, 3]);
         let pointer = small.as_ptr();
@@ -454,7 +428,6 @@ mod tests {
             let cloned = imported.clone();
             for mut buffer in [imported, cloned] {
                 assert_eq!(buffer, pixels);
-                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 assert_eq!(buffer.is_page_backed(), len >= MIN_PAGE_BUFFER_BYTES);
                 let capacity = buffer.capacity();
                 buffer.resize_for_overwrite(capacity);
@@ -487,7 +460,6 @@ mod tests {
             let from_reader: RasterBuffer =
                 bincode::deserialize_from(std::io::Cursor::new(&encoded)).unwrap();
             assert_eq!(from_reader, legacy);
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             assert_eq!(raster.is_page_backed(), len >= MIN_PAGE_BUFFER_BYTES);
             let raster_encoded = bincode::serialize(&raster).unwrap();
             assert_eq!(raster_encoded, encoded);
@@ -538,7 +510,6 @@ mod tests {
         let sequence = SeqDeserializer::<_, Error>::new(unknown_length);
         let decoded = RasterBuffer::deserialize(sequence).unwrap();
         assert_eq!(decoded, bytes);
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         assert!(raster.is_page_backed() && decoded.is_page_backed() && borrowed.is_page_backed());
 
         let empty: RasterBuffer = serde_json::from_str("[]").unwrap();
@@ -641,7 +612,6 @@ mod tests {
                     raster.capacity() <= len + len / 8 + 64,
                     "len={len}, hint={hint}"
                 );
-                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 assert_eq!(raster.is_page_backed(), len >= MIN_PAGE_BUFFER_BYTES);
             }
         }

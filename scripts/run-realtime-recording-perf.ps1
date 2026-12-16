@@ -25,7 +25,6 @@ param(
     [switch]$AutomaticPolicies,
     [switch]$PartialComposition,
     [switch]$RestorationOnly,
-    [switch]$HalfResize,
     [switch]$DirectOutput,
     [switch]$SkipUnneededCursor,
     [string]$RegionSize = "",
@@ -78,7 +77,6 @@ if ($AsyncEncoder) { $benchmarkArguments += "--async-encoder" }
 if ($AutomaticPolicies) { $benchmarkArguments += "--automatic-policies" }
 if ($PartialComposition) { $benchmarkArguments += "--partial-composition" }
 if ($RestorationOnly) { $benchmarkArguments += "--restoration-only" }
-if ($HalfResize) { $benchmarkArguments += "--half-resize" }
 if ($DirectOutput) { $benchmarkArguments += "--direct-output" }
 if ($SkipUnneededCursor) { $benchmarkArguments += "--skip-unneeded-cursor" }
 if ($RegionSize) { $benchmarkArguments += @("--region-size", $RegionSize) }

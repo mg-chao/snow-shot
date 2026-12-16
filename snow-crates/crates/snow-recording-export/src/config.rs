@@ -1,75 +1,42 @@
-use std::path::PathBuf;
-
 use serde::{Deserialize, Serialize};
 
 pub use snow_recording_model::{
     IntermediateRecordingProfile, VideoCodec, VideoEncodeConfig, VideoEncodingSpeed,
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct ExportAudioTrackRequest {
-    pub track_id: String,
-    pub enabled: bool,
-    pub volume: f32,
-}
-
-impl Default for ExportAudioTrackRequest {
-    fn default() -> Self {
-        Self {
-            track_id: String::new(),
-            enabled: true,
-            volume: 1.0,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ExportAudioOutputConfig {
-    pub bitrate_kbps: u16,
-}
-
-impl Default for ExportAudioOutputConfig {
-    fn default() -> Self {
-        Self { bitrate_kbps: 192 }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
-pub struct MouseEditConfig {
-    pub visible: bool,
-    pub trail_enabled: bool,
-    pub trail_window_ms: u64,
-    pub trail_smooth_step_px: f32,
-    pub trail_max_alpha: u8,
-    pub trail_color: [u8; 3],
-    pub trail_thickness: i32,
-    pub click_enabled: bool,
-}
-
-impl Default for MouseEditConfig {
-    fn default() -> Self {
-        Self {
-            visible: false,
-            trail_enabled: false,
-            trail_window_ms: 128,
-            trail_smooth_step_px: 2.0,
-            trail_max_alpha: 180,
-            trail_color: [255, 32, 32],
-            trail_thickness: 2,
-            click_enabled: false,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+// These tags are stored in .snowrec output settings. Tag 1 is reserved for
+// the retired AVI exporter, so removing it must not renumber animations.
+#[repr(u32)]
+#[serde(try_from = "u32", into = "u32")]
 pub enum ExportFormat {
     #[default]
-    Mp4,
-    Avi,
-    Gif,
-    Apng,
-    Webp,
-    M4a,
+    Mp4 = 0,
+    Gif = 2,
+    Apng = 3,
+    Webp = 4,
+    M4a = 5,
+}
+
+impl From<ExportFormat> for u32 {
+    fn from(format: ExportFormat) -> Self {
+        format as u32
+    }
+}
+
+impl TryFrom<u32> for ExportFormat {
+    type Error = &'static str;
+
+    fn try_from(tag: u32) -> Result<Self, Self::Error> {
+        match tag {
+            0 => Ok(Self::Mp4),
+            2 => Ok(Self::Gif),
+            3 => Ok(Self::Apng),
+            4 => Ok(Self::Webp),
+            5 => Ok(Self::M4a),
+            _ => Err("unsupported recording output format"),
+        }
+    }
 }
 
 impl ExportFormat {
@@ -84,7 +51,6 @@ impl ExportFormat {
         match self {
             Self::Mp4 => "mp4",
             Self::M4a => "m4a",
-            Self::Avi => "avi",
             Self::Gif => "gif",
             Self::Apng => "apng",
             Self::Webp => "webp",
@@ -92,7 +58,7 @@ impl ExportFormat {
     }
 
     pub const fn requires_even_dimensions(self) -> bool {
-        matches!(self, Self::Mp4 | Self::Avi)
+        matches!(self, Self::Mp4)
     }
 }
 
@@ -154,128 +120,29 @@ impl ExportPerformanceConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct ExportRequest {
-    pub playback_speed: f32,
-    pub audio_tracks: Vec<ExportAudioTrackRequest>,
-    pub audio_output: ExportAudioOutputConfig,
-    pub mouse: MouseEditConfig,
-    pub format: ExportFormat,
-    pub output_path: PathBuf,
-    pub video: VideoEncodeConfig,
-    #[serde(default)]
-    pub codec: VideoCodec,
-    #[serde(default)]
-    /// Prefer hardware for the selected codec, including H.265. The historical
-    /// field name is retained for Rust and serialized configuration compatibility.
-    pub prefer_hardware_h264: bool,
-    pub performance: ExportPerformanceConfig,
-    #[serde(default)]
-    pub maximum_width: Option<u32>,
-    #[serde(default)]
-    pub maximum_height: Option<u32>,
-    #[serde(default)]
-    pub target_fps: Option<u32>,
-}
-
-impl Default for ExportRequest {
-    fn default() -> Self {
-        Self {
-            playback_speed: 1.0,
-            audio_tracks: Vec::new(),
-            audio_output: ExportAudioOutputConfig::default(),
-            mouse: MouseEditConfig::default(),
-            format: ExportFormat::Mp4,
-            output_path: PathBuf::from("output.mp4"),
-            video: VideoEncodeConfig::default(),
-            codec: VideoCodec::H264,
-            prefer_hardware_h264: false,
-            performance: ExportPerformanceConfig::default(),
-            maximum_width: None,
-            maximum_height: None,
-            target_fps: None,
-        }
-    }
-}
-
-impl ExportRequest {
-    pub fn validate(&self) -> Result<(), String> {
-        if !(0.25..=4.0).contains(&self.playback_speed) {
-            return Err("playback_speed must be in 0.25..=4.0".to_string());
-        }
-
-        for track in &self.audio_tracks {
-            if track.track_id.is_empty() {
-                return Err("audio_tracks[].track_id must not be empty".to_string());
-            }
-            if !(0.0..=2.0).contains(&track.volume) {
-                return Err(format!(
-                    "audio_tracks[{}].volume must be in 0.0..=2.0",
-                    track.track_id
-                ));
-            }
-        }
-
-        if self.audio_output.bitrate_kbps == 0 {
-            return Err("audio_output.bitrate_kbps must be > 0".to_string());
-        }
-
-        if self.mouse.trail_window_ms == 0 {
-            return Err("mouse.trail_window_ms must be > 0".to_string());
-        }
-
-        if !self.mouse.trail_smooth_step_px.is_finite() || self.mouse.trail_smooth_step_px <= 0.0 {
-            return Err("mouse.trail_smooth_step_px must be finite and > 0".to_string());
-        }
-
-        if self.mouse.trail_thickness < 0 {
-            return Err("mouse.trail_thickness must be >= 0".to_string());
-        }
-
-        if self.output_path.as_os_str().is_empty() {
-            return Err("output_path must not be empty".to_string());
-        }
-
-        if self.maximum_width == Some(0) {
-            return Err("maximum_width must be greater than zero when set".to_string());
-        }
-        if self.maximum_height == Some(0) {
-            return Err("maximum_height must be greater than zero when set".to_string());
-        }
-        if self.maximum_width.is_some() != self.maximum_height.is_some() {
-            return Err(
-                "maximum_width and maximum_height must either both be set or both be unset"
-                    .to_string(),
-            );
-        }
-        if self.target_fps == Some(0) {
-            return Err("target_fps must be greater than zero when set".to_string());
-        }
-
-        self.video.validate("video")?;
-        self.performance.validate("performance")?;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ExportFormat, ExportRequest};
+    use super::ExportFormat;
 
     #[test]
-    fn export_request_requires_complete_resolution_caps() {
-        let request = ExportRequest {
-            maximum_width: Some(1920),
-            ..ExportRequest::default()
-        };
-        assert!(request.validate().is_err());
-
-        let request = ExportRequest {
-            maximum_width: Some(1920),
-            maximum_height: Some(1080),
-            ..ExportRequest::default()
-        };
-        assert!(request.validate().is_ok());
+    fn bundle_output_format_tags_stay_stable() {
+        for (tag, format) in [
+            (0_u32, ExportFormat::Mp4),
+            (2, ExportFormat::Gif),
+            (3, ExportFormat::Apng),
+            (4, ExportFormat::Webp),
+            (5, ExportFormat::M4a),
+        ] {
+            let bytes = tag.to_le_bytes();
+            assert_eq!(
+                bincode::deserialize::<ExportFormat>(&bytes).unwrap(),
+                format
+            );
+            assert_eq!(bincode::serialize(&format).unwrap(), bytes);
+        }
+        for retired in [1_u32, 6, u32::MAX] {
+            assert!(bincode::deserialize::<ExportFormat>(&retired.to_le_bytes()).is_err());
+        }
     }
 
     #[test]

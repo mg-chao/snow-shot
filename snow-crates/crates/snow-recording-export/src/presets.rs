@@ -80,7 +80,6 @@ impl OriginalVideo {
         input: &ffmpeg::format::context::Input,
         stream: &ffmpeg::Stream<'_>,
         config: &crate::StreamingEncoderConfig,
-        hdr: bool,
     ) -> Option<Self> {
         // The whole-file path replaces one video stream and copies all audio. Keep
         // the original if anything else in the recording would be lost in that mux.
@@ -88,7 +87,6 @@ impl OriginalVideo {
         if config.format != crate::ExportFormat::Mp4
             || !input.format().name().split(',').any(|name| name == "mp4")
             || parameters.id() != crate::codec::choose_video_codec_id(config.format, config.codec)
-            || (hdr && !crate::preserves_hdr_output(hdr, config.format, config.codec))
             || input.nb_chapters() != 0
             || input.streams().any(|s| {
                 s.index() != stream.index() && s.parameters().medium() != ffmpeg::media::Type::Audio

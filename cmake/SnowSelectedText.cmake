@@ -10,7 +10,7 @@ if(NOT TARGET snow_selected_text_c)
                 PACKAGE snow-shot-rust-ffi
                 MANIFEST_DIR "${SNOW_SHOT_CAPTURE_CRATES_DIR}/../snow_rust_ffi"
                 OUTPUT_NAME snow_shot_rust_ffi
-                FEATURES selected-text language-detection ${_snow_scrolling_perf_features}
+                FEATURES full ${_snow_scrolling_perf_features}
                 STRIP_MSVC_DIRECTIVES)
         endfunction()
         _snow_add_full_rust_bundle()

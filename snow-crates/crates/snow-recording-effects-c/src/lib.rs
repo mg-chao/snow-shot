@@ -64,13 +64,7 @@ pub struct SnowRecordingEffectsConfig {
     pub record_control_keys: u32,
     pub preserve_keyboard_shortcuts: u32,
 }
-const EFFECTS_CONFIG_V11_SIZE: usize =
-    std::mem::offset_of!(SnowRecordingEffectsConfig, record_number_keys);
-const EFFECTS_CONFIG_V10_FIELDS_SIZE: usize =
-    std::mem::offset_of!(SnowRecordingEffectsConfig, webcam_orientation);
-const EFFECTS_CONFIG_V10_SIZE: usize = EFFECTS_CONFIG_V10_FIELDS_SIZE
-    .div_ceil(std::mem::align_of::<SnowRecordingEffectsConfig>())
-    * std::mem::align_of::<SnowRecordingEffectsConfig>();
+const EFFECTS_CONFIG_VERSION: u32 = 12;
 #[repr(C)]
 pub struct SnowRecordingEffectsTile {
     pub x: u32,
@@ -123,63 +117,28 @@ unsafe fn config(raw: *const SnowRecordingEffectsConfig) -> Result<PreviewConfig
     if raw.is_null() {
         return Err("missing effects configuration".into());
     }
-    // Read the fixed header before accessing the rest of a potentially older structure.
-    let header = raw.cast::<u32>();
-    let version = unsafe { *header };
-    let size = match version {
-        1 | 2 => std::mem::offset_of!(SnowRecordingEffectsConfig, keyboard_size),
-        3 => std::mem::offset_of!(SnowRecordingEffectsConfig, highlight_rgba),
-        4 => std::mem::offset_of!(SnowRecordingEffectsConfig, keyboard_font_family_utf8),
-        5 => std::mem::offset_of!(SnowRecordingEffectsConfig, canvas_scale),
-        6 => std::mem::offset_of!(SnowRecordingEffectsConfig, highlight_radius),
-        7 => std::mem::offset_of!(SnowRecordingEffectsConfig, webcam_source),
-        8 => std::mem::offset_of!(SnowRecordingEffectsConfig, webcam_offset_left),
-        9 => std::mem::offset_of!(SnowRecordingEffectsConfig, record_mouse_scrolling),
-        // v11 occupies v10 tail padding; its original sizeof is still required.
-        10 => EFFECTS_CONFIG_V10_SIZE,
-        11 => EFFECTS_CONFIG_V11_SIZE,
-        12 => std::mem::size_of::<SnowRecordingEffectsConfig>(),
-        _ => return Err("unsupported effects configuration version".into()),
-    };
-    if unsafe { *header.add(1) } != size as u32 {
+    // A mismatched caller may have allocated only the two header fields.
+    let [version, size] = unsafe { raw.cast::<[u32; 2]>().read_unaligned() };
+    if version != EFFECTS_CONFIG_VERSION
+        || size as usize != std::mem::size_of::<SnowRecordingEffectsConfig>()
+    {
         return Err("unsupported effects configuration version or size".into());
     }
-    let mut value: SnowRecordingEffectsConfig = unsafe { std::mem::zeroed() };
-    // The old caller's tail padding is not an initialized orientation field.
-    let copy_size = if version == 10 {
-        EFFECTS_CONFIG_V10_FIELDS_SIZE
-    } else {
-        size
-    };
-    unsafe {
-        std::ptr::copy_nonoverlapping(raw.cast::<u8>(), (&raw mut value).cast::<u8>(), copy_size);
-    }
-    let raw = &value;
-    let orientation = snow_webcam::WebcamOrientation::from_raw(if raw.version >= 11 {
-        raw.webcam_orientation
-    } else {
-        0
-    })?;
-    let canvas_scale = if raw.version >= 6 {
-        raw.canvas_scale
-    } else {
-        1.0
-    };
-    let canvas = preview_canvas_dimensions(raw.width, raw.height, canvas_scale)?;
-    if raw.show_keyboard > 1
-        || (raw.version >= 4 && raw.record_mouse_clicks > 1)
-        || (raw.version >= 10 && raw.record_mouse_scrolling > 1)
-        || (raw.version >= 12
-            && [
-                raw.record_number_keys,
-                raw.record_letters_and_symbols,
-                raw.record_control_keys,
-                raw.preserve_keyboard_shortcuts,
-            ]
-            .into_iter()
-            .any(|value| value > 1))
-        || (raw.version == 1 && raw.trail_duration_ms != 0)
-        || (raw.version >= 3 && !(32..=128).contains(&raw.keyboard_size))
+    let raw = unsafe { &*raw };
+    let orientation = snow_webcam::WebcamOrientation::from_raw(raw.webcam_orientation)?;
+    let canvas = preview_canvas_dimensions(raw.width, raw.height, raw.canvas_scale)?;
+    if [
+        raw.show_keyboard,
+        raw.record_mouse_clicks,
+        raw.record_mouse_scrolling,
+        raw.record_number_keys,
+        raw.record_letters_and_symbols,
+        raw.record_control_keys,
+        raw.preserve_keyboard_shortcuts,
+    ]
+    .into_iter()
+    .any(|value| value > 1)
+        || !(32..=128).contains(&raw.keyboard_size)
         || raw.label_count > 256
         || (raw.label_count != 0 && raw.labels.is_null())
     {
@@ -202,60 +161,39 @@ unsafe fn config(raw: *const SnowRecordingEffectsConfig) -> Result<PreviewConfig
         labels.insert(label.virtual_key as u16, text.to_owned());
     }
     let value = PreviewConfig {
-        webcam: if raw.version >= 8 {
-            unsafe {
-                snow_webcam::config_from_raw(raw.webcam_source, raw.webcam_size, raw.webcam_shape)?
-                    .map(|mut webcam| {
-                        webcam.style.orientation = orientation;
-                        if raw.version >= 9 {
-                            webcam.style.offset_left = raw.webcam_offset_left;
-                            webcam.style.offset_bottom = raw.webcam_offset_bottom;
-                        }
-                        webcam
-                    })
-            }
-        } else {
-            None
+        webcam: unsafe {
+            snow_webcam::config_from_raw(raw.webcam_source, raw.webcam_size, raw.webcam_shape)?.map(
+                |mut webcam| {
+                    webcam.style.orientation = orientation;
+                    webcam.style.offset_left = raw.webcam_offset_left;
+                    webcam.style.offset_bottom = raw.webcam_offset_bottom;
+                    webcam
+                },
+            )
         },
         region: (raw.x, raw.y, raw.width, raw.height),
         canvas,
         output: (raw.output_width, raw.output_height),
         trail: raw.trail_rgba.to_be_bytes(),
-        trail_duration_ms: if raw.version == 1 {
-            500
-        } else {
-            u64::from(raw.trail_duration_ms)
-        },
+        trail_duration_ms: u64::from(raw.trail_duration_ms),
         click: raw.click_rgba.to_be_bytes(),
-        highlight_radius: if raw.version >= 7 {
-            raw.highlight_radius
-        } else {
-            snow_recording_effects::mouse_effects::HIGHLIGHT_RADIUS as u32
-        },
-        highlight: if raw.version >= 4 {
-            raw.highlight_rgba.to_be_bytes()
-        } else {
-            [0; 4]
-        },
-        record_mouse_clicks: raw.version >= 4 && raw.record_mouse_clicks != 0,
-        record_mouse_scrolling: raw.version >= 10 && raw.record_mouse_scrolling != 0,
+        highlight_radius: raw.highlight_radius,
+        highlight: raw.highlight_rgba.to_be_bytes(),
+        record_mouse_clicks: raw.record_mouse_clicks != 0,
+        record_mouse_scrolling: raw.record_mouse_scrolling != 0,
         show_keyboard: raw.show_keyboard != 0,
-        keyboard_filter: if raw.version >= 12 {
-            KeyboardFilterConfig {
-                record_number_keys: raw.record_number_keys != 0,
-                record_letters_and_symbols: raw.record_letters_and_symbols != 0,
-                record_control_keys: raw.record_control_keys != 0,
-                preserve_keyboard_shortcuts: raw.preserve_keyboard_shortcuts != 0,
-            }
-        } else {
-            Default::default()
+        keyboard_filter: KeyboardFilterConfig {
+            record_number_keys: raw.record_number_keys != 0,
+            record_letters_and_symbols: raw.record_letters_and_symbols != 0,
+            record_control_keys: raw.record_control_keys != 0,
+            preserve_keyboard_shortcuts: raw.preserve_keyboard_shortcuts != 0,
         },
         generation: raw.generation,
         keyboard: (raw.show_keyboard != 0
-            || (raw.version >= 4 && raw.record_mouse_clicks != 0)
-            || (raw.version >= 10 && raw.record_mouse_scrolling != 0))
+            || raw.record_mouse_clicks != 0
+            || raw.record_mouse_scrolling != 0)
             .then_some(KeyboardOverlayConfig {
-                font: if raw.version >= 5 && !raw.keyboard_font_family_utf8.is_null() {
+                font: if !raw.keyboard_font_family_utf8.is_null() {
                     if raw.keyboard_cjk_font_family_utf8.is_null() {
                         return Err("missing keyboard CJK font family".into());
                     }
@@ -271,11 +209,7 @@ unsafe fn config(raw: *const SnowRecordingEffectsConfig) -> Result<PreviewConfig
                 } else {
                     None
                 },
-                keycap_size: if raw.version < 3 {
-                    64
-                } else {
-                    raw.keyboard_size
-                },
+                keycap_size: raw.keyboard_size,
                 background_rgba: raw.keyboard_background_rgba.to_be_bytes(),
                 text_rgba: raw.keyboard_text_rgba.to_be_bytes(),
                 border_rgba: raw.keyboard_border_rgba.to_be_bytes(),
@@ -365,12 +299,6 @@ pub unsafe extern "C" fn snow_recording_effects_set_active(
     1
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn snow_recording_effects_stop(handle: *mut SnowRecordingEffects) {
-    if let Some(handle) = unsafe { handle.as_mut() } {
-        handle.session = None;
-    }
-}
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn snow_recording_effects_destroy(handle: *mut SnowRecordingEffects) {
     if !handle.is_null() {
         drop(unsafe { Box::from_raw(handle) });
@@ -394,32 +322,6 @@ pub unsafe extern "C" fn snow_recording_effects_acquire_frame(
         return std::ptr::null_mut();
     };
     lease_frame(frame)
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn snow_recording_effects_playback_preview(
-    width: u32,
-    height: u32,
-    canvas_scale: f64,
-    overlay: u32,
-    progress_rgba: u32,
-    font_family_utf8: *const c_char,
-    cjk_font_family_utf8: *const c_char,
-    font_weight: u32,
-) -> *mut SnowRecordingEffectsFrame {
-    unsafe {
-        snow_recording_effects_playback_preview_with_size(
-            width,
-            height,
-            canvas_scale,
-            overlay,
-            progress_rgba,
-            snow_recording_effects::PlaybackOverlay::DEFAULT_BAR_HEIGHT,
-            font_family_utf8,
-            cjk_font_family_utf8,
-            font_weight,
-        )
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -619,74 +521,20 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_filter_legacy_prefixes_enable_every_option() {
-        for (version, size) in [
-            (
-                1,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, keyboard_size),
-            ),
-            (
-                2,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, keyboard_size),
-            ),
-            (
-                3,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, highlight_rgba),
-            ),
-            (
-                4,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, keyboard_font_family_utf8),
-            ),
-            (
-                5,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, canvas_scale),
-            ),
-            (
-                6,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, highlight_radius),
-            ),
-            (
-                7,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, webcam_source),
-            ),
-            (
-                8,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, webcam_offset_left),
-            ),
-            (
-                9,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, record_mouse_scrolling),
-            ),
-            (10, EFFECTS_CONFIG_V10_SIZE),
-            (11, EFFECTS_CONFIG_V11_SIZE),
-        ] {
-            let mut raw = valid();
-            raw.version = version;
-            raw.struct_size = size as u32;
-            if version == 1 {
-                raw.trail_duration_ms = 0;
-            }
-            raw.record_number_keys = u32::MAX;
-            raw.record_letters_and_symbols = u32::MAX;
-            raw.record_control_keys = u32::MAX;
-            raw.preserve_keyboard_shortcuts = u32::MAX;
-            let prefix =
-                unsafe { std::slice::from_raw_parts((&raw const raw).cast::<u8>(), size) }.to_vec();
-            assert_eq!(
-                unsafe { config(prefix.as_ptr().cast()) }
-                    .unwrap()
-                    .keyboard_filter,
-                KeyboardFilterConfig::default(),
-                "legacy version {version}"
-            );
+    fn config_rejects_wrong_versions_and_sizes_before_reading_fields() {
+        let size = std::mem::size_of::<SnowRecordingEffectsConfig>() as u32;
+        for version in (0..EFFECTS_CONFIG_VERSION).chain([EFFECTS_CONFIG_VERSION + 1]) {
+            let header = [version, size];
+            assert!(unsafe { config(header.as_ptr().cast()) }.is_err());
         }
-        let mut raw = valid();
-        raw.struct_size -= 1;
-        assert!(unsafe { config(&raw) }.is_err());
+        for invalid in [8, size - 1, size + 1] {
+            let header = [EFFECTS_CONFIG_VERSION, invalid];
+            assert!(unsafe { config(header.as_ptr().cast()) }.is_err());
+        }
     }
 
     #[test]
-    fn scrolling_only_and_previous_abi_layout() {
+    fn scrolling_is_independent_of_keyboard_and_clicks() {
         let mut raw = valid();
         raw.record_mouse_scrolling = 1;
         let parsed = unsafe { config(&raw) }.unwrap();
@@ -694,22 +542,18 @@ mod tests {
         assert!(!parsed.show_keyboard && !parsed.record_mouse_clicks);
         raw.record_mouse_scrolling = 2;
         assert!(unsafe { config(&raw) }.is_err());
-        raw.version = 9;
-        raw.struct_size =
-            std::mem::offset_of!(SnowRecordingEffectsConfig, record_mouse_scrolling) as u32;
-        let parsed = unsafe { config(&raw) }.unwrap();
-        assert!(!parsed.record_mouse_scrolling && parsed.keyboard.is_none());
     }
     use std::time::Duration;
     #[test]
     fn playback_preview_validates_options_and_returns_an_owned_static_frame() {
         let render = |width, height, overlay| unsafe {
-            snow_recording_effects_playback_preview(
+            snow_recording_effects_playback_preview_with_size(
                 width,
                 height,
                 1.0,
                 overlay,
                 0x1677ffff,
+                snow_recording_effects::PlaybackOverlay::DEFAULT_BAR_HEIGHT,
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
@@ -743,12 +587,13 @@ mod tests {
                 raw.canvas_scale = scale;
                 let canvas = unsafe { config(&raw) }.unwrap().canvas;
                 let frame = unsafe {
-                    snow_recording_effects_playback_preview(
+                    snow_recording_effects_playback_preview_with_size(
                         width,
                         height,
                         scale,
                         1,
                         0x1677ffff,
+                        snow_recording_effects::PlaybackOverlay::DEFAULT_BAR_HEIGHT,
                         std::ptr::null(),
                         std::ptr::null(),
                         0,
@@ -775,12 +620,13 @@ mod tests {
         for scale in [0.0, -1.0, f64::NAN, f64::INFINITY, 100.0, 0.00001] {
             assert!(
                 unsafe {
-                    snow_recording_effects_playback_preview(
+                    snow_recording_effects_playback_preview_with_size(
                         640,
                         480,
                         scale,
                         1,
                         0x1677ffff,
+                        snow_recording_effects::PlaybackOverlay::DEFAULT_BAR_HEIGHT,
                         std::ptr::null(),
                         std::ptr::null(),
                         0,
@@ -792,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_canvas_scale_preserves_desktop_input_units_and_legacy_configs() {
+    fn preview_canvas_scale_preserves_desktop_input_units() {
         let mut raw = valid();
         raw.width = 641;
         raw.height = 479;
@@ -813,39 +659,10 @@ mod tests {
             raw.canvas_scale = scale;
             assert!(unsafe { config(&raw) }.is_err());
         }
-        for (version, size) in [
-            (
-                1,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, keyboard_size),
-            ),
-            (
-                2,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, keyboard_size),
-            ),
-            (
-                3,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, highlight_rgba),
-            ),
-            (
-                4,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, keyboard_font_family_utf8),
-            ),
-            (
-                5,
-                std::mem::offset_of!(SnowRecordingEffectsConfig, canvas_scale),
-            ),
-        ] {
-            raw.version = version;
-            raw.struct_size = size as u32;
-            raw.trail_duration_ms = if version == 1 { 0 } else { 500 };
-            raw.canvas_scale = f64::NAN;
-            let parsed = unsafe { config(&raw) }.unwrap();
-            assert_eq!(parsed.canvas, (641, 479));
-        }
     }
 
     #[test]
-    fn keyboard_font_is_owned_validated_and_legacy_compatible() {
+    fn keyboard_font_is_owned_and_validated() {
         let mut raw = valid();
         raw.show_keyboard = 1;
         let family = CString::new("Courier New").unwrap();
@@ -867,37 +684,21 @@ mod tests {
         raw.keyboard_font_weight = 400;
         raw.keyboard_cjk_font_family_utf8 = std::ptr::null();
         assert!(unsafe { config(&raw) }.is_err());
-        raw.version = 4;
-        raw.struct_size =
-            std::mem::offset_of!(SnowRecordingEffectsConfig, keyboard_font_family_utf8) as u32;
-        assert!(
-            (unsafe { config(&raw) }.unwrap().keyboard.unwrap())
-                .font
-                .is_none()
-        );
     }
 
     #[test]
-    fn mouse_options_are_independent_and_v3_padding_is_ignored() {
+    fn mouse_options_are_independent() {
         let mut raw = valid();
         raw.highlight_rgba = 0xffff0080;
         raw.record_mouse_clicks = 1;
         let parsed = unsafe { config(&raw) }.unwrap();
         assert!(parsed.record_mouse_clicks && !parsed.show_keyboard && parsed.keyboard.is_some());
         assert_eq!(parsed.highlight, [255, 255, 0, 128]);
-        raw.version = 3;
-        raw.struct_size = std::mem::offset_of!(SnowRecordingEffectsConfig, highlight_rgba) as u32;
-        raw.reserved_v3 = u32::MAX;
-        let parsed = unsafe { config(&raw) }.unwrap();
-        assert!(!parsed.record_mouse_clicks && parsed.keyboard.is_none());
-        assert_eq!(parsed.highlight, [0; 4]);
     }
     #[test]
-    fn duration_versions_and_bounds() {
+    fn duration_bounds() {
         let mut raw = valid();
         assert_eq!(unsafe { config(&raw) }.unwrap().trail_duration_ms, 500);
-        raw.version = 2;
-        raw.struct_size = std::mem::offset_of!(SnowRecordingEffectsConfig, keyboard_size) as u32;
         for duration in [100, 500, 2000] {
             raw.trail_duration_ms = duration;
             assert_eq!(
@@ -909,8 +710,6 @@ mod tests {
             raw.trail_duration_ms = duration;
             assert!(unsafe { config(&raw) }.is_err());
         }
-        raw.version = 1;
-        assert!(unsafe { config(&raw) }.is_err());
     }
 
     fn valid() -> SnowRecordingEffectsConfig {
@@ -925,7 +724,7 @@ mod tests {
             record_letters_and_symbols: 1,
             record_control_keys: 1,
             preserve_keyboard_shortcuts: 1,
-            version: 12,
+            version: EFFECTS_CONFIG_VERSION,
             struct_size: std::mem::size_of::<SnowRecordingEffectsConfig>() as u32,
             x: -1920,
             y: -100,
@@ -956,7 +755,7 @@ mod tests {
         }
     }
     #[test]
-    fn webcam_preview_retains_source_and_preserves_v7_layout() {
+    fn webcam_preview_retains_source_and_validates_style() {
         let source = snow_webcam::Source::with_backend(
             snow_webcam::CaptureOptions { size: 150, fps: 30 },
             |_| Err("unused".into()),
@@ -979,31 +778,7 @@ mod tests {
         assert_eq!(parsed.webcam.as_ref().unwrap().style.orientation as u32, 5);
         raw.webcam_orientation = 8;
         assert!(unsafe { config(&raw) }.is_err());
-        raw.version = 10;
-        raw.struct_size = EFFECTS_CONFIG_V10_SIZE as u32;
-        assert_eq!(raw.struct_size as usize, EFFECTS_CONFIG_V10_SIZE);
-        assert_eq!(
-            unsafe { config(&raw) }
-                .unwrap()
-                .webcam
-                .unwrap()
-                .style
-                .orientation as u32,
-            0
-        );
-        raw.version = 11;
         raw.webcam_orientation = 5;
-        raw.struct_size = EFFECTS_CONFIG_V11_SIZE as u32;
-        raw.struct_size -= 1;
-        assert!(unsafe { config(&raw) }.is_err());
-        raw.version = 8;
-        raw.struct_size =
-            std::mem::offset_of!(SnowRecordingEffectsConfig, webcam_offset_left) as u32;
-        let legacy = unsafe { config(&raw) }.unwrap().webcam.unwrap();
-        assert_eq!(
-            (legacy.style.offset_left, legacy.style.offset_bottom),
-            (48, 48)
-        );
         for size in [49, 501] {
             raw.webcam_size = size;
             assert!(unsafe { config(&raw) }.is_err());
@@ -1011,12 +786,9 @@ mod tests {
         raw.webcam_size = 150;
         raw.webcam_shape = 2;
         assert!(unsafe { config(&raw) }.is_err());
-        raw.version = 7;
-        raw.struct_size = std::mem::offset_of!(SnowRecordingEffectsConfig, webcam_source) as u32;
-        assert!(unsafe { config(&raw) }.unwrap().webcam.is_none());
     }
     #[test]
-    fn highlight_radius_is_validated_and_legacy_configs_keep_default() {
+    fn highlight_radius_is_validated() {
         let mut raw = valid();
         for radius in [8, 41, 96, 128] {
             raw.highlight_radius = radius;
@@ -1026,9 +798,6 @@ mod tests {
             raw.highlight_radius = radius;
             assert!(unsafe { config(&raw) }.is_err());
         }
-        raw.version = 6;
-        raw.struct_size = std::mem::offset_of!(SnowRecordingEffectsConfig, highlight_radius) as u32;
-        assert_eq!(unsafe { config(&raw) }.unwrap().highlight_radius, 41);
     }
     #[test]
     fn validates_headers_dimensions_and_copies_bounded_labels() {
@@ -1058,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_size_is_validated_and_old_configs_keep_default_size() {
+    fn keyboard_size_is_validated() {
         let mut raw = valid();
         raw.show_keyboard = 1;
         for size in [32, 64, 96, 128] {
@@ -1076,16 +845,6 @@ mod tests {
             raw.keyboard_size = size;
             assert!(unsafe { config(&raw) }.is_err());
         }
-        raw.version = 2;
-        raw.struct_size = std::mem::offset_of!(SnowRecordingEffectsConfig, keyboard_size) as u32;
-        assert_eq!(
-            unsafe { config(&raw) }
-                .unwrap()
-                .keyboard
-                .unwrap()
-                .keycap_size,
-            64
-        );
     }
 
     unsafe extern "C" fn notify(context: *mut c_void) {
@@ -1138,7 +897,7 @@ mod tests {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ));
         unsafe {
-            snow_recording_effects_stop(handle);
+            assert_eq!(snow_recording_effects_set_active(handle, 0), 1);
             snow_recording_effects_destroy(handle);
         }
         let mut info = std::mem::MaybeUninit::uninit();

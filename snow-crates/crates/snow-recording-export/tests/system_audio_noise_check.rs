@@ -1,12 +1,5 @@
-//! End-to-end noise check for the screen-recording export audio pipeline.
-//!
-//! `snow-audio-recorder/tests/sample-15s.wav` stands in for a captured
-//! system-audio track: its samples are written into a synthesized recording
-//! bundle (Matroska video payload + `SVIDX` frame index + mouse store + raw
-//! `PcmS16Le` audio asset, the exact layout `RecordingSession` produces), the
-//! bundle is exported through [`EditingSession`] — the same
-//! packet-copy + mix + AAC path used by the app — and the audio decoded back
-//! out of the exported MP4 is compared against the source samples.
+//! Compare a known PCM system track with decoded AAC from both streaming
+//! recording and a deferred Snow Shot bundle rendered through ClipSource.
 //!
 //! The test asserts that the pipeline itself does not inject noise:
 //! * whole-signal SNR between the exported audio and the source stays above
@@ -33,14 +26,14 @@ use std::sync::OnceLock;
 
 use ffmpeg_next as ffmpeg;
 use snow_recording_export::{
-    EditingSession, ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingAudioConfig,
-    StreamingEncoder, StreamingEncoderConfig,
+    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingAudioConfig,
+    StreamingEncoder, StreamingEncoderConfig, clip::ClipSource, write_deferred_output_settings,
 };
 use snow_recording_model::{
-    AudioSampleFormat, AudioTrackManifest, AudioTrackRole, BundleAssetKind,
-    IntermediateRecordingProfile, LocalRecordingPaths, MouseStore, RecordingArtifact,
-    RecordingBundleAsset, SessionManifest, VideoCodec, VideoEncodeConfig, write_mouse_records,
-    write_recording_bundle,
+    AudioSampleFormat, AudioTrackManifest, AudioTrackRole, BundleAssetKind, EffectsConfig,
+    FinalizedTimeline, InputStoreWriter, IntermediateRecordingProfile, RecordingBundleAsset,
+    RenderConfig, RenderMetadata, SessionManifest, VideoCodec, VideoEncodeConfig,
+    write_recording_bundle, write_render_metadata,
 };
 use tempfile::tempdir;
 
@@ -48,11 +41,6 @@ const FIXTURE_WAV: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../snow-audio-recorder/tests/sample-15s.wav"
 );
-const OUTPUT_DIR: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/output/system-audio-noise"
-);
-
 const TRACK_ID: &str = "system";
 const VIDEO_WIDTH: u32 = 320;
 const VIDEO_HEIGHT: u32 = 240;
@@ -146,8 +134,11 @@ fn streaming_system_audio_does_not_add_noise_to_the_source() {
 #[test]
 fn exported_system_audio_does_not_add_noise_to_the_source() {
     ensure_ffmpeg_initialized().expect("ffmpeg should initialize");
-    let source = read_wav_pcm16(Path::new(FIXTURE_WAV))
+    let mut source = read_wav_pcm16(Path::new(FIXTURE_WAV))
         .unwrap_or_else(|err| panic!("failed to read WAV fixture {FIXTURE_WAV}: {err}"));
+    // Use the fixture samples as the reference at the recorder's fixed PCM rate.
+    // No resampling belongs in the comparison between the two sample sequences.
+    source.sample_rate_hz = 48_000;
     let source_frames = source.samples.len() / usize::from(source.channels);
     println!(
         "source fixture: {} ({} Hz, {} ch, {:.3} s, {} frames)",
@@ -158,7 +149,8 @@ fn exported_system_audio_does_not_add_noise_to_the_source() {
         source_frames
     );
 
-    let exported_path = export_wav_as_system_track(&source);
+    let directory = tempdir().unwrap();
+    let exported_path = export_wav_as_system_track(&source, directory.path());
     let decoded = decode_exported_audio(&exported_path).expect("exported MP4 should decode");
     println!(
         "exported audio: {} Hz, {} ch, {:.3} s, encoder {:?}",
@@ -168,7 +160,7 @@ fn exported_system_audio_does_not_add_noise_to_the_source() {
         decoded.encoder_description
     );
 
-    let decoded_wav_path = Path::new(OUTPUT_DIR).join("exported-audio.wav");
+    let decoded_wav_path = directory.path().join("exported-audio.wav");
     write_wav_pcm16(
         &decoded_wav_path,
         decoded.sample_rate_hz,
@@ -250,18 +242,68 @@ fn exported_system_audio_does_not_add_noise_to_the_source() {
 }
 
 /// Packages the WAV into a synthetic recording bundle and runs the production
-/// export (packet-copy video + generated AAC audio) on it.
-fn export_wav_as_system_track(source: &WavAudio) -> PathBuf {
+/// deferred clip export on it.
+fn export_wav_as_system_track(source: &WavAudio, output_dir: &Path) -> PathBuf {
     let temp = tempdir().expect("temporary directory should be created");
 
-    let video_path = temp.path().join("intermediate.mkv");
-    encode_reference_video(&video_path).expect("reference matroska video should encode");
+    let video_path = temp.path().join("intermediate.mp4");
+    encode_reference_video(&video_path).expect("reference mp4 video should encode");
 
     let index_path = temp.path().join("video_index.bin");
     write_video_index(&index_path).expect("video index should be written");
 
-    let mouse_path = temp.path().join("mouse.bin");
-    write_mouse_records(&mouse_path, &MouseStore::new()).expect("mouse store should be written");
+    let inputs = temp.path().join("inputs.bin");
+    InputStoreWriter::new(&inputs).unwrap().finish().unwrap();
+    let render = temp.path().join("render.bin");
+    write_render_metadata(
+        &render,
+        &RenderMetadata {
+            render: RenderConfig {
+                output_width: VIDEO_WIDTH,
+                output_height: VIDEO_HEIGHT,
+                output_fps: VIDEO_FPS,
+                effects: EffectsConfig {
+                    show_cursor: false,
+                    ..Default::default()
+                },
+                playback_overlay: Default::default(),
+            },
+            timeline: FinalizedTimeline::new(
+                u64::from(VIDEO_FRAMES) * 1000 / u64::from(VIDEO_FPS),
+                VIDEO_FPS,
+            )
+            .unwrap(),
+            coded_width: VIDEO_WIDTH,
+            coded_height: VIDEO_HEIGHT,
+        },
+    )
+    .unwrap();
+    let settings = temp.path().join("settings.bin");
+    write_deferred_output_settings(
+        &settings,
+        &StreamingEncoderConfig {
+            loop_animated_images: false,
+            output_path: temp.path().join("output.mp4"),
+            format: ExportFormat::Mp4,
+            width: VIDEO_WIDTH,
+            height: VIDEO_HEIGHT,
+            fps: VIDEO_FPS,
+            codec: VideoCodec::H264,
+            prefer_hardware_h264: false,
+            execution_mode: ExportExecutionMode::SoftwareOnly,
+            software_h264_priority: SoftwareH264Priority::X264First,
+            video: VideoEncodeConfig::default(),
+            encode_threads: 1,
+            audio: vec![StreamingAudioConfig {
+                track_id: TRACK_ID.into(),
+                sample_rate_hz: source.sample_rate_hz,
+                channels: source.channels,
+                bitrate_kbps: 192,
+                ..Default::default()
+            }],
+        },
+    )
+    .unwrap();
 
     let pcm_path = temp.path().join(format!("audio-{TRACK_ID}.pcm"));
     write_pcm_i16_le(&pcm_path, &source.samples).expect("raw PCM track should be written");
@@ -309,9 +351,19 @@ fn export_wav_as_system_track(source: &WavAudio) -> PathBuf {
                 path: &index_path,
             },
             RecordingBundleAsset {
-                kind: BundleAssetKind::MouseStore,
+                kind: BundleAssetKind::InputEvents,
                 asset_id: None,
-                path: &mouse_path,
+                path: &inputs,
+            },
+            RecordingBundleAsset {
+                kind: BundleAssetKind::RenderMetadata,
+                asset_id: None,
+                path: &render,
+            },
+            RecordingBundleAsset {
+                kind: BundleAssetKind::OutputSettings,
+                asset_id: None,
+                path: &settings,
             },
             RecordingBundleAsset {
                 kind: BundleAssetKind::AudioTrack,
@@ -322,45 +374,16 @@ fn export_wav_as_system_track(source: &WavAudio) -> PathBuf {
     )
     .expect("recording bundle should be assembled");
 
-    let output_dir = PathBuf::from(OUTPUT_DIR);
-    fs::create_dir_all(&output_dir).expect("output directory should be created");
     let exported_path = output_dir.join("exported.mp4");
 
-    let editing = EditingSession::open(RecordingArtifact {
-        session_id: manifest.session_id.clone(),
-        output_dir: temp.path().to_path_buf(),
-        local_paths: LocalRecordingPaths {
-            temp_dir: temp.path().to_path_buf(),
-            video_intermediate_path: bundle_path.clone(),
-            video_index_path: index_path.clone(),
-            mouse_path: mouse_path.clone(),
-        },
-        bundle_path,
-        audio_tracks: manifest.audio_tracks.clone(),
-    })
-    .expect("synthetic bundle should open as an editing session");
-
-    let mut request = editing.export_request();
-    let track = request
-        .audio_tracks
-        .iter_mut()
-        .find(|track| track.track_id == TRACK_ID)
-        .expect("export request should list the system track");
-    track.enabled = true;
-    track.volume = 1.0;
-    request.output_path = exported_path.clone();
-    request.performance.mode = ExportExecutionMode::SoftwareOnly;
-
-    let result = editing
-        .export(request)
-        .expect("export with generated audio should succeed");
-    println!(
-        "export: path={:?} video_encoder={:?} audio_encoder={:?} duration_ms={}",
-        result.runtime_report.path,
-        result.runtime_report.video_encoder,
-        result.runtime_report.audio_encoder,
-        result.duration_ms
-    );
+    let clip = ClipSource::open(&bundle_path, None).unwrap();
+    clip.export(
+        clip.range(0, clip.frame_count()).unwrap(),
+        &exported_path,
+        &Default::default(),
+        |_| {},
+    )
+    .expect("deferred audio export should succeed");
     exported_path
 }
 
@@ -378,10 +401,10 @@ fn is_eagain(err: &ffmpeg::Error) -> bool {
 }
 
 /// Encodes the stand-in recording video exactly like the live recorder does:
-/// Matroska container with libx264, all-intra (`g=1`, `bf=0`, zerolatency).
+/// MP4 container with libx264, all-intra (`g=1`, `bf=0`, zerolatency).
 fn encode_reference_video(path: &Path) -> Result<(), String> {
-    let mut output = ffmpeg::format::output_as(path, "matroska")
-        .map_err(|err| format!("failed to create matroska output: {err}"))?;
+    let mut output = ffmpeg::format::output_as(path, "mp4")
+        .map_err(|err| format!("failed to create mp4 output: {err}"))?;
     let codec = ffmpeg::encoder::find_by_name("libx264")
         .ok_or_else(|| "libx264 encoder is unavailable in this ffmpeg build".to_string())?;
 
@@ -424,7 +447,7 @@ fn encode_reference_video(path: &Path) -> Result<(), String> {
     };
     output
         .write_header()
-        .map_err(|err| format!("failed to write matroska header: {err}"))?;
+        .map_err(|err| format!("failed to write mp4 header: {err}"))?;
     let stream_time_base = output
         .stream(stream_index)
         .map(|stream| stream.time_base())
@@ -458,7 +481,7 @@ fn encode_reference_video(path: &Path) -> Result<(), String> {
     )?;
     output
         .write_trailer()
-        .map_err(|err| format!("failed to write matroska trailer: {err}"))?;
+        .map_err(|err| format!("failed to write mp4 trailer: {err}"))?;
     Ok(())
 }
 
@@ -615,7 +638,7 @@ struct DecodedAudio {
 /// samples.
 ///
 /// The workspace ffmpeg build is deliberately minimal ("snow-shot-minimal")
-/// and registers no audio decoders (and only the matroska demuxer), so the
+/// and registers no audio decoders (and only the mp4 demuxer), so the
 /// round-trip decode uses the pure-Rust `symphonia` dev-dependency instead of
 /// libav.
 fn decode_exported_audio(path: &Path) -> Result<DecodedAudio, String> {

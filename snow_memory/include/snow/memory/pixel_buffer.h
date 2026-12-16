@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <limits>
 #include <memory>
 
 #if defined(_WIN32)
@@ -13,7 +12,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#elif defined(__APPLE__) || defined(__unix__)
+#else
 #include <sys/mman.h>
 #endif
 
@@ -27,47 +26,46 @@ inline constexpr std::size_t kMappedPixelBufferMinimum = 1024 * 1024;
 inline void releasePixelBuffer(std::uint8_t* data, std::size_t size) noexcept {
     if (data == nullptr)
         return;
-    if (size >= kMappedPixelBufferMinimum) {
-#if defined(_WIN32)
-        VirtualFree(data, 0, MEM_RELEASE);
+    if (size < kMappedPixelBufferMinimum) {
+        std::free(data);
         return;
-#elif defined(__APPLE__) || defined(__unix__)
-        munmap(data, size);
-        return;
-#endif
     }
-    std::free(data);
+#if defined(_WIN32)
+    VirtualFree(data, 0, MEM_RELEASE);
+#else
+    munmap(data, size);
+#endif
 }
 
+namespace detail {
 struct PixelBufferDeleter {
     std::size_t size = 0;
     void operator()(std::uint8_t* data) const noexcept {
         releasePixelBuffer(data, size);
     }
 };
+} // namespace detail
 
-using PixelBuffer = std::unique_ptr<std::uint8_t[], PixelBufferDeleter>;
+using PixelBuffer = std::unique_ptr<std::uint8_t[], detail::PixelBufferDeleter>;
 
 // Zero-initialized, exclusively owned bytes. Failure returns a null buffer;
 // never fall back to a caching heap for a failed large VM allocation.
 [[nodiscard]] inline PixelBuffer allocatePixelBuffer(std::size_t size) noexcept {
-    std::uint8_t* data = nullptr;
-    if (size == 0 || size > static_cast<std::size_t>((std::numeric_limits<std::ptrdiff_t>::max)()))
-        return PixelBuffer(nullptr, PixelBufferDeleter{size});
-    if (size >= kMappedPixelBufferMinimum) {
+    if (size == 0 || size > PTRDIFF_MAX)
+        return {};
+    void* data;
+    if (size < kMappedPixelBufferMinimum) {
+        data = std::calloc(size, 1);
+    } else {
 #if defined(_WIN32)
-        data = static_cast<std::uint8_t*>(
-            VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        return PixelBuffer(data, PixelBufferDeleter{size});
-#elif defined(__APPLE__) || defined(__unix__)
-        void* mapping = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (mapping != MAP_FAILED)
-            data = static_cast<std::uint8_t*>(mapping);
-        return PixelBuffer(data, PixelBufferDeleter{size});
+        data = VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+        data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (data == MAP_FAILED)
+            return {};
 #endif
     }
-    data = static_cast<std::uint8_t*>(std::calloc(size, 1));
-    return PixelBuffer(data, PixelBufferDeleter{size});
+    return PixelBuffer(static_cast<std::uint8_t*>(data), detail::PixelBufferDeleter{size});
 }
 } // namespace snow::memory
 #endif

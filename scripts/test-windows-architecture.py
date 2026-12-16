@@ -384,7 +384,7 @@ endif()
         text = (port / 'portfile.cmake').read_text(encoding='utf-8')
         start = text.index('if("snow-shot-minimal" IN_LIST FEATURES)',
                            text.index('if("rubberband" IN_LIST FEATURES)'))
-        fragment = text[start:text.index('if("snow-macos-media" IN_LIST FEATURES)', start)]
+        fragment = text[start:text.index('if("snow-shot-macos-minimal" IN_LIST FEATURES)', start)]
         for arch in ('arm64', 'x64'):
             features = ['snow-shot-minimal', *common]
             if arch == 'x64':
@@ -406,14 +406,11 @@ message(STATUS "ENCODERS=${{SNOW_SHOT_ENCODERS}} OPTIONS=${{OPTIONS}}")
     def test_recording_profiles_select_x265_depth_independently(self):
         port = ROOT / 'cmake/vcpkg-overlay-ports/ffmpeg'
         manifest = json.loads((port / 'vcpkg.json').read_text(encoding='utf-8'))
-        for profile, expected in [('snow-shot-minimal', ['main8']),
-                                  ('snow-recording-compat', ['main10']),
-                                  ('snow-macos-media', ['main10']),
-                                  ('snow-shot-macos-minimal', ['main8'])]:
+        for profile in ['snow-shot-minimal', 'snow-shot-macos-minimal']:
             with self.subTest(profile=profile):
                 dependencies = manifest['features'][profile]['dependencies']
                 self.assertEqual(next(d['features'] for d in dependencies
-                                      if d['name'] == 'x265'), expected)
+                                      if d['name'] == 'x265'), ['main8'])
 
         text = (ROOT / 'cmake/vcpkg-overlay-ports/x265/portfile.cmake').read_text(
             encoding='utf-8')
@@ -435,8 +432,8 @@ message(STATUS "OPTIONS=${{OPTIONS}}")
 
     def test_macos_application_triplets_leave_x265_depth_to_main8(self):
         for arch in ['arm64', 'x64']:
-            for suffix in ['', '-static']:
-                triplet = f'{arch}-osx-snow-shot{suffix}'
+            for suffix in ['shot', 'shot-static', 'media']:
+                triplet = f'{arch}-osx-snow-{suffix}'
                 with self.subTest(triplet=triplet):
                     output = self.run_cmake(f'''
 set(PORT x265)
@@ -520,7 +517,6 @@ snow_x265_write_capabilities(OUTPUT_FILE "{output.as_posix()}"
                            text.index('if("rubberband" IN_LIST FEATURES)'))
         fragment = text[start:text.index('set(OPTIONS_CROSS', start)]
         for profile, platform in [('snow-shot-minimal', 'WINDOWS'),
-                                  ('snow-macos-media', 'OSX'),
                                   ('snow-shot-macos-minimal', 'OSX')]:
             with self.subTest(profile=profile):
                 dependencies = manifest['features'][profile]['dependencies']
@@ -537,41 +533,32 @@ message(STATUS "OPTIONS=${{OPTIONS}}")
                 filters = re.findall(r'--enable-filter=([^\s]+)', output)
                 self.assertEqual(filters, ['abuffer,abuffersink,atempo'])
 
-    def test_recording_profile_separates_application_outputs_from_compatibility(self):
+    def recording_components(self, profile, platform):
         port = ROOT / 'cmake/vcpkg-overlay-ports/ffmpeg'
-        manifest = json.loads((port / 'vcpkg.json').read_text(encoding='utf-8'))
-        compatibility = manifest['features']['snow-recording-compat']['dependencies']
-        self.assertTrue(any(dependency.get('features') == ['snow-shot-minimal']
-                            for dependency in compatibility))
         text = (port / 'portfile.cmake').read_text(encoding='utf-8')
         start = text.index('if("snow-shot-minimal" IN_LIST FEATURES)',
                            text.index('if("rubberband" IN_LIST FEATURES)'))
-        fragment = text[start:text.index('if("snow-macos-media" IN_LIST FEATURES)', start)]
-        for compatibility in (False, True):
-            with self.subTest(compatibility=compatibility):
-                features = 'snow-shot-minimal'
-                if compatibility:
-                    features += ';snow-recording-compat'
-                output = self.run_cmake(f'''
-set(VCPKG_TARGET_IS_WINDOWS TRUE)
-set(FEATURES {features})
+        fragment = text[start:text.index('set(OPTIONS_CROSS', start)]
+        output = self.run_cmake(f'''
+set(VCPKG_TARGET_IS_{platform} TRUE)
+set(FEATURES {profile})
 {fragment}
 message(STATUS "OPTIONS=${{OPTIONS}}")
 ''')
-                enabled = {}
-                for kind, names in re.findall(r'--enable-(encoder|decoder|muxer|demuxer|parser)=([^\s]+)', output):
-                    enabled.setdefault(kind, set()).update(names.split(','))
-                self.assertTrue({'mp4', 'gif', 'apng', 'webp'} <= enabled['muxer'])
-                self.assertTrue({'libx264', 'libx265', 'apng', 'libwebp_anim', 'aac'}
-                                <= enabled['encoder'])
-                # Older .snowrec sources are still readable in the application profile.
-                self.assertIn('matroska', enabled['demuxer'])
-                self.assertIn('h264', enabled['decoder'])
-                for kind, components in [('encoder', {'mpeg4', 'mp3_mf', 'gif'}),
-                                         ('muxer', {'avi', 'matroska'}),
-                                         ('decoder', {'mp3'}),
-                                         ('parser', {'mpegaudio'})]:
-                    self.assertEqual(components <= enabled[kind], compatibility)
+        enabled = {}
+        for kind, names in re.findall(r'--enable-(encoder|decoder|muxer|demuxer|parser)=([^\s]+)', output):
+            enabled.setdefault(kind, set()).update(names.split(','))
+        return enabled
+
+    def test_windows_recording_inputs_match_snow_shot_outputs(self):
+        enabled = self.recording_components('snow-shot-minimal', 'WINDOWS')
+        self.assertEqual(enabled['muxer'], {'mp4', 'gif', 'apng', 'webp'})
+        self.assertEqual(enabled['demuxer'], {'mov', 'gif', 'apng', 'webp', 'webp_anim'})
+        self.assertIn('h264', enabled['decoder'])
+        self.assertEqual(enabled['encoder'], {'libx264', 'libx265', 'h264_mf', 'hevc_mf',
+                                              'apng', 'libwebp_anim', 'aac'})
+        self.assertNotIn('mp3', enabled['decoder'])
+        self.assertNotIn('mpegaudio', enabled['parser'])
 
     def test_windows_package_audit_retains_gif_inputs_and_muxing_without_encoder(self):
         text = (ROOT / 'scripts/package-snow-shot.ps1').read_text(encoding='utf-8')
@@ -582,6 +569,7 @@ message(STATUS "OPTIONS=${{OPTIONS}}")
             for kind, values in re.findall(r'^\s+([A-Z]+) = @\(([^)]*)\)', fragment, re.M)
         }
         self.assertNotIn('GIF', components['ENCODER'])
+        self.assertNotIn('MATROSKA', components['DEMUXER'])
         for kind in ['DECODER', 'PARSER', 'DEMUXER', 'MUXER']:
             self.assertIn('GIF', components[kind])
         vendor = {'H264_AMF', 'H264_NVENC', 'H264_QSV',
@@ -594,45 +582,22 @@ message(STATUS "OPTIONS=${{OPTIONS}}")
         self.assertIsNotNone(excluded)
         self.assertEqual(set(re.findall(r"'([A-Z0-9_]+)'", excluded.group(1))), vendor)
 
-    def test_macos_application_media_retains_inputs_without_standalone_outputs(self):
-        port = ROOT / 'cmake/vcpkg-overlay-ports/ffmpeg'
+    def test_macos_media_harness_uses_application_recording_formats(self):
         workspace = json.loads((ROOT / 'vcpkg.json').read_text(encoding='utf-8'))
-        dependencies = workspace['features']['snow-shot']['dependencies']
-        self.assertTrue(any(isinstance(dependency, dict) and
-                            dependency.get('name') == 'ffmpeg' and
-                            dependency.get('platform') == 'osx' and
-                            dependency.get('features') == ['snow-shot-macos-minimal']
-                            for dependency in dependencies))
-        text = (port / 'portfile.cmake').read_text(encoding='utf-8')
-        start = text.index('if("snow-macos-media" IN_LIST FEATURES)',
-                           text.index('if("rubberband" IN_LIST FEATURES)'))
-        fragment = text[start:text.index('set(OPTIONS_CROSS', start)]
-        profiles = {}
-        for profile in ['snow-macos-media', 'snow-shot-macos-minimal']:
-            output = self.run_cmake(f'''
-set(VCPKG_TARGET_IS_OSX TRUE)
-set(FEATURES {profile})
-{fragment}
-message(STATUS "OPTIONS=${{OPTIONS}}")
-''')
-            enabled = {}
-            for kind, names in re.findall(r'--enable-(encoder|decoder|muxer|demuxer|parser)=([^\s]+)', output):
-                enabled.setdefault(kind, set()).update(names.split(','))
-            profiles[profile] = enabled
-        standalone, application = (profiles[name] for name in
-                                   ['snow-macos-media', 'snow-shot-macos-minimal'])
-        # Every pre-existing input remains available for recovery/import/editing.
-        self.assertEqual(application['decoder'], standalone['decoder'])
-        self.assertEqual(application['demuxer'], standalone['demuxer'])
-        self.assertEqual(application['parser'], standalone['parser'])
-        self.assertEqual(application['muxer'], {'mp4', 'gif', 'apng', 'webp'})
-        self.assertEqual(standalone['muxer'] - application['muxer'],
-                         {'matroska', 'avi', 'wav'})
-        self.assertEqual(standalone['encoder'] - application['encoder'],
-                         {'mpeg4', 'gif', 'pcm_s16le'})
-        self.assertTrue({'libx264', 'libx265', 'h264_videotoolbox', 'hevc_videotoolbox',
-                         'apng', 'libwebp_anim', 'aac'} <= application['encoder'])
-        self.assertIn('gif', application['parser'])
+        for feature in ['snow-shot', 'macos-media']:
+            dependencies = workspace['features'][feature]['dependencies']
+            self.assertTrue(any(isinstance(d, dict) and d.get('name') == 'ffmpeg' and
+                                d.get('platform', 'osx') == 'osx' and
+                                d.get('features') == ['snow-shot-macos-minimal']
+                                for d in dependencies))
+        enabled = self.recording_components('snow-shot-macos-minimal', 'OSX')
+        self.assertEqual(enabled['decoder'], {'h264', 'hevc', 'gif', 'png', 'apng',
+                                              'webp', 'webp_anim', 'aac', 'pcm_s16le', 'pcm_f32le'})
+        self.assertEqual(enabled['demuxer'], {'mov', 'gif', 'apng', 'webp', 'webp_anim'})
+        self.assertEqual(enabled['parser'], {'h264', 'hevc', 'aac', 'gif'})
+        self.assertEqual(enabled['muxer'], {'mp4', 'gif', 'apng', 'webp'})
+        self.assertEqual(enabled['encoder'], {'libx264', 'libx265', 'h264_videotoolbox',
+                                              'hevc_videotoolbox', 'apng', 'libwebp_anim', 'aac'})
 
     def test_crashpad_uses_runnable_host_compilers_and_selected_toolset(self):
         overlay = (ROOT / 'cmake/vcpkg-overlay-ports/crashpad/portfile.cmake').read_text(

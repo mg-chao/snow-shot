@@ -1,4 +1,4 @@
-//! Cursor geometry and pixels shared by current and compatibility capture adapters.
+//! Cursor geometry and pixels for recording.
 use crate::{ScreenRecorderError, error::Result};
 use snow_macos::cursor::CursorShape;
 use snow_recording_model::{CursorShapeCompositionMode, CursorShapeRecord};

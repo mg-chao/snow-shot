@@ -9,6 +9,7 @@
 #include <vector>
 
 namespace snow::memory {
+namespace detail {
 
 // Vector supplies object lifetimes and capacity management; its allocator owns
 // the original capacity, so shrinking a logical raster cannot truncate release.
@@ -18,15 +19,11 @@ template <typename T> class PixelBufferAllocator {
 
   public:
     using value_type = T;
-    using is_always_equal = std::true_type;
-    using propagate_on_container_move_assignment = std::true_type;
-
     PixelBufferAllocator() noexcept = default;
     template <typename U> PixelBufferAllocator(const PixelBufferAllocator<U>&) noexcept {}
 
     [[nodiscard]] T* allocate(std::size_t count) {
-        if (count >
-            static_cast<std::size_t>((std::numeric_limits<std::ptrdiff_t>::max)()) / sizeof(T))
+        if (count > PTRDIFF_MAX / sizeof(T))
             throw std::bad_array_new_length();
         auto storage = allocatePixelBuffer(count * sizeof(T));
         if (!storage && count != 0)
@@ -49,7 +46,9 @@ constexpr bool operator!=(const PixelBufferAllocator<T>&, const PixelBufferAlloc
     return false;
 }
 
-template <typename T> using PixelArray = std::vector<T, PixelBufferAllocator<T>>;
+} // namespace detail
+
+template <typename T> using PixelArray = std::vector<T, detail::PixelBufferAllocator<T>>;
 
 } // namespace snow::memory
 #endif

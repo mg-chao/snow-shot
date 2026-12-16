@@ -567,20 +567,11 @@ fn pack_source(
     output.height = product.logical.1;
     let output_path = directory.join("output.bin");
     write_deferred_output_profile(&output_path, &output, export_preset)?;
-    // Empty legacy store makes the bundle structurally readable by v2-aware editors.
-    // Newly recorded input is exclusively streamed through the bounded v3 asset.
-    let mouse = directory.join("mouse.bin");
-    snow_recording_model::write_mouse_records(&mouse, &snow_recording_model::MouseStore::new())?;
     let mut assets = vec![
         RecordingBundleAsset {
             kind: BundleAssetKind::VideoIndex,
             asset_id: None,
             path: &product.index,
-        },
-        RecordingBundleAsset {
-            kind: BundleAssetKind::MouseStore,
-            asset_id: None,
-            path: &mouse,
         },
         RecordingBundleAsset {
             kind: BundleAssetKind::InputEvents,
@@ -2495,14 +2486,14 @@ mod tests {
             .create()
             .unwrap();
         encoder
-            .push_owned_rgba_frame_at_pts(0, vec![50; 16 * 16 * 4])
+            .push_raster_rgba_frame_at_pts(0, vec![50; 16 * 16 * 4].into())
             .unwrap();
         encoder
             .recover_to_software("injected capture loss")
             .unwrap();
         for pts in [5, 8] {
             encoder
-                .push_owned_rgba_frame_at_pts(pts, vec![pts as u8 * 20; 16 * 16 * 4])
+                .push_raster_rgba_frame_at_pts(pts, vec![pts as u8 * 20; 16 * 16 * 4].into())
                 .unwrap();
         }
         let report = encoder.finish_at_duration_ms(1000).unwrap();
@@ -2753,7 +2744,7 @@ mod tests {
             .unwrap();
         for pts in 0..96 {
             encoder
-                .push_owned_rgba_frame_at_pts(pts, vec![80; 16 * 16 * 4])
+                .push_raster_rgba_frame_at_pts(pts, vec![80; 16 * 16 * 4].into())
                 .unwrap();
         }
         std::fs::create_dir(&source).unwrap();
@@ -2972,6 +2963,19 @@ mod tests {
             assert_eq!(result.format, format);
             assert_video_dimensions(&result.output_path, (width, height))?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_bundle_replays_input_without_a_legacy_mouse_store() -> anyhow::Result<()> {
+        let parent = tempfile::tempdir()?;
+        let config = test_config(parent.path().join("output.mp4"));
+        let source = encode_test_source(&config, None)?;
+        let footer = snow_recording_model::read_recording_bundle_footer(source.path())?;
+        assert!(footer.asset(BundleAssetKind::MouseStore, None).is_none());
+        assert!(footer.asset(BundleAssetKind::InputEvents, None).is_some());
+        let clip = snow_recording_export::clip::ClipSource::open(source.path(), None)?;
+        assert!(clip.frame_count() > 0);
         Ok(())
     }
 

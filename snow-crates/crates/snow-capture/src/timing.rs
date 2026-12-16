@@ -29,15 +29,15 @@ mod inert;
 pub use active::StageTiming;
 
 #[cfg(feature = "stage-timing")]
-pub(crate) use active::{
-    StageScope, attach_stage_timings, qpc_duration_between, qpc_ticks_to_duration,
-    stage_checkpoint, stage_record, stage_record_since, stage_recording,
-};
+pub(crate) use active::{stage_checkpoint, stage_record, stage_record_since};
 
 #[cfg(not(feature = "stage-timing"))]
 pub(crate) use inert::{stage_checkpoint, stage_record_since};
 
 #[cfg(all(windows, feature = "stage-timing"))]
-pub(crate) use active::stage_mark;
+pub(crate) use active::{
+    StageScope, attach_stage_timings, qpc_duration_between, qpc_ticks_to_duration, stage_mark,
+    stage_recording,
+};
 #[cfg(all(windows, not(feature = "stage-timing")))]
 pub(crate) use inert::stage_mark;

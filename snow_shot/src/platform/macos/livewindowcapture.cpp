@@ -28,8 +28,8 @@ class MacWindowFrame final : public NativeWindowFrame {
   private:
     QImage readImage() const {
         SnowMacPlane plane{};
-        if (snow_capture_macos_frame_map_format(m_frame, 0, 0, &plane) != SNOW_MAC_OK ||
-            !plane.data || plane.stride > size_t(std::numeric_limits<int>::max()) ||
+        if (snow_capture_macos_frame_map_rgba(m_frame, &plane) != SNOW_MAC_OK || !plane.data ||
+            plane.stride > size_t(std::numeric_limits<int>::max()) ||
             plane.len < plane.stride * plane.height)
             return {};
         auto* retained = snow_capture_macos_frame_retain(m_frame);
@@ -63,14 +63,8 @@ class MacWindowCapture final : public NativeWindowCapture {
     }
     bool receive(NativeCaptureFrame* output) override {
         if (!m_stream) {
-            SnowMacCaptureConfig config{};
-            config.struct_size = sizeof(config);
-            config.cancellation = m_cancellation;
-            config.target_kind = 2;
-            config.target_id = uint32_t(m_target.nativeId);
-            config.fps = 30;
-            config.timeout_ms = 5000;
-            if (snow_capture_macos_live_window_stream_create(&config, &m_stream) != SNOW_MAC_OK)
+            if (snow_capture_macos_live_window_stream_create(
+                    uint32_t(m_target.nativeId), m_cancellation, &m_stream) != SNOW_MAC_OK)
                 return false;
         }
         SnowMacCaptureEvent event{};

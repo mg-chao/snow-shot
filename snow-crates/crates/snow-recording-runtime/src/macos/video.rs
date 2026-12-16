@@ -1,9 +1,9 @@
 //! The recording worker owns conversion and its bounded leases. Only complete
-//! NV12 or P010 surfaces are handed to the asynchronous native encoder.
+//! NV12 surfaces are handed to the asynchronous native encoder.
 use super::native_error;
 use crate::{ScreenRecorderError, error::Result};
 use snow_macos::{MacError, compositor::Nv12Writer};
-use snow_media::{DynamicRange, PixelFormat, geometry::PixelSize, macos::PixelBuffer};
+use snow_media::{PixelFormat, geometry::PixelSize, macos::PixelBuffer};
 use snow_memory::RasterBuffer;
 use snow_recording_export::{
     ExportExecutionMode, ExportFormat, StreamingEncoder, StreamingEncoderConfig,
@@ -12,25 +12,12 @@ use snow_recording_export::{
 pub(super) enum VideoOutput {
     Nv12(Nv12Writer),
     CpuSdr(RasterBuffer),
-    #[cfg(feature = "hdr-encoding")]
-    P010,
-    #[cfg(feature = "hdr-encoding")]
-    CpuHdr,
 }
 
 impl VideoOutput {
-    pub fn open(
-        config: StreamingEncoderConfig,
-        range: DynamicRange,
-        source: bool,
-    ) -> Result<(StreamingEncoder, Self)> {
+    pub fn open(config: StreamingEncoderConfig, source: bool) -> Result<(StreamingEncoder, Self)> {
         let mode = config.execution_mode;
         let mp4 = config.format == ExportFormat::Mp4;
-        if mode == ExportExecutionMode::HardwareOnly && config.format == ExportFormat::Avi {
-            return Err(ScreenRecorderError::InvalidConfig(
-                "native input requires hardware MP4".into(),
-            ));
-        }
         let size = PixelSize {
             width: config.width,
             height: config.height,
@@ -40,44 +27,24 @@ impl VideoOutput {
             builder = builder.recording_source();
         }
         if mp4 && mode != ExportExecutionMode::SoftwareOnly {
-            let native = match range {
-                #[cfg(feature = "hdr-encoding")]
-                DynamicRange::Hdr => Ok((PixelFormat::P010, Self::P010)),
-                _ => Nv12Writer::new(size)
-                    .map(|writer| (PixelFormat::Nv12, Self::Nv12(writer)))
-                    .map_err(native_error),
-            };
-            let result = native.and_then(|(format, output)| {
-                Ok((builder.clone().native_input(format).create()?, output))
+            let native = Nv12Writer::new(size).map_err(native_error);
+            let result = native.and_then(|writer| {
+                Ok((
+                    builder.clone().native_input(PixelFormat::Nv12).create()?,
+                    Self::Nv12(writer),
+                ))
             });
             if result.is_ok() || mode == ExportExecutionMode::HardwareOnly {
                 return result;
             }
         }
         let builder = builder.software_only();
-        #[cfg(feature = "hdr-encoding")]
-        if range == DynamicRange::Hdr {
-            return Ok((builder.hdr10_cpu_input().create()?, Self::CpuHdr));
-        }
         let builder = if mp4 { builder.srgb_input() } else { builder };
         Ok((builder.create()?, Self::CpuSdr(RasterBuffer::new())))
     }
 
-    pub fn composition_format(&self) -> PixelFormat {
-        match self {
-            Self::Nv12(_) | Self::CpuSdr(_) => PixelFormat::Bgra8,
-            #[cfg(feature = "hdr-encoding")]
-            Self::P010 | Self::CpuHdr => PixelFormat::P010,
-        }
-    }
-
     pub fn is_cpu(&self) -> bool {
-        match self {
-            Self::CpuSdr(_) => true,
-            #[cfg(feature = "hdr-encoding")]
-            Self::CpuHdr => true,
-            _ => false,
-        }
+        matches!(self, Self::CpuSdr(_))
     }
 
     /// Return false on transient pool pressure. The caller can retry or
@@ -96,15 +63,6 @@ impl VideoOutput {
                     Err(error) => return Err(native_error(error)),
                 };
                 encoder.push_native_frame_at_pts(pts, frame)?;
-            }
-            #[cfg(feature = "hdr-encoding")]
-            Self::P010 => encoder.push_native_frame_at_pts(pts, image)?,
-            #[cfg(feature = "hdr-encoding")]
-            Self::CpuHdr => {
-                let cpu = image
-                    .to_cpu()
-                    .map_err(|e| ScreenRecorderError::Encode(e.to_string()))?;
-                encoder.push_cpu_hdr_frame_at_pts(pts, &cpu)?;
             }
             Self::CpuSdr(pixels) => {
                 let size = image.size();
@@ -145,8 +103,7 @@ mod tests {
             audio: Vec::new(),
             loop_animated_images: false,
         };
-        let (mut encoder, mut output) =
-            VideoOutput::open(config, DynamicRange::Sdr, false).unwrap();
+        let (mut encoder, mut output) = VideoOutput::open(config, false).unwrap();
         let image = Compositor::new(size, PixelFormat::Bgra8, 2)
             .unwrap()
             .compose(&[], true)

@@ -2,9 +2,8 @@ use super::*;
 use snow_recording_model::{
     AudioSampleFormat, AudioTrackManifest, AudioTrackRole, CursorFrameRecord,
     CursorShapeCompositionMode, CursorShapeRecord, EffectsConfig, FinalizedTimeline,
-    InputStoreWriter, MouseStore, PlaybackOverlay, RecordedInput, RecordedInputEvent,
-    RecordingBundleAsset, RenderConfig, SessionManifest, VideoEncodeConfig, VideoEncodingSpeed,
-    write_mouse_records, write_render_metadata,
+    InputStoreWriter, PlaybackOverlay, RecordedInput, RecordedInputEvent, RecordingBundleAsset,
+    RenderConfig, SessionManifest, VideoEncodeConfig, VideoEncodingSpeed, write_render_metadata,
 };
 
 struct Fixture {
@@ -100,12 +99,7 @@ fn left_sited_chroma_stays_centered_through_sdr_replay() {
     let mut rgba = Video::empty();
     let mut encoder = FrameConverter::srgb(64, 48, Pixel::YUV420P, 1).unwrap();
     let mut output = Video::new(Pixel::YUV420P, 64, 48);
-    for format in [
-        Pixel::YUV420P,
-        Pixel::NV12,
-        Pixel::YUV420P10LE,
-        Pixel::P010LE,
-    ] {
+    for format in [Pixel::YUV420P, Pixel::NV12] {
         let mut input = Video::empty();
         ffmpeg::software::scaling::Context::get(
             Pixel::YUV420P,
@@ -119,7 +113,7 @@ fn left_sited_chroma_stays_centered_through_sdr_replay() {
         .unwrap()
         .run(&source, &mut input)
         .unwrap();
-        crate::hdr::srgb_video_frame(&mut input);
+        crate::color::srgb_video_frame(&mut input);
         for filter in [Flags::BILINEAR, Flags::BICUBIC] {
             decoder
                 .convert(&input, &mut rgba, (64, 48), filter)
@@ -143,7 +137,6 @@ fn small_sdr_clean_source_replays_saturated_colors_without_matrix_drift() {
     let fixture = fixture(
         crate::ExportFormat::Mp4,
         crate::VideoCodec::H264,
-        false,
         false,
         false,
     );
@@ -177,7 +170,6 @@ fn small_sdr_clean_source_replays_saturated_colors_without_matrix_drift() {
         &path,
         index,
         FinalizedTimeline::new(500, 30).unwrap(),
-        false,
         (32, 24),
         (32, 24),
         &cancel,
@@ -324,7 +316,6 @@ fn webcam_deferred_formats_replay_gaps_rewinds_and_retries_on_source_time() {
                 crate::VideoCodec::H264,
                 (240, 180),
                 false,
-                false,
                 (0, 15),
                 false,
             );
@@ -467,7 +458,6 @@ fn held_composition_matches_forced_redraw_across_inputs_expiry_webcam_and_playba
             crate::VideoCodec::H264,
             (320, 120),
             true,
-            false,
             (0, 15),
             false,
         );
@@ -682,7 +672,6 @@ fn deferred_static_output_holds_composed_images_without_losing_audio_or_endpoint
         crate::VideoCodec::H264,
         false,
         true,
-        false,
     );
     let mut metadata = fixture.metadata.clone();
     metadata.render.playback_overlay = PlaybackOverlay::None;
@@ -727,21 +716,18 @@ fn deferred_static_output_holds_composed_images_without_losing_audio_or_endpoint
 #[test]
 fn deferred_progress_holds_repeated_pixel_widths_and_preserves_the_final_fill() {
     for codec in [crate::VideoCodec::H264, crate::VideoCodec::H265] {
-        let hdr = codec == crate::VideoCodec::H265;
-        // The HDR source has a fixed 32x24 canvas and a change at 500 ms.
-        // Trim its first source slot and sample at 90 fps so the change lands
-        // between adjacent output slots with identical progress-bar widths.
-        let (size, source_change, start_us, output_fps, change_pts) = if hdr {
-            ((32, 24), 15, 33_333, 90, 42)
-        } else {
-            ((16, 24), 13, 0, 30, 13)
-        };
+        // Change the source between adjacent output slots with equal bar widths.
+        let (size, source_change, start_us, output_fps, change_pts) =
+            if codec == crate::VideoCodec::H265 {
+                ((32, 24), 15, 33_333, 90, 42)
+            } else {
+                ((16, 24), 13, 0, 30, 13)
+            };
         let mut fixture = fixture_with_source(
             crate::ExportFormat::Mp4,
             codec,
             size,
             false,
-            hdr,
             (0, source_change),
             false,
         );
@@ -768,7 +754,6 @@ fn deferred_progress_holds_repeated_pixel_widths_and_preserves_the_final_fill() 
             assert!(frames.first().unwrap()[offset] < 100);
             assert!(frames.last().unwrap()[offset] > 180);
         }
-        // HDR contains BT.2020/PQ red rather than full-range sRGB channel values.
         let last = &frames.last().unwrap()[offset..offset + 4];
         assert!(
             last[0] > last[1] && last[0] > last[2],
@@ -801,42 +786,11 @@ fn deferred_progress_holds_repeated_pixel_widths_and_preserves_the_final_fill() 
 }
 
 #[test]
-fn deferred_hdr_static_output_applies_color_policy_and_keeps_the_exact_endpoint() {
-    let fixture = fixture(
-        crate::ExportFormat::Mp4,
-        crate::VideoCodec::H265,
-        false,
-        false,
-        true,
-    );
-    let mut metadata = fixture.metadata;
-    metadata.render.playback_overlay = PlaybackOverlay::None;
-    let result = render_bundle(
-        &fixture.bundle,
-        fixture.config.clone(),
-        metadata,
-        &CancellationToken::default(),
-        |_, _, _, _| {},
-    )
-    .unwrap();
-    let (frames, _, _, duration) = decode_frames(&result.output_path);
-    assert_eq!(frames.len(), 2);
-    assert!((duration - 1.001).abs() < 0.002);
-    assert_eq!(
-        crate::clip::ClipSource::open(&result.output_path, Some(fixture.config))
-            .unwrap()
-            .hdr,
-        cfg!(feature = "hdr-encoding")
-    );
-}
-
-#[test]
 fn deferred_playback_time_holds_each_second_without_missing_the_final_badge() {
     let fixture = fixture_with_source(
         crate::ExportFormat::Mp4,
         crate::VideoCodec::H264,
         (320, 72),
-        false,
         false,
         (0, 15),
         false,
@@ -868,18 +822,13 @@ fn deferred_playback_time_holds_each_second_without_missing_the_final_badge() {
 }
 
 #[test]
-fn deferred_static_holds_preserve_animation_delays_and_the_avi_frame_grid() {
+fn deferred_static_holds_preserve_animation_delays() {
     for format in [
         crate::ExportFormat::Gif,
         crate::ExportFormat::Apng,
         crate::ExportFormat::Webp,
-        crate::ExportFormat::Avi,
     ] {
-        if format == crate::ExportFormat::Avi && !crate::has_avi_compatibility() {
-            continue;
-        }
-
-        let fixture = fixture(format, crate::VideoCodec::H264, false, false, false);
+        let fixture = fixture(format, crate::VideoCodec::H264, false, false);
         let mut metadata = fixture.metadata;
         metadata.render.playback_overlay = PlaybackOverlay::None;
         let result = render_bundle(
@@ -890,12 +839,6 @@ fn deferred_static_holds_preserve_animation_delays_and_the_avi_frame_grid() {
             |_, _, _, _| {},
         )
         .unwrap();
-        if format == crate::ExportFormat::Avi {
-            let avi = inspect_avi(&result.output_path);
-            assert_eq!(avi.packets.len(), 2);
-            assert_eq!(avi.stream_frames, 31);
-            continue;
-        }
         let (frames, width, height, duration) = decode_frames(&result.output_path);
         assert_eq!((width, height, frames.len()), (32, 24, 2), "{format:?}");
         let bytes = std::fs::read(&result.output_path).unwrap();
@@ -938,7 +881,6 @@ fn finalized_apng_export_preserves_transparency_from_animated_input() {
         crate::VideoCodec::H264,
         false,
         false,
-        false,
     );
     let (config, path) = (fixture.config.clone(), &fixture.config.output_path);
     let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
@@ -976,7 +918,6 @@ fn trimmed_deferred_render_restarts_progress_and_retains_the_source() {
         crate::VideoCodec::H264,
         false,
         true,
-        false,
     );
     let source = std::fs::read(&fixture.bundle).unwrap();
     let mut config = fixture.config.clone();
@@ -1026,16 +967,11 @@ fn trimmed_deferred_render_restarts_progress_and_retains_the_source() {
 fn retimed_deferred_trim_preserves_source_effects_and_duration_in_every_format() {
     for format in [
         crate::ExportFormat::Mp4,
-        crate::ExportFormat::Avi,
         crate::ExportFormat::Gif,
         crate::ExportFormat::Apng,
         crate::ExportFormat::Webp,
     ] {
-        if format == crate::ExportFormat::Avi && !crate::has_avi_compatibility() {
-            continue;
-        }
-
-        let fixture = fixture(format, crate::VideoCodec::H264, false, false, false);
+        let fixture = fixture(format, crate::VideoCodec::H264, false, false);
         let original = std::fs::read(&fixture.bundle).unwrap();
         let range = snow_recording_model::TrimRange::new(300_000, 900_000, 1_001_000).unwrap();
         for percent in [25, 50, 75, 100, 125, 150, 175, 200, 300] {
@@ -1058,33 +994,28 @@ fn retimed_deferred_trim_preserves_source_effects_and_duration_in_every_format()
             .unwrap();
             let expected_us = (600_000u64 * 100).div_ceil(u64::from(percent));
             assert_eq!(result.duration_ms, (expected_us / 1000).max(1));
-            let (frames, width, height, decoded_duration) =
-                inspect_retimed_output(&config.output_path, format);
-            if format != crate::ExportFormat::Avi {
-                assert!(!frames.is_empty(), "{format:?} {percent}%");
-                let pixel = |frame: &[u8], x: u32, y: u32| -> [u8; 3] {
-                    frame[((y * width + x) * 4) as usize..][..3]
-                        .try_into()
-                        .unwrap()
-                };
-                assert!(
-                    pixel(&frames[0], 4, 4)[1] > 150,
-                    "source cursor is reconstructed at trim start: {format:?} {percent}%"
-                );
-                assert!(
-                    pixel(frames.last().unwrap(), 8, 4)[1] > 150,
-                    "source cursor advances on its original clock: {format:?} {percent}%"
-                );
-                assert!(
-                    pixel(&frames[0], width - 2, height - 1)[0] < 150
-                        && pixel(frames.last().unwrap(), width - 2, height - 1)[0] > 170,
-                    "progress restarts and reaches the exported endpoint: {format:?} {percent}%"
-                );
-            }
+            let (frames, width, height, decoded_duration) = decode_frames(&config.output_path);
+            assert!(!frames.is_empty(), "{format:?} {percent}%");
+            let pixel = |frame: &[u8], x: u32, y: u32| -> [u8; 3] {
+                frame[((y * width + x) * 4) as usize..][..3]
+                    .try_into()
+                    .unwrap()
+            };
+            assert!(
+                pixel(&frames[0], 4, 4)[1] > 150,
+                "source cursor is reconstructed at trim start: {format:?} {percent}%"
+            );
+            assert!(
+                pixel(frames.last().unwrap(), 8, 4)[1] > 150,
+                "source cursor advances on its original clock: {format:?} {percent}%"
+            );
+            assert!(
+                pixel(&frames[0], width - 2, height - 1)[0] < 150
+                    && pixel(frames.last().unwrap(), width - 2, height - 1)[0] > 170,
+                "progress restarts and reaches the exported endpoint: {format:?} {percent}%"
+            );
             let duration = animation_duration(&config.output_path, format, decoded_duration);
-            let tolerance = if format == crate::ExportFormat::Avi {
-                1.0 / f64::from(config.fps) + 0.001
-            } else if format == crate::ExportFormat::Gif {
+            let tolerance = if format == crate::ExportFormat::Gif {
                 0.011
             } else {
                 0.002
@@ -1100,17 +1031,6 @@ fn retimed_deferred_trim_preserves_source_effects_and_duration_in_every_format()
                     speed
                         .output_frame_count(range.duration_us(), config.fps)
                         .unwrap(),
-                );
-            } else if format == crate::ExportFormat::Avi && percent != 100 {
-                let avi = inspect_avi(&config.output_path);
-                assert_eq!(
-                    avi.packets.len() as u128,
-                    u128::from(
-                        speed
-                            .output_frame_count(range.duration_us(), config.fps)
-                            .unwrap()
-                    ),
-                    "AVI retains every fixed-rate slot"
                 );
             }
             config.output_path = fixture.bundle.parent().unwrap().join(format!(
@@ -1131,11 +1051,8 @@ fn retimed_deferred_trim_preserves_source_effects_and_duration_in_every_format()
             .unwrap();
             let expected_us = (33_333u64 * 100).div_ceil(u64::from(percent));
             assert_eq!(result.duration_ms, (expected_us / 1000).max(1));
-            let (frames, _, _, duration) = inspect_retimed_output(&config.output_path, format);
-            assert!(
-                format == crate::ExportFormat::Avi || !frames.is_empty(),
-                "one frame {format:?} {percent}%"
-            );
+            let (frames, _, _, duration) = decode_frames(&config.output_path);
+            assert!(!frames.is_empty(), "one frame {format:?} {percent}%");
             assert!(
                 (animation_duration(&config.output_path, format, duration)
                     - expected_us as f64 / 1_000_000.0)
@@ -1155,7 +1072,6 @@ fn retimed_deferred_audio_preserves_separate_routes_and_exact_endpoint() {
         crate::VideoCodec::H264,
         false,
         true,
-        false,
     );
     let range = snow_recording_model::TrimRange::new(100_000, 900_000, 1_001_000).unwrap();
     for percent in [25, 125, 300] {
@@ -1221,7 +1137,6 @@ fn deferred_preset_snapshot_controls_the_final_encode_after_reopen() {
         crate::VideoCodec::H264,
         false,
         true,
-        false,
     );
     let root = fixture._directory.path();
     let footer = read_recording_bundle_footer(&fixture.bundle).unwrap();
@@ -1305,15 +1220,34 @@ fn deferred_preset_snapshot_controls_the_final_encode_after_reopen() {
     .unwrap();
     assert_eq!(disabled.render_preset(), None);
 
-    let session = crate::EditingSession::open(
-        snow_recording_model::RecordingArtifact::open(fixture.bundle).unwrap(),
-    )
-    .unwrap();
-    let mut request = session.export_request();
-    request.output_path = root.join("explicit.mp4");
-    request.video.speed = VideoEncodingSpeed::UltraFast;
-    let result = session.export(request).unwrap();
-    let input = ffmpeg::format::input(&result.output_path).unwrap();
+    let source = ClipSource::open(&fixture.bundle, None).unwrap();
+    let path = root.join("explicit.mp4");
+    source
+        .export_with_options(
+            range,
+            &ClipExportOptions {
+                export_preset: ClipExportPreset::Disabled,
+                target: Some(crate::clip::ClipExportTarget {
+                    format: crate::ExportFormat::Mp4,
+                    maximum_size: source.canvas(),
+                    fps: source.config.fps,
+                    codec: source.config.codec,
+                    video: VideoEncodeConfig {
+                        speed: VideoEncodingSpeed::UltraFast,
+                        ..source.config.video
+                    },
+                    hardware: false,
+                    loop_images: false,
+                    audio_bitrate_kbps: 160,
+                }),
+                ..Default::default()
+            },
+            &path,
+            &Default::default(),
+            |_| {},
+        )
+        .unwrap();
+    let input = ffmpeg::format::input(&path).unwrap();
     let tier = input
         .metadata()
         .get(crate::presets::METADATA_KEY)
@@ -1331,7 +1265,6 @@ fn choose_at_export_renders_each_target_from_mp4_and_bundle() {
         crate::VideoCodec::H264,
         (240, 180),
         true,
-        false,
         (0, 15),
         false,
     );
@@ -1432,7 +1365,7 @@ fn full_length_silent_sources_export_real_audio_and_never_upscale() {
     use crate::clip::{
         AudioReader, ClipExportOptions, ClipExportPlan, ClipExportTarget, ClipSource, ClipVolume,
     };
-    let fixture = fixture(Mp4, crate::VideoCodec::H264, false, false, false);
+    let fixture = fixture(Mp4, crate::VideoCodec::H264, false, false);
     let token = CancellationToken::default();
     render_bundle(
         &fixture.bundle,
@@ -1502,7 +1435,6 @@ fn off_grid_trim_samples_the_same_pictures_from_file_and_bundle() {
         crate::VideoCodec::H264,
         (32, 24),
         false,
-        false,
         (10, (0, 1)),
         false,
     );
@@ -1556,7 +1488,7 @@ fn export_plans_use_the_recorded_canvas_and_compare_only_effective_edits() {
     use crate::clip::{
         ClipExportOptions, ClipExportPlan, ClipExportTarget, ClipSource, ClipVolume,
     };
-    let fixture = fixture(Mp4, crate::VideoCodec::H264, false, true, false);
+    let fixture = fixture(Mp4, crate::VideoCodec::H264, false, true);
     let mut saved = fixture.config.clone();
     saved.width = 16;
     saved.height = 12;
@@ -1609,36 +1541,44 @@ fn export_plans_use_the_recorded_canvas_and_compare_only_effective_edits() {
 }
 
 #[test]
-fn editing_session_can_retarget_a_finalized_animation_bundle() {
-    use crate::{EditingSession, ExportFormat};
-    let fixture = fixture(
-        ExportFormat::Gif,
-        crate::VideoCodec::H264,
-        false,
-        false,
-        false,
-    );
+fn clip_can_retarget_a_finalized_animation_bundle() {
+    use crate::ExportFormat;
+    use crate::clip::{ClipExportOptions, ClipExportTarget, ClipSource};
+    let fixture = fixture(ExportFormat::Gif, crate::VideoCodec::H264, false, false);
     for format in [ExportFormat::Mp4, ExportFormat::M4a] {
-        let artifact =
-            snow_recording_model::RecordingArtifact::open(fixture.bundle.clone()).unwrap();
-        let session = EditingSession::open(artifact).unwrap();
-        let mut request = session.export_request();
-        request.output_path = fixture
+        let source = ClipSource::open(&fixture.bundle, None).unwrap();
+        let path = fixture
             ._directory
             .path()
             .join(format!("edited.{}", format.file_extension()));
-        request.format = format;
-        request.maximum_width = Some(16);
-        request.maximum_height = Some(12);
-        request.target_fps = Some(12);
-        request.playback_speed = 1.375;
-        let result = session.export(request).unwrap();
-        assert!(result.duration_ms.abs_diff(728) <= 1);
+        let options = ClipExportOptions {
+            target: Some(ClipExportTarget {
+                format,
+                maximum_size: (16, 12),
+                fps: 12,
+                codec: source.config.codec,
+                video: source.config.video,
+                hardware: false,
+                loop_images: false,
+                audio_bitrate_kbps: 128,
+            }),
+            speed: PlaybackSpeed::from_multiplier(1.375).unwrap(),
+            ..Default::default()
+        };
+        source
+            .export_with_options(
+                source.range(0, source.frame_count()).unwrap(),
+                &options,
+                &path,
+                &Default::default(),
+                |_| {},
+            )
+            .unwrap();
         if format == ExportFormat::Mp4 {
-            let (frames, w, h, _) = decode_frames(&result.output_path);
+            let (frames, w, h, _) = decode_frames(&path);
             assert_eq!((w, h, frames.len()), (16, 12, 9));
         } else {
-            let input = ffmpeg::format::input(&result.output_path).unwrap();
+            let input = ffmpeg::format::input(&path).unwrap();
             assert!(input.streams().best(ffmpeg::media::Type::Video).is_none());
             assert!(input.streams().best(ffmpeg::media::Type::Audio).is_some());
         }
@@ -1651,7 +1591,6 @@ fn retimed_rounded_endpoint_never_reads_the_first_excluded_source_frame() {
         crate::ExportFormat::Mp4,
         crate::VideoCodec::H264,
         (32, 24),
-        false,
         false,
         (60, (0, 5)),
         false,
@@ -1702,7 +1641,6 @@ fn retimed_exact_frame_count_does_not_round_a_third_of_a_second_twice() {
         crate::VideoCodec::H264,
         (32, 24),
         false,
-        false,
         (60, (0, 30)),
         false,
     );
@@ -1728,65 +1666,51 @@ fn retimed_exact_frame_count_does_not_round_a_third_of_a_second_twice() {
 #[test]
 fn retimed_fractional_deferred_frame_ranges_keep_exact_slot_counts() {
     for fps in [60, 144] {
-        for format in [crate::ExportFormat::Mp4, crate::ExportFormat::Avi] {
-            if format == crate::ExportFormat::Avi && !crate::has_avi_compatibility() {
-                continue;
-            }
-
-            let fixture = fixture_with_source_timing(
-                format,
-                crate::VideoCodec::H264,
-                (32, 24),
-                false,
-                false,
-                (fps, (0, 5)),
-                false,
-            );
-            for (first, end) in [(1u64, 2u64), (2, 4), (1, 6)] {
-                let range = snow_recording_model::TrimRange::new(
-                    first * 1_000_000 / u64::from(fps),
-                    end * 1_000_000 / u64::from(fps),
-                    1_001_000,
+        let format = crate::ExportFormat::Mp4;
+        let fixture = fixture_with_source_timing(
+            format,
+            crate::VideoCodec::H264,
+            (32, 24),
+            false,
+            (fps, (0, 5)),
+            false,
+        );
+        for (first, end) in [(1u64, 2u64), (2, 4), (1, 6)] {
+            let range = snow_recording_model::TrimRange::new(
+                first * 1_000_000 / u64::from(fps),
+                end * 1_000_000 / u64::from(fps),
+                1_001_000,
+            )
+            .unwrap();
+            for percent in [25, 50, 75, 100, 125, 150, 175, 200, 300] {
+                let mut config = fixture.config.clone();
+                config.output_path = fixture.bundle.parent().unwrap().join(format!(
+                    "exact-{first}-{end}-{percent}.{}",
+                    format.file_extension()
+                ));
+                render_bundle_range_with_speed(
+                    &fixture.bundle,
+                    config.clone(),
+                    fixture.metadata.clone(),
+                    range,
+                    PlaybackSpeed::from_percent(percent).unwrap(),
+                    &CancellationToken::default(),
+                    |_, _, _, _| {},
                 )
                 .unwrap();
-                for percent in [25, 50, 75, 100, 125, 150, 175, 200, 300] {
-                    let mut config = fixture.config.clone();
-                    config.output_path = fixture.bundle.parent().unwrap().join(format!(
-                        "exact-{first}-{end}-{percent}.{}",
-                        format.file_extension()
-                    ));
-                    render_bundle_range_with_speed(
-                        &fixture.bundle,
-                        config.clone(),
-                        fixture.metadata.clone(),
-                        range,
-                        PlaybackSpeed::from_percent(percent).unwrap(),
-                        &CancellationToken::default(),
-                        |_, _, _, _| {},
-                    )
-                    .unwrap();
-                    let expected = ((end - first) * 100).div_ceil(u64::from(percent));
-                    if format == crate::ExportFormat::Avi {
-                        let avi = inspect_avi(&config.output_path);
-                        assert_eq!(avi.packets.len() as u64, expected);
-                        assert_eq!(u64::from(avi.stream_frames), expected);
-                        assert_eq!(avi.rate, fps);
-                        assert_eq!(avi.scale, 1);
-                    } else {
-                        assert_fixed_video_grid(&config.output_path, fps, expected);
-                        let input = ffmpeg::format::input(&config.output_path).unwrap();
-                        let video = input.streams().best(ffmpeg::media::Type::Video).unwrap();
-                        let duration = video.duration().rescale(video.time_base(), (1, 1_000_000));
-                        let expected_us = ((end - first) * 100 * 1_000_000)
-                            .div_ceil(u64::from(fps) * u64::from(percent));
-                        // B-frame edit lists quantize the published duration on
-                        // the MP4 movie clock. Slot counts and PTS remain exact above.
-                        assert!(
-                            duration.abs_diff(expected_us as i64) <= 2_000,
-                            "{fps} FPS [{first}, {end}) at {percent}%: {duration} vs {expected_us} us"
-                        );
-                    }
-                }
+                let expected = ((end - first) * 100).div_ceil(u64::from(percent));
+                assert_fixed_video_grid(&config.output_path, fps, expected);
+                let input = ffmpeg::format::input(&config.output_path).unwrap();
+                let video = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+                let duration = video.duration().rescale(video.time_base(), (1, 1_000_000));
+                let expected_us =
+                    ((end - first) * 100 * 1_000_000).div_ceil(u64::from(fps) * u64::from(percent));
+                // B-frame edit lists quantize the published duration on
+                // the MP4 movie clock. Slot counts and PTS remain exact above.
+                assert!(
+                    duration.abs_diff(expected_us as i64) <= 2_000,
+                    "{fps} FPS [{first}, {end}) at {percent}%: {duration} vs {expected_us} us"
+                );
             }
         }
     }
@@ -1795,59 +1719,47 @@ fn retimed_fractional_deferred_frame_ranges_keep_exact_slot_counts() {
 #[test]
 fn retimed_partial_deferred_tail_keeps_its_source_duration() {
     for fps in [60, 144] {
-        for format in [crate::ExportFormat::Mp4, crate::ExportFormat::Avi] {
-            if format == crate::ExportFormat::Avi && !crate::has_avi_compatibility() {
-                continue;
-            }
-
-            let fixture = fixture_with_source_timing(
-                format,
-                crate::VideoCodec::H264,
-                (32, 24),
-                false,
-                false,
-                (fps, (0, 5)),
-                false,
+        let format = crate::ExportFormat::Mp4;
+        let fixture = fixture_with_source_timing(
+            format,
+            crate::VideoCodec::H264,
+            (32, 24),
+            false,
+            (fps, (0, 5)),
+            false,
+        );
+        let source = crate::clip::ClipSource::open(&fixture.bundle, None).unwrap();
+        let range = source.range(u64::from(fps), u64::from(fps) + 1).unwrap();
+        assert_eq!(range.duration_us(), 1000);
+        for percent in [25, 50, 75, 100, 125, 150, 175, 200, 300] {
+            let speed = PlaybackSpeed::from_percent(percent).unwrap();
+            let timing = source.output_timing(range, speed).unwrap();
+            assert_eq!(timing.frame_count().unwrap(), 1);
+            assert_eq!(
+                timing.duration_us().unwrap(),
+                (100_000u64).div_ceil(u64::from(percent))
             );
-            let source = crate::clip::ClipSource::open(&fixture.bundle, None).unwrap();
-            let range = source.range(u64::from(fps), u64::from(fps) + 1).unwrap();
-            assert_eq!(range.duration_us(), 1000);
-            for percent in [25, 50, 75, 100, 125, 150, 175, 200, 300] {
-                let speed = PlaybackSpeed::from_percent(percent).unwrap();
-                let timing = source.output_timing(range, speed).unwrap();
-                assert_eq!(timing.frame_count().unwrap(), 1);
-                assert_eq!(
-                    timing.duration_us().unwrap(),
-                    (100_000u64).div_ceil(u64::from(percent))
-                );
-                let mut config = fixture.config.clone();
-                config.output_path = fixture
-                    .bundle
-                    .parent()
-                    .unwrap()
-                    .join(format!("partial-{percent}.{}", format.file_extension()));
-                render_bundle_range_with_speed(
-                    &fixture.bundle,
-                    config.clone(),
-                    fixture.metadata.clone(),
-                    range,
-                    speed,
-                    &CancellationToken::default(),
-                    |_, _, _, _| {},
-                )
-                .unwrap();
-                if format == crate::ExportFormat::Avi {
-                    let avi = inspect_avi(&config.output_path);
-                    assert_eq!(avi.packets.len(), 1);
-                    assert_eq!(avi.stream_frames, 1);
-                } else {
-                    assert_fixed_video_grid(&config.output_path, fps, 1);
-                    let input = ffmpeg::format::input(&config.output_path).unwrap();
-                    let video = input.streams().best(ffmpeg::media::Type::Video).unwrap();
-                    let duration = video.duration().rescale(video.time_base(), (1, 1_000_000));
-                    assert!(duration.abs_diff(timing.duration_us().unwrap() as i64) <= 100);
-                }
-            }
+            let mut config = fixture.config.clone();
+            config.output_path = fixture
+                .bundle
+                .parent()
+                .unwrap()
+                .join(format!("partial-{percent}.{}", format.file_extension()));
+            render_bundle_range_with_speed(
+                &fixture.bundle,
+                config.clone(),
+                fixture.metadata.clone(),
+                range,
+                speed,
+                &CancellationToken::default(),
+                |_, _, _, _| {},
+            )
+            .unwrap();
+            assert_fixed_video_grid(&config.output_path, fps, 1);
+            let input = ffmpeg::format::input(&config.output_path).unwrap();
+            let video = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+            let duration = video.duration().rescale(video.time_base(), (1, 1_000_000));
+            assert!(duration.abs_diff(timing.duration_us().unwrap() as i64) <= 100);
         }
     }
 }
@@ -1872,28 +1784,6 @@ fn animation_duration(path: &Path, format: crate::ExportFormat, decoded: f64) ->
             })
             .sum(),
         _ => decoded,
-    }
-}
-
-fn inspect_retimed_output(
-    path: &Path,
-    format: crate::ExportFormat,
-) -> (Vec<Vec<u8>>, u32, u32, f64) {
-    if format == crate::ExportFormat::Avi {
-        // The minimal FFmpeg runtime exports AVI without its demuxer/MPEG4 decoder.
-        // Inspect the native RIFF timeline and payload just as the AVI replay tests do.
-        let avi = inspect_avi(path);
-        assert_eq!(avi.codec, Some(ffmpeg::codec::Id::MPEG4));
-        assert!(!avi.packets.is_empty());
-        assert!(
-            avi.packets
-                .iter()
-                .all(|packet| packet.windows(4).any(|bytes| bytes == [0, 0, 1, 0xB6]))
-        );
-        let duration = f64::from(avi.stream_frames) * f64::from(avi.scale) / f64::from(avi.rate);
-        (Vec::new(), avi.width, avi.height, duration)
-    } else {
-        decode_frames(path)
     }
 }
 
@@ -1929,7 +1819,6 @@ fn clip_preview_reads_normalized_source_times_without_rendering_effects() {
         crate::VideoCodec::H264,
         (32, 24),
         true,
-        false,
         (5, 20),
         false,
     );
@@ -1966,91 +1855,17 @@ fn clip_preview_reads_normalized_source_times_without_rendering_effects() {
     assert!(tracks[1].iter().all(|sample| *sample == 2000));
 }
 
-#[test]
-fn hdr_trim_applies_output_color_policy_and_retains_original_bundle() {
-    let fixture = fixture(
-        crate::ExportFormat::Mp4,
-        crate::VideoCodec::H265,
-        false,
-        false,
-        true,
-    );
-    let source = crate::clip::ClipSource::open(&fixture.bundle, None).unwrap();
-    let path = fixture.bundle.parent().unwrap().join("hdr-trim.mp4");
-    source
-        .export(
-            source.range(15, 30).unwrap(),
-            &path,
-            &CancellationToken::default(),
-            |_| {},
-        )
-        .unwrap();
-    let trimmed = crate::clip::ClipSource::open(&path, Some(fixture.config.clone())).unwrap();
-    assert_eq!(trimmed.hdr, cfg!(feature = "hdr-encoding"));
-    let path2 = fixture.bundle.parent().unwrap().join("hdr-again.mp4");
-    trimmed
-        .export(
-            trimmed.range(3, 10).unwrap(),
-            &path2,
-            &CancellationToken::default(),
-            |_| {},
-        )
-        .unwrap();
-    assert_eq!(
-        crate::clip::ClipSource::open(&path2, Some(fixture.config.clone()))
-            .unwrap()
-            .hdr,
-        cfg!(feature = "hdr-encoding")
-    );
-    assert!(fixture.bundle.exists() && path.exists());
-    for percent in [25, 300] {
-        let path = fixture
-            .bundle
-            .parent()
-            .unwrap()
-            .join(format!("hdr-speed-{percent}.mp4"));
-        let range = source.range(15, 30).unwrap();
-        source
-            .export_with_speed(
-                range,
-                PlaybackSpeed::from_percent(percent).unwrap(),
-                &path,
-                &CancellationToken::default(),
-                |_| {},
-            )
-            .unwrap();
-        let output = crate::clip::ClipSource::open(&path, Some(fixture.config.clone())).unwrap();
-        assert_eq!(output.hdr, cfg!(feature = "hdr-encoding"));
-        assert!(
-            output
-                .duration_us
-                .abs_diff((range.duration_us() * 100).div_ceil(u64::from(percent)))
-                < 2000
-        );
-        assert_fixed_video_grid(
-            &path,
-            fixture.config.fps,
-            PlaybackSpeed::from_percent(percent)
-                .unwrap()
-                .output_frame_count(range.duration_us(), fixture.config.fps)
-                .unwrap(),
-        );
-    }
-}
-
 fn fixture(
     format: crate::ExportFormat,
     codec: crate::VideoCodec,
     odd: bool,
     audio: bool,
-    hdr: bool,
 ) -> Fixture {
     fixture_with_source(
         format,
         codec,
         if odd { (33, 25) } else { (32, 24) },
         audio,
-        hdr,
         (0, 15),
         false,
     )
@@ -2061,19 +1876,10 @@ fn fixture_with_source(
     codec: crate::VideoCodec,
     logical: (u32, u32),
     audio: bool,
-    hdr: bool,
     slots: (u64, u64),
     portrait_change: bool,
 ) -> Fixture {
-    fixture_with_source_timing(
-        format,
-        codec,
-        logical,
-        audio,
-        hdr,
-        (30, slots),
-        portrait_change,
-    )
+    fixture_with_source_timing(format, codec, logical, audio, (30, slots), portrait_change)
 }
 
 fn fixture_with_source_timing(
@@ -2081,7 +1887,6 @@ fn fixture_with_source_timing(
     codec: crate::VideoCodec,
     logical: (u32, u32),
     audio: bool,
-    hdr: bool,
     timing: (u32, (u64, u64)),
     portrait_change: bool,
 ) -> Fixture {
@@ -2131,22 +1936,11 @@ fn fixture_with_source_timing(
     source.width = coded.0;
     source.height = coded.1;
     source.audio.clear();
-    source.codec = if hdr {
-        crate::VideoCodec::H265
-    } else {
-        crate::VideoCodec::H264
-    };
+    source.codec = crate::VideoCodec::H264;
     let source_codec = source.codec;
     let first_ms = slots.0 * 1000 / u64::from(fps);
     let second_ms = slots.1 * 1000 / u64::from(fps);
-    if hdr {
-        assert_eq!((coded, fps, slots), ((32, 24), 30, (0, 15)));
-        std::fs::write(
-            &source_path,
-            include_bytes!("../../tests/fixtures/hdr10-two-frame.mp4"),
-        )
-        .unwrap();
-    } else {
+    {
         let mut encoder = StreamingEncoder::builder(source)
             .recording_source()
             .create()
@@ -2235,8 +2029,6 @@ fn fixture_with_source_timing(
     write_render_metadata(&render, &metadata).unwrap();
     let settings = root.join("settings.bin");
     write_deferred_output_settings(&settings, &config).unwrap();
-    let mouse = root.join("mouse.bin");
-    write_mouse_records(&mouse, &MouseStore::new()).unwrap();
     let index = root.join("index.bin");
     let mut bytes = b"SVIDX\0\0".to_vec();
     for (index, time, duration) in [
@@ -2310,11 +2102,7 @@ fn fixture_with_source_timing(
     };
     let manifest = SessionManifest {
         media: snow_recording_model::media::RecordedMedia::new(
-            if hdr {
-                snow_media::ColorDescription::HDR10
-            } else {
-                snow_media::ColorDescription::SRGB
-            },
+            snow_media::ColorDescription::SRGB,
             snow_media::CursorMode::Separate,
             geometry,
         ),
@@ -2337,11 +2125,6 @@ fn fixture_with_source_timing(
             kind: BundleAssetKind::VideoIndex,
             asset_id: None,
             path: &index,
-        },
-        RecordingBundleAsset {
-            kind: BundleAssetKind::MouseStore,
-            asset_id: None,
-            path: &mouse,
         },
         RecordingBundleAsset {
             kind: BundleAssetKind::InputEvents,
@@ -2494,81 +2277,11 @@ fn decode_frames(path: &Path) -> (Vec<Vec<u8>>, u32, u32, f64) {
     (frames, width, height, duration)
 }
 
-/// AVI is an SDR MPEG4/MP3 output in the existing codec policy. Its write-only
-/// minimal profile omits AVI/MPEG4 decoding; verify its RIFF and VOP structure.
-struct Avi {
-    codec: Option<ffmpeg::codec::Id>,
-    width: u32,
-    height: u32,
-    scale: u32,
-    rate: u32,
-    stream_frames: u32,
-    packets: Vec<Vec<u8>>,
-}
-fn inspect_avi(path: &Path) -> Avi {
-    fn value(bytes: &[u8], offset: usize) -> u32 {
-        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-    }
-    fn visit(mut bytes: &[u8], avi: &mut Avi) {
-        let mut video_stream = false;
-        while bytes.len() >= 8 {
-            let length = value(bytes, 4) as usize;
-            assert!(length <= bytes.len() - 8, "truncated AVI RIFF chunk");
-            let payload = &bytes[8..8 + length];
-            match &bytes[..4] {
-                b"LIST" if payload.len() >= 4 => visit(&payload[4..], avi),
-                b"strh" if payload.len() >= 56 => {
-                    video_stream = &payload[..4] == b"vids";
-                    if video_stream {
-                        avi.scale = value(payload, 20);
-                        avi.rate = value(payload, 24);
-                        avi.stream_frames = value(payload, 32);
-                    }
-                }
-                b"strf" if video_stream && payload.len() >= 40 => {
-                    avi.width = value(payload, 4);
-                    avi.height = value(payload, 8);
-                    avi.codec = Some(match &payload[16..20] {
-                        b"H264" | b"h264" | b"avc1" => ffmpeg::codec::Id::H264,
-                        b"HEVC" | b"hevc" | b"hvc1" => ffmpeg::codec::Id::HEVC,
-                        b"FMP4" => ffmpeg::codec::Id::MPEG4,
-                        tag => panic!("unexpected AVI video codec {tag:?}"),
-                    });
-                }
-                b"00dc" | b"00db" if !payload.is_empty() => avi.packets.push(payload.to_vec()),
-                _ => {}
-            }
-            let next = 8 + length + (length & 1);
-            if next > bytes.len() {
-                assert_eq!(next, bytes.len() + 1);
-                break;
-            }
-            bytes = &bytes[next..];
-        }
-    }
-    let bytes = std::fs::read(path).unwrap();
-    assert_eq!(&bytes[..4], b"RIFF");
-    assert_eq!(&bytes[8..12], b"AVI ");
-    let mut avi = Avi {
-        codec: None,
-        width: 0,
-        height: 0,
-        scale: 0,
-        rate: 0,
-        stream_frames: 0,
-        packets: Vec::new(),
-    };
-    visit(&bytes[12..], &mut avi);
-    assert!(avi.width > 0 && avi.height > 0 && avi.scale > 0 && avi.rate > 0);
-    avi
-}
-
 #[test]
 fn render_cannot_replace_or_remove_its_own_source() {
     let fixture = fixture(
         crate::ExportFormat::Mp4,
         crate::VideoCodec::H264,
-        false,
         false,
         false,
     );
@@ -2596,7 +2309,6 @@ fn replay_validates_input_tail_before_publication() {
     let fixture = fixture(
         crate::ExportFormat::Mp4,
         crate::VideoCodec::H264,
-        false,
         false,
         false,
     );
@@ -2643,7 +2355,6 @@ fn deferred_thread_cap_only_applies_to_the_measured_automatic_domain() {
     let fixture = fixture(
         crate::ExportFormat::Mp4,
         crate::VideoCodec::H264,
-        false,
         false,
         false,
     );
@@ -2694,7 +2405,6 @@ fn deferred_conversion_workers_are_bounded_by_output_and_available_cores() {
         crate::VideoCodec::H264,
         false,
         false,
-        false,
     )
     .config;
     let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
@@ -2706,11 +2416,11 @@ fn deferred_conversion_workers_are_bounded_by_output_and_available_cores() {
         (config.width, config.height, config.fps) = (width, height, fps);
         config.prefer_hardware_h264 = hardware;
         assert_eq!(
-            deferred_conversion_threads(&config, None, false, 10),
+            deferred_conversion_threads(&config, None, 10),
             if cfg!(windows) || apple_silicon { 2 } else { 0 }
         );
         assert_eq!(
-            deferred_conversion_threads(&config, None, false, 12),
+            deferred_conversion_threads(&config, None, 12),
             if cfg!(windows) {
                 4
             } else if apple_silicon {
@@ -2719,8 +2429,7 @@ fn deferred_conversion_workers_are_bounded_by_output_and_available_cores() {
                 0
             }
         );
-        assert_eq!(deferred_conversion_threads(&config, None, false, 4), 0);
-        assert_eq!(deferred_conversion_threads(&config, None, true, 10), 0);
+        assert_eq!(deferred_conversion_threads(&config, None, 4), 0);
     }
     config.fps = 60;
     let windows_threads = cfg!(windows).then_some(4);
@@ -2732,14 +2441,14 @@ fn deferred_conversion_workers_are_bounded_by_output_and_available_cores() {
         0
     };
     assert_eq!(
-        deferred_conversion_threads(&config, windows_threads, false, 10),
+        deferred_conversion_threads(&config, windows_threads, 10),
         expected
     );
     config.format = crate::ExportFormat::Webp;
-    assert_eq!(deferred_conversion_threads(&config, None, false, 10), 0);
+    assert_eq!(deferred_conversion_threads(&config, None, 10), 0);
     config.format = crate::ExportFormat::Mp4;
     (config.width, config.height) = (640, 360);
-    assert_eq!(deferred_conversion_threads(&config, None, false, 10), 0);
+    assert_eq!(deferred_conversion_threads(&config, None, 10), 0);
 }
 
 #[test]
@@ -2769,7 +2478,6 @@ fn threaded_source_decode_preserves_pictures_and_the_index_after_a_seek() {
         crate::VideoCodec::H264,
         (640, 360),
         false,
-        false,
         (0, 15),
         false,
     );
@@ -2782,7 +2490,6 @@ fn threaded_source_decode_preserves_pictures_and_the_index_after_a_seek() {
                 .unwrap()
                 .unwrap(),
             metadata.timeline,
-            false,
             (metadata.coded_width, metadata.coded_height),
             (metadata.render.output_width, metadata.render.output_height),
             &token,
@@ -2816,7 +2523,6 @@ fn exact_composed_pixel_reuse_preserves_cfr_and_decoded_frames() {
         crate::VideoCodec::H264,
         false,
         false,
-        false,
     );
     let mut decoded = Vec::new();
     for reuse in [false, true] {
@@ -2830,20 +2536,22 @@ fn exact_composed_pixel_reuse_preserves_cfr_and_decoded_frames() {
         if reuse {
             encoder.set_frame_reuse(crate::streaming::VideoFrameReuse::ReuseConversion);
         }
-        let mut pixels = vec![0; 32 * 24 * 4];
+        let mut pixels = RasterBuffer::new();
         for pts in 0..31 {
             let color = if pts < 15 {
                 [20, 30, 40, 255]
             } else {
                 [50, 60, 70, 255]
             };
-            pixels.clear();
-            pixels.extend((0..32 * 24).flat_map(|_| color));
+            pixels.resize(32 * 24 * 4, 0);
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&color);
+            }
             // A small late overlay change must invalidate the full-frame reuse.
             if pts >= 25 {
                 pixels[32 * 20 * 4..32 * 20 * 4 + 4].copy_from_slice(&[255, 0, 0, 255]);
             }
-            pixels = encoder.push_owned_rgba_frame_at_pts(pts, pixels).unwrap();
+            pixels = encoder.push_raster_rgba_frame_at_pts(pts, pixels).unwrap();
         }
         let report = encoder.finish_at_duration_ms(1001).unwrap();
         assert_eq!(report.encoded_frames, 31);
@@ -2871,7 +2579,6 @@ fn animation_guard_avoids_scans_until_idle_without_changing_decoded_frames() {
         crate::VideoCodec::H264,
         false,
         false,
-        false,
     );
     let mut metadata = fixture.metadata;
     metadata.render.playback_overlay = PlaybackOverlay::None;
@@ -2896,10 +2603,12 @@ fn animation_guard_avoids_scans_until_idle_without_changing_decoded_frames() {
                 y: 12,
                 button: snow_recording_effects::mouse_hook::ObservedMouseButton::Left,
             });
-        let mut pixels = Vec::new();
+        let mut pixels = RasterBuffer::new();
         for frame in metadata.timeline.iter() {
-            pixels.clear();
-            pixels.extend((0..32 * 24).flat_map(|_| [20, 30, 40, 255]));
+            pixels.resize(32 * 24 * 4, 0);
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[20, 30, 40, 255]);
+            }
             effects.apply_rgba(&mut pixels, frame).unwrap();
             encoder.set_frame_reuse(
                 if guard && reusable_effect_frame(&mut effects, frame.timestamp_ms) {
@@ -2909,7 +2618,7 @@ fn animation_guard_avoids_scans_until_idle_without_changing_decoded_frames() {
                 },
             );
             pixels = encoder
-                .push_owned_rgba_frame_at_pts(frame.pts, pixels)
+                .push_raster_rgba_frame_at_pts(frame.pts, pixels)
                 .unwrap();
         }
         let report = encoder.finish_at_duration_ms(1001).unwrap();
@@ -2928,37 +2637,6 @@ fn animation_guard_avoids_scans_until_idle_without_changing_decoded_frames() {
 }
 
 #[test]
-fn hdr_history_swaps_owned_pixels_and_recaches_after_animation() {
-    let mut pixels = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB48LE, 16, 16);
-    let mut previous = Some(ffmpeg::frame::Video::new(
-        ffmpeg::format::Pixel::RGB48LE,
-        16,
-        16,
-    ));
-    let mut valid = false;
-    pixels.data_mut(0).fill(1);
-    let first_storage = pixels.data(0).as_ptr();
-    cache_rgb48(&mut pixels, &mut previous, &mut valid, true);
-    assert!(valid);
-    assert_eq!(previous.as_ref().unwrap().data(0).as_ptr(), first_storage);
-    assert_eq!(previous.as_ref().unwrap().data(0)[0], 1);
-    pixels.data_mut(0).fill(2);
-    cache_rgb48(&mut pixels, &mut previous, &mut valid, false);
-    assert!(!valid);
-    assert_eq!(previous.as_ref().unwrap().data(0)[0], 1);
-    let next_storage = pixels.data(0).as_ptr();
-    cache_rgb48(&mut pixels, &mut previous, &mut valid, true);
-    assert!(valid);
-    assert_eq!(previous.as_ref().unwrap().data(0).as_ptr(), next_storage);
-    assert_eq!(previous.as_ref().unwrap().data(0)[0], 2);
-    pixels.data_mut(0).fill(2);
-    assert!(equal_rgb48(&pixels, previous.as_ref().unwrap()));
-    pixels.data_mut(0)[6] = 3;
-    assert!(!equal_rgb48(&pixels, previous.as_ref().unwrap()));
-    assert_eq!(previous.as_ref().unwrap().data(0)[6], 2);
-}
-
-#[test]
 fn playback_progress_uses_selected_pixel_height_across_export_dimensions() {
     for (size, bar_height) in [
         ((96, 72), 3),
@@ -2970,7 +2648,6 @@ fn playback_progress_uses_selected_pixel_height_across_export_dimensions() {
             crate::ExportFormat::Apng,
             crate::VideoCodec::H264,
             size,
-            false,
             false,
             (0, 15),
             false,
@@ -3011,7 +2688,7 @@ fn playback_progress_uses_selected_pixel_height_across_export_dimensions() {
 #[test]
 fn h264_and_hevc_replay_draw_final_progress_and_clip_non_grid_stop() {
     for codec in [crate::VideoCodec::H264, crate::VideoCodec::H265] {
-        let fixture = fixture(crate::ExportFormat::Mp4, codec, false, false, false);
+        let fixture = fixture(crate::ExportFormat::Mp4, codec, false, false);
         assert_eq!(
             read_deferred_output_settings(&fixture.bundle)
                 .unwrap()
@@ -3047,7 +2724,6 @@ fn absolute_source_admission_keeps_geometry_and_cursor_changes_on_the_same_slot(
         crate::ExportFormat::Mp4,
         crate::VideoCodec::H264,
         (32, 24),
-        false,
         false,
         (5, 20),
         true,
@@ -3098,7 +2774,6 @@ fn corrupted_source_index_preserves_destination_and_retry_source() {
             crate::VideoCodec::H264,
             false,
             false,
-            false,
         );
         std::fs::write(&fixture.config.output_path, b"previous output").unwrap();
         let footer = read_recording_bundle_footer(&fixture.bundle).unwrap();
@@ -3145,7 +2820,6 @@ fn source_index_cardinality_and_truncation_fail_before_publication() {
         let fixture = fixture(
             crate::ExportFormat::Mp4,
             crate::VideoCodec::H264,
-            false,
             false,
             false,
         );
@@ -3217,44 +2891,13 @@ fn source_index_cardinality_and_truncation_fail_before_publication() {
 }
 
 #[test]
-fn avi_replay_preserves_mpeg4_canvas_frame_grid_and_packet_structure() {
-    if !crate::has_avi_compatibility() {
-        return;
-    }
-    for codec in [crate::VideoCodec::H264, crate::VideoCodec::H265] {
-        let fixture = fixture(crate::ExportFormat::Avi, codec, false, false, false);
-        let result = render_bundle(
-            &fixture.bundle,
-            fixture.config,
-            fixture.metadata,
-            &CancellationToken::default(),
-            |_, _, _, _| {},
-        )
-        .unwrap();
-        // The frozen logical endpoint stays exact; AVI's displayed duration is
-        // quantized by its fixed-rate frame grid.
-        assert_eq!(result.duration_ms, 1001);
-        let avi = inspect_avi(&result.output_path);
-        assert_eq!((avi.width, avi.height, avi.packets.len()), (32, 24, 31));
-        assert_eq!(avi.codec, Some(ffmpeg::codec::Id::MPEG4));
-        assert!(
-            avi.packets
-                .iter()
-                .all(|packet| packet.windows(4).any(|v| v == [0, 0, 1, 0xB6]))
-        );
-        let duration = f64::from(avi.stream_frames) * f64::from(avi.scale) / f64::from(avi.rate);
-        assert!((duration - 31.0 / 30.0).abs() < 0.002);
-    }
-}
-
-#[test]
 fn odd_animated_canvases_restore_crop_and_do_not_loop() {
     for format in [
         crate::ExportFormat::Gif,
         crate::ExportFormat::Apng,
         crate::ExportFormat::Webp,
     ] {
-        let fixture = fixture(format, crate::VideoCodec::H264, true, false, false);
+        let fixture = fixture(format, crate::VideoCodec::H264, true, false);
         render_bundle(
             &fixture.bundle,
             fixture.config.clone(),
@@ -3311,7 +2954,6 @@ fn replay_preserves_separate_track_titles_defaults_and_bounded_audio_extent() {
         crate::VideoCodec::H264,
         false,
         true,
-        false,
     );
     render_bundle(
         &fixture.bundle,
@@ -3342,7 +2984,6 @@ fn deferred_pcm_reads_preserve_seeks_routes_and_zero_padding_across_buffer_bound
         crate::VideoCodec::H264,
         false,
         true,
-        false,
     );
     let footer = read_recording_bundle_footer(&fixture.bundle).unwrap();
     let mut file = std::fs::OpenOptions::new()
@@ -3409,7 +3050,6 @@ fn replay_mixed_and_disabled_audio_route_the_same_raw_source_tracks() {
         crate::VideoCodec::H264,
         false,
         true,
-        false,
     );
     let mut mixed = fixture.config.clone();
     mixed.audio = vec![Default::default()];
@@ -3470,7 +3110,6 @@ fn packed_recording_audio_matches_raw_for_preview_and_trimmed_export() {
         crate::VideoCodec::H264,
         false,
         true,
-        false,
     );
     let footer = read_recording_bundle_footer(&fixture.bundle).unwrap();
     let root = fixture.bundle.parent().unwrap();
@@ -3564,121 +3203,10 @@ fn packed_recording_audio_matches_raw_for_preview_and_trimmed_export() {
 }
 
 #[test]
-fn hdr_tone_map_cache_tracks_source_images_and_keeps_composition_out_of_the_cache() {
-    let fixture = fixture(
-        crate::ExportFormat::Mp4,
-        crate::VideoCodec::H264,
-        false,
-        false,
-        true,
-    );
-    let token = CancellationToken::default();
-    let mut video = SequentialVideoSource::open(
-        &fixture.bundle,
-        fixture.metadata.timeline,
-        true,
-        (32, 24),
-        (32, 24),
-        &token,
-    )
-    .unwrap();
-    assert!(video.tone_mapped.is_empty());
-    let mut previous = Vec::new();
-    for pts in [0, 1, 14, 15, 16, 30] {
-        let changed = video.advance(pts, &token).unwrap();
-        if changed {
-            assert!(!video.tone_mapped_valid);
-        }
-        let mut reference = vec![0; 32 * 24 * 4];
-        let stride = video.converted.stride(0);
-        for (y, row) in reference.chunks_exact_mut(32 * 4).enumerate() {
-            snow_media::color::tone_map_rgb48_row(
-                &video.converted.data(0)[y * stride..y * stride + 32 * 6],
-                row,
-            )
-            .unwrap();
-        }
-        if changed && !previous.is_empty() {
-            assert_ne!(reference, previous);
-        }
-        for _ in 0..2 {
-            let mut output = vec![255; reference.len()];
-            video.copy_rgba(&mut output).unwrap();
-            assert_eq!(output, reference);
-            // Composition is free to overwrite its destination.
-            output.fill(0);
-        }
-        assert!(video.tone_mapped_valid);
-        previous = reference;
-    }
-}
-
-#[test]
-fn hdr_clean_source_replays_with_hdr_color_and_overlay_or_tone_maps_to_animation() {
-    for (format, codec) in [
-        (crate::ExportFormat::Mp4, crate::VideoCodec::H265),
-        (crate::ExportFormat::Avi, crate::VideoCodec::H265),
-        (crate::ExportFormat::Gif, crate::VideoCodec::H264),
-    ] {
-        if format == crate::ExportFormat::Avi && !crate::has_avi_compatibility() {
-            continue;
-        }
-
-        let fixture = fixture(format, codec, false, false, true);
-        render_bundle(
-            &fixture.bundle,
-            fixture.config.clone(),
-            fixture.metadata.clone(),
-            &CancellationToken::default(),
-            |_, _, _, _| {},
-        )
-        .unwrap();
-        if format == crate::ExportFormat::Avi {
-            let avi = inspect_avi(&fixture.config.output_path);
-            assert_eq!((avi.width, avi.height, avi.packets.len()), (32, 24, 31));
-            assert_eq!(avi.codec, Some(ffmpeg::codec::Id::MPEG4));
-            continue;
-        }
-        let input = ffmpeg::format::input(&fixture.config.output_path).unwrap();
-        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
-        let parameters = stream.parameters();
-        if crate::preserves_hdr_output(true, format, codec) {
-            unsafe {
-                assert_eq!(
-                    (*parameters.as_ptr()).color_trc,
-                    ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084
-                );
-                assert_eq!(
-                    (*parameters.as_ptr()).color_primaries,
-                    ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT2020
-                );
-            }
-            let decoder = ffmpeg::codec::context::Context::from_parameters(parameters)
-                .unwrap()
-                .decoder()
-                .video()
-                .unwrap();
-            assert!(matches!(
-                decoder.format(),
-                ffmpeg::format::Pixel::YUV420P10LE | ffmpeg::format::Pixel::P010LE
-            ));
-            drop(input);
-            let (frames, width, height, _) = decode_frames(&fixture.config.output_path);
-            assert_eq!((width, height, frames.len()), (32, 24, 31));
-        } else {
-            drop(input);
-            let (frames, _, _, _) = decode_frames(&fixture.config.output_path);
-            assert!(frames.len() > 1);
-        }
-    }
-}
-
-#[test]
 fn cancel_prepare_and_processing_preserves_source_destination_and_allows_retry() {
     let fixture = fixture(
         crate::ExportFormat::Mp4,
         crate::VideoCodec::H264,
-        false,
         false,
         false,
     );
@@ -3768,7 +3296,6 @@ fn failed_task_retains_owned_error_and_source_for_retry() {
     let fixture = fixture(
         crate::ExportFormat::Mp4,
         crate::VideoCodec::H264,
-        false,
         false,
         false,
     );

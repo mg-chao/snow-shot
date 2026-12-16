@@ -1,4 +1,4 @@
-"""Focused Cargo feature-graph contracts for application and compatibility recording."""
+"""Focused Cargo feature-graph contracts for Snow Shot recording."""
 
 import json
 from pathlib import Path
@@ -25,7 +25,7 @@ class RecordingBuildProfiles(unittest.TestCase):
             'tree', '--manifest-path', manifest, '--locked', '--offline',
             '-p', package, '--target', target, '--edges', 'normal,build',
             '--prefix', 'none', '--format', '{p}|{f}', *features)
-        chain = {'snow-recording-c', 'snow-screen-recorder',
+        chain = {'snow-recording-c', 'snow-recording-model',
                  'snow-recording-runtime', 'snow-recording-export'}
         resolved = {}
         for line in output.splitlines():
@@ -43,8 +43,7 @@ class RecordingBuildProfiles(unittest.TestCase):
         for target in ['x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc',
                        'aarch64-apple-darwin', 'x86_64-apple-darwin']:
             for edition, features in [('Mini', ()),
-                                      ('Full', ('--features',
-                                                'selected-text,language-detection'))]:
+                                      ('Full', ('--features', 'full'))]:
                 with self.subTest(target=target, edition=edition):
                     graph = self.recording_feature_graph(
                         'snow_rust_ffi/Cargo.toml', 'snow-shot-rust-ffi', target, *features)
@@ -52,19 +51,18 @@ class RecordingBuildProfiles(unittest.TestCase):
                         self.assertNotIn('hdr-encoding', active, package)
                         self.assertNotIn('legacy-capture', active, package)
 
-    def test_standalone_hdr_encoding_follows_default_features(self):
-        cases = [('default', (), True),
-                 ('minimal', ('--no-default-features',), False),
-                 ('hdr-only', ('--no-default-features', '--features', 'hdr-encoding'), True)]
-        for target in ['x86_64-pc-windows-msvc', 'aarch64-apple-darwin']:
-            for profile, flags, hdr in cases:
-                with self.subTest(target=target, profile=profile):
-                    graph = self.recording_feature_graph(
-                        'snow-crates/Cargo.toml', 'snow-recording-c', target, *flags)
-                    for package, active in graph.items():
-                        self.assertEqual('hdr-encoding' in active, hdr, package)
-                        if profile == 'hdr-only':
-                            self.assertNotIn('legacy-capture', active, package)
+    def test_recording_crates_have_no_standalone_capture_or_encoder_features(self):
+        manifest = 'snow-crates/Cargo.toml'
+        metadata = json.loads(self.cargo(
+            'metadata', '--manifest-path', manifest, '--locked', '--offline',
+            '--format-version', '1', '--no-deps'))
+        packages = {p['name']: p for p in metadata['packages']}
+        self.assertNotIn('snow-pipeline', packages)
+        self.assertNotIn('snow-screen-recorder', packages)
+        for name, package in packages.items():
+            if name.startswith('snow-recording-'):
+                self.assertNotIn('legacy-capture', package['features'], name)
+                self.assertNotIn('hdr-encoding', package['features'], name)
 
     def test_application_excludes_capture_compatibility_and_retains_recovery(self):
         # Match Cargo tree's host-platform scope below. Unfiltered metadata also
@@ -78,7 +76,7 @@ class RecordingBuildProfiles(unittest.TestCase):
             '--offline', '--format-version', '1', '--filter-platform', host))
         packages = {package['id']: package['name'] for package in metadata['packages']}
         nodes = {packages[node['id']]: node for node in metadata['resolve']['nodes']}
-        for package in ('snow-recording-c', 'snow-screen-recorder', 'snow-recording-runtime'):
+        for package in ('snow-recording-c', 'snow-recording-model', 'snow-recording-runtime'):
             self.assertNotIn('legacy-capture', nodes[package]['features'])
         self.assertNotIn('snow-pipeline', nodes)
         self.assertIn('snow-recording-export', nodes)
@@ -87,22 +85,6 @@ class RecordingBuildProfiles(unittest.TestCase):
         runtime_dependencies = {packages[dependency['pkg']]
                                 for dependency in nodes['snow-recording-runtime']['deps']}
         self.assertIn('ffmpeg-next', runtime_dependencies)
-
-    def compatibility_packages(self, *features):
-        output = self.cargo(
-            'tree', '--manifest-path', 'snow-crates/Cargo.toml', '--locked', '--offline',
-            '-p', 'snow-recording-c', '--edges', 'normal,build', '--prefix', 'none',
-            '--format', '{p}', *features)
-        return {line.split()[0] for line in output.splitlines()}
-
-    def test_standalone_defaults_retain_legacy_capture(self):
-        self.assertIn('snow-pipeline', self.compatibility_packages())
-
-    def test_standalone_can_select_the_application_capture_surface(self):
-        packages = self.compatibility_packages('--no-default-features')
-        self.assertNotIn('snow-pipeline', packages)
-        self.assertIn('snow-recording-export', packages)
-        self.assertIn('snow-recording-model', packages)
 
 
 if __name__ == '__main__':

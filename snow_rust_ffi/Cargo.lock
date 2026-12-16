@@ -1381,14 +1381,14 @@ dependencies = [
 name = "snow-recording-c"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "snow-audio-recorder",
  "snow-capture",
  "snow-macos",
  "snow-media",
  "snow-memory",
  "snow-recording-export",
- "snow-screen-recorder",
+ "snow-recording-model",
+ "snow-recording-runtime",
  "snow-webcam",
 ]
 
@@ -1475,15 +1475,6 @@ dependencies = [
  "thiserror",
  "uuid",
  "windows",
-]
-
-[[package]]
-name = "snow-screen-recorder"
-version = "0.1.0"
-dependencies = [
- "snow-recording-export",
- "snow-recording-model",
- "snow-recording-runtime",
 ]
 
 [[package]]

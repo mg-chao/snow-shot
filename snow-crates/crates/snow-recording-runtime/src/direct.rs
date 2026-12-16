@@ -37,12 +37,11 @@ use snow_recording_model::input::{DesktopPointerSample, PointerViewport};
 use snow_recording_model::{VideoEncodeConfig, VideoEncodingSpeed};
 
 use crate::RecordingState;
-use crate::adapter::video::resolve_capture_target;
 #[cfg(any(feature = "bench-stage-timing", feature = "bench-compositor-timing"))]
 use crate::bench_timing::StageHistogram;
 #[cfg(feature = "bench-pipeline-timing")]
 use crate::bench_timing::{CapturePipelineStats, PipelineTimings};
-use crate::config::{CaptureBackendKind, RecordingRegion, RecordingTarget};
+use crate::config::{CaptureBackendKind, RecordingRegion};
 use crate::error::{Result, ScreenRecorderError};
 #[cfg(feature = "bench-synthetic-input")]
 use crate::keyboard_hook::KeyObservation;
@@ -605,7 +604,6 @@ pub struct DirectRecordingReport {
     pub abandoned_video_frames: u64,
     pub overlay_upload_bytes: u64,
     pub requested_video_encoder: String,
-    pub half_resize: bool,
     pub direct_output: bool,
     pub partial_composition: bool,
     pub restoration_only: bool,
@@ -691,7 +689,7 @@ pub struct DirectRecordingSession {
     #[cfg(feature = "bench-synthetic-input")]
     bench_skip_cursor: bool,
     #[cfg(feature = "bench-synthetic-input")]
-    bench_pixel_paths: (bool, bool),
+    bench_direct_output: bool,
     state: Arc<AtomicU8>,
     runtime: Mutex<Option<RuntimeHandles>>,
     audio_control: AudioControlHandle,
@@ -771,7 +769,7 @@ impl DirectRecordingSession {
             #[cfg(feature = "bench-synthetic-input")]
             bench_skip_cursor: false,
             #[cfg(feature = "bench-synthetic-input")]
-            bench_pixel_paths: (false, false),
+            bench_direct_output: false,
             state: Arc::new(AtomicU8::new(state_to_u8(RecordingState::Created))),
             runtime: Mutex::new(None),
             audio_control,
@@ -883,17 +881,15 @@ impl DirectRecordingSession {
         Ok(())
     }
 
-    /// The historical half-resize flag is retained for benchmark compatibility.
-    /// Filtered recording always uses its pixel-equivalent 2:1 specialization;
-    /// the optional direct-output experiment bypasses overlay restoration.
+    /// The direct-output experiment bypasses overlay restoration.
     #[cfg(feature = "bench-synthetic-input")]
-    pub fn set_bench_pixel_paths(&mut self, half_resize: bool, direct_output: bool) -> Result<()> {
+    pub fn set_bench_direct_output(&mut self, direct_output: bool) -> Result<()> {
         if self.state() != RecordingState::Created {
             return Err(ScreenRecorderError::InvalidConfig(
-                "pixel paths must be selected before startup".into(),
+                "direct output must be selected before startup".into(),
             ));
         }
-        self.bench_pixel_paths = (half_resize, direct_output);
+        self.bench_direct_output = direct_output;
         Ok(())
     }
 
@@ -1172,7 +1168,7 @@ impl DirectRecordingSession {
         #[cfg(not(feature = "bench-synthetic-input"))]
         let automatic_restoration = VALIDATED_RESTORATION_DEFAULT;
         #[cfg(feature = "bench-synthetic-input")]
-        let bench_pixel_paths = self.bench_pixel_paths;
+        let bench_direct_output = self.bench_direct_output;
         let worker = std::thread::Builder::new()
             .name("snow-direct-recording".to_string())
             .spawn(move || {
@@ -1197,8 +1193,7 @@ impl DirectRecordingSession {
                     #[cfg(feature = "bench-synthetic-input")]
                     {
                         compositor.partial = bench_partial;
-                        compositor.half_resize = bench_pixel_paths.0;
-                        compositor.direct_output = bench_pixel_paths.1;
+                        compositor.direct_output = bench_direct_output;
                     }
                     if let Some(style) = render.effects.keyboard.as_ref().filter(|_| {
                         render.effects.show_keyboard
@@ -2425,7 +2420,6 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
         report.partial_composition = compositor.partial;
     }
     report.restoration_only = compositor.restoration_only;
-    report.half_resize = compositor.half_resize;
     report.direct_output = compositor.direct_output;
     report.cursor_attachment_requested = include_cursor;
     report.capture_backend = capture_backend;
@@ -2473,7 +2467,6 @@ fn report_from_encoder(
         encoder_attempts: report.startup.encoder_attempts,
         abandoned_video_frames: report.abandoned_frames,
         overlay_upload_bytes: 0,
-        half_resize: false,
         direct_output: false,
         partial_composition: false,
         restoration_only: false,
@@ -3091,7 +3084,6 @@ struct VisualCompositor {
     partial: bool,
     restoration_only: bool,
     restoration_domain: Option<ResizeFrameDomain>,
-    half_resize: bool,
     direct_output: bool,
     #[cfg(any(test, feature = "bench-synthetic-input"))]
     damage: Damage,
@@ -3130,7 +3122,6 @@ impl VisualCompositor {
             partial: false,
             restoration_only: false,
             restoration_domain: None,
-            half_resize: false,
             direct_output: false,
             #[cfg(any(test, feature = "bench-synthetic-input"))]
             damage: Damage::default(),
@@ -6042,7 +6033,7 @@ mod tests {
         config.enable_system_audio = true;
         let mut encoder = StreamingEncoder::create(config.streaming_config()).unwrap();
         encoder
-            .push_owned_rgba_frame_at_pts(0, vec![128; 4 * 4 * 4])
+            .push_raster_rgba_frame_at_pts(0, vec![128; 4 * 4 * 4].into())
             .unwrap();
         let mut mixer = LiveAudioMixer::new(true, false);
         mixer.insert_samples(

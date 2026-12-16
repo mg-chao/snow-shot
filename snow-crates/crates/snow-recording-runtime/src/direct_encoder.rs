@@ -790,7 +790,7 @@ mod tests {
                     for pts in [0, 1] {
                         owned
                             .encoder
-                            .push_owned_rgba_frame_at_pts(pts, vec![80; 16 * 16 * 4])
+                            .push_raster_rgba_frame_at_pts(pts, vec![80; 16 * 16 * 4].into())
                             .unwrap();
                     }
                     if recover {
@@ -800,7 +800,10 @@ mod tests {
                             .unwrap();
                         owned
                             .encoder
-                            .push_owned_rgba_frame_at_pts(u64::from(fps / 2), vec![90; 16 * 16 * 4])
+                            .push_raster_rgba_frame_at_pts(
+                                u64::from(fps / 2),
+                                vec![90; 16 * 16 * 4].into(),
+                            )
                             .unwrap();
                     }
                     let report = owned
@@ -864,7 +867,7 @@ mod tests {
         .unwrap();
         owned
             .encoder
-            .push_owned_rgba_frame_at_pts(0, vec![80; 16 * 16 * 4])
+            .push_raster_rgba_frame_at_pts(0, vec![80; 16 * 16 * 4].into())
             .unwrap();
         owned.mixer = Some(LiveAudioMixer::new(true, false));
         let error = owned
@@ -961,7 +964,7 @@ mod tests {
         for pts in 0..96 {
             owned
                 .encoder
-                .push_owned_rgba_frame_at_pts(pts, vec![80; 16 * 16 * 4])
+                .push_raster_rgba_frame_at_pts(pts, vec![80; 16 * 16 * 4].into())
                 .unwrap();
         }
         // Inject a failed audio sink: the mixer has data but the encoder has no

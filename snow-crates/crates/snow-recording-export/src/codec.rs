@@ -19,7 +19,6 @@ pub(crate) fn choose_video_codec_id(
             VideoCodec::H265 => ffmpeg::codec::Id::HEVC,
         },
         ExportFormat::M4a => ffmpeg::codec::Id::None,
-        ExportFormat::Avi => ffmpeg::codec::Id::MPEG4,
         ExportFormat::Gif => ffmpeg::codec::Id::GIF,
         ExportFormat::Apng => ffmpeg::codec::Id::APNG,
         // FFmpeg 9's animated libwebp encoder advertises AV_CODEC_ID_WEBP;
@@ -53,18 +52,14 @@ pub(crate) fn choose_video_pixel_format(
             ffmpeg::format::Pixel::RGBA,
         ]
         .as_slice(),
-        ExportFormat::Mp4 | ExportFormat::Avi
-            if matches!(mode, ExportExecutionMode::SoftwareOnly) =>
-        {
-            [
-                ffmpeg::format::Pixel::YUV420P,
-                ffmpeg::format::Pixel::NV12,
-                ffmpeg::format::Pixel::YUV422P,
-                ffmpeg::format::Pixel::RGB24,
-            ]
-            .as_slice()
-        }
-        ExportFormat::Mp4 | ExportFormat::Avi => [
+        ExportFormat::Mp4 if matches!(mode, ExportExecutionMode::SoftwareOnly) => [
+            ffmpeg::format::Pixel::YUV420P,
+            ffmpeg::format::Pixel::NV12,
+            ffmpeg::format::Pixel::YUV422P,
+            ffmpeg::format::Pixel::RGB24,
+        ]
+        .as_slice(),
+        ExportFormat::Mp4 => [
             ffmpeg::format::Pixel::NV12,
             ffmpeg::format::Pixel::YUV420P,
             ffmpeg::format::Pixel::YUV422P,
@@ -95,17 +90,13 @@ pub(crate) fn choose_video_pixel_format(
         ExportFormat::Gif => ffmpeg::format::Pixel::PAL8,
         ExportFormat::Apng => ffmpeg::format::Pixel::RGBA,
         ExportFormat::Webp => ffmpeg::format::Pixel::YUVA420P,
-        ExportFormat::Mp4 | ExportFormat::Avi => ffmpeg::format::Pixel::YUV420P,
+        ExportFormat::Mp4 => ffmpeg::format::Pixel::YUV420P,
     })
 }
 
 pub(crate) fn choose_audio_codec(format: ExportFormat) -> Option<ffmpeg::Codec> {
     match format {
         ExportFormat::Mp4 | ExportFormat::M4a => ffmpeg::encoder::find(ffmpeg::codec::Id::AAC),
-        ExportFormat::Avi => ffmpeg::encoder::find_by_name("libmp3lame")
-            .or_else(|| ffmpeg::encoder::find_by_name("libshine"))
-            .or_else(|| ffmpeg::encoder::find(ffmpeg::codec::Id::MP3))
-            .or_else(|| ffmpeg::encoder::find(ffmpeg::codec::Id::AAC)),
         ExportFormat::Gif | ExportFormat::Apng | ExportFormat::Webp => None,
     }
 }

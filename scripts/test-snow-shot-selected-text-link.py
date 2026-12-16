@@ -97,6 +97,8 @@ target_link_libraries(link_contract PRIVATE snow_selected_text_c snow_language_d
                 native_setup = '''
 add_library(native_closure STATIC native.cpp)
 add_library(objc INTERFACE)
+function(snow_embed_sparkle)
+endfunction()
 function(find_package)
 endfunction()
 function(pkg_check_modules)
@@ -122,7 +124,7 @@ snow_add_rust_bundle_selector(snow_shot_rust_ffi_selector snow_shot_rust_ffi_bun
 function(snow_add_rust_static_library target)
     cmake_parse_arguments(MOCK "STRIP_MSVC_DIRECTIVES"
         "PACKAGE;MANIFEST_DIR;OUTPUT_NAME" "FEATURES" ${{ARGN}})
-    if(NOT "language-detection" IN_LIST MOCK_FEATURES)
+    if(NOT "full" IN_LIST MOCK_FEATURES)
         message(FATAL_ERROR "Full translation requires language detection")
     endif()
     if(target STREQUAL "snow_shot_full_rust_ffi_bundle")

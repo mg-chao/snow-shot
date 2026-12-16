@@ -439,16 +439,7 @@ impl InputStoreReader {
         let mut input = BufReader::with_capacity(64 * 1024, file.take(len));
         let mut magic = [0u8; INPUT_MAGIC.len()];
         input.read_exact(&mut magic)?;
-        if ![
-            INPUT_MAGIC,
-            b"SNOWINPUT\0\x05",
-            b"SNOWINPUT\0\x04",
-            b"SNOWINPUT\0\x03",
-            b"SNOWINPUT\0\x02",
-            b"SNOWINPUT\0\x01",
-        ]
-        .contains(&&magic)
-        {
+        if &magic != INPUT_MAGIC {
             return Err(invalid("unsupported input store format"));
         }
         Ok(Self {
@@ -550,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_input_store_still_reads_output_slot_pointers() {
+    fn input_store_requires_the_current_version() {
         let path = path();
         let mut writer = InputStoreWriter::new(&path).unwrap();
         let event = RecordedInputEvent {
@@ -568,9 +559,7 @@ mod tests {
         for version in 1..=5 {
             bytes[INPUT_MAGIC.len() - 1] = version;
             std::fs::write(&path, &bytes).unwrap();
-            let mut reader = InputStoreReader::open(&path).unwrap();
-            assert_eq!(reader.next_event().unwrap(), Some(event.clone()));
-            assert!(reader.next_event().unwrap().is_none());
+            assert!(InputStoreReader::open(&path).is_err());
         }
         std::fs::remove_file(path).unwrap();
     }
@@ -721,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn scroll_records_roundtrip_and_legacy_input_remains_readable() {
+    fn scroll_records_roundtrip() {
         let path = path();
         let scroll = RecordedInputEvent {
             timestamp_ms: 20,
@@ -742,22 +731,6 @@ mod tests {
             Some(scroll)
         );
         std::fs::remove_file(&path).unwrap();
-        let event = RecordedInputEvent {
-            timestamp_ms: 0,
-            sequence: 0,
-            event: RecordedInput::Reset,
-        };
-        let mut writer = InputStoreWriter::new(&path).unwrap();
-        writer.push(&event).unwrap();
-        writer.finish().unwrap();
-        let mut bytes = std::fs::read(&path).unwrap();
-        bytes[10] = 1;
-        std::fs::write(&path, bytes).unwrap();
-        assert_eq!(
-            InputStoreReader::open(&path).unwrap().next_event().unwrap(),
-            Some(event)
-        );
-        std::fs::remove_file(path).unwrap();
         assert_eq!(
             ScrollDirection::from_delta(0.001),
             Some(ScrollDirection::Up)

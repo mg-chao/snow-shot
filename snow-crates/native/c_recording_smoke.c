@@ -1,34 +1,43 @@
 #include "snow_recording_macos.h"
 #include "snow_recording.h"
+#include <stddef.h>
 #define REQUIRE(condition)                                                                         \
     do {                                                                                           \
         if (!(condition))                                                                          \
             return __LINE__;                                                                       \
     } while (0)
-#include <stddef.h>
+
 int main(void) {
-    REQUIRE(snow_recording_macos_create(NULL, NULL) == SNOW_MAC_RECORDING_INVALID_ARGUMENT);
-    REQUIRE(snow_recording_macos_pause(NULL, 0) == SNOW_MAC_RECORDING_INVALID_ARGUMENT);
-    REQUIRE(snow_recording_macos_enumerate_inputs(NULL, NULL) ==
-            SNOW_MAC_RECORDING_INVALID_ARGUMENT);
-    REQUIRE(snow_recording_macos_microphone_permission_request(NULL, NULL) ==
-            SNOW_MAC_RECORDING_INVALID_ARGUMENT);
-    SnowMacRecordingCancellation* cancellation = snow_recording_macos_cancellation_create();
-    REQUIRE(cancellation != NULL);
-    SnowMacRecordingConfig config = {0};
+    snow_recording_macos_set_microphone_diagnostic_callback(NULL);
+    SnowCaptureDirectRecordingConfig config = {0};
+    config.version = SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION;
     config.struct_size = sizeof(config);
-    config.cancellation = cancellation;
-    config.fps = 30;
-    config.highlight_radius = 41;
-    config.output_width = 64;
-    config.output_height = 64;
-    config.output_path = "/nonexistent/canceled-recording.mp4";
-    snow_recording_macos_cancellation_cancel(cancellation);
-    SnowMacRecording* recording = NULL;
-    REQUIRE(snow_recording_macos_create(&config, &recording) == SNOW_MAC_RECORDING_CANCELED);
-    REQUIRE(recording == NULL);
-    snow_recording_macos_cancellation_release(cancellation);
-    snow_recording_macos_destroy(NULL);
-    REQUIRE(snow_recording_last_error_message() != NULL);
+    config.output_file_utf8 = "capture.mp4";
+    config.width = 640;
+    config.height = 480;
+    config.capture_fps = 30;
+    config.output_fps = 30;
+    config.keyboard_size = 64;
+    config.mouse_highlight_radius = 41;
+    config.mouse_trail_duration_ms = 500;
+
+    SnowRecordingSession* session = NULL;
+    --config.version;
+    REQUIRE(snow_recording_session_create_direct(&config, &session) ==
+            SNOW_RECORDING_RESULT_INVALID_ARGUMENT);
+    REQUIRE(session == NULL);
+    ++config.version;
+    REQUIRE(snow_recording_session_create_direct(&config, &session) == SNOW_RECORDING_RESULT_OK);
+    SnowRecordingState state;
+    REQUIRE(snow_recording_session_state(session, &state));
+    REQUIRE(state == SNOW_RECORDING_STATE_CREATED);
+    snow_recording_session_destroy(session);
+
+    SnowRecordingDeferredOptions options = {0};
+    options.version = SNOW_RECORDING_DEFERRED_OPTIONS_VERSION;
+    options.struct_size = sizeof(options);
+    REQUIRE(snow_recording_session_create_deferred(&config, &options, &session) ==
+            SNOW_RECORDING_RESULT_OK);
+    snow_recording_session_destroy(session);
     return 0;
 }

@@ -2,31 +2,20 @@
 //! including while VideoToolbox asynchronously retains a submitted frame.
 use crate::error::{RecordingExportError, Result};
 use ffmpeg_next as ffmpeg;
-use snow_media::{PixelFormat, macos::PixelBuffer};
+use snow_media::macos::PixelBuffer;
 
-pub(crate) fn configure(encoder: &mut ffmpeg::codec::encoder::video::Video, format: PixelFormat) {
-    let pixel = if cfg!(feature = "hdr-encoding") && format == PixelFormat::P010 {
-        crate::hdr::context(encoder, ffmpeg::color::TransferCharacteristic::SMPTE2084);
-        ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_P010LE
-    } else {
-        crate::hdr::srgb_video_context(encoder);
-        ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_NV12
-    };
-    unsafe { (*encoder.as_mut_ptr()).sw_pix_fmt = pixel };
+pub(crate) fn configure(encoder: &mut ffmpeg::codec::encoder::video::Video) {
+    crate::color::srgb_video_context(encoder);
+    unsafe { (*encoder.as_mut_ptr()).sw_pix_fmt = ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_NV12 };
 }
 
 /// Only completed, encoder-ready YUV surfaces cross the FFmpeg boundary.
 pub(crate) fn frame(image: PixelBuffer) -> Result<ffmpeg::frame::Video> {
-    let hdr = match image.format() {
-        PixelFormat::Nv12 if image.is_srgb_nv12() => false,
-        #[cfg(feature = "hdr-encoding")]
-        PixelFormat::P010 if image.color() == snow_media::ColorDescription::HDR10 => true,
-        _ => {
-            return Err(RecordingExportError::InvalidConfig(
-                "expected left-sited sRGB NV12 or BT.2020/PQ P010 video".into(),
-            ));
-        }
-    };
+    if !image.is_srgb_nv12() {
+        return Err(RecordingExportError::InvalidConfig(
+            "expected left-sited sRGB NV12 video".into(),
+        ));
+    }
     let size = image.size();
     unsafe extern "C" fn release(opaque: *mut std::ffi::c_void, _data: *mut u8) {
         unsafe {
@@ -56,11 +45,7 @@ pub(crate) fn frame(image: PixelBuffer) -> Result<ffmpeg::frame::Video> {
         (*raw).height = size.height as i32;
         (*raw).data[3] = native;
         (*raw).buf[0] = buffer;
-        if hdr {
-            crate::hdr::frame(&mut frame, true);
-        } else {
-            crate::hdr::srgb_video_frame(&mut frame);
-        }
+        crate::color::srgb_video_frame(&mut frame);
         Ok(frame)
     }
 }

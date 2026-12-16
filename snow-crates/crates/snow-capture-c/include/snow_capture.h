@@ -10,8 +10,6 @@ extern "C" {
 typedef struct SnowCaptureDesktopSessionImpl SnowCaptureDesktopSession;
 typedef struct SnowCaptureDesktopLayoutImpl SnowCaptureDesktopLayout;
 typedef struct SnowCaptureRegionSessionImpl SnowCaptureRegionSession;
-typedef struct SnowCaptureWindowSessionImpl SnowCaptureWindowSession;
-typedef struct SnowCaptureMonitorSessionImpl SnowCaptureMonitorSession;
 typedef struct SnowCaptureFrameLeaseImpl SnowCaptureFrameLease;
 typedef struct SnowCaptureCancellationTokenImpl SnowCaptureCancellationToken;
 typedef struct SnowCaptureScreenshotResultImpl SnowCaptureScreenshotResult;
@@ -211,25 +209,6 @@ uint8_t
 snow_capture_screenshot_result_focused_window_geometry(const SnowCaptureScreenshotResult* result,
                                                        SnowCaptureFrameGeometry* geometry);
 
-/* A single monitor identified by its native device name (for example \\.\DISPLAY1).
- * Uses DXGI, WGC, then GDI on eligible failures, independently of desktop sessions. */
-typedef struct SnowCaptureMonitorSessionConfig {
-    const char* device_name_utf8;
-    size_t capture_retry_count;
-    uint8_t pixel_format;
-    uint8_t reserved[31];
-    SnowCaptureExclusions exclusions;
-} SnowCaptureMonitorSessionConfig;
-
-SnowCaptureMonitorSession*
-snow_capture_monitor_session_create(const SnowCaptureMonitorSessionConfig* config);
-void snow_capture_monitor_session_destroy(SnowCaptureMonitorSession* session);
-uint8_t snow_capture_monitor_session_capture(SnowCaptureMonitorSession* session,
-                                             SnowCaptureFrameInfo* out_info);
-/* Retained pixels survive the next capture and session destruction. */
-SnowCaptureFrameLease*
-snow_capture_monitor_session_frame_retain(const SnowCaptureMonitorSession* session);
-
 typedef struct SnowCaptureRegionSessionConfig {
     int32_t x;
     int32_t y;
@@ -369,18 +348,6 @@ typedef struct SnowCaptureStreamStats {
     uint32_t buffer_fill;
     uint64_t capture_latency_ns;
 } SnowCaptureStreamStats;
-
-/* A native top-level window capture backed by Windows Graphics Capture when
- * the platform supports it. The returned pixel pointer remains valid until
- * the next capture, explicit frame release, or destroy. */
-typedef struct SnowCaptureWindowSessionConfig {
-    intptr_t hwnd;
-    size_t capture_retry_count;
-    uint8_t wgc_update_mode;
-    uint8_t capture_backend;
-    uint8_t pixel_format;
-    uint8_t reserved[29];
-} SnowCaptureWindowSessionConfig;
 
 #define SNOW_CAPTURE_WINDOW_FRAME_INFO_VERSION 1u
 
@@ -534,19 +501,6 @@ uint8_t snow_capture_stream_frame_info(const SnowCaptureStreamFrame* frame,
 void snow_capture_stream_frame_release(SnowCaptureStreamFrame* frame);
 uint8_t snow_capture_stream_stats(const SnowCaptureStream* stream,
                                   SnowCaptureStreamStats* out_stats);
-
-SnowCaptureWindowSession*
-snow_capture_window_session_create(const SnowCaptureWindowSessionConfig* config);
-void snow_capture_window_session_destroy(SnowCaptureWindowSession* session);
-uint8_t snow_capture_window_session_prepare(SnowCaptureWindowSession* session);
-uint8_t snow_capture_window_session_capture(SnowCaptureWindowSession* session,
-                                            SnowCaptureWindowFrameInfo* out_info);
-SnowCaptureFrameLease*
-snow_capture_window_session_frame_retain(const SnowCaptureWindowSession* session);
-/* Clears the session-owned frame and restores the prepared state. Retained
- * frame leases remain valid; pointers obtained from frame-info calls are
- * invalid after this function returns. */
-uint8_t snow_capture_window_session_release_frame(SnowCaptureWindowSession* session);
 
 void snow_capture_frame_lease_release(SnowCaptureFrameLease* lease);
 
