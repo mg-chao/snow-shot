@@ -133,6 +133,8 @@ class RecordingEffectSettingsScrollArea final : public QScrollArea {
 
 // Match the color picker triggers in the selection-area editor.
 constexpr int kRecordingSettingsColorPickerWidth = 154;
+constexpr int kMouseEffectsFrameRateMinimum = 30;
+constexpr int kMouseEffectsFrameRateMaximum = 120;
 [[maybe_unused]] constexpr const char* kScreenshotToolPaletteTranslations[] = {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Print"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Pin window to screen"),
@@ -152,6 +154,9 @@ constexpr int kRecordingSettingsColorPickerWidth = 154;
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Emboss"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brightness"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Smart erase"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid fill"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid fill color"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid fill color %1"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mosaic intensity"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust mosaic intensity"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Opacity"),
@@ -334,6 +339,12 @@ bool hasSelectedCanvasElements(const SnowCanvasStyleToolbarState& state) {
            state.source == SnowCanvasStyleToolbarSource::SelectedPenFilter ||
            state.source == SnowCanvasStyleToolbarSource::SelectedText ||
            state.source == SnowCanvasStyleToolbarSource::SelectedSerialNumber;
+}
+
+QVariant mosaicTypeValue(const SnowCanvasFilterStyle& style) {
+    if (style.solidFill)
+        return kSolidFillMosaicValue;
+    return static_cast<int>(style.type);
 }
 
 bool filterTypeSupportsIntensity(SnowCanvasFilterType type) {
@@ -1239,7 +1250,7 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
 }
 
 ScreenshotToolPalette::~ScreenshotToolPalette() {
-    cancelNumericSliderEdits();
+    cancelStylePreviews();
     finishScrollingSelectionMove();
     m_destroying = true;
     m_styleControls->closeWatermarkTextEditor(false);
@@ -1476,7 +1487,12 @@ void ScreenshotToolPalette::setStylePreviewHandlers(
     m_cancelStylePreview = std::move(cancel);
 }
 
-void ScreenshotToolPalette::cancelNumericSliderEdits() {
+void ScreenshotToolPalette::cancelStylePreviews() {
+    if (auto picker = std::exchange(m_filterColorPreviewPicker, {})) {
+        picker->closePopupWithoutCommit();
+        if (m_cancelStylePreview)
+            m_cancelStylePreview();
+    }
     cancelScreenshotToolPaletteNumericSliders(this);
 }
 
@@ -1575,16 +1591,20 @@ void ScreenshotToolPalette::rememberStyleEdit(const SnowCanvasStyleEdit& edit) {
     m_styleControls->rememberStyleEdit(edit);
 }
 
-void ScreenshotToolPalette::notifyFilterStyleChanged(const SnowCanvasFilterStyle& style,
-                                                     quint32 properties) {
+SnowCanvasFilterEdit ScreenshotToolPalette::filterStyleEdit(const SnowCanvasFilterStyle& style,
+                                                            quint32 properties) const {
     const auto source = m_styleControls->styleState().filterStyleSource;
     const bool pen = source == SnowCanvasStyleToolbarSource::SelectedPenFilter ||
                      source == SnowCanvasStyleToolbarSource::DefaultPenFilter ||
                      (!source.has_value() && m_activeTool == Tool::BrushFilter);
     const bool bothFamilies = (m_styleControls->styleState().filterStyleMixed &
                                SnowCanvasFilterStyleMixedContainsBothFamilies) != 0;
-    if (!submitStyleEdit(SnowCanvasFilterEdit{style, properties, pen, bothFamilies}))
-        return;
+    return {style, properties, pen, bothFamilies};
+}
+
+void ScreenshotToolPalette::notifyFilterStyleChanged(const SnowCanvasFilterStyle& style,
+                                                     quint32 properties) {
+    static_cast<void>(submitStyleEdit(filterStyleEdit(style, properties)));
 }
 
 SnowCanvasStyleDefaults ScreenshotToolPalette::creationStyleDefaults() const {
@@ -2553,6 +2573,19 @@ int ScreenshotToolPalette::recordingMouseTrailDurationMs() const {
     return m_recordingMouseTrailDurationMs;
 }
 
+void ScreenshotToolPalette::setRecordingMouseEffectsFrameRate(int fps) {
+    m_recordingMouseEffectsFrameRate =
+        std::clamp(fps, kMouseEffectsFrameRateMinimum, kMouseEffectsFrameRateMaximum);
+    if (m_recordMouseEffectsFrameRateInput) {
+        const QSignalBlocker blocker(m_recordMouseEffectsFrameRateInput);
+        m_recordMouseEffectsFrameRateInput->setValue(m_recordingMouseEffectsFrameRate);
+    }
+}
+
+int ScreenshotToolPalette::recordingMouseEffectsFrameRate() const {
+    return m_recordingMouseEffectsFrameRate;
+}
+
 void ScreenshotToolPalette::setRecordingStartDelaySeconds(int seconds) {
     seconds = std::clamp(seconds, 0, 10);
     m_recordingStartDelaySeconds = seconds;
@@ -2655,6 +2688,16 @@ void ScreenshotToolPalette::setRecordingWebcamSize(int size) {
 }
 int ScreenshotToolPalette::recordingWebcamSize() const {
     return m_recordingWebcamSize;
+}
+void ScreenshotToolPalette::setRecordingWebcamFrameRate(int fps) {
+    m_recordingWebcamFrameRate = std::clamp(fps, 1, 30);
+    if (m_recordWebcamFrameRateInput) {
+        const QSignalBlocker blocker(m_recordWebcamFrameRateInput);
+        m_recordWebcamFrameRateInput->setValue(m_recordingWebcamFrameRate);
+    }
+}
+int ScreenshotToolPalette::recordingWebcamFrameRate() const {
+    return m_recordingWebcamFrameRate;
 }
 void ScreenshotToolPalette::setRecordingWebcamShape(const QString& shape) {
     m_recordingWebcamShape = shape == QStringLiteral("circle") ? shape : QStringLiteral("square");
@@ -3564,8 +3607,14 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
         const bool sourceChanged = m_styleControls->styleState().filterStyleSource != state.source;
         const quint32 mixedChanged =
             m_styleControls->styleState().filterStyleMixed ^ state.filterStyleMixed;
-        const bool typeChanged = sourceChanged || currentStyle.type != state.filterStyle.type ||
-                                 (mixedChanged & SnowCanvasFilterStylePropertyType) != 0;
+        const bool typeChanged =
+            sourceChanged || mosaicTypeValue(currentStyle) != mosaicTypeValue(state.filterStyle) ||
+            (mixedChanged &
+             (SnowCanvasFilterStylePropertyType | SnowCanvasFilterStyleMixedContainsSolidFill |
+              SnowCanvasFilterStyleMixedContainsSmartErase)) != 0;
+        const bool colorChanged = sourceChanged ||
+                                  currentStyle.solidFillColor != state.filterStyle.solidFillColor ||
+                                  (mixedChanged & SnowCanvasFilterStylePropertyColor) != 0;
         const bool strengthChanged =
             sourceChanged ||
             !snowCanvasExactDoubleEqual(currentStyle.strength, state.filterStyle.strength) ||
@@ -3579,15 +3628,8 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
             !snowCanvasExactDoubleEqual(currentStyle.strokeWidth, state.filterStyle.strokeWidth) ||
             (mixedChanged & SnowCanvasFilterStylePropertyStrokeWidth) != 0;
         const bool mixedType = (state.filterStyleMixed & SnowCanvasFilterStylePropertyType) != 0;
-        if (intensitySlider != nullptr) {
-            intensitySlider->setEnabled(
-                (state.filterStyleMixed & SnowCanvasFilterStyleMixedContainsSmartErase) == 0 &&
-                (mixedType || filterTypeSupportsIntensity(state.filterStyle.type)));
-        }
-        FilterEditor& editor = activeFilterEditor;
-        updateFilterIntensityIcon(editor);
-        if (!typeChanged && !strengthChanged && !opacityChanged && !strokeWidthChanged &&
-            m_activeStyleTool == filterTool) {
+        if (!typeChanged && !colorChanged && !strengthChanged && !opacityChanged &&
+            !strokeWidthChanged && m_activeStyleTool == filterTool) {
 #if defined(SNOW_SHOT_TEST_HOOKS)
             ++m_styleStateNoopCount;
 #endif
@@ -3603,12 +3645,18 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
         }
         if (state.source == SnowCanvasStyleToolbarSource::DefaultPenFilter ||
             state.source == SnowCanvasStyleToolbarSource::DefaultRectangleFilter) {
+            m_styleControls->styleState().creationRectangleFilterStyle.solidFillColor =
+                state.filterStyle.solidFillColor;
+            m_styleControls->styleState().creationBrushFilterStyle.solidFillColor =
+                state.filterStyle.solidFillColor;
             m_styleControls->styleState().creationRectangleFilterStyle.strength =
                 state.filterStyle.strength;
             m_styleControls->styleState().creationBrushFilterStyle.strength =
                 state.filterStyle.strength;
         }
         m_styleControls->styleState().filterStyleMixed = state.filterStyleMixed;
+        if (typeChanged || colorChanged)
+            updateFilterValueEditor(activeFilterEditor);
         if ((state.source == SnowCanvasStyleToolbarSource::SelectedRectangleFilter ||
              state.source == SnowCanvasStyleToolbarSource::SelectedPenFilter) &&
             m_activeTool == Tool::Select && opacityChanged) {
@@ -3625,7 +3673,7 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
             if (mixedType) {
                 typeSelect->setCurrentIndex(-1);
             } else {
-                typeSelect->setCurrentData(static_cast<int>(state.filterStyle.type),
+                typeSelect->setCurrentData(mosaicTypeValue(state.filterStyle),
                                            adqt::widgets::AdSelect::DefaultValueRole);
             }
         }
@@ -3656,7 +3704,7 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
         }
         const bool styleControlsChanged = setStyleControlsActive(filterTool);
         const bool reconciled = finishStyleControlsActivation(filterTool);
-        if (styleControlsChanged || reconciled) {
+        if (styleControlsChanged || reconciled || typeChanged) {
             updateToolbarGeometry();
             update();
             emit visibleContentChanged();
@@ -7411,7 +7459,7 @@ void ScreenshotToolPalette::refreshFilterEditorState(FilterEditor& editor) {
         if (mixedType) {
             editor.typeSelect->setCurrentIndex(-1);
         } else {
-            editor.typeSelect->setCurrentData(static_cast<int>(style.type),
+            editor.typeSelect->setCurrentData(mosaicTypeValue(style),
                                               adqt::widgets::AdSelect::DefaultValueRole);
         }
     }
@@ -7422,11 +7470,29 @@ void ScreenshotToolPalette::refreshFilterEditorState(FilterEditor& editor) {
             QStringLiteral("%1%").arg(editor.intensitySlider->value()));
         editor.intensitySlider->setProperty("mixed",
                                             (mixed & SnowCanvasFilterStylePropertyStrength) != 0);
-        editor.intensitySlider->setEnabled((mixed & SnowCanvasFilterStyleMixedContainsSmartErase) ==
-                                               0 &&
-                                           (mixedType || filterTypeSupportsIntensity(style.type)));
     }
+    updateFilterValueEditor(editor);
+}
+
+void ScreenshotToolPalette::updateFilterValueEditor(FilterEditor& editor) {
+    if (!editor.colorEditor || !editor.intensitySlider)
+        return;
+    const auto& style = filterStyleForEditor(editor);
+    const quint32 mixed = m_styleControls->styleState().filterStyleMixed;
+    const bool mixedType = (mixed & SnowCanvasFilterStylePropertyType) != 0;
+    const bool solid = !mixedType && style.solidFill;
+    editor.intensitySlider->parentWidget()->setVisible(!solid);
+    editor.intensitySlider->setEnabled(!solid &&
+                                       (mixed & (SnowCanvasFilterStyleMixedContainsSmartErase |
+                                                 SnowCanvasFilterStyleMixedContainsSolidFill)) ==
+                                           0 &&
+                                       (mixedType || filterTypeSupportsIntensity(style.type)));
+    editor.colorEditor->rootWidget()->setVisible(solid);
+    if (solid && !editor.colorEditor->isInteracting())
+        editor.colorEditor->update(style.solidFillColor,
+                                   (mixed & SnowCanvasFilterStylePropertyColor) != 0);
     updateFilterIntensityIcon(editor);
+    applyCumulativeStyleLayoutMetrics(editor.controls);
 }
 
 QWidget* ScreenshotToolPalette::createStyleModeSelector(
@@ -7468,15 +7534,57 @@ ScreenshotToolPalette::FilterEditor& ScreenshotToolPalette::filterEditorForTool(
 void ScreenshotToolPalette::createFilterEditor(Tool tool,
                                                const ScreenshotToolPaletteStyleFamilyHost& host) {
     ScreenshotToolPaletteFilterCallbacks callbacks;
-    callbacks.setType = [this, tool](int typeValue) {
+    callbacks.setType = [this, tool](std::optional<SnowCanvasFilterType> effect) {
         FilterEditor& target = filterEditorForTool(tool);
         SnowCanvasFilterStyle& style = filterStyleForEditor(target);
-        style.type = static_cast<SnowCanvasFilterType>(typeValue);
-        if (target.intensitySlider != nullptr) {
-            target.intensitySlider->setEnabled(filterTypeSupportsIntensity(style.type));
+        auto& state = m_styleControls->styleState();
+        const bool wasSolid =
+            style.solidFill && !(state.filterStyleMixed & SnowCanvasFilterStylePropertyType);
+        style.solidFill = !effect.has_value();
+        style.type = effect.value_or(SnowCanvasFilterType::Mosaic);
+        if (style.solidFill)
+            style.solidFillColor = state.creationRectangleFilterStyle.solidFillColor;
+        state.filterStyleMixed &=
+            ~(SnowCanvasFilterStylePropertyType | SnowCanvasFilterStyleMixedContainsSolidFill |
+              SnowCanvasFilterStyleMixedContainsSmartErase);
+        updateFilterValueEditor(target);
+        if (wasSolid != style.solidFill) {
+            updateStyleToolbarGeometryOnly();
+            emit visibleContentChanged();
         }
-        updateFilterIntensityIcon(target);
         notifyFilterStyleChanged(style, SnowCanvasFilterStylePropertyType);
+    };
+    callbacks.previewColor = [this, tool](const QColor& color) {
+        const auto& state = m_styleControls->styleState();
+        if (!color.isValid() || !m_stylePreviewHandler ||
+            (state.filterStyleMixed & SnowCanvasFilterStylePropertyType) ||
+            (state.filterStyleSource != SnowCanvasStyleToolbarSource::SelectedPenFilter &&
+             state.filterStyleSource != SnowCanvasStyleToolbarSource::SelectedRectangleFilter))
+            return;
+        FilterEditor& target = filterEditorForTool(tool);
+        auto style = filterStyleForEditor(target);
+        if (!style.solidFill)
+            return;
+        style.solidFillColor = color;
+        m_filterColorPreviewPicker = target.colorEditor->picker();
+        m_stylePreviewHandler(filterStyleEdit(style, SnowCanvasFilterStylePropertyColor));
+    };
+    callbacks.setColor = [this, tool](const QColor& color) {
+        if (std::exchange(m_filterColorPreviewPicker, {}) && m_finishStylePreview &&
+            !m_finishStylePreview())
+            return;
+        FilterEditor& target = filterEditorForTool(tool);
+        auto& state = m_styleControls->styleState();
+        auto& style = filterStyleForEditor(target);
+        if (!color.isValid() || !style.solidFill ||
+            (state.filterStyleMixed & SnowCanvasFilterStylePropertyType) ||
+            (color == style.solidFillColor &&
+             !(state.filterStyleMixed & SnowCanvasFilterStylePropertyColor)))
+            return;
+        state.filterStyleMixed &= ~SnowCanvasFilterStylePropertyColor;
+        state.rectangleFilterStyle.solidFillColor = state.brushFilterStyle.solidFillColor = color;
+        target.colorEditor->update(color, false);
+        notifyFilterStyleChanged(style, SnowCanvasFilterStylePropertyColor);
     };
     callbacks.setStrength = [this](double strength) { setFilterStrength(strength); };
     const auto setBrushFilterWidth = [this, tool](double width) {
@@ -7509,6 +7617,19 @@ void ScreenshotToolPalette::createFilterEditor(Tool tool,
                 }
                 if (tool == Tool::AutoFilter && m_autoFilterAvailable)
                     emit autoFilterCategoryRequested(key);
+            });
+    editor.colorEditor = familyResult.colorEditor;
+    auto* picker = editor.colorEditor->picker();
+    connect(picker, &adqt::widgets::AdColorPicker::popupVisibleChanged, editor.controls,
+            [this, tool, picker](bool visible) {
+                if (visible)
+                    return;
+                if (m_filterColorPreviewPicker == picker) {
+                    m_filterColorPreviewPicker.clear();
+                    if (m_cancelStylePreview)
+                        m_cancelStylePreview();
+                }
+                updateFilterValueEditor(filterEditorForTool(tool));
             });
     editor.intensityIcon = familyResult.intensityIcon;
     editor.intensitySlider = familyResult.intensitySlider;
@@ -8064,8 +8185,10 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                 m_recordSettingsModal = nullptr;
                 m_recordSettingsForm = nullptr;
                 m_recordTrailDurationInput = nullptr;
+                m_recordMouseEffectsFrameRateInput = nullptr;
                 m_recordKeyboardSizeInput = nullptr;
                 m_recordWebcamSizeInput = nullptr;
+                m_recordWebcamFrameRateInput = nullptr;
                 m_recordKeyboardBackgroundPicker = nullptr;
                 m_recordKeyboardForegroundPicker = nullptr;
                 // finalizeClose() still inspects the modal after emitting finished,
@@ -8108,6 +8231,16 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                 setRecordingWebcamSize(qRound(value));
                 if (previous != m_recordingWebcamSize)
                     emit recordingWebcamSizeChanged(m_recordingWebcamSize);
+            });
+    m_recordWebcamFrameRateInput =
+        addNumber(QStringLiteral("screenRecordingWebcamFrameRate"), tr("Webcam frame rate"),
+                  QStringLiteral("webcamFrameRate"), 1, 30, 1, m_recordingWebcamFrameRate);
+    connect(m_recordWebcamFrameRateInput, &adqt::widgets::AdInputNumber::valueChanged, this,
+            [this](double value) {
+                const int previous = m_recordingWebcamFrameRate;
+                setRecordingWebcamFrameRate(qRound(value));
+                if (previous != m_recordingWebcamFrameRate)
+                    emit recordingWebcamFrameRateChanged(m_recordingWebcamFrameRate);
             });
     m_recordKeyboardSizeInput =
         addNumber(QStringLiteral("screenRecordingKeyboardSize"), tr("Keyboard size"),
@@ -8160,6 +8293,17 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                     emit recordingMouseHighlightRadiusChanged(m_recordingMouseHighlightRadius);
                 }
             });
+    m_recordMouseEffectsFrameRateInput = addNumber(
+        QStringLiteral("screenRecordingMouseEffectsFrameRate"), tr("Mouse effects frame rate"),
+        QStringLiteral("mouseEffectsFrameRate"), kMouseEffectsFrameRateMinimum,
+        kMouseEffectsFrameRateMaximum, 1, m_recordingMouseEffectsFrameRate);
+    connect(m_recordMouseEffectsFrameRateInput, &adqt::widgets::AdInputNumber::valueChanged, this,
+            [this](double value) {
+                const int previous = m_recordingMouseEffectsFrameRate;
+                setRecordingMouseEffectsFrameRate(qRound(value));
+                if (previous != m_recordingMouseEffectsFrameRate)
+                    emit recordingMouseEffectsFrameRateChanged(m_recordingMouseEffectsFrameRate);
+            });
     m_recordHighlightSwatch = new QLabel(form);
     m_recordHighlightSwatch->setObjectName(QStringLiteral("screenRecordingMouseHighlightSwatch"));
     m_recordHighlightSwatch->setAccessibleName(tr("Mouse highlight preview"));
@@ -8205,12 +8349,14 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
     };
     place(QStringLiteral("duration"), 0, 0);
     place(QStringLiteral("webcamSize"), 1, 0);
+    place(QStringLiteral("webcamFrameRate"), 1, 1);
     place(QStringLiteral("keyboardSize"), 2, 0);
     place(QStringLiteral("background"), 2, 1);
     place(QStringLiteral("foreground"), 3, 0);
     place(QStringLiteral("highlightColor"), 4, 0);
     place(QStringLiteral("highlightRadius"), 4, 1);
-    place(QStringLiteral("highlightPreview"), 5, 0);
+    place(QStringLiteral("mouseEffectsFrameRate"), 5, 0);
+    place(QStringLiteral("highlightPreview"), 5, 1);
     place(QStringLiteral("progressBarSize"), 6, 0);
     place(QStringLiteral("progressBarColor"), 6, 1);
     static_cast<QVBoxLayout*>(form->layout())->addLayout(grid);
@@ -8265,6 +8411,17 @@ void ScreenshotToolPalette::refreshRecordingEffectSettingsModalText() {
     m_recordHighlightRadiusInput->setSuffixText(tr("px"));
     m_recordSettingsForm->field(QStringLiteral("highlightRadius"))
         ->setLabel(tr("Mouse highlight radius"));
+    const auto mouseRateLabel = tr("Mouse effects frame rate");
+    const auto mouseRateDescription =
+        tr("Set how often mouse positions are sampled for effects such as trails. Sampling runs "
+           "at least as fast as video");
+    auto* mouseRateField = m_recordSettingsForm->field(QStringLiteral("mouseEffectsFrameRate"));
+    mouseRateField->setLabel(mouseRateLabel);
+    mouseRateField->setTooltipText(mouseRateDescription);
+    m_recordMouseEffectsFrameRateInput->setAccessibleName(mouseRateLabel);
+    m_recordMouseEffectsFrameRateInput->setAccessibleDescription(mouseRateDescription);
+    m_recordMouseEffectsFrameRateInput->setToolTip(mouseRateDescription);
+    m_recordMouseEffectsFrameRateInput->setSuffixText(tr("fps"));
     m_recordHighlightSwatch->setAccessibleName(tr("Mouse highlight preview"));
     m_recordSettingsForm->field(QStringLiteral("highlightColor"))
         ->setLabel(tr("Mouse highlight color"));
@@ -8276,6 +8433,10 @@ void ScreenshotToolPalette::refreshRecordingEffectSettingsModalText() {
     m_recordWebcamSizeInput->setAccessibleName(tr("Webcam size"));
     m_recordWebcamSizeInput->setSuffixText(tr("px"));
     m_recordSettingsForm->field(QStringLiteral("webcamSize"))->setLabel(tr("Webcam size"));
+    m_recordWebcamFrameRateInput->setAccessibleName(tr("Webcam frame rate"));
+    m_recordWebcamFrameRateInput->setSuffixText(tr("fps"));
+    m_recordSettingsForm->field(QStringLiteral("webcamFrameRate"))
+        ->setLabel(tr("Webcam frame rate"));
     m_recordKeyboardSizeInput->setAccessibleName(tr("Keyboard size"));
     m_recordKeyboardSizeInput->setSuffixText(tr("px"));
     m_recordTrailDurationInput->setSuffixText(tr("ms"));

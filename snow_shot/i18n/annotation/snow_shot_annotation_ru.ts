@@ -907,6 +907,10 @@
             <translation>Цвет клика мыши: прозрачный</translation>
         </message>
         <message>
+            <source>Mouse effects frame rate</source>
+            <translation>Частота кадров эффектов мыши</translation>
+        </message>
+        <message>
             <source>Mouse highlight</source>
             <translation>Подсветка мыши</translation>
         </message>
@@ -1275,6 +1279,10 @@
             <translation>Тип нумерации</translation>
         </message>
         <message>
+            <source>Set how often mouse positions are sampled for effects such as trails. Sampling runs at least as fast as video</source>
+            <translation>Задайте частоту замера положения указателя для эффектов, например следа. Она будет не ниже частоты кадров видео</translation>
+        </message>
+        <message>
             <source>Settings</source>
             <translation>Настройки</translation>
         </message>
@@ -1337,6 +1345,14 @@
         <message>
             <source>Solid fill</source>
             <translation>Сплошная заливка</translation>
+        </message>
+        <message>
+            <source>Solid fill color</source>
+            <translation>Цвет сплошной заливки</translation>
+        </message>
+        <message>
+            <source>Solid fill color %1</source>
+            <translation>Цвет сплошной заливки %1</translation>
         </message>
         <message>
             <source>Solid sequence number background</source>
@@ -1703,6 +1719,10 @@
             <translation>Текст водяного знака</translation>
         </message>
         <message>
+            <source>Webcam frame rate</source>
+            <translation>Частота кадров веб-камеры</translation>
+        </message>
+        <message>
             <source>Webcam size</source>
             <translation>Размер веб-камеры</translation>
         </message>
@@ -1721,6 +1741,10 @@
         <message>
             <source>cm</source>
             <translation>см</translation>
+        </message>
+        <message>
+            <source>fps</source>
+            <translation>кадр/с</translation>
         </message>
         <message>
             <source>ft</source>

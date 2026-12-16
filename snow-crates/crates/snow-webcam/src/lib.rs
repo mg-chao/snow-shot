@@ -59,8 +59,46 @@ pub trait CameraBackend {
     fn poll(&mut self, timeout: Duration) -> Result<Option<RawFrame>, String>;
 }
 
+// Keep a native sample alive only until the worker has decided whether to
+// admit its timestamp. Injected RGBA cameras use the same scheduling path.
+trait Capture {
+    type Sample;
+    fn starting(&self) -> bool {
+        false
+    }
+    fn poll_sample(&mut self, timeout: Duration)
+    -> Result<Option<(Instant, Self::Sample)>, String>;
+    fn convert(
+        &mut self,
+        sample: Self::Sample,
+        filter: &mut resize::CropResize,
+        size: u32,
+        pixels: &mut Vec<u8>,
+    ) -> Result<(), String>;
+}
+
+impl Capture for Box<dyn CameraBackend> {
+    type Sample = RawFrame;
+    fn starting(&self) -> bool {
+        self.as_ref().starting()
+    }
+    fn poll_sample(&mut self, timeout: Duration) -> Result<Option<(Instant, RawFrame)>, String> {
+        Ok(self.poll(timeout)?.map(|frame| (frame.at, frame)))
+    }
+    fn convert(
+        &mut self,
+        sample: RawFrame,
+        filter: &mut resize::CropResize,
+        size: u32,
+        pixels: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        filter.convert(&sample, size, pixels)
+    }
+}
+
 #[derive(Debug)]
 pub struct Frame {
+    /// Pixel identity. Consecutive identical images retain this even as `at` advances.
     pub revision: u64,
     pub at: Instant,
     pub size: u32,
@@ -111,12 +149,35 @@ pub unsafe fn config_from_raw(
 
 struct State {
     options: CaptureOptions,
+    recording: Option<CaptureOptions>,
+    preview_cutoff: Option<Instant>,
     active: bool,
     generation: u64,
     revision: u64,
     frames: VecDeque<Arc<Frame>>,
+    #[cfg(feature = "bench-timing")]
+    timings: Vec<SampleTiming>,
     error: Option<String>,
 }
+#[cfg(feature = "bench-timing")]
+pub struct SampleTiming {
+    /// Synthetic backends already supply a packed RGBA sample.
+    pub native_copy: Option<Duration>,
+    pub resize: Duration,
+}
+
+impl State {
+    fn effective_options(&self) -> CaptureOptions {
+        match self.recording {
+            Some(recording) => CaptureOptions {
+                size: recording.size,
+                fps: self.options.fps.min(recording.fps),
+            },
+            None => self.options,
+        }
+    }
+}
+
 struct Shared {
     state: Mutex<State>,
     stopped: AtomicBool,
@@ -151,35 +212,45 @@ impl std::fmt::Debug for Source {
 
 impl Source {
     pub fn new(options: CaptureOptions) -> Result<Self, String> {
-        Self::with_backend(options, |options| {
-            #[cfg(windows)]
-            {
-                windows::open(options)
-            }
-            #[cfg(target_os = "macos")]
-            {
-                macos::open(options)
-            }
-            #[cfg(not(any(windows, target_os = "macos")))]
-            {
-                let _ = options;
+        #[cfg(windows)]
+        {
+            Self::start(options, windows::open)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Self::start(options, macos::open)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            Self::with_backend(options, |_| {
                 Err("webcam capture is unsupported on this platform".into())
-            }
-        })
+            })
+        }
     }
 
     pub fn with_backend(
         options: CaptureOptions,
         factory: impl Fn(CaptureOptions) -> Result<Box<dyn CameraBackend>, String> + Send + 'static,
     ) -> Result<Self, String> {
+        Self::start(options, factory)
+    }
+
+    fn start<B: Capture>(
+        options: CaptureOptions,
+        factory: impl Fn(CaptureOptions) -> Result<B, String> + Send + 'static,
+    ) -> Result<Self, String> {
         options.validate()?;
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 options,
+                recording: None,
+                preview_cutoff: None,
                 active: false,
                 generation: 0,
                 revision: 0,
                 frames: VecDeque::with_capacity(4),
+                #[cfg(feature = "bench-timing")]
+                timings: Vec::new(),
                 error: None,
             }),
             stopped: AtomicBool::new(false),
@@ -193,6 +264,7 @@ impl Source {
                 let mut backend = None;
                 let mut generation = u64::MAX;
                 let mut converter = resize::CropResize::default();
+                let mut pixels = Vec::new();
                 let mut started = Instant::now();
                 let mut last = None;
                 let mut next_admission = None;
@@ -219,19 +291,32 @@ impl Source {
                         let _ = receiver.recv_timeout(Duration::from_millis(50));
                         continue;
                     };
-                    let result = camera.poll(Duration::from_millis(25));
+                    let result = camera.poll_sample(Duration::from_millis(25));
                     match result {
-                        Ok(Some(frame)) => {
+                        Ok(Some((at, sample))) => {
                             // Read the latest processing options after polling: a resize may
                             // have arrived while the backend was waiting for this sample.
-                            let options = worker
-                                .state
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .options;
-                            let at = frame.at;
+                            let (options, previous, first_recording_sample) = {
+                                let mut state =
+                                    worker.state.lock().unwrap_or_else(|e| e.into_inner());
+                                if state.generation != generation || !state.active {
+                                    continue;
+                                }
+                                // A sample queued before the handoff cannot start the new cadence.
+                                if state.preview_cutoff.is_some_and(|cutoff| at < cutoff) {
+                                    continue;
+                                }
+                                (
+                                    state.effective_options(),
+                                    state.frames.back().cloned(),
+                                    state.preview_cutoff.take().is_some(),
+                                )
+                            };
                             let interval = Duration::from_secs_f64(1.0 / f64::from(options.fps));
-                            if admission_fps != options.fps {
+                            if first_recording_sample {
+                                next_admission = None;
+                                admission_fps = options.fps;
+                            } else if admission_fps != options.fps {
                                 admission_fps = options.fps;
                                 next_admission = last.map(|at| at + interval);
                             }
@@ -244,30 +329,59 @@ impl Source {
                                 next_admission
                                     .map_or(at + interval, |next| (next + interval).max(at)),
                             );
-                            let pixels = match converter.convert(&frame, options.size) {
-                                Ok(pixels) => pixels,
-                                Err(error) => {
-                                    fail(&worker, generation, error);
-                                    backend = None;
-                                    continue;
+                            #[cfg(feature = "bench-timing")]
+                            let copy_started = Instant::now();
+                            if let Err(error) =
+                                camera.convert(sample, &mut converter, options.size, &mut pixels)
+                            {
+                                fail(&worker, generation, error);
+                                backend = None;
+                                continue;
+                            }
+                            #[cfg(feature = "bench-timing")]
+                            let timing = {
+                                let copied = converter.native_copy_finished.take();
+                                SampleTiming {
+                                    native_copy: copied.map(|end| end.duration_since(copy_started)),
+                                    resize: copied.unwrap_or(copy_started).elapsed(),
                                 }
                             };
                             last = Some(at);
+                            // Compare the compact square outside the shared lock. Keep
+                            // separate timestamps for historical recording-slot lookups.
+                            let duplicate = previous
+                                .filter(|prev| prev.size == options.size && *prev.rgba == pixels);
                             let mut state = worker.state.lock().unwrap_or_else(|e| e.into_inner());
                             if state.generation != generation || !state.active {
                                 continue;
                             }
+                            #[cfg(feature = "bench-timing")]
+                            if state.recording.is_some() {
+                                state.timings.push(timing);
+                            }
                             state.revision += 1;
                             let frame = Arc::new(Frame {
-                                revision: state.revision,
+                                revision: duplicate
+                                    .as_ref()
+                                    .map_or(state.revision, |prev| prev.revision),
                                 at,
                                 size: options.size,
-                                rgba: Arc::new(pixels),
+                                rgba: duplicate.map_or_else(
+                                    || Arc::new(std::mem::take(&mut pixels)),
+                                    |prev| prev.rgba.clone(),
+                                ),
                             });
-                            while state.frames.len() >= 4 {
-                                state.frames.pop_front();
-                            }
+                            let retired = (state.frames.len() == 4)
+                                .then(|| state.frames.pop_front().unwrap());
                             state.frames.push_back(frame);
+                            drop(state);
+                            // Never overwrite a retained preview or encoder snapshot.
+                            if pixels.is_empty()
+                                && let Some(frame) = retired.and_then(Arc::into_inner)
+                                && let Some(storage) = Arc::into_inner(frame.rgba)
+                            {
+                                pixels = storage;
+                            }
                         }
                         Ok(None) => {
                             let now = Instant::now();
@@ -316,6 +430,42 @@ impl Source {
         let _ = self.0.wake.try_send(());
         Ok(())
     }
+    /// Limit the configured webcam cadence to the output rate for this
+    /// recording only. Pause and resume retain both limits.
+    pub fn set_recording_options(&self, options: Option<CaptureOptions>) -> Result<(), String> {
+        if let Some(options) = options {
+            options.validate()?;
+        }
+        let mut state = self
+            .0
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if options.is_some() && state.recording.is_none() {
+            // An active preview keeps the device open but its last sample may
+            // predate the recording clock, even when both rates are identical.
+            state.preview_cutoff = state.active.then(Instant::now);
+            #[cfg(feature = "bench-timing")]
+            state.timings.clear();
+        } else if options.is_none() {
+            state.preview_cutoff = None;
+        }
+        state.recording = options;
+        Ok(())
+    }
+
+    #[cfg(feature = "bench-timing")]
+    pub fn take_timings(&self) -> Vec<SampleTiming> {
+        let mut state = self
+            .0
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut state.timings)
+    }
+
     pub fn set_active(&self, active: bool) {
         let mut state = self
             .0
@@ -398,7 +548,7 @@ impl Source {
             .rev()
             .find(|frame| {
                 frame.at <= now
-                    && frame.size == state.options.size
+                    && frame.size == state.effective_options().size
                     && now.saturating_duration_since(frame.at) <= STALE_AFTER
                     && clock.is_active_at(frame.at)
                     && clock.active_elapsed_duration(frame.at) <= slot

@@ -3,12 +3,20 @@ use crate::RawFrame;
 /// Cached separable area filter. Crop before filtering, so portrait/wide sources never stretch.
 #[derive(Default)]
 pub(crate) struct CropResize {
-    geometry: (u32, u32, u32),
+    #[cfg(feature = "bench-timing")]
+    pub native_copy_finished: Option<std::time::Instant>,
+    geometry: (usize, usize),
     weights: Vec<Vec<(usize, f32)>>,
-    scratch: Vec<f32>,
+    horizontal: Vec<[f32; 4]>,
+    vertical: Vec<[f32; 4]>,
 }
 impl CropResize {
-    pub fn convert(&mut self, frame: &RawFrame, size: u32) -> Result<Vec<u8>, String> {
+    pub fn convert(
+        &mut self,
+        frame: &RawFrame,
+        size: u32,
+        pixels: &mut Vec<u8>,
+    ) -> Result<(), String> {
         if frame.width == 0
             || frame.height == 0
             || frame.width > 8192
@@ -25,9 +33,51 @@ impl CropResize {
         let side = frame.width.min(frame.height) as usize;
         let offset_x = (frame.width as usize - side) / 2;
         let offset_y = (frame.height as usize - side) / 2;
-        let n = size as usize;
-        if self.geometry != (frame.width, frame.height, size) {
-            self.geometry = (frame.width, frame.height, size);
+        let start = offset_y * frame.stride + offset_x * 4;
+        self.filter::<false>(
+            &frame.rgba[start..],
+            frame.stride,
+            side,
+            size as usize,
+            pixels,
+        );
+        Ok(())
+    }
+
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub fn convert_bgra(&mut self, square: &[u8], side: u32, size: u32, pixels: &mut Vec<u8>) {
+        #[cfg(feature = "bench-timing")]
+        {
+            self.native_copy_finished = Some(std::time::Instant::now());
+        }
+        let side = side as usize;
+        self.filter::<true>(square, side * 4, side, size as usize, pixels);
+    }
+
+    fn filter<const BGRA: bool>(
+        &mut self,
+        source: &[u8],
+        stride: usize,
+        side: usize,
+        n: usize,
+        pixels: &mut Vec<u8>,
+    ) {
+        pixels.resize(n * n * 4, 255);
+        if side == n {
+            for (src, dst) in source.chunks(stride).zip(pixels.chunks_exact_mut(n * 4)) {
+                for (input, output) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                    let rgba = if BGRA {
+                        [input[2], input[1], input[0], 255]
+                    } else {
+                        [input[0], input[1], input[2], 255]
+                    };
+                    output.copy_from_slice(&rgba);
+                }
+            }
+            return;
+        }
+        if self.geometry != (side, n) {
+            self.geometry = (side, n);
             self.weights = (0..n)
                 .map(|out| {
                     let begin = out as f32 * side as f32 / n as f32;
@@ -43,33 +93,41 @@ impl CropResize {
                 })
                 .collect();
         }
-        self.scratch.resize(side * n * 3, 0.0);
-        for y in 0..side {
-            for (x, weights) in self.weights.iter().enumerate() {
-                for c in 0..3 {
-                    self.scratch[(y * n + x) * 3 + c] = weights
-                        .iter()
-                        .map(|&(sx, w)| {
-                            f32::from(
-                                frame.rgba[(y + offset_y) * frame.stride + (sx + offset_x) * 4 + c],
-                            ) * w
-                        })
-                        .sum();
+        // Integrate channels together in native order. Adjacent output rows may
+        // share the last input row. Two rows suffice even for a large camera.
+        self.horizontal.resize(n, [0.0; 4]);
+        self.vertical.resize(n, [0.0; 4]);
+        let mut cached = None;
+        for (row, weights) in pixels.chunks_exact_mut(n * 4).zip(&self.weights) {
+            self.vertical.fill([0.0; 4]);
+            for &(sy, weight) in weights {
+                if cached != Some(sy) {
+                    let start = sy * stride;
+                    let src = &source[start..start + side * 4];
+                    for (out, taps) in self.horizontal.iter_mut().zip(&self.weights) {
+                        let mut sum = [0.0; 4];
+                        for &(sx, w) in taps {
+                            let px = &src[sx * 4..sx * 4 + 4];
+                            for c in 0..4 {
+                                sum[c] += f32::from(px[c]) * w;
+                            }
+                        }
+                        *out = sum;
+                    }
+                    cached = Some(sy);
+                }
+                for (sum, px) in self.vertical.iter_mut().zip(&self.horizontal) {
+                    for c in 0..4 {
+                        sum[c] += px[c] * weight;
+                    }
                 }
             }
-        }
-        let mut pixels = vec![255; n * n * 4];
-        for (y, weights) in self.weights.iter().enumerate() {
-            for x in 0..n {
+            for (dst, sum) in row.chunks_exact_mut(4).zip(&self.vertical) {
                 for c in 0..3 {
-                    let value: f32 = weights
-                        .iter()
-                        .map(|&(sy, w)| self.scratch[(sy * n + x) * 3 + c] * w)
-                        .sum();
-                    pixels[(y * n + x) * 4 + c] = value.round().clamp(0.0, 255.0) as u8;
+                    dst[c] = sum[if BGRA { 2 - c } else { c }].round().clamp(0.0, 255.0) as u8;
                 }
+                dst[3] = 255;
             }
         }
-        Ok(pixels)
     }
 }

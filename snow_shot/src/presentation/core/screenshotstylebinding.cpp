@@ -111,11 +111,11 @@ ScreenshotStyleBinding::ScreenshotStyleBinding(ScreenshotToolPalette& palette,
         },
         clearPreview, [clearPreview] { static_cast<void>(clearPreview()); });
     connect(&canvas, &SnowCanvasWidget::textStylePreviewFinishedForExport, &palette,
-            &ScreenshotToolPalette::cancelNumericSliderEdits);
+            &ScreenshotToolPalette::cancelStylePreviews);
     connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, this,
             [this, source = QPointer<ScreenshotToolPalette>(&palette)] {
                 if (m_previewInProgress && source)
-                    source->cancelNumericSliderEdits();
+                    source->cancelStylePreviews();
             });
     // Restore after tool handlers have synchronized the canvas and materialized its editors.
     connect(&palette, &ScreenshotToolPalette::watermarkActivated, this,

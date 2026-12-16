@@ -405,6 +405,7 @@ struct ScreenRecordingController::Impl {
         followMouseReduceJitter = settings.followMouseReduceJitter();
         followMouseOptimizeFullScreen = settings.followMouseOptimizeFullScreen();
         webcamSize = settings.webcamSize();
+        webcamFrameRate = settings.webcamFrameRate();
         webcamOffset = QPoint(settings.webcamOffsetLeft(), settings.webcamOffsetBottom());
         webcamShape = settings.webcamShape();
         webcamOrientation = settings.webcamOrientation();
@@ -448,8 +449,15 @@ struct ScreenRecordingController::Impl {
                     syncPreview();
                     return;
                 }
+                if (key == QStringLiteral("screen_recording/mouse_effects_frame_rate")) {
+                    if (toolbarWindow)
+                        toolbarWindow->palette()->setRecordingMouseEffectsFrameRate(
+                            snow_shot::storage::RecordingSettings().mouseEffectsFrameRate());
+                    return;
+                }
                 if (key == QStringLiteral("screen_recording/enable_webcam") ||
                     key == QStringLiteral("screen_recording/webcam_size") ||
+                    key == QStringLiteral("screen_recording/webcam_frame_rate") ||
                     key == QStringLiteral("screen_recording/webcam_shape") ||
                     key == QStringLiteral("screen_recording/webcam_offset_left") ||
                     key == QStringLiteral("screen_recording/webcam_offset_bottom") ||
@@ -1152,6 +1160,12 @@ struct ScreenRecordingController::Impl {
                              setOption(startDelaySeconds, seconds);
                              snow_shot::storage::RecordingSettings().setStartDelaySeconds(seconds);
                          });
+        palette->setRecordingMouseEffectsFrameRate(
+            snow_shot::storage::RecordingSettings().mouseEffectsFrameRate());
+        QObject::connect(palette, &ScreenshotToolPalette::recordingMouseEffectsFrameRateChanged,
+                         uiSession->connections.get(), [](int fps) {
+                             snow_shot::storage::RecordingSettings().setMouseEffectsFrameRate(fps);
+                         });
         QObject::connect(palette, &ScreenshotToolPalette::recordingMouseTrailDurationMsChanged,
                          uiSession->connections.get(), [this](int value) {
                              setOption(mouseTrailDurationMs, value);
@@ -1267,6 +1281,12 @@ struct ScreenRecordingController::Impl {
                          uiSession->connections.get(), [this](int value) {
                              setOption(webcamSize, value);
                              snow_shot::storage::RecordingSettings().setWebcamSize(value);
+                             syncPreview();
+                         });
+        QObject::connect(palette, &ScreenshotToolPalette::recordingWebcamFrameRateChanged,
+                         uiSession->connections.get(), [this](int value) {
+                             setOption(webcamFrameRate, value);
+                             snow_shot::storage::RecordingSettings().setWebcamFrameRate(value);
                              syncPreview();
                          });
         QObject::connect(palette, &ScreenshotToolPalette::recordingWebcamShapeChanged,
@@ -1528,6 +1548,10 @@ struct ScreenRecordingController::Impl {
         setCaptureActivity(true);
         if (!uiSession)
             return StartResult::Unavailable;
+        // A failed preview stops syncing the source. Apply the accepted settings
+        // before the countdown freezes them or scheduleStart retries the camera.
+        if (sources.capturesScreen() && webcamEnabled && webcam)
+            configureWebcamSource();
         // A new accepted recording owns the state even during its countdown.
         // Earlier retained sources remain on disk; earlier exports cease being
         // eligible for this recording's Copy action.
@@ -2592,6 +2616,7 @@ struct ScreenRecordingController::Impl {
             {QStringLiteral("preserve_keyboard_shortcuts"), preserveKeyboardShortcuts},
             {QStringLiteral("webcam"), webcamEnabled},
             {QStringLiteral("webcam_size"), webcamSize},
+            {QStringLiteral("webcam_frame_rate"), webcamFrameRate},
             {QStringLiteral("webcam_offset_left"), webcamOffset.x()},
             {QStringLiteral("webcam_offset_bottom"), webcamOffset.y()},
             {QStringLiteral("webcam_shape"), webcamShape},
@@ -2869,6 +2894,7 @@ struct ScreenRecordingController::Impl {
         const bool enabledChanged = webcamEnabled != saved.webcamEnabled();
         setOption(webcamEnabled, saved.webcamEnabled());
         setOption(webcamSize, saved.webcamSize());
+        setOption(webcamFrameRate, saved.webcamFrameRate());
         setOption(webcamOffset, QPoint(saved.webcamOffsetLeft(), saved.webcamOffsetBottom()));
         setOption(webcamShape, saved.webcamShape());
         setOption(webcamOrientation, saved.webcamOrientation());
@@ -2877,6 +2903,11 @@ struct ScreenRecordingController::Impl {
             if (webcamEnabled)
                 snow_webcam_retry(webcam.get());
         }
+    }
+
+    void configureWebcamSource() const {
+        static_cast<void>(snow_webcam_configure(webcam.get(), static_cast<uint32_t>(webcamSize),
+                                                static_cast<uint32_t>(webcamFrameRate)));
     }
 
     void syncWebcam() {
@@ -2894,7 +2925,9 @@ struct ScreenRecordingController::Impl {
         // stays inactive until a visible preview or the recording worker needs it.
         if (!webcam) {
             webcam = std::shared_ptr<SnowWebcam>(
-                snow_webcam_create(static_cast<uint32_t>(webcamSize), 30), snow_webcam_destroy);
+                snow_webcam_create(static_cast<uint32_t>(webcamSize),
+                                   static_cast<uint32_t>(webcamFrameRate)),
+                snow_webcam_destroy);
             if (!webcam) {
                 webcamFailed = true;
                 notifyWebcamError(tr("The webcam could not be initialized"));
@@ -2913,8 +2946,7 @@ struct ScreenRecordingController::Impl {
         const bool preview =
             !trimRequested && areaWindow && areaWindow->isVisible() &&
             !adqt::widgets::detail::blockingModalWindow(areaWindow->windowHandle());
-        static_cast<void>(
-            snow_webcam_configure(webcam.get(), static_cast<uint32_t>(webcamSize), 30));
+        configureWebcamSource();
         snow_webcam_set_active(webcam.get(), static_cast<uint8_t>(preview));
     }
 
@@ -3131,6 +3163,7 @@ struct ScreenRecordingController::Impl {
             palette->setRecordingFollowMouseOptions(
                 followMouseSmoothMovement, followMouseReduceJitter, followMouseOptimizeFullScreen);
             palette->setRecordingWebcamSize(webcamSize);
+            palette->setRecordingWebcamFrameRate(webcamFrameRate);
             palette->setRecordingWebcamShape(webcamShape);
             palette->setRecordingKeyboardBackgroundColor(keyboardBackgroundColor);
             palette->setRecordingKeyboardForegroundColor(keyboardForegroundColor);
@@ -3286,6 +3319,7 @@ struct ScreenRecordingController::Impl {
     bool followMouseOptimizeFullScreen = true;
     bool followSettingsRefreshPending = false;
     int webcamSize = 150;
+    int webcamFrameRate = 30;
     QPoint webcamOffset{48, 48};
     QString webcamShape = QStringLiteral("square");
     int webcamOrientation = 0;
@@ -3722,6 +3756,8 @@ bool ScreenRecordingController::startAutomation(const QRect& region, const QJson
                                       .toBool(settings.preserveKeyboardShortcuts());
     s.webcamEnabled = options.value(QStringLiteral("webcam")).toBool(settings.webcamEnabled());
     s.webcamSize = options.value(QStringLiteral("webcam_size")).toInt(settings.webcamSize());
+    s.webcamFrameRate =
+        options.value(QStringLiteral("webcam_frame_rate")).toInt(settings.webcamFrameRate());
     s.webcamOffset = QPoint(settings.webcamOffsetLeft(), settings.webcamOffsetBottom());
     s.webcamShape = options.value(QStringLiteral("webcam_shape")).toString(settings.webcamShape());
     s.webcamOrientation = settings.webcamOrientation();

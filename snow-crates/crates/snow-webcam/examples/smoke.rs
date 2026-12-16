@@ -6,7 +6,7 @@ fn main() -> Result<(), String> {
     source.set_active(true);
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut seen = 0;
-    let mut last = 0;
+    let mut last = None;
     while Instant::now() < deadline {
         let snapshot = source.snapshot(Instant::now());
         if let Some(error) = snapshot.error {
@@ -14,10 +14,10 @@ fn main() -> Result<(), String> {
             return Err(error);
         }
         if let Some(frame) = snapshot.frame
-            && frame.revision != last
+            && Some(frame.at) != last
         {
             assert_eq!(frame.rgba.len(), 150 * 150 * 4);
-            last = frame.revision;
+            last = Some(frame.at);
             seen += 1;
             if seen == 60 {
                 source.set_active(false);

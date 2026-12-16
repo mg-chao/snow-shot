@@ -214,7 +214,6 @@ enum class SettingsIntegerBinding {
     PinnedHistoryMaxDiskMiB,
     ScreenshotDelaySeconds,
     TranslationLanguageDetectionConfidenceThreshold,
-    ScreenRecordingMouseEffectsFrameRate,
 };
 
 enum class SettingsMultiSelectBinding {

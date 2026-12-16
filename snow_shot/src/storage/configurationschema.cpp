@@ -592,6 +592,7 @@ constexpr SchemaAllowedValues kRecordingAudioQualityAllowed = {kRecordingAudioQu
                                                                std::size(kRecordingAudioQualities)};
 constexpr ConfigurationIntegerRange kSchemaRange6{100, 2000, 100};
 constexpr ConfigurationIntegerRange kMouseEffectsFrameRateRange{30, 120, 1};
+constexpr ConfigurationIntegerRange kWebcamFrameRateRange{1, 30, 1};
 constexpr ConfigurationIntegerRange kSchemaRange7{32, 128, 8};
 constexpr ConfigurationIntegerRange kSchemaRange8{0, 7, 1};
 constexpr ConfigurationIntegerRange kSchemaRange9{50, 500, 1};
@@ -1282,6 +1283,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      &kSchemaRange8},
     {u"screen_recording/webcam_size", integerDefault(150), ConfigurationValueKind::Integer,
      &kSchemaRange9},
+    {u"screen_recording/webcam_frame_rate", integerDefault(30), ConfigurationValueKind::Integer,
+     &kWebcamFrameRateRange},
     {u"screen_recording/webcam_offset_left", integerDefault(48), ConfigurationValueKind::Integer,
      &kSchemaRange10},
     {u"screen_recording/webcam_offset_bottom", integerDefault(48), ConfigurationValueKind::Integer,

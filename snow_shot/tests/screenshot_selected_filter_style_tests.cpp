@@ -5,6 +5,8 @@
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "test_require.h"
 #include "widgets/button.h"
+#include "widgets/color_picker.h"
+#include "widgets/slider.h"
 #include "widgets/select.h"
 
 #include <QApplication>
@@ -47,6 +49,118 @@ QJsonObject lastElementData(const SnowCanvasRuntime& runtime, const QString& kin
         .toObject()
         .value(kind)
         .toObject();
+}
+
+void solidFillKeepsMaskGeometryAcrossPaintChanges(bool pen) {
+    const auto original = screenshotCanvasToolStyleDefaults();
+    const auto restore =
+        qScopeGuard([&] { static_cast<void>(persistScreenshotCanvasToolStyles(original)); });
+    auto defaults = original;
+    defaults.rectangleFilter = {SnowCanvasFilterType::GaussianBlur, 0.37, 1, 2};
+    defaults.penFilter = {SnowCanvasFilterType::GaussianBlur, 0.37, 1, 18};
+    require(persistScreenshotCanvasToolStyles(defaults), "save initial Mosaic settings");
+    SnowCanvasRuntime runtime;
+    SnowCanvasWidget canvas(runtime);
+    ScreenshotToolPalette::Options options;
+    options.showFilterTool = true;
+    options.styleDefaults = defaults;
+    ScreenshotToolPalette palette(options);
+    ScreenshotStyleBinding binding(palette, canvas, &palette);
+    QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
+                     [&] { palette.setStyleToolbarState(canvas.canvasStyleToolbarState()); });
+    applyScreenshotCanvasToolStyles(canvas, defaults);
+    canvas.resize(400, 300);
+    canvas.show();
+    require(
+        runtime.setAutomaticallySelectNewlyCreatedElements(true) &&
+            runtime.setAutomaticSelectionExcludedTools({}) &&
+            canvas.setViewportCamera(200, 150, 1) &&
+            canvas.setCanvasTool(pen ? SnowCanvasTool::PenFilter : SnowCanvasTool::RectangleFilter),
+        "prepare Solid fill canvas");
+    palette.setActiveTool(pen ? ScreenshotToolPalette::Tool::BrushFilter
+                              : ScreenshotToolPalette::Tool::RectangleFilter);
+    palette.setStyleToolbarState(canvas.canvasStyleToolbarState());
+    palette.show();
+    QApplication::processEvents();
+    const QString prefix =
+        pen ? QStringLiteral("screenshotPenFilter") : QStringLiteral("screenshotFilter");
+    auto* types =
+        palette.findChild<adqt::widgets::AdSelect*>(prefix + QStringLiteral("TypeSelect"));
+    auto* picker =
+        palette.findChild<adqt::widgets::AdColorPicker*>(prefix + QStringLiteral("ColorPicker"));
+    auto* intensity =
+        palette.findChild<adqt::widgets::AdSlider*>(prefix + QStringLiteral("IntensitySlider"));
+    require(types && picker && intensity && !picker->isVisible() && intensity->isVisible(),
+            "ordinary effects expose intensity");
+    types->setCurrentIndex(3);
+    require(picker->isVisible() && !intensity->isVisible() && !intensity->isEnabled() &&
+                picker->value().solidColor == QColor(Qt::black) && !palette.stepFilterIntensity(1),
+            "Solid fill replaces intensity with opaque black and ignores intensity wheel steps");
+    const QColor chosen(74, 11, 55, 120);
+    picker->setValue(adqt::widgets::AdColorValue::solid(Qt::green));
+    require(screenshotCanvasToolStyleDefaults().penFilter.solidFillColor == QColor(Qt::black),
+            "picker samples leave creation settings unchanged");
+    picker->commitValue(adqt::widgets::AdColorValue::solid(chosen));
+    const auto saved = screenshotCanvasToolStyleDefaults();
+    require(saved.rectangleFilter.solidFillColor == chosen &&
+                saved.penFilter.solidFillColor == chosen &&
+                (pen ? saved.penFilter : saved.rectangleFilter).solidFill &&
+                saved.rectangleFilter.strength == 0.37 && saved.freeDraw == defaults.freeDraw &&
+                saved.rectangle == defaults.rectangle,
+            "Solid fill remembers one independent RGBA color");
+    drag(canvas, {80, 100}, {180, 160});
+    const auto selected = canvas.canvasStyleToolbarState();
+    require(selected.source == (pen ? SnowCanvasStyleToolbarSource::SelectedPenFilter
+                                    : SnowCanvasStyleToolbarSource::SelectedRectangleFilter) &&
+                selected.filterStyle.solidFill && selected.filterStyle.solidFillColor == chosen,
+            "a solid mask keeps its Mosaic editing controls");
+    const QString kind = pen ? QStringLiteral("PenFilter") : QStringLiteral("Filter");
+    const auto solid = [&] {
+        return lastElementData(runtime, kind).contains(QStringLiteral("solid_fill_color"));
+    };
+    const auto blurred = [&] {
+        return lastElementData(runtime, kind).value(QStringLiteral("filter_type")).toString() ==
+               QStringLiteral("GaussianBlur");
+    };
+    require(solid(), "Solid fill persists as paint on the Mosaic mask");
+    const auto initialMask = lastElementData(runtime, kind);
+    int commits = 0;
+    QObject::connect(&canvas, &SnowCanvasWidget::styleEditCommitted, &palette,
+                     [&](const SnowCanvasStyleEdit& edit) {
+                         if (std::holds_alternative<SnowCanvasFilterEdit>(edit))
+                             ++commits;
+                     });
+    const auto maskPixel = [&] { return canvas.grab(QRect(130, 130, 1, 1)).toImage(); };
+    const auto initialPixel = maskPixel();
+    picker->setPopupVisible(true);
+    picker->commitValue(adqt::widgets::AdColorValue::solid(Qt::green));
+    require(picker->popupVisible() && commits == 0 && maskPixel() != initialPixel,
+            "an open picker previews the selected mask on the canvas");
+    picker->closePopupWithoutCommit();
+    require(commits == 0 && picker->value().solidColor == chosen && maskPixel() == initialPixel,
+            "canceling the picker restores the swatch and the canvas");
+    picker->setPopupVisible(true);
+    picker->setValue(adqt::widgets::AdColorValue::solid(Qt::green));
+    picker->setValue(adqt::widgets::AdColorValue::solid(Qt::red));
+    require(commits == 0 && lastElementData(runtime, kind) == initialMask &&
+                screenshotCanvasToolStyleDefaults().penFilter.solidFillColor == chosen,
+            "picker samples only preview the selected mask");
+    const QColor second(1, 99, 200, 78);
+    picker->commitValue(adqt::widgets::AdColorValue::solid(second));
+    picker->setPopupVisible(false);
+    require(commits == 1 && canvas.canvasStyleToolbarState().filterStyle.solidFillColor == second,
+            "finishing the picker commits one recolor");
+    require(canvas.undo() && lastElementData(runtime, kind) == initialMask && canvas.redo() &&
+                canvas.canvasStyleToolbarState().filterStyle.solidFillColor == second,
+            "one undo reverts the entire color edit and redo restores it");
+    types->setCurrentValue(static_cast<int>(SnowCanvasFilterType::GaussianBlur));
+    require(intensity->isVisible() && !picker->isVisible() && intensity->value() == 37 && blurred(),
+            "switching to blur restores intensity on the same mask");
+    types->setCurrentIndex(3);
+    require(solid() && picker->value().solidColor == second,
+            "switching back restores the remembered color");
+    require(canvas.undo() && blurred() && canvas.redo() && solid(),
+            "paint changes undo and redo in place");
 }
 
 void selectedFiltersRememberOnlyTheirCreationFamily(bool pen) {
@@ -246,6 +360,8 @@ void mixedFilterSelectionRemembersEveryAffectedFamily(bool penPrimary) {
 } // namespace
 
 void runScreenshotSelectedFilterStyleTests() {
+    solidFillKeepsMaskGeometryAcrossPaintChanges(false);
+    solidFillKeepsMaskGeometryAcrossPaintChanges(true);
     selectedFiltersRememberOnlyTheirCreationFamily(true);
     selectedFiltersRememberOnlyTheirCreationFamily(false);
     mixedFilterSelectionRemembersEveryAffectedFamily(true);

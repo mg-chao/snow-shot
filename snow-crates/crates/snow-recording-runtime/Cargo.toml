@@ -73,7 +73,7 @@ windows = { workspace = true, features = [
 # Forwards snow-capture's per-backend capture stage instrumentation; direct
 # recording sessions then enable `CaptureOptions::record_stage_timings` and
 # aggregate the per-frame stage breakdown into `DirectRecordingReport`.
-bench-stage-timing = ["snow-capture/stage-timing"]
+bench-stage-timing = ["snow-capture/stage-timing", "snow-webcam/bench-timing"]
 # Times each overlay compositing stage (resize, trail, clicks, cursor,
 # keyboard) for every composited frame.
 bench-compositor-timing = ["snow-recording-effects/bench-timing"]

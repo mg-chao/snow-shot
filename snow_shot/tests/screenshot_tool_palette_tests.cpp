@@ -1236,6 +1236,7 @@ void recordingEffectSettingsModal() {
     auto* webcam =
         palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingWebcam"));
     require(webcam && !palette.recordingWebcamEnabled() && palette.recordingWebcamSize() == 150 &&
+                palette.recordingWebcamFrameRate() == 30 &&
                 palette.recordingWebcamShape() == QStringLiteral("square"),
             "webcam controls default off at 150 px square");
     auto* follow = palette.recordingFollowMousePopover()->sourceWidget();
@@ -1307,6 +1308,7 @@ void recordingEffectSettingsModal() {
         adqt::widgets::AdModal* modal = nullptr;
         adqt::widgets::AdForm* form = nullptr;
         adqt::widgets::AdInputNumber* duration = nullptr;
+        adqt::widgets::AdInputNumber* mouseRate = nullptr;
         adqt::widgets::AdInputNumber* keyboardSize = nullptr;
         adqt::widgets::AdColorPicker* background = nullptr;
         adqt::widgets::AdColorPicker* foreground = nullptr;
@@ -1338,6 +1340,11 @@ void recordingEffectSettingsModal() {
         require(webcamSize && webcamSize->minimum() == 50 && webcamSize->maximum() == 500 &&
                     webcamSize->value() == palette.recordingWebcamSize(),
                 "dialog recreation restores webcam size");
+        auto* rate = settings.modal->contentWidget()->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("screenRecordingWebcamFrameRate"));
+        require(rate && rate->minimum() == 1 && rate->maximum() == 30 &&
+                    rate->value() == palette.recordingWebcamFrameRate(),
+                "dialog recreation restores webcam frame rate");
         require(settings.modal != nullptr && settings.modal->isOpen(),
                 "clicking Settings must build and open the modal");
         auto* surface = settings.modal->contentWidget()->window();
@@ -1358,6 +1365,11 @@ void recordingEffectSettingsModal() {
                 "webcam shape lives on the toolbar instead of the effect form");
         settings.duration = settings.form->findChild<adqt::widgets::AdInputNumber*>(
             QStringLiteral("screenRecordingMouseTrailDuration"));
+        settings.mouseRate = settings.form->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("screenRecordingMouseEffectsFrameRate"));
+        require(settings.mouseRate &&
+                    settings.mouseRate->value() == palette.recordingMouseEffectsFrameRate(),
+                "opening effect settings restores the mouse effects frame rate");
         settings.keyboardSize = settings.form->findChild<adqt::widgets::AdInputNumber*>(
             QStringLiteral("screenRecordingKeyboardSize"));
         settings.background = settings.form->findChild<adqt::widgets::AdColorPicker*>(
@@ -1418,6 +1430,14 @@ void recordingEffectSettingsModal() {
     require(webcamSize->value() == 50, "webcam size clamps to 50");
     palette.setRecordingWebcamSize(501);
     require(webcamSize->value() == 500, "webcam size clamps to 500");
+    auto* webcamRate = form->findChild<adqt::widgets::AdInputNumber*>(
+        QStringLiteral("screenRecordingWebcamFrameRate"));
+    webcamRate->setValue(12);
+    require(palette.recordingWebcamFrameRate() == 12, "webcam frame rate applies immediately");
+    palette.setRecordingWebcamFrameRate(0);
+    require(webcamRate->value() == 1, "webcam rate clamps to 1 fps");
+    palette.setRecordingWebcamFrameRate(31);
+    require(webcamRate->value() == 30, "webcam rate clamps to 30 fps");
     int sizeChanges = 0;
     int lastSize = 0;
     QObject::connect(&palette, &ScreenshotToolPalette::recordingKeyboardSizeChanged, &palette,
@@ -1453,11 +1473,11 @@ void recordingEffectSettingsModal() {
     }
     const QList<QStringList> rows{
         {QStringLiteral("duration")},
-        {QStringLiteral("webcamSize")},
+        {QStringLiteral("webcamSize"), QStringLiteral("webcamFrameRate")},
         {QStringLiteral("keyboardSize"), QStringLiteral("background")},
         {QStringLiteral("foreground")},
         {QStringLiteral("highlightColor"), QStringLiteral("highlightRadius")},
-        {QStringLiteral("highlightPreview")},
+        {QStringLiteral("mouseEffectsFrameRate"), QStringLiteral("highlightPreview")},
         {QStringLiteral("progressBarSize"), QStringLiteral("progressBarColor")},
     };
     int previousBottom = -1;
@@ -1557,6 +1577,22 @@ void recordingEffectSettingsModal() {
     require(snow_shot::storage::ApplicationStorage::instance().configuration().snapshot() ==
                 configuration,
             "progress bar color must not write recording configuration");
+    auto* mouseRate = opened.mouseRate;
+    require(mouseRate->minimum() == 30 && mouseRate->maximum() == 120 &&
+                mouseRate->decimals() == 0 && mouseRate->singleStep() == 1 &&
+                mouseRate->value() == 60 && mouseRate->suffixText() == QStringLiteral("fps"),
+            "mouse effects use an integer input from 30 through 120 fps with a 60 fps default");
+    int mouseRateChanges = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingMouseEffectsFrameRateChanged,
+                     &palette, [&](int) { ++mouseRateChanges; });
+    mouseRate->setValue(95);
+    require(mouseRateChanges == 1 && palette.recordingMouseEffectsFrameRate() == 95,
+            "mouse effects frame rate edits apply immediately");
+    palette.setRecordingMouseEffectsFrameRate(29);
+    require(mouseRate->value() == 30, "mouse effects frame rate clamps to 30 fps");
+    palette.setRecordingMouseEffectsFrameRate(121);
+    require(mouseRate->value() == 120 && mouseRateChanges == 1,
+            "mouse effects frame rate clamps to 120 fps without emitting edits");
     auto& language = snow_shot::presentation::LanguageManager::instance();
     for (const auto& locale :
          {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"), QStringLiteral("en_US")}) {
@@ -1584,6 +1620,21 @@ void recordingEffectSettingsModal() {
         require(form->field(QStringLiteral("webcamSize"))->label() == webcamSizeLabel &&
                     webcamSize->accessibleName() == webcamSizeLabel,
                 "webcam size label and accessible name retranslate in place");
+        const auto rateLabel =
+            QCoreApplication::translate("ScreenshotToolPalette", "Webcam frame rate");
+        require(form->field(QStringLiteral("webcamFrameRate"))->label() == rateLabel &&
+                    webcamRate->accessibleName() == rateLabel,
+                "webcam frame rate label and accessible name retranslate in place");
+        const auto mouseRateLabel =
+            QCoreApplication::translate("ScreenshotToolPalette", "Mouse effects frame rate");
+        auto* mouseRateField = form->field(QStringLiteral("mouseEffectsFrameRate"));
+        require(mouseRateField->label() == mouseRateLabel &&
+                    mouseRate->accessibleName() == mouseRateLabel &&
+                    mouseRate->suffixText() ==
+                        QCoreApplication::translate("ScreenshotToolPalette", "fps") &&
+                    !mouseRateField->tooltipText().isEmpty() &&
+                    mouseRateField->tooltipText() == mouseRate->accessibleDescription(),
+                "mouse effects frame rate label, units and help stay localized while open");
     }
     require(background->width() == 154 && foreground->width() == 154 &&
                 background->triggerTextVisible() && foreground->triggerTextVisible() &&
@@ -1663,6 +1714,7 @@ void recordingEffectSettingsModal() {
     const int foregroundChangesBeforeRebuild = foregroundChanges;
     const Settings reopened = openSettings();
     require(reopened.duration->value() == 1200 && reopened.keyboardSize->value() == 48 &&
+                reopened.mouseRate->value() == 120 && mouseRateChanges == 1 &&
                 reopened.background->value().solidColor == QColor(40, 80, 120, 128) &&
                 reopened.foreground->value().solidColor == QColor(Qt::white) &&
                 reopened.progressSize->value() == 32 && progressSizeChanges == 2 &&
@@ -2569,7 +2621,7 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
                     localizedIntensity->accessibleName() == expectation.mosaicIntensity,
                 "new mosaic style controls must use the active language when first shown");
 
-        const QModelIndex embossIndex = filterTypes->model()->index(5, 0);
+        const QModelIndex embossIndex = filterTypes->model()->index(6, 0);
         require(embossIndex.data(adqt::widgets::AdSelect::DefaultLabelRole).toString() ==
                     expectation.emboss,
                 "the Emboss filter option must use the active annotation catalog");
@@ -2993,10 +3045,11 @@ void styleToolReuseMapPreservesEveryCompatibleRole() {
     verify(Tool::RectangleHighlight, Tool::BrushHighlight,
            {"highlight-mode", "highlight-color", "highlight-border", "brush-width"}, 0, 0);
     verify(Tool::RectangleFilter, Tool::BrushFilter,
-           {"filter-mode", "filter-type", "brush-width", "filter-intensity", "filter-regions"}, 0,
-           0);
+           {"filter-mode", "filter-type", "brush-width", "filter-intensity", "filter-color",
+            "filter-regions"},
+           0, 0);
     verify(Tool::Text, Tool::SequenceNumber, {"foreground-color", "text-font", "text-fill"}, 4, 3);
-    verify(Tool::BrushHighlight, Tool::BrushFilter, {"brush-width"}, 3, 4);
+    verify(Tool::BrushHighlight, Tool::BrushFilter, {"brush-width"}, 3, 5);
     verify(Tool::Spotlight, Tool::Watermark, {"opacity"}, 3, 8);
     verify(Tool::Shape, Tool::Spotlight, {"shape-kind", "corner-radius"}, 3, 2);
     verify(Tool::Spotlight, Tool::Shape, {"shape-kind", "corner-radius"}, 2, 3);
@@ -11053,8 +11106,8 @@ void filterToolExposesTypeAndIntensityControls() {
             "Filter type select should match the font-family select style");
     require(palette.findChild<QSlider*>(QStringLiteral("screenshotFilterOpacitySlider")) == nullptr,
             "Filter should not expose an opacity style editor");
-    require(typeSelect->model() != nullptr && typeSelect->model()->rowCount() == 7,
-            "Filter type select should expose all seven filter types");
+    require(typeSelect->model() != nullptr && typeSelect->model()->rowCount() == 8,
+            "Mosaic type should expose all eight choices");
     struct FilterTypeRow {
         int row;
         SnowCanvasFilterType type;
@@ -11064,10 +11117,10 @@ void filterToolExposesTypeAndIntensityControls() {
         {0, SnowCanvasFilterType::Mosaic, QStringLiteral("Mosaic")},
         {1, SnowCanvasFilterType::GaussianBlur, QStringLiteral("Gaussian blur")},
         {2, SnowCanvasFilterType::SmartErase, QStringLiteral("Smart erase")},
-        {3, SnowCanvasFilterType::Grayscale, QStringLiteral("Grayscale")},
-        {4, SnowCanvasFilterType::Inversion, QStringLiteral("Inversion")},
-        {5, SnowCanvasFilterType::Emboss, QStringLiteral("Emboss")},
-        {6, SnowCanvasFilterType::Brightness, QStringLiteral("Brightness")},
+        {4, SnowCanvasFilterType::Grayscale, QStringLiteral("Grayscale")},
+        {5, SnowCanvasFilterType::Inversion, QStringLiteral("Inversion")},
+        {6, SnowCanvasFilterType::Emboss, QStringLiteral("Emboss")},
+        {7, SnowCanvasFilterType::Brightness, QStringLiteral("Brightness")},
     };
     for (const FilterTypeRow& expected : filterTypeRows) {
         const QModelIndex row = typeSelect->model()->index(expected.row, 0);
@@ -11077,6 +11130,8 @@ void filterToolExposesTypeAndIntensityControls() {
                 "Filter type rows should follow display order with Smart Erase after Gaussian "
                 "blur");
     }
+    require(typeSelect->model()->index(3, 0).data().toString() == QStringLiteral("Solid fill"),
+            "Solid fill follows Smart erase in the manual Mosaic menu");
     require(!typeSelect->sortComparator(),
             "Filter type popup should preserve model order instead of sorting by enum value");
 
@@ -18968,7 +19023,7 @@ void configurationDrivenStyleEditorsShareStructuralContracts() {
                 fontSelect->toolTip().isEmpty() &&
                 filterSelect->toolTip() == QStringLiteral("Mosaic type") &&
                 fontSelect->model() != filterSelect->model() &&
-                filterSelect->model()->rowCount() == 7,
+                filterSelect->model()->rowCount() == 8,
             "select configuration should preserve search, tooltip, and model differences");
     const QSize selectReferenceSize = fontSelect->size();
     require(selectReferenceSize == filterSelect->size(),
@@ -22006,6 +22061,23 @@ void customColorPresetsRefreshCurrentAndLazyDrawingEditors() {
     require(angleCommands == 2 && changedAngle == expectedAngle,
             "reactivated angle presets must retain exactly one correctly bound command");
 
+    palette.setActiveTool(ScreenshotToolPalette::Tool::BrushFilter);
+    auto* mosaic = palette.findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("screenshotPenFilterTypeSelect"));
+    require(mosaic != nullptr, "brush mosaic exposes its type");
+    mosaic->setCurrentIndex(3);
+    require(palette.creationStyleDefaults().penFilter.solidFillColor == QColor(Qt::black),
+            "Solid fill starts with opaque black");
+    auto solidButtons = swatches(palette.stylePanel(), QStringLiteral("Solid fill color "));
+    requireColors(solidButtons, stroke);
+    stroke[2] = QColor(91, 2, 53, 107);
+    require(settings.setStrokeColors(stroke), "edit stroke presets with Solid fill active");
+    requireColors(solidButtons, stroke);
+    solidButtons.at(2)->click();
+    require(palette.creationStyleDefaults().rectangleFilter.solidFillColor == stroke[2] &&
+                palette.creationStyleDefaults().penFilter.solidFillColor == stroke[2],
+            "Solid fill swatches commit the current RGBA value across Mosaic modes");
+
     palette.setActiveTool(ScreenshotToolPalette::Tool::Text);
     auto textButtons = swatches(palette.stylePanel(), QStringLiteral("Text color "));
     requireColors(textButtons, stroke);
@@ -22065,6 +22137,13 @@ void customColorPresetsRefreshCurrentAndLazyDrawingEditors() {
                 style_presets::shapeFillColors() == defaultFill &&
                 style_presets::textFillColors() == defaultFill,
             "all shared drawing color providers must reflect the latest settings");
+
+    const QColor synced(12, 78, 116);
+    palette.setSharedCreationColor(synced);
+    const auto defaults = palette.creationStyleDefaults();
+    require(defaults.angle.stroke == synced && defaults.penFilter.solidFillColor == stroke[2] &&
+                defaults.rectangleFilter.solidFillColor == stroke[2],
+            "Solid fill retains its RGBA color independently of synced tool colors");
 }
 
 void customHighlightPresetsRefreshCurrentAndReusedEditors() {
@@ -22443,13 +22522,13 @@ void filterTypeSelectKeepsSmartEraseAcrossFilterModeSwitches() {
     auto* autoType = palette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotAutoFilterTypeSelect"));
     require(autoType != nullptr && autoType->model() != nullptr &&
-                autoType->model()->rowCount() == 6,
-            "Auto Filter exposes its six filter types without Smart Erase");
+                autoType->model()->rowCount() == 7,
+            "Auto mosaic exposes seven types without Smart erase");
 
     const auto requireSmartErase = [&palette](const QString& objectName) {
         auto* select = palette.findChild<adqt::widgets::AdSelect*>(objectName);
-        require(select != nullptr && select->model() != nullptr && select->model()->rowCount() == 7,
-                "leaving Auto Filter keeps all seven filter types");
+        require(select != nullptr && select->model() != nullptr && select->model()->rowCount() == 8,
+                "leaving Auto mosaic keeps all eight choices");
         const QModelIndex smartEraseRow = select->model()->index(2, 0);
         require(smartEraseRow.data(adqt::widgets::AdSelect::DefaultValueRole).toInt() ==
                     static_cast<int>(SnowCanvasFilterType::SmartErase),
@@ -22475,7 +22554,7 @@ void filterTypeSelectKeepsSmartEraseAcrossFilterModeSwitches() {
     autoType = palette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotAutoFilterTypeSelect"));
     require(autoType != nullptr && autoType->model() != nullptr &&
-                autoType->model()->rowCount() == 6,
+                autoType->model()->rowCount() == 7,
             "returning to Auto Filter restores its Smart-Erase-free type model");
     palette.setActiveTool(Tool::RectangleFilter);
     requireSmartErase(QStringLiteral("screenshotFilterTypeSelect"));
@@ -22526,6 +22605,14 @@ void autoFilterControlsShareStylesAndKeepCategoryUnselected() {
     category->setCurrentValue(QStringLiteral("text"));
     require(categoryActions == 1 && !category->currentValue().isValid(),
             "category activation returns to unselected placeholder");
+    require(type->model()->index(2, 0).data().toString() == QStringLiteral("Solid fill"),
+            "Auto offers Solid fill immediately below Gaussian blur");
+    type->setCurrentIndex(2);
+    auto* color = palette.findChild<adqt::widgets::AdColorPicker*>(
+        QStringLiteral("screenshotAutoFilterColorPicker"));
+    require(color && !color->parentWidget()->isHidden() && strength->parentWidget()->isHidden() &&
+                category->isEnabled() && canvas.canvasStyleToolbarState().filterStyle.solidFill,
+            "Auto keeps region actions enabled with Solid fill");
     type->setCurrentValue(1);
     strength->setValue(37);
     require(canvas.canvasStyleToolbarState().filterStyle.type ==

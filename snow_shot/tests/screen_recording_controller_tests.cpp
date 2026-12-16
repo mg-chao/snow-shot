@@ -4709,6 +4709,7 @@ void prepareWebcamSettings(bool enabled) {
         configuration.setValues(
             {{QStringLiteral("screen_recording/enable_webcam"), enabled},
              {QStringLiteral("screen_recording/webcam_size"), 150},
+             {QStringLiteral("screen_recording/webcam_frame_rate"), 30},
              {QStringLiteral("screen_recording/webcam_orientation"), 0},
              {QStringLiteral("screen_recording/webcam_offset_left"), 48},
              {QStringLiteral("screen_recording/webcam_offset_bottom"), 48},
@@ -4799,9 +4800,13 @@ void recordingWebcamPreviewLifecycle() {
                       "saved webcam enablement must start preview without a later UI edit");
         const auto* camera = preview->webcam;
         waitForWebcam([&] { return camera->active; }, "showing the selection activates the camera");
-        require(webcamCreates == created + 1 && preview->webcamSize == 150 &&
+        require(webcamCreates == created + 1 && preview->webcamSize == 150 && camera->fps == 30 &&
                     preview->webcamShape == 0,
                 "preview must share one camera with the saved style");
+        require(settings.setWebcamFrameRate(12), "change the idle webcam rate");
+        waitForWebcam(
+            [&] { return camera->fps == 12 && palette()->recordingWebcamFrameRate() == 12; },
+            "idle rate changes must update the shared camera and toolbar");
         require(settings.setWebcamLayout(300, QPoint(80, 60)), "change idle webcam layout");
         auto* webcamPopover = palette()->findChild<adqt::widgets::AdPopover*>(
             QStringLiteral("screenRecordingWebcamPopover"));
@@ -5040,6 +5045,30 @@ void recordingWarningsUseAreaWindow() {
     }
 }
 
+void recordingWebcamRetryUsesCurrentFrameRate() {
+    prepareWebcamSettings(true);
+    const auto resetFailure = qScopeGuard([] { webcamError.clear(); });
+    ScreenRecordingController controller(testEffectsSource);
+    controller.open({80, 80, 320, 240});
+    const auto* camera = lastCreatedWebcam.load();
+    waitForWebcam([&] { return camera && camera->active; },
+                  "start the webcam preview before disconnecting");
+    auto* messages = adqt::widgets::AdMessageService::instance(recordingAreaWindow());
+    webcamError = "test camera disconnected";
+    waitForWebcam([&] { return messages->count() == 1; }, "observe the preview failure");
+    require(snow_shot::storage::RecordingSettings().setWebcamFrameRate(12),
+            "change the frame rate while the camera is unavailable");
+    webcamError.clear();
+    controller.startRecording();
+    waitForRecording(controller);
+    const bool rateApplied = lastDirectConfig.webcam_source == camera && camera->fps == 12;
+    palette()->recordingCloseRequested();
+    waitForIdle(controller);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(rateApplied,
+            "retrying the shared camera must apply the rate selected after preview failure");
+}
+
 void recordingWebcamPreferencesPreserveSessionSnapshots() {
     enum class Phase { Scheduled, Countdown, Starting, Recording, Paused, Finalizing };
     auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
@@ -5087,6 +5116,7 @@ void recordingWebcamPreferencesPreserveSessionSnapshots() {
                 configuration.setValues(
                     {{QStringLiteral("screen_recording/enable_webcam"), !initiallyEnabled},
                      {QStringLiteral("screen_recording/webcam_size"), 300},
+                     {QStringLiteral("screen_recording/webcam_frame_rate"), 12},
                      {QStringLiteral("screen_recording/webcam_offset_left"), 80},
                      {QStringLiteral("screen_recording/webcam_offset_bottom"), 60},
                      {QStringLiteral("screen_recording/webcam_orientation"), 7},
@@ -5096,6 +5126,7 @@ void recordingWebcamPreferencesPreserveSessionSnapshots() {
                 controller.automationState().value(QStringLiteral("options")).toObject();
             require(options.value(QStringLiteral("webcam")) == initiallyEnabled &&
                         options.value(QStringLiteral("webcam_size")) == 150 &&
+                        options.value(QStringLiteral("webcam_frame_rate")) == 30 &&
                         options.value(QStringLiteral("webcam_shape")) == QStringLiteral("square") &&
                         options.value(QStringLiteral("webcam_orientation")) == 0 &&
                         webcamConfigures == configured,
@@ -5129,6 +5160,7 @@ void recordingWebcamPreferencesPreserveSessionSnapshots() {
                 "finalization returns to editable settings");
             require(palette()->recordingWebcamEnabled() == !initiallyEnabled &&
                         palette()->recordingWebcamSize() == 300 &&
+                        palette()->recordingWebcamFrameRate() == 12 &&
                         palette()->recordingWebcamShape() == QStringLiteral("circle"),
                     "returning to idle applies saved webcam preferences to the toolbar");
             if (!initiallyEnabled) {
@@ -5146,6 +5178,7 @@ void recordingWebcamPreferencesPreserveSessionSnapshots() {
             waitForWebcam(recording, "start the next manual recording");
             require(
                 (lastDirectConfig.webcam_source != nullptr) == !initiallyEnabled &&
+                    (initiallyEnabled || lastDirectConfig.webcam_source->fps == 12) &&
                     lastDirectConfig.webcam_size == 300 && lastDirectConfig.webcam_shape == 1 &&
                     lastDirectConfig.webcam_offset_left == 80 &&
                     lastDirectConfig.webcam_offset_bottom == 60 &&
@@ -5170,10 +5203,13 @@ void recordingWebcamAutomationOptionsStayIsolated() {
     require(controller.startAutomation({80, 80, 320, 240},
                                        {{QStringLiteral("webcam"), true},
                                         {QStringLiteral("webcam_size"), 220},
+                                        {QStringLiteral("webcam_frame_rate"), 15},
                                         {QStringLiteral("webcam_shape"), QStringLiteral("circle")}},
                                        &error),
             "start with isolated automation webcam options");
     waitForWebcam([&] { return controller.isRecording(); }, "start automated webcam fixture");
+    require(lastDirectConfig.webcam_source && lastDirectConfig.webcam_source->fps == 15,
+            "automation applies the requested frame rate to the shared camera");
     require(lastDirectConfig.webcam_offset_left == 90 &&
                 lastDirectConfig.webcam_offset_bottom == 70 &&
                 lastDirectConfig.webcam_orientation == 5,
@@ -5197,6 +5233,7 @@ void recordingWebcamAutomationOptionsStayIsolated() {
             "stop the automated recording");
     waitForIdle(controller);
     require(palette()->recordingWebcamSize() == 220 &&
+                palette()->recordingWebcamFrameRate() == 15 &&
                 palette()->recordingWebcamShape() == QStringLiteral("circle") &&
                 controller.automationState()
                         .value(QStringLiteral("options"))
@@ -5280,6 +5317,8 @@ void recordingWebcamSettingsSurviveInterruptedStartup() {
 void recordingSettingsDialog() {
     using namespace adqt::widgets;
     namespace settings = snow_shot::presentation::settings;
+    const snow_shot::storage::RecordingSettings saved;
+    require(saved.setMouseEffectsFrameRate(85), "prepare a saved mouse effects frame rate");
     ScreenRecordingController controller(testEffectsSource);
     controller.open(QRect(80, 80, 320, 240));
     auto* toolbarPalette = palette();
@@ -5314,12 +5353,8 @@ void recordingSettingsDialog() {
         form->findChild<AdSelect*>(QStringLiteral("screen-recording.frame-rate"));
     require(frameRate && frameRate->currentValue().toInt() == 24,
             "video recording preferences must default to 24 fps");
-    const QString mouseRateId = QStringLiteral("screen-recording.mouse-effects-frame-rate");
-    auto* mouseRate = form->findChild<AdInputNumber*>(mouseRateId);
-    require(mouseRate && mouseRate->minimum() == 30 && mouseRate->maximum() == 120 &&
-                mouseRate->decimals() == 0 && mouseRate->singleStep() == 1 &&
-                mouseRate->value() == 60,
-            "mouse effects use an integer input from 30 through 120 fps with a 60 fps default");
+    require(!form->field(QStringLiteral("screen-recording.mouse-effects-frame-rate")),
+            "recording preferences omit the mouse effects frame rate");
     const auto& registry = settings::builtInSettingsRegistry();
     const QStringList mainPageOnly{
         QStringLiteral("screen-recording.auto-hide-toolbar"),
@@ -5354,8 +5389,8 @@ void recordingSettingsDialog() {
                 "recording preferences must keep descriptions out of the compact form rows");
     }
     const int apiModeCount = form->field(QStringLiteral("screen-recording.api-mode")) ? 1 : 0;
-    // Video/audio (6), animation (3), encoding (3), capture (1).
-    require(form->items().size() == expectedCount && expectedCount == 13 + apiModeCount,
+    // Video/audio (5), animation (3), encoding (3), capture (1).
+    require(form->items().size() == expectedCount && expectedCount == 12 + apiModeCount,
             "recording popup must contain exactly the requested settings categories");
     auto* recordingToolbar = qobject_cast<ScreenRecordingToolbarWindow*>(toolbarPalette->window());
     require(recordingToolbar != nullptr, "recording settings have their recording toolbar");
@@ -5398,8 +5433,6 @@ void recordingSettingsDialog() {
                         ->definition->description.translated() &&
                 form->field(QStringLiteral("screen-recording.frame-rate"))->label() ==
                     QStringLiteral("Translated: Frame rate") &&
-                form->field(mouseRateId)->label() ==
-                    QStringLiteral("Translated: Mouse effects frame rate") &&
                 form->findChild<AdSelect*>(QStringLiteral("screen-recording.encoder"))
                         ->options()
                         .first()
@@ -5418,21 +5451,17 @@ void recordingSettingsDialog() {
     }
     const auto items = form->items();
     auto* videoRow = form->field(QStringLiteral("screen-recording.video-quality"));
-    auto* mouseRateRow = form->field(mouseRateId);
     auto* encoderRow = form->field(QStringLiteral("screen-recording.encoder"));
     auto* presetRow = form->field(QStringLiteral("screen-recording.encoding-preset"));
     auto* exportRow = form->field(QStringLiteral("screen-recording.export-encoding-preset"));
     auto* audioRow = form->field(QStringLiteral("screen-recording.audio-quality"));
     auto* tracksRow = form->field(QStringLiteral("screen-recording.separate-audio-tracks"));
-    require(items.indexOf(mouseRateRow) == items.indexOf(videoRow) + 1 &&
-                items.indexOf(encoderRow) == items.indexOf(mouseRateRow) + 1 &&
+    require(items.indexOf(encoderRow) == items.indexOf(videoRow) + 1 &&
                 items.indexOf(presetRow) == items.indexOf(encoderRow) + 1 &&
                 items.indexOf(exportRow) == items.indexOf(presetRow) + 1 &&
                 items.indexOf(audioRow) == items.indexOf(exportRow) + 1 &&
                 items.indexOf(tracksRow) == items.indexOf(audioRow) + 1 &&
                 videoRow->geometry().bottom() < encoderRow->geometry().top() &&
-                videoRow->geometry().top() == mouseRateRow->geometry().top() &&
-                videoRow->geometry().right() < mouseRateRow->geometry().left() &&
                 videoRow->geometry().left() == encoderRow->geometry().left() &&
                 videoRow->geometry().right() == encoderRow->geometry().right() &&
                 encoderRow->geometry().right() < presetRow->geometry().left() &&
@@ -5443,7 +5472,7 @@ void recordingSettingsDialog() {
                 exportRow->geometry().bottom() < audioRow->geometry().top() &&
                 audioRow->geometry().right() < tracksRow->geometry().left() &&
                 audioRow->geometry().top() == tracksRow->geometry().top(),
-            "mouse effects sit to the right of video quality, above the encoder and audio rows");
+            "video quality stays above the encoder, export preset and audio rows");
     for (int index = 0; index < items.size(); ++index) {
         require(form->rect().contains(items[index]->geometry()),
                 "each field fits the compact form");
@@ -5498,7 +5527,6 @@ void recordingSettingsDialog() {
             "recording quality must stay local until the adjustment finishes");
     require(QMetaObject::invokeMethod(quality, "editingFinished", Qt::DirectConnection),
             "complete the recording quality adjustment");
-    mouseRate->setValue(110);
     const auto toggle = [form](const char* id, bool value) {
         auto* control = form->findChild<AdSwitch*>(QString::fromLatin1(id));
         require(control != nullptr, "recording toggle must exist");
@@ -5507,25 +5535,22 @@ void recordingSettingsDialog() {
     toggle("screen-recording.loop-animated-images", false);
     toggle("screen-recording.separate-audio-tracks", true);
     toggle("screen-recording.capture-toolbar", false);
-    const snow_shot::storage::RecordingSettings saved;
     require(
         saved.screenRecordingClarity() == QStringLiteral("4k") && saved.frameRate() == 60 &&
             saved.animatedImageClarity() == QStringLiteral("1080p") &&
             saved.animatedImageFrameRate() == 15 && saved.encoder() == QStringLiteral("h265_hw") &&
             saved.encodingPreset() == QStringLiteral("medium") &&
             saved.exportEncodingPreset() == QStringLiteral("veryslow") &&
-            saved.videoQuality() == 65 && saved.mouseEffectsFrameRate() == 110 &&
+            saved.videoQuality() == 65 && saved.mouseEffectsFrameRate() == 85 &&
             !saved.loopAnimatedImages() && saved.separateAudioTracks() &&
             !saved.captureToolbarInRecording() && saved.audioQuality() == QStringLiteral("highest"),
         "every recording popup editor must persist through the shared settings backend");
-    require(saved.setFrameRate(30) && saved.setMouseEffectsFrameRate(95) &&
-                saved.setAudioQuality(QStringLiteral("medium")),
+    require(saved.setFrameRate(30) && saved.setAudioQuality(QStringLiteral("medium")),
             "external settings write must succeed");
     QCoreApplication::processEvents();
     require(form->findChild<AdSelect*>(QStringLiteral("screen-recording.frame-rate"))
                         ->currentValue()
                         .toInt() == 30 &&
-                mouseRate->value() == 95 &&
                 form->findChild<AdSelect*>(QStringLiteral("screen-recording.audio-quality"))
                         ->currentValue()
                         .toString() == QStringLiteral("medium"),
@@ -5555,6 +5580,16 @@ void recordingSettingsDialog() {
     require(effects->contentWidget()->window()->width() == preferencesWidth &&
                 !effects->windowPreferredSize().isValid(),
             "effect settings share the preferences width and choose their height independently");
+    auto* mouseRate = effects->contentWidget()->findChild<AdInputNumber*>(
+        QStringLiteral("screenRecordingMouseEffectsFrameRate"));
+    require(mouseRate && mouseRate->value() == 85,
+            "effect settings load the saved mouse effects frame rate");
+    require(saved.setMouseEffectsFrameRate(110), "change mouse effects frame rate externally");
+    QCoreApplication::processEvents();
+    require(mouseRate->value() == 110, "open effect settings reflect external changes");
+    mouseRate->setValue(95);
+    require(saved.mouseEffectsFrameRate() == 95 && saved.frameRate() == 30,
+            "effect settings persist the mouse sampling rate independently of video fps");
     require(saved.setAutoHideToolbar(true), "enable auto-hide while effect settings are open");
     setRecordingToolbarAutoHideTestCursor(*recordingToolbar, outside);
     require(recordingToolbar->isVisible() && !retreat->isActive(),
@@ -6149,7 +6184,7 @@ void recordingExportPresetLifecycle(const QString& directory) {
                 "capture always uses the base preset");
         require(lastDirectConfig.quality == (upgrade ? 90u : 80u) && settings.videoQuality() == 80,
                 "only a direct MP4 awaiting re-encoding raises its capture quality");
-        require(lastDirectConfig.retain_capture_identity == (upgrade ? 1u : 0u),
+        require(lastDirectConfig.retain_capture_identity == static_cast<uint8_t>(upgrade),
                 "direct MP4 upgrades must track the published capture");
         failUpgradePreparation = QByteArrayView(requested) == "medium";
         recordingToolbarButton("Copy recording")->click();
@@ -8615,7 +8650,7 @@ void recordingChooseAtExportTests(const QString& directory) {
         waitForRecording(controller);
         require(
             lastDirectConfig.output_format == SNOW_RECORDING_OUTPUT_FORMAT_MP4 &&
-                lastDirectConfig.animation_source == (postProcessing ? 1u : 0u) &&
+                lastDirectConfig.animation_source == static_cast<uint32_t>(postProcessing) &&
                 lastDirectConfig.codec == SNOW_CAPTURE_VIDEO_CODEC_H265 &&
                 lastDirectConfig.encoder_preference == SNOW_CAPTURE_ENCODER_PREFERENCE_HARDWARE &&
                 lastDirectConfig.width == 640 && lastDirectConfig.height == 360 &&
@@ -11973,6 +12008,7 @@ template <typename Application> int runRecordingControllerTests(Application& app
     if (app.arguments().contains(QStringLiteral("--webcam-preview-only"))) {
         webcamPreviewRetainsFramesAcrossLayoutUpdates();
         recordingWebcamPreviewLifecycle();
+        recordingWebcamRetryUsesCurrentFrameRate();
         recordingWebcamGesturesPersistAndFreezeAtStartup();
         return 0;
     }
@@ -12159,6 +12195,13 @@ template <typename Application> int runRecordingControllerTests(Application& app
                                                 {{QStringLiteral("webcam_size"), value}}, &error) &&
                         !controller.isOpen(),
                     "automation rejects invalid webcam sizes before opening recording UI");
+        }
+        for (const auto value : {0.0, 31.0, 12.5}) {
+            require(!controller.startAutomation(QRect(10, 10, 320, 240),
+                                                {{QStringLiteral("webcam_frame_rate"), value}},
+                                                &error) &&
+                        !controller.isOpen(),
+                    "automation rejects invalid webcam rates before opening recording UI");
         }
         require(!controller.startAutomation(
                     QRect(10, 10, 320, 240),

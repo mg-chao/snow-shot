@@ -10,6 +10,7 @@ pub(super) struct Highlight {
 
 #[derive(Default)]
 pub(super) struct Overlays {
+    pub desktop: Option<DesktopRevision>,
     pub webcam: Option<(ID3D11ShaderResourceView, (u32, u32, u32))>,
     pub highlight: Option<Highlight>,
     pub mouse: Option<ID3D11ShaderResourceView>,
@@ -29,7 +30,7 @@ impl Overlays {
 
 // Match the six 16-byte registers in recording_cursor.hlsl.
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Parameters {
     content_start: [i32; 2],
     content_end: [i32; 2],
@@ -55,6 +56,10 @@ pub(super) struct OverlayRenderer {
     constants: ID3D11Buffer,
     cursor: Option<(u64, ID3D11ShaderResourceView)>,
     target: Option<(Texture, ID3D11RenderTargetView)>,
+    // Never retain a capture texture. Only the private output texture is reused.
+    previous: Option<(DesktopRevision, Parameters, Option<u64>)>,
+    #[cfg(test)]
+    pub(super) last_viewport: PixelRect,
 }
 
 impl OverlayRenderer {
@@ -81,6 +86,9 @@ impl OverlayRenderer {
             constants: constants.ok_or_else(|| gpu_error("missing overlay constants"))?,
             cursor: None,
             target: None,
+            previous: None,
+            #[cfg(test)]
+            last_viewport: PixelRect::default(),
         })
     }
 
@@ -123,6 +131,7 @@ impl OverlayRenderer {
         source_size: (u32, u32),
         overlays: Overlays,
     ) -> Result<(Texture, u64)> {
+        let previous = self.previous.take();
         if overlays.is_empty() {
             return Ok((background, 0));
         }
@@ -152,7 +161,9 @@ impl OverlayRenderer {
 
         let mut uploaded = 0;
         let mut cursor_view = None;
+        let mut cursor_id = None;
         if let Some((cursor, shape)) = overlays.cursor {
+            cursor_id = Some(shape.shape_id.get());
             uploaded = self.upload_cursor(&shape)?;
             cursor_view = Some(self.cursor.as_ref().unwrap().1.clone());
             let (x, width) = scaled_cursor_axis(
@@ -180,11 +191,11 @@ impl OverlayRenderer {
 
         let device = &self.graphics.device;
         let size = background.dimensions();
-        if self
+        let allocate = self
             .target
             .as_ref()
-            .is_none_or(|(t, _)| t.dimensions() != size)
-        {
+            .is_none_or(|(t, _)| t.dimensions() != size);
+        if allocate {
             let texture = device
                 .texture(
                     size.0,
@@ -207,6 +218,27 @@ impl OverlayRenderer {
                 0,
             );
         }
+        // Only the pixels inside the fixed camera bounds can differ when the
+        // desktop and all pointer parameters match. The shader still samples
+        // the clean desktop and applies the cursor and highlight in order.
+        let current = overlays
+            .desktop
+            .filter(|_| webcam.is_some() && overlays.mouse.is_none() && overlays.keyboard.is_none())
+            .map(|desktop| (desktop, params, cursor_id));
+        let viewport = if !allocate && current.is_some() && previous == current {
+            PixelRect {
+                x: params.webcam_origin[0] as u32,
+                y: params.webcam_origin[1] as u32,
+                width: params.webcam_side,
+                height: params.webcam_side,
+            }
+        } else {
+            PixelRect::from_size(size)
+        };
+        #[cfg(test)]
+        {
+            self.last_viewport = viewport;
+        }
         self.graphics.draw(
             &self.shader,
             [
@@ -218,9 +250,10 @@ impl OverlayRenderer {
             ],
             Some(self.constants.clone()),
             target.clone(),
-            PixelRect::from_size(size),
+            viewport,
         );
         device.check().map_err(gpu_error)?;
+        self.previous = current;
         Ok((output.clone(), uploaded))
     }
 
