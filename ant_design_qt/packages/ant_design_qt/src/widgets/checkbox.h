@@ -64,6 +64,7 @@ class AdCheckbox final : public QCheckBox {
     std::optional<int> wrapperMarginInlineEnd;
     std::optional<qreal> focusOutlineWidth;
     std::optional<qreal> focusOutlineOffset;
+    std::optional<qreal> labelFontScale;
   };
 
   struct ComponentTokens {

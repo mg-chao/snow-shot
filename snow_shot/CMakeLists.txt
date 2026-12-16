@@ -3613,6 +3613,7 @@ if(SNOW_SHOT_BUILD_TESTS)
 
     add_executable(snow-shot-theme-primary-color-tests
         tests/theme_primary_color_tests.cpp
+        "${CMAKE_CURRENT_SOURCE_DIR}/../test-support/fonts/recording_test_fonts.qrc"
         src/presentation/services/screenshotclipboardservice.cpp
     )
     target_link_libraries(snow-shot-theme-primary-color-tests PRIVATE

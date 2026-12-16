@@ -1,7 +1,9 @@
 #include <QVBoxLayout>
 #include <QScrollArea>
+#include "snow_shot/app/editionfeatures.h"
 #include "snow_shot/presentation/screenshotcanvastools.h"
 #include "palette_style_edit_test_support.h"
+#include "test_require.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
 #include "physical_key_test_support.h"
 #include "cloud_upload_test_support.h"
@@ -116,15 +118,12 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace {
-void require(bool condition, const char* message) {
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using snow_shot::tests::require;
 
 void canvasToolBindingsRespectCapabilitiesAndLifetime() {
     using namespace snow_shot::presentation;
@@ -1191,8 +1190,7 @@ void recordingPostProcessingOptionsBindState() {
         require(language.setLanguage(locale), "post-processing translation catalog must load");
         QCoreApplication::processEvents();
         requireRecordingButtonLabels();
-        require(progress && playback &&
-                    progress->text() == translated("Show progress bar") &&
+        require(progress && playback && progress->text() == translated("Show progress bar") &&
                     progress->accessibleName() == translated("Show progress bar") &&
                     playback->text() == translated("Show playback time") &&
                     playback->accessibleName() == translated("Show playback time") &&
@@ -3777,8 +3775,7 @@ void requireControlsEnabled(ScreenshotToolPalette& palette, const char* const* t
         }
         require(control != nullptr, "expected toolbar control is missing");
         if (control->isEnabled() != enabled) {
-            std::cerr << message << ": " << tooltips[index] << '\n';
-            std::exit(1);
+            throw std::runtime_error(std::string(message) + ": " + tooltips[index]);
         }
     }
 }
@@ -4043,32 +4040,14 @@ void groupedDrawingOptionsShowShortcutTooltips() {
     palette.show();
     QCoreApplication::processEvents();
 
-    const QString distanceShortcut = snow_shot::shortcuts::formatShortcutListDisplayText(
-        settings.shortcuts(QStringLiteral("distance")));
-    const QString distanceTooltip =
-        distanceShortcut.isEmpty()
-            ? QStringLiteral("Distance annotation")
-            : QStringLiteral("Distance annotation (%1)").arg(distanceShortcut);
-    const QString angleShortcut = snow_shot::shortcuts::formatShortcutListDisplayText(
-        settings.shortcuts(QStringLiteral("angle")));
-    const QString angleTooltip = angleShortcut.isEmpty()
-                                     ? QStringLiteral("Angle annotation")
-                                     : QStringLiteral("Angle annotation (%1)").arg(angleShortcut);
-    const QMap<QString, QString> expectedTooltips{
-        {QStringLiteral("arrow"), QStringLiteral("Arrow (2)")},
-        {QStringLiteral("distance"), distanceTooltip},
-        {QStringLiteral("angle"), angleTooltip},
-        {QStringLiteral("line"), QStringLiteral("Line (%1)")
-                                     .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
-                                         settings.shortcuts(QStringLiteral("line"))))},
-        {QStringLiteral("highlighter"), QStringLiteral("Highlight (4 / H)")},
-        {QStringLiteral("spotlight"), QStringLiteral("Spotlight (%1)")
-                                          .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
-                                              settings.shortcuts(QStringLiteral("spotlight"))))},
+    const auto tooltip = [&settings](const QString& id, const QString& label) {
+        const QString shortcut =
+            snow_shot::shortcuts::formatShortcutListDisplayText(settings.shortcuts(id));
+        return shortcut.isEmpty() ? label : QStringLiteral("%1 (%2)").arg(label, shortcut);
     };
-    for (const char* triggerName : {"screenshotArrowLineButton", "screenshotHighlightButton"}) {
-        auto* trigger =
-            palette.findChild<adqt::widgets::AdButton*>(QString::fromLatin1(triggerName));
+    const auto checkGroup = [&palette](const QString& triggerName,
+                                       QMap<QString, QString> expectedTooltips) {
+        auto* trigger = palette.findChild<adqt::widgets::AdButton*>(triggerName);
         require(trigger != nullptr, "drawing group trigger should exist");
         materializeLazyPopover(trigger);
         auto* popover = popoverForTrigger(trigger);
@@ -4078,13 +4057,9 @@ void groupedDrawingOptionsShowShortcutTooltips() {
         require(popover->isVisible(), "drawing group hover menu should be visible");
 
         const auto buttons = popover->contentWidget()->findChildren<adqt::widgets::AdButton*>();
-        const qsizetype expectedCount =
-            QString::fromLatin1(triggerName) == QStringLiteral("screenshotArrowLineButton") ? 4 : 2;
-        require(buttons.size() == expectedCount,
-                "default drawing group should expose all configured tools");
         for (auto* button : buttons) {
             const QString expected =
-                expectedTooltips.value(button->property("screenshotToolbarItemId").toString());
+                expectedTooltips.take(button->property("screenshotToolbarItemId").toString());
             require(!expected.isEmpty() && button->toolTip() == expected,
                     "drawing option should describe its function and assigned shortcuts");
             button->click();
@@ -4107,9 +4082,28 @@ void groupedDrawingOptionsShowShortcutTooltips() {
                 require(visible, "drawing tool hover must display its description and shortcut");
             }
         }
+        require(expectedTooltips.isEmpty(), "default drawing group should expose every tool");
         popover->hide();
         QCoreApplication::processEvents();
-    }
+    };
+    checkGroup(
+        QStringLiteral("screenshotArrowLineButton"),
+        {
+            {QStringLiteral("arrow"), QStringLiteral("Arrow (2)")},
+            {QStringLiteral("bracket"),
+             tooltip(QStringLiteral("bracket"), QStringLiteral("Symbol annotation"))},
+            {QStringLiteral("distance"),
+             tooltip(QStringLiteral("distance"), QStringLiteral("Distance annotation"))},
+            {QStringLiteral("angle"),
+             tooltip(QStringLiteral("angle"), QStringLiteral("Angle annotation"))},
+            {QStringLiteral("line"), tooltip(QStringLiteral("line"), QStringLiteral("Line"))},
+        });
+    checkGroup(QStringLiteral("screenshotHighlightButton"),
+               {
+                   {QStringLiteral("highlighter"), QStringLiteral("Highlight (4 / H)")},
+                   {QStringLiteral("spotlight"),
+                    tooltip(QStringLiteral("spotlight"), QStringLiteral("Spotlight"))},
+               });
 }
 
 void groupedActionOptionsShowShortcutTooltips() {
@@ -4140,13 +4134,24 @@ void groupedActionOptionsShowShortcutTooltips() {
                      palette.rect().center());
         palette.show();
         QCoreApplication::processEvents();
-        int groupCount = 0;
+        // Each expected group contains one of these commands in both layouts.
+        QStringList expectedGroups{QStringLiteral("barcode-recognition"),
+                                   QStringLiteral("save-as-file")};
+        if (customLayout ||
+            snow_shot::app::editionActionToolAvailable(QStringLiteral("pin-window-to-screen"))) {
+            expectedGroups.append(QStringLiteral("pin-to-screen"));
+        }
         for (auto* trigger : mainActionToolbarButtons(palette)) {
             auto* popover = popoverForTrigger(trigger);
             if (popover == nullptr) {
                 continue;
             }
-            ++groupCount;
+            const auto items = trigger->property("screenshotToolbarPositionItems").toStringList();
+            const auto group =
+                std::find_if(expectedGroups.cbegin(), expectedGroups.cend(),
+                             [&items](const QString& id) { return items.contains(id); });
+            require(group != expectedGroups.cend(), "unexpected or duplicate action group");
+            expectedGroups.erase(group);
             materializeLazyPopover(trigger);
             require(popover->contentWidget() != nullptr, "action group should materialize options");
             const auto buttons = popover->contentWidget()->findChildren<adqt::widgets::AdButton*>();
@@ -4190,8 +4195,7 @@ void groupedActionOptionsShowShortcutTooltips() {
             popover->hide();
             QCoreApplication::processEvents();
         }
-        require(groupCount == (customLayout ? 3 : 2),
-                "tooltip audit should cover recognition, save, and all custom action groups");
+        require(expectedGroups.isEmpty(), "tooltip audit should cover every action group");
     }
     require(allTooltipsVisible, "grouped action tooltips must remain visible while menus are open");
 }
@@ -7635,6 +7639,10 @@ void scrollingCaptureInterfaceCheckboxFollowsToolbarLayout() {
 
     const QString snapshotDirectory =
         qEnvironmentVariable("SNOW_SHOT_SCROLLING_SETTINGS_SNAPSHOT_DIR");
+    QFont referenceFont = checkbox->font();
+    const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(checkbox);
+    referenceFont.setPixelSize(qMax(12, qRound(theme.fontSize)));
+    adqt::widgets::AdCheckbox indicator;
     for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
                                QStringLiteral("ru"), QStringLiteral("en_US")}) {
         require(language.setLanguage(locale), "load checkbox language");
@@ -7653,14 +7661,29 @@ void scrollingCaptureInterfaceCheckboxFollowsToolbarLayout() {
         require(locale == QStringLiteral("en_US") ||
                     description != QString::fromLatin1(tooltipSource),
                 "each catalog must translate the checkbox tooltip");
-        for (const qreal scale : {0.8, 1.0, 1.5}) {
+        for (const qreal scale : {0.4, 0.5, 0.75, 0.8, 0.9, 1.0, 1.25, 1.5, 2.0, 0.8, 1.0}) {
             palette.setPhysicalScale(scale);
             palette.prepareForDisplay();
+            const auto tokens = checkbox->componentTokens();
+            indicator.setComponentTokens(tokens);
+            const auto& metrics = tokens.metrics;
+            if (!metrics.labelPaddingInlineStart || !metrics.labelPaddingInlineEnd) {
+                throw std::runtime_error("the scrolling checkbox must set both label paddings");
+            }
+            const int labelWidth = checkbox->sizeHint().width() - indicator.sizeHint().width() -
+                                   *metrics.labelPaddingInlineStart -
+                                   *metrics.labelPaddingInlineEnd;
+            const QFontMetrics font(adqt::widgets::scaleControlFont(referenceFont, scale));
+            require(labelWidth ==
+                        font.size(Qt::TextShowMnemonic | Qt::TextSingleLine, label).width(),
+                    "the checkbox label must scale once from its original theme font");
             require(checkbox->geometry().left() > interval->geometry().right() &&
+                        checkbox->height() == interval->height() &&
+                        checkbox->height() >= checkbox->minimumSizeHint().height() &&
                         checkbox->geometry().center().y() == interval->geometry().center().y() &&
                         checkbox->width() >= checkbox->minimumSizeHint().width(),
                     "the translated checkbox must fit next to the scaled interval control");
-            if (!snapshotDirectory.isEmpty() && scale <= 1.0) {
+            if (!snapshotDirectory.isEmpty()) {
                 const QString file = QStringLiteral("toolbar-%1-%2.png").arg(locale).arg(scale);
                 require(QDir().mkpath(snapshotDirectory) &&
                             palette.grab().save(QDir(snapshotDirectory).filePath(file)),
@@ -16166,6 +16189,11 @@ void arrowheadOptionsRetranslateInPlace() {
     endPopover->hide();
     QWidget* ratioTrigger = numericControlWithLabel(palette, "Arrowhead scale");
     require(ratioTrigger != nullptr, "ratio editor must expose translated accessible text");
+    const auto ratioLabelTranslated = [ratioTrigger] {
+        const auto label = QCoreApplication::translate("ScreenshotToolPalette", "Arrowhead scale");
+        return label != QStringLiteral("Arrowhead scale") &&
+               ratioTrigger->accessibleName() == label;
+    };
     QWidget* shaftTrigger = controlWithAccessibleName(palette, "Arrow shaft type");
     require(shaftTrigger != nullptr, "shaft trigger must be available");
     auto* shaftPopover = showPopoverForTrigger(shaftTrigger);
@@ -16184,8 +16212,7 @@ void arrowheadOptionsRetranslateInPlace() {
             "arrowhead trigger should retranslate to Simplified Chinese");
     require(noneOption->toolTip() == QStringLiteral("\u8d77\u59cb\u7bad\u5934 \u65e0"),
             "open arrowhead option should retranslate to Simplified Chinese");
-    require(ratioTrigger->accessibleName() == QStringLiteral("箭头端点比例（滚动调整）"),
-            "ratio editor retranslates to Simplified Chinese");
+    require(ratioLabelTranslated(), "ratio editor retranslates to Simplified Chinese");
     require(shaftTrigger->accessibleName() == QStringLiteral("箭杆类型") &&
                 taperedOption->toolTip() == QStringLiteral("渐宽箭杆"),
             "shaft editor must retranslate to Simplified Chinese");
@@ -16199,8 +16226,7 @@ void arrowheadOptionsRetranslateInPlace() {
             "arrowhead trigger should retranslate to Traditional Chinese");
     require(noneOption->toolTip() == QStringLiteral("\u8d77\u59cb\u7bad\u982d \u7121"),
             "open arrowhead option should retranslate to Traditional Chinese");
-    require(ratioTrigger->accessibleName() == QStringLiteral("箭頭端點比例（捲動調整）"),
-            "ratio editor retranslates to Traditional Chinese");
+    require(ratioLabelTranslated(), "ratio editor retranslates to Traditional Chinese");
     require(shaftTrigger->accessibleName() == QStringLiteral("箭桿類型") &&
                 taperedOption->toolTip() == QStringLiteral("漸寬箭桿"),
             "shaft editor must retranslate to Traditional Chinese");
@@ -16211,6 +16237,7 @@ void arrowheadOptionsRetranslateInPlace() {
             "English should be restorable after arrowhead retranslation");
     QCoreApplication::processEvents();
     require(startTrigger->accessibleName() == QStringLiteral("Start arrowhead") &&
+                ratioTrigger->accessibleName() == QStringLiteral("Arrowhead scale") &&
                 noneOption->toolTip() == QStringLiteral("Start arrowhead none"),
             "open arrowhead controls should restore English");
     palette.hide();
@@ -20013,8 +20040,8 @@ void repeatedToolsAndDifferentialStyleSynchronizationAreNoOps() {
     const quint64 beforeSelected = palette.propertyGroupRefreshCountForTests();
     state.source = SnowCanvasStyleToolbarSource::SelectedRectangle;
     palette.setStyleToolbarState(state);
-    // Mode, width, stroke, fill, corner, arrow type, arrowheads, and brush mode.
-    constexpr quint64 allShapePropertyGroups = 8;
+    // Mode, width, stroke, fill, corner, arrow type, arrowheads, brush mode, and outline.
+    constexpr quint64 allShapePropertyGroups = 9;
     require(palette.propertyGroupRefreshCountForTests() == beforeSelected + allShapePropertyGroups,
             "a selected/default source transition should perform a full refresh");
     const quint64 beforeMixed = palette.propertyGroupRefreshCountForTests();
@@ -20627,7 +20654,12 @@ void selectToolRemainsTheSoleOwnerOfItsSecondaryToolbar() {
             "a direct style-visibility request must not expose styles while Select is active");
 }
 
-void tableQrEntrySelectionPersistsAcrossPaletteInstances() {
+void explicitRecognitionLayoutPreservesTheSavedChoice() {
+    const snow_shot::storage::ScreenshotToolbarSettings settings;
+    const auto previous = settings.tableQrTool();
+    const auto restore = qScopeGuard([&] { static_cast<void>(settings.setTableQrTool(previous)); });
+    require(settings.setTableQrTool(QStringLiteral("table")),
+            "start with a different saved recognition mode");
     ScreenshotToolPalette::Options options;
     options.showSelectTool = false;
     options.showShapeTool = false;
@@ -20635,8 +20667,8 @@ void tableQrEntrySelectionPersistsAcrossPaletteInstances() {
     options.showQrTool = true;
     options.enableStyleToolbar = false;
 
+    hideDocumentForLegacyTableQrFixture(options);
     {
-        hideDocumentForLegacyTableQrFixture(options);
         ScreenshotToolPalette palette(options);
         auto* tableQrTrigger =
             palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotTableQrButton"));
@@ -20647,14 +20679,24 @@ void tableQrEntrySelectionPersistsAcrossPaletteInstances() {
         qrOption->click();
     }
 
+    require(settings.tableQrTool() == QStringLiteral("qr"),
+            "choosing barcode recognition should update the saved mode");
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    require(storage.flushNow().success, "flush the saved recognition mode");
+    snow_shot::storage::ConfigurationStore reopened(
+        QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")), true,
+        false);
+    require(reopened.value(QStringLiteral("screenshot_toolbar/table_qr_tool")).toString() ==
+                QStringLiteral("qr"),
+            "the selected recognition mode should survive reopening the configuration");
     ScreenshotToolPalette restored(options);
     auto* restoredTableQr =
         restored.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotTableQrButton"));
-    require(restoredTableQr != nullptr &&
-                restoredTableQr->accessibleName() == QStringLiteral("Barcode recognition"),
-            "new toolbar instances should restore the persisted recognition entry");
-    require(snow_shot::storage::ApplicationStorage::instance().flushNow().success,
-            "toolbar entry preferences should flush to the configuration file");
+    require(
+        restoredTableQr != nullptr &&
+            restoredTableQr->accessibleName() == QStringLiteral("Table recognition") &&
+            settings.tableQrTool() == QStringLiteral("qr"),
+        "an explicit layout should show its configured entry without overwriting the saved mode");
 }
 
 void colorPickerChannelKeyboardInput() {
@@ -22896,7 +22938,7 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
         (referenceRegionSize.width() - referenceRegionIconSize.width()) / 2.0;
     require(qAbs(moveSideInset - shapeSideInset * moveToShapeRatio) <= 0.5,
             "Move radio keeps the Shape button's proportional padding on both sides of its icon");
-    for (const qreal scale : {1.0, 0.75, 1.25, 1.5, 2.0, 1.0}) {
+    for (const qreal scale : {1.0, 0.75, 0.8, 0.9, 1.25, 1.5, 2.0, 1.0}) {
         requireMatchingButtonState();
         palette.setPhysicalScale(scale);
         scrollingPalette.setPhysicalScale(scale);
@@ -23440,7 +23482,7 @@ void documentRecognitionToolbarContract() {
     require(!tableOpen || tableOpen->isHidden(), "spreadsheet action hidden in document mode");
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     QApplication application(argc, argv);
     QTemporaryDir storageDirectory;
     require(storageDirectory.isValid(), "failed to create toolbar test storage directory");
@@ -24135,7 +24177,7 @@ int main(int argc, char** argv) {
     textStylePopupLifecyclesAreBalanced();
     arrowheadOptionsRetranslateInPlace();
     arrowAndLineUseConfiguredPopoverGroup();
-    tableQrEntrySelectionPersistsAcrossPaletteInstances();
+    explicitRecognitionLayoutPreservesTheSavedChoice();
     drawingColorsPreserveAlphaAcrossEditsAndToolSwitches();
     canvasToolStylesPersistIndependentlyWithoutGlobalStyles();
     sequenceNumberStrokeRenderingControlsRespectBadgeTypes();
@@ -24147,4 +24189,7 @@ int main(int argc, char** argv) {
     styledDrawTemplatesPersistNormalizeAndRemainInsertable();
     arrowShaftEditorPersistsAcrossReopening();
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return EXIT_FAILURE;
 }

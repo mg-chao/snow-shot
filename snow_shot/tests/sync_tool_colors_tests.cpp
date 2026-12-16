@@ -4,6 +4,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_draw_qt/snow_canvas_runtime.h"
+#include "test_require.h"
 #include "widgets/color_picker.h"
 
 #include <QApplication>
@@ -11,20 +12,13 @@
 #include <QMouseEvent>
 #include <QScopeGuard>
 
-#include <cstdlib>
-#include <iostream>
 #include <limits>
 
 namespace {
 using namespace snow_shot::presentation;
 namespace storage = snow_shot::storage;
 
-void require(bool condition, const char* message) {
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using snow_shot::tests::require;
 
 ScreenshotToolPalette::Options options() {
     ScreenshotToolPalette::Options result;

@@ -58,6 +58,7 @@ void mergeTokens(AdCheckbox::ComponentTokens* target, const AdCheckbox::Componen
   mergeOptional(&target->metrics.wrapperMarginInlineEnd, source.metrics.wrapperMarginInlineEnd);
   mergeOptional(&target->metrics.focusOutlineWidth, source.metrics.focusOutlineWidth);
   mergeOptional(&target->metrics.focusOutlineOffset, source.metrics.focusOutlineOffset);
+  mergeOptional(&target->metrics.labelFontScale, source.metrics.labelFontScale);
 }
 
 QRect textBounds(const QFontMetrics& metrics, const QString& text) {
@@ -253,7 +254,8 @@ bool AdCheckbox::componentTokensEqual(const ComponentTokens& lhs, const Componen
          lhs.metrics.textLineHeight == rhs.metrics.textLineHeight &&
          lhs.metrics.wrapperMarginInlineEnd == rhs.metrics.wrapperMarginInlineEnd &&
          lhs.metrics.focusOutlineWidth == rhs.metrics.focusOutlineWidth &&
-         lhs.metrics.focusOutlineOffset == rhs.metrics.focusOutlineOffset;
+         lhs.metrics.focusOutlineOffset == rhs.metrics.focusOutlineOffset &&
+         lhs.metrics.labelFontScale == rhs.metrics.labelFontScale;
 }
 
 AdCheckbox::ComponentTokens AdCheckbox::resolvedComponentTokens() const {

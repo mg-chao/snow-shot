@@ -6,23 +6,20 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "theme/theme_manager.h"
+#include "test_require.h"
 
 #include <QApplication>
 #include <QDir>
 #include <QFontDatabase>
 #include <QJsonDocument>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 
 #include <cstdlib>
 #include <iostream>
 
 namespace {
-void require(bool condition, const char* message) {
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(EXIT_FAILURE);
-    }
-}
+using snow_shot::tests::require;
 
 void requireUpdateAppearance() {
     const auto& resolved = adqt::theme::ThemeManager::instance().globalResolvedTheme();
@@ -145,7 +142,7 @@ void requireThemeConfigConversions() {
 }
 } // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     QApplication application(argc, argv);
     QTemporaryDir temporary;
     require(temporary.isValid(), "create isolated theme storage");
@@ -157,6 +154,7 @@ int main(int argc, char** argv) {
     auto& appStorage = storage::ApplicationStorage::instance();
     require(appStorage.initialize({executable, temporary.path(), 60000}).success,
             "initialize theme storage");
+    const auto storageLifetime = qScopeGuard([&appStorage] { appStorage.shutdown(); });
     snow_shot::presentation::LanguageManager::instance().initialize();
     const storage::InterfaceSettings preferences;
     require(preferences.themePrimaryColor() == QColor("#1677ff"), "default primary is blue");
@@ -197,12 +195,24 @@ int main(int argc, char** argv) {
                 "appearance changes preserve primary color");
         requireUpdateAppearance();
     }
-    const QString customFont = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+    const QString originalFamily = QApplication::font().family();
+    const int fontId = QFontDatabase::addApplicationFont(
+        QStringLiteral(":/recording-test-fonts/SnowRecordingTestMono-Regular.ttf"));
+    const QString customFont = QStringLiteral("Snow Recording Test Mono");
+    require(fontId >= 0 && QFontDatabase::applicationFontFamilies(fontId).contains(customFont) &&
+                QFontDatabase::hasFamily(customFont) && originalFamily != customFont,
+            "load a distinct installed font for the updater preference");
     require(theme.setAppFontFamily(customFont), "configure updater font through app preference");
     requireUpdateAppearance();
     require(theme.updateProgressAppearance().value(QStringLiteral("fontFamily")).toString() ==
                 customFont,
             "updater receives the configured application font");
+    const QString unavailable = QStringLiteral("Snow Shot Missing Updater Font");
+    require(!QFontDatabase::hasFamily(unavailable) && theme.setAppFontFamily(unavailable) &&
+                theme.appFontFamily() == unavailable &&
+                QApplication::font().family() == originalFamily,
+            "an unavailable preference preserves its name but uses the original application font");
+    requireUpdateAppearance();
     require(backend.resetSection(settings::SettingsSectionReset::GeneralSettings) &&
                 preferences.themePrimaryColor() == QColor("#1677ff") &&
                 adqt::theme::ThemeManager::instance().config().primary == QColor("#1677ff"),
@@ -235,6 +245,8 @@ int main(int argc, char** argv) {
             "updater respects disabled Ant motion");
     requireThemeConfigConversions();
     require(appStorage.flushNow().success, "flush theme preferences");
-    appStorage.shutdown();
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return EXIT_FAILURE;
 }

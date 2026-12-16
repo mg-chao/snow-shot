@@ -1906,7 +1906,6 @@ bool ScreenshotToolPalette::setSecondaryToolbarVisibility(bool actionToolbarVisi
     if (m_selectActionLayout != nullptr) {
         m_selectActionLayout->invalidate();
         m_selectActionPanel->updateGeometry();
-        applyCumulativeStyleLayoutMetrics(m_scrollingRecognitionControls);
         applyCumulativeStyleLayoutMetrics(m_selectActionPanel);
     }
     // Visibility changes which secondary row participates in the root layout.
@@ -4278,7 +4277,6 @@ void ScreenshotToolPalette::applyScaledToolbarMetrics() {
         configureScreenshotToolPaletteScrollingIntervalEditor(m_scrollingAutoScrollIntervalEditor,
                                                               actionButtonMetrics(m_physicalScale));
     }
-    updateScrollingCaptureInterfaceMetrics();
     if (m_recordDelayButton != nullptr) {
         configureScreenshotToolPaletteRecordingDelayEditor(m_recordDelayButton,
                                                            styleButtonMetrics(m_physicalScale));
@@ -4310,7 +4308,7 @@ void ScreenshotToolPalette::applyScaledToolbarMetrics() {
                                   QSizePolicy::Fixed, QSizePolicy::Minimum);
         }
     }
-    applyCumulativeStyleLayoutMetrics(m_scrollingRecognitionControls);
+    updateScrollingCaptureInterfaceMetrics();
     applyCumulativeStyleLayoutMetrics(m_selectActionPanel);
 
     for (QFrame* panel : m_panelFrames) {
@@ -5036,7 +5034,6 @@ void ScreenshotToolPalette::retranslateUi() {
     }
     if (m_scrollingCaptureInterfaceCheckbox) {
         updateScrollingCaptureInterfaceMetrics();
-        applyCumulativeStyleLayoutMetrics(m_scrollingRecognitionControls);
         applyCumulativeStyleLayoutMetrics(m_selectActionPanel);
         updateToolbarGeometry();
     }
@@ -10219,7 +10216,6 @@ void ScreenshotToolPalette::createScrollingRecognitionActionFamily() {
     m_scrollingRecognitionControls->setObjectName(
         QStringLiteral("screenshotScrollingRecognitionMode"));
     auto* layout = new QHBoxLayout(m_scrollingRecognitionControls);
-    m_styleControlLayouts.push_back(layout);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     m_scrollingVerticalButton = createScreenshotToolPaletteStyleActionButton(
@@ -10268,6 +10264,7 @@ void ScreenshotToolPalette::createScrollingRecognitionActionFamily() {
     m_scrollingCaptureInterfaceCheckbox->setObjectName(
         QStringLiteral("screenshotScrollingCaptureInterface"));
     m_scrollingCaptureInterfaceCheckbox->setFocusPolicy(Qt::NoFocus);
+    m_scrollingCaptureInterfaceCheckbox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_scrollingCaptureInterfaceCheckbox->setChecked(m_scrollingCaptureInterface);
     layout->addWidget(m_scrollingCaptureInterfaceCheckbox);
     connect(m_scrollingCaptureInterfaceCheckbox, &adqt::widgets::AdCheckbox::clicked, this,
@@ -10365,26 +10362,24 @@ void ScreenshotToolPalette::updateScrollingCaptureInterfaceMetrics() {
 
     auto tokens = adqt::widgets::AdCheckbox::ComponentTokens{};
     tokens.metrics.checkboxSize = scaledMetric(indicatorSize);
+    tokens.metrics.labelFontScale = m_physicalScale;
     tokens.metrics.labelPaddingInlineStart = scaledMetric(labelGap);
     tokens.metrics.labelPaddingInlineEnd = scaledMetric(endPadding);
     checkbox->setComponentTokens(tokens);
-    checkbox->setFixedHeight(actionButtonMetrics(m_physicalScale).buttonSize);
+    checkbox->setFixedHeight(scaledMetric(screenshot_action_toolbar::ControlSize));
 
-    // Measure the themed font and the scaled indicator together. Leave one logical
-    // pixel for rounding when the row distributes its cumulative widths.
-    const int referenceWidth = qCeil((checkbox->sizeHint().width() + 1) / m_physicalScale);
-    const int rowWidth = actionButtonMetrics(1.0).buttonSize * 7 + referenceWidth +
-                         screenshotToolbarReferenceWidth(m_scrollingAutoScrollIntervalEditor) +
-                         STYLE_GROUP_SPACING * 13 + STYLE_ITEM_SPACING * 4 +
-                         TOOLBAR_SEPARATOR_WIDTH * 3;
-    stampScreenshotToolbarReferenceWidth(checkbox, referenceWidth);
+    // Measure the row after its fixed controls and gaps have scaled. The expanding
+    // checkbox takes up rounding slack without moving pixels between separators.
+    auto* layout = m_scrollingRecognitionControls->layout();
+    layout->invalidate();
+    const int rowWidth = qCeil((layout->sizeHint().width() + 1) / m_physicalScale);
     stampScreenshotToolbarReferenceWidth(m_scrollingRecognitionControls, rowWidth);
     for (StyleLayoutProfile& profile : m_styleLayoutProfiles) {
-        if (profile.owner != m_scrollingRecognitionControls && profile.owner != m_selectActionPanel)
+        if (profile.owner != m_selectActionPanel)
             continue;
         for (StyleLayoutSegment& segment : profile.segments) {
-            if (segment.widget == checkbox || segment.widget == m_scrollingRecognitionControls)
-                segment.referenceWidth = screenshotToolbarReferenceWidth(segment.widget);
+            if (segment.widget == m_scrollingRecognitionControls)
+                segment.referenceWidth = rowWidth;
         }
     }
 }
