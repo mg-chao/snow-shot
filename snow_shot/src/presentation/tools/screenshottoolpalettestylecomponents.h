@@ -182,6 +182,9 @@ class ScreenshotToolPaletteColorEditor final : public ScreenshotToolPaletteStyle
                 const std::function<void(const QColor&)>& commitColor,
                 const std::function<void(const QColor&)>& previewColor);
     void update(const QColor& color, bool mixed);
+    [[nodiscard]] adqt::widgets::AdColorPicker* picker() const {
+        return m_picker;
+    }
     void updateRenderingStyle(SnowCanvasStrokeRenderingStyle style, bool mixed, bool enabled);
     void refreshMetrics(const ScreenshotToolPaletteButtonMetrics& metrics) override;
     [[nodiscard]] bool isInteracting() const override {

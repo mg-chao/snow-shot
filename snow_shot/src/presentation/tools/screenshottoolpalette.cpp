@@ -152,6 +152,9 @@ constexpr int kRecordingSettingsColorPickerWidth = 154;
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Emboss"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brightness"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Smart erase"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid fill"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid fill color"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid fill color %1"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mosaic intensity"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust mosaic intensity"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Opacity"),
@@ -334,6 +337,12 @@ bool hasSelectedCanvasElements(const SnowCanvasStyleToolbarState& state) {
            state.source == SnowCanvasStyleToolbarSource::SelectedPenFilter ||
            state.source == SnowCanvasStyleToolbarSource::SelectedText ||
            state.source == SnowCanvasStyleToolbarSource::SelectedSerialNumber;
+}
+
+QVariant mosaicTypeValue(const SnowCanvasFilterStyle& style) {
+    if (style.solidFill)
+        return kSolidFillMosaicValue;
+    return static_cast<int>(style.type);
 }
 
 bool filterTypeSupportsIntensity(SnowCanvasFilterType type) {
@@ -1239,7 +1248,7 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
 }
 
 ScreenshotToolPalette::~ScreenshotToolPalette() {
-    cancelNumericSliderEdits();
+    cancelStylePreviews();
     finishScrollingSelectionMove();
     m_destroying = true;
     m_styleControls->closeWatermarkTextEditor(false);
@@ -1476,7 +1485,12 @@ void ScreenshotToolPalette::setStylePreviewHandlers(
     m_cancelStylePreview = std::move(cancel);
 }
 
-void ScreenshotToolPalette::cancelNumericSliderEdits() {
+void ScreenshotToolPalette::cancelStylePreviews() {
+    if (auto picker = std::exchange(m_filterColorPreviewPicker, {})) {
+        picker->closePopupWithoutCommit();
+        if (m_cancelStylePreview)
+            m_cancelStylePreview();
+    }
     cancelScreenshotToolPaletteNumericSliders(this);
 }
 
@@ -1575,16 +1589,20 @@ void ScreenshotToolPalette::rememberStyleEdit(const SnowCanvasStyleEdit& edit) {
     m_styleControls->rememberStyleEdit(edit);
 }
 
-void ScreenshotToolPalette::notifyFilterStyleChanged(const SnowCanvasFilterStyle& style,
-                                                     quint32 properties) {
+SnowCanvasFilterEdit ScreenshotToolPalette::filterStyleEdit(const SnowCanvasFilterStyle& style,
+                                                            quint32 properties) const {
     const auto source = m_styleControls->styleState().filterStyleSource;
     const bool pen = source == SnowCanvasStyleToolbarSource::SelectedPenFilter ||
                      source == SnowCanvasStyleToolbarSource::DefaultPenFilter ||
                      (!source.has_value() && m_activeTool == Tool::BrushFilter);
     const bool bothFamilies = (m_styleControls->styleState().filterStyleMixed &
                                SnowCanvasFilterStyleMixedContainsBothFamilies) != 0;
-    if (!submitStyleEdit(SnowCanvasFilterEdit{style, properties, pen, bothFamilies}))
-        return;
+    return {style, properties, pen, bothFamilies};
+}
+
+void ScreenshotToolPalette::notifyFilterStyleChanged(const SnowCanvasFilterStyle& style,
+                                                     quint32 properties) {
+    static_cast<void>(submitStyleEdit(filterStyleEdit(style, properties)));
 }
 
 SnowCanvasStyleDefaults ScreenshotToolPalette::creationStyleDefaults() const {
@@ -3564,8 +3582,14 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
         const bool sourceChanged = m_styleControls->styleState().filterStyleSource != state.source;
         const quint32 mixedChanged =
             m_styleControls->styleState().filterStyleMixed ^ state.filterStyleMixed;
-        const bool typeChanged = sourceChanged || currentStyle.type != state.filterStyle.type ||
-                                 (mixedChanged & SnowCanvasFilterStylePropertyType) != 0;
+        const bool typeChanged =
+            sourceChanged || mosaicTypeValue(currentStyle) != mosaicTypeValue(state.filterStyle) ||
+            (mixedChanged &
+             (SnowCanvasFilterStylePropertyType | SnowCanvasFilterStyleMixedContainsSolidFill |
+              SnowCanvasFilterStyleMixedContainsSmartErase)) != 0;
+        const bool colorChanged = sourceChanged ||
+                                  currentStyle.solidFillColor != state.filterStyle.solidFillColor ||
+                                  (mixedChanged & SnowCanvasFilterStylePropertyColor) != 0;
         const bool strengthChanged =
             sourceChanged ||
             !snowCanvasExactDoubleEqual(currentStyle.strength, state.filterStyle.strength) ||
@@ -3579,15 +3603,8 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
             !snowCanvasExactDoubleEqual(currentStyle.strokeWidth, state.filterStyle.strokeWidth) ||
             (mixedChanged & SnowCanvasFilterStylePropertyStrokeWidth) != 0;
         const bool mixedType = (state.filterStyleMixed & SnowCanvasFilterStylePropertyType) != 0;
-        if (intensitySlider != nullptr) {
-            intensitySlider->setEnabled(
-                (state.filterStyleMixed & SnowCanvasFilterStyleMixedContainsSmartErase) == 0 &&
-                (mixedType || filterTypeSupportsIntensity(state.filterStyle.type)));
-        }
-        FilterEditor& editor = activeFilterEditor;
-        updateFilterIntensityIcon(editor);
-        if (!typeChanged && !strengthChanged && !opacityChanged && !strokeWidthChanged &&
-            m_activeStyleTool == filterTool) {
+        if (!typeChanged && !colorChanged && !strengthChanged && !opacityChanged &&
+            !strokeWidthChanged && m_activeStyleTool == filterTool) {
 #if defined(SNOW_SHOT_TEST_HOOKS)
             ++m_styleStateNoopCount;
 #endif
@@ -3603,12 +3620,18 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
         }
         if (state.source == SnowCanvasStyleToolbarSource::DefaultPenFilter ||
             state.source == SnowCanvasStyleToolbarSource::DefaultRectangleFilter) {
+            m_styleControls->styleState().creationRectangleFilterStyle.solidFillColor =
+                state.filterStyle.solidFillColor;
+            m_styleControls->styleState().creationBrushFilterStyle.solidFillColor =
+                state.filterStyle.solidFillColor;
             m_styleControls->styleState().creationRectangleFilterStyle.strength =
                 state.filterStyle.strength;
             m_styleControls->styleState().creationBrushFilterStyle.strength =
                 state.filterStyle.strength;
         }
         m_styleControls->styleState().filterStyleMixed = state.filterStyleMixed;
+        if (typeChanged || colorChanged)
+            updateFilterValueEditor(activeFilterEditor);
         if ((state.source == SnowCanvasStyleToolbarSource::SelectedRectangleFilter ||
              state.source == SnowCanvasStyleToolbarSource::SelectedPenFilter) &&
             m_activeTool == Tool::Select && opacityChanged) {
@@ -3625,7 +3648,7 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
             if (mixedType) {
                 typeSelect->setCurrentIndex(-1);
             } else {
-                typeSelect->setCurrentData(static_cast<int>(state.filterStyle.type),
+                typeSelect->setCurrentData(mosaicTypeValue(state.filterStyle),
                                            adqt::widgets::AdSelect::DefaultValueRole);
             }
         }
@@ -3656,7 +3679,7 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
         }
         const bool styleControlsChanged = setStyleControlsActive(filterTool);
         const bool reconciled = finishStyleControlsActivation(filterTool);
-        if (styleControlsChanged || reconciled) {
+        if (styleControlsChanged || reconciled || typeChanged) {
             updateToolbarGeometry();
             update();
             emit visibleContentChanged();
@@ -7411,7 +7434,7 @@ void ScreenshotToolPalette::refreshFilterEditorState(FilterEditor& editor) {
         if (mixedType) {
             editor.typeSelect->setCurrentIndex(-1);
         } else {
-            editor.typeSelect->setCurrentData(static_cast<int>(style.type),
+            editor.typeSelect->setCurrentData(mosaicTypeValue(style),
                                               adqt::widgets::AdSelect::DefaultValueRole);
         }
     }
@@ -7422,11 +7445,29 @@ void ScreenshotToolPalette::refreshFilterEditorState(FilterEditor& editor) {
             QStringLiteral("%1%").arg(editor.intensitySlider->value()));
         editor.intensitySlider->setProperty("mixed",
                                             (mixed & SnowCanvasFilterStylePropertyStrength) != 0);
-        editor.intensitySlider->setEnabled((mixed & SnowCanvasFilterStyleMixedContainsSmartErase) ==
-                                               0 &&
-                                           (mixedType || filterTypeSupportsIntensity(style.type)));
     }
+    updateFilterValueEditor(editor);
+}
+
+void ScreenshotToolPalette::updateFilterValueEditor(FilterEditor& editor) {
+    if (!editor.colorEditor || !editor.intensitySlider)
+        return;
+    const auto& style = filterStyleForEditor(editor);
+    const quint32 mixed = m_styleControls->styleState().filterStyleMixed;
+    const bool mixedType = (mixed & SnowCanvasFilterStylePropertyType) != 0;
+    const bool solid = !mixedType && style.solidFill;
+    editor.intensitySlider->parentWidget()->setVisible(!solid);
+    editor.intensitySlider->setEnabled(!solid &&
+                                       (mixed & (SnowCanvasFilterStyleMixedContainsSmartErase |
+                                                 SnowCanvasFilterStyleMixedContainsSolidFill)) ==
+                                           0 &&
+                                       (mixedType || filterTypeSupportsIntensity(style.type)));
+    editor.colorEditor->rootWidget()->setVisible(solid);
+    if (solid && !editor.colorEditor->isInteracting())
+        editor.colorEditor->update(style.solidFillColor,
+                                   (mixed & SnowCanvasFilterStylePropertyColor) != 0);
     updateFilterIntensityIcon(editor);
+    applyCumulativeStyleLayoutMetrics(editor.controls);
 }
 
 QWidget* ScreenshotToolPalette::createStyleModeSelector(
@@ -7468,15 +7509,57 @@ ScreenshotToolPalette::FilterEditor& ScreenshotToolPalette::filterEditorForTool(
 void ScreenshotToolPalette::createFilterEditor(Tool tool,
                                                const ScreenshotToolPaletteStyleFamilyHost& host) {
     ScreenshotToolPaletteFilterCallbacks callbacks;
-    callbacks.setType = [this, tool](int typeValue) {
+    callbacks.setType = [this, tool](std::optional<SnowCanvasFilterType> effect) {
         FilterEditor& target = filterEditorForTool(tool);
         SnowCanvasFilterStyle& style = filterStyleForEditor(target);
-        style.type = static_cast<SnowCanvasFilterType>(typeValue);
-        if (target.intensitySlider != nullptr) {
-            target.intensitySlider->setEnabled(filterTypeSupportsIntensity(style.type));
+        auto& state = m_styleControls->styleState();
+        const bool wasSolid =
+            style.solidFill && !(state.filterStyleMixed & SnowCanvasFilterStylePropertyType);
+        style.solidFill = !effect.has_value();
+        style.type = effect.value_or(SnowCanvasFilterType::Mosaic);
+        if (style.solidFill)
+            style.solidFillColor = state.creationRectangleFilterStyle.solidFillColor;
+        state.filterStyleMixed &=
+            ~(SnowCanvasFilterStylePropertyType | SnowCanvasFilterStyleMixedContainsSolidFill |
+              SnowCanvasFilterStyleMixedContainsSmartErase);
+        updateFilterValueEditor(target);
+        if (wasSolid != style.solidFill) {
+            updateStyleToolbarGeometryOnly();
+            emit visibleContentChanged();
         }
-        updateFilterIntensityIcon(target);
         notifyFilterStyleChanged(style, SnowCanvasFilterStylePropertyType);
+    };
+    callbacks.previewColor = [this, tool](const QColor& color) {
+        const auto& state = m_styleControls->styleState();
+        if (!color.isValid() || !m_stylePreviewHandler ||
+            (state.filterStyleMixed & SnowCanvasFilterStylePropertyType) ||
+            (state.filterStyleSource != SnowCanvasStyleToolbarSource::SelectedPenFilter &&
+             state.filterStyleSource != SnowCanvasStyleToolbarSource::SelectedRectangleFilter))
+            return;
+        FilterEditor& target = filterEditorForTool(tool);
+        auto style = filterStyleForEditor(target);
+        if (!style.solidFill)
+            return;
+        style.solidFillColor = color;
+        m_filterColorPreviewPicker = target.colorEditor->picker();
+        m_stylePreviewHandler(filterStyleEdit(style, SnowCanvasFilterStylePropertyColor));
+    };
+    callbacks.setColor = [this, tool](const QColor& color) {
+        if (std::exchange(m_filterColorPreviewPicker, {}) && m_finishStylePreview &&
+            !m_finishStylePreview())
+            return;
+        FilterEditor& target = filterEditorForTool(tool);
+        auto& state = m_styleControls->styleState();
+        auto& style = filterStyleForEditor(target);
+        if (!color.isValid() || !style.solidFill ||
+            (state.filterStyleMixed & SnowCanvasFilterStylePropertyType) ||
+            (color == style.solidFillColor &&
+             !(state.filterStyleMixed & SnowCanvasFilterStylePropertyColor)))
+            return;
+        state.filterStyleMixed &= ~SnowCanvasFilterStylePropertyColor;
+        state.rectangleFilterStyle.solidFillColor = state.brushFilterStyle.solidFillColor = color;
+        target.colorEditor->update(color, false);
+        notifyFilterStyleChanged(style, SnowCanvasFilterStylePropertyColor);
     };
     callbacks.setStrength = [this](double strength) { setFilterStrength(strength); };
     const auto setBrushFilterWidth = [this, tool](double width) {
@@ -7509,6 +7592,19 @@ void ScreenshotToolPalette::createFilterEditor(Tool tool,
                 }
                 if (tool == Tool::AutoFilter && m_autoFilterAvailable)
                     emit autoFilterCategoryRequested(key);
+            });
+    editor.colorEditor = familyResult.colorEditor;
+    auto* picker = editor.colorEditor->picker();
+    connect(picker, &adqt::widgets::AdColorPicker::popupVisibleChanged, editor.controls,
+            [this, tool, picker](bool visible) {
+                if (visible)
+                    return;
+                if (m_filterColorPreviewPicker == picker) {
+                    m_filterColorPreviewPicker.clear();
+                    if (m_cancelStylePreview)
+                        m_cancelStylePreview();
+                }
+                updateFilterValueEditor(filterEditorForTool(tool));
             });
     editor.intensityIcon = familyResult.intensityIcon;
     editor.intensitySlider = familyResult.intensitySlider;

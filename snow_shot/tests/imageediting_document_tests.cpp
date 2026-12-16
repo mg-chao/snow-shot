@@ -423,7 +423,7 @@ QImage rendered(ScreenshotExportSource source) {
     return result.image;
 }
 
-void expansionKeepsMosaicCoverageInExport() {
+void expansionKeepsMosaicCoverageInExport(bool solid) {
     for (const auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
         ImageEditingSource original;
         const bool rows = axis == ImageStripAxis::Rows;
@@ -435,14 +435,30 @@ void expansionKeepsMosaicCoverageInExport() {
         original.canvasRect = QRectF(QPointF{}, original.image.size());
         ImageEditingDocument document;
         require(document.load(original), "open mosaic fixture");
-        require(!document.runtime()
-                     .applyAnnotationTransaction(
-                         QByteArrayLiteral(
-                             R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":)") +
-                         (rows ? "[10,40,20,20]" : "[40,10,20,20]") +
-                         R"(,"style":{"filter":"mosaic","strength":1.0}}]})")
-                     .isEmpty(),
-                "mask the source pixel");
+        const auto result = document.runtime().applyAnnotationTransaction(
+            QByteArrayLiteral(
+                R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":)") +
+            (rows ? "[10,40,20,20]" : "[40,10,20,20]") +
+            R"(,"style":{"filter":"mosaic","strength":1.0}}]})");
+        require(!result.isEmpty(), "mask the source pixel");
+        if (solid) {
+            const auto id = QJsonDocument::fromJson(result)
+                                .object()
+                                .value(QStringLiteral("created_element_ids"))
+                                .toArray()
+                                .first()
+                                .toObject();
+            SnowCanvasRuntimeEditor editor(document.runtime());
+            SnowCanvasFilterStyle style;
+            style.solidFill = true;
+            style.solidFillColor = Qt::white;
+            require(
+                editor.select(id.value(QStringLiteral("index")).toInt(),
+                              id.value(QStringLiteral("generation")).toInt()) &&
+                    editor.setFilterStyleFromToolbar(style, SnowCanvasFilterStylePropertyType |
+                                                                SnowCanvasFilterStylePropertyColor),
+                "apply an opaque solid mask");
+        }
         const auto before = rendered(document.exportSource());
         require(qGray(before.pixel(marker)) > 200, "the source pixel is concealed");
         const ImageEditingStrip edit{axis, 50, 20};
@@ -499,6 +515,7 @@ void runImageEditingDocumentTests() {
     stripEditsMoveWholeAnnotations();
     expansionKeepsNativePixelsAndRejectsStaleWork();
     contentCheckpointsFollowReplacementAndSavedRevisions();
-    expansionKeepsMosaicCoverageInExport();
+    expansionKeepsMosaicCoverageInExport(false);
+    expansionKeepsMosaicCoverageInExport(true);
     exportsShareOnlyUnchangedImmutablePixels();
 }

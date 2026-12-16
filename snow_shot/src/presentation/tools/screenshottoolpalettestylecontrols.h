@@ -13,10 +13,12 @@
 #include <QPoint>
 #include <QPointer>
 #include <QSet>
+#include <QVariant>
 #include <QVector>
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class QBoxLayout;
@@ -156,7 +158,11 @@ struct ScreenshotToolPaletteSpotlightCallbacks {
     std::function<void(double opacity)> setOpacity;
 };
 
+// The palette uses a string ID for solid color so it cannot alias a future effect.
+inline const QString kSolidFillMosaicValue = QStringLiteral("solid_fill");
+
 struct ScreenshotToolPaletteFilterFamilyResult {
+    ScreenshotToolPaletteColorEditor* colorEditor = nullptr;
     QWidget* controls = nullptr;
     adqt::widgets::AdSelect* typeSelect = nullptr;
     adqt::widgets::AdSelect* fillRegionsSelect = nullptr;
@@ -167,7 +173,9 @@ struct ScreenshotToolPaletteFilterFamilyResult {
 // Behavior hooks for a filter row; the palette owns filter state mutations,
 // intensity availability and submission through the style-edit handler.
 struct ScreenshotToolPaletteFilterCallbacks {
-    std::function<void(int typeValue)> setType;
+    std::function<void(std::optional<SnowCanvasFilterType>)> setType;
+    std::function<void(const QColor&)> setColor;
+    std::function<void(const QColor&)> previewColor;
     std::function<void(double strength)> setStrength;
     std::function<void()> cycleStrokeWidth;
     std::function<void(double strokeWidth)> setStrokeWidth;
@@ -622,6 +630,7 @@ class ScreenshotToolPaletteStyleControls final {
     std::unique_ptr<ScreenshotToolPaletteColorEditor> m_brushHighlightColorEditor;
     std::unique_ptr<ScreenshotToolPaletteNumericPresetEditor> m_brushHighlightStrokeWidthEditor;
     std::unique_ptr<ScreenshotToolPaletteNumericPresetEditor> m_brushFilterStrokeWidthEditor;
+    std::unique_ptr<ScreenshotToolPaletteColorEditor> m_filterColorEditor;
     std::unique_ptr<ScreenshotToolPaletteNumericPresetEditor> m_brushEraserStrokeWidthEditor;
     std::unique_ptr<ScreenshotToolPaletteColorEditor> m_distanceColorEditor;
     std::unique_ptr<ScreenshotToolPaletteColorEditor> m_magnifierColorEditor;

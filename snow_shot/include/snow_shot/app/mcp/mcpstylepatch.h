@@ -572,8 +572,10 @@ inline bool mcpStylePatch(Commands& commands, Canvas& canvas, const QJsonObject&
         style.opacity = number("opacity", style.opacity);
         style.strokeWidth = number("stroke_width", style.strokeWidth);
         quint32 flags = 0;
-        if (patch.contains(QStringLiteral("filter")))
+        if (patch.contains(QStringLiteral("filter"))) {
+            style.solidFill = false;
             flags |= SnowCanvasFilterStylePropertyType;
+        }
         if (patch.contains(QStringLiteral("strength")))
             flags |= SnowCanvasFilterStylePropertyStrength;
         if (patch.contains(QStringLiteral("opacity")))

@@ -37,7 +37,8 @@ constexpr quint32 kBrushHighlightProperties =
     SnowCanvasShapeStylePropertyStrokeColor | SnowCanvasShapeStylePropertyStrokeWidth;
 constexpr quint32 kAllFilterProperties =
     SnowCanvasFilterStylePropertyType | SnowCanvasFilterStylePropertyStrength |
-    SnowCanvasFilterStylePropertyOpacity | SnowCanvasFilterStylePropertyStrokeWidth;
+    SnowCanvasFilterStylePropertyOpacity | SnowCanvasFilterStylePropertyStrokeWidth |
+    SnowCanvasFilterStylePropertyColor;
 constexpr quint32 kSequenceNumberAppearanceProperties =
     SnowCanvasSerialNumberStyleMixedColor | SnowCanvasSerialNumberStyleMixedFill |
     SnowCanvasSerialNumberStyleMixedFillStyle | SnowCanvasSerialNumberStyleMixedFontSize |
@@ -405,6 +406,8 @@ void readLineValue(QJsonObject object, SnowCanvasShapeStyle* style) {
 
 QJsonObject filterValue(const SnowCanvasFilterStyle& style) {
     QJsonObject value;
+    value.insert(QStringLiteral("solid_fill"), style.solidFill);
+    value.insert(QStringLiteral("solid_fill_color"), colorValue(style.solidFillColor));
     putEnum(&value, QStringLiteral("type"), style.type);
     putDouble(&value, QStringLiteral("strength"), style.strength);
     putDouble(&value, QStringLiteral("opacity"), style.opacity);
@@ -415,6 +418,8 @@ QJsonObject filterValue(const SnowCanvasFilterStyle& style) {
 void readFilterValue(const QJsonObject& object, SnowCanvasFilterStyle* style) {
     if (style == nullptr)
         return;
+    style->solidFill = object.value(QStringLiteral("solid_fill")).toBool();
+    colorValue(object.value(QStringLiteral("solid_fill_color")), &style->solidFillColor);
     readEnum(object, QStringLiteral("type"), static_cast<int>(SnowCanvasFilterType::Brightness),
              &style->type);
     readDouble(object, QStringLiteral("strength"), &style->strength);
@@ -621,6 +626,7 @@ SnowCanvasStyleDefaults screenshotCanvasToolStyleDefaults() {
         readStrength(kBrushFilterKey);
     }
     defaults.rectangleFilter.strength = defaults.penFilter.strength = sharedStrength;
+    defaults.penFilter.solidFillColor = defaults.rectangleFilter.solidFillColor;
     const auto normalizeShape = [](SnowCanvasShapeStyle& style, bool rectangle) {
         style.strokeWidth = bounded(style.strokeWidth, 0.0, 72.0);
         style.cornerRadii.topLeft = bounded(style.cornerRadii.topLeft, 0.0, 83.0);
@@ -742,6 +748,7 @@ bool persistToolStyles(const SnowCanvasStyleDefaults& defaults,
         return false;
     SnowCanvasFilterStyle brushFilter = defaults.penFilter;
     brushFilter.strength = defaults.rectangleFilter.strength;
+    brushFilter.solidFillColor = defaults.rectangleFilter.solidFillColor;
     QMap<QString, QJsonValue> values{
         {kShapeKey, shapeValue(defaults.rectangle)},
         {kSpeechBubbleKey, shapeValue(defaults.speechBubble)},
