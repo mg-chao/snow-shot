@@ -5,22 +5,19 @@ edition = "2024"
 license.workspace = true
 
 [features]
-# The detector is usable on a stock Rust installation. `opencv` is an
-# additive opt-in: when enabled it becomes the active primitive backend and
-# the OpenCV adapter module is made available. File codecs and crop export
-# are independently controlled by `file-io` for both backends.
-default = ["pure-rust", "file-io"]
-file-io = ["image/bmp", "image/jpeg", "image/png"]
-pure-rust = []
-opencv = ["dep:opencv"]
+# Only the diagnostic CLI needs image codecs and JSON output.
+default = ["file-io"]
+file-io = ["dep:image", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 snow-core = { path = "../snow-core" }
 snow-memory = { path = "../snow-memory" }
-image = { version = "0.25", default-features = false }
-opencv = { version = "0.100.1", optional = true, default-features = false, features = ["clang-runtime", "imgproc"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+image = { workspace = true, optional = true, features = ["bmp", "jpeg"] }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [[bin]]
 name = "visual-region-detector"

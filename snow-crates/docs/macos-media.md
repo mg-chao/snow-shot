@@ -136,8 +136,9 @@ committing a frame. Buffered offline encoding can retain more surfaces than the
 pool allows, so the builder rejects native offline input. Use `.srgb_input()`
 and RGBA pixels for offline SDR. This still supports VideoToolbox encoding.
 
-`NativeRecordingSession` writes the requested media file and returns recording
-metadata in `NativeRecordingReport`. Source resize preserves the configured
+`NativeRecordingSession` writes the requested media file. `NativeRecordingReport`
+contains the encoder report and counts of configuration changes, interruptions
+and CPU readbacks. Source resize preserves the configured
 even output dimensions and aspect ratio against black. Default cursor mode
 is ScreenCaptureKit embedded.
 

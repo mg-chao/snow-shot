@@ -1,13 +1,12 @@
 //! Dot menus and residual icon detection.
 
 use crate::backend::{KernelShape, MorphOp};
-use crate::error::Result;
 use crate::geometry::{Rect, containment, expand, intersect, union};
 use crate::grid::Mask;
 use crate::mask::{cc, dilate, morph, morphology, suppress};
 
-pub(crate) fn dot_icons(ink: &Mask) -> Result<Vec<Rect>> {
-    let (labels, stats) = cc(ink)?;
+pub(crate) fn dot_icons(ink: &Mask) -> Vec<Rect> {
+    let (labels, stats) = cc(ink);
     let mut dots = Mask::new(ink.w, ink.h, 0);
     let mut small = Vec::new();
     for c in &stats {
@@ -28,7 +27,7 @@ pub(crate) fn dot_icons(ink: &Mask) -> Result<Vec<Rect>> {
             small.push(r);
         }
     }
-    let (_, joined) = cc(&dilate(&dots, 9)?)?;
+    let (_, joined) = cc(&dilate(&dots, 9));
     let mut out = Vec::new();
     for c in joined {
         let r = c.rect;
@@ -65,20 +64,20 @@ pub(crate) fn dot_icons(ink: &Mask) -> Result<Vec<Rect>> {
         }
         out.push(context);
     }
-    Ok(out)
+    out
 }
 
-pub(crate) fn icons(fg: &Mask, sup: &Mask, text_mask: &Mask, texts: &[Rect]) -> Result<Vec<Rect>> {
+pub(crate) fn icons(fg: &Mask, sup: &Mask, text_mask: &Mask, texts: &[Rect]) -> Vec<Rect> {
     let residual = suppress(&suppress(fg, sup), text_mask);
     let closed = morphology(
-        &morph(&residual, MorphOp::Close, 3, 3, KernelShape::Ellipse)?,
+        &morph(&residual, MorphOp::Close, 3, 3, KernelShape::Ellipse),
         MorphOp::Close,
         3,
         11,
-    )?;
+    );
     let min = 14.max((0.012 * f64::from(fg.h)) as i32);
     let max = 28.max((0.038 * f64::from(fg.h)) as i32);
-    let (_, stats) = cc(&closed)?;
+    let (_, stats) = cc(&closed);
     let mut out = Vec::new();
     for c in stats {
         let r = c.rect;
@@ -110,5 +109,5 @@ pub(crate) fn icons(fg: &Mask, sup: &Mask, text_mask: &Mask, texts: &[Rect]) -> 
         }
         out.push(r);
     }
-    Ok(out)
+    out
 }

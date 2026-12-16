@@ -1,15 +1,14 @@
-use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// Values from different domains must be anchored before comparison.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClockDomain {
     WindowsPerformanceCounter,
     MacHostTime,
     Session,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MediaTime {
     pub value: i64,
     pub timescale: u32,

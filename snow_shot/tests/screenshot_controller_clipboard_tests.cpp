@@ -4017,10 +4017,11 @@ ScreenshotScrollingSnapshot scrollingSnapshot(
     auto* owner = new QImage(std::move(image));
     const QSize size = owner->size();
     SnowStitchFrameOutcome outcome{};
-    require(snow_stitch_session_push_external_rgba(
+    require(snow_stitch_session_push_external_rgba_with_viewport(
                 session, uint32_t(size.width()), uint32_t(size.height()), owner->constBits(),
                 size_t(owner->sizeInBytes()),
-                [](void* context) { delete static_cast<QImage*>(context); }, owner, &outcome) != 0,
+                [](void* context) { delete static_cast<QImage*>(context); }, owner, &outcome,
+                nullptr) != 0,
             "seed scrolling fixture pixels");
     auto* snapshot = snow_stitch_session_snapshot_axis(
         session, 0, uint32_t(horizontal ? size.width() : size.height()));

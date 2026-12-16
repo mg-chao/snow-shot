@@ -7,7 +7,7 @@
 
 use crate::grid::Image;
 
-pub(super) fn median_blur_image(input: &Image, kernel: i32) -> Image {
+pub(crate) fn median_blur_image(input: &Image, kernel: i32) -> Image {
     let kernel = if kernel % 2 == 0 { kernel + 1 } else { kernel }.max(1);
     if kernel == 1 || input.w == 0 || input.h == 0 {
         return input.clone();

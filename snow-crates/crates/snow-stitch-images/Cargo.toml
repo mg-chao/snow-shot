@@ -17,8 +17,10 @@ default = ["full-image-io"]
 # Gates the developer-facing batch-stitch CLI so plain `cargo build` only
 # produces the library consumed by the FFI wrapper. Build the CLI with:
 # `cargo build --features cli --bin snow-stitch-images`
-cli = []
+cli = ["full-image-io", "dep:anyhow", "dep:serde_json"]
 full-image-io = [
+    "dep:image",
+    "dep:serde",
     "image/avif",
     "image/bmp",
     "image/dds",
@@ -37,14 +39,18 @@ full-image-io = [
 
 [dependencies]
 snow-memory = { path = "../snow-memory" }
-anyhow.workspace = true
-image.workspace = true
+anyhow = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
 rayon.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
+image = { workspace = true, features = ["jpeg"] }
+serde.workspace = true
+serde_json.workspace = true
 proptest = "1.11.0"
 tempfile.workspace = true
 
@@ -63,4 +69,12 @@ required-features = ["perf-instrumentation"]
 
 [[example]]
 name = "corpus_benchmark"
-required-features = ["perf-instrumentation"]
+required-features = ["perf-instrumentation", "full-image-io"]
+
+[[example]]
+name = "stitch_test_imgs"
+required-features = ["full-image-io"]
+
+[[example]]
+name = "stitch_test_frames"
+required-features = ["full-image-io"]

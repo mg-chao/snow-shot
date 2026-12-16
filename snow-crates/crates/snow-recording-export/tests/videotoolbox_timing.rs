@@ -121,7 +121,7 @@ fn round_trip(codec: VideoCodec, timestamps: &[u64]) {
         height,
         fps,
         codec,
-        prefer_hardware_h264: true,
+        prefer_hardware_encoder: true,
         execution_mode: ExportExecutionMode::HardwareOnly,
         software_h264_priority: SoftwareH264Priority::X264First,
         video: snow_recording_export::config::VideoEncodeConfig {

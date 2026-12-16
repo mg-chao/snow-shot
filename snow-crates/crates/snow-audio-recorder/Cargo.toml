@@ -9,10 +9,7 @@ bench-internals = []
 
 [dependencies]
 snow-core = { path = "../snow-core" }
-snow-media = { path = "../snow-media" }
-snow-recording-model = { path = "../snow-recording-model" }
 anyhow.workspace = true
-
 
 [dev-dependencies]
 criterion = "0.5"

@@ -216,7 +216,7 @@ pub(super) unsafe fn recorded_config(
             width: 1,
             height: 1,
             fps: options.fps,
-            prefer_hardware_h264: options.hardware != 0,
+            prefer_hardware_encoder: options.hardware != 0,
             execution_mode: if options.hardware != 0 {
                 ExportExecutionMode::HardwarePreferred
             } else {
@@ -929,7 +929,7 @@ mod tests {
             width: 32,
             height: 24,
             fps: 10,
-            prefer_hardware_h264: false,
+            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
             software_h264_priority: SoftwareH264Priority::X264First,
             format: ExportFormat::Mp4,

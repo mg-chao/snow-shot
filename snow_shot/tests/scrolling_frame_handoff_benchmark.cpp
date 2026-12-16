@@ -82,41 +82,33 @@ Measurement measure(const Pixels& source, bool external) {
     };
     std::unique_ptr<SnowStitchSession, decltype(destroySession)> session(
         snow_stitch_session_create(&config), destroySession);
-    const auto destroyPool = [](SnowStitchFramePool* value) {
-        snow_stitch_frame_pool_destroy(value);
-    };
-    std::unique_ptr<SnowStitchFramePool, decltype(destroyPool)> pool(
-        external ? nullptr : snow_stitch_frame_pool_create(width, height, 6), destroyPool);
-    require(session && (external || pool), "could not create handoff state");
+    require(session != nullptr, "could not create handoff state");
+    // Model the previous two copies here so the application only needs the lease API.
+    std::vector<std::uint8_t> staging(external ? 0 : bytes);
     std::vector<std::uint64_t> pushTimes;
     std::vector<std::uint64_t> handoffTimes;
     for (int round = -warmups - 1; round < rounds; ++round) {
-        SnowStitchFrameBuffer* frame = nullptr;
+        Pixels pixels = source;
         std::uint64_t copiedNs = 0;
         const auto started = Clock::now();
         if (!external) {
-            frame = snow_stitch_frame_pool_acquire_for_overwrite(pool.get());
-            SnowStitchMutableImageInfo info{};
-            require(frame && snow_stitch_frame_buffer_info(frame, &info),
-                    "could not acquire frame");
             const auto copyStarted = Clock::now();
-            std::memcpy(info.rgba_bytes, source->data(), bytes);
-            copiedNs =
+            std::memcpy(staging.data(), source->data(), bytes);
+            pixels = std::make_shared<const std::vector<std::uint8_t>>(staging);
+            copiedNs = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - copyStarted)
-                    .count();
+                    .count());
         }
 #if defined(SNOW_SHOT_SCROLLING_PERF_DETAIL)
         snow_stitch_perf_reset_thread();
 #endif
         SnowStitchFrameOutcome outcome{};
-        const auto pushed =
-            external ? snow_stitch_session_push_external_rgba(session.get(), width, height,
-                                                              source->data(), bytes, &releasePixels,
-                                                              new Pixels(source), &outcome)
-                     : snow_stitch_session_push_owned(session.get(), &frame, &outcome);
+        const auto pushed = snow_stitch_session_push_external_rgba_with_viewport(
+            session.get(), width, height, pixels->data(), bytes, &releasePixels, new Pixels(pixels),
+            &outcome, nullptr);
         const auto elapsed =
             std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count();
-        require(pushed && frame == nullptr, "handoff failed");
+        require(pushed != 0, "handoff failed");
         require(outcome.event == (round == -warmups - 1 ? SNOW_STITCH_FRAME_EVENT_INITIAL
                                                         : SNOW_STITCH_FRAME_EVENT_DUPLICATE),
                 "handoff changed duplicate decisions");

@@ -14,4 +14,4 @@ pub mod webcam;
 pub use keyboard_filter::KeyboardFilterConfig;
 pub use keyboard_overlay::{KeyboardOverlayConfig, KeyboardOverlayFont};
 pub use snow_recording_model::{EffectsConfig, FinalizedTimeline, PlaybackOverlay, RenderFrame};
-pub use state::{CoalescedPointer, InputEffectsState};
+pub use state::InputEffectsState;

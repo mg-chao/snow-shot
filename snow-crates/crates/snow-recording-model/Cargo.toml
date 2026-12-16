@@ -5,11 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
-snow-memory = { path = "../snow-memory", features = ["serde"] }
 snow-media = { path = "../snow-media" }
-serde.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
 proptest = "1.11.0"
-bincode.workspace = true

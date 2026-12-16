@@ -1,13 +1,11 @@
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DesktopSpace {
     Points,
     PhysicalPixels,
 }
 
 /// Top-left origin, positive Y down. Coordinates never imply output pixel dimensions.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DesktopRect {
     pub space: DesktopSpace,
     pub x: f64,
@@ -16,13 +14,13 @@ pub struct DesktopRect {
     pub height: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PixelSize {
     pub width: u32,
     pub height: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PixelRect {
     pub x: u32,
     pub y: u32,
@@ -137,7 +135,7 @@ fn pixel_edge(value: f64) -> Result<u32, GeometryError> {
     Ok(rounded as u32)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DesktopTransform {
     pub source: DesktopRect,
     pub output: PixelSize,

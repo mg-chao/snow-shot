@@ -149,7 +149,7 @@ impl StreamingEncoder {
         let mut config = state.config.clone();
         config.output_path = state.directory.join("video-1.mp4");
         config.audio.clear();
-        config.prefer_hardware_h264 = false;
+        config.prefer_hardware_encoder = false;
         config.execution_mode = ExportExecutionMode::SoftwareOnly;
         config.software_h264_priority = SoftwareH264Priority::X264First;
         let next = segment(
@@ -836,7 +836,7 @@ mod tests {
             height: 32,
             fps: 10,
             codec: VideoCodec::H264,
-            prefer_hardware_h264: false,
+            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
             software_h264_priority: SoftwareH264Priority::X264First,
             video: VideoEncodeConfig {
@@ -1072,7 +1072,7 @@ mod tests {
         settings.height = size.1;
         settings.fps = 30;
         settings.audio.clear();
-        settings.prefer_hardware_h264 = true;
+        settings.prefer_hardware_encoder = true;
         settings.execution_mode = ExportExecutionMode::HardwarePreferred;
         let mut encoder = StreamingEncoder::builder(settings)
             .gpu_input(crate::gpu::GpuInputConfig { device })

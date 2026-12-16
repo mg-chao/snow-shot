@@ -1,5 +1,8 @@
-use std::{fmt, ops::Deref, path::Path, sync::Arc};
+#[cfg(any(test, feature = "full-image-io"))]
+use std::path::Path;
+use std::{fmt, ops::Deref, sync::Arc};
 
+#[cfg(any(test, feature = "full-image-io"))]
 use serde::{Deserialize, Serialize};
 use snow_memory::RasterBuffer;
 
@@ -109,8 +112,9 @@ unsafe fn rgba_visible_equal_avx2(left: &[u8], right: &[u8]) -> bool {
     rgba_visible_equal_scalar(&left[offset..], &right[offset..])
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "full-image-io"), derive(Serialize, Deserialize))]
+#[cfg_attr(any(test, feature = "full-image-io"), serde(rename_all = "lowercase"))]
 pub enum PixelFormat {
     Gray8,
     Rgb8,
@@ -137,7 +141,8 @@ impl fmt::Display for PixelFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "full-image-io"), derive(Serialize, Deserialize))]
 pub struct Geometry {
     pub width: u32,
     pub height: u32,
@@ -344,7 +349,10 @@ impl Frame {
         }
         Self::from_buffer(width, height, pixel_format, pixels)
     }
+}
 
+#[cfg(any(test, feature = "full-image-io"))]
+impl Frame {
     pub fn decode(path: impl AsRef<Path>) -> Result<Self, StitchError> {
         let path = path.as_ref();
         let decoded = image::open(path).map_err(|source| StitchError::Decode {
@@ -366,8 +374,6 @@ impl Frame {
 
     fn encode_file(&self, path: &Path) -> image::ImageResult<()> {
         let format = image::ImageFormat::from_path(path)?;
-        // full-image-io guarantees the concrete JPEG image-view API is available.
-        #[cfg(feature = "full-image-io")]
         if format == image::ImageFormat::Jpeg {
             use std::{fs::File, io::BufWriter, io::Write};
 
@@ -379,26 +385,6 @@ impl Frame {
             }
             return Ok(output.flush()?);
         }
-        #[cfg(not(feature = "full-image-io"))]
-        if format == image::ImageFormat::Jpeg
-            && format.writing_enabled()
-            && self.pixel_format == PixelFormat::Rgba8
-        {
-            // Cargo feature unification can enable JPEG without full-image-io. Its concrete API
-            // cannot be named here; allocate only the RGB destination, preserving raster policy.
-            let mut rgb = RasterBuffer::zeroed(self.pixels.len() / 4 * 3);
-            for (source, target) in self.pixels.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
-                target.copy_from_slice(&source[..3]);
-            }
-            return image::save_buffer_with_format(
-                path,
-                &rgb,
-                self.width,
-                self.height,
-                image::ColorType::Rgb8,
-                format,
-            );
-        }
         let color = match self.pixel_format {
             PixelFormat::Gray8 => image::ColorType::L8,
             PixelFormat::Rgb8 => image::ColorType::Rgb8,
@@ -407,7 +393,6 @@ impl Frame {
         image::save_buffer_with_format(path, &self.pixels, self.width, self.height, color, format)
     }
 
-    #[cfg(feature = "full-image-io")]
     fn encode_jpeg<P>(&self, output: &mut impl std::io::Write) -> image::ImageResult<()>
     where
         P: image::PixelWithColorType<Subpixel = u8>,
@@ -417,7 +402,9 @@ impl Frame {
         // The JPEG image-view API drops alpha one block at a time, without copying the raster.
         image::codecs::jpeg::JpegEncoder::new(output).encode_image(&borrowed)
     }
+}
 
+impl Frame {
     pub const fn width(&self) -> u32 {
         self.width
     }
@@ -740,9 +727,6 @@ mod tests {
 
     #[test]
     fn encode_jpeg_matches_dynamic_image_color_conversion() {
-        if !image::ImageFormat::Jpeg.writing_enabled() {
-            return;
-        }
         let directory = tempfile::tempdir().unwrap();
         for pixel_format in [PixelFormat::Gray8, PixelFormat::Rgb8, PixelFormat::Rgba8] {
             let frame = sample_frame(pixel_format);
@@ -772,9 +756,6 @@ mod tests {
 
     #[test]
     fn encode_jpeg_discards_alpha_without_changing_page_backed_rgb() {
-        if !image::ImageFormat::Jpeg.writing_enabled() {
-            return;
-        }
         let directory = tempfile::tempdir().unwrap();
         let mut pixels = RasterBuffer::zeroed(snow_memory::MIN_PAGE_BUFFER_BYTES);
         for pixel in pixels.chunks_exact_mut(4) {
@@ -850,9 +831,6 @@ mod tests {
 
     #[test]
     fn encode_jpeg_errors_keep_requested_path_and_cause() {
-        if !image::ImageFormat::Jpeg.writing_enabled() {
-            return;
-        }
         let directory = tempfile::tempdir().unwrap();
         let frame = sample_frame(PixelFormat::Rgba8);
         let missing_directory = directory.path().join("missing").join("output.JPG");
@@ -885,26 +863,6 @@ mod tests {
         let frame = sample_frame(PixelFormat::Gray8);
         for extension in ["gif", "qoi", "hdr", "ff"] {
             let path = directory.path().join(format!("gray.{extension}"));
-            assert!(matches!(
-                frame.encode(&path),
-                Err(StitchError::Encode { path: actual, source: image::ImageError::Unsupported(_) })
-                    if actual == path
-            ));
-        }
-    }
-
-    #[test]
-    fn encode_jpeg_respects_encoder_availability() {
-        let directory = tempfile::tempdir().unwrap();
-        for pixel_format in [PixelFormat::Gray8, PixelFormat::Rgb8, PixelFormat::Rgba8] {
-            let frame = sample_frame(pixel_format);
-            let path = directory.path().join(format!("{pixel_format}.jpg"));
-            if image::ImageFormat::Jpeg.writing_enabled() {
-                frame.encode(&path).unwrap();
-                let decoded = image::open(path).unwrap();
-                assert_eq!((decoded.width(), decoded.height()), (2, 2));
-                continue;
-            }
             assert!(matches!(
                 frame.encode(&path),
                 Err(StitchError::Encode { path: actual, source: image::ImageError::Unsupported(_) })

@@ -248,7 +248,7 @@ direct_recording_benchmark -- [options]\n\
             height: scenario.height,
             fps: scenario.fps,
             codec: VideoCodec::H264,
-            prefer_hardware_h264: false,
+            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
             software_h264_priority: SoftwareH264Priority::X264First,
             video: VideoEncodeConfig {

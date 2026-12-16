@@ -16,7 +16,7 @@ const DELTAS: [(i32, i32); 8] = [
     (1, 1),
 ];
 
-pub(super) fn outlined_controls(input: &Image) -> (Vec<Rect>, Mask) {
+pub(crate) fn outlined_controls(input: &Image) -> (Vec<Rect>, Mask) {
     let edges = canny_edges(input);
     let contours = find_contours(&edges);
     let mut outlines = Mask::new(input.w, input.h, 0);

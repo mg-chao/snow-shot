@@ -6,7 +6,7 @@ use crate::grid::{Labels, Mask};
 use snow_memory::RasterArray;
 use std::collections::VecDeque;
 
-pub(super) fn morphology(
+pub(crate) fn morphology(
     input: &Mask,
     op: MorphOp,
     width: i32,
@@ -236,7 +236,7 @@ fn sliding_minmax(
     }
 }
 
-pub(super) fn connected_components(input: &Mask) -> (Labels, Vec<Component>) {
+pub(crate) fn connected_components(input: &Mask) -> (Labels, Vec<Component>) {
     let mut provisional = RasterArray::zeroed(input.data.len());
     let mut parent = vec![0i32];
     let mut next_label = 1i32;
@@ -372,7 +372,7 @@ fn reflect_101(index: i32, length: i32) -> i32 {
     index
 }
 
-pub(super) fn blur_row(input: &[f32], kernel: i32) -> Vec<f32> {
+pub(crate) fn blur_row(input: &[f32], kernel: i32) -> Vec<f32> {
     let kernel = kernel.max(1);
     if input.is_empty() || kernel == 1 {
         return input.to_vec();
@@ -391,7 +391,7 @@ pub(super) fn blur_row(input: &[f32], kernel: i32) -> Vec<f32> {
     output
 }
 
-pub(super) fn median_row(input: &[u8], kernel: i32) -> Vec<u8> {
+pub(crate) fn median_row(input: &[u8], kernel: i32) -> Vec<u8> {
     let kernel = if kernel % 2 == 0 { kernel + 1 } else { kernel }.max(1);
     if input.is_empty() || kernel == 1 {
         return input.to_vec();

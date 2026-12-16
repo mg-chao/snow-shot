@@ -1,35 +1,29 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use snow_audio_recorder::{
-    AudioEvent, AudioSession, AudioStreamConfig, AudioTimestampAnchorExt, RecvTimeoutError,
-    audio_anchor_from_origin_instant,
-};
+use snow_audio_recorder::{AudioEvent, AudioSession, AudioStreamConfig, RecvTimeoutError};
 
 fn main() -> Result<()> {
     let session = AudioSession::new()?;
 
     let stream = session.start_streaming(AudioStreamConfig::default())?;
     let stats = stream.stats().clone();
-    let stream_origin = Instant::now();
-    let stream_anchor = audio_anchor_from_origin_instant(stream_origin);
-
     let start = Instant::now();
     println!("capturing system and microphone audio for 5 seconds...");
 
     while start.elapsed() < Duration::from_secs(5) {
         match stream.recv_timeout(Duration::from_millis(500)) {
             Ok(AudioEvent::Packet(packet)) => {
-                let ts = stream_anchor.audio_stream_relative(&packet);
                 if packet.metadata.sequence % 50 == 0 {
                     println!(
-                        "source={:?} seq={} frames={} silent={} stream=[{:?}..{:?}]",
+                        "source={:?} seq={} frames={} silent={} stream_end={:?}",
                         packet.source,
                         packet.metadata.sequence,
                         packet.frames,
                         packet.metadata.is_silent,
-                        ts.start,
-                        ts.end,
+                        packet
+                            .end_capture_time()
+                            .map(|end| end.saturating_duration_since(start)),
                     );
                 }
             }

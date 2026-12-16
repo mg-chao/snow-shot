@@ -1,6 +1,7 @@
 //! Owned pixel grids and the portable image boundary.
 
-use crate::error::{Error, Result};
+use crate::error::{InvalidImage, Result};
+#[cfg(feature = "file-io")]
 use image::{ImageBuffer, Rgb, RgbImage};
 use snow_memory::RasterArray;
 use std::ops::Deref;
@@ -53,10 +54,6 @@ impl<T, S: Deref<Target = [T]>> Grid<S> {
 }
 
 /// An owned 8-bit, three-channel BGR image.
-///
-/// The detector uses BGR internally so that the portable representation has
-/// the same channel order as OpenCV's `CV_8UC3` images. `from_rgb8` and
-/// `to_rgb8` are the convenient boundary for the `image` crate and file I/O.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BgrImage {
     pub(crate) image: Image,
@@ -68,9 +65,9 @@ impl BgrImage {
         let count = Self::pixel_count(width, height)?;
         let expected = count
             .checked_mul(3)
-            .ok_or_else(|| Error::InvalidImage("image dimensions overflow".into()))?;
+            .ok_or_else(|| InvalidImage("image dimensions overflow".into()))?;
         if bytes.len() != expected {
-            return Err(Error::InvalidImage(format!(
+            return Err(InvalidImage(format!(
                 "expected {expected} BGR bytes, got {}",
                 bytes.len()
             )));
@@ -86,7 +83,7 @@ impl BgrImage {
     pub fn from_bgr_pixels(width: u32, height: u32, pixels: Vec<[u8; 3]>) -> Result<Self> {
         let expected = Self::pixel_count(width, height)?;
         if pixels.len() != expected {
-            return Err(Error::InvalidImage(format!(
+            return Err(InvalidImage(format!(
                 "expected {expected} BGR pixels, got {}",
                 pixels.len()
             )));
@@ -96,17 +93,17 @@ impl BgrImage {
 
     fn pixel_count(width: u32, height: u32) -> Result<usize> {
         if width == 0 || height == 0 {
-            return Err(Error::InvalidImage(
+            return Err(InvalidImage(
                 "expected a non-empty H x W x 3 uint8 BGR image".into(),
             ));
         }
         let width_i32 = i32::try_from(width)
-            .map_err(|_| Error::InvalidImage("image width exceeds i32::MAX".into()))?;
+            .map_err(|_| InvalidImage("image width exceeds i32::MAX".into()))?;
         let height_i32 = i32::try_from(height)
-            .map_err(|_| Error::InvalidImage("image height exceeds i32::MAX".into()))?;
+            .map_err(|_| InvalidImage("image height exceeds i32::MAX".into()))?;
         (width_i32 as usize)
             .checked_mul(height_i32 as usize)
-            .ok_or_else(|| Error::InvalidImage("image dimensions overflow".into()))
+            .ok_or_else(|| InvalidImage("image dimensions overflow".into()))
     }
 
     fn from_validated_pixels(width: u32, height: u32, data: Vec<[u8; 3]>) -> Self {
@@ -118,6 +115,7 @@ impl BgrImage {
     }
 
     /// Construct a BGR image from an RGB image owned by the `image` crate.
+    #[cfg(feature = "file-io")]
     pub fn from_rgb8(rgb: &RgbImage) -> Self {
         let data = rgb
             .pixels()
@@ -163,6 +161,7 @@ impl BgrImage {
     }
 
     /// Convert to an RGB image for encoding or display.
+    #[cfg(feature = "file-io")]
     pub fn to_rgb8(&self) -> RgbImage {
         ImageBuffer::from_fn(self.width(), self.height(), |x, y| {
             let pixel = self.image.at(x as i32, y as i32);

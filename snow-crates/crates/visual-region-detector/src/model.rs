@@ -1,18 +1,15 @@
-//! Serializable detection results.
+//! Region bounds and classification.
 
 use crate::geometry::Rect;
-use serde::Serialize;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "file-io", derive(serde::Serialize))]
 pub struct Region {
-    #[serde(flatten)]
+    #[cfg_attr(feature = "file-io", serde(flatten))]
     pub rect: Rect,
-    #[serde(rename = "type")]
-    pub kind: String,
+    #[cfg_attr(feature = "file-io", serde(rename = "type"))]
+    pub kind: &'static str,
 }
-pub(crate) fn region(rect: Rect, kind: &str) -> Region {
-    Region {
-        rect,
-        kind: kind.into(),
-    }
+pub(crate) fn region(rect: Rect, kind: &'static str) -> Region {
+    Region { rect, kind }
 }

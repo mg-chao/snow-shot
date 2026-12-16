@@ -1,23 +1,35 @@
 # Memory optimization benchmarks
 
-These examples run deterministic workloads through production APIs. They compile
-against both the memory optimization branch and its pre-optimization revision. Each scenario
-must run in its own process. Build both checkouts with the same Rust toolchain,
-workspace release profile, third-party dependency versions, feature set, and environment.
+These examples run deterministic workloads through production APIs. Run each
+scenario in its own process. For the current stitching reference benchmark, run
+the following from `snow-crates/`.
 
-For this branch the full comparison is `5aff3a15` (the merged main branch before
-memory optimization) against `8c90efb6`. The intermediate `865805a0` already uses
+```sh
+cargo run --release --locked --no-default-features -p snow-stitch-images \
+  --features perf-instrumentation --example memory_reference_benchmark -- \
+  stitch-reference-vertical 31
+```
+
+## Historical memory optimization comparison
+
+Compare `5aff3a15` (the merged main branch before memory optimization)
+against `8c90efb6`. The intermediate `865805a0` already uses
 page-backed raster storage; comparing against it measures only the later copy
 reductions. Do not label that comparison as the complete branch improvement.
 The lockfiles differ by the added local `snow-memory` crate and references to it;
 all registry/Git package identities and checksums should match. Use each revision's
 locked file and record both hashes rather than substituting a mismatched lockfile.
 
+Use the fixtures from `8c90efb6` for both historical builds. Copy
+`snow-crates/benchmark-support/memory.rs` and the four example sources named
+below from that revision into the same paths in `5aff3a15`. These four examples
+need no manifest changes. Build both checkouts with the same Rust toolchain,
+release profile, third-party dependencies, features, and environment.
+
 ```sh
 cd snow-crates
 cargo build --release --locked --no-default-features \
   -p snow-capture --example memory_buffer_benchmark \
-  -p snow-recording-model --example memory_decode_benchmark \
   -p snow-stitch-images --example memory_paths_benchmark --example memory_snapshot_benchmark \
   -p snow-ocr-process --example memory_transfer_benchmark \
   --features snow-ocr-process/dynamic-onnx-runtime
@@ -25,9 +37,8 @@ cargo build --release --locked --no-default-features \
 
 Use an explicit, separate `CARGO_TARGET_DIR` for each revision; executables are
 then in its `release/examples/` directory. Invoke each executable with `SCENARIO SAMPLES`.
-The default is 31 samples; three warmups precede measurement. Debug builds are
-rejected. Baseline copies need the five example sources and this shared directory;
-they do not require manifest changes.
+The default is 31 samples with three warmups before measurement. Debug builds are
+rejected.
 
 | Executable | Scenario | Timed work per sample |
 | --- | --- | --- |
@@ -43,7 +54,6 @@ they do not require manifest changes.
 | `memory_paths_benchmark` | `stitch-materialize` | Materialize all pixels of the long vertical canvas |
 | `memory_paths_benchmark` | `stitch-orb` | Estimate a 64-pixel upward content shift at 1920 × 1080 |
 | `memory_snapshot_benchmark` | `stitch-small-snapshot` | Create and drop an unaligned 128-row snapshot; separately retain it after dropping the canvas |
-| `memory_decode_benchmark` | `recording-decode` | Release and decode eight 1080p StoredFrames from unchanged bincode bytes |
 | `memory_transfer_benchmark` | `ocr-transfer` | Validate a real 4K shared-memory slot and convert its RGBA pixels to BGR |
 
 Output is JSON Lines. Sample records contain `scenario`, dimensions, zero-based
@@ -75,24 +85,35 @@ paired checksums before interpreting timing changes. The ORB fixture uses four-p
 texture blocks; equally precise offsets can tie within two pixels of -64, so its
 checksum also includes the actual offset, keypoint counts, and match count.
 
-The tests cover CPU buffer ownership, tile reuse and snapshot leases, snapshot
-export, the complete motion estimator, recording model deserialization, and OCR
-staging. They do not measure native screen capture, ONNX inference, hardware
-encoding, FFmpeg export, or recording overlay compositing. Those paths require
-separate platform fixtures and should not inherit conclusions from these results.
+The tests cover CPU buffer ownership, tile reuse, snapshot leases, canvas
+materialization, motion estimation, and OCR staging. Native screen capture,
+ONNX inference, hardware encoding, FFmpeg export, and recording overlay
+compositing require separate platform fixtures.
 
 The materialize workload replaces a retained previous result. Its transient peak
 includes the canvas, old result, and new result, and its timing includes destruction
 of the old result. This models repeated result replacement; it does not measure
 the minimum memory for a single export.
 
-## Complete comparison including copy reductions
+### Complete historical comparison including copy reductions
 
-The additional fixtures measure the later production copy reductions and can
-also run against the full pre-optimization baseline.
-Copy the same sources and shared support directory into the comparison checkout.
-The reference example also needs its `[[example]]` entry with
-`required-features = ["perf-instrumentation"]` in that checkout's Cargo manifest.
+Also copy `snow-capture/examples/memory_overwrite_benchmark.rs` and
+`snow-stitch-images/examples/memory_reference_benchmark.rs` from the
+`snow-crates/crates/` directory of `8c90efb6` into `5aff3a15`. Both revisions
+require `record_decisions: true` for `Stitcher::push` to return a decision.
+The fixture from `8c90efb6` enables this option and clears the history after
+setup and after each iteration. The current fixture assumes the newer API.
+
+Add this entry to `snow-crates/crates/snow-stitch-images/Cargo.toml` in
+`5aff3a15` only.
+
+```toml
+[[example]]
+name = "memory_reference_benchmark"
+required-features = ["perf-instrumentation"]
+```
+
+Run the following from `snow-crates/` in each historical checkout.
 
 ```sh
 CARGO_TARGET_DIR=/absolute/path/to/output cargo build --release --locked -j4 \
@@ -100,18 +121,13 @@ CARGO_TARGET_DIR=/absolute/path/to/output cargo build --release --locked -j4 \
   -p snow-capture --example memory_buffer_benchmark --example memory_overwrite_benchmark \
   -p snow-stitch-images --example memory_paths_benchmark \
     --example memory_snapshot_benchmark --example memory_reference_benchmark \
-  -p snow-stitch-images-c --example memory_png_benchmark \
-  -p snow-recording-model --example memory_decode_benchmark \
   -p snow-ocr-process --example memory_transfer_benchmark \
   --features snow-stitch-images/perf-instrumentation,snow-ocr-process/dynamic-onnx-runtime
 ```
 
-Copy all eight example sources and `benchmark-support/memory.rs` unchanged into
-the baseline checkout. The pre-optimization stitch crate already has the same
-`perf-instrumentation` feature and production timing scopes; only the example
-registration is needed. Save the copied-source hashes, baseline-only manifest
-patch, build commands, compiler version, deployment target, lockfile hashes, and
-binary hashes with the results. Keep the production source at its exact revision.
+Save the example hashes, any fixture and manifest patches, build commands,
+compiler version, deployment target, lockfile hashes, and binary hashes with
+the results. Keep the production source at its exact revision.
 On macOS use the same `MACOSX_DEPLOYMENT_TARGET=15.0` for both builds and the same
 `RAYON_NUM_THREADS=4` when running the paired processes. Run the preserving capture
 mode as a control alongside the overwrite mode.
@@ -127,22 +143,10 @@ do not rely on source timestamps alone. Confirm the capture metadata says
 | `memory_overwrite_benchmark` | `overwrite 20` | Clone a shared 4K frame, prepare a complete replacement, and copy all source bytes; the earlier API uses preserving preparation through a compatibility trait |
 | `memory_overwrite_benchmark` | `preserve 20` | Same full replacement through the preserving API, as an unchanged control |
 | `memory_reference_benchmark` | `stitch-reference-vertical 20` or `stitch-reference-horizontal 20` | Clone incoming input and call real `Stitcher::push` while moving within a bounded canvas; separately report inclusive production scopes |
-| `memory_png_benchmark` | `scrolling-png-export 7` | Actual asynchronous C ABI export of a uniform 3840×21600 RGBA snapshot using Fast compression, including polling, file read/checksum and durable commit |
 
 The reference fixture verifies the complete final canvas outside timing and checks
 motion decisions/keypoint diagnostics in every sample. Scope times overlap and
-must not be added together. The PNG fixture validates every decoded RGBA byte
-row by row outside timing. It samples RSS once during each export, including
-warmups; querying and printing that checkpoint are inside its end-to-end scope.
-The sampling and 1 ms polling interval are identical before and after.
-
-PNG setup can dominate whole-process peak RSS. To compare the resident storage
-observed during encoding, invoke the summarizer with
-`--sampled-memory-phase encoding`. It reports `encoding_max`: the maximum sampled
-checkpoint within each process, followed by the median across process maxima.
-This is a sampled encoding checkpoint, not a guaranteed transient encoding peak.
-Ordinary duplicate memory checkpoints remain errors. The opt-in and aggregation
-semantics are saved in summary provenance; raw records are retained unchanged.
+must not be added together.
 
 ## Stitching corpus equivalence and latency
 
@@ -164,7 +168,7 @@ baseline executable before changing production sources. On Windows, use the
 `windows-msvc-performance` build environment and its Cargo target directory.
 
 ```sh
-cargo build --release --locked --no-default-features -p snow-stitch-images \
+cargo build --release --locked -p snow-stitch-images \
   --features perf-instrumentation --example corpus_benchmark
 corpus_benchmark INPUT BASELINE_OUTPUT 3
 corpus_benchmark INPUT OPTIMIZED_OUTPUT 3 BASELINE_OUTPUT

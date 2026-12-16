@@ -17,7 +17,7 @@ fn config(path: &Path, width: u32, height: u32) -> StreamingEncoderConfig {
         fps: 20,
         loop_animated_images: true,
         codec: VideoCodec::H264,
-        prefer_hardware_h264: false,
+        prefer_hardware_encoder: false,
         execution_mode: ExportExecutionMode::SoftwareOnly,
         software_h264_priority: SoftwareH264Priority::X264First,
         video: VideoEncodeConfig::default(),

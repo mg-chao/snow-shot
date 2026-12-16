@@ -8,18 +8,9 @@ license.workspace = true
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-snow-memory = { path = "../snow-memory" }
 snow-core = { path = "../snow-core" }
-png = { workspace = true, optional = true }
 rayon.workspace = true
 snow-stitch-images = { path = "../snow-stitch-images", default-features = false }
-tempfile = { workspace = true, optional = true }
 
 [features]
-default = ["png-export"]
-png-export = ["dep:png", "dep:tempfile"]
 perf-instrumentation = ["snow-stitch-images/perf-instrumentation"]
-
-[[example]]
-name = "memory_png_benchmark"
-required-features = ["png-export"]

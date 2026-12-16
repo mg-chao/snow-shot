@@ -1,9 +1,9 @@
 //! Binary mask operations, morphology, and connected components.
 
-use crate::backend::{self, Component, KernelShape, MorphOp};
-use crate::error::Result;
+use crate::backend::{KernelShape, MorphOp};
+pub(crate) use crate::backend::{connected_components as cc, morphology as morph};
 use crate::geometry::{Rect, clip};
-use crate::grid::{Grid, Labels, Mask};
+use crate::grid::{Grid, Mask};
 use std::collections::VecDeque;
 
 pub(crate) fn or(a: &Mask, b: &Mask) -> Mask {
@@ -24,31 +24,12 @@ pub(crate) fn suppress(a: &Mask, b: &Mask) -> Mask {
     out
 }
 
-pub(crate) fn morph(
-    input: &Mask,
-    op: MorphOp,
-    kernel_width: i32,
-    kernel_height: i32,
-    shape: KernelShape,
-) -> Result<Mask> {
-    backend::morphology(input, op, kernel_width, kernel_height, shape)
-}
-
-pub(crate) fn dilate(input: &Mask, kernel: i32) -> Result<Mask> {
+pub(crate) fn dilate(input: &Mask, kernel: i32) -> Mask {
     morph(input, MorphOp::Dilate, kernel, kernel, KernelShape::Rect)
 }
 
-pub(crate) fn morphology(
-    input: &Mask,
-    op: MorphOp,
-    kernel_width: i32,
-    kernel_height: i32,
-) -> Result<Mask> {
+pub(crate) fn morphology(input: &Mask, op: MorphOp, kernel_width: i32, kernel_height: i32) -> Mask {
     morph(input, op, kernel_width, kernel_height, KernelShape::Rect)
-}
-
-pub(crate) fn cc(input: &Mask) -> Result<(Labels, Vec<Component>)> {
-    backend::connected_components(input)
 }
 
 pub(crate) fn rasterize(rects: &[Rect], width: i32, height: i32) -> Mask {

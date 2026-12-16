@@ -181,7 +181,7 @@ mod tests {
             height: 16,
             fps: 30,
             codec: VideoCodec::H264,
-            prefer_hardware_h264: false,
+            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
             software_h264_priority: SoftwareH264Priority::X264First,
             video: Default::default(),
@@ -225,7 +225,7 @@ mod tests {
         config.width = size.0;
         config.height = size.1;
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
-        config.prefer_hardware_h264 = true;
+        config.prefer_hardware_encoder = true;
         let mut diagnostics = Negotiation::default();
         probe_encoder(config, device.clone(), &mut diagnostics, |pts, output| {
             let _lock = device.lock();

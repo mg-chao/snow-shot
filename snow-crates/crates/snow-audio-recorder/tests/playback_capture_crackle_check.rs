@@ -1,7 +1,7 @@
 #![cfg(windows)]
 //! End-to-end capture fidelity check: play the clean `sample-15s.wav` fixture
 //! through the default render device, record the system output with the real
-//! [`AudioRecordingSession`] capture path, and verify the captured track
+//! live PCM timeline, and verify the captured track
 //! contains no buzzing distortion.
 //!
 //! Regression coverage for a capture-timeline defect that intermittently
@@ -28,10 +28,13 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use snow_audio_recorder::{AudioRecordingConfig, AudioRecordingSession, AudioTrackConfig};
+use snow_audio_recorder::timeline::{PcmTimeline, admit_active_pcm};
+use snow_audio_recorder::{
+    AudioEvent, AudioFormat, AudioSession, AudioStreamConfig, RecvTimeoutError,
+};
 use snow_core::recording_clock::RecordingClock;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
@@ -43,7 +46,6 @@ use windows::Win32::System::Com::{
 };
 
 const FIXTURE_WAV: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sample-15s.wav");
-const OUTPUT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/output/playback-capture");
 
 /// A burst block whose residual exceeds this level is audible buzzing.
 const BURST_BLOCK_DBFS: f64 = -25.0;
@@ -126,48 +128,80 @@ fn captured_playback_of_clean_source_is_free_of_crackle() {
 
 /// One full take: record the system output, play the fixture, analyze.
 fn measure_once(source: &WavInput, mix_rate_hz: u32) -> CrackleReport {
-    let output_dir = PathBuf::from(OUTPUT_DIR);
-    std::fs::create_dir_all(&output_dir).expect("output directory should be created");
-    let config = AudioRecordingConfig {
-        output_dir: output_dir.clone(),
-        sample_rate_hz: mix_rate_hz,
-        tracks: vec![AudioTrackConfig::system_default("system")],
-        ..AudioRecordingConfig::default()
+    let mut config = AudioStreamConfig::default();
+    config.microphone.enabled = false;
+    config.system.output_format = AudioFormat::new(mix_rate_hz, 2);
+    let clock = RecordingClock::new(Instant::now());
+    let stream = AudioSession::new()
+        .and_then(|session| session.start_streaming(config))
+        .expect("system audio capture should start");
+    stream.follow_recording_clock(&clock);
+
+    let mut recorded = Vec::new();
+    let mut timeline = PcmTimeline::default();
+    let mut spans = Vec::new();
+    let mut scratch = Vec::new();
+    let mut capture = |event| {
+        let packet = match event {
+            AudioEvent::Packet(packet) => packet,
+            AudioEvent::Error(error) => panic!("system audio capture failed: {error}"),
+            AudioEvent::PacketDropped { .. } | AudioEvent::SourceRestarted { .. } => {
+                panic!("system audio capture interrupted during measurement")
+            }
+            _ => return,
+        };
+        assert_eq!(packet.format, AudioFormat::new(mix_rate_hz, 2));
+        let start = packet.start_capture_time().expect("missing capture time");
+        admit_active_pcm(
+            &clock,
+            start,
+            u64::from(packet.frames),
+            mix_rate_hz,
+            &mut spans,
+        );
+        if spans.is_empty() {
+            timeline.reset();
+            return;
+        }
+        for &span in &spans {
+            let placement = timeline.place(&packet, span, &(0..u64::MAX));
+            let offset = placement.start_frame as usize * 2;
+            let samples = placement.samples(&packet, &mut scratch);
+            // Mirror the live sink's gaps and never overwrite committed audio.
+            let skip = recorded.len().saturating_sub(offset).min(samples.len());
+            if offset > recorded.len() {
+                recorded.resize(offset, 0);
+            }
+            recorded.extend_from_slice(&samples[skip..]);
+        }
     };
-    let session = AudioRecordingSession::start(config, RecordingClock::new(Instant::now()))
-        .unwrap_or_else(|err| {
-            panic!("audio recording should start (needs an audio device): {err}")
+    let rendered = std::thread::scope(|scope| {
+        let playback = scope.spawn(|| {
+            let rendered = play_samples_via_wasapi(source, mix_rate_hz)
+                .unwrap_or_else(|err| panic!("WAV playback should work: {err}"));
+            std::thread::sleep(Duration::from_millis(200));
+            rendered
         });
-
-    let rendered = play_samples_via_wasapi(source, mix_rate_hz)
-        .unwrap_or_else(|err| panic!("WAV playback should work: {err}"));
-    std::thread::sleep(Duration::from_millis(200));
-
-    let artifact = session
-        .finish()
-        .expect("audio recording should finish cleanly");
-    let track = artifact
-        .tracks
-        .iter()
-        .find(|track| track.manifest.track_id == "system")
-        .expect("system track should have been recorded");
-    let recorded = read_raw_pcm_i16(&track.path);
-    let recorded_frames = recorded.len() / usize::from(track.manifest.channels);
-    println!(
-        "captured track: {} Hz, {} ch, {:.3} s ({} frames) -> {}",
-        track.manifest.sample_rate_hz,
-        track.manifest.channels,
-        recorded_frames as f64 / f64::from(track.manifest.sample_rate_hz),
-        recorded_frames,
-        track.path.display()
-    );
+        while !playback.is_finished() {
+            match stream.recv_timeout(Duration::from_millis(25)) {
+                Ok(event) => capture(event),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Closed) => panic!("system audio stream closed early"),
+            }
+        }
+        playback.join().unwrap()
+    });
+    for event in stream.stop_and_drain() {
+        capture(event);
+    }
+    let recorded_frames = recorded.len() / 2;
     let rendered_frames = rendered.len() as f64 / 2.0;
     assert!(
         recorded_frames as f64 >= rendered_frames * 0.98,
         "captured track is shorter than the played content; playback was cut off"
     );
 
-    detect_crackle(&rendered, &recorded, track.manifest.sample_rate_hz)
+    detect_crackle(&rendered, &recorded, mix_rate_hz)
 }
 
 #[derive(Debug)]
@@ -512,17 +546,6 @@ fn read_wav_pcm16(path: &Path) -> Result<WavInput, String> {
         channels,
         samples,
     })
-}
-
-fn read_raw_pcm_i16(path: &Path) -> Vec<i16> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|mut f| f.read_to_end(&mut bytes))
-        .expect("recorded track file should be readable");
-    bytes
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
-        .collect()
 }
 
 /// Peak level (dBFS) carried by the endpoint loopback over a 400 ms window;

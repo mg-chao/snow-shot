@@ -1,8 +1,10 @@
+#[cfg(any(test, feature = "full-image-io"))]
 use serde::{Deserialize, Serialize};
 
 use crate::{MotionDiagnostics, MotionOutcome, ReferenceMode, StitchBranch};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "full-image-io"), derive(Serialize, Deserialize))]
 pub struct StitchProgressState {
     pub viewport_position: i64,
     pub max_viewport_position: i64,
@@ -11,7 +13,8 @@ pub struct StitchProgressState {
     pub accepted_count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(any(test, feature = "full-image-io"), derive(Serialize, Deserialize))]
 pub struct StitchDecision {
     pub input_index: usize,
     pub previous_raw_index: usize,

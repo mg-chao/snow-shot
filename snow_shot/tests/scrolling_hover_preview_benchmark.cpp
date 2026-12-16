@@ -1,6 +1,6 @@
 #include "scrolling_image_replay.h"
 #include "presentation/capture/scrollinghoverpreview.h"
-#include "snow_stitch_images.h"
+#include "scrolling_stitch_test_support.h"
 
 #include <QApplication>
 #include <QDir>
@@ -52,25 +52,19 @@ void fillPixels(uchar* pixels, int width, int height, qsizetype stride) {
 }
 
 Session seedSession(bool horizontal, QSize size) {
-    using Pool = std::unique_ptr<SnowStitchFramePool, decltype(&snow_stitch_frame_pool_destroy)>;
-    Pool pool(snow_stitch_frame_pool_create(static_cast<std::uint32_t>(size.width()),
-                                            static_cast<std::uint32_t>(size.height()), 1),
-              &snow_stitch_frame_pool_destroy);
     SnowStitchConfig config{};
     require(snow_stitch_config_default(&config) != 0, "could not initialize stitch configuration");
     config.axis = horizontal ? SNOW_STITCH_AXIS_HORIZONTAL : SNOW_STITCH_AXIS_VERTICAL;
     Session session(snow_stitch_session_create(&config), &snow_stitch_session_destroy);
-    require(pool && session, "could not allocate hover benchmark stitch state");
-    SnowStitchFrameBuffer* frame = snow_stitch_frame_pool_acquire(pool.get());
-    SnowStitchMutableImageInfo info{};
-    require(frame && snow_stitch_frame_buffer_info(frame, &info) != 0,
-            "could not allocate hover benchmark source frame");
-    fillPixels(info.rgba_bytes, size.width(), size.height(), info.stride_bytes);
+    require(session != nullptr, "could not allocate hover benchmark stitch state");
+    const auto width = static_cast<std::uint32_t>(size.width());
+    const auto height = static_cast<std::uint32_t>(size.height());
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
+    fillPixels(pixels.data(), size.width(), size.height(), size.width() * 4);
     SnowStitchFrameOutcome outcome{};
-    require(snow_stitch_session_push_owned(session.get(), &frame, &outcome) != 0 &&
-                frame == nullptr &&
-                outcome.output_width == static_cast<std::uint32_t>(size.width()) &&
-                outcome.output_height == static_cast<std::uint32_t>(size.height()),
+    require(snow_shot::test::pushStitchFrame(session.get(), width, height, std::move(pixels),
+                                             outcome) &&
+                outcome.output_width == width && outcome.output_height == height,
             "could not seed hover benchmark stitch output");
     return session;
 }
@@ -104,7 +98,8 @@ QJsonArray extractionMeasurements() {
                 outputBytes = static_cast<qsizetype>(info.rgba_len);
                 if (round == 0) {
                     for (int y = 0; y < outputSize.height(); ++y) {
-                        const uchar* row = info.rgba_bytes + y * info.stride_bytes;
+                        const uchar* row =
+                            info.rgba_bytes + static_cast<std::size_t>(y) * info.stride_bytes;
                         for (int x = 0; x < outputSize.width(); ++x) {
                             const int sourceX = x + (horizontal ? start : 0);
                             const int sourceY = y + (horizontal ? 0 : start);

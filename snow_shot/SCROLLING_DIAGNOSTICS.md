@@ -90,10 +90,12 @@ Configure `windows-msvc-performance` with `SNOW_SHOT_SCROLLING_PERF_DETAIL=ON`, 
 ctest --test-dir build/windows-msvc-performance -C Release -R '^snow-shot-scrolling-frame-handoff-benchmark$' --output-on-failure
 ```
 
-The benchmark compares the legacy pool/copy path with immutable external frame leases at
-3840×2160, using three warmups and 31 measured duplicate submissions. It checks every output
-pixel and stitch decision. It requires at least 20% lower median duplicate-push latency and,
+The benchmark compares immutable external frame leases against a two-copy baseline at
+3840×2160. The baseline copies pixels into a reusable staging buffer and then into a new
+immutable frame before submitting through the same lease API. Both paths use three warmups
+and 31 measured duplicate submissions. The benchmark checks every output pixel and stitch
+decision. It requires at least 20% lower median duplicate-push latency and,
 with detailed timing, at least 90% lower median handoff latency. On Windows it also requires
 live private process memory to decrease by at least two viewport buffers (63.3 MiB). These
 results isolate frame handoff; they do not predict the speedup of motion estimation or live
-desktop capture. The compatibility pool API keeps its existing behavior.
+desktop capture.

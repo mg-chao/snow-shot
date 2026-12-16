@@ -1,9 +1,4 @@
-//! Pure Rust implementation of the backend contract.
-
-use super::{Backend, Component, KernelShape, MorphOp};
-use crate::error::Result;
-use crate::geometry::Rect;
-use crate::grid::{Image, Labels, Mask};
+use super::{Component, KernelShape, MorphOp};
 
 mod canny;
 mod contours;
@@ -14,47 +9,9 @@ mod morph;
 #[cfg(test)]
 mod align;
 
-pub(crate) struct PureRustBackend;
-
-impl Backend for PureRustBackend {
-    const NAME: &'static str = "pure-rust";
-
-    fn morphology(
-        input: &Mask,
-        op: MorphOp,
-        kernel_width: i32,
-        kernel_height: i32,
-        shape: KernelShape,
-    ) -> Result<Mask> {
-        Ok(morph::morphology(
-            input,
-            op,
-            kernel_width,
-            kernel_height,
-            shape,
-        ))
-    }
-
-    fn connected_components(input: &Mask) -> Result<(Labels, Vec<Component>)> {
-        Ok(morph::connected_components(input))
-    }
-
-    fn median_blur_image(input: &Image, kernel: i32) -> Result<Image> {
-        Ok(median::median_blur_image(input, kernel))
-    }
-
-    fn blur_row(input: &[f32], kernel: i32) -> Result<Vec<f32>> {
-        Ok(morph::blur_row(input, kernel))
-    }
-
-    fn median_row(input: &[u8], kernel: i32) -> Result<Vec<u8>> {
-        Ok(morph::median_row(input, kernel))
-    }
-
-    fn outlined_controls(input: &Image) -> Result<(Vec<Rect>, Mask)> {
-        Ok(contours::outlined_controls(input))
-    }
-}
+pub(crate) use contours::outlined_controls;
+pub(crate) use median::median_blur_image;
+pub(crate) use morph::{blur_row, connected_components, median_row, morphology};
 
 #[cfg(test)]
 mod tests {

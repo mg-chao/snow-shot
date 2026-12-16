@@ -1,7 +1,7 @@
 //! Detection orchestration and final semantic classification.
 
 use crate::color::{background, boundary_contrast, foreground, local_foreground, surface_fraction};
-use crate::error::{Error, Result};
+use crate::error::{InvalidImage, Result};
 use crate::geometry::{Rect, containment, iou};
 use crate::grid::{BgrImage, Image, Mask};
 use crate::icons::{dot_icons, icons};
@@ -99,20 +99,20 @@ struct MediaCandidates {
 /// Coordinates are half-open source-pixel bounds. Nested text blocks are retained.
 pub fn detect_regions(bgr: &BgrImage) -> Result<Vec<Region>> {
     let prepared = prepare_image(bgr)?;
-    let media = detect_media(&prepared)?;
-    detect_text_and_classify(prepared, media)
+    let media = detect_media(&prepared);
+    Ok(detect_text_and_classify(prepared, media))
 }
 
 fn prepare_image(source: &BgrImage) -> Result<PreparedImage<'_>> {
     if source.width() == 0 || source.height() == 0 {
-        return Err(Error::InvalidImage(
+        return Err(InvalidImage(
             "expected a non-empty H x W x 3 uint8 BGR image".into(),
         ));
     }
     let bgr = &source.image;
     let bg = background(bgr);
-    let (local_bg, surfaces, border) = estimate_surfaces(bgr)?;
-    let (controls, outlines) = outlined_controls(bgr)?;
+    let (local_bg, surfaces, border) = estimate_surfaces(bgr);
+    let (controls, outlines) = outlined_controls(bgr);
     let border = or(&border, &outlines);
     let fg = foreground(bgr, bg, 24.);
     let local_fg = suppress(&local_foreground(bgr, &local_bg, 20), &border);
@@ -128,7 +128,7 @@ fn prepare_image(source: &BgrImage) -> Result<PreparedImage<'_>> {
     })
 }
 
-fn detect_media(prepared: &PreparedImage<'_>) -> Result<MediaCandidates> {
+fn detect_media(prepared: &PreparedImage<'_>) -> MediaCandidates {
     let bgr = prepared.bgr;
     let PreparedImage {
         bg,
@@ -139,21 +139,21 @@ fn detect_media(prepared: &PreparedImage<'_>) -> Result<MediaCandidates> {
     } = prepared;
     let (w, h) = (bgr.w, bgr.h);
     let bg = *bg;
-    let mut images = detect_images(bgr, fg)?;
+    let mut images = detect_images(bgr, fg);
     images.retain(|r| surface_fraction(bgr, *r) < 0.65);
-    let raw_badges = square_badges(bgr, fg, bg, &rasterize(&images, w, h))?;
-    images.extend(textures(bgr, local_fg)?.into_iter().filter(|r| {
+    let raw_badges = square_badges(bgr, fg, bg, &rasterize(&images, w, h));
+    images.extend(textures(bgr, local_fg).into_iter().filter(|r| {
         raw_badges
             .iter()
             .filter(|a| containment(**a, *r) > 0.8)
             .count()
             < 2
     }));
-    images.extend(detect_logos(bgr, fg)?.into_iter().filter(|r| {
+    images.extend(detect_logos(bgr, fg).into_iter().filter(|r| {
         f64::from(r.y) < 0.06 * f64::from(h) && !surfaces.iter().any(|s| containment(*r, *s) > 0.8)
     }));
     let images = merge(images, 0.2);
-    let image_mask = dilate(&rasterize(&images, w, h), 3)?;
+    let image_mask = dilate(&rasterize(&images, w, h), 3);
     let avatar_cands: Vec<_> = raw_badges
         .into_iter()
         .filter(|r| {
@@ -165,7 +165,7 @@ fn detect_media(prepared: &PreparedImage<'_>) -> Result<MediaCandidates> {
                 })
         })
         .collect();
-    let mut accepted = reject_glyphs(&avatar_cands, local_fg, surfaces)?;
+    let mut accepted = reject_glyphs(&avatar_cands, local_fg, surfaces);
     let glyphs: Vec<_> = avatar_cands
         .iter()
         .copied()
@@ -178,21 +178,18 @@ fn detect_media(prepared: &PreparedImage<'_>) -> Result<MediaCandidates> {
             && !glyphs.iter().any(|r| containment(*s, *r) > 0.7)
     }));
     let avatar_cands = merge(accepted, 0.3);
-    let badge_mask = dilate(&rasterize(&avatar_cands, w, h), 3)?;
-    let dots = dot_icons(local_fg)?;
-    Ok(MediaCandidates {
+    let badge_mask = dilate(&rasterize(&avatar_cands, w, h), 3);
+    let dots = dot_icons(local_fg);
+    MediaCandidates {
         images,
         image_mask,
         avatar_cands,
         badge_mask,
         dots,
-    })
+    }
 }
 
-fn detect_text_and_classify(
-    prepared: PreparedImage<'_>,
-    media: MediaCandidates,
-) -> Result<Vec<Region>> {
+fn detect_text_and_classify(prepared: PreparedImage<'_>, media: MediaCandidates) -> Vec<Region> {
     let PreparedImage {
         bgr,
         local_bg,
@@ -214,7 +211,7 @@ fn detect_text_and_classify(
         &or(&or(&image_mask, &badge_mask), &border),
         &rasterize(&dots, w, h),
     );
-    let (texts, ink, char_h) = text_lines(bgr, &local_bg, &text_suppress)?;
+    let (texts, ink, char_h) = text_lines(bgr, &local_bg, &text_suppress);
     let mut boxes: Vec<_> = surfaces
         .iter()
         .copied()
@@ -231,17 +228,17 @@ fn detect_text_and_classify(
         .collect();
     boxes.extend(controls);
     let boxes = merge(boxes, 0.8);
-    let text_mask = dilate(&rasterize(&texts, w, h), 3)?;
+    let text_mask = dilate(&rasterize(&texts, w, h), 3);
     let sup = or(&or(&image_mask, &text_mask), &badge_mask);
     let (avatars, extra_icons) = refine_avatars(&avatar_cands, &texts, w, h);
-    let mut icons = icons(&local_fg, &sup, &text_mask, &texts)?;
+    let mut icons = icons(&local_fg, &sup, &text_mask, &texts);
     icons.extend(extra_icons);
     icons.extend(dots);
     let blocks = paragraphs(&texts);
-    let texts = split_styled_lines(&split_surface_text(&texts, &surfaces, &ink), bgr, &ink)?;
+    let texts = split_styled_lines(&split_surface_text(&texts, &surfaces, &ink), bgr, &ink);
     let mut regions = finalize(&texts, &images, &avatars, &icons, &boxes, w, h);
     regions.extend(blocks.into_iter().map(|r| region(r, "text_block")));
     let mut regions = nms(regions, 0.8);
     sort_regions(&mut regions);
-    Ok(regions)
+    regions
 }

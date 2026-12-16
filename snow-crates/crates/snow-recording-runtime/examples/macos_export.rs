@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             maximum_size: source.canvas(),
             fps: config.fps,
             video: config.video,
-            hardware: config.prefer_hardware_h264,
+            hardware: config.prefer_hardware_encoder,
             loop_images: config.loop_animated_images,
             audio_bitrate_kbps: config.audio.first().map_or(160, |track| track.bitrate_kbps),
         });
