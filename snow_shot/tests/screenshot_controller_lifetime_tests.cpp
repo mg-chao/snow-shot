@@ -44,6 +44,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QVector>
+#include <QWindow>
 
 #include <cstdlib>
 #include <cstring>
@@ -189,6 +190,24 @@ adqt::widgets::AdModal* scrollingPrompt(ScreenshotController& controller) {
         QStringLiteral("screenshotScrollingInterfacePrompt"));
 }
 
+void clickScrollingPromptChoice(QPushButton* choice) {
+    auto* surface = choice->window();
+    require(surface->isVisible() && surface->windowOpacity() == 1.0,
+            "the prompt must remain visible until a choice is made");
+    qreal opacityAtHide = -1.0;
+    const auto connection = QObject::connect(surface->windowHandle(), &QWindow::visibleChanged,
+                                             surface, [&](bool visible) {
+                                                 if (!visible)
+                                                     opacityAtHide = surface->windowOpacity();
+                                             });
+    choice->click();
+    QObject::disconnect(connection);
+    require(opacityAtHide >= 0.0, "the scrolling choice must hide the prompt synchronously");
+    // Offscreen has no native transitions, so it exercises the transparent fallback.
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        require(opacityAtHide == 0.0, "the prompt must be transparent before the native hide");
+}
+
 void scrollingInterfacePromptChoices(const QString& devicePath) {
     using namespace snow_shot::storage;
     auto& storage = ApplicationStorage::instance();
@@ -291,7 +310,7 @@ void scrollingInterfacePromptChoices(const QString& devicePath) {
                         "save the scrolling prompt visual fixture");
             }
         }
-        dialog->acceptButton()->click();
+        clickScrollingPromptChoice(dialog->acceptButton());
         waitForScrollingFrame(controller);
         auto* toolbar = overlay->findChild<ScreenshotToolbarWindow*>();
         auto* checkbox = toolbar ? toolbar->findChild<adqt::widgets::AdCheckbox*>(
@@ -359,7 +378,7 @@ void scrollingInterfacePromptChoices(const QString& devicePath) {
         auto* dialog = scrollingPrompt(controller);
         require(dialog && dialog->isOpen() && !completed && sources->selectionHistory().isEmpty(),
                 "a visible programmatic start must wait for the overlap decision");
-        dialog->rejectButton()->click();
+        clickScrollingPromptChoice(dialog->rejectButton());
         waitForScrollingFrame(controller);
         QCoreApplication::processEvents();
         require(completed && settings.scrollingInterfacePromptAcknowledged() &&

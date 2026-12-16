@@ -3720,6 +3720,13 @@ void ScreenshotController::Impl::showScrollingInterfacePrompt(
             m_scrollingInterfaceAcknowledged = true;
             if (!settings.acknowledgeScrollingInterfacePrompt())
                 qWarning("Could not persist the scrolling interface prompt acknowledgment");
+            // done() hides the one-shot dialog and emits closed synchronously. A native
+            // fade can otherwise outlive that signal and appear in the first captured frame.
+            if (auto* button = modal->acceptButton()) {
+                auto* surface = button->window();
+                if (!snow_shot::platform::disableWindowTransitionsForCapture(surface))
+                    surface->setWindowOpacity(0.0);
+            }
             modal->done(captureInterface ? AdModal::DialogCode::Rejected
                                          : AdModal::DialogCode::Accepted);
         });
@@ -3728,6 +3735,10 @@ void ScreenshotController::Impl::showScrollingInterfacePrompt(
             if (!m_pendingScrollingStart || m_pendingScrollingStart->modal != modal)
                 return;
             const auto pending = *std::exchange(m_pendingScrollingStart, std::nullopt);
+#ifdef Q_OS_MACOS
+            if (auto* button = modal->acceptButton())
+                snow_shot::platform::flushScreenshotPresentationTransactions(*button->window());
+#endif
             m_windowShortcutManager->resumeInput(pending.suspension);
             if (pending.sessionId != m_captureState.sessionId || m_interaction.inactive())
                 return;

@@ -107,6 +107,12 @@ int main(int argc, char** argv) {
         overlay.show();
         pump(200);
         NSWindow* window = native(overlay);
+        const auto backgroundAnimation = native(background).animationBehavior;
+        window.animationBehavior = NSWindowAnimationBehaviorUtilityWindow;
+        require(disableWindowTransitionsForCapture(&overlay) &&
+                    window.animationBehavior == NSWindowAnimationBehaviorNone &&
+                    native(background).animationBehavior == backgroundAnimation,
+                "disabling the closing transition must only affect the selected window");
         window.sharingType = NSWindowSharingReadOnly;
         require(!setWindowExcludedFromCapture(nullptr, true), "null window must fail");
         require(!captureWindowId(nullptr), "null window has no ID");
