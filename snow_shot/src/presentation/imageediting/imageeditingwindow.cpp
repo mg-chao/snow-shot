@@ -811,8 +811,8 @@ struct ImageEditingWindow::Impl {
             return;
         auto* screen = editorWindow->screen();
         const auto frame = editorWindow->frameGeometry();
-        const auto bounds = screen ? screen->geometry() : frame;
-        floating->setPlacementContext(screen, bounds,
+        const auto logicalBounds = screen ? screen->geometry() : frame;
+        floating->setPlacementContext(screen, logicalBounds,
                                       screen ? pinnedScreenGeometry(*screen) : frame);
         floating->prepareForDisplay();
         const auto geometry = floating->placementSnapshot();
@@ -824,9 +824,11 @@ struct ImageEditingWindow::Impl {
                 frame.topLeft() + toolbarOffset - host->mainToolbarContentRect().topLeft();
             floating->moveContentTo(floating->constrainedContentPosition(position));
         } else {
+            const auto placementBounds = screen ? screen->availableGeometry() : frame;
             const auto placement = ScreenshotGeometryMapper::anchoredToolbarPlacement(
                 QPoint(frame.right() + 1, frame.bottom() + 1),
-                QPoint(frame.right() + 1, frame.top()), geometry.bottom, geometry.top, bounds, 4);
+                QPoint(frame.right() + 1, frame.top()), geometry.bottom, geometry.top,
+                placementBounds, 4);
             floating->setStyleToolbarAboveMain(placement.usesTopRightPlacement);
             floating->resetPhysicalSizeInvariant();
             floating->moveContentTo(placement.contentPosition);
