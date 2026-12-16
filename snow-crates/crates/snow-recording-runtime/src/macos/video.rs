@@ -11,8 +11,10 @@ use snow_recording_export::{
 
 pub(super) enum VideoOutput {
     Nv12(Nv12Writer),
-    P010,
     CpuSdr(RasterBuffer),
+    #[cfg(feature = "hdr-encoding")]
+    P010,
+    #[cfg(feature = "hdr-encoding")]
     CpuHdr,
 }
 
@@ -22,7 +24,6 @@ impl VideoOutput {
         range: DynamicRange,
         source: bool,
     ) -> Result<(StreamingEncoder, Self)> {
-        let hdr = range == DynamicRange::Hdr;
         let mode = config.execution_mode;
         let mp4 = config.format == ExportFormat::Mp4;
         if mode == ExportExecutionMode::HardwareOnly && config.format == ExportFormat::Avi {
@@ -39,12 +40,12 @@ impl VideoOutput {
             builder = builder.recording_source();
         }
         if mp4 && mode != ExportExecutionMode::SoftwareOnly {
-            let native = if hdr {
-                Ok((PixelFormat::P010, Self::P010))
-            } else {
-                Nv12Writer::new(size)
+            let native = match range {
+                #[cfg(feature = "hdr-encoding")]
+                DynamicRange::Hdr => Ok((PixelFormat::P010, Self::P010)),
+                _ => Nv12Writer::new(size)
                     .map(|writer| (PixelFormat::Nv12, Self::Nv12(writer)))
-                    .map_err(native_error)
+                    .map_err(native_error),
             };
             let result = native.and_then(|(format, output)| {
                 Ok((builder.clone().native_input(format).create()?, output))
@@ -54,23 +55,29 @@ impl VideoOutput {
             }
         }
         let builder = builder.software_only();
-        if hdr {
-            Ok((builder.hdr10_cpu_input().create()?, Self::CpuHdr))
-        } else {
-            let builder = if mp4 { builder.srgb_input() } else { builder };
-            Ok((builder.create()?, Self::CpuSdr(RasterBuffer::new())))
+        #[cfg(feature = "hdr-encoding")]
+        if range == DynamicRange::Hdr {
+            return Ok((builder.hdr10_cpu_input().create()?, Self::CpuHdr));
         }
+        let builder = if mp4 { builder.srgb_input() } else { builder };
+        Ok((builder.create()?, Self::CpuSdr(RasterBuffer::new())))
     }
 
     pub fn composition_format(&self) -> PixelFormat {
         match self {
             Self::Nv12(_) | Self::CpuSdr(_) => PixelFormat::Bgra8,
+            #[cfg(feature = "hdr-encoding")]
             Self::P010 | Self::CpuHdr => PixelFormat::P010,
         }
     }
 
     pub fn is_cpu(&self) -> bool {
-        matches!(self, Self::CpuSdr(_) | Self::CpuHdr)
+        match self {
+            Self::CpuSdr(_) => true,
+            #[cfg(feature = "hdr-encoding")]
+            Self::CpuHdr => true,
+            _ => false,
+        }
     }
 
     /// Return false on transient pool pressure. The caller can retry or
@@ -90,7 +97,9 @@ impl VideoOutput {
                 };
                 encoder.push_native_frame_at_pts(pts, frame)?;
             }
+            #[cfg(feature = "hdr-encoding")]
             Self::P010 => encoder.push_native_frame_at_pts(pts, image)?,
+            #[cfg(feature = "hdr-encoding")]
             Self::CpuHdr => {
                 let cpu = image
                     .to_cpu()

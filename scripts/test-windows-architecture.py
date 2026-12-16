@@ -409,7 +409,7 @@ message(STATUS "ENCODERS=${{SNOW_SHOT_ENCODERS}} OPTIONS=${{OPTIONS}}")
         for profile, expected in [('snow-shot-minimal', ['main8']),
                                   ('snow-recording-compat', ['main10']),
                                   ('snow-macos-media', ['main10']),
-                                  ('snow-shot-macos-minimal', ['main10'])]:
+                                  ('snow-shot-macos-minimal', ['main8'])]:
             with self.subTest(profile=profile):
                 dependencies = manifest['features'][profile]['dependencies']
                 self.assertEqual(next(d['features'] for d in dependencies
@@ -432,6 +432,18 @@ message(STATUS "OPTIONS=${{OPTIONS}}")
                 self.assertEqual('-DENABLE_DYNAMIC_DEPTH=OFF' in output, only_eight)
                 self.assertEqual('-DLINKED_10BIT=OFF' in output, only_eight)
                 self.assertEqual('-DLINKED_12BIT=OFF' in output, only_eight)
+
+    def test_macos_application_triplets_leave_x265_depth_to_main8(self):
+        for arch in ['arm64', 'x64']:
+            for suffix in ['', '-static']:
+                triplet = f'{arch}-osx-snow-shot{suffix}'
+                with self.subTest(triplet=triplet):
+                    output = self.run_cmake(f'''
+set(PORT x265)
+include("{ROOT.as_posix()}/cmake/vcpkg-overlay-triplets/{triplet}.cmake")
+message(STATUS "OPTIONS=${{VCPKG_CMAKE_CONFIGURE_OPTIONS}}")
+''')
+                    self.assertNotIn('HIGH_BIT_DEPTH=ON', output)
 
     def test_x265_capabilities_derive_actual_configured_depths(self):
         module = ROOT / 'cmake/vcpkg-overlay-ports/x265/capabilities.cmake'

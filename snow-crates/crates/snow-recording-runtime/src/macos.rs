@@ -191,7 +191,7 @@ impl NativeRecordingSession {
         }
         let hdr = config.capture.dynamic_range == DynamicRange::Hdr;
         if hdr
-            && (config.format != ExportFormat::Mp4
+            && (!cfg!(feature = "hdr-encoding")
                 || !snow_recording_export::preserves_hdr_output(hdr, config.format, config.codec))
         {
             return Err(ScreenRecorderError::UnsupportedFeature(
@@ -745,12 +745,9 @@ fn can_skip_composition(
     // the Metal writer or the software encoder sees the image.
     no_overlays
         && size == output
-        && format == output_format
-        && matches!(
-            (format, color),
-            (PixelFormat::Bgra8, ColorDescription::SRGB)
-                | (PixelFormat::P010, ColorDescription::HDR10)
-        )
+        && output_format == PixelFormat::Bgra8
+        && format == PixelFormat::Bgra8
+        && color == ColorDescription::SRGB
         && destination == PixelRect::from_size((output.width, output.height))
 }
 

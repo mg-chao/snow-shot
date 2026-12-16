@@ -275,6 +275,25 @@ fn offline_cpu_input_uses_the_native_chroma_filter() {
     }
 }
 
+#[cfg(not(feature = "hdr-encoding"))]
+#[test]
+fn sdr_profile_rejects_native_p010_and_software_fallback_before_staging() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("recording.mp4");
+    let size = PixelSize::new(320, 240).unwrap();
+    let builder = StreamingEncoder::builder(recording_config(&path, size, VideoCodec::H265))
+        .native_input(PixelFormat::P010);
+    for input in [builder.clone(), builder.software_only()] {
+        assert!(matches!(
+            input.create(),
+            Err(snow_recording_export::RecordingExportError::InvalidConfig(message))
+                if message.contains("HDR encoding is not enabled")
+        ));
+    }
+    assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+}
+
+#[cfg(feature = "hdr-encoding")]
 #[test]
 #[ignore = "requires Metal P010 output and VideoToolbox HEVC Main10 hardware encoder"]
 fn native_hdr_hevc_round_trip() {
@@ -330,17 +349,20 @@ fn metal_effect_tiles_preserve_top_left_position_and_premultiplied_alpha() {
     assert_eq!(pixel(4, 6), &[0, 0, 0, 0]);
 }
 
+#[cfg(feature = "hdr-encoding")]
 #[test]
 #[ignore = "requires native Metal and VideoToolbox HEVC Main10 hardware"]
 fn hdr_editable_transcode_preserves_hdr_and_tone_maps_sdr() {
     hdr_editable_round_trip(true, false);
 }
 
+#[cfg(feature = "hdr-encoding")]
 #[test]
 fn software_hdr_editable_cursor_round_trip() {
     hdr_editable_round_trip(false, true);
 }
 
+#[cfg(feature = "hdr-encoding")]
 fn hdr_editable_round_trip(native: bool, overlays: bool) {
     use snow_media::{ColorDescription, CursorMode};
     use snow_recording_model::*;
@@ -643,6 +665,7 @@ fn hdr_composition_converts_sdr_white_instead_of_relabeling_it() {
 }
 
 /// Deterministic software-only test: no display, permissions, Metal or VT device.
+#[cfg(feature = "hdr-encoding")]
 #[test]
 fn software_hdr_padded_p010_round_trip_preserves_depth_color_and_timeline() {
     for (source, offline) in [(false, false), (false, true), (true, false)] {
@@ -650,6 +673,7 @@ fn software_hdr_padded_p010_round_trip_preserves_depth_color_and_timeline() {
     }
 }
 
+#[cfg(feature = "hdr-encoding")]
 fn software_hdr_padded_p010_round_trip(source: bool, offline: bool) {
     use ffmpeg_next::Rescale;
     use snow_media::{ColorDescription, CpuFrame, PlaneLayout};

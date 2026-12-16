@@ -20,9 +20,7 @@ class RecordingBuildProfiles(unittest.TestCase):
         return result.stdout
 
     def recording_feature_graph(self, manifest, package, target, *features):
-        # Cargo tree evaluates the selected target's dependency edges. Metadata
-        # feature lists can unify target-specific dependencies and hide a Windows
-        # regression caused by macOS's intentional HDR opt-in.
+        # Cargo tree evaluates each target's dependency edges independently.
         output = self.cargo(
             'tree', '--manifest-path', manifest, '--locked', '--offline',
             '-p', package, '--target', target, '--edges', 'normal,build',
@@ -41,8 +39,9 @@ class RecordingBuildProfiles(unittest.TestCase):
                          f'Recording chain missing from {package} ({target})')
         return resolved
 
-    def test_windows_ffi_excludes_hdr_encoding_for_each_recording_crate(self):
-        for target in ['x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc']:
+    def test_application_ffi_excludes_hdr_encoding_for_each_recording_crate(self):
+        for target in ['x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc',
+                       'aarch64-apple-darwin', 'x86_64-apple-darwin']:
             for edition, features in [('Mini', ()),
                                       ('Full', ('--features',
                                                 'selected-text,language-detection'))]:
@@ -57,24 +56,15 @@ class RecordingBuildProfiles(unittest.TestCase):
         cases = [('default', (), True),
                  ('minimal', ('--no-default-features',), False),
                  ('hdr-only', ('--no-default-features', '--features', 'hdr-encoding'), True)]
-        for profile, flags, hdr in cases:
-            with self.subTest(profile=profile):
-                graph = self.recording_feature_graph(
-                    'snow-crates/Cargo.toml', 'snow-recording-c',
-                    'x86_64-pc-windows-msvc', *flags)
-                for package, active in graph.items():
-                    self.assertEqual('hdr-encoding' in active, hdr, package)
-                    if profile == 'hdr-only':
-                        self.assertNotIn('legacy-capture', active, package)
-
-    def test_macos_ffi_retains_hdr_encoding_for_each_recording_crate(self):
-        for target in ['aarch64-apple-darwin', 'x86_64-apple-darwin']:
-            with self.subTest(target=target):
-                graph = self.recording_feature_graph(
-                    'snow_rust_ffi/Cargo.toml', 'snow-shot-rust-ffi', target)
-                for package, active in graph.items():
-                    self.assertIn('hdr-encoding', active, package)
-                    self.assertNotIn('legacy-capture', active, package)
+        for target in ['x86_64-pc-windows-msvc', 'aarch64-apple-darwin']:
+            for profile, flags, hdr in cases:
+                with self.subTest(target=target, profile=profile):
+                    graph = self.recording_feature_graph(
+                        'snow-crates/Cargo.toml', 'snow-recording-c', target, *flags)
+                    for package, active in graph.items():
+                        self.assertEqual('hdr-encoding' in active, hdr, package)
+                        if profile == 'hdr-only':
+                            self.assertNotIn('legacy-capture', active, package)
 
     def test_application_excludes_capture_compatibility_and_retains_recovery(self):
         # Match Cargo tree's host-platform scope below. Unfiltered metadata also

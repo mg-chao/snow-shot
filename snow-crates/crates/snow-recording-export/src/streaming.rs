@@ -143,6 +143,10 @@ enum VideoInput {
 }
 
 impl VideoInput {
+    fn is_cpu_hdr(self) -> bool {
+        cfg!(feature = "hdr-encoding") && self == Self::Hdr10P010
+    }
+
     fn validate(
         self,
         config: &StreamingEncoderConfig,
@@ -642,11 +646,6 @@ pub struct StreamingEncoder {
 }
 
 impl StreamingEncoder {
-    #[inline]
-    fn uses_hdr_input(&self) -> bool {
-        cfg!(feature = "hdr-encoding") && self.input == VideoInput::Hdr10P010
-    }
-
     pub(crate) fn uses_srgb_input(&self) -> bool {
         self.input == VideoInput::SrgbRgba
     }
@@ -756,7 +755,7 @@ impl StreamingEncoder {
     ) -> Result<Self> {
         // Make HDR-only encoder selection, conversion and fallback branches
         // unreachable in SDR builds, including callers inside recovery.
-        let cpu_hdr_input = cfg!(feature = "hdr-encoding") && input == VideoInput::Hdr10P010;
+        let cpu_hdr_input = input.is_cpu_hdr();
         let staging_path = staging.path();
         let mut output = ffmpeg::format::output(&staging_path).map_err(|error| {
             RecordingExportError::Export(format!(
@@ -914,10 +913,13 @@ impl StreamingEncoder {
                         crate::hdr::context(&mut encoder, transfer);
                     }
                     VideoInput::Rgba => {}
+                    #[cfg(feature = "hdr-encoding")]
                     VideoInput::Hdr10P010 => crate::hdr::context(
                         &mut encoder,
                         ffmpeg::color::TransferCharacteristic::SMPTE2084,
                     ),
+                    #[cfg(not(feature = "hdr-encoding"))]
+                    VideoInput::Hdr10P010 => unreachable!("HDR input rejected during validation"),
                     VideoInput::SrgbRgba => crate::hdr::srgb_video_context(&mut encoder),
                     #[cfg(target_os = "macos")]
                     VideoInput::Native(format) => {
@@ -1328,7 +1330,7 @@ impl StreamingEncoder {
     }
 
     pub(crate) fn configure_conversion_threads(&mut self, threads: u8) -> Result<()> {
-        if self.uses_hdr_input() {
+        if self.input.is_cpu_hdr() {
             return if threads == 0 {
                 Ok(())
             } else {
@@ -1425,7 +1427,7 @@ impl StreamingEncoder {
         pts: u64,
         rgba: RasterBuffer,
     ) -> Result<RasterBuffer> {
-        if self.uses_hdr_input() {
+        if self.input.is_cpu_hdr() {
             return Err(RecordingExportError::InvalidConfig(
                 "HDR encoder requires P010 BT.2020/PQ input".into(),
             ));
@@ -1697,7 +1699,7 @@ impl StreamingEncoder {
         pts: u64,
         image: &snow_media::CpuFrame,
     ) -> Result<()> {
-        if !self.uses_hdr_input()
+        if !self.input.is_cpu_hdr()
             || self.finished
             || self.output.is_none()
             || image.format != snow_media::PixelFormat::P010
@@ -1830,7 +1832,7 @@ impl StreamingEncoder {
     ) -> Result<ffmpeg::frame::Video> {
         if self.finished
             || self.output.is_none()
-            || self.uses_hdr_input()
+            || self.input.is_cpu_hdr()
             || frame.format() != ffmpeg::format::Pixel::RGBA
             || frame.width() != self.width
             || frame.height() != self.height
@@ -1909,7 +1911,7 @@ impl StreamingEncoder {
         if self.uses_srgb_input() {
             crate::hdr::srgb_video_frame(&mut frame);
         } else {
-            crate::hdr::frame(&mut frame, self.uses_hdr_input());
+            crate::hdr::frame(&mut frame, self.input.is_cpu_hdr());
         }
         self.admit_prepared_frame(pts, frame)
     }
@@ -2025,7 +2027,7 @@ impl StreamingEncoder {
         #[cfg(feature = "bench-timing")]
         {
             #[cfg(target_os = "macos")]
-            let stage = if self.uses_hdr_input() {
+            let stage = if self.input.is_cpu_hdr() {
                 "encode.cpu_hdr_send"
             } else {
                 "encode.gpu_send"

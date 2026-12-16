@@ -506,6 +506,13 @@ mod tests {
         }
     }
     #[test]
+    fn application_capture_uses_sdr_for_both_mp4_codecs() {
+        for codec in [VideoCodec::H264, VideoCodec::H265] {
+            let capture = capture_config(&DirectRecordingConfig { codec, ..config() }).unwrap();
+            assert_eq!(capture.dynamic_range, DynamicRange::Sdr);
+        }
+    }
+    #[test]
     fn logical_region_is_never_aligned_or_scaled() {
         let config = config();
         let capture = capture_config(&config).unwrap();

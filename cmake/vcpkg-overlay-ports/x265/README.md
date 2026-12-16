@@ -1,17 +1,17 @@
 This overlay retains vcpkg x265 4.1 and its existing patches.
 
-Windows Snow Shot requests `x265[main8]`. It records and exports SDR with the
-8-bit software HEVC encoder; hardware HEVC and HEVC decoding remain in FFmpeg.
+Snow Shot requests `x265[main8]` on Windows and macOS. It records and exports SDR
+with the 8-bit software HEVC encoder. FFmpeg retains hardware HEVC and HEVC decoding.
 The application profile builds no Main10/Main12 encoder archives and sets
 `ENABLE_DYNAMIC_DEPTH=OFF`, so capability queries cannot load another encoder
-from a DLL search path. The dynamic-depth patch affects both `x265_api_get` and
+from a library search path. The dynamic-depth patch affects both `x265_api_get` and
 `x265_api_query`; unavailable depths return null and the query reports
 `X265_API_QUERY_ERR_LIB_NOT_FOUND`.
 
-`main10` remains an independent feature. The Windows
-`ffmpeg[snow-recording-compat]` profile requests it for standalone HDR callers,
-and the macOS media/application profiles retain their existing Main10 settings.
-`main8` and `main10` can be selected together to build the combined API; this
+`main10` remains an independent feature. The standalone profiles
+`ffmpeg[snow-recording-compat]` on Windows and `ffmpeg[snow-macos-media]` on
+macOS request it for HDR callers.
+`main8` and `main10` can be selected together to build the combined API. This
 preserves the compatibility profile's inherited application codecs. The Windows
 application packaging audit rejects a prefix containing that combined encoder.
 
