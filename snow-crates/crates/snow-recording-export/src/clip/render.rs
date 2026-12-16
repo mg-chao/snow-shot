@@ -278,14 +278,6 @@ impl ClipExportPlan {
             .original_video
             .as_ref()
             .expect("planned MP4 upgrade");
-        if original
-            .encoder
-            .as_ref()
-            .is_some_and(AppliedPreset::is_software)
-        {
-            video.prefer_hardware_encoder = false;
-            video.execution_mode = crate::ExportExecutionMode::SoftwareOnly;
-        }
         self.source.open_verified_capture()?;
         let staging = crate::streaming::ClipStaging::create(destination_parent(&destination))?;
         video.output_path = staging.path().join("video.mp4");

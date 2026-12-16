@@ -1,9 +1,42 @@
 //! Retain animation endpoints and the timing/loop metadata of one-frame clips.
-use crate::ExportFormat;
+use crate::codec::VideoEncoderPurpose;
+use crate::config::{ExportFormat, VideoEncodingSpeed};
 use crate::error::{RecordingExportError, Result};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+
+/// Map the recording speed to the native compression range. Keep medium at
+/// the normal zlib and libwebp levels. GIF uses a palette budget instead.
+pub(crate) fn compression_level(
+    format: ExportFormat,
+    speed: VideoEncodingSpeed,
+    purpose: VideoEncoderPurpose,
+) -> Option<usize> {
+    use VideoEncodingSpeed::*;
+    let (png, webp) = match speed {
+        UltraFast => (1, 0),
+        SuperFast => (2, 1),
+        VeryFast => (3, 2),
+        Faster | Fast => (4, 3),
+        Medium => (6, 4),
+        Slow | Slower => (7, 5),
+        VerySlow => (8, 5),
+        Placebo => (9, 6),
+    };
+    // The live worker also services capture. High zlib levels and WebP method
+    // 6 can each exceed a whole frame interval even at 10 fps. Keep the full
+    // effort range for offline renders without reducing the requested quality.
+    let (level, live_limit) = match format {
+        ExportFormat::Apng => (png, 6),
+        ExportFormat::Webp => (webp, 5),
+        _ => return None,
+    };
+    Some(match purpose {
+        VideoEncoderPurpose::LiveOutput => level.min(live_limit),
+        VideoEncoderPurpose::OfflineOutput => level,
+    })
+}
 
 fn png_chunk(output: &mut impl Write, kind: &[u8; 4], data: &[u8]) -> std::io::Result<()> {
     output.write_all(&(data.len() as u32).to_be_bytes())?;

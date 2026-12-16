@@ -3,8 +3,7 @@ use std::time::{Duration, Instant};
 
 use ffmpeg_next as ffmpeg;
 use snow_recording_export::{
-    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoder,
-    StreamingEncoderConfig, VideoCodec,
+    ExportExecutionMode, ExportFormat, StreamingEncoder, StreamingEncoderConfig, VideoCodec,
 };
 use snow_recording_model::VideoEncodeConfig;
 
@@ -17,9 +16,7 @@ fn config(path: &Path, width: u32, height: u32) -> StreamingEncoderConfig {
         fps: 20,
         loop_animated_images: true,
         codec: VideoCodec::H264,
-        prefer_hardware_encoder: false,
         execution_mode: ExportExecutionMode::SoftwareOnly,
-        software_h264_priority: SoftwareH264Priority::X264First,
         video: VideoEncodeConfig::default(),
         encode_threads: 1,
         audio: Vec::new(),

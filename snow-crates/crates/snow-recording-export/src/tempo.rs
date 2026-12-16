@@ -386,10 +386,7 @@ impl RetimedAudioReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoder,
-        StreamingEncoderConfig,
-    };
+    use crate::{ExportExecutionMode, ExportFormat, StreamingEncoder, StreamingEncoderConfig};
     use snow_recording_model::{VideoCodec, VideoEncodeConfig, VideoEncodingSpeed};
 
     fn fixture() -> (tempfile::TempDir, ClipSource) {
@@ -405,9 +402,7 @@ mod tests {
                 quality: 80,
                 speed: VideoEncodingSpeed::UltraFast,
             },
-            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
             encode_threads: 1,
             audio: vec![Default::default()],
             loop_animated_images: false,

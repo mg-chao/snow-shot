@@ -14,7 +14,7 @@ struct Segment {
 }
 
 pub(super) struct RecoveryState {
-    config: StreamingEncoderConfig,
+    capture: StreamingEncoderBuilder,
     directory: PathBuf,
     segments: Vec<Segment>,
     pub(super) current_start: Option<i64>,
@@ -35,11 +35,6 @@ impl Drop for RecoveryState {
 }
 
 pub(super) fn create(builder: StreamingEncoderBuilder) -> Result<StreamingEncoder> {
-    ensure_ffmpeg_initialized()?;
-    builder
-        .config
-        .validate()
-        .map_err(RecordingExportError::InvalidConfig)?;
     if builder.config.format != ExportFormat::Mp4 {
         return Err(error("segmented recovery requires MP4"));
     }
@@ -57,7 +52,8 @@ pub(super) fn create(builder: StreamingEncoderBuilder) -> Result<StreamingEncode
     ));
     fs::create_dir(&directory)?;
     let mut recovery = RecoveryState {
-        config: builder.config.clone(),
+        // Never retain the native device across a failed recording segment.
+        capture: builder.clone().cpu_input(),
         directory,
         segments: Vec::new(),
         audio_path: None,
@@ -66,18 +62,10 @@ pub(super) fn create(builder: StreamingEncoderBuilder) -> Result<StreamingEncode
         previous_frames: 0,
         current_start: None,
     };
-    let mut config = builder.config;
-    config.audio.clear();
-    config.output_path = recovery.directory.join("video-0.mp4");
-    let mut encoder = segment(
-        config,
-        builder.input,
-        builder.software_fallback_threads,
-        #[cfg(windows)]
-        builder.gpu_input,
-    )?;
+    let mut encoder = segment(builder, recovery.directory.join("video-0.mp4"))?;
+    let config = &recovery.capture.config;
     let audio_path = recovery.directory.join("audio.mp4");
-    if !recovery.config.audio.is_empty() {
+    if !config.audio.is_empty() {
         let mut output = ffmpeg::format::output(&audio_path).map_err(error)?;
         let global_header = output
             .format()
@@ -88,11 +76,11 @@ pub(super) fn create(builder: StreamingEncoderBuilder) -> Result<StreamingEncode
             &audio_path,
             ExportFormat::Mp4,
             global_header,
-            &recovery.config.audio,
-            recovery.config.encode_threads,
+            &config.audio,
+            config.encode_threads,
             None,
         )?;
-        crate::codec::write_audio_bitrate_metadata(&mut output, &recovery.config.audio);
+        crate::codec::write_audio_bitrate_metadata(&mut output, &config.audio);
         let mut options = ffmpeg::Dictionary::new();
         options.set("movflags", "use_metadata_tags");
         output.write_header_with(options).map_err(error)?;
@@ -111,29 +99,9 @@ pub(super) fn create(builder: StreamingEncoderBuilder) -> Result<StreamingEncode
     Ok(encoder)
 }
 
-fn segment(
-    config: StreamingEncoderConfig,
-    input: VideoInput,
-    fallback_threads: Option<u8>,
-    #[cfg(windows)] gpu: Option<crate::gpu::GpuInputConfig>,
-) -> Result<StreamingEncoder> {
-    let staging = StagedOutput::in_directory(&config.output_path)?;
-    StreamingEncoder::create_at_path(
-        config,
-        staging,
-        false,
-        fallback_threads,
-        VideoEncoderPurpose::LiveOutput,
-        None,
-        None,
-        None,
-        None,
-        #[cfg(windows)]
-        gpu,
-        input,
-        None,
-        true,
-    )
+fn segment(builder: StreamingEncoderBuilder, path: PathBuf) -> Result<StreamingEncoder> {
+    let staging = StagedOutput::in_directory(&path)?;
+    StreamingEncoder::create_at_path(builder.video_only(path), staging, true)
 }
 
 impl StreamingEncoder {
@@ -146,18 +114,9 @@ impl StreamingEncoder {
         if state.recovered {
             return Err(error("software recording failed after GPU recovery"));
         }
-        let mut config = state.config.clone();
-        config.output_path = state.directory.join("video-1.mp4");
-        config.audio.clear();
-        config.prefer_hardware_encoder = false;
-        config.execution_mode = ExportExecutionMode::SoftwareOnly;
-        config.software_h264_priority = SoftwareH264Priority::X264First;
         let next = segment(
-            config,
-            self.input,
-            None,
-            #[cfg(windows)]
-            None,
+            state.capture.clone().software_only(),
+            state.directory.join("video-1.mp4"),
         );
         let mut next = match next {
             Ok(next) => next,
@@ -275,9 +234,9 @@ impl StreamingEncoder {
         state.preserve = true;
         let mut timeline = format!(
             "fps={}\nwidth={}\nheight={}\nendpoint={}\n",
-            state.config.fps,
-            state.config.width,
-            state.config.height,
+            state.capture.config.fps,
+            state.capture.config.width,
+            state.capture.config.height,
             endpoint.map_or_else(|| "unknown".into(), |value| value.to_string())
         );
         if let Some(duration) = self.final_duration_us {
@@ -353,14 +312,14 @@ impl StreamingEncoder {
             normalized = state.directory.join("normalized.mp4");
             self.report.encoded_frames = normalize(
                 &state.segments,
-                &state.config,
-                self.input,
+                &state.capture,
                 &normalized,
                 endpoint,
                 self.final_duration_us.map(|us| us / 1000),
             )?;
-            self.report.video_encoder =
-                crate::codec::exact_mp4_encoder(state.config.codec).0.into();
+            self.report.video_encoder = crate::codec::exact_mp4_encoder(state.capture.config.codec)
+                .0
+                .into();
             self.report.used_hardware_video_encoder = false;
             self.report.hardware_fallback = true;
             &normalized
@@ -377,7 +336,7 @@ impl StreamingEncoder {
         } else {
             state.segments[0].start
         };
-        let frame_clock = ffmpeg::Rational(1, state.config.fps as i32);
+        let frame_clock = ffmpeg::Rational(1, state.capture.config.fps as i32);
         let video_end = self
             .final_duration_us
             .map_or((endpoint, frame_clock), |us| {
@@ -397,7 +356,7 @@ impl StreamingEncoder {
         )?;
         self.report.playback_source = publish_unless_canceled(
             &assembled,
-            &state.config.output_path,
+            &state.capture.config.output_path,
             cancellation,
             self.playback_source,
         )?;
@@ -638,6 +597,7 @@ pub(crate) fn remux(
     let mut options = ffmpeg::Dictionary::new();
     let mut metadata = ffmpeg::Dictionary::new();
     for key in [
+        CANVAS_METADATA,
         crate::presets::METADATA_KEY,
         crate::presets::EXPORT_PRESET_KEY,
         crate::presets::EXPORT_BASE_KEY,
@@ -717,21 +677,22 @@ pub(crate) fn remux(
 /// Pending-frame durations hold the last decoded image over the transition gap.
 fn normalize(
     segments: &[Segment],
-    config: &StreamingEncoderConfig,
-    input: VideoInput,
+    capture: &StreamingEncoderBuilder,
     path: &Path,
     endpoint: i64,
     duration_ms: Option<u64>,
 ) -> Result<u64> {
-    let mut settings = config.clone();
-    settings.output_path = path.to_owned();
-    settings.audio.clear();
-    let mut builder = StreamingEncoder::builder(settings)
+    let config = &capture.config;
+    // Decoded pictures are already padded. Submit them as coded frames while
+    // retaining the capture's logical canvas in the normalized file.
+    let mut output = capture
+        .clone()
+        .video_only(path.to_owned())
         .offline_output()
-        .software_only();
-    builder.input = input;
-    let mut output = builder.create()?;
+        .software_only()
+        .create()?;
     let mut last_pts = None;
+    let mut pixels = RasterBuffer::new();
     for segment in segments {
         // A failed probe/first submission can leave only an empty MP4 header.
         // It has no image to recover, and must not prevent decoding later segments.
@@ -782,16 +743,17 @@ fn normalize(
                     ffmpeg::software::scaling::Flags::BICUBIC,
                 )?;
                 let row_bytes = config.width as usize * 4;
-                let mut pixels = RasterBuffer::with_capacity(row_bytes * config.height as usize);
+                pixels.clear();
                 for row in 0..config.height as usize {
                     pixels.extend_from_slice(
                         &rgba.data(0)[row * rgba.stride(0)..row * rgba.stride(0) + row_bytes],
                     );
                 }
                 if last_pts.is_none() && pts > 0 {
-                    output.push_raster_rgba_frame_at_pts(0, pixels.clone())?;
+                    output.push_coded_rgba_frame_at_pts(0, pixels.clone())?;
                 }
-                output.push_raster_rgba_frame_at_pts(pts as u64, pixels)?;
+                pixels =
+                    output.push_coded_rgba_frame_at_pts(pts as u64, std::mem::take(&mut pixels))?;
                 last_pts = Some(pts);
             }
             Ok(())
@@ -836,9 +798,7 @@ mod tests {
             height: 32,
             fps: 10,
             codec: VideoCodec::H264,
-            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
             video: VideoEncodeConfig {
                 quality: 80,
                 speed: snow_recording_model::VideoEncodingSpeed::VeryFast,
@@ -967,6 +927,44 @@ mod tests {
     }
 
     #[test]
+    fn padded_capture_keeps_canvas_through_remux_and_device_loss() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        for recovered in [false, true] {
+            for codec in [VideoCodec::H264, VideoCodec::H265] {
+                let path = directory.path().join(format!("{codec:?}-{recovered}.mp4"));
+                let mut settings = config(path.clone());
+                settings.codec = codec;
+                settings.audio.clear();
+                (settings.width, settings.height) = (33, 13);
+                let mut encoder = StreamingEncoder::builder(settings.clone())
+                    .pad_animation_canvas()
+                    .software_fallback_threads(2)
+                    .recoverable()
+                    .playback_source()
+                    .create()?;
+                for pts in 0..10 {
+                    if recovered && pts == 5 {
+                        encoder.recover_to_software("injected device loss")?;
+                        assert_eq!(encoder.report.effective_encode_threads, 2);
+                    }
+                    encoder.push_rgba_frame_at_pts(pts, &[pts as u8 * 20; 33 * 13 * 4])?;
+                }
+                let report = encoder.finish_at_pts(10)?;
+                assert_eq!(report.recovery_count, u32::from(recovered));
+                let original = report.playback_source.unwrap().original;
+                let source = crate::clip::ClipSource::open_capture(settings, &original)?;
+                assert_eq!(source.canvas(), (33, 13));
+                assert_eq!(source.config.width, 34);
+                assert_eq!(
+                    source.config.height,
+                    if codec == VideoCodec::H264 { 14 } else { 16 }
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn recovery_keeps_capture_quality_and_encoding_speed() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("source.mp4");
@@ -983,7 +981,7 @@ mod tests {
             .unwrap();
         for recovered in [false, true] {
             let state = encoder.recovery.as_ref().unwrap();
-            assert_eq!(state.config.video, source_video);
+            assert_eq!(state.capture.config.video, source_video);
             assert!(
                 encoder
                     .applied_preset
@@ -1072,7 +1070,6 @@ mod tests {
         settings.height = size.1;
         settings.fps = 30;
         settings.audio.clear();
-        settings.prefer_hardware_encoder = true;
         settings.execution_mode = ExportExecutionMode::HardwarePreferred;
         let mut encoder = StreamingEncoder::builder(settings)
             .gpu_input(crate::gpu::GpuInputConfig { device })

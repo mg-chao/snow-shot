@@ -118,7 +118,7 @@ Snow Shot records SDR with H.264 or HEVC. The app and the recording harness
 use the same 8-bit x265 build. Recording and clip export accept SDR sources.
 HDR snapshot capture remains available independently.
 
-For hardware MP4 recording, the worker composites SDR in sRGB BGRA and uses
+For native MP4 recording, the worker composites SDR in sRGB BGRA and uses
 `snow_macos::compositor::Nv12Writer` to convert each changed frame on Metal.
 Full-size recordings without overlays skip the blend and still use this conversion.
 The output is limited-range BT.709 NV12 with sRGB transfer and left-sited chroma.
@@ -135,6 +135,11 @@ On `MacError::Timeout`, poll the encoder and retry the latest image without
 committing a frame. Buffered offline encoding can retain more surfaces than the
 pool allows, so the builder rejects native offline input. Use `.srgb_input()`
 and RGBA pixels for offline SDR. This still supports VideoToolbox encoding.
+For animation intermediates, pass the logical canvas and the builder's coded
+dimensions to `Nv12Writer::new`. Metal extends the visible edges before chroma
+filtering. When the native surface path cannot open, the CPU path converts
+packed pixels and extends edges in a single copy. It tries VideoToolbox for
+the selected codec before a hardware-preferred session uses software.
 
 `NativeRecordingSession` writes the requested media file. `NativeRecordingReport`
 contains the encoder report and counts of configuration changes, interruptions

@@ -138,10 +138,6 @@ void RecordingPlaybackSettings::applyTo(SnowRecordingClipExportOptions& options)
 SnowRecordingClipOptions RecordingExportProfile::captureOptions(bool postProcessing) const {
     auto options = clipOptions();
     if (postProcessing && video) {
-        // An animation has no requested video codec. Use H.264 for the temporary
-        // recording so even small regions can be encoded with software.
-        if (format != SNOW_RECORDING_OUTPUT_FORMAT_MP4)
-            options.codec = SNOW_CAPTURE_VIDEO_CODEC_H264;
         options.format = SNOW_RECORDING_OUTPUT_FORMAT_MP4;
         options.quality = snow_recording_reencode_source_quality(options.quality);
     }

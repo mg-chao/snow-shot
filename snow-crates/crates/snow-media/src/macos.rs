@@ -331,9 +331,20 @@ impl PixelBuffer {
         destination: &mut [u8],
         swap_red_blue: bool,
     ) -> Result<(), PixelBufferError> {
-        self.copy_packed_region(
+        self.copy_packed_to_canvas(destination, self.size, swap_red_blue)
+    }
+
+    /// Read directly into a possibly larger packed canvas in a single mapping.
+    pub fn copy_packed_to_canvas(
+        &self,
+        destination: &mut [u8],
+        canvas: PixelSize,
+        swap_red_blue: bool,
+    ) -> Result<(), PixelBufferError> {
+        self.copy_packed_region_to_canvas(
             PixelRect::from_size((self.size.width, self.size.height)),
             destination,
+            canvas,
             swap_red_blue,
         )
     }
@@ -343,6 +354,20 @@ impl PixelBuffer {
         &self,
         rect: PixelRect,
         destination: &mut [u8],
+        swap_red_blue: bool,
+    ) -> Result<(), PixelBufferError> {
+        let canvas = PixelSize {
+            width: rect.width,
+            height: rect.height,
+        };
+        self.copy_packed_region_to_canvas(rect, destination, canvas, swap_red_blue)
+    }
+
+    fn copy_packed_region_to_canvas(
+        &self,
+        rect: PixelRect,
+        destination: &mut [u8],
+        canvas: PixelSize,
         swap_red_blue: bool,
     ) -> Result<(), PixelBufferError> {
         if !matches!(self.format, PixelFormat::Bgra8 | PixelFormat::Rgba8) {
@@ -388,10 +413,7 @@ impl PixelBuffer {
         let height = rect.height as usize;
         let stride = CVPixelBufferGetBytesPerRow(buffer);
         let row_bytes = width.checked_mul(4).ok_or(PixelBufferError::Layout)?;
-        let needed = row_bytes
-            .checked_mul(height)
-            .ok_or(PixelBufferError::Layout)?;
-        if destination.len() != needed || stride < self.size.width as usize * 4 {
+        if stride < self.size.width as usize * 4 {
             return Err(PixelBufferError::Layout);
         }
         let ptr = CVPixelBufferGetBaseAddress(buffer);
@@ -413,21 +435,19 @@ impl PixelBuffer {
             .ok_or(PixelBufferError::Layout)?;
         // The rectangle lies inside the non-planar buffer and excludes trailing padding.
         let source = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>().add(first), readable) };
-        if !swap_red_blue && stride == row_bytes {
-            destination.copy_from_slice(source);
-            return Ok(());
-        }
-        for row in 0..height {
-            let start = row * stride;
-            let src = &source[start..start + row_bytes];
-            let dst = &mut destination[row * row_bytes..(row + 1) * row_bytes];
-            if swap_red_blue {
-                crate::convert::copy_swap_red_blue(src, dst);
-            } else {
-                dst.copy_from_slice(src);
-            }
-        }
-        Ok(())
+        let size = PixelSize {
+            width: rect.width,
+            height: rect.height,
+        };
+        crate::convert::copy_packed_to_canvas(
+            source,
+            stride,
+            size,
+            destination,
+            canvas,
+            swap_red_blue,
+        )
+        .map_err(|_| PixelBufferError::Layout)
     }
 }
 
@@ -555,6 +575,24 @@ mod tests {
     }
 
     #[test]
+    fn packed_canvas_replicates_visible_edges_of_an_odd_frame() {
+        let image = bgra_with_row_alignment(3, 3);
+        let canvas = PixelSize::new(4, 4).unwrap();
+        let mut dst = [0; 4 * 4 * 4];
+        image.copy_packed_to_canvas(&mut dst, canvas, true).unwrap();
+        for (i, pixel) in dst.chunks_exact(4).enumerate() {
+            let x = (i % 4).min(2) as u8;
+            let y = (i / 4).min(2) as u8;
+            assert_eq!(pixel, [7, y, x, 255]);
+        }
+        assert!(
+            image
+                .copy_packed_to_canvas(&mut dst[..36], canvas, false)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn packed_region_respects_origin_pitch_and_bounds() {
         let image = bgra_with_row_alignment(5, 4);
         let rect = PixelRect {
@@ -571,6 +609,7 @@ mod tests {
         );
         image.copy_packed_region(rect, &mut dst, true).unwrap();
         assert_eq!(&dst[..4], &[7, 2, 1, 255]);
+        assert!(image.copy_packed_region(rect, &mut [0; 20], false).is_err());
         for bad in [
             PixelRect {
                 x: u32::MAX,

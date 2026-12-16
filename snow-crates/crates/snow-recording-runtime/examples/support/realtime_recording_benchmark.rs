@@ -2342,8 +2342,7 @@ mod synthetic_input_tests {
     #[test]
     fn audio_inspection_distinguishes_continuous_aac_signal_from_silence() {
         use snow_recording_export::{
-            ExportExecutionMode, SoftwareH264Priority, StreamingAudioConfig, StreamingEncoder,
-            StreamingEncoderConfig,
+            ExportExecutionMode, StreamingAudioConfig, StreamingEncoder, StreamingEncoderConfig,
         };
         use snow_recording_model::VideoEncodeConfig;
         let directory = tempfile::tempdir().unwrap();
@@ -2357,9 +2356,7 @@ mod synthetic_input_tests {
                 height: 16,
                 fps: 10,
                 codec: VideoCodec::H264,
-                prefer_hardware_encoder: false,
                 execution_mode: ExportExecutionMode::SoftwareOnly,
-                software_h264_priority: SoftwareH264Priority::X264First,
                 video: VideoEncodeConfig {
                     quality: 80,
                     speed: VideoEncodingSpeed::VeryFast,

@@ -126,10 +126,17 @@ impl OwnedEncoder {
         #[cfg(feature = "bench-pipeline-timing")]
         self.encoder
             .record_worker_queue_time(frame.admitted.elapsed());
+        // Damage history belongs to the storage, not its position in the queue.
+        // Padding and coalescing can return the submitted raster immediately.
+        let submitted = frame.pixels.pixels.as_ptr();
         let pixels = self
             .encoder
             .push_raster_rgba_frame_at_pts(frame.pts, frame.pixels.pixels)?;
-        let history = std::mem::replace(&mut self.pending_history, frame.pixels.history);
+        let history = if pixels.as_ptr() == submitted {
+            frame.pixels.history
+        } else {
+            std::mem::replace(&mut self.pending_history, frame.pixels.history)
+        };
         Ok(VideoBuffer {
             history: (!pixels.is_empty()).then_some(history).flatten(),
             pixels,
@@ -676,9 +683,7 @@ mod tests {
             height: 16,
             fps: 10,
             codec: VideoCodec::H264,
-            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
             video: VideoEncodeConfig {
                 quality: 80,
                 speed: VideoEncodingSpeed::VeryFast,
@@ -1270,6 +1275,36 @@ mod tests {
         drop(encoder);
         assert!(!path.exists());
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn padded_frames_return_their_own_damage_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut input = config(directory.path().join("padded.mp4"));
+        input.width = 15;
+        input.height = 13;
+        let mut encoder = RecordingEncoder::new(
+            StreamingEncoder::builder(input).pad_animation_canvas(),
+            None,
+            (false, false),
+            RecordingClock::new(Instant::now()),
+            false,
+            (0, false),
+        )
+        .unwrap();
+        for pts in 0..3 {
+            let input = VideoBuffer {
+                pixels: vec![pts as u8; 15 * 13 * 4].into(),
+                history: Some(History {
+                    generation: pts,
+                    overlays: Rows::new((15, 13)),
+                }),
+            };
+            let returned = encoder.push_owned_rgba_frame_at_pts(pts, input).unwrap();
+            assert_eq!(returned.pixels, vec![pts as u8; 15 * 13 * 4]);
+            assert_eq!(returned.history.unwrap().generation, pts);
+        }
+        encoder.finish_at_pts(3).unwrap();
     }
 
     #[test]

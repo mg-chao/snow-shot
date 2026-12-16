@@ -4,8 +4,7 @@ use ffmpeg::Rescale;
 use ffmpeg_next as ffmpeg;
 use snow_core::cancellation::CancellationToken;
 use snow_recording_export::{
-    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoder,
-    StreamingEncoderConfig,
+    ExportExecutionMode, ExportFormat, StreamingEncoder, StreamingEncoderConfig,
     clip::{ClipSource, VideoReader},
     playback::Playback,
 };
@@ -148,9 +147,7 @@ fn scenario(
         height: size.1,
         fps: 60,
         codec: VideoCodec::H264,
-        prefer_hardware_encoder: false,
         execution_mode: ExportExecutionMode::SoftwareOnly,
-        software_h264_priority: SoftwareH264Priority::X264First,
         video: VideoEncodeConfig {
             quality: 80,
             speed: VideoEncodingSpeed::UltraFast,

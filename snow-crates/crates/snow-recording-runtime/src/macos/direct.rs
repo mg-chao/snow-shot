@@ -127,14 +127,10 @@ fn native_config(
         format: config.format,
         loop_animated_images: config.loop_animated_images,
         video: config.video_encoding(),
-        codec: config.capture_codec(output.width, output.height),
+        codec: config.codec,
         playback_source: config.playback_source,
         animation_source: config.animation_source,
-        execution: if config.format == ExportFormat::Mp4 {
-            config.encoder_mode()
-        } else {
-            ExportExecutionMode::SoftwareOnly
-        },
+        execution: config.format.encoder_mode(config.prefer_hardware_encoder),
         output_path: config.output_path,
         webcam: config.webcam,
         audio,

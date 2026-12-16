@@ -21,9 +21,7 @@ mod output_scaler;
 mod presets;
 pub(crate) use snow_recording_model::video_quality;
 
-pub use config::{
-    ExportExecutionMode, ExportFormat, ExportPerformanceConfig, SoftwareH264Priority, VideoCodec,
-};
+pub use config::{ExportExecutionMode, ExportFormat, ExportPerformanceConfig, VideoCodec};
 pub use error::RecordingExportError;
 pub use snow_recording_model::PlaybackSpeed;
 pub use streaming::{

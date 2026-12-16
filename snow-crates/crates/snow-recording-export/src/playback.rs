@@ -535,10 +535,7 @@ impl Drop for ClipExportTask {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoder,
-        StreamingEncoderConfig,
-    };
+    use crate::{ExportExecutionMode, ExportFormat, StreamingEncoder, StreamingEncoderConfig};
     use snow_recording_model::{VideoCodec, VideoEncodeConfig, VideoEncodingSpeed};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -591,9 +588,7 @@ mod tests {
             height: 24,
             fps: 10,
             codec: VideoCodec::H264,
-            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
             video: VideoEncodeConfig {
                 quality: 90,
                 speed: VideoEncodingSpeed::UltraFast,

@@ -10,9 +10,18 @@ keyboard and webcam effects are composited during capture. When the output
 needs a progress bar or playback time, record a separate MP4 using
 `snow_recording_reencode_source_quality` and set
 `playback_overlay` to the requested overlay. The timer reserves keyboard space.
-Set `animation_source` for animation targets and Choose at export. Odd canvases
-are padded for MP4 and cropped back when the clip is opened. Small regions use
-H.264 if HEVC cannot encode them.
+Set `animation_source` for post-processed animation targets and Choose at export.
+Keep the selected MP4 codec, preset and hardware preference for this capture.
+The encoder extends the edges of odd or undersized canvases to meet 4:2:0 and
+HEVC size requirements. Opening the clip restores the original canvas before
+scaling or applying playback effects.
+
+Direct GIF, APNG and WebP recordings use the same image encoders as clip exports.
+GIF uses the quality setting for its palette. APNG stays lossless and maps the
+encoding preset to compression effort. WebP uses both quality and compression
+effort. Live capture caps APNG at level 6 and WebP at method 5 to limit
+per-frame work. Offline renders can use the full compression range. The MP4
+export preset applies only to MP4 output.
 
 For a direct MP4 that may be upgraded in place, set `retain_capture_identity`
 to 1. Playback overlays enable this automatically. Both modes publish the MP4
@@ -33,8 +42,10 @@ Destroy each task before retrying or discarding. Destroying a source handle
 preserves the file. Trim sessions keep their original recording.
 
 Windows and macOS record SDR. MP4 supports H.264 and 8-bit HEVC. Snow Shot also
-exports GIF, APNG, WebP and M4A. When hardware encoding is requested but
-unavailable, Snow Shot can use software with the same codec.
+exports GIF, APNG, WebP and M4A. Native GPU conversion extends canvas edges
+before chroma subsampling. If native surfaces are unavailable, hardware
+encoding can still accept CPU input. Hardware preference permits software
+fallback only within the selected MP4 codec.
 
 The clip reader rejects HDR video. The encoder rejects P010 input before
 creating output or staging files.

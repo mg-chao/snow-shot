@@ -6,8 +6,8 @@ mod windows_benchmark {
 
     use anyhow::{Context, Result, bail};
     use snow_recording_export::{
-        ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingAudioConfig,
-        StreamingEncoder, StreamingEncoderConfig, VideoCodec,
+        ExportExecutionMode, ExportFormat, StreamingAudioConfig, StreamingEncoder,
+        StreamingEncoderConfig, VideoCodec,
     };
     use snow_recording_model::{VideoEncodeConfig, VideoEncodingSpeed};
     use windows::Win32::System::ProcessStatus::{
@@ -248,9 +248,7 @@ direct_recording_benchmark -- [options]\n\
             height: scenario.height,
             fps: scenario.fps,
             codec: VideoCodec::H264,
-            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
             video: VideoEncodeConfig {
                 quality: 80,
                 speed: VideoEncodingSpeed::VeryFast,

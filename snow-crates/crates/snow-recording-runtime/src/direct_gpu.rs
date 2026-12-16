@@ -17,11 +17,8 @@ use crate::gpu::{DesktopRevision, Nv12Writer, RgbCanvas, gpu_error};
 mod overlay;
 use overlay::{Highlight, OverlayRenderer, Overlays};
 
-pub(super) fn eligible(config: &DirectRecordingConfig) -> bool {
-    let (width, height) = config.output_dimensions();
-    config.format == ExportFormat::Mp4
-        && config.prefer_hardware_encoder
-        && (width | height) & 1 == 0
+pub(super) fn eligible(config: &DirectRecordingConfig, encoder: &StreamingEncoderBuilder) -> bool {
+    encoder.supports_native_input()
         && !crate::capture_policy::recording_gpu_backends(config.capture_backend).is_empty()
 }
 
@@ -30,6 +27,7 @@ use crate::gpu_startup::{prepare_capture, probe_encoder};
 
 pub(super) fn prepare(
     config: &DirectRecordingConfig,
+    encoder: &StreamingEncoderBuilder,
     include_cursor: bool,
     state: &mut VisualCompositor,
     diagnostics: &mut Negotiation,
@@ -51,42 +49,37 @@ pub(super) fn prepare(
     let mut compositor = GpuVisualCompositor::new(device.clone(), config.output_dimensions())?;
     let mut probe_config = config.clone();
     probe_config.show_cursor = true;
-    probe_encoder(
-        config.streaming_config(),
-        device.clone(),
-        diagnostics,
-        |pts, surface| {
-            // Exercise the cursor shader even if the physical cursor is hidden or
-            // outside the recording region when startup is negotiated.
-            let cursor = AttachedCursorSample {
-                x: 0,
-                y: 0,
-                visible: true,
-                shape: CursorShapeState::Embedded(CursorShape::from_rgba(
-                    0,
-                    0,
-                    2,
-                    2,
-                    if pts % 2 == 0 {
-                        CursorCompositionMode::AlphaBlend
-                    } else {
-                        CursorCompositionMode::MaskedColor
-                    },
-                    vec![
-                        255, 0, 127, 128, 255, 255, 255, 255, 0, 0, 0, 0, 30, 60, 90, 255,
-                    ],
-                )),
-            };
-            compositor.compose(
-                state,
-                &probe_config,
-                &observation,
+    probe_encoder(encoder, device.clone(), diagnostics, |pts, surface| {
+        // Exercise the cursor shader even if the physical cursor is hidden or
+        // outside the recording region when startup is negotiated.
+        let cursor = AttachedCursorSample {
+            x: 0,
+            y: 0,
+            visible: true,
+            shape: CursorShapeState::Embedded(CursorShape::from_rgba(
                 0,
-                Some(&cursor),
-                surface,
-            )
-        },
-    )?;
+                0,
+                2,
+                2,
+                if pts % 2 == 0 {
+                    CursorCompositionMode::AlphaBlend
+                } else {
+                    CursorCompositionMode::MaskedColor
+                },
+                vec![
+                    255, 0, 127, 128, 255, 255, 255, 255, 0, 0, 0, 0, 30, 60, 90, 255,
+                ],
+            )),
+        };
+        compositor.compose(
+            state,
+            &probe_config,
+            &observation,
+            0,
+            Some(&cursor),
+            surface,
+        )
+    })?;
     state.input_effects.trail.clear();
     compositor.overlay_upload_bytes = 0;
     Ok(Some((stream, compositor, device)))
@@ -904,13 +897,22 @@ mod tests {
 
     #[test]
     fn only_hardware_video_direct_mp4_uses_native_surfaces() {
+        let eligible = |config: &DirectRecordingConfig| {
+            let mut builder = StreamingEncoder::builder(config.streaming_config());
+            if config.animation_source {
+                builder = builder.pad_animation_canvas();
+            }
+            super::eligible(config, &builder)
+        };
         let mut config = config(PathBuf::from("test.mp4"), CaptureBackendKind::Auto);
         assert!(eligible(&config));
         config.codec = VideoCodec::H265;
         assert!(eligible(&config));
         config.animation_source = true;
         config.region.width = 641;
-        assert!(!eligible(&config));
+        assert!(eligible(&config));
+        config.region.width = 12;
+        assert!(eligible(&config));
         config.region.width = 640;
         assert!(eligible(&config));
         config.animation_source = false;
@@ -1230,6 +1232,60 @@ mod tests {
     }
 
     #[test]
+    fn warp_nv12_extends_odd_and_small_canvases_before_subsampling() -> Result<()> {
+        let device = warp_device()?;
+        let writer = Nv12Writer::new(Graphics::new(&device)?)?;
+        let coded = (32, 16);
+        let output = device
+            .texture(
+                coded.0,
+                coded.1,
+                DXGI_FORMAT_NV12,
+                D3D11_BIND_RENDER_TARGET.0 as u32,
+            )
+            .map_err(gpu_error)?;
+        for (width, height) in [(31, 15), (32, 15), (31, 16), (11, 5)] {
+            let convert = |(w, h)| -> Result<Vec<u8>> {
+                let texture = device
+                    .texture(
+                        w,
+                        h,
+                        DXGI_FORMAT_R8G8B8A8_UNORM,
+                        D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    )
+                    .map_err(gpu_error)?;
+                let mut pixels = Vec::<u8>::new();
+                for y in 0..h {
+                    for x in 0..w {
+                        pixels.extend(if x >= width - 1 {
+                            [255, 0, 0, 255]
+                        } else if y >= height - 1 {
+                            [0, 0, 255, 255]
+                        } else {
+                            [0, 255, 0, 255]
+                        });
+                    }
+                }
+                let _lock = device.lock();
+                unsafe {
+                    device.context().UpdateSubresource(
+                        texture.raw(),
+                        0,
+                        None,
+                        pixels.as_ptr().cast(),
+                        w * 4,
+                        0,
+                    )
+                };
+                writer.write(&texture, output.raw(), 0, coded)?;
+                read_texture(&device, &output)
+            };
+            assert_eq!(convert((width, height))?, convert(coded)?);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn warp_recording_colors_match_limited_bt709_across_rgb_layouts() -> Result<()> {
         let device = warp_device()?;
         let _lock = device.lock();
@@ -1316,7 +1372,7 @@ mod tests {
             assert_ne!(drawn.raw(), texture.raw());
             let mut baseline: Option<Vec<u8>> = None;
             for rgb in [native, drawn] {
-                gpu.writer.write(&rgb, nv12.raw(), 0)?;
+                gpu.writer.write(&rgb, nv12.raw(), 0, size)?;
                 let bytes = read_texture(&device, &nv12)?;
                 for y in 0..size.1 as usize {
                     for x in 0..size.0 as usize {
@@ -2847,6 +2903,7 @@ mod tests {
             let mut state = VisualCompositor::new(config.output_dimensions());
             drop(prepare(
                 &config,
+                &StreamingEncoder::builder(config.streaming_config()),
                 true,
                 &mut state,
                 &mut Negotiation::default(),

@@ -86,7 +86,7 @@ impl OriginalVideo {
         let parameters = stream.parameters();
         if config.format != crate::ExportFormat::Mp4
             || !input.format().name().split(',').any(|name| name == "mp4")
-            || parameters.id() != crate::codec::choose_video_codec_id(config.format, config.codec)
+            || parameters.id() != crate::codec::mp4_codec_id(config.codec)
             || input.nb_chapters() != 0
             || input.streams().any(|s| {
                 s.index() != stream.index() && s.parameters().medium() != ffmpeg::media::Type::Audio
@@ -454,9 +454,6 @@ impl AppliedPreset {
             && (self.matches_tier(request.effective())
                 || (self.mapped(previous.base) == self.mapped(request.base)
                     && self.mapped(previous.effective()) == self.mapped(request.effective())))
-    }
-    pub(crate) fn is_software(&self) -> bool {
-        family(&self.name) == Some(Family::Software)
     }
 }
 

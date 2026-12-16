@@ -308,19 +308,12 @@ impl ClipSource {
             (video.width.max(0) as u32, video.height.max(0) as u32)
         };
         let original_video = crate::presets::OriginalVideo::read(&input, &stream, &config);
-        // Only accept a one-pixel 4:2:0 alignment adjustment. Metadata must
-        // never expand a decoded picture or change an unrelated container.
         let animation_canvas = input
             .metadata()
             .get(crate::streaming::CANVAS_METADATA)
-            .and_then(|value| value.split_once('x'))
-            .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
-            .filter(|&(w, h)| {
-                config.format == crate::ExportFormat::Mp4
-                    && w > 0
-                    && h > 0
-                    && width.checked_sub(w).is_some_and(|pad| pad <= 1)
-                    && height.checked_sub(h).is_some_and(|pad| pad <= 1)
+            .filter(|_| config.format == crate::ExportFormat::Mp4)
+            .and_then(|value| {
+                crate::streaming::parse_animation_canvas(value, parameters.id(), (width, height))
             });
         config.width = width;
         config.height = height;
@@ -768,7 +761,7 @@ pub use audio::AudioReader;
 mod tests {
     use super::*;
     use crate::StreamingEncoder;
-    use crate::{ExportExecutionMode, ExportFormat, SoftwareH264Priority};
+    use crate::{ExportExecutionMode, ExportFormat};
     use snow_recording_model::{
         PlaybackOverlay, VideoCodec, VideoEncodeConfig, VideoEncodingSpeed,
     };
@@ -781,9 +774,7 @@ mod tests {
             height: 24,
             fps: 10,
             codec: VideoCodec::H264,
-            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
             video: VideoEncodeConfig {
                 quality: 100,
                 speed: VideoEncodingSpeed::UltraFast,
@@ -1436,7 +1427,6 @@ mod tests {
             .unwrap();
         encoder.finish_at_pts(3).unwrap();
         let mut capture = ClipSource::open(&config.output_path, config.clone()).unwrap();
-        capture.config.prefer_hardware_encoder = true;
         capture.config.execution_mode = ExportExecutionMode::HardwarePreferred;
         let full = capture.range(0, capture.frame_count()).unwrap();
         for (name, base, target, alias) in [
@@ -1492,7 +1482,6 @@ mod tests {
         encoder.finish_at_pts(3).unwrap();
         let source = Arc::new(ClipSource::open(&config.output_path, config.clone()).unwrap());
         let range = source.range(0, 2).unwrap();
-        config.prefer_hardware_encoder = true;
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
         let plan = |base, export_preset| {
             let mut config = config.clone();
@@ -1674,7 +1663,7 @@ mod tests {
             fps: config.fps,
             codec: config.codec,
             video: config.video,
-            hardware: config.prefer_hardware_encoder,
+            hardware: config.execution_mode != ExportExecutionMode::SoftwareOnly,
             loop_images: config.loop_animated_images,
             audio_bitrate_kbps: 160,
         };
@@ -1747,7 +1736,6 @@ mod tests {
         let mut config = fixture(dir.path(), ExportFormat::Mp4);
         config.width = 320;
         config.height = 240;
-        config.prefer_hardware_encoder = true;
         config.execution_mode = ExportExecutionMode::HardwareOnly;
         let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
         for i in 0..5 {
@@ -2478,10 +2466,45 @@ mod tests {
     }
 
     #[test]
-    fn animation_intermediate_preserves_odd_edges_through_playback_export() {
-        for (width, height) in [(33, 25), (33, 24), (32, 25)] {
+    fn animation_canvas_survives_reopening_hevc_with_default_mp4_settings() {
+        for (width, height, speed, coded) in [
+            (319, 239, VideoEncodingSpeed::UltraFast, (320, 240)),
+            (11, 9, VideoEncodingSpeed::UltraFast, (16, 16)),
+            (11, 9, VideoEncodingSpeed::Placebo, (32, 32)),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let mut config = fixture(dir.path(), ExportFormat::Mp4);
+            (config.width, config.height) = (width, height);
+            config.codec = VideoCodec::H265;
+            config.video.speed = speed;
+            let path = config.output_path.clone();
+            let profile = StreamingEncoderConfig::mp4(path.clone(), 0, 0, config.fps);
+            let mut encoder = StreamingEncoder::builder(config)
+                .pad_animation_canvas()
+                .create()
+                .unwrap();
+            encoder
+                .push_rgba_frame_at_pts(0, &vec![128; (width * height * 4) as usize])
+                .unwrap();
+            encoder.finish_at_duration_ms(500).unwrap();
+
+            let source = ClipSource::open(&path, profile).unwrap();
+            assert_eq!((source.config.width, source.config.height), coded);
+            assert_eq!(source.canvas(), (width, height));
+        }
+    }
+
+    #[test]
+    fn animation_intermediate_preserves_odd_edges_through_playback_export() {
+        for (width, height, codec) in [
+            (33, 25, VideoCodec::H264),
+            (33, 24, VideoCodec::H264),
+            (32, 25, VideoCodec::H264),
+            (11, 9, VideoCodec::H265),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = fixture(dir.path(), ExportFormat::Mp4);
+            config.codec = codec;
             (config.width, config.height) = (width, height);
             let mut encoder = StreamingEncoder::builder(config.clone())
                 .pad_animation_canvas()
@@ -2500,10 +2523,12 @@ mod tests {
             encoder.finish_at_duration_ms(500).unwrap();
             let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
             assert_eq!(source.canvas(), (width, height));
-            assert_eq!(
-                (source.config.width, source.config.height),
+            let coded = if codec == VideoCodec::H265 {
+                (16, 16)
+            } else {
                 (width.next_multiple_of(2), height.next_multiple_of(2))
-            );
+            };
+            assert_eq!((source.config.width, source.config.height), coded);
             let mut reader = VideoReader::open(source.clone(), false).unwrap();
             reader.read(0, &Default::default()).unwrap();
             let mut decoded = vec![];
@@ -2522,9 +2547,9 @@ mod tests {
                         format,
                         maximum_size: (320, 240),
                         fps: 10,
-                        codec: VideoCodec::H264,
+                        codec,
                         video: config.video,
-                        hardware: false,
+                        hardware: true,
                         loop_images: false,
                         audio_bitrate_kbps: 160,
                     }),

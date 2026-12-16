@@ -1,6 +1,6 @@
 //! Native macOS recording orchestration. Drive `step` on one worker thread;
-//! the host must keep its main run loop active. Video never maps to CPU in
-//! hardware mode. FFmpeg owns muxing, audio encoding and finalization.
+//! the host must keep its main run loop active. Native NV12 input avoids CPU
+//! readback. FFmpeg owns muxing, audio encoding and finalization.
 use crate::direct::{LiveAudioMixer, process_audio_event};
 use crate::macos_effects::Effects;
 pub use crate::macos_effects::NativeEffectsConfig;
@@ -8,7 +8,7 @@ use crate::{ScreenRecorderError, error::Result};
 use snow_audio_recorder::{
     AudioControlHandle, AudioEvent, AudioSession, AudioStreamConfig, AudioStreamHandle,
 };
-use snow_core::{cancellation::CancellationToken, recording_clock::RecordingClock};
+use snow_core::recording_clock::RecordingClock;
 use snow_macos::{
     MacError,
     compositor::{Layer, RecordingCompositor, RecordingRevisions, RgbaOverlay},
@@ -20,8 +20,8 @@ use snow_media::{
 };
 use snow_recording_effects::surface::{TILE_SIZE, Tile};
 use snow_recording_export::{
-    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoder,
-    StreamingEncoderConfig, StreamingEncoderReport, VideoCodec,
+    ExportExecutionMode, ExportFormat, StreamingEncoder, StreamingEncoderConfig,
+    StreamingEncoderReport, VideoCodec,
 };
 use std::{
     path::PathBuf,
@@ -185,9 +185,7 @@ impl NativeRecordingSession {
             height: config.output.height,
             fps: config.fps,
             codec: config.codec,
-            prefer_hardware_encoder: config.execution != ExportExecutionMode::SoftwareOnly,
             execution_mode: config.execution,
-            software_h264_priority: SoftwareH264Priority::X264First,
             video: config.video,
             encode_threads: 0,
             audio: config
@@ -207,7 +205,11 @@ impl NativeRecordingSession {
                 })
                 .unwrap_or_default(),
         };
-        let (mut encoder, video_output) = VideoOutput::open(encode_config, config.playback_source)?;
+        let (mut encoder, video_output) = VideoOutput::open(
+            encode_config,
+            config.playback_source,
+            config.animation_source,
+        )?;
         encoder.retain_failed_output();
         let audio = config
             .audio
@@ -562,12 +564,9 @@ impl NativeRecordingSession {
         let end = self
             .prepare_finish(stop)
             .map_err(|error| self.preserve_failure(error))?;
-        let encoder = finish_recording_output(
-            self.encoder,
-            end,
-            self.config.execution,
-            &self.config.capture.cancellation,
-        )?;
+        let encoder = self
+            .encoder
+            .finish_at_duration_ms_cancelable(end, &self.config.capture.cancellation)?;
         Ok(NativeRecordingReport {
             encoder,
             geometry_changes: self.geometry_changes,
@@ -586,20 +585,6 @@ impl NativeRecordingSession {
         self.capture.release_capture_access();
         self.clear_video();
     }
-}
-
-// The encoder owns the output path. Metadata persistence belongs to the caller
-// and never to media finalization.
-fn finish_recording_output(
-    encoder: StreamingEncoder,
-    duration_ms: u64,
-    execution: ExportExecutionMode,
-    cancellation: &CancellationToken,
-) -> Result<StreamingEncoderReport> {
-    let mut report = encoder.finish_at_duration_ms_cancelable(duration_ms, cancellation)?;
-    report.hardware_fallback |=
-        execution == ExportExecutionMode::HardwarePreferred && !report.used_hardware_video_encoder;
-    Ok(report)
 }
 
 fn effect_overlays(tiles: &[Tile]) -> smallvec::SmallVec<[RgbaOverlay<'_>; 8]> {
@@ -647,6 +632,7 @@ fn overlay_cursor_mode(cursor: snow_media::CursorMode, overlay: bool) -> snow_me
 #[cfg(test)]
 mod tests {
     use super::*;
+    use snow_core::cancellation::CancellationToken;
     #[test]
     fn camera_and_highlight_preserve_hidden_cursors_and_draw_visible_cursors_above_them() {
         use snow_media::CursorMode::{Embedded, Hidden, Separate};
@@ -691,9 +677,7 @@ mod tests {
                     height: 16,
                     fps: 10,
                     codec: VideoCodec::H264,
-                    prefer_hardware_encoder: false,
                     execution_mode: ExportExecutionMode::SoftwareOnly,
-                    software_h264_priority: SoftwareH264Priority::X264First,
                     video: Default::default(),
                     encode_threads: 1,
                     audio: Vec::new(),
@@ -708,13 +692,9 @@ mod tests {
                 encoder
                     .push_rgba_frame_at_pts(1, &[128; 16 * 16 * 4])
                     .unwrap();
-                let report = finish_recording_output(
-                    encoder,
-                    200,
-                    ExportExecutionMode::SoftwareOnly,
-                    &CancellationToken::default(),
-                )
-                .unwrap();
+                let report = encoder
+                    .finish_at_duration_ms_cancelable(200, &CancellationToken::default())
+                    .unwrap();
                 assert!(report.encoded_frames > 0);
                 assert!(std::fs::metadata(&output_path).unwrap().len() > 0);
                 match sidecar_kind {

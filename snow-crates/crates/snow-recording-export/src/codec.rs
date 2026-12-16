@@ -1,29 +1,19 @@
 //! Shared codec policy and FFmpeg transport for live recording and clip exports.
 use crate::config::{
-    ExportExecutionMode, ExportFormat, SoftwareH264Priority, VideoCodec, VideoEncodeConfig,
-    VideoEncodingSpeed,
+    ExportExecutionMode, ExportFormat, VideoCodec, VideoEncodeConfig, VideoEncodingSpeed,
 };
 use crate::error::{RecordingExportError as ScreenRecorderError, Result};
 use crate::ffmpeg_util::is_eagain;
 use crate::video_quality::quality_to_h264_crf;
 use ffmpeg_next as ffmpeg;
-use std::path::Path;
+use std::time::Instant;
 
-pub(crate) fn choose_video_codec_id(
-    format: ExportFormat,
-    video_codec: VideoCodec,
-) -> ffmpeg::codec::Id {
-    match format {
-        ExportFormat::Mp4 => match video_codec {
-            VideoCodec::H264 => ffmpeg::codec::Id::H264,
-            VideoCodec::H265 => ffmpeg::codec::Id::HEVC,
-        },
-        ExportFormat::M4a => ffmpeg::codec::Id::None,
-        ExportFormat::Gif => ffmpeg::codec::Id::GIF,
-        ExportFormat::Apng => ffmpeg::codec::Id::APNG,
-        // FFmpeg 9's animated libwebp encoder advertises AV_CODEC_ID_WEBP;
-        // AV_CODEC_ID_WEBP_ANIM is used only by the native decoder.
-        ExportFormat::Webp => ffmpeg::codec::Id::WEBP,
+mod history;
+
+pub(crate) fn mp4_codec_id(codec: VideoCodec) -> ffmpeg::codec::Id {
+    match codec {
+        VideoCodec::H264 => ffmpeg::codec::Id::H264,
+        VideoCodec::H265 => ffmpeg::codec::Id::HEVC,
     }
 }
 
@@ -208,78 +198,63 @@ pub(crate) fn open_audio_encoder(
         .map_err(|err| ScreenRecorderError::Export(format!("failed to open audio encoder: {err}")))
 }
 
-pub(crate) fn select_video_codec(
-    output: &ffmpeg::format::context::Output,
-    output_path: &Path,
+/// The capture encoder is a hint within the requested hardware family. It
+/// cannot change codecs, enable hardware, or displace a new hardware request.
+pub(crate) fn video_encoder_candidates(
     format: ExportFormat,
-    requested_codec: VideoCodec,
-    prefer_hardware_encoder: bool,
+    codec: VideoCodec,
     mode: ExportExecutionMode,
-    software_h264_priority: SoftwareH264Priority,
-) -> Result<ffmpeg::Codec> {
-    if matches!(format, ExportFormat::Webp) {
-        return ffmpeg::encoder::find_by_name("libwebp_anim")
-            .or_else(|| ffmpeg::encoder::find(ffmpeg::codec::Id::WEBP))
-            .ok_or_else(|| {
-                ScreenRecorderError::Export(
-                    "no animated WebP encoder is available; FFmpeg must include libwebp"
-                        .to_string(),
-                )
-            });
-    }
-
-    if matches!(format, ExportFormat::Mp4) {
-        if prefer_hardware_encoder
-            && hardware_video_encode_allowed(mode)
-            && let Some(hardware_codec) = select_hardware_codec(requested_codec)
-        {
-            return Ok(hardware_codec);
+    purpose: VideoEncoderPurpose,
+    captured: Option<&str>,
+    native: Option<&str>,
+) -> Result<Vec<ffmpeg::Codec>> {
+    let mut candidates = Vec::new();
+    match format {
+        ExportFormat::Mp4 => {
+            let software = exact_mp4_encoder(codec).0;
+            let hardware = hardware_encoder_names(codec);
+            if let Some(bound) = native {
+                if mode != ExportExecutionMode::SoftwareOnly && hardware.contains(&bound) {
+                    candidates.extend(ffmpeg::encoder::find_by_name(bound));
+                }
+            } else if mode == ExportExecutionMode::SoftwareOnly {
+                candidates.extend(ffmpeg::encoder::find_by_name(software));
+            } else {
+                let mut names = hardware.to_vec();
+                if mode == ExportExecutionMode::HardwarePreferred {
+                    names.push(software);
+                }
+                history::cpu_encoders().order(
+                    &mut names,
+                    purpose,
+                    captured,
+                    software,
+                    Instant::now(),
+                );
+                candidates.extend(names.into_iter().filter_map(ffmpeg::encoder::find_by_name));
+            }
         }
-        let (encoder_name, codec_name) = exact_mp4_encoder(requested_codec);
-        if matches!(mode, ExportExecutionMode::HardwareOnly) {
-            return Err(ScreenRecorderError::Export(format!(
-                "no hardware encoder is available for the requested {codec_name} export in HardwareOnly mode"
-            )));
+        ExportFormat::Apng | ExportFormat::Webp if native.is_none() => {
+            let name = if format == ExportFormat::Apng {
+                "apng"
+            } else {
+                "libwebp_anim"
+            };
+            candidates.extend(ffmpeg::encoder::find_by_name(name));
         }
-        return ffmpeg::encoder::find_by_name(encoder_name).ok_or_else(|| {
-            ScreenRecorderError::Export(format!(
-                "requested {codec_name} encoder {encoder_name} is unavailable; rebuild FFmpeg with {encoder_name} support"
-            ))
-        });
+        _ => {}
     }
-
-    let container_video_codec = output
-        .format()
-        .codec(output_path, ffmpeg::media::Type::Video);
-    let preferred_video_codec = choose_video_codec_id(format, requested_codec);
-    let codec = ffmpeg::encoder::find(preferred_video_codec)
-        .or_else(|| ffmpeg::encoder::find(container_video_codec))
-        .ok_or_else(|| {
-            ScreenRecorderError::Export(format!(
-                "no video encoder available for {format:?} (preferred={preferred_video_codec:?}, container={container_video_codec:?})"
-            ))
-        })?;
-
-    if matches!(mode, ExportExecutionMode::SoftwareOnly) && is_hardware_video_encoder(&codec) {
-        if let Some(software_codec) = select_software_h264_codec(software_h264_priority) {
-            return Ok(software_codec);
-        }
-        return Err(ScreenRecorderError::Export(
-            "SoftwareOnly mode requested, but no software H.264 encoder is available".to_string(),
-        ));
+    if candidates.is_empty() {
+        let output = match format {
+            ExportFormat::Mp4 => exact_mp4_encoder(codec).1,
+            _ => format.file_extension(),
+        };
+        return Err(ScreenRecorderError::Export(format!(
+            "no compatible {} encoder is available in {mode:?} mode",
+            native.unwrap_or(output)
+        )));
     }
-
-    if matches!(mode, ExportExecutionMode::HardwareOnly)
-        && matches!(format, ExportFormat::Mp4)
-        && !is_hardware_video_encoder(&codec)
-    {
-        return Err(ScreenRecorderError::Export(
-            "HardwareOnly mode requested, but selected codec is not hardware accelerated"
-                .to_string(),
-        ));
-    }
-
-    Ok(codec)
+    Ok(candidates)
 }
 
 pub(crate) fn exact_mp4_encoder(codec: VideoCodec) -> (&'static str, &'static str) {
@@ -355,45 +330,27 @@ pub(crate) fn opened_video_encoder_uses_hardware(
     is_hardware_video_encoder(&codec)
 }
 
-pub(crate) fn select_software_h264_codec(priority: SoftwareH264Priority) -> Option<ffmpeg::Codec> {
-    let preferred = match priority {
-        SoftwareH264Priority::OpenH264First => ["libopenh264", "libx264"],
-        SoftwareH264Priority::X264First => ["libx264", "libopenh264"],
-    };
-    preferred
-        .into_iter()
-        .find_map(ffmpeg::encoder::find_by_name)
-}
-
-pub(crate) fn select_hardware_codec(codec: VideoCodec) -> Option<ffmpeg::Codec> {
-    hardware_codec_candidates(codec).into_iter().next()
-}
-
 /// CPU input can try each vendor before Media Foundation. Registration alone
 /// does not establish that the machine has the hardware required to open it.
-pub(crate) fn hardware_codec_candidates(codec: VideoCodec) -> Vec<ffmpeg::Codec> {
+fn hardware_encoder_names(codec: VideoCodec) -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
-    {
-        ffmpeg::encoder::find_by_name(match codec {
-            VideoCodec::H264 => "h264_videotoolbox",
-            VideoCodec::H265 => "hevc_videotoolbox",
-        })
-        .into_iter()
-        .collect()
+    match codec {
+        VideoCodec::H264 => &["h264_videotoolbox"],
+        VideoCodec::H265 => &["hevc_videotoolbox"],
     }
     #[cfg(not(target_os = "macos"))]
-    {
-        match codec {
-            VideoCodec::H264 => ["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"]
-                .into_iter()
-                .filter_map(ffmpeg::encoder::find_by_name)
-                .collect(),
-            VideoCodec::H265 => ["hevc_nvenc", "hevc_amf", "hevc_qsv", "hevc_mf"]
-                .into_iter()
-                .filter_map(ffmpeg::encoder::find_by_name)
-                .collect(),
-        }
+    match codec {
+        VideoCodec::H264 => &["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"],
+        VideoCodec::H265 => &["hevc_nvenc", "hevc_amf", "hevc_qsv", "hevc_mf"],
     }
+}
+
+pub(crate) fn record_cpu_encoder_probe(
+    name: &str,
+    purpose: VideoEncoderPurpose,
+    error: Option<&EncoderOpenError>,
+) {
+    history::cpu_encoders().record(name, purpose, error, Instant::now());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,6 +364,7 @@ pub(crate) enum VideoEncoderPurpose {
 #[derive(Debug)]
 pub(crate) enum EncoderOpenError {
     Rejected(String),
+    Unavailable(String),
     Failed(ScreenRecorderError),
 }
 
@@ -422,28 +380,30 @@ impl EncoderOpenError {
         // The bundled AMF and NVENC loaders report missing libraries or symbols
         // as AVERROR_UNKNOWN and -1 respectively. QSV maps device loss to EIO.
         // Keep ENOSYS retryable: it can mean unsupported B-frames.
-        let unavailable = match error {
+        let backend_failure = match error {
             ffmpeg::Error::EncoderNotFound
             | ffmpeg::Error::Other {
                 errno: ffmpeg::error::ENODEV | ffmpeg::error::ENOENT,
-            } => true,
+            } => return Self::Unavailable(message),
             ffmpeg::Error::Unknown => name.ends_with("_amf"),
             ffmpeg::Error::Other {
                 errno: ffmpeg::error::EIO,
             } => name.ends_with("_qsv"),
             _ => name.ends_with("_nvenc") && error == ffmpeg::Error::from(-1),
         };
-        if unavailable {
+        if backend_failure {
             Self::Failed(ScreenRecorderError::Encode(message))
         } else {
             Self::Rejected(message)
         }
     }
 
-    fn into_error(self) -> ScreenRecorderError {
+    pub(crate) fn into_error(self) -> ScreenRecorderError {
         match self {
             Self::Failed(error) => error,
-            Self::Rejected(message) => ScreenRecorderError::Encode(message),
+            Self::Rejected(message) | Self::Unavailable(message) => {
+                ScreenRecorderError::Encode(message)
+            }
         }
     }
 }
@@ -457,19 +417,19 @@ pub(crate) fn open_with_hardware_compatibility<T>(
     purpose: VideoEncoderPurpose,
     hardware: bool,
     mut open: impl FnMut(VideoEncoderPurpose) -> EncoderOpenResult<T>,
-) -> Result<T> {
+) -> EncoderOpenResult<T> {
     match open(purpose) {
         Err(EncoderOpenError::Rejected(primary))
             if hardware && purpose == VideoEncoderPurpose::OfflineOutput =>
         {
             open(VideoEncoderPurpose::LiveOutput).map_err(|compatible| match compatible {
                 EncoderOpenError::Rejected(reason) => {
-                    ScreenRecorderError::Encode(format!("{primary}; compatibility retry: {reason}"))
+                    EncoderOpenError::Rejected(format!("{primary}; compatibility retry: {reason}"))
                 }
-                EncoderOpenError::Failed(error) => error,
+                error => error,
             })
         }
-        result => result.map_err(EncoderOpenError::into_error),
+        result => result,
     }
 }
 
@@ -494,6 +454,9 @@ pub(crate) fn open_video_encoder(
     // drains that finite codec tail instead of re-encoding the whole recording.
     let offline = purpose == VideoEncoderPurpose::OfflineOutput;
     let mut options = ffmpeg::Dictionary::new();
+    if codec.id() == ffmpeg::codec::Id::WEBP {
+        options.set("quality", &video_config.quality.to_string());
+    }
     if matches!(
         codec.id(),
         ffmpeg::codec::Id::H264 | ffmpeg::codec::Id::HEVC
@@ -715,14 +678,6 @@ pub(crate) fn ensure_video_frame_writable(frame: &mut ffmpeg::frame::Video) -> R
 }
 
 #[inline]
-pub(crate) fn hardware_video_encode_allowed(mode: ExportExecutionMode) -> bool {
-    matches!(
-        mode,
-        ExportExecutionMode::HardwarePreferred | ExportExecutionMode::HardwareOnly
-    )
-}
-
-#[inline]
 pub(crate) fn auto_thread_count_from_physical_cores() -> usize {
     let logical = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -772,7 +727,10 @@ mod tests {
                     })
                 },
             );
-            assert!(matches!(result, Err(ScreenRecorderError::Encode(_))));
+            assert!(matches!(
+                result.map_err(EncoderOpenError::into_error),
+                Err(ScreenRecorderError::Encode(_))
+            ));
             assert_eq!(attempts, 1, "{name} {error:?}");
         }
     }
@@ -860,8 +818,10 @@ mod tests {
                 )
             });
         assert_eq!(attempts, 2);
-        assert!(matches!(result, Err(ScreenRecorderError::Encode(message))
-            if message.contains("failed to open video encoder") && message.contains("compatibility retry")));
+        assert!(
+            matches!(result.map_err(EncoderOpenError::into_error), Err(ScreenRecorderError::Encode(message))
+            if message.contains("failed to open video encoder") && message.contains("compatibility retry"))
+        );
     }
 
     #[test]
@@ -966,16 +926,50 @@ mod tests {
     }
 
     #[test]
-    fn hardware_candidates_never_change_the_requested_codec() {
+    fn encoder_candidates_keep_codec_and_execution_mode_across_capture_hints() {
+        use ExportExecutionMode::*;
         crate::ffmpeg_util::ensure_ffmpeg_initialized().unwrap();
         for (requested, id) in [
             (VideoCodec::H264, ffmpeg::codec::Id::H264),
             (VideoCodec::H265, ffmpeg::codec::Id::HEVC),
         ] {
-            for codec in hardware_codec_candidates(requested) {
+            let software = exact_mp4_encoder(requested).0;
+            let candidates = |mode, captured, native| {
+                video_encoder_candidates(
+                    ExportFormat::Mp4,
+                    requested,
+                    mode,
+                    VideoEncoderPurpose::LiveOutput,
+                    captured,
+                    native,
+                )
+            };
+            let preferred = candidates(HardwarePreferred, Some(software), None).unwrap();
+            assert!(preferred.iter().all(|codec| codec.id() == id));
+            assert_eq!(
+                preferred
+                    .iter()
+                    .filter(|codec| codec.name() == software)
+                    .count(),
+                1
+            );
+            let devices = candidates(HardwareOnly, None, None).unwrap_or_default();
+            assert_eq!(devices.len() + 1, preferred.len());
+            for codec in &devices {
                 assert_eq!(codec.id(), id);
-                assert!(is_hardware_video_encoder(&codec));
+                assert!(is_hardware_video_encoder(codec));
+                let hardware = candidates(HardwareOnly, Some(codec.name()), None).unwrap();
+                assert_eq!(hardware.len(), devices.len());
+                assert_eq!(hardware[0].name(), codec.name());
+                let native = candidates(HardwarePreferred, None, Some(codec.name())).unwrap();
+                assert_eq!(native.len(), 1);
+                assert_eq!(native[0].name(), codec.name());
+                let cpu = candidates(SoftwareOnly, Some(codec.name()), None).unwrap();
+                assert_eq!(cpu.len(), 1);
+                assert_eq!(cpu[0].name(), software);
             }
+            assert!(candidates(HardwareOnly, None, Some(software)).is_err());
+            assert!(candidates(SoftwareOnly, None, Some("unavailable")).is_err());
         }
     }
 

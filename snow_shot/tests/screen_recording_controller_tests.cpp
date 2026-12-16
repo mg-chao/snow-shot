@@ -8,6 +8,7 @@
 #include "../src/presentation/recording/recordingrenderjob.h"
 #include "../src/presentation/recording/recordingclipexportjob.h"
 #include "../src/presentation/recording/recordingexportcoordinator.h"
+#include "../src/presentation/recording/recordingexportprofile.h"
 #include "../src/presentation/recording/recordingrenderdialog.h"
 #include "snow_shot/app/distribution.h"
 #include "snow_shot/app/mcp/recordingoptioncontracts.h"
@@ -6316,6 +6317,38 @@ void recordingExportPresetLifecycle(const QString& directory) {
             "Stop delivers the completed MP4 once before exiting");
 }
 
+void recordingEncoderProfiles() {
+    using snow_shot::presentation::recording::RecordingExportProfile;
+    for (const auto& format : {QStringLiteral("gif"), QStringLiteral("apng"),
+                               QStringLiteral("webp"), QStringLiteral("mp4")}) {
+        for (const auto& encoder : {QStringLiteral("h264"), QStringLiteral("h264_hw"),
+                                    QStringLiteral("h265"), QStringLiteral("h265_hw")}) {
+            const auto profile = RecordingExportProfile::resolve(
+                format, QSize(321, 13),
+                {{QStringLiteral("encoder"), encoder},
+                 {QStringLiteral("encoding_preset"), QStringLiteral("placebo")},
+                 {QStringLiteral("quality"), 73}});
+            const auto target = profile.exportOptions().target;
+            const auto direct = profile.captureOptions(false);
+            const auto source = profile.captureOptions(true);
+            const auto codec = encoder.startsWith(u"h265") ? SNOW_CAPTURE_VIDEO_CODEC_H265
+                                                           : SNOW_CAPTURE_VIDEO_CODEC_H264;
+            const auto hardware = encoder.endsWith(u"_hw") ? 1u : 0u;
+            for (const auto& options : {direct, source, target}) {
+                require(options.codec == static_cast<uint32_t>(codec) &&
+                            options.hardware == hardware &&
+                            options.preset == SNOW_CAPTURE_VIDEO_ENCODING_PRESET_PLACEBO &&
+                            options.fps == target.fps,
+                        "capture and export preserve the selected encoder and preset");
+            }
+            require(direct.format == target.format && direct.quality == 73 &&
+                        target.quality == 73 && source.format == SNOW_RECORDING_OUTPUT_FORMAT_MP4 &&
+                        source.quality == snow_recording_reencode_source_quality(73),
+                    "only the intermediate receives MP4 re-encode headroom");
+        }
+    }
+}
+
 void recordingPostProcessingLifecycle() {
     using namespace adqt::widgets;
     using snow_shot::storage::RecordingSettings;
@@ -6670,6 +6703,7 @@ void recordingPostProcessingLifecycle() {
         const QRect region(80, 80, 321, 241);
         QJsonObject options{
             {QStringLiteral("format"), QStringLiteral("gif")},
+            {QStringLiteral("encoder"), QStringLiteral("h265_hw")},
             {QStringLiteral("post_processing"), true},
             {QStringLiteral("post_processing_effect"), QStringLiteral("playback_time")}};
         QString error;
@@ -6689,6 +6723,9 @@ void recordingPostProcessingLifecycle() {
                 "accept a matching final suffix case-insensitively");
         waitForRecording(controller);
         require(lastDirectConfig.animation_source &&
+                    lastDirectConfig.codec == SNOW_CAPTURE_VIDEO_CODEC_H265 &&
+                    lastDirectConfig.encoder_preference ==
+                        SNOW_CAPTURE_ENCODER_PREFERENCE_HARDWARE &&
                     lastDirectConfig.output_format == SNOW_RECORDING_OUTPUT_FORMAT_MP4,
                 "animation capture preserves its canvas in the intermediate MP4");
         const auto sourcePath = recordingOutputPath;
@@ -6711,6 +6748,8 @@ void recordingPostProcessingLifecycle() {
                 "retry preparation after the lock is released");
         wait([&] { return renderStarts > before; }, "rebinding the source must start rendering");
         require(lastPlaybackExport.target.format == SNOW_RECORDING_OUTPUT_FORMAT_GIF &&
+                    lastPlaybackExport.target.codec == SNOW_CAPTURE_VIDEO_CODEC_H265 &&
+                    lastPlaybackExport.target.hardware &&
                     lastPlaybackExport.playback.overlay ==
                         SNOW_RECORDING_PLAYBACK_OVERLAY_PLAYBACK_TIME,
                 "repeated preparation uses the original target and timer settings");
@@ -8592,7 +8631,9 @@ void recordingChooseAtExportTests(const QString& directory) {
     for (const auto* action : {"Stop recording", "Copy recording", "Save to file"}) {
         const bool stop = QLatin1String(action) == u"Stop recording";
         const bool postProcessing = QLatin1String(action) == u"Save to file";
-        require(settings.setPostProcessingEnabled(postProcessing), "select the capture pipeline");
+        require(settings.setPostProcessingEnabled(postProcessing) &&
+                    settings.setEncoder(QStringLiteral("h265_hw")),
+                "choose an HEVC capture pipeline");
         ScreenRecordingController controller(testEffectsSource);
         controller.open(region);
         auto* controls = palette();
@@ -8607,13 +8648,15 @@ void recordingChooseAtExportTests(const QString& directory) {
                 "the capture toolbar and recording-area indicator display the saved mode");
         controller.startRecording();
         waitForRecording(controller);
-        require(lastDirectConfig.output_format == SNOW_RECORDING_OUTPUT_FORMAT_MP4 &&
-                    lastDirectConfig.animation_source == static_cast<uint32_t>(postProcessing) &&
-                    lastDirectConfig.width == 640 && lastDirectConfig.height == 360 &&
-                    lastDirectConfig.maximum_width == 1280 &&
-                    lastDirectConfig.maximum_height == 720 && !lastDirectConfig.enable_microphone &&
-                    !lastDirectConfig.enable_system_audio,
-                "capture uses MP4 video clarity and the entire selected area");
+        require(
+            lastDirectConfig.output_format == SNOW_RECORDING_OUTPUT_FORMAT_MP4 &&
+                lastDirectConfig.animation_source == static_cast<uint32_t>(postProcessing) &&
+                lastDirectConfig.codec == SNOW_CAPTURE_VIDEO_CODEC_H265 &&
+                lastDirectConfig.encoder_preference == SNOW_CAPTURE_ENCODER_PREFERENCE_HARDWARE &&
+                lastDirectConfig.width == 640 && lastDirectConfig.height == 360 &&
+                lastDirectConfig.maximum_width == 1280 && lastDirectConfig.maximum_height == 720 &&
+                !lastDirectConfig.enable_microphone && !lastDirectConfig.enable_system_audio,
+            "capture uses MP4 video clarity and the entire selected area");
         if (!stop && !postProcessing)
             controls->recordingPauseRequested();
         const int beforeExports = clipExports, beforeRenders = renderStarts;
@@ -8923,9 +8966,11 @@ void recordingChooseAtExportTests(const QString& directory) {
             require(
                 QTest::qWaitFor([&] { return copy->isEnabled() && QFileInfo::exists(saved); }) &&
                     lastClipExport.target.format == SNOW_RECORDING_OUTPUT_FORMAT_WEBP &&
-                    lastClipExport.export_preset == 0 && lastClipExport.target.fps == 10 &&
-                    lastClipExport.maximum_width == 854 && lastClipExport.maximum_height == 480 &&
-                    lastClipExport.target.loop && lastClipExport.volume_percent == 100,
+                    lastClipExport.target.codec == SNOW_CAPTURE_VIDEO_CODEC_H265 &&
+                    lastClipExport.target.hardware && lastClipExport.export_preset == 0 &&
+                    lastClipExport.target.fps == 10 && lastClipExport.maximum_width == 854 &&
+                    lastClipExport.maximum_height == 480 && lastClipExport.target.loop &&
+                    lastClipExport.volume_percent == 100,
                 "Save publishes an animation using the current animation profile");
             const int savedExports = clipExports;
             copy->click();
@@ -11897,6 +11942,7 @@ template <typename Application> int runRecordingControllerTests(Application& app
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--post-processing-only"))) {
+        recordingEncoderProfiles();
         recordingPostProcessingLifecycle();
         return 0;
     }

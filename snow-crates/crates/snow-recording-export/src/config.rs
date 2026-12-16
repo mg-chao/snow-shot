@@ -51,6 +51,15 @@ impl ExportFormat {
         }
     }
 
+    /// Hardware preferences apply to MP4, including temporary playback sources.
+    pub fn encoder_mode(self, prefer_hardware: bool) -> ExportExecutionMode {
+        if self == Self::Mp4 && prefer_hardware {
+            ExportExecutionMode::HardwarePreferred
+        } else {
+            ExportExecutionMode::SoftwareOnly
+        }
+    }
+
     pub const fn requires_even_dimensions(self) -> bool {
         matches!(self, Self::Mp4)
     }
@@ -64,17 +73,9 @@ pub enum ExportExecutionMode {
     SoftwareOnly,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SoftwareH264Priority {
-    OpenH264First,
-    #[default]
-    X264First,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportPerformanceConfig {
     pub mode: ExportExecutionMode,
-    pub software_h264_priority: SoftwareH264Priority,
     pub queue_depth: u16,
     pub memory_budget_mb: u32,
     pub decode_threads: u8,
@@ -86,7 +87,6 @@ impl Default for ExportPerformanceConfig {
     fn default() -> Self {
         Self {
             mode: ExportExecutionMode::HardwarePreferred,
-            software_h264_priority: SoftwareH264Priority::X264First,
             queue_depth: 96,
             memory_budget_mb: 8192,
             decode_threads: 0,

@@ -7,8 +7,8 @@ use ffmpeg_next as ffmpeg;
 use snow_core::cancellation::CancellationToken;
 use snow_recording_export::clip::{AudioReader, ClipExportOptions, ClipSource};
 use snow_recording_export::{
-    ExportExecutionMode, ExportFormat, PlaybackSpeed, SoftwareH264Priority, StreamingAudioConfig,
-    StreamingEncoder, StreamingEncoderConfig, VideoCodec,
+    ExportExecutionMode, ExportFormat, PlaybackSpeed, StreamingAudioConfig, StreamingEncoder,
+    StreamingEncoderConfig, VideoCodec,
 };
 use snow_recording_model::{PlaybackOverlay, VideoEncodeConfig, VideoEncodingSpeed};
 
@@ -40,9 +40,7 @@ fn config(path: &Path) -> StreamingEncoderConfig {
         height: 24,
         fps: FPS,
         codec: VideoCodec::H264,
-        prefer_hardware_encoder: false,
         execution_mode: ExportExecutionMode::SoftwareOnly,
-        software_h264_priority: SoftwareH264Priority::X264First,
         video: VideoEncodeConfig {
             quality: 100,
             speed: VideoEncodingSpeed::UltraFast,
