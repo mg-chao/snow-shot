@@ -55,6 +55,5 @@ struct DividerStyleInput {
 
 DividerAppearance resolveDividerAppearance(const DividerStyleInput& input,
                                            const adqt::theme::ResolvedTheme& resolvedTheme);
-DividerAppearance resolveDividerAppearance(const DividerStyleInput& input);
 
 }  // namespace adqt::widgets::detail

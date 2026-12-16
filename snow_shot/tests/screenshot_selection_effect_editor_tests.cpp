@@ -16,6 +16,7 @@
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_draw_qt/snow_canvas_cursor.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "icon_renderer.h"
 #include "physical_key_test_support.h"
@@ -51,7 +52,8 @@ struct Fixture {
     ScreenshotIntelligentSelectionModel intelligent;
     ScreenshotSelectionSettingsStore settings;
     ScreenshotOverlayEventAdapter adapter;
-    SnowCanvasWidget* canvas = new SnowCanvasWidget;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget* canvas = new SnowCanvasWidget(canvasRuntime);
     ScreenshotOverlayWindow overlay{adapter, canvas};
     std::unique_ptr<ScreenshotSelectionEditWorkflow> workflow;
     std::unique_ptr<ScreenshotOverlayInputHandler> input;
@@ -641,7 +643,8 @@ void shadowControlOpacityTracksHoverAndDragging() {
     for (const qreal dpr : {1.0, 1.25, 1.5, 2.0}) {
         for (const QRectF& bounds :
              {QRectF(50, 50, 200, 150), QRectF(200, 50, 200, 150), QRectF(0, 50, 400, 150)}) {
-            SnowCanvasWidget canvas;
+            SnowCanvasRuntime canvasRuntime;
+            SnowCanvasWidget canvas{canvasRuntime};
             canvas.resize(400, 300);
             canvas.setViewportCamera(200, 150, 1);
             ScreenshotCanvasRenderer renderer(canvas);
@@ -703,7 +706,8 @@ void shadowControlOpacityTracksHoverAndDragging() {
 
 void editorDamageCoversEveryChangedPixel() {
     for (const qreal dpr : {1.0, 1.25, 1.5, 2.0}) {
-        SnowCanvasWidget canvas;
+        SnowCanvasRuntime canvasRuntime;
+        SnowCanvasWidget canvas{canvasRuntime};
         canvas.resize(400, 300);
         canvas.setViewportCamera(200, 150, 1);
         ScreenshotCanvasRenderer renderer(canvas);

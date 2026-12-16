@@ -157,10 +157,10 @@ void applyColorTokens(SwitchAppearance* appearance, const AdSwitch::ColorTokens&
 
 SwitchAppearance resolveSwitchAppearance(const SwitchAppearanceInput& input,
                                          const adqt::theme::ResolvedTheme& resolved) {
-  const adqt::theme::AdThemePalette& colors = resolved.theme.palette;
-  const adqt::theme::ThemeSemanticPalette& semantic = resolved.theme.semantic;
-  const adqt::theme::AdThemeMetrics& metrics = resolved.theme.metrics;
-  const adqt::theme::AdThemeMotion& motion = resolved.theme.motion;
+  const adqt::theme::ThemeColors& colors = resolved.values;
+  const adqt::theme::ThemeSemanticPalette& semantic = resolved.semantic;
+  const adqt::theme::ThemeMetrics& metrics = resolved.values;
+  const adqt::theme::ThemeMotion& motion = resolved.values;
 
   constexpr int kTrackPadding = 2;
   const int trackHeight = std::max(12, qRound(metrics.fontSize * metrics.lineHeight));
@@ -259,12 +259,6 @@ SwitchAppearance resolveSwitchAppearance(const SwitchAppearanceInput& input,
     }
   }
   return appearance;
-}
-
-SwitchAppearance resolveSwitchAppearance(const SwitchAppearanceInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveSwitchAppearance(input, resolved);
 }
 
 SwitchGeometry buildSwitchGeometry(const QRectF& bounds, Qt::LayoutDirection direction,

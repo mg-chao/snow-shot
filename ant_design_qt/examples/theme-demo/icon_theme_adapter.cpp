@@ -11,7 +11,7 @@ namespace {
 
 adqt::icons::IconPalette buildSnapshot() {
   const adqt::theme::ThemeManager& manager = adqt::theme::ThemeManager::instance();
-  const adqt::theme::AdThemePalette& colors = manager.theme().palette;
+  const adqt::theme::ThemeColors& colors = manager.globalResolvedTheme().values;
 
   adqt::icons::IconPalette snapshot;
   snapshot.text = QColor(colors.colorText);

@@ -20,7 +20,7 @@ class AdFormItem;
 class AdLineEdit;
 class AdInputNumber;
 class AdSwitch;
-class AdComboBox;
+class AdSelect;
 } // namespace adqt::widgets
 
 class CustomAiModelsSettingsWidget final : public SettingsCustomWidget {
@@ -59,8 +59,8 @@ class CustomAiModelsSettingsWidget final : public SettingsCustomWidget {
     adqt::widgets::AdSwitch* m_vision = nullptr;
     adqt::widgets::AdSwitch* m_reasoning = nullptr;
     adqt::widgets::AdInputNumber* m_concurrency = nullptr;
-    adqt::widgets::AdComboBox* m_modelSelect = nullptr;
-    adqt::widgets::AdComboBox* m_provider = nullptr;
+    adqt::widgets::AdSelect* m_modelSelect = nullptr;
+    adqt::widgets::AdSelect* m_provider = nullptr;
     QLabel* m_modelFetchStatus = nullptr;
     QString m_editId;
     QString m_deleteId;

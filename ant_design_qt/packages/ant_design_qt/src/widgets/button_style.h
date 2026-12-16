@@ -72,6 +72,5 @@ struct ButtonStyleInput {
 ResolvedRole resolveRole(const ButtonStyleInput& input);
 ButtonVisualStyle resolveButtonVisualStyle(const ButtonStyleInput& input,
                                            const adqt::theme::ResolvedTheme& resolvedTheme);
-ButtonVisualStyle resolveButtonVisualStyle(const ButtonStyleInput& input);
 
 }  // namespace adqt::widgets::detail

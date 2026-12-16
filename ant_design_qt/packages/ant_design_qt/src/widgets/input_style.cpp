@@ -305,19 +305,4 @@ InputVisualStyle resolveInputVisualStyle(const InputStyleInput& input,
   return style;
 }
 
-InputVisualStyle resolveInputVisualStyle(const InputStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveInputVisualStyle(input, resolved);
-}
-
-TextControlVisualStyle resolveTextControlVisualStyle(
-    const TextControlStyleInput& input, const adqt::theme::ResolvedTheme& resolvedTheme) {
-  return resolveInputVisualStyle(input, resolvedTheme);
-}
-
-TextControlVisualStyle resolveTextControlVisualStyle(const TextControlStyleInput& input) {
-  return resolveInputVisualStyle(input);
-}
-
 }  // namespace adqt::widgets::detail

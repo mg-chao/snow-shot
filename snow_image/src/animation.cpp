@@ -1086,19 +1086,6 @@ class AnimationDecodeSession::Impl final {
         return std::move(copy).value().freeze();
     }
 
-    Result<Frame> snapshot(std::stop_token stop) const {
-        auto pixels = snapshotPixels(kPremultipliedRgba8, stop);
-        if (!pixels)
-            return pixels.error();
-        const auto& document = index.info.document;
-        Frame frame;
-        frame.image = std::move(pixels).value();
-        frame.duration = document.frames[static_cast<std::size_t>(position)].duration;
-        frame.color = document.color;
-        frame.metadata = document.metadata;
-        return frame;
-    }
-
     InputBytes bytes;
     DecodeOptions options;
     Index index;
@@ -1238,16 +1225,6 @@ Result<bool> AnimationDecodeSession::advance(std::stop_token stop,
     } catch (...) {
         impl_->failed = true;
         return Status::error(ErrorCode::internal_error, "Animation advance failed.");
-    }
-}
-
-Result<Frame> AnimationDecodeSession::snapshot(std::stop_token stop) const {
-    if (!impl_)
-        return Status::error(ErrorCode::invalid_argument, "Animation decoder is empty.");
-    try {
-        return impl_->snapshot(stop);
-    } catch (const std::bad_alloc&) {
-        return Status::error(ErrorCode::out_of_memory, "Animation snapshot ran out of memory.");
     }
 }
 

@@ -147,7 +147,7 @@ QWidget* DescriptionsDocsPage::buildBorderAndSizeDemo() {
   for (const auto& entry : sizes) {
     auto* descriptions = new AdDescriptions;
     descriptions->setBordered(true);
-    descriptions->setSize(entry.second);
+    descriptions->setDescriptionSize(entry.second);
     descriptions->setColumn(3);
     addAccountItems(descriptions);
     layout->addWidget(labeled(entry.first, descriptions));

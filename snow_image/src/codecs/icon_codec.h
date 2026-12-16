@@ -10,12 +10,11 @@ class IconCodec final : public Codec {
     [[nodiscard]] Format format() const noexcept override {
         return cursor_ ? Format::cur : Format::ico;
     }
-    [[nodiscard]] std::string_view name() const noexcept override {
+    [[nodiscard]] std::string_view name() const noexcept {
         return cursor_ ? "snow CUR" : "snow ICO";
     }
-    [[nodiscard]] CodecCapability capabilities() const noexcept override;
-    [[nodiscard]] int probe(std::span<const std::byte> header,
-                            std::string_view name_hint) const noexcept override;
+    [[nodiscard]] bool can_encode() const noexcept override;
+    [[nodiscard]] int probe(std::span<const std::byte> header, Format hint) const noexcept override;
     [[nodiscard]] Result<DocumentInfo> inspect(const Input& input, const DecodeOptions& options,
                                                std::stop_token stop) const override;
     [[nodiscard]] Result<Document> decode(const Input& input, const DecodeOptions& options,

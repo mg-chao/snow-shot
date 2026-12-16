@@ -11,7 +11,6 @@ namespace adqt::widgets {
 class AdButton;
 class AdAlert;
 class AdModal;
-class AdComboBox;
 } // namespace adqt::widgets
 namespace snow_shot::presentation::components::form_fields {
 class FormField;

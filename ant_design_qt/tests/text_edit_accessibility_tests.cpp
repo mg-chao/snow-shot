@@ -29,8 +29,8 @@ class InputTranslator final : public QTranslator {
 
 void callerNamesSurviveRefreshesAndDefaultsRetranslate() {
   auto& themes = adqt::theme::ThemeManager::instance();
-  const auto originalTheme = themes.theme();
-  const auto restoreTheme = qScopeGuard([&] { themes.setTheme(originalTheme); });
+  const auto originalTheme = themes.config();
+  const auto restoreTheme = qScopeGuard([&] { themes.setConfig(originalTheme); });
   themes.setPreset(adqt::theme::ThemeScheme::Light, adqt::theme::ThemeDensity::Compact);
   InputTranslator translator;
   QWidget owner;

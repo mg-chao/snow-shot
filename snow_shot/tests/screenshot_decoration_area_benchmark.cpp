@@ -1,3 +1,4 @@
+#include "snow_draw_qt/snow_canvas_runtime.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 
 #include <QApplication>
@@ -43,8 +44,8 @@ class PaintProbe final : public QObject {
 
 double percentile(std::vector<double> values, double fraction) {
     std::sort(values.begin(), values.end());
-    const std::size_t index = std::min(
-        values.size() - 1, static_cast<std::size_t>(std::ceil(fraction * values.size())) - 1);
+    const double rank = std::ceil(fraction * static_cast<double>(values.size()));
+    const std::size_t index = std::min(values.size() - 1, static_cast<std::size_t>(rank) - 1);
     return values[index];
 }
 
@@ -72,7 +73,7 @@ QJsonObject measure(const QString& name, SnowCanvasWidget& canvas, PaintProbe& p
         timer.start();
         update(index + warmup);
         QApplication::processEvents();
-        milliseconds.push_back(timer.nsecsElapsed() / 1'000'000.0);
+        milliseconds.push_back(static_cast<double>(timer.nsecsElapsed()) / 1'000'000.0);
         paintRatioSum += paintedRatio(probe.region(), canvas.size());
     }
 
@@ -113,7 +114,8 @@ int main(int argc, char** argv) {
     window.resize(surfaceSize);
     auto* layout = new QVBoxLayout(&window);
     layout->setContentsMargins(0, 0, 0, 0);
-    auto* canvas = new SnowCanvasWidget(&window);
+    SnowCanvasRuntime canvasRuntime;
+    auto* canvas = new SnowCanvasWidget(canvasRuntime, &window);
     layout->addWidget(canvas);
     static_cast<void>(canvas->setViewportCamera(0.0, 0.0, 1.0));
     PaintProbe probe;

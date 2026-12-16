@@ -2,6 +2,7 @@
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "widgets/modal.h"
 
+#include <QAccessible>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QEvent>
@@ -245,6 +246,34 @@ void formValueSignalsRemainAvailable() {
                 changed.value(QStringLiteral("tracked")) == QStringLiteral("draft") &&
                 all.value(QStringLiteral("tracked")) == QStringLiteral("draft"),
             "connected aggregate observers receive the edited form values");
+}
+
+void selectorFormBindingPublishesOneChange() {
+    using namespace adqt::widgets;
+    AdForm form;
+    auto* select = new AdSelect;
+    select->setOptions({{QStringLiteral("a"), QStringLiteral("Alpha")},
+                        {QStringLiteral("b"), QStringLiteral("Beta")}});
+    const QString key = QStringLiteral("settings.choices");
+    const QStringList path{QStringLiteral("settings"), QStringLiteral("choices")};
+    auto* item = form.addField({}, select, key);
+    require(form.field(key) == item && form.fieldAtPath(path) == item && item->fieldPath() == path,
+            "a field key and its parsed path identify the same item");
+    int changes = 0;
+    QObject::connect(&form, &AdForm::fieldPathValueChanged, &form,
+                     [&](const QStringList& changedPath, const QVariant& value) {
+                         require(changedPath == path && value == form.value(key),
+                                 "a selector publishes the updated value at its field path");
+                         ++changes;
+                     });
+    select->setCurrentValue(QStringLiteral("a"));
+    require(changes == 1 && form.value(path) == QStringLiteral("a"),
+            "a single selection triggers one form notification");
+    select->setMode(AdSelect::Mode::Multiple);
+    const QVariantList values{QStringLiteral("b")};
+    select->setCurrentValues(values);
+    require(changes == 2 && form.value(key).toList() == values,
+            "changing the first value in multiple mode triggers one form notification");
 }
 
 void constructionKeepsItemsInTheirOwner() {
@@ -688,11 +717,11 @@ void multiSelectAndEditableChoices() {
     multi.field->syncValue(initial);
     require(edits == 0 && commits == 0 && multi.field->value().toList() == initial,
             "multi-select synchronization preserves selections without shared events");
-    multi.editor->setSelectedValues(selected);
+    multi.editor->setCurrentValues(selected);
     require(edits == 1 && commits == 1 && form.value(QStringLiteral("multi")).toList() == selected,
             "a multi-select edit updates the registered form and commits exactly once");
     multi.editor->setSearchText(QStringLiteral("no-matching-option"));
-    require(multi.editor->selectedValues() == selected && edits == 1 && commits == 1,
+    require(multi.editor->currentValues() == selected && edits == 1 && commits == 1,
             "multi-select filtering keeps the selected values and never commits");
     multi.field->syncValue(initial);
     require(multi.field->value().toList() == initial && edits == 1 && commits == 1,
@@ -764,13 +793,31 @@ void selectorInteractionOptions() {
     const auto single = fields::select(metadata("not-searchable"), choices, options);
     const auto multi = fields::multiSelect(metadata("multi-not-searchable"), choices, options);
     const auto combo = fields::comboBox(metadata("not-editable"), choices, options);
+    using adqt::widgets::AdSelect;
+    require(combo.editor->mode() == AdSelect::Mode::Single &&
+                multi.editor->mode() == AdSelect::Mode::Multiple &&
+                multi.editor->responsiveMaxTagCount(),
+            "combo and multi-select fields use the intended selection modes");
+    auto* comboInterface = QAccessible::queryAccessibleInterface(combo.editor);
+    auto* multiInterface = QAccessible::queryAccessibleInterface(multi.editor);
+    require(comboInterface && comboInterface->role() == QAccessible::ComboBox &&
+                comboInterface->state().readOnly && multiInterface &&
+                multiInterface->role() == QAccessible::List &&
+                multiInterface->state().multiSelectable,
+            "choice fields expose their selection mode and editability directly");
     require(!single.editor->searchEnabled() && !multi.editor->searchEnabled(),
             "selector options explicitly disable search for single and multiple choices");
-    require(!combo.editor->editable(), "combo fields require an explicit editable option");
+    require(!combo.editor->searchEnabled() && combo.editor->lineEdit()->isReadOnly(),
+            "combo fields require an explicit editable option");
     options.editable = true;
     options.readOnly = true;
     const auto readOnly = fields::comboBox(metadata("read-only-editable"), choices, options);
-    require(readOnly.editor->editable() && readOnly.editor->lineEdit()->isReadOnly(),
+    readOnly.editor->setDisabled(true);
+    readOnly.editor->setDisabled(false);
+    auto* readOnlyInterface = QAccessible::queryAccessibleInterface(readOnly.editor);
+    require(readOnly.editor->searchEnabled() && readOnly.editor->lineEdit()->isReadOnly() &&
+                readOnlyInterface && readOnlyInterface->state().readOnly &&
+                !readOnlyInterface->state().editable,
             "an editable combo respects the explicit read-only option on its actual text editor");
 }
 
@@ -786,7 +833,7 @@ void selectorPopupOwnership() {
     combo.editor->setPopupVisible(true);
     require(combo.editor->popupVisible(), "a selector popup can be open during view teardown");
     const QPointer<fields::FormField> controller = combo.field;
-    const QPointer<adqt::widgets::AdComboBox> editor = combo.editor;
+    const QPointer<adqt::widgets::AdSelect> editor = combo.editor;
     delete combo.viewWidget();
     require(controller.isNull() && editor.isNull(),
             "deleting a field closes its selector popup while native editor types are still alive");
@@ -1099,6 +1146,7 @@ int main(int argc, char** argv) {
     optionalMetadataAndChoiceLabels();
     typingPreservesInputAccessories();
     formValueSignalsRemainAvailable();
+    selectorFormBindingPublishesOneChange();
     constructionKeepsItemsInTheirOwner();
     presentationsAndFeedback();
     settingsRowsKeepNaturalHeight();

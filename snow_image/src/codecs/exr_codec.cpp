@@ -1096,18 +1096,12 @@ void write_part(Imf::MultiPartOutputFile& output, int index, const ExrPart& part
 
 } // namespace
 
-CodecCapability ExrCodec::capabilities() const noexcept {
-    return CodecCapability::inspect | CodecCapability::decode | CodecCapability::encode |
-           CodecCapability::multiple_images | CodecCapability::metadata_decode |
-           CodecCapability::hdr | CodecCapability::deep_data;
-}
-
-int ExrCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
+int ExrCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
     if (header.size() >= 4 && header[0] == std::byte{0x76} && header[1] == std::byte{0x2F} &&
         header[2] == std::byte{0x31} && header[3] == std::byte{0x01}) {
         return 100;
     }
-    return format_from_extension(name_hint) == Format::exr ? 10 : 0;
+    return hint == Format::exr ? 10 : 0;
 }
 
 Result<DocumentInfo> ExrCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -1172,7 +1166,7 @@ Result<EncodedArtifactReceipt> ExrCodec::encode_to_sink(const Document& document
                     write_part(file, static_cast<int>(index), parts.value()[index], stop);
                 }
             }
-            Result<void> written = output.sink->write(stream.bytes());
+            Result<void> written = output->write(stream.bytes());
             if (!written)
                 return written.error();
             return receipt_for_document(document, format());

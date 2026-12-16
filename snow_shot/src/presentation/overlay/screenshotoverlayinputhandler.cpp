@@ -927,7 +927,7 @@ bool ScreenshotOverlayInputHandler::handleWheel(ScreenshotOverlayWindow* overlay
     const int deltaY =
         !event.pixelDelta().isNull() ? event.pixelDelta().y() : event.angleDelta().y();
     if (deltaY && canvas && m_context.interaction.activeTool() == ScreenshotActiveTool::Bracket &&
-        canvas->canvasBracketStyle().symbolType != SnowCanvasSymbolType::Bracket)
+        canvas->canvasStyleToolbarState().bracketStyle.symbolType != SnowCanvasSymbolType::Bracket)
         return event.modifiers() == Qt::NoModifier &&
                m_context.actions.stepStrokeWidth(deltaY > 0 ? 1 : -1);
     if (deltaY != 0 &&

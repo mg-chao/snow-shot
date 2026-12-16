@@ -156,7 +156,6 @@ ScreenRecordingAreaWindow::ScreenRecordingAreaWindow(QWidget* parent)
     m_canvas->setAttribute(Qt::WA_NoSystemBackground, true);
     m_canvas->setAttribute(Qt::WA_OpaquePaintEvent, false);
     m_canvas->setClearBackgroundEnabled(false);
-    m_canvas->setWheelZoomEnabled(false);
     m_canvas->setCanvasContentVisible(true);
     static_cast<void>(m_canvas->setCanvasTool(SnowCanvasTool::Select));
     m_canvas->installEventFilter(this);

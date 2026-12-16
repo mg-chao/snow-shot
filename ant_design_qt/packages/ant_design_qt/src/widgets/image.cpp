@@ -2685,7 +2685,7 @@ void AdImageViewer::applyPreviewSurfaceVisuals() {
   const QWidget* logicalOwner = themeSourceWidget();
   const adqt::theme::ResolvedTheme resolvedTheme =
       logicalOwner ? adqt::theme::ThemeManager::instance().resolve(logicalOwner)
-                   : adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
+                   : adqt::theme::makeResolvedTheme(adqt::theme::defaultThemeConfig());
 
   dialog->setVisualStyle(detail::resolveImageViewerVisualStyle(styleInput, resolvedTheme));
   dialog->setCountTextFormat(countTextFormat_);

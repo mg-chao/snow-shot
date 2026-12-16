@@ -224,7 +224,7 @@ void ancestorPaletteDoesNotOverrideSemanticAlertStyle() {
   const QPoint sample(qRound((alert->width() - 8) * scale), qRound(alert->height() / 2.0 * scale));
   const QColor actual = rendered.pixelColor(sample);
   const QColor expected =
-      adqt::theme::ThemeManager::instance().resolve(alert).theme.palette.colorWarningBg;
+      adqt::theme::ThemeManager::instance().resolve(alert).values.colorWarningBg;
   require(actual == expected,
           "An ancestor palette must not replace an alert's semantic warning background");
 }

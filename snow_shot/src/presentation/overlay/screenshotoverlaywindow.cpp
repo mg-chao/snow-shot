@@ -133,9 +133,7 @@ ScreenshotOverlayWindow::ScreenshotOverlayWindow(ScreenshotOverlayEventSink& eve
         snow_shot::presentation::configureCanvasCrosshairCursor(*m_canvas);
         m_screenshotRenderer = std::make_unique<ScreenshotCanvasRenderer>(*m_canvas);
         m_canvas->setCustomRenderer(m_screenshotRenderer.get());
-        m_canvas->setWatermarkRenderArea(QRectF());
-        m_canvas->setSpotlightRenderArea(QRectF());
-        m_canvas->setWheelZoomEnabled(false);
+        m_canvas->setDecorationRenderAreas({QRectF(), QRectF()});
         m_canvas->setInteractionEnabled(false);
         m_canvas->installEventFilter(this);
         m_canvas->setFocusPolicy(Qt::StrongFocus);
@@ -153,8 +151,7 @@ ScreenshotOverlayWindow::~ScreenshotOverlayWindow() {
     setScrollingCaptureMode(false);
     if (m_canvas != nullptr) {
         m_canvas->setTextEditingBounds(std::nullopt);
-        m_canvas->clearWatermarkRenderArea();
-        m_canvas->clearSpotlightRenderArea();
+        m_canvas->setDecorationRenderAreas({});
     }
     if (m_canvas != nullptr && m_canvas->customRenderer() == m_screenshotRenderer.get()) {
         m_canvas->setCustomRenderer(nullptr);

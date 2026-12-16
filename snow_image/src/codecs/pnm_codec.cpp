@@ -266,12 +266,7 @@ Result<void> write_text(ByteSink& sink, std::string_view text) {
 
 } // namespace
 
-CodecCapability PnmCodec::capabilities() const noexcept {
-    return CodecCapability::inspect | CodecCapability::decode | CodecCapability::encode |
-           CodecCapability::streaming_decode | CodecCapability::metadata_decode;
-}
-
-int PnmCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
+int PnmCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
     if (header.size() >= 2 && header[0] == std::byte{'P'}) {
         const char kind = static_cast<char>(std::to_integer<unsigned char>(header[1]));
         const Format detected =
@@ -283,7 +278,7 @@ int PnmCodec::probe(std::span<const std::byte> header, std::string_view name_hin
         if (detected == format_)
             return 100;
     }
-    return format_from_extension(name_hint) == format_ ? 10 : 0;
+    return hint == format_ ? 10 : 0;
 }
 
 Result<DocumentInfo> PnmCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -371,7 +366,7 @@ Result<EncodedArtifactReceipt> PnmCodec::encode_to_sink(const Document& document
                          std::to_string(view.height) + "\n";
     if (format_ != Format::pbm)
         header += std::to_string(maximum) + "\n";
-    Result<void> status = write_text(*output.sink, header);
+    Result<void> status = write_text(*output, header);
     if (!status)
         return status.error();
 
@@ -437,7 +432,7 @@ Result<EncodedArtifactReceipt> PnmCodec::encode_to_sink(const Document& document
                 }
             }
         }
-        status = output.sink->write(row);
+        status = output->write(row);
         if (!status)
             return status.error();
     }

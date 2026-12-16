@@ -478,7 +478,7 @@ void auxiliaryBackgroundOpacityTests() {
   for (adqt::theme::ThemeScheme scheme :
        {adqt::theme::ThemeScheme::Light, adqt::theme::ThemeScheme::Dark}) {
     const adqt::theme::ResolvedTheme base =
-        adqt::theme::makeResolvedTheme(adqt::theme::makeTheme(scheme));
+        adqt::theme::makeResolvedTheme(adqt::theme::defaultThemeConfig(scheme));
     adqt::theme::ResolvedTheme masked = base;
     masked.values.backgroundOpacity = kBackgroundOpacity;
     indicatorsRespectOpacity(base, masked);

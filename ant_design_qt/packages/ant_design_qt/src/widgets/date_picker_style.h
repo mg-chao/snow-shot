@@ -85,6 +85,5 @@ struct DatePickerStyleInput {
 
 DatePickerVisualStyle resolveDatePickerVisualStyle(const DatePickerStyleInput& input,
                                                    const adqt::theme::ResolvedTheme& resolvedTheme);
-DatePickerVisualStyle resolveDatePickerVisualStyle(const DatePickerStyleInput& input);
 
 }  // namespace adqt::widgets::detail

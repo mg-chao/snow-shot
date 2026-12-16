@@ -85,6 +85,5 @@ struct MenuStyleInput {
 
 MenuVisualStyle resolveMenuVisualStyle(const MenuStyleInput& input,
                                        const adqt::theme::ResolvedTheme& resolvedTheme);
-MenuVisualStyle resolveMenuVisualStyle(const MenuStyleInput& input);
 
 }  // namespace adqt::widgets::detail

@@ -10,9 +10,8 @@ QColor roleColor(const QColor& value, const QColor& fallback) {
 
 }  // namespace
 
-QPalette buildPalette(const AdTheme& theme, const QPalette& basePalette) {
+QPalette buildPalette(const ThemeSemanticPalette& semantic, const QPalette& basePalette) {
   QPalette palette(basePalette);
-  const ThemeSemanticPalette& semantic = theme.semantic;
 
   const QColor bgLayout =
       roleColor(semantic.window, palette.color(QPalette::Active, QPalette::Window));
@@ -90,10 +89,6 @@ QPalette buildPalette(const AdTheme& theme, const QPalette& basePalette) {
   palette.setColor(QPalette::Disabled, QPalette::Accent, primaryDisabled);
 
   return palette;
-}
-
-QPalette buildPalette(const ResolvedTheme& resolved, const QPalette& basePalette) {
-  return buildPalette(resolved.theme, basePalette);
 }
 
 }  // namespace adqt::theme

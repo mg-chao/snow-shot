@@ -594,7 +594,8 @@ void AdTooltipPrivate::updateStyle() {
         adqt::theme::ThemeManager::instance().resolve(themeOwner, themeOwner);
     styleState.visual = detail::resolveTooltipVisualStyle(styleInput, resolvedTheme);
   } else {
-    styleState.visual = detail::resolveTooltipVisualStyle(styleInput);
+    styleState.visual = detail::resolveTooltipVisualStyle(
+        styleInput, adqt::theme::makeResolvedTheme(adqt::theme::defaultThemeConfig()));
   }
   styleState.popupOffset = std::max(0, styleState.visual.metrics.popupOffset);
   styleState.borderRadius = std::max(0, styleState.visual.metrics.borderRadius);

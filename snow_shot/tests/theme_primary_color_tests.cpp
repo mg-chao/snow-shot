@@ -26,8 +26,8 @@ void require(bool condition, const char* message) {
 
 void requireUpdateAppearance() {
     const auto& resolved = adqt::theme::ThemeManager::instance().globalResolvedTheme();
-    const auto& colors = resolved.theme.palette;
-    const auto& metrics = resolved.theme.metrics;
+    const adqt::theme::ThemeColors& colors = resolved.values;
+    const adqt::theme::ThemeMetrics& metrics = resolved.values;
     const QJsonObject appearance =
         snow_shot::presentation::styles::ThemeManager::instance().updateProgressAppearance();
     require(appearance.size() == 16, "updater appearance contains the complete token contract");

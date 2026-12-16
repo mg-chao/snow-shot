@@ -340,15 +340,19 @@ void sizingAndSmallGeometry() {
   require(outer.width() > progress.minimumSizeHint().width(),
           "outer percentage information must participate in the minimum line width");
   require(!progress.hasHeightForWidth(), "line progress must behave as a horizontal control");
-  progress.setProgressSize(QSize(180, 12));
-  require(progress.sizeHint().width() >= 180 && progress.sizeHint().height() >= 12,
-          "custom line dimensions must participate in the preferred size");
   progress.setStrokeWidth(30);
-  require(progress.sizeHint().height() == 12,
-          "explicit line height must take precedence over legacy stroke width");
+  progress.setSizeClass(AdProgress::Size::Small);
+  require(progress.sizeHint().height() == 6, "a small line ignores circular stroke width");
   progress.setSteps(5);
-  require(progress.sizeHint().height() == 12,
-          "explicit step height must take precedence over legacy stroke width");
+  require(progress.sizeHint().height() == 8,
+          "steps use their natural height without a size override");
+  progress.setSteps(0);
+  progress.setSizeClass(AdProgress::Size::Middle);
+  progress.setProgressSize(QSize(180, 12));
+  require(progress.sizeHint() == QSize(180, 12),
+          "custom line dimensions must determine the preferred size");
+  progress.setSteps(5);
+  require(progress.sizeHint().height() == 12, "steps respect the explicit progress height");
   progress.setShowInfo(true);
   progress.setPercentPlacement(AdProgress::PercentPlacement::Inner);
   require(progress.minimumSizeHint().width() > 10,
@@ -862,7 +866,7 @@ void renderContactSheet(const QString& directory, ThemeScheme scheme, qreal dpr)
       progress.setSuccessPercent(30);
     }
     if (index == 5) {
-      progress.setStrokeWidth(22);
+      progress.setProgressSize(QSize(0, 22));
       progress.setPercentPlacement(AdProgress::PercentPlacement::Inner);
       progress.setPercentAlignment(AdProgress::PercentAlignment::Center);
     }

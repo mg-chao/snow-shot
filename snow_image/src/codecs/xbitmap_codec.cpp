@@ -395,18 +395,13 @@ std::uint32_t rgba_key(std::uint8_t red, std::uint8_t green, std::uint8_t blue,
 
 } // namespace
 
-CodecCapability XbmCodec::capabilities() const noexcept {
-    return CodecCapability::inspect | CodecCapability::decode | CodecCapability::encode |
-           CodecCapability::metadata_decode;
-}
-
-int XbmCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
+int XbmCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
     const std::string_view text(reinterpret_cast<const char*>(header.data()), header.size());
     if (text.find("#define") != std::string_view::npos &&
         text.find("_width") != std::string_view::npos &&
         text.find("_height") != std::string_view::npos)
         return 90;
-    return format_from_extension(name_hint) == Format::xbm ? 10 : 0;
+    return hint == Format::xbm ? 10 : 0;
 }
 
 Result<DocumentInfo> XbmCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -526,24 +521,19 @@ Result<EncodedArtifactReceipt> XbmCodec::encode_to_sink(const Document& document
         }
     }
     text << "\n};\n";
-    Result<void> written = write_text(*output.sink, text.str());
+    Result<void> written = write_text(*output, text.str());
     if (!written)
         return written.error();
     return receipt_for_document(document, format());
 }
 
-CodecCapability XpmCodec::capabilities() const noexcept {
-    return CodecCapability::inspect | CodecCapability::decode | CodecCapability::encode |
-           CodecCapability::metadata_decode;
-}
-
-int XpmCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
+int XpmCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
     const std::string_view text(reinterpret_cast<const char*>(header.data()), header.size());
     if (text.find("XPM") != std::string_view::npos &&
         (text.find("/* XPM */") != std::string_view::npos ||
          text.find("! XPM2") != std::string_view::npos))
         return 90;
-    return format_from_extension(name_hint) == Format::xpm ? 10 : 0;
+    return hint == Format::xpm ? 10 : 0;
 }
 
 Result<DocumentInfo> XpmCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -717,7 +707,7 @@ Result<EncodedArtifactReceipt> XpmCodec::encode_to_sink(const Document& document
         text << '"' << (y + 1U == view.height ? "\n" : ",\n");
     }
     text << "};\n";
-    Result<void> written = write_text(*output.sink, text.str());
+    Result<void> written = write_text(*output, text.str());
     if (!written)
         return written.error();
     return receipt_for_document(document, format());

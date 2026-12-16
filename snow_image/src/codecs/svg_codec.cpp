@@ -198,12 +198,7 @@ DocumentInfo svg_info(Format format, std::uint32_t width, std::uint32_t height) 
 
 } // namespace
 
-CodecCapability SvgCodec::capabilities() const noexcept {
-    return CodecCapability::inspect | CodecCapability::decode | CodecCapability::encode |
-           CodecCapability::metadata_decode | CodecCapability::vector;
-}
-
-int SvgCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
+int SvgCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
     if (gzip_) {
         if (header.size() >= 2 && header[0] == std::byte{0x1F} && header[1] == std::byte{0x8B})
             return 80;
@@ -212,7 +207,7 @@ int SvgCodec::probe(std::span<const std::byte> header, std::string_view name_hin
         if (text.find("<svg") != std::string_view::npos)
             return 90;
     }
-    return format_from_extension(name_hint) == format() ? 10 : 0;
+    return hint == format() ? 10 : 0;
 }
 
 Result<DocumentInfo> SvgCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -309,7 +304,7 @@ Result<EncodedArtifactReceipt> SvgCodec::encode_to_sink(const Document& document
     } else {
         encoded = std::move(xml);
     }
-    Result<void> written = output.sink->write(encoded);
+    Result<void> written = output->write(encoded);
     if (!written)
         return written.error();
     return receipt_for_document(document, format());

@@ -12,7 +12,7 @@
 #include "widgets/input_line_edit.h"
 #include "widgets/input_password_edit.h"
 #include "widgets/input_number.h"
-#include "widgets/combo_box.h"
+#include "widgets/select.h"
 #include "widgets/tag.h"
 #include <QApplication>
 #include <QPointer>
@@ -84,7 +84,7 @@ void contracts(QApplication& app) {
         auto* name = body->findChild<AdLineEdit*>(QStringLiteral("modelName"));
         auto* url = body->findChild<AdLineEdit*>(QStringLiteral("apiUrl"));
         auto* secret = body->findChild<AdPasswordEdit*>(QStringLiteral("apiKey"));
-        auto* provider = body->findChild<AdComboBox*>(QStringLiteral("translationProvider"));
+        auto* provider = body->findChild<AdSelect*>(QStringLiteral("translationProvider"));
         auto* limit = body->findChild<AdInputNumber*>(QStringLiteral("translationConcurrency"));
         auto* applicationId = body->findChild<AdLineEdit*>(QStringLiteral("applicationId"));
         require(name && url && secret && provider && limit && applicationId,
@@ -225,7 +225,7 @@ void contracts(QApplication& app) {
             auto* deepLXModal = open();
             auto* deepLXBody = deepLXModal->contentWidget();
             auto* deepLXProvider =
-                deepLXBody->findChild<AdComboBox*>(QStringLiteral("translationProvider"));
+                deepLXBody->findChild<AdSelect*>(QStringLiteral("translationProvider"));
             deepLXProvider->setCurrentValue(QStringLiteral("deeplx"));
             settle();
             require(deepLXProvider->currentValue().toString() == QStringLiteral("deeplx") &&
@@ -255,7 +255,7 @@ void contracts(QApplication& app) {
             deepLXModal = widget->findChild<AdModal*>(QStringLiteral("textTranslationEditor"));
             deepLXBody = deepLXModal->contentWidget();
             deepLXProvider =
-                deepLXBody->findChild<AdComboBox*>(QStringLiteral("translationProvider"));
+                deepLXBody->findChild<AdSelect*>(QStringLiteral("translationProvider"));
             auto* deepLXSecret = deepLXBody->findChild<AdPasswordEdit*>(QStringLiteral("apiKey"));
             require(deepLXProvider->currentValue().toString() == QStringLiteral("deeplx") &&
                         deepLXSecret && !deepLXSecret->textVisible() &&

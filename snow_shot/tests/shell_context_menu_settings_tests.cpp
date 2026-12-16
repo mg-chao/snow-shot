@@ -10,7 +10,7 @@
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/platform/windows/packagedcontextmenupreference.h"
-#include "widgets/multi_select.h"
+#include "widgets/select.h"
 
 #include <QApplication>
 #include <QDir>
@@ -221,14 +221,15 @@ void settingsTransactions(const QString& directory) {
     QWidget owner;
     auto* field = settings::SettingsFormField::create(
         *catalog.field(QStringLiteral("system.context-menu-options")), session, {.parent = &owner});
-    auto* select = qobject_cast<adqt::widgets::AdMultiSelect*>(field->editor());
-    require(select != nullptr, "context menu options use a multi-select");
+    auto* select = qobject_cast<adqt::widgets::AdSelect*>(field->editor());
+    require(select != nullptr && select->mode() == adqt::widgets::AdSelect::Mode::Multiple,
+            "context menu options use a multi-select");
     auto* placeholder = select->findChild<QLabel*>(QStringLiteral("adselect-placeholder"));
-    select->setSelectedValues({});
+    select->setCurrentValues({});
     require(placeholder && !placeholder->isHidden() &&
                 placeholder->text() == QStringLiteral("选择操作"),
             "clearing the selection shows the action placeholder");
-    select->setSelectedValues({QStringLiteral("pin_to_screen")});
+    select->setCurrentValues({QStringLiteral("pin_to_screen")});
     require(placeholder->isHidden(), "selecting an action hides the placeholder");
 }
 } // namespace

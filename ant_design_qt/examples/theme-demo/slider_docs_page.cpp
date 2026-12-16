@@ -21,9 +21,6 @@ using adqt::widgets::AdInputNumber;
 using adqt::widgets::AdMultiSlider;
 using adqt::widgets::AdRangeSlider;
 using adqt::widgets::AdSlider;
-using adqt::widgets::AdSliderComponentTokens;
-using adqt::widgets::AdSliderSemanticStyles;
-using adqt::widgets::AdSliderStyleContext;
 namespace outlined_icons = adqt::icons::antd::outlined;
 
 namespace {
@@ -463,8 +460,8 @@ QWidget* SliderDocsPage::buildMultipleDemo() {
   auto* slider = new AdMultiSlider();
   slider->setHandleValues({0, 10, 20});
   slider->setTooltipVisibleMode(AdSlider::TooltipVisibleMode::Always);
-  slider->setSemanticStyleResolver([](const AdSliderStyleContext& ctx) {
-    AdSliderSemanticStyles styles;
+  slider->setSemanticStyleResolver([](const AdMultiSlider::StyleContext& ctx) {
+    AdMultiSlider::SemanticStyles styles;
     if (ctx.values.isEmpty()) {
       return styles;
     }
@@ -528,7 +525,7 @@ QWidget* SliderDocsPage::buildStyleClassDemo() {
   auto* objectStyled = new AdSlider();
   objectStyled->setValue(30);
   objectStyled->setFixedWidth(300);
-  AdSliderSemanticStyles fixedStyles;
+  AdMultiSlider::SemanticStyles fixedStyles;
   fixedStyles.tracks.brush = makeVerticalGradientBrush(QColor("#91caff"), QColor("#1677ff"));
   fixedStyles.handle.borderColor = QColor("#1677ff");
   objectStyled->setSemanticStyles(fixedStyles);
@@ -539,8 +536,8 @@ QWidget* SliderDocsPage::buildStyleClassDemo() {
   resolverStyled->setInvertedControls(true);
   resolverStyled->setValue(30);
   resolverStyled->setFixedSize(100, 300);
-  resolverStyled->setSemanticStyleResolver([](const AdSliderStyleContext& ctx) {
-    AdSliderSemanticStyles styles;
+  resolverStyled->setSemanticStyleResolver([](const AdMultiSlider::StyleContext& ctx) {
+    AdMultiSlider::SemanticStyles styles;
     if (ctx.orientation == Qt::Vertical) {
       QLinearGradient gradient(0.0, 0.0, 0.0, 1.0);
       gradient.setCoordinateMode(QGradient::ObjectBoundingMode);
@@ -567,7 +564,7 @@ QWidget* SliderDocsPage::buildComponentTokenDemo() {
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(12);
 
-  AdSliderComponentTokens tokens;
+  AdMultiSlider::ComponentTokens tokens;
   tokens.controlSize = 20;
   tokens.railSize = 4;
   tokens.handleSize = 22;

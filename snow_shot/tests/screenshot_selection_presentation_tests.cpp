@@ -547,7 +547,8 @@ void independentDragDamageCoversMasksAndContours() {
         for (const qreal scale : {1.0, 1.5, 2.0}) {
             const QRect viewport(0, 0, qRound(600 * scale), qRound(400 * scale));
             const auto transform = QTransform::fromScale(scale, scale);
-            SnowCanvasWidget canvas;
+            SnowCanvasRuntime canvasRuntime;
+            SnowCanvasWidget canvas{canvasRuntime};
             ScreenshotCanvasRenderer renderer(canvas);
             const auto render = [&](const ScreenshotSelectionVisualState& visual) {
                 renderer.applySelectionState(visual);

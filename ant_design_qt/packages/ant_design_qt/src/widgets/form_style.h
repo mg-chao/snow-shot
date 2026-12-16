@@ -55,6 +55,5 @@ struct FormStyleInput {
 
 FormVisualStyle resolveFormVisualStyle(const FormStyleInput& input,
                                        const adqt::theme::ResolvedTheme& resolvedTheme);
-FormVisualStyle resolveFormVisualStyle(const FormStyleInput& input);
 
 }  // namespace adqt::widgets::detail

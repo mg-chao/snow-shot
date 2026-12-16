@@ -46,8 +46,8 @@ void applySemanticSlot(const AdImageViewer::SemanticSlotStyle& slot, QColor* tex
 
 ImageVisualStyle baseImageVisualStyle(const adqt::theme::ResolvedTheme& resolved) {
   const adqt::theme::ThemeMapToken& map = resolved.values;
-  const adqt::theme::ThemeSemanticPalette& semantic = resolved.theme.semantic;
-  const adqt::theme::AdThemeMetrics& metrics = resolved.theme.metrics;
+  const adqt::theme::ThemeSemanticPalette& semantic = resolved.semantic;
+  const adqt::theme::ThemeMetrics& metrics = resolved.values;
 
   const int paddingSM = std::max(4, qRound(map.sizeSM));
   const int paddingLG = std::max(paddingSM, qRound(map.sizeLG));
@@ -168,12 +168,6 @@ ImageVisualStyle resolveImageVisualStyle(const ImageStyleInput& input,
   return style;
 }
 
-ImageVisualStyle resolveImageVisualStyle(const ImageStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveImageVisualStyle(input, resolved);
-}
-
 ImageVisualStyle resolveImageViewerVisualStyle(const ImageViewerStyleInput& input,
                                                const adqt::theme::ResolvedTheme& resolvedTheme) {
   ImageVisualStyle style = baseImageVisualStyle(resolvedTheme);
@@ -191,12 +185,6 @@ ImageVisualStyle resolveImageViewerVisualStyle(const ImageViewerStyleInput& inpu
                     &style.popupActionsBackground, &style.operationBorder);
 
   return style;
-}
-
-ImageVisualStyle resolveImageViewerVisualStyle(const ImageViewerStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveImageViewerVisualStyle(input, resolved);
 }
 
 }  // namespace adqt::widgets::detail

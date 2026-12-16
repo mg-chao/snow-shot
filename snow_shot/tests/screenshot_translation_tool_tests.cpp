@@ -341,7 +341,8 @@ void translationIdentitySurvivesSelectionResize(bool completeBeforeResize, bool 
     OverlayEvents events;
     SnowCanvasRuntime runtime;
     snow_shot::presentation::WindowShortcutManager shortcuts;
-    ScreenshotOverlayWindow overlay(events, new SnowCanvasWidget);
+    SnowCanvasRuntime overlayRuntime;
+    ScreenshotOverlayWindow overlay(events, new SnowCanvasWidget(overlayRuntime));
     overlay.setGeometry(0, 0, 200, 160);
     CapturedDisplayModel display;
     display.stableId = QStringLiteral("translation-resize");

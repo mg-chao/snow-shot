@@ -23,12 +23,12 @@
 #include <algorithm>
 
 using adqt::widgets::AdButton;
-using adqt::widgets::AdComboBox;
 using adqt::widgets::AdFieldGroup;
 using adqt::widgets::AdLineEdit;
 using adqt::widgets::AdOtpEdit;
 using adqt::widgets::AdPasswordEdit;
 using adqt::widgets::AdSearchEdit;
+using adqt::widgets::AdSelect;
 using adqt::widgets::AdTextEdit;
 using adqt::widgets::AdTooltip;
 namespace outlined_icons = adqt::icons::antd::outlined;
@@ -654,7 +654,7 @@ QWidget* InputDocsPage::buildCompactStyleDemo() {
 
   {
     auto* group = new AdFieldGroup();
-    auto* select = new AdComboBox();
+    auto* select = new AdSelect();
     select->setFixedWidth(160);
     select->setOptions({
         {"zhejiang", "Zhejiang", false, QString(), {}},

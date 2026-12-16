@@ -493,33 +493,11 @@ class AdMultiSlider : public QWidget, public AdControlScaleParticipant {
   bool referenceFontCaptured_ = false;
 };
 
-using AdSliderMark = AdMultiSlider::Mark;
-using AdSliderMarkMap = AdMultiSlider::MarkMap;
-using AdSliderComponentTokens = AdMultiSlider::ComponentTokens;
-using AdSliderSemanticSlotStyle = AdMultiSlider::SemanticSlotStyle;
-using AdSliderSemanticStyles = AdMultiSlider::SemanticStyles;
-using AdSliderStyleContext = AdMultiSlider::StyleContext;
-using AdSliderTooltipFormatter = AdMultiSlider::TooltipFormatter;
-using AdSliderSemanticStyleResolver = AdMultiSlider::SemanticStyleResolver;
-
 class AdSlider final : public AdMultiSlider {
   Q_OBJECT
 
  public:
-  using Mark = AdMultiSlider::Mark;
-  using MarkMap = AdMultiSlider::MarkMap;
-  using ComponentTokens = AdMultiSlider::ComponentTokens;
-  using SemanticSlotStyle = AdMultiSlider::SemanticSlotStyle;
-  using SemanticStyles = AdMultiSlider::SemanticStyles;
-  using StyleContext = AdMultiSlider::StyleContext;
-  using TooltipFormatter = AdMultiSlider::TooltipFormatter;
-  using SemanticStyleResolver = AdMultiSlider::SemanticStyleResolver;
-  using TooltipVisibleMode = AdMultiSlider::TooltipVisibleMode;
-  using TooltipPlacement = AdMultiSlider::TooltipPlacement;
-
   explicit AdSlider(QWidget* parent = nullptr);
-
-  void setRange(double minimum, double maximum);
 
  signals:
   void sliderPressed();
@@ -550,17 +528,6 @@ class AdRangeSlider final : public AdMultiSlider {
   Q_PROPERTY(double upperValue READ upperValue WRITE setUpperValue NOTIFY upperValueChanged)
 
  public:
-  using Mark = AdMultiSlider::Mark;
-  using MarkMap = AdMultiSlider::MarkMap;
-  using ComponentTokens = AdMultiSlider::ComponentTokens;
-  using SemanticSlotStyle = AdMultiSlider::SemanticSlotStyle;
-  using SemanticStyles = AdMultiSlider::SemanticStyles;
-  using StyleContext = AdMultiSlider::StyleContext;
-  using TooltipFormatter = AdMultiSlider::TooltipFormatter;
-  using SemanticStyleResolver = AdMultiSlider::SemanticStyleResolver;
-  using TooltipVisibleMode = AdMultiSlider::TooltipVisibleMode;
-  using TooltipPlacement = AdMultiSlider::TooltipPlacement;
-
   explicit AdRangeSlider(QWidget* parent = nullptr);
 
   double lowerValue() const;
@@ -570,7 +537,6 @@ class AdRangeSlider final : public AdMultiSlider {
   void setUpperValue(double value);
 
   void setValues(double lowerValue, double upperValue);
-  void setRange(double minimum, double maximum);
 
  signals:
   void lowerValueChanged(double value);

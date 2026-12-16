@@ -3583,7 +3583,7 @@ AdModal::VisualStyle AdModal::resolveVisualStyle() const {
   const adqt::theme::ResolvedTheme resolved =
       themeManager.resolve(themeSourceWidget(), themeLogicalOwner());
   const adqt::theme::ThemeMapToken& map = resolved.values;
-  const adqt::theme::ThemeSeedToken& seed = resolved.config;
+  const adqt::theme::ThemeConfig& seed = resolved.config;
 
   const QWidget* referenceWidget = themeSourceWidget();
   const QFont baseFont = referenceWidget ? referenceWidget->font() : QApplication::font();

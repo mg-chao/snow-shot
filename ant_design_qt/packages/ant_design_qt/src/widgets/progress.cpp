@@ -563,10 +563,7 @@ QSize AdProgress::sizeHint() const {
         d_->sizeOverride.width() > 0 ? d_->sizeOverride.width() : (small ? 60 : 120);
     return QSize(diameter, d_->sizeOverride.height() > 0 ? d_->sizeOverride.height() : diameter);
   }
-  const qreal height =
-      d_->steps > 0 ? (d_->sizeOverride.height() > 0 ? d_->sizeOverride.height()
-                                                     : (d_->strokeWidth > 0 ? d_->strokeWidth : 8))
-                    : d_->style.lineHeight;
+  const qreal height = d_->style.lineHeight;
   const qreal labelWidth =
       d_->showInfo && (d_->steps > 0 || d_->placement == PercentPlacement::Outer)
           ? d_->textWidth + (d_->steps > 0 ? 10 : 8)
@@ -578,8 +575,6 @@ QSize AdProgress::sizeHint() const {
     width = d_->steps * unit + std::max(0, d_->steps - 1) * d_->stepGap + labelWidth;
   }
   qreal totalHeight = d_->showInfo ? std::max(height, d_->textHeight) : height;
-  if (d_->showInfo && d_->placement == PercentPlacement::Inner)
-    totalHeight = std::max(height, d_->textHeight);
   if (d_->steps == 0 && d_->showInfo && d_->placement == PercentPlacement::Outer &&
       d_->alignment == PercentAlignment::Center)
     totalHeight = height + 4 + d_->textHeight;
@@ -676,12 +671,9 @@ void AdProgress::paintProgress(QPainter& painter) {
   if (d_->type == Type::Line) {
     const bool centered =
         d_->steps == 0 && showInfo && !inner && d_->alignment == PercentAlignment::Center;
-    const qreal h = std::min(
-        bounds.height(),
-        d_->steps > 0
-            ? (d_->sizeOverride.height() > 0 ? d_->sizeOverride.height()
-                                             : (d_->strokeWidth > 0 ? d_->strokeWidth : 8))
-            : (showInfo && inner ? std::max(style.lineHeight, d_->textHeight) : style.lineHeight));
+    const qreal h =
+        std::min(bounds.height(),
+                 showInfo && inner ? std::max(style.lineHeight, d_->textHeight) : style.lineHeight);
     const qreal labelWidth =
         showInfo && !inner && !centered ? std::min(bounds.width(), d_->textWidth) : 0;
     const qreal gap = labelWidth > 0 ? std::min(d_->steps > 0 ? 10.0 : 8.0,

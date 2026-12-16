@@ -67,68 +67,6 @@ class FileSource final : public ByteSource {
     mutable std::mutex mutex_;
 };
 
-class FileSink final : public ByteSink {
-  public:
-    explicit FileSink(const std::filesystem::path& path)
-        : stream_(path, std::ios::binary | std::ios::trunc) {}
-
-    [[nodiscard]] bool opened() const noexcept {
-        return stream_.is_open();
-    }
-
-    Result<void> write(std::span<const std::byte> source) override {
-        std::lock_guard lock(mutex_);
-        if (source.size() > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())) {
-            return Status::error(ErrorCode::limit_exceeded, "File write exceeds stream limits.");
-        }
-        stream_.write(reinterpret_cast<const char*>(source.data()),
-                      static_cast<std::streamsize>(source.size()));
-        if (!stream_) {
-            return Status::error(ErrorCode::io_error, "Could not write the output file.");
-        }
-        return {};
-    }
-
-    Result<std::uint64_t> position() const override {
-        std::lock_guard lock(mutex_);
-        const std::streampos value = stream_.tellp();
-        if (value < 0) {
-            return Status::error(ErrorCode::io_error, "Could not query the output position.");
-        }
-        return static_cast<std::uint64_t>(value);
-    }
-
-    Result<void> seek(std::uint64_t position_value) override {
-        if (position_value >
-            static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max())) {
-            return Status::error(ErrorCode::limit_exceeded, "Output seek exceeds stream limits.");
-        }
-        std::lock_guard lock(mutex_);
-        stream_.seekp(static_cast<std::streamoff>(position_value));
-        if (!stream_) {
-            return Status::error(ErrorCode::io_error, "Could not seek in the output file.");
-        }
-        return {};
-    }
-
-    Result<void> flush() override {
-        std::lock_guard lock(mutex_);
-        stream_.flush();
-        if (!stream_) {
-            return Status::error(ErrorCode::io_error, "Could not flush the output file.");
-        }
-        return {};
-    }
-
-    bool seekable() const noexcept override {
-        return true;
-    }
-
-  private:
-    mutable std::ofstream stream_;
-    mutable std::mutex mutex_;
-};
-
 class MemorySource final : public ByteSource {
   public:
     explicit MemorySource(std::shared_ptr<const std::vector<std::byte>> bytes)
@@ -159,21 +97,11 @@ class MemorySource final : public ByteSource {
 
 class MemorySink final : public ByteSink {
   public:
-    MemorySink(std::shared_ptr<std::vector<std::byte>> bytes, std::size_t initial_capacity)
-        : bytes_(std::move(bytes)) {
+    explicit MemorySink(std::shared_ptr<std::vector<std::byte>> bytes) : bytes_(std::move(bytes)) {
         bytes_->clear();
-        try {
-            if (initial_capacity > 0)
-                bytes_->reserve(initial_capacity);
-        } catch (const std::bad_alloc&) {
-            reserve_failed_ = true;
-        }
     }
 
     Result<void> write(std::span<const std::byte> source) override {
-        if (reserve_failed_) {
-            return Status::error(ErrorCode::out_of_memory, "Could not reserve the memory output.");
-        }
         if (position_ > std::numeric_limits<std::size_t>::max() - source.size()) {
             return Status::error(ErrorCode::limit_exceeded, "Memory output size overflows.");
         }
@@ -213,7 +141,6 @@ class MemorySink final : public ByteSink {
   private:
     std::shared_ptr<std::vector<std::byte>> bytes_;
     std::size_t position_ = 0;
-    bool reserve_failed_ = false;
 };
 
 } // namespace
@@ -238,18 +165,6 @@ Result<Input> file_input(const std::filesystem::path& path) {
     }
 }
 
-Result<Output> file_output(const std::filesystem::path& path) {
-    try {
-        auto sink = std::make_shared<FileSink>(path);
-        if (!sink->opened()) {
-            return Status::error(ErrorCode::io_error, "Could not open the output file.");
-        }
-        return Output{std::move(sink), path.filename().string()};
-    } catch (const std::bad_alloc&) {
-        return Status::error(ErrorCode::out_of_memory, "Could not create the file output.");
-    }
-}
-
 Input memory_input(std::shared_ptr<const std::vector<std::byte>> bytes, std::string name_hint) {
     if (!bytes) {
         bytes = std::make_shared<const std::vector<std::byte>>();
@@ -262,12 +177,10 @@ Input memory_input(std::span<const std::byte> bytes, std::string name_hint) {
     return memory_input(std::move(copy), std::move(name_hint));
 }
 
-Output memory_output(std::shared_ptr<std::vector<std::byte>> bytes, std::string name_hint,
-                     std::size_t initial_capacity) {
-    if (!bytes) {
-        bytes = std::make_shared<std::vector<std::byte>>();
-    }
-    return {std::make_shared<MemorySink>(std::move(bytes), initial_capacity), std::move(name_hint)};
+Output memory_output(std::shared_ptr<std::vector<std::byte>> bytes) {
+    if (!bytes)
+        return {};
+    return std::make_shared<MemorySink>(std::move(bytes));
 }
 
 Result<std::vector<std::byte>> read_all(const ByteSource& source, std::uint64_t maximum_bytes) {

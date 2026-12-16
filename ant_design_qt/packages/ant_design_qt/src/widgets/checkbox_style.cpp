@@ -124,9 +124,4 @@ CheckboxVisualStyle resolveCheckboxVisualStyle(const CheckboxStyleInput& input,
   return style;
 }
 
-CheckboxVisualStyle resolveCheckboxVisualStyle(const CheckboxStyleInput& input) {
-  return resolveCheckboxVisualStyle(input,
-                                    adqt::theme::makeResolvedTheme(adqt::theme::makeTheme()));
-}
-
 }  // namespace adqt::widgets::detail

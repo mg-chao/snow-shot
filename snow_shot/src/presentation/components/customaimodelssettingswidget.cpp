@@ -14,7 +14,7 @@
 #include "widgets/modal.h"
 #include "widgets/switch.h"
 #include "widgets/tag.h"
-#include "widgets/combo_box.h"
+#include "widgets/select.h"
 #include "widgets/spin.h"
 #include <QLineEdit>
 #include <QNetworkAccessManager>
@@ -379,7 +379,7 @@ void CustomAiModelsSettingsWidget::openEditor(const QString& id) {
     fetchSpin->setSizeClass(AdSpin::SizeClass::Small);
     fetchSpin->setSpinning(false);
     fetchContent->hide();
-    connect(m_modelSelect, &AdComboBox::loadingChanged, m_modelSelect,
+    connect(m_modelSelect, &AdSelect::loadingChanged, m_modelSelect,
             [select = m_modelSelect, fetchSpin, fetchContent](bool loading) {
                 fetchSpin->setSpinning(loading);
                 select->setNotFoundContentWidget(loading ? fetchContent : nullptr);
@@ -406,7 +406,7 @@ void CustomAiModelsSettingsWidget::openEditor(const QString& id) {
     connect(m_inputs[2], &AdLineEdit::textChanged, body, invalidate);
     connect(modal, &AdModal::finished, body, invalidate);
     connect(
-        m_modelSelect, &AdComboBox::popupVisibleChanged, body,
+        m_modelSelect, &AdSelect::popupVisibleChanged, body,
         [this, network, pending, fetched, body](bool visible) {
             if (!visible || *pending || *fetched) {
                 return;
@@ -449,7 +449,7 @@ void CustomAiModelsSettingsWidget::openEditor(const QString& id) {
                     const auto data = document.object().value(QStringLiteral("data"));
                     const bool failed = transportFailed || !data.isArray();
                     *fetched = !failed;
-                    QVector<AdComboBox::Option> options;
+                    QVector<AdSelect::Option> options;
                     QSet<QString> seen;
                     if (!failed) {
                         for (const auto& entry : data.toArray()) {
@@ -459,7 +459,7 @@ void CustomAiModelsSettingsWidget::openEditor(const QString& id) {
                                 continue;
                             }
                             seen.insert(id);
-                            AdComboBox::Option option;
+                            AdSelect::Option option;
                             option.value = id;
                             option.label = id;
                             options.append(option);
@@ -499,7 +499,7 @@ void CustomAiModelsSettingsWidget::openEditor(const QString& id) {
     m_fields[7] = providerField.item();
     translateModal();
     providerField.field->syncValue(value.provider);
-    connect(m_provider, &AdComboBox::currentValueChanged, this, [this] { translateModal(); });
+    connect(m_provider, &AdSelect::currentValueChanged, this, [this] { translateModal(); });
     for (size_t i = 0; i < m_formFields.size(); ++i) {
         auto* view = m_formFields[i]->viewWidget();
         form->layout()->removeWidget(view);

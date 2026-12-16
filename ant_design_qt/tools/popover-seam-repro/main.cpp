@@ -1,5 +1,5 @@
 #include "widgets/button.h"
-#include "widgets/combo_box.h"
+#include "widgets/select.h"
 #include "widgets/popover.h"
 #include "widgets/popup_placement.h"
 
@@ -412,14 +412,14 @@ int runSelectScenario(int seamX) {
 
   auto* row = new QHBoxLayout();
   row->addSpacing(180);
-  auto* select = new adqt::widgets::AdComboBox();
+  auto* select = new adqt::widgets::AdSelect();
   select->setMinimumWidth(180);
-  select->setPopupLayerMode(adqt::widgets::AdComboBox::PopupLayerMode::InWindow);
+  select->setPopupLayerMode(adqt::widgets::AdSelect::PopupLayerMode::InWindow);
 
-  QVector<adqt::widgets::AdComboBox::Option> options;
+  QVector<adqt::widgets::AdSelect::Option> options;
   for (const QString& label : {QStringLiteral("Alpha"), QStringLiteral("Beta"),
                                QStringLiteral("Gamma"), QStringLiteral("Delta")}) {
-    adqt::widgets::AdComboBox::Option option;
+    adqt::widgets::AdSelect::Option option;
     option.value = label.toLower();
     option.label = label;
     options.append(option);

@@ -497,10 +497,4 @@ SelectVisualStyle resolveSelectVisualStyle(const SelectStyleInput& input,
   return style;
 }
 
-SelectVisualStyle resolveSelectVisualStyle(const SelectStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveSelectVisualStyle(input, resolved);
-}
-
 }  // namespace adqt::widgets::detail

@@ -21,7 +21,7 @@
 #include "widgets/button.h"
 #include "widgets/modal.h"
 #include "widgets/input_line_edit.h"
-#include "widgets/combo_box.h"
+#include "widgets/select.h"
 #include <QApplication>
 #include <QCryptographicHash>
 #include <QClipboard>
@@ -646,7 +646,7 @@ void widgetContracts(QApplication& app) {
     auto* defaultRow =
         widget.findChild<QWidget*>(QStringLiteral("settings-item-cloudUploadDefault"));
     auto* destination =
-        widget.findChild<adqt::widgets::AdComboBox*>(QStringLiteral("cloudUploadDefault"));
+        widget.findChild<adqt::widgets::AdSelect*>(QStringLiteral("cloudUploadDefault"));
     require(defaultRow && destination, "default destination uses a standard settings row");
     QLabel* defaultTitle = nullptr;
     QLabel* defaultDescription = nullptr;

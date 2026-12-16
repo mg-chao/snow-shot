@@ -2,17 +2,14 @@
 """Create a focused macOS memory optimization comparison plan.
 
 Build the named targets with snow-shot-macos-arm64-performance first. The
-baseline uses memorybenchmark-baseline.cmake to share current benchmark sources.
+baseline uses memorybenchmark-baseline.cmake with each revision's snow_image driver.
 Each job runs alone in a fresh process; no full test or benchmark suite is used.
 """
 import argparse
 import json
 from pathlib import Path
 
-IMAGE_CASES = (
-    "allocation", "copy", "resize", "resize-stream", "palette", "flatten",
-    "flatten-partial", "animation-compose", "gray-region", "yuv420-region",
-)
+IMAGE_CASES = ("allocation", "copy", "resize", "resize-stream")
 CANVAS_CASES = (
     "fresh_allocate_fill_release", "mixed-allocate", "reuse_fill", "copy", "crop",
     "cow", "convert_rgba_premul", "convert_rgba64", "color_p3_srgb", "rotate90",
@@ -90,7 +87,7 @@ def main():
     # A few large cases test scaling without repeating the whole matrix at 8K.
     for prefix, paths, scenario, count in (
         ("image", image, "allocation", "--count"),
-        ("image", image, "yuv420-region", "--count"),
+        ("image", image, "resize-stream", "--count"),
         ("canvas", canvas, "copy", "--count"),
         ("shot", shot, "compositor-region-cold", "--samples"),
     ):

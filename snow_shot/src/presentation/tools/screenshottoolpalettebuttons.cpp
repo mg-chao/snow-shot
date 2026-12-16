@@ -1951,8 +1951,6 @@ createScreenshotToolPaletteSelectEditor(QWidget* parent,
     editor.select->setPopupLayerMode(adqt::widgets::AdSelect::PopupLayerMode::QtTool);
     editor.select->setSearchEnabled(config.searchEnabled);
     editor.select->setPopupMatchSelectWidth(config.popupMatchSelectWidth);
-    editor.select->setValueRole(adqt::widgets::AdSelect::DefaultValueRole);
-    editor.select->setLabelRole(adqt::widgets::AdSelect::DefaultLabelRole);
     configureScreenshotToolPaletteSelectEditor(editor, metrics);
     return editor;
 }

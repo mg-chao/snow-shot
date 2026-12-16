@@ -383,7 +383,7 @@ void widgetUsesDescriptionsTitleAndThemeSpacing() {
     const adqt::theme::ResolvedTheme theme =
         adqt::theme::ThemeManager::instance().resolve(descriptions);
     const int expectedTitleMargin =
-        std::max(0, qRound(theme.theme.metrics.fontSizeSM * theme.theme.metrics.lineHeightSM));
+        std::max(0, qRound(theme.values.fontSizeSM * theme.values.lineHeightSM));
     require(headerMargins.bottom() - headerMargins.top() == expectedTitleMargin,
             "the overall title bottom margin must follow the theme metric");
     require(expectedTitleMargin > 0, "the theme metric must reserve space below the title");

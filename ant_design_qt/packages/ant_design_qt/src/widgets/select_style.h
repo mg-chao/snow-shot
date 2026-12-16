@@ -101,6 +101,5 @@ struct SelectStyleInput {
 
 SelectVisualStyle resolveSelectVisualStyle(const SelectStyleInput& input,
                                            const adqt::theme::ResolvedTheme& resolvedTheme);
-SelectVisualStyle resolveSelectVisualStyle(const SelectStyleInput& input);
 
 }  // namespace adqt::widgets::detail

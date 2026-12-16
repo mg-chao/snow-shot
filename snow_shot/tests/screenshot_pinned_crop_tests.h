@@ -256,7 +256,8 @@ void cropSelectionMatchesCanvas() {
     auto* pinnedCanvas = window.findChild<SnowCanvasWidget*>();
     require(pinnedCanvas != nullptr, "crop selection paints on the pinned canvas");
 
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     canvas.resize(pinnedCanvas->size());
     canvas.setClearBackgroundEnabled(false);
     canvas.setAttribute(Qt::WA_ShowWithoutActivating);

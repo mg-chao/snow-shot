@@ -9,12 +9,7 @@ class TiffCodec final : public Codec {
     [[nodiscard]] Format format() const noexcept override {
         return Format::tiff;
     }
-    [[nodiscard]] std::string_view name() const noexcept override {
-        return "LibTIFF";
-    }
-    [[nodiscard]] CodecCapability capabilities() const noexcept override;
-    [[nodiscard]] int probe(std::span<const std::byte> header,
-                            std::string_view name_hint) const noexcept override;
+    [[nodiscard]] int probe(std::span<const std::byte> header, Format hint) const noexcept override;
     [[nodiscard]] Result<DocumentInfo> inspect(const Input& input, const DecodeOptions& options,
                                                std::stop_token stop) const override;
     [[nodiscard]] Result<Document> decode(const Input& input, const DecodeOptions& options,
@@ -28,9 +23,6 @@ class TiffCodec final : public Codec {
     [[nodiscard]] Result<EncodedArtifactReceipt>
     encode_raster_to_sink(const RasterSource& source, const Output& output,
                           const EncodeOptions& options, std::stop_token stop) const override;
-    [[nodiscard]] RasterEncodeRoute
-    raster_encode_route(const DocumentDescriptor& descriptor,
-                        const EncodeOptions& options) const noexcept override;
 };
 
 } // namespace snow::image::internal

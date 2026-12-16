@@ -399,10 +399,4 @@ MenuVisualStyle resolveMenuVisualStyle(const MenuStyleInput& input,
   return style;
 }
 
-MenuVisualStyle resolveMenuVisualStyle(const MenuStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveMenuVisualStyle(input, resolved);
-}
-
 }  // namespace adqt::widgets::detail

@@ -309,7 +309,7 @@ QWidget* ResultDocsPage::buildCustomWidgetsDemo() {
   badgeFont.setBold(true);
   badge->setFont(badgeFont);
   demo::bindThemeRefresh(badge, [badge]() {
-    const auto& colors = demo::resolve(badge).theme.palette;
+    const auto& colors = demo::resolve(badge).values;
     QPalette palette = badge->palette();
     palette.setColor(QPalette::WindowText, colors.colorSuccess);
     badge->setPalette(palette);
@@ -363,7 +363,7 @@ QWidget* ResultDocsPage::buildSemanticDemo() {
   widget->setContentWidget(label(
       QT_TRANSLATE_NOOP("ResultDocsPage", "The body and title use separate semantic styles.")));
   demo::bindThemeRefresh(widget, [widget]() {
-    const auto& colors = demo::resolve(widget).theme.palette;
+    const auto& colors = demo::resolve(widget).values;
     AdResult::SemanticStyles styles;
     styles.root.backgroundColor = colors.colorInfoBg;
     styles.title.textColor = colors.colorPrimary;

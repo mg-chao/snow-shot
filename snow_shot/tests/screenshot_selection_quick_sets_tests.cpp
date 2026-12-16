@@ -122,7 +122,7 @@ struct QuickSetFixture {
         auto* model = dropdown->view()->model();
         for (int row = 0; row < model->rowCount(); ++row) {
             const QModelIndex index = model->index(row, 0);
-            if (index.data(dropdown->valueRole()) == id)
+            if (index.data(adqt::widgets::AdSelect::DefaultValueRole) == id)
                 return index;
         }
         return {};

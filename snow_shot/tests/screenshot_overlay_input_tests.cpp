@@ -1,5 +1,6 @@
 #include "snow_shot/presentation/screenshotoverlayeventsink.h"
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 
 #include <QApplication>
@@ -97,6 +98,7 @@ class InputSink final : public ScreenshotOverlayEventSink {
 
 class InputCanvas final : public SnowCanvasWidget {
   public:
+    using SnowCanvasWidget::SnowCanvasWidget;
     int presses = 0;
     QPointF lastPress;
 
@@ -115,7 +117,8 @@ class InputCanvas final : public SnowCanvasWidget {
 
 void runScreenshotOverlayInputTests() {
     InputSink sink;
-    auto* canvas = new InputCanvas;
+    SnowCanvasRuntime canvasRuntime;
+    auto* canvas = new InputCanvas(canvasRuntime);
     ScreenshotOverlayWindow overlay(sink, canvas);
     canvas->setInteractionEnabled(false);
     const auto mouse = [&](QEvent::Type type, const QPointF& point, Qt::MouseButton button,

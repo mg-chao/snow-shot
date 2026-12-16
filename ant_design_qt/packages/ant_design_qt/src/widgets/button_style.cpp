@@ -14,8 +14,8 @@ namespace adqt::widgets::detail {
 
 namespace {
 
+using adqt::theme::ThemeConfig;
 using adqt::theme::ThemeMapToken;
-using adqt::theme::ThemeSeedToken;
 
 struct ColorFamily {
   QColor base;
@@ -125,7 +125,7 @@ QString colorKey(const QColor& color) {
   return color.isValid() ? color.name(QColor::HexArgb) : QString();
 }
 
-QColor presetSeed(AdButton::AccentRole accentRole, const ThemeSeedToken& seed) {
+QColor presetSeed(AdButton::AccentRole accentRole, const ThemeConfig& seed) {
   switch (accentRole) {
     case AdButton::AccentRole::Blue:
       return seed.blue;
@@ -316,7 +316,7 @@ ColorFamily makeSuccessFamily(const ThemeMapToken& map) {
 }
 
 ColorFamily makePresetFamily(AdButton::AccentRole accentRole, const ThemeMapToken& map,
-                             const ThemeSeedToken& seed) {
+                             const ThemeConfig& seed) {
   const QColor preset = presetSeed(accentRole, seed);
   const bool darkTheme = map.scheme == adqt::theme::ThemeScheme::Dark;
   const QColor presetBackground = toColor(map.colorBgContainer, map.colorBgBase);
@@ -359,7 +359,7 @@ ColorFamily makePresetFamily(AdButton::AccentRole accentRole, const ThemeMapToke
 }
 
 ColorFamily makeFamily(AdButton::AccentRole accentRole, const ThemeMapToken& map,
-                       const ThemeSeedToken& seed) {
+                       const ThemeConfig& seed) {
   switch (accentRole) {
     case AdButton::AccentRole::Success:
       return makeSuccessFamily(map);
@@ -630,7 +630,7 @@ ButtonVisualStyle resolveButtonVisualStyle(const ButtonStyleInput& input,
                                            const adqt::theme::ResolvedTheme& resolved) {
   ButtonVisualStyle style;
   const ThemeMapToken& map = resolved.values;
-  const ThemeSeedToken& seed = resolved.config;
+  const ThemeConfig& seed = resolved.config;
 
   style.role = resolveRole(input);
   style.metrics = resolveMetrics(input, map);
@@ -665,12 +665,6 @@ ButtonVisualStyle resolveButtonVisualStyle(const ButtonStyleInput& input,
   }
 
   return style;
-}
-
-ButtonVisualStyle resolveButtonVisualStyle(const ButtonStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveButtonVisualStyle(input, resolved);
 }
 
 }  // namespace adqt::widgets::detail

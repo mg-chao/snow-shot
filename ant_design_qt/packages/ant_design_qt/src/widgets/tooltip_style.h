@@ -44,6 +44,5 @@ struct TooltipStyleInput {
 
 TooltipVisualStyle resolveTooltipVisualStyle(const TooltipStyleInput& input,
                                              const adqt::theme::ResolvedTheme& resolvedTheme);
-TooltipVisualStyle resolveTooltipVisualStyle(const TooltipStyleInput& input);
 
 }  // namespace adqt::widgets::detail

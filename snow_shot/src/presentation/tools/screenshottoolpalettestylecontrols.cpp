@@ -4492,7 +4492,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
         m_watermarkTemplateCallbackContext = controlCallbackContext(m_watermarkTemplateSelect);
         layout->addWidget(m_watermarkTemplateSelect);
         m_watermarkTemplateSelect->setMode(adqt::widgets::AdSelect::Mode::Single);
-        m_watermarkTemplateSelect->setEditable(true);
+        m_watermarkTemplateSelect->setSearchEnabled(true);
         m_watermarkTemplateSelect->setSearchPolicy(adqt::widgets::AdSelect::SearchPolicy::External);
         m_watermarkTemplateSelect->setAutoClearSearchValue(false);
         m_watermarkTemplateSelect->setPopupLayerMode(

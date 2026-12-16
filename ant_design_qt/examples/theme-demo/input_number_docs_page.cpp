@@ -24,16 +24,16 @@
 #include "widgets/widgets.h"
 
 using adqt::widgets::AdButton;
-using adqt::widgets::AdComboBox;
 using adqt::widgets::AdFieldGroup;
 using adqt::widgets::AdInputNumber;
+using adqt::widgets::AdSelect;
 namespace outlined_icons = adqt::icons::antd::outlined;
 
 namespace {
 
-AdComboBox::Option makeOption(const QString& value, const QString& label, bool disabled = false,
-                              const QString& group = QString(), const QVariantMap& metadata = {}) {
-  AdComboBox::Option option;
+AdSelect::Option makeOption(const QString& value, const QString& label, bool disabled = false,
+                            const QString& group = QString(), const QVariantMap& metadata = {}) {
+  AdSelect::Option option;
   option.value = value;
   option.label = label;
   option.disabled = disabled;
@@ -474,7 +474,7 @@ QWidget* InputNumberDocsPage::buildAddonDemo() {
 
   {
     auto* group = new AdFieldGroup();
-    auto* before = new AdComboBox();
+    auto* before = new AdSelect();
     before->setFixedWidth(90);
     before->setOptions({makeOption("add", "+"), makeOption("minus", "-")});
     before->setCurrentValue("add");
@@ -483,7 +483,7 @@ QWidget* InputNumberDocsPage::buildAddonDemo() {
     input->setValue(100);
     input->setFixedWidth(120);
 
-    auto* after = new AdComboBox();
+    auto* after = new AdSelect();
     after->setFixedWidth(110);
     after->setOptions({makeOption("usd", "$"), makeOption("eur", "EUR"), makeOption("gbp", "GBP"),
                        makeOption("cny", "CNY")});

@@ -16,8 +16,8 @@ QColor toColor(const QColor& value, const QColor& fallback) {
 
 PopoverVisualStyle resolvePopoverVisualStyle(const PopoverStyleInput& input,
                                              const adqt::theme::ResolvedTheme& resolved) {
-  const adqt::theme::AdThemePalette& colors = resolved.theme.palette;
-  const adqt::theme::AdThemeMetrics& themeMetrics = resolved.theme.metrics;
+  const adqt::theme::ThemeColors& colors = resolved.values;
+  const adqt::theme::ThemeMetrics& themeMetrics = resolved.values;
 
   PopoverVisualStyle style;
   style.backgroundColor = toColor(colors.colorBgElevated, QColor("#ffffff"));
@@ -92,12 +92,6 @@ PopoverVisualStyle resolvePopoverVisualStyle(const PopoverStyleInput& input,
   }
 
   return style;
-}
-
-PopoverVisualStyle resolvePopoverVisualStyle(const PopoverStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolvePopoverVisualStyle(input, resolved);
 }
 
 }  // namespace adqt::widgets::detail

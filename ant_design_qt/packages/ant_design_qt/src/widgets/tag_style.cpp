@@ -120,7 +120,7 @@ QColor customLightBackground(const QColor& color) {
 }
 
 QColor accentBaseColor(AdTag::ColorScheme scheme, const adqt::theme::ResolvedTheme& resolvedTheme) {
-  const adqt::theme::ThemeAccents& accents = resolvedTheme.theme.accents;
+  const adqt::theme::ThemeAccents& accents = resolvedTheme.values;
   switch (scheme) {
     case AdTag::ColorScheme::Blue:
       return accents.blue;
@@ -425,12 +425,6 @@ TagVisualStyle resolveTagVisualStyle(const TagStyleInput& input,
         adqt::theme::applyBackgroundOpacity(style.closeHoverBackground, map.backgroundOpacity);
   }
   return style;
-}
-
-TagVisualStyle resolveTagVisualStyle(const TagStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolvedTheme =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveTagVisualStyle(input, resolvedTheme);
 }
 
 }  // namespace adqt::widgets::detail

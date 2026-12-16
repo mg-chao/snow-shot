@@ -2,7 +2,7 @@
 #include "detail/focus_reason.h"
 
 #include "antd_icons.h"
-#include "combo_box.h"
+#include "select.h"
 #include "input_line_edit.h"
 #include "pagination_style.h"
 #include "theme/theme_manager.h"
@@ -311,7 +311,7 @@ struct AdPagination::Private {
   QLabel* quickLabel = nullptr;
   AdLineEdit* quickInput = nullptr;
   QLabel* quickSuffixLabel = nullptr;
-  AdComboBox* sizeChanger = nullptr;
+  AdSelect* sizeChanger = nullptr;
   QLabel* simpleCurrentLabel = nullptr;
   AdLineEdit* simpleInput = nullptr;
   QLabel* simpleSlashLabel = nullptr;
@@ -380,11 +380,11 @@ AdPagination::AdPagination(QWidget* parent) : QWidget(parent), d_(std::make_uniq
     }
   });
 
-  d_->sizeChanger = new AdComboBox(this);
+  d_->sizeChanger = new AdSelect(this);
   d_->sizeChanger->setObjectName(QStringLiteral("paginationSizeChanger"));
   d_->sizeChanger->setAccessibleName(tr("Items per page"));
-  d_->sizeChanger->setPopupWidthMode(AdComboBox::PopupWidthMode::ContentWidth);
-  connect(d_->sizeChanger, &AdComboBox::currentValueChanged, this, [this](const QVariant& value) {
+  d_->sizeChanger->setPopupMatchSelectWidth(false);
+  connect(d_->sizeChanger, &AdSelect::currentValueChanged, this, [this](const QVariant& value) {
     if (!d_->rebuilding && value.isValid()) {
       applyPageSizeFromUser(value.toInt());
     }
@@ -867,12 +867,12 @@ void AdPagination::rebuild() {
   const auto controlSizeForSelect = [effectiveSize]() {
     switch (effectiveSize) {
       case ControlSize::Large:
-        return AdComboBox::ControlSize::Large;
+        return AdSelect::ControlSize::Large;
       case ControlSize::Small:
-        return AdComboBox::ControlSize::Small;
+        return AdSelect::ControlSize::Small;
       case ControlSize::Medium:
       default:
-        return AdComboBox::ControlSize::Middle;
+        return AdSelect::ControlSize::Middle;
     }
   };
 
@@ -981,11 +981,11 @@ void AdPagination::rebuild() {
       options.append(d_->pageSize);
       std::sort(options.begin(), options.end());
     }
-    QVector<AdComboBox::Option> selectOptions;
+    QVector<AdSelect::Option> selectOptions;
     selectOptions.reserve(options.size());
     int optionTextWidth = 0;
     for (int value : options) {
-      AdComboBox::Option option;
+      AdSelect::Option option;
       option.value = value;
       option.label = tr("%1 / page").arg(value);
       optionTextWidth =

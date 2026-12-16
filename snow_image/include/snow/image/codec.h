@@ -28,12 +28,10 @@ struct DecodeLimits final {
 };
 
 enum class OrientationPolicy : std::uint8_t { preserve, apply };
-enum class RasterLayoutPolicy : std::uint8_t { packed, native };
 
 struct DecodeOptions final {
     DecodeLimits limits;
     OrientationPolicy orientation = OrientationPolicy::preserve;
-    RasterLayoutPolicy raster_layout = RasterLayoutPolicy::packed;
     std::optional<PixelFormat> output_format;
     std::optional<std::uint32_t> frame_index;
     std::optional<std::uint32_t> maximum_extent;
@@ -58,17 +56,12 @@ struct EncodeOptions final {
     std::optional<AlphaContent> verified_alpha_content;
 };
 
-enum class RasterEncodeRoute : std::uint8_t {
-    materialized,
-    native,
-};
-
 // Canonicalizes codec options against the advertised encoder contract. This
 // is suitable for resource plans, transport messages, and cache keys as well
 // as the final encode call.
-[[nodiscard]] SNOW_IMAGE_API Result<EncodeOptions>
-normalize_encode_options(const EncoderInfo& encoder, const EncodeOptions& options);
-[[nodiscard]] SNOW_IMAGE_API Result<ChromaSubsampling>
+[[nodiscard]] Result<EncodeOptions> normalize_encode_options(const EncoderInfo& encoder,
+                                                             const EncodeOptions& options);
+[[nodiscard]] Result<ChromaSubsampling>
 resolve_jpeg_chroma_subsampling(const EncodeOptions& normalized_options, bool grayscale);
 
 enum class PixelRoundTrip : std::uint8_t { exact, codec_artifact };
@@ -106,9 +99,9 @@ struct EncodeResult final {
     EncodedArtifactReceipt receipt;
 };
 
-[[nodiscard]] SNOW_IMAGE_API std::string_view compression_backend_version(Format format) noexcept;
+[[nodiscard]] std::string_view compression_backend_version(Format format) noexcept;
 
-class SNOW_IMAGE_API PixelSink {
+class PixelSink {
   public:
     virtual ~PixelSink() = default;
     [[nodiscard]] virtual Result<void> begin(const DocumentInfo& document) = 0;

@@ -75,6 +75,32 @@ class SelectTest final : public QObject {
   Q_OBJECT
 
  private slots:
+  void normalizedSelectionOnlyPublishesValueChanges() {
+    AdSelect select;
+    select.setMode(AdSelect::Mode::Multiple);
+    select.setMaxCount(2);
+    select.setOptions(
+        {makeOption("a", "Alpha"), makeOption("b", "Beta"), makeOption("c", "Gamma")});
+    QSignalSpy first(&select, &AdSelect::currentValueChanged);
+    QSignalSpy all(&select, &AdSelect::currentValuesChanged);
+    select.setCurrentValues({QVariant(), " a ", "a", "b", "c"});
+    QCOMPARE(select.currentValues(), QVariantList({"a", "b"}));
+    QCOMPARE(first.count(), 1);
+    QCOMPARE(all.count(), 1);
+    select.setCurrentValues({"a", "b", "b"});
+    select.setOptions({makeOption("a", "Renamed"), makeOption("b", "Beta")});
+    QCOMPARE(select.currentItems().constFirst().label, QStringLiteral("Renamed"));
+    QCOMPARE(first.count(), 1);
+    QCOMPARE(all.count(), 1);
+    select.setCurrentValues({"a"});
+    QCOMPARE(first.count(), 1);
+    QCOMPARE(all.count(), 2);
+    select.setCurrentValues({});
+    QVERIFY(!select.currentValue().isValid());
+    QCOMPARE(first.count(), 2);
+    QCOMPARE(all.count(), 3);
+  }
+
   void optionReplacementReleasesOwnedModels() {
     for (const auto mode :
          {AdSelect::Mode::Single, AdSelect::Mode::Multiple, AdSelect::Mode::Tags}) {

@@ -67,15 +67,7 @@ struct InputStyleInput {
   QFont baseFont;
 };
 
-using TextControlMetrics = InputMetrics;
-using TextControlVisualStyle = InputVisualStyle;
-using TextControlStyleInput = InputStyleInput;
-
 InputVisualStyle resolveInputVisualStyle(const InputStyleInput& input,
                                          const adqt::theme::ResolvedTheme& resolvedTheme);
-InputVisualStyle resolveInputVisualStyle(const InputStyleInput& input);
-TextControlVisualStyle resolveTextControlVisualStyle(
-    const TextControlStyleInput& input, const adqt::theme::ResolvedTheme& resolvedTheme);
-TextControlVisualStyle resolveTextControlVisualStyle(const TextControlStyleInput& input);
 
 }  // namespace adqt::widgets::detail

@@ -35,7 +35,8 @@ void unpaddedButtonsSizeToText() {
     adqt::widgets::detail::ButtonStyleInput input;
     input.buttonStyle = buttonStyle;
     input.baseFont = button.font();
-    const auto style = adqt::widgets::detail::resolveButtonVisualStyle(input);
+    const auto style = adqt::widgets::detail::resolveButtonVisualStyle(
+        input, adqt::theme::makeResolvedTheme(adqt::theme::defaultThemeConfig()));
     const QFontMetrics metrics(style.metrics.font);
     button.setContentPaddingEnabled(false);
     require(button.sizeHint() == QSize(metrics.horizontalAdvance(button.text()), metrics.height()),

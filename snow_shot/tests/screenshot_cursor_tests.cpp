@@ -130,7 +130,8 @@ void scaledExportsPreserveCursorOcclusion() {
 }
 
 void rendererDetachesOnDestruction() {
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     {
         ScreenshotCanvasRenderer renderer(canvas);
         canvas.setCustomRenderer(&renderer);
@@ -146,7 +147,8 @@ void rendererDetachesOnDestruction() {
         requireCursor(canvas.customRenderer() == &replacement,
                       "old renderer destruction must preserve its replacement");
     }
-    auto destroyedCanvas = std::make_unique<SnowCanvasWidget>();
+    SnowCanvasRuntime destroyedCanvasRuntime;
+    auto destroyedCanvas = std::make_unique<SnowCanvasWidget>(destroyedCanvasRuntime);
     auto renderer = std::make_unique<ScreenshotCanvasRenderer>(*destroyedCanvas);
     destroyedCanvas->setCustomRenderer(renderer.get());
     destroyedCanvas.reset();

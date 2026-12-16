@@ -296,7 +296,7 @@ class SaveContent final : public ImageExportEditor {
             return;
         auto setError = [this](const QString& key, const QString& message) {
             for (auto* item : m_form->findChildren<AdFormItem*>()) {
-                if (item->fieldName() == key)
+                if (item->fieldKey() == key)
                     item->setErrorMessages(message.isEmpty() ? QStringList{}
                                                              : QStringList{message});
             }
@@ -309,7 +309,7 @@ class SaveContent final : public ImageExportEditor {
         setError(QStringLiteral("filename"), !badPath && error != imageError ? error : QString());
         const bool existingFile =
             !badPath && error == imageError && QFileInfo::exists(m_state.outputPath());
-        m_form->itemForName(QStringLiteral("filename"))
+        m_form->field(QStringLiteral("filename"))
             ->setWarningMessages(existingFile
                                      ? QStringList{tr("A file with this name already exists")}
                                      : QStringList{});
@@ -356,8 +356,8 @@ class SaveContent final : public ImageExportEditor {
             m_editor->setRejectText(tr("Cancel"));
             auto* form = qobject_cast<AdForm*>(m_editor->contentWidget());
             if (form) {
-                form->itemForName(QStringLiteral("name"))->setLabel(tr("Name"));
-                form->itemForName(QStringLiteral("path"))->setLabel(tr("Path"));
+                form->field(QStringLiteral("name"))->setLabel(tr("Name"));
+                form->field(QStringLiteral("path"))->setLabel(tr("Path"));
                 form->findChild<AdLineEdit*>(QStringLiteral("savePathNameInput"))
                     ->setAccessibleName(tr("Name"));
                 form->findChild<AdLineEdit*>(QStringLiteral("savePathValueInput"))
@@ -539,9 +539,9 @@ class SaveContent final : public ImageExportEditor {
         const QString pathError = path.isEmpty() || !QDir::isAbsolutePath(path)
                                       ? tr("Please enter an absolute directory path")
                                       : QString();
-        form->itemForName(QStringLiteral("name"))
+        form->field(QStringLiteral("name"))
             ->setErrorMessages(nameError.isEmpty() ? QStringList{} : QStringList{nameError});
-        form->itemForName(QStringLiteral("path"))
+        form->field(QStringLiteral("path"))
             ->setErrorMessages(pathError.isEmpty() ? QStringList{} : QStringList{pathError});
         return nameError.isEmpty() && pathError.isEmpty();
     }

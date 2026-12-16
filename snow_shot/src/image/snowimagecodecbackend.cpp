@@ -10,7 +10,6 @@
 #include <snow/image/service.h>
 #include <snow/image/processing.h>
 #include <snow/image/resource_estimate.h>
-#include <snow/image/resource_plan.h>
 
 #include <algorithm>
 #include <array>
@@ -387,24 +386,11 @@ snow::image::ColorEncoding srgbEncoding() {
 
 class CallbackRasterSource final : public snow::image::RasterSource {
   public:
-    CallbackRasterSource(const SnowShotImageCodecRgba8Source& source, snow::image::Format format)
-        : source_(source) {
-        descriptor_.format = format;
-        descriptor_.canvas_width = source.width;
-        descriptor_.canvas_height = source.height;
-        descriptor_.color = srgbEncoding();
-        snow::image::RasterFrameDescriptor frame;
-        frame.color = descriptor_.color;
-        frame.width = source.width;
-        frame.height = source.height;
-        frame.layout.color_model = snow::image::ColorModel::rgb;
-        frame.layout.alpha = snow::image::AlphaMode::straight;
-        frame.layout.planes.push_back({snow::image::PlaneSemantic::packed, source.width,
-                                       source.height, snow::image::kRgba8, 8});
-        descriptor_.frames.push_back(std::move(frame));
-    }
+    explicit CallbackRasterSource(const SnowShotImageCodecRgba8Source& source)
+        : source_(source),
+          descriptor_{source.width, source.height, snow::image::kRgba8, srgbEncoding()} {}
 
-    const snow::image::DocumentDescriptor& descriptor() const noexcept override {
+    const snow::image::RasterDescriptor& descriptor() const noexcept override {
         return descriptor_;
     }
 
@@ -412,8 +398,7 @@ class CallbackRasterSource final : public snow::image::RasterSource {
         return snow::image::RasterAccess::sequential_rows | snow::image::RasterAccess::random_rows;
     }
 
-    snow::image::Result<void> read_rows(std::uint32_t frameIndex, std::uint32_t planeIndex,
-                                        std::uint32_t firstRow, std::uint32_t rowCount,
+    snow::image::Result<void> read_rows(std::uint32_t firstRow, std::uint32_t rowCount,
                                         std::size_t destinationStride,
                                         std::span<std::byte> destination,
                                         std::stop_token stop) const override {
@@ -422,13 +407,9 @@ class CallbackRasterSource final : public snow::image::RasterSource {
                                  "Image encoding was cancelled.");
         }
         const std::uint64_t rowBytes = static_cast<std::uint64_t>(source_.width) * 4U;
-        const std::uint64_t required =
-            rowCount == 0
-                ? 0
-                : static_cast<std::uint64_t>(destinationStride) * (rowCount - 1U) + rowBytes;
-        if (frameIndex != 0 || planeIndex != 0 || rowCount == 0 || firstRow > source_.height ||
-            rowCount > source_.height - firstRow || destinationStride < rowBytes ||
-            required > destination.size()) {
+        if (rowCount == 0 || firstRow > source_.height || rowCount > source_.height - firstRow ||
+            rowBytes == 0 || destinationStride < rowBytes || rowBytes > destination.size() ||
+            rowCount - 1U > (destination.size() - rowBytes) / destinationStride) {
             return callbackError(snow::image::ErrorCode::invalid_argument,
                                  "The requested image row range is invalid.");
         }
@@ -448,7 +429,7 @@ class CallbackRasterSource final : public snow::image::RasterSource {
     }
 
     SnowShotImageCodecRgba8Source source_{};
-    snow::image::DocumentDescriptor descriptor_;
+    snow::image::RasterDescriptor descriptor_;
 };
 
 class CallbackByteSink final : public snow::image::ByteSink {
@@ -1164,8 +1145,8 @@ int32_t snow_shot_image_codec_encode_rgba8(const uint8_t* pixels, uint64_t pixel
         document.frames.push_back(std::move(frame));
 
         auto encoded = std::make_shared<std::vector<std::byte>>();
-        snow::image::Result<snow::image::EncodeResult> result = service().encode(
-            document, snow::image::memory_output(encoded, nameHint(options.format)), options);
+        snow::image::Result<snow::image::EncodeResult> result =
+            service().encode(document, snow::image::memory_output(encoded), options);
         if (!result) {
             setError(error, errorCapacity, result.error().message);
             return 0;
@@ -1202,11 +1183,10 @@ int32_t snow_shot_image_codec_encode_rgba8_stream(
         if (!optionsFromBridge(bridgeOptions, &options, error, errorCapacity)) {
             return 0;
         }
-        CallbackRasterSource raster(*source, options.format);
+        CallbackRasterSource raster(*source);
         auto outputSink = std::make_shared<CallbackByteSink>(*sink);
-        snow::image::Output output{std::move(outputSink), nameHint(options.format)};
         snow::image::Result<snow::image::EncodeResult> encodedResult =
-            service().encode(raster, output, options);
+            service().encode(raster, outputSink, options);
         if (!encodedResult) {
             setError(error, errorCapacity, encodedResult.error().message);
             return 0;
@@ -1249,7 +1229,6 @@ int32_t decodePacked8(const uint8_t* encoded, uint64_t encodedSize, uint32_t exp
         auto options = firstFrameOnly ? snow_shot::image_codec::imageImportOptions()
                                       : snow::image::DecodeOptions{};
         options.output_format = outputFormat;
-        options.raster_layout = snow::image::RasterLayoutPolicy::packed;
         if (maximumExtent != 0)
             options.maximum_extent = maximumExtent;
         if (preferredIconExtent != 0) {
@@ -1719,32 +1698,11 @@ int32_t snow_shot_image_codec_encode_resources(uint32_t width, uint32_t height,
         const auto* encoder = service().encoder_info(options.format);
         if (!encoder || !encoder->limits.supports_dimensions(width, height))
             return 0;
-        SnowShotImageCodecRgba8Source source{};
-        source.width = width;
-        source.height = height;
-        CallbackRasterSource raster(source, options.format);
-        snow::image::ResourcePlanRequest request;
-        request.source = request.output = raster.descriptor();
-        request.encode_options = options;
-        // Planning stays metadata-only on the GUI thread.
-        request.gpu_transform = false;
-        request.budgets.private_memory_bytes = std::numeric_limits<uint64_t>::max();
-        auto plan = snow::image::plan_resources(request);
-        if (!plan)
+        auto estimate = snow::image::estimate_rgba8_encode_resources(width, height, options);
+        if (!estimate)
             return 0;
-        for (const auto& phase : plan.value().phases) {
-            if (phase.phase != snow::image::ResourcePhase::encode)
-                continue;
-            const auto& footprint = phase.footprint;
-            // The PNG writer reads RGBA8 callbacks by row. The plan's mapped raster is
-            // staging for other callers and is absent from this encode.
-            const auto mappedBytes =
-                options.format == snow::image::Format::png ? uint64_t{0} : footprint.mapped_bytes;
-            if (footprint.private_memory_bytes > std::numeric_limits<uint64_t>::max() - mappedBytes)
-                return 0;
-            *working = footprint.private_memory_bytes + mappedBytes;
-            return 1;
-        }
+        *working = estimate.value();
+        return 1;
     } catch (...) {
     }
     return 0;
@@ -1794,8 +1752,7 @@ snow_shot_image_codec_prepare_resize(const SnowShotImageCodecRgba8Source* source
         options.maximum_threads = 1;
         ExportStop stop(source->context, source->is_cancelled);
         auto prepared = snow::image::prepare_resized_raster(
-            std::make_shared<CallbackRasterSource>(*source, snow::image::Format::unknown), options,
-            stop.token());
+            std::make_shared<CallbackRasterSource>(*source), options, stop.token());
         if (!prepared) {
             setError(error, capacity, prepared.error().message);
             return nullptr;
@@ -1824,9 +1781,8 @@ int32_t snow_shot_image_codec_resize_rows(const SnowShotImageCodecResizePlan* pl
             return 0;
         }
         ExportStop stop(plan->cancelContext, plan->cancelled);
-        auto result = plan->source->read_rows(0, 0, first, count, stride,
-                                              {reinterpret_cast<std::byte*>(destination), size},
-                                              stop.token());
+        auto result = plan->source->read_rows(
+            first, count, stride, {reinterpret_cast<std::byte*>(destination), size}, stop.token());
         if (!result) {
             setError(error, capacity, result.error().message);
             return 0;
@@ -1862,14 +1818,14 @@ int32_t snow_shot_image_codec_resize_rgba8(const SnowShotImageCodecRgba8Source* 
             setError(error, capacity, "Invalid export raster.");
             return 0;
         }
-        CallbackRasterSource raster(*source, snow::image::Format::unknown);
+        CallbackRasterSource raster(*source);
         snow::image::ResizeOptions options{outputWidth, outputHeight};
         options.method = snow::image::ResamplingMethod::linear;
         // CallbackRasterSource does not advertise concurrent reads. Keep the
         // explicit limit aligned with the engine's serialized path and admission.
         options.maximum_threads = 1;
         ExportStop stop(source->context, source->is_cancelled);
-        snow::image::MutablePlaneView output{
+        snow::image::MutableImageView output{
             outputWidth,
             outputHeight,
             snow::image::kRgba8,

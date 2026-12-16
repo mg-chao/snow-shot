@@ -658,10 +658,16 @@ void geometryAndTransparentCanvasFollowThePhysicalSelection() {
                 area.canvasGeometry() == expected.selectionRect.toAlignedRect(),
             "recording canvas should exactly cover the logical capture selection");
     require(area.canvas() != nullptr && !area.canvas()->clearBackgroundEnabled() &&
-                !area.canvas()->wheelZoomEnabled() && area.canvas()->canvasContentVisible(),
-            "recording canvas should render transparently without viewport wheel transforms");
+                area.canvas()->canvasContentVisible(),
+            "recording canvas should render transparently");
     require(!imageHasVisiblePixel(renderWidget(*area.canvas())),
             "an empty recording canvas should remain fully transparent");
+    const auto camera = area.canvas()->canvasToViewTransform();
+    QWheelEvent wheel(QPointF(20, 20), QPointF(20, 20), QPoint(), QPoint(0, 120), Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(area.canvas(), &wheel);
+    require(area.canvas()->canvasToViewTransform() == camera,
+            "wheel input must leave the recording canvas aligned with the capture area");
 }
 
 #ifdef Q_OS_WIN

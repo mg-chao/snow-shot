@@ -842,14 +842,7 @@ JxlColorEncoding structured_color(const ColorEncoding& source) {
 
 } // namespace
 
-CodecCapability JxlCodec::capabilities() const noexcept {
-    return CodecCapability::inspect | CodecCapability::decode | CodecCapability::encode |
-           CodecCapability::animation | CodecCapability::multiple_images |
-           CodecCapability::streaming_decode | CodecCapability::metadata_decode |
-           CodecCapability::hdr;
-}
-
-int JxlCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
+int JxlCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
     if (header.size() >= 2 && header[0] == std::byte{0xFF} && header[1] == std::byte{0x0A}) {
         return 100;
     }
@@ -861,7 +854,7 @@ int JxlCodec::probe(std::span<const std::byte> header, std::string_view name_hin
         std::equal(signature.begin(), signature.end(), header.begin())) {
         return 100;
     }
-    return format_from_extension(name_hint) == Format::jxl ? 10 : 0;
+    return hint == Format::jxl ? 10 : 0;
 }
 
 Result<DocumentInfo> JxlCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -1113,8 +1106,7 @@ Result<EncodedArtifactReceipt> JxlCodec::encode_to_sink(const Document& document
         const JxlEncoderStatus status = JxlEncoderProcessOutput(encoder.get(), &next, &available);
         const std::size_t produced = buffer.size() - available;
         if (produced != 0) {
-            Result<void> written =
-                output.sink->write(std::as_bytes(std::span(buffer.data(), produced)));
+            Result<void> written = output->write(std::as_bytes(std::span(buffer.data(), produced)));
             if (!written)
                 return written.error();
         }
@@ -1131,16 +1123,12 @@ Result<EncodedArtifactReceipt> JxlCodec::encode_raster_to_sink(const RasterSourc
                                                                const Output& output,
                                                                const EncodeOptions& options,
                                                                std::stop_token stop) const {
-    const DocumentDescriptor& descriptor = source.descriptor();
-    if (raster_encode_route(descriptor, options) != RasterEncodeRoute::native)
+    const RasterDescriptor& descriptor = source.descriptor();
+    if (!options.verified_alpha_content || descriptor.format != kRgba8)
         return Codec::encode_raster_to_sink(source, output, options, stop);
-    Result<void> descriptor_status = descriptor.validate();
-    if (!descriptor_status)
-        return descriptor_status.error();
 
-    const RasterFrameDescriptor& source_frame = descriptor.frames.front();
-    const std::size_t row_bytes = static_cast<std::size_t>(source_frame.width) * 4U;
-    if (source_frame.height > std::numeric_limits<std::size_t>::max() / row_bytes) {
+    const std::size_t row_bytes = static_cast<std::size_t>(descriptor.width) * 4U;
+    if (descriptor.height > std::numeric_limits<std::size_t>::max() / row_bytes) {
         return jxl_error(ErrorCode::limit_exceeded,
                          "JPEG XL raster input size overflows addressable memory.");
     }
@@ -1148,21 +1136,21 @@ Result<EncodedArtifactReceipt> JxlCodec::encode_raster_to_sink(const RasterSourc
         const bool opaque = options.verified_alpha_content == AlphaContent::opaque;
         const PixelFormat input_format = opaque ? kRgb8 : kRgba8;
         Result<MutableImage> allocated =
-            MutableImage::allocate(source_frame.width, source_frame.height, input_format);
+            MutableImage::allocate(descriptor.width, descriptor.height, input_format);
         if (!allocated)
             return allocated.error();
         MutableImage pixels = std::move(allocated).value();
         constexpr std::uint32_t kRowsPerRead = 64;
         snow::memory::PixelArray<std::byte> rgba_rows;
         if (opaque)
-            rgba_rows.resize(row_bytes * std::min(kRowsPerRead, source_frame.height));
-        for (std::uint32_t first = 0; first < source_frame.height; first += kRowsPerRead) {
+            rgba_rows.resize(row_bytes * std::min(kRowsPerRead, descriptor.height));
+        for (std::uint32_t first = 0; first < descriptor.height; first += kRowsPerRead) {
             if (stop.stop_requested())
                 return cancelled_status();
-            const std::uint32_t count = std::min(kRowsPerRead, source_frame.height - first);
+            const std::uint32_t count = std::min(kRowsPerRead, descriptor.height - first);
             const std::size_t offset = static_cast<std::size_t>(first) * pixels.row_stride();
             Result<void> read = source.read_rows(
-                0, 0, first, count, row_bytes,
+                first, count, row_bytes,
                 opaque
                     ? std::span(rgba_rows).first(static_cast<std::size_t>(count) * row_bytes)
                     : pixels.pixels().subspan(offset, static_cast<std::size_t>(count) * row_bytes),
@@ -1175,51 +1163,25 @@ Result<EncodedArtifactReceipt> JxlCodec::encode_raster_to_sink(const RasterSourc
                         rgba_rows.data() + static_cast<std::size_t>(row) * row_bytes;
                     std::byte* destination = pixels.pixels().data() + offset +
                                              static_cast<std::size_t>(row) * pixels.row_stride();
-                    for (std::uint32_t x = 0; x < source_frame.width; ++x)
+                    for (std::uint32_t x = 0; x < descriptor.width; ++x)
                         std::memcpy(destination + static_cast<std::size_t>(x) * 3U,
                                     input + static_cast<std::size_t>(x) * 4U, 3U);
                 }
             }
         }
         Document document;
-        document.format = descriptor.format;
-        document.canvas_width = descriptor.canvas_width;
-        document.canvas_height = descriptor.canvas_height;
-        document.loop_count = descriptor.loop_count;
+        document.format = format();
+        document.canvas_width = descriptor.width;
+        document.canvas_height = descriptor.height;
         document.metadata = descriptor.metadata;
         document.color = descriptor.color;
         Frame frame;
         frame.image = std::move(pixels).freeze();
-        frame.x = source_frame.x;
-        frame.y = source_frame.y;
-        frame.duration = source_frame.duration;
-        frame.blend = source_frame.blend;
-        frame.disposal = source_frame.disposal;
-        frame.metadata = source_frame.metadata;
-        frame.color = source_frame.color;
-        frame.cursor_hotspot = source_frame.cursor_hotspot;
         document.frames.push_back(std::move(frame));
         return encode_to_sink(document, output, options, stop);
     } catch (const std::bad_alloc&) {
         return jxl_error(ErrorCode::out_of_memory, "Could not allocate the JPEG XL input frame.");
     }
-}
-
-RasterEncodeRoute
-JxlCodec::raster_encode_route(const DocumentDescriptor& descriptor,
-                              const EncodeOptions& normalized_options) const noexcept {
-    if (!normalized_options.verified_alpha_content || descriptor.kind != DocumentKind::raster ||
-        descriptor.frames.size() != 1U)
-        return RasterEncodeRoute::materialized;
-    const RasterFrameDescriptor& frame = descriptor.frames.front();
-    if (frame.x != 0 || frame.y != 0 || frame.width != descriptor.canvas_width ||
-        frame.height != descriptor.canvas_height || frame.layout.planes.size() != 1U)
-        return RasterEncodeRoute::materialized;
-    const PlaneDescriptor& plane = frame.layout.planes.front();
-    return plane.semantic == PlaneSemantic::packed && plane.width == frame.width &&
-                   plane.height == frame.height && plane.format == kRgba8
-               ? RasterEncodeRoute::native
-               : RasterEncodeRoute::materialized;
 }
 
 } // namespace snow::image::internal

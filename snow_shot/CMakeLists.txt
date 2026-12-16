@@ -271,7 +271,6 @@ set(SNOW_SHOT_CAPTURE_CRATES_DIR
     "Path to the snow-crates workspace."
 )
 
-set(SNOW_DRAW_QT_BUILD_DEMO OFF CACHE BOOL "Build Snow Draw Qt demo." FORCE)
 if(NOT SNOW_SHOT_BUILD_TESTS)
     # Keep the production configuration free of test targets from the nested
     # draw engine project, including values left in an existing build cache.
@@ -434,8 +433,6 @@ set(SNOW_SHOT_SNOW_IMAGE_DIR
 )
 if(NOT TARGET snow_image::snow_image)
     set(SNOW_IMAGE_BUILD_TESTS OFF CACHE BOOL "Build snow_image tests." FORCE)
-    set(SNOW_IMAGE_BUILD_SHARED OFF CACHE BOOL "Build the shared snow_image library." FORCE)
-    set(SNOW_IMAGE_BUILD_STATIC ON CACHE BOOL "Build the static snow_image library." FORCE)
     set(SNOW_IMAGE_CODEC_PNG ON CACHE BOOL "Enable the libpng codec." FORCE)
     set(SNOW_IMAGE_CODEC_JPEG ON CACHE BOOL "Enable the libjpeg-turbo codec." FORCE)
     set(SNOW_IMAGE_CODEC_GIF ON CACHE BOOL "Enable the giflib codec." FORCE)
@@ -444,13 +441,6 @@ if(NOT TARGET snow_image::snow_image)
     set(SNOW_IMAGE_CODEC_WEBP ON CACHE BOOL "Enable WebP codecs." FORCE)
     set(SNOW_IMAGE_CODEC_TIFF ON CACHE BOOL "Enable TIFF codecs." FORCE)
     add_subdirectory("${SNOW_SHOT_SNOW_IMAGE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/snow_image")
-endif()
-if(NOT TARGET snow_image::snow_image_static)
-    message(FATAL_ERROR
-        "Snow Shot requires the snow_image static target for its isolated image codec backend.")
-endif()
-if(TARGET snow_image_static)
-    set_property(TARGET snow_image_static PROPERTY POSITION_INDEPENDENT_CODE ON)
 endif()
 
 set(SNOW_SHOT_IMAGE_CODEC_BACKEND_SOURCES
@@ -476,7 +466,7 @@ target_include_directories(snow_shot_image_codec_backend PUBLIC
 )
 target_link_libraries(snow_shot_image_codec_backend PRIVATE
     $<BUILD_INTERFACE:snow_pixel_buffer>
-    snow_image::snow_image_static
+    snow_image::snow_image
 )
 if(NOT SNOW_SHOT_IMAGE_CODEC_BACKEND_STATIC)
     # This backend is a DLL in the Debug/performance workspace builds and
@@ -8458,7 +8448,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     target_compile_definitions(snow_shot_animation_static_backend PUBLIC
         SNOW_SHOT_IMAGE_CODEC_BACKEND_STATIC=1)
     target_link_libraries(snow_shot_animation_static_backend PRIVATE
-        snow_pixel_buffer snow_image::snow_image_static)
+        snow_pixel_buffer snow_image::snow_image)
     target_compile_features(snow_shot_animation_static_backend PUBLIC cxx_std_20)
     set_target_properties(snow_shot_animation_static_backend PROPERTIES
         AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
@@ -13208,7 +13198,7 @@ if(APPLE AND SNOW_SHOT_BUILD_TESTS)
     target_include_directories(snow-shot-macos-screenshot-native-smoke PRIVATE include
         "${SNOW_SHOT_CAPTURE_CRATES_DIR}/crates/snow-capture-c/include")
     target_link_libraries(snow-shot-macos-screenshot-native-smoke PRIVATE Qt6::Widgets snow_capture_c snow_canvas_image
-        snow_image::snow_image_static
+        snow_image::snow_image
         "-framework AppKit" "-framework ApplicationServices")
     add_test(NAME snow-shot-macos-screenshot-native-smoke COMMAND snow-shot-macos-screenshot-native-smoke)
     set_tests_properties(snow-shot-macos-screenshot-native-smoke PROPERTIES LABELS "interactive;macos" SKIP_RETURN_CODE 77 TIMEOUT 60)

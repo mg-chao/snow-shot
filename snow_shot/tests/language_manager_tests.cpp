@@ -2,6 +2,7 @@
 #include "snow_shot/presentation/screenshotshortcuthints.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 
 #include "locale/locale.h"
@@ -129,7 +130,8 @@ int main(int argc, char** argv) {
                                             2) == QStringLiteral("2 pinned windows"),
             "source-language catalog compaction must preserve singular and plural forms");
 
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     selectSequenceNumber(canvas);
     const std::array englishToolTips{QStringLiteral("Decrease sequence number"),
                                      QStringLiteral("Increase sequence number"),

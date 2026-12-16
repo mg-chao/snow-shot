@@ -842,7 +842,7 @@ QModelIndex optionIndex(adqt::widgets::AdSelect* select, const QString& value) {
     auto* model = select->view()->model();
     for (int row = 0; row < model->rowCount(); ++row) {
         const QModelIndex index = model->index(row, 0);
-        if (index.data(select->valueRole()) == value) {
+        if (index.data(adqt::widgets::AdSelect::DefaultValueRole) == value) {
             return index;
         }
     }

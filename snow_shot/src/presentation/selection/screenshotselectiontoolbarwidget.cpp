@@ -735,8 +735,8 @@ bool ScreenshotSelectionToolbarWidget::eventFilter(QObject* watched, QEvent* eve
             keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter;
         if (confirmsOption && selectionInputEnabled() && m_selectionResizable &&
             m_aspectRatioSelect->currentValue() == QStringLiteral("free") &&
-            m_aspectRatioPopupView->currentIndex().data(m_aspectRatioSelect->valueRole()) ==
-                QStringLiteral("free")) {
+            m_aspectRatioPopupView->currentIndex().data(
+                adqt::widgets::AdSelect::DefaultValueRole) == QStringLiteral("free")) {
             // Explicit Free also clears a remembered preset when the active value is already Free.
             m_commands.setSelectionAspectRatioPresetFromToolbar(
                 ScreenshotSelectionAspectRatioPreset::Free);
@@ -1019,7 +1019,7 @@ void ScreenshotSelectionToolbarWidget::prepareAspectRatioPopupInput() {
         m_aspectRatioValueBeforePopupActivation = m_aspectRatioSelect->currentValue().toString();
     });
     connect(view, &QListView::clicked, this, [this](const QModelIndex& index) {
-        if (index.data(m_aspectRatioSelect->valueRole()) == QStringLiteral("free") &&
+        if (index.data(adqt::widgets::AdSelect::DefaultValueRole) == QStringLiteral("free") &&
             selectionInputEnabled() && m_selectionResizable &&
             m_aspectRatioValueBeforePopupActivation == QStringLiteral("free") &&
             m_aspectRatioSelect->currentValue() == QStringLiteral("free")) {

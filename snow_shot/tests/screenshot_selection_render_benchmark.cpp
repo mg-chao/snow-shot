@@ -1352,25 +1352,18 @@ int main(int argc, char** argv) {
                                                           QPointF(index & 1, (index >> 1) & 1),
                                                       Qt::transparent, monitorGuideLineColor);
              });
-    const auto prepareSnap = [](BenchmarkFixture& guideFixture) {
-        SnowCanvasSnapConfig config;
-        config.enabled = true;
-        if (!guideFixture.canvas->setCanvasSnapConfig(config)) {
-            throw std::runtime_error("unable to configure benchmark snap guides");
-        }
-    };
     const auto snapTargets = [&](int index) {
         const qreal offset = index & 1;
         return SnowCanvasSnapGuideTargets{{baseSelection.center().x() + offset, 240.0},
                                           {baseSelection.center().y() + offset, 180.0}};
     };
-    runGuide(QStringLiteral("snap-guide-targets-unchanged"), prepareSnap,
+    runGuide(QStringLiteral("snap-guide-targets-unchanged"), noPreparation,
              [&](BenchmarkFixture& guideFixture, int) {
                  if (!guideFixture.canvas->setCanvasSnapGuideTargets(snapTargets(0))) {
                      throw std::runtime_error("unable to apply unchanged benchmark snap targets");
                  }
              });
-    runGuide(QStringLiteral("snap-guide-targets-changed"), prepareSnap,
+    runGuide(QStringLiteral("snap-guide-targets-changed"), noPreparation,
              [&](BenchmarkFixture& guideFixture, int index) {
                  if (!guideFixture.canvas->setCanvasSnapGuideTargets(snapTargets(index))) {
                      throw std::runtime_error("unable to apply changed benchmark snap targets");

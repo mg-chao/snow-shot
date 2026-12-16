@@ -3,7 +3,7 @@
 
 #include "color_picker_style.h"
 #include "checkerboard.h"
-#include "combo_box.h"
+#include "select.h"
 #include "detail/color_picker_value_model.h"
 #include "detail/timing_hub.h"
 #include "interaction_overlay_manager.h"
@@ -44,7 +44,6 @@
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QStackedLayout>
-#include <QStandardItemModel>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -2526,9 +2525,9 @@ void AdColorPicker::setFormat(Format value) {
     QScopedValueRollback<bool> guard(syncingControls_, true);
     if (formatCombo_) {
       const QString currentFormat = formatName(format_);
-      if (formatCombo_->currentData().toString() != currentFormat) {
+      if (formatCombo_->currentValue().toString() != currentFormat) {
         QSignalBlocker blocker(formatCombo_);
-        formatCombo_->setCurrentData(currentFormat);
+        formatCombo_->setCurrentValue(currentFormat);
       }
     }
     updateFormatInputVisibility();
@@ -3813,7 +3812,7 @@ void AdColorPicker::ensureGradientUi() {
   gradientSlider_->setHandleEditingEnabled(true);
   gradientSlider_->setMinimumHandleCount(2);
   gradientSlider_->setHandleValues({0.0, 100.0});
-  AdSliderComponentTokens gradientTokens;
+  AdMultiSlider::ComponentTokens gradientTokens;
   gradientTokens.controlSize = currentMetrics.sliderControlSize;
   gradientTokens.railSize = currentMetrics.sliderHeight;
   gradientTokens.handleSize = currentMetrics.gradientHandleSize;
@@ -4090,7 +4089,7 @@ void AdColorPicker::ensureEditorUi() {
   hueSlider_->setSingleStep(1);
   hueSlider_->setSelectionHighlightVisible(false);
   hueSlider_->setTooltipEnabled(false);
-  AdSliderComponentTokens hueTokens;
+  AdMultiSlider::ComponentTokens hueTokens;
   hueTokens.controlSize = currentMetrics.sliderControlSize;
   hueTokens.railSize = currentMetrics.sliderHeight;
   hueTokens.handleSize = currentMetrics.sliderHandleSize;
@@ -4118,7 +4117,7 @@ void AdColorPicker::ensureEditorUi() {
   alphaSlider_->setSingleStep(1);
   alphaSlider_->setSelectionHighlightVisible(false);
   alphaSlider_->setTooltipEnabled(false);
-  AdSliderComponentTokens alphaTokens;
+  AdMultiSlider::ComponentTokens alphaTokens;
   alphaTokens.controlSize = currentMetrics.sliderControlSize;
   alphaTokens.railSize = currentMetrics.sliderHeight;
   alphaTokens.handleSize = currentMetrics.sliderHandleSize;
@@ -4165,35 +4164,25 @@ void AdColorPicker::ensureEditorUi() {
     formatRow->setContentsMargins(currentMetrics.sliderMarginMain, 0, 0, 0);
   }
   formatRow->setSpacing(0);
-  formatCombo_ = new AdComboBox(formatRowWidget);
+  formatCombo_ = new AdSelect(formatRowWidget);
   formatCombo_->setObjectName(QString::fromLatin1(kFormatSelectObjectName));
-  formatCombo_->setControlSize(AdComboBox::ControlSize::Small);
-  formatCombo_->setVariant(AdComboBox::Variant::Borderless);
-  formatCombo_->setSearchable(false);
+  formatCombo_->setControlSize(AdSelect::ControlSize::Small);
+  formatCombo_->setVariant(AdSelect::Variant::Borderless);
   formatCombo_->setAllowClear(false);
-  formatCombo_->setPlacement(AdComboBox::Placement::BottomRight);
-  formatCombo_->setPopupWidthMode(AdComboBox::PopupWidthMode::FixedWidth);
+  formatCombo_->setPlacement(AdSelect::Placement::BottomRight);
+  formatCombo_->setPopupMatchSelectWidth(false);
   formatCombo_->setPopupWidth(kFormatSelectPopupWidth);
   const adqt::theme::ResolvedTheme resolvedFormat =
       adqt::theme::ThemeManager::instance().resolve(formatCombo_, themeLogicalOwner());
   const auto& mapForFormat = resolvedFormat.values;
-  AdComboBox::ComponentTokens formatSelectTokens;
+  AdSelect::ComponentTokens formatSelectTokens;
   formatSelectTokens.metrics.horizontalPadding = 0;
   formatSelectTokens.metrics.borderWidth = 0;
   formatSelectTokens.metrics.iconSize = formatSelectIconSizeFromMap(mapForFormat);
   formatCombo_->setComponentTokens(formatSelectTokens);
-  auto* formatModel = new QStandardItemModel(formatCombo_);
-  for (const QPair<QString, QString>& item :
-       {QPair<QString, QString>{QStringLiteral("hex"), QStringLiteral("HEX")},
-        QPair<QString, QString>{QStringLiteral("hsb"), QStringLiteral("HSB")},
-        QPair<QString, QString>{QStringLiteral("rgb"), QStringLiteral("RGB")}}) {
-    auto* row = new QStandardItem(item.second);
-    row->setData(item.second, Qt::DisplayRole);
-    row->setData(item.first, AdComboBox::DefaultValueRole);
-    row->setData(item.second, AdComboBox::DefaultLabelRole);
-    formatModel->appendRow(row);
-  }
-  formatCombo_->setModel(formatModel);
+  formatCombo_->setOptions({{QStringLiteral("hex"), QStringLiteral("HEX")},
+                            {QStringLiteral("hsb"), QStringLiteral("HSB")},
+                            {QStringLiteral("rgb"), QStringLiteral("RGB")}});
   formatInputHost_ = new QWidget(formatRowWidget);
   formatInputHost_->setObjectName(QStringLiteral("ad-color-picker-format-input-host"));
   formatInputHost_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -4254,7 +4243,7 @@ void AdColorPicker::ensureEditorUi() {
   bindChannel(hueSlider_, LivePanelSyncSource::HueSlider);
   bindChannel(alphaSlider_, LivePanelSyncSource::AlphaSlider);
 
-  connect(formatCombo_, &AdComboBox::currentDataChanged, this, [this](const QVariant& value) {
+  connect(formatCombo_, &AdSelect::currentValueChanged, this, [this](const QVariant& value) {
     if (syncingControls_ || !formatCombo_) {
       return;
     }
@@ -4616,7 +4605,7 @@ void AdColorPicker::refreshStyle(bool preserveCurrentTriggerWidth) {
     QFont formatSelectFont = style.metrics.font;
     formatSelectFont.setPixelSize(formatSelectFontSize);
 
-    AdComboBox::ComponentTokens formatTokens = formatCombo_->componentTokens();
+    AdSelect::ComponentTokens formatTokens = formatCombo_->componentTokens();
     bool formatTokensChanged = false;
     const bool formatControlHeightSynced =
         formatTokens.metrics.controlHeight.has_value() &&
@@ -4648,7 +4637,7 @@ void AdColorPicker::refreshStyle(bool preserveCurrentTriggerWidth) {
     if (formatTokensChanged) {
       formatCombo_->setComponentTokens(formatTokens);
     }
-    formatCombo_->setControlSize(AdComboBox::ControlSize::Small);
+    formatCombo_->setControlSize(AdSelect::ControlSize::Small);
     formatCombo_->setVisible(!disabledFormat_);
     formatCombo_->setMinimumHeight(style.metrics.inputHeight);
     formatCombo_->setMaximumHeight(style.metrics.inputHeight);
@@ -4818,7 +4807,7 @@ void AdColorPicker::refreshStyle(bool preserveCurrentTriggerWidth) {
   updateGapWidget(sliderGap_, sliderSectionGap, sliderContainer_);
 
   auto buildCommonSliderTokens = [&style, &mapToken]() {
-    AdSliderComponentTokens tokens;
+    AdMultiSlider::ComponentTokens tokens;
     tokens.controlSize = style.metrics.sliderControlSize;
     tokens.railSize = style.metrics.sliderHeight;
     tokens.handleLineWidth = style.metrics.sliderHandleLineWidth;
@@ -4833,7 +4822,7 @@ void AdColorPicker::refreshStyle(bool preserveCurrentTriggerWidth) {
   };
 
   if (gradientSlider_) {
-    AdSliderComponentTokens tokens = buildCommonSliderTokens();
+    AdMultiSlider::ComponentTokens tokens = buildCommonSliderTokens();
     tokens.handleSize = style.metrics.gradientHandleSize;
     tokens.handleSizeHover = style.metrics.gradientHandleSizeHover;
     gradientSlider_->setComponentTokens(tokens);
@@ -4855,7 +4844,7 @@ void AdColorPicker::refreshStyle(bool preserveCurrentTriggerWidth) {
     alphaSection_->setVisible(!disabledAlpha_);
   }
   if (hueSlider_) {
-    AdSliderComponentTokens tokens = buildCommonSliderTokens();
+    AdMultiSlider::ComponentTokens tokens = buildCommonSliderTokens();
     tokens.handleSize = style.metrics.sliderHandleSize;
     tokens.handleSizeHover = style.metrics.sliderHandleSizeHover;
     hueSlider_->setComponentTokens(tokens);
@@ -4865,7 +4854,7 @@ void AdColorPicker::refreshStyle(bool preserveCurrentTriggerWidth) {
     hueSlider_->setEnabled(!disabled());
   }
   if (alphaSlider_) {
-    AdSliderComponentTokens tokens = buildCommonSliderTokens();
+    AdMultiSlider::ComponentTokens tokens = buildCommonSliderTokens();
     tokens.handleSize = style.metrics.sliderHandleSize;
     tokens.handleSizeHover = style.metrics.sliderHandleSizeHover;
     alphaSlider_->setComponentTokens(tokens);
@@ -5380,8 +5369,8 @@ void AdColorPicker::refreshPanelControlsFromState(bool minimal) {
   }
   if (formatCombo_) {
     const QString currentFormat = formatName(format_);
-    if (formatCombo_->currentData().toString() != currentFormat) {
-      formatCombo_->setCurrentData(currentFormat);
+    if (formatCombo_->currentValue().toString() != currentFormat) {
+      formatCombo_->setCurrentValue(currentFormat);
     }
     formatCombo_->setDisabled(disabledFormat_ || disabled());
     const bool nextVisible = !disabledFormat_;
@@ -5617,7 +5606,7 @@ void AdColorPicker::refreshChannelVisuals(LivePanelSyncSource source) {
       source != LivePanelSyncSource::AlphaSlider && source != LivePanelSyncSource::AlphaInput;
 
   if (hueSlider_ && refreshHue) {
-    AdSliderSemanticStyles hueStyles;
+    AdMultiSlider::SemanticStyles hueStyles;
     hueStyles.rail.brush = makeHueBrush();
     hueStyles.handle.borderColor = style.channelHandleBorder;
     int hue = editableColor.hsvHue();
@@ -5629,7 +5618,7 @@ void AdColorPicker::refreshChannelVisuals(LivePanelSyncSource source) {
   }
 
   if (alphaSlider_ && refreshAlpha) {
-    AdSliderSemanticStyles alphaStyles;
+    AdMultiSlider::SemanticStyles alphaStyles;
     alphaStyles.rail.brush =
         checkerboardBrush(kTransparencyCell, style.panelBackground, style.transparentCellB);
     alphaStyles.tracks.brush = makeAlphaBrush(editableColor);
@@ -5652,7 +5641,7 @@ void AdColorPicker::refreshChannelVisuals(LivePanelSyncSource source) {
       gradient.setColorAt(stopPos, stop.color);
     }
 
-    AdSliderSemanticStyles gradientStyles;
+    AdMultiSlider::SemanticStyles gradientStyles;
     gradientStyles.rail.brush = QBrush(gradient);
     gradientStyles.handle.borderColor = style.channelHandleBorder;
     gradientStyles.handle.backgroundColor = QColor(0, 0, 0, 0);

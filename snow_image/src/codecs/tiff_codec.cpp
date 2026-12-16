@@ -189,7 +189,7 @@ struct TiffSession final {
     std::unique_ptr<TIFF, TiffCloser> handle;
 };
 
-Result<std::unique_ptr<TiffSession>> open_tiff(const Input* input, const Output* output,
+Result<std::unique_ptr<TiffSession>> open_tiff(const Input* input, ByteSink* output,
                                                const DecodeLimits& limits, std::stop_token stop) {
     if (stop.stop_requested())
         return cancelled_status();
@@ -206,15 +206,15 @@ Result<std::unique_ptr<TiffSession>> open_tiff(const Input* input, const Output*
         session->io.source = input->source.get();
         session->io.size = size.value();
     } else {
-        if (!output || !output->sink)
+        if (!output)
             return tiff_error(ErrorCode::invalid_argument, "TIFF output has no byte sink.");
-        if (!output->sink->seekable())
+        if (!output->seekable())
             return tiff_error(ErrorCode::unsupported_feature,
                               "TIFF encoding requires a seekable output.");
-        auto origin = output->sink->position();
+        auto origin = output->position();
         if (!origin)
             return origin.error();
-        session->io.sink = output->sink.get();
+        session->io.sink = output;
         session->io.origin = origin.value();
     }
     if (limits.maximum_working_bytes < 2)
@@ -609,7 +609,7 @@ Result<void> write_pixels(const ImageView& view, const Metadata& metadata,
     if (raw_bytes > kClassicLimit || metadata_bytes > kClassicLimit ||
         raw_bytes + raw_bytes / 100U + metadata_bytes + (std::uint64_t{1} << 20U) > kClassicLimit)
         return tiff_error(ErrorCode::limit_exceeded, "TIFF output exceeds the classic TIFF limit.");
-    auto opened = open_tiff(nullptr, &output, DecodeLimits{}, stop);
+    auto opened = open_tiff(nullptr, output.get(), DecodeLimits{}, stop);
     if (!opened)
         return opened.error();
     auto& session = *opened.value();
@@ -666,17 +666,12 @@ Result<void> write_pixels(const ImageView& view, const Metadata& metadata,
         return session.io.error(ErrorCode::encode_failed, "Could not finalize TIFF output.");
     // Header/IFD backpatches may leave the cursor before the end. The common
     // encode wrapper reports artifact length from this final sink position.
-    return output.sink->seek(session.io.origin + session.io.size);
+    return output->seek(session.io.origin + session.io.size);
 }
 
 } // namespace
 
-CodecCapability TiffCodec::capabilities() const noexcept {
-    return CodecCapability::inspect | CodecCapability::decode | CodecCapability::encode |
-           CodecCapability::streaming_decode | CodecCapability::metadata_decode;
-}
-
-int TiffCodec::probe(std::span<const std::byte> header, std::string_view name_hint) const noexcept {
+int TiffCodec::probe(std::span<const std::byte> header, Format hint) const noexcept {
     if (header.size() >= 4) {
         const bool little = header[0] == std::byte{'I'} && header[1] == std::byte{'I'} &&
                             (header[2] == std::byte{42} || header[2] == std::byte{43}) &&
@@ -687,7 +682,7 @@ int TiffCodec::probe(std::span<const std::byte> header, std::string_view name_hi
         if (little || big)
             return 100;
     }
-    return format_from_extension(name_hint) == Format::tiff ? 10 : 0;
+    return hint == Format::tiff ? 10 : 0;
 }
 
 Result<DocumentInfo> TiffCodec::inspect(const Input& input, const DecodeOptions& options,
@@ -815,36 +810,24 @@ Result<EncodedArtifactReceipt> TiffCodec::encode_to_sink(const Document& documen
     return receipt_for_document(document, format());
 }
 
-RasterEncodeRoute TiffCodec::raster_encode_route(const DocumentDescriptor& descriptor,
-                                                 const EncodeOptions&) const noexcept {
-    if (descriptor.frames.empty())
-        return RasterEncodeRoute::materialized;
-    const auto& frame = descriptor.frames.front();
-    return frame.layout.planes.size() == 1 &&
-                   frame.layout.planes.front().semantic == PlaneSemantic::packed &&
-                   encoder_format(frame.layout.planes.front().format)
-               ? RasterEncodeRoute::native
-               : RasterEncodeRoute::materialized;
-}
-
 Result<EncodedArtifactReceipt> TiffCodec::encode_raster_to_sink(const RasterSource& source,
                                                                 const Output& output,
                                                                 const EncodeOptions& options,
                                                                 std::stop_token stop) const {
     const auto& descriptor = source.descriptor();
-    if (raster_encode_route(descriptor, options) != RasterEncodeRoute::native)
+    if (!encoder_format(descriptor.format))
         return Codec::encode_raster_to_sink(source, output, options, stop);
-    const auto& frame = descriptor.frames.front();
-    const auto& pixel_format = frame.layout.planes.front().format;
-    const auto row_bytes = static_cast<std::size_t>(frame.width) * pixel_format.channel_count();
+    const auto& pixel_format = descriptor.format;
+    const auto row_bytes =
+        static_cast<std::size_t>(descriptor.width) * pixel_format.channel_count();
     std::vector<std::byte> row;
-    const ImageView view{frame.width, frame.height, pixel_format, row_bytes, {}};
+    const ImageView view{descriptor.width, descriptor.height, pixel_format, row_bytes, {}};
     auto written = write_pixels(
         view, descriptor.metadata, descriptor.color, output, options,
         [&](std::uint32_t y) -> Result<std::span<const std::byte>> {
             if (row.empty())
                 row.resize(row_bytes);
-            auto read = source.read_rows(0, 0, y, 1, row_bytes, row, stop);
+            auto read = source.read_rows(y, 1, row_bytes, row, stop);
             if (!read)
                 return read.error();
             return std::span<const std::byte>(row);

@@ -53,9 +53,11 @@ void persistedAngleDefaultsAreIndependent() {
                 SnowCanvasStyleEditTarget::Selection}) &&
                 screenshotCanvasToolStyleDefaults().angle == initial.angle,
             "selected angle edits remember the same properties as creation edits");
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     applyScreenshotCanvasToolStyles(canvas, restored);
-    require(canvas.setCanvasTool(SnowCanvasTool::Angle) && canvas.canvasAngleStyle() == changed,
+    require(canvas.setCanvasTool(SnowCanvasTool::Angle) &&
+                canvas.canvasStyleToolbarState().angleStyle == changed,
             "new editors restore angle creation defaults");
 }
 

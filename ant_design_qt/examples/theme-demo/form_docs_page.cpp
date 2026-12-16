@@ -371,7 +371,6 @@ QWidget* FormDocsPage::buildDynamicValidationDemo() {
   auto* slug = makeLineEdit("Trimmed to lowercase", 320);
   auto* slugItem = form->addField("Slug", slug, "slug");
   slugItem->setInitialValue("new-user");
-  slugItem->setControlValueProperty("text");
   slugItem->setTooltipText("Uses item initialValue and a Qt value normalizer.");
   slugItem->setValueNormalizer([](const QVariant& value, const QVariant&, AdFormItem*) {
     return value.toString().trimmed().toLower();
@@ -472,7 +471,7 @@ QWidget* FormDocsPage::buildFieldPathDependencyDemo() {
     AdFormItem::ValidationResult result;
     const AdForm* formWidget = item ? item->formWidget() : nullptr;
     const QString password =
-        formWidget ? formWidget->fieldValue("account.password").toString() : QString();
+        formWidget ? formWidget->value("account.password").toString() : QString();
     if (!password.isEmpty() && value.toString() != password) {
       result.status = AdFormItem::ValidateStatus::Error;
       result.errors = {"The two passwords do not match."};

@@ -1,8 +1,6 @@
 #include "widgets/button.h"
 #include "widgets/checkbox.h"
-#include "widgets/combo_box.h"
 #include "widgets/modal.h"
-#include "widgets/multi_select.h"
 #include "widgets/popconfirm.h"
 #include "widgets/radio.h"
 #include "widgets/select.h"
@@ -463,8 +461,9 @@ void selectorTabNavigationVisitsEachFieldOnce() {
   auto* layout = new QVBoxLayout(&owner);
   AdLineEdit before;
   AdSelect select;
-  AdComboBox combo;
-  AdMultiSelect multiple;
+  AdSelect combo;
+  AdSelect multiple;
+  multiple.setMode(AdSelect::Mode::Multiple);
   AdLineEdit after;
   for (auto* control : QVector<QWidget*>{&before, &select, &combo, &multiple, &after}) {
     layout->addWidget(control);
@@ -477,7 +476,7 @@ void selectorTabNavigationVisitsEachFieldOnce() {
           "preparing a selector view under a hidden owner must keep its popup closed");
   for (const auto mode : {AdSelect::Mode::Single, AdSelect::Mode::Multiple, AdSelect::Mode::Tags}) {
     select.setMode(mode);
-    combo.setEditable(mode != AdSelect::Mode::Single);
+    combo.setSearchEnabled(mode != AdSelect::Mode::Single);
     settle();
     before.setFocus();
     for (auto* expected : QVector<QWidget*>{&select, &combo, &multiple, &after}) {

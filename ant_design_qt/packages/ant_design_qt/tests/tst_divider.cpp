@@ -125,7 +125,6 @@ void DividerTest::defaultsAndMetaProperties() {
   QCOMPARE(divider.dividerSize(), AdDivider::Size::Large);
   QCOMPARE(divider.titlePlacement(), AdDivider::TitlePlacement::Center);
   QCOMPARE(divider.variant(), AdDivider::Variant::Solid);
-  QVERIFY(!divider.dashed());
   QVERIFY(!divider.plain());
   QVERIFY(divider.text().isEmpty());
   QVERIFY(!divider.contentWidget());
@@ -136,7 +135,6 @@ void DividerTest::defaultsAndMetaProperties() {
   QVERIFY(accessible);
   QCOMPARE(accessible->role(), QAccessible::Separator);
   QVERIFY(divider.metaObject()->indexOfProperty("orientation") >= 0);
-  QVERIFY(divider.metaObject()->indexOfProperty("type") >= 0);
   QVERIFY(divider.metaObject()->indexOfProperty("orientationMargin") >= 0);
   QVERIFY(divider.metaObject()->indexOfProperty("dividerSize") >= 0);
   QVERIFY(divider.metaObject()->indexOfProperty("titlePlacement") >= 0);
@@ -147,34 +145,31 @@ void DividerTest::defaultsAndMetaProperties() {
 void DividerTest::propertyChangesAreObservable() {
   AdDivider divider;
   QSignalSpy orientationChanged(&divider, &AdDivider::orientationChanged);
-  QSignalSpy typeChanged(&divider, &AdDivider::typeChanged);
-  QSignalSpy verticalChanged(&divider, &AdDivider::verticalChanged);
   QSignalSpy orientationMarginChanged(&divider, &AdDivider::orientationMarginChanged);
   QSignalSpy sizeChanged(&divider, &AdDivider::sizeChanged);
   QSignalSpy titleChanged(&divider, &AdDivider::titlePlacementChanged);
   QSignalSpy variantChanged(&divider, &AdDivider::variantChanged);
-  QSignalSpy dashedChanged(&divider, &AdDivider::dashedChanged);
   QSignalSpy plainChanged(&divider, &AdDivider::plainChanged);
   QSignalSpy textChanged(&divider, &AdDivider::textChanged);
 
-  divider.setVertical(true);
+  divider.setOrientation(AdDivider::Orientation::Vertical);
   divider.setOrientationMargin(0.2);
   divider.setDividerSize(AdDivider::Size::Small);
   divider.setTitlePlacement(AdDivider::TitlePlacement::Start);
-  divider.setDashed(true);
+  divider.setVariant(AdDivider::Variant::Dashed);
   divider.setPlain(true);
   divider.setText(QStringLiteral("Section"));
+  divider.setOrientation(AdDivider::Orientation::Vertical);
+  divider.setVariant(AdDivider::Variant::Dashed);
 
   QCOMPARE(orientationChanged.count(), 1);
-  QCOMPARE(typeChanged.count(), 1);
-  QCOMPARE(verticalChanged.count(), 1);
   QCOMPARE(orientationMarginChanged.count(), 1);
-  QCOMPARE(divider.type(), AdDivider::Orientation::Vertical);
+  QCOMPARE(divider.orientation(), AdDivider::Orientation::Vertical);
+  QCOMPARE(divider.variant(), AdDivider::Variant::Dashed);
   QCOMPARE(divider.orientationMargin(), 0.2);
   QCOMPARE(sizeChanged.count(), 1);
   QCOMPARE(titleChanged.count(), 1);
   QCOMPARE(variantChanged.count(), 1);
-  QCOMPARE(dashedChanged.count(), 1);
   QCOMPARE(plainChanged.count(), 1);
   QCOMPARE(textChanged.count(), 1);
   QCOMPARE(divider.frameShape(), QFrame::VLine);
@@ -630,11 +625,11 @@ void DividerTest::visualStatesRender() {
   inlineLayout->setSpacing(0);
   inlineLayout->addWidget(new QLabel(QStringLiteral("Text")));
   auto* solidVertical = new AdDivider();
-  solidVertical->setVertical(true);
+  solidVertical->setOrientation(AdDivider::Orientation::Vertical);
   inlineLayout->addWidget(solidVertical);
   inlineLayout->addWidget(new QLabel(QStringLiteral("Link")));
   auto* dottedVertical = new AdDivider();
-  dottedVertical->setVertical(true);
+  dottedVertical->setOrientation(AdDivider::Orientation::Vertical);
   dottedVertical->setVariant(AdDivider::Variant::Dotted);
   inlineLayout->addWidget(dottedVertical);
   inlineLayout->addWidget(new QLabel(QStringLiteral("Another link")));

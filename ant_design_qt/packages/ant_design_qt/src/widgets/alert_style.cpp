@@ -34,9 +34,9 @@ QColor fallbackHoverBackground(const QColor& base) {
 
 AlertVisualStyle resolveAlertVisualStyle(const AlertStyleInput& input,
                                          const adqt::theme::ResolvedTheme& resolved) {
-  const adqt::theme::AdThemePalette& colors = resolved.theme.palette;
-  const adqt::theme::AdThemeMetrics& metrics = resolved.theme.metrics;
-  const adqt::theme::AdThemeMotion& motion = resolved.theme.motion;
+  const adqt::theme::ThemeColors& colors = resolved.values;
+  const adqt::theme::ThemeMetrics& metrics = resolved.values;
+  const adqt::theme::ThemeMotion& motion = resolved.values;
 
   AlertVisualStyle style;
   style.background = toColor(colors.colorInfoBg, QColor("#e6f4ff"));
@@ -161,12 +161,6 @@ AlertVisualStyle resolveAlertVisualStyle(const AlertStyleInput& input,
         style.closeButtonPressedBackground, resolved.values.backgroundOpacity);
   }
   return style;
-}
-
-AlertVisualStyle resolveAlertVisualStyle(const AlertStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveAlertVisualStyle(input, resolved);
 }
 
 }  // namespace adqt::widgets::detail

@@ -398,8 +398,8 @@ void borderTypeKeepsIndependentValues() {
     auto* form = content.findChild<adqt::widgets::AdForm*>(QStringLiteral("selectionResizeForm"));
     require(type && form && type->currentValue() == QStringLiteral("shadow"),
             "legacy modal defaults to Shadow");
-    auto* dx = form->itemForName(QStringLiteral("effectOffsetX"));
-    auto* dy = form->itemForName(QStringLiteral("effectOffsetY"));
+    auto* dx = form->field(QStringLiteral("effectOffsetX"));
+    auto* dy = form->field(QStringLiteral("effectOffsetY"));
     require(dx && dy && dx->label() == QStringLiteral("Shadow X-axis offset") &&
                 dy->label() == QStringLiteral("Shadow Y-axis offset"),
             "shadow offsets have axis-specific labels");

@@ -18,7 +18,6 @@
 #include "widgets/scroll_area.h"
 #include "widgets/color_picker.h"
 #include "widgets/select.h"
-#include "widgets/multi_select.h"
 #include "widgets/slider.h"
 #include <QListView>
 #include <QLineEdit>
@@ -1328,9 +1327,9 @@ void cursorScenarioSelection(const settings::SettingsRegistry& registry,
     const QString id = QStringLiteral("screenshot.capture-cursor");
     SettingsPageWidget page(registry, QStringLiteral("screenshots"), session);
     page.reveal({page.pageId(), QStringLiteral("screenshot-capture"), id});
-    auto* select = page.findChild<adqt::widgets::AdMultiSelect*>(
+    auto* select = page.findChild<adqt::widgets::AdSelect*>(
         settings::generatedObjectName(QStringLiteral("settings-control"), id));
-    require(select && select->selectedValues().isEmpty() &&
+    require(select && select->currentValues().isEmpty() &&
                 select->placeholder() == QStringLiteral("Select scenarios"),
             "cursor default must show an empty scenario dropdown");
     const auto options = select->options();
@@ -1350,7 +1349,7 @@ void cursorScenarioSelection(const settings::SettingsRegistry& registry,
             if (mask & (1 << i))
                 selected.append(ids[i]);
         }
-        select->setSelectedValues(selected);
+        select->setCurrentValues(selected);
         drainEvents();
         require(storage::ApplicationStorage::instance().configuration().value(QStringLiteral(
                     "screenshot/capture_cursor")) == QJsonArray::fromVariantList(selected),
@@ -1362,7 +1361,7 @@ void cursorScenarioSelection(const settings::SettingsRegistry& registry,
     require(session.reset(settings::SettingsSectionReset::ScreenshotCaptureBehavior),
             "reset cursor preferences");
     drainEvents();
-    require(select->selectedValues().isEmpty() &&
+    require(select->currentValues().isEmpty() &&
                 storage::ScreenshotSettings().cursorScenarios().isEmpty(),
             "capture content reset must clear all cursor defaults");
 }
@@ -1373,7 +1372,7 @@ void shutterSoundSelection(const settings::SettingsRegistry& registry,
     const QString key = QStringLiteral("screenshot/shutter_sound_notification");
     SettingsPageWidget page(registry, QStringLiteral("screenshots"), session);
     page.reveal({QStringLiteral("screenshots"), QStringLiteral("screenshot-settings"), id});
-    auto* select = page.findChild<adqt::widgets::AdMultiSelect*>(
+    auto* select = page.findChild<adqt::widgets::AdSelect*>(
         settings::generatedObjectName(QStringLiteral("settings-control"), id));
     const QString exportId = QStringLiteral("screenshot.play-shutter-sound-on-export");
     const QString exportKey = QStringLiteral("screenshot/play_shutter_sound_on_export");
@@ -1382,7 +1381,7 @@ void shutterSoundSelection(const settings::SettingsRegistry& registry,
     require(exportToggle && !exportToggle->isChecked(), "export shutter sound defaults off");
     const QString direct = QStringLiteral("direct_capture");
     const QString normal = QStringLiteral("normal_screenshot");
-    require(select && select->selectedValues() == QVariantList{direct},
+    require(select && select->currentValues() == QVariantList{direct},
             "only focused-window and current-display capture should default to audible");
     const auto options = select->options();
     require(options.size() == 2 && options[0].value == direct &&
@@ -1392,9 +1391,9 @@ void shutterSoundSelection(const settings::SettingsRegistry& registry,
             "the shutter sound menu must offer the two capture targets in order");
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
     const auto selectAndCheck = [&](const QVariantList& targets) {
-        select->setSelectedValues(targets);
+        select->setCurrentValues(targets);
         drainEvents();
-        require(select->selectedValues() == targets && !session.state(id).busy &&
+        require(select->currentValues() == targets && !session.state(id).busy &&
                     storage.configuration().value(key) == QJsonArray::fromVariantList(targets),
                 "the shutter sound editor must persist exactly the selected capture targets");
     };
@@ -1413,12 +1412,12 @@ void shutterSoundSelection(const settings::SettingsRegistry& registry,
             "the scenario selection and export toggle must survive reload");
     selectAndCheck({normal});
     require(session.reset(settings::SettingsSectionReset::ScreenshotCapture) &&
-                select->selectedValues() == QVariantList{normal} && exportToggle->isChecked(),
+                select->currentValues() == QVariantList{normal} && exportToggle->isChecked(),
             "resetting capture compatibility preserves the shutter sound settings");
     require(session.reset(settings::SettingsSectionReset::ScreenshotSettings),
             "reset screenshot interaction preferences");
     drainEvents();
-    require(select->selectedValues() == QVariantList{direct} && !exportToggle->isChecked(),
+    require(select->currentValues() == QVariantList{direct} && !exportToggle->isChecked(),
             "resetting screenshot interaction restores the default shutter sound settings");
 }
 
@@ -1434,15 +1433,16 @@ void multiSettingsSelectsSearch(const settings::SettingsRegistry& registry,
         page.show();
         page.reveal({field.pageId, field.sectionId, field.id});
         drainEvents();
-        auto* select = page.findChild<adqt::widgets::AdMultiSelect*>(
+        auto* select = page.findChild<adqt::widgets::AdSelect*>(
             settings::generatedObjectName(QStringLiteral("settings-control"), field.id));
         ++count;
-        require(select != nullptr && select->searchEnabled(),
+        require(select != nullptr && select->mode() == adqt::widgets::AdSelect::Mode::Multiple &&
+                    select->searchEnabled(),
                 "every settings multi-select supports input filtering");
-        const auto selected = select->selectedValues();
+        const auto selected = select->currentValues();
         if (field.id == QStringLiteral("screenshot.shutter-sound-notification")) {
-            select->setSelectedValues({});
-            require(select->selectedValues().isEmpty() &&
+            select->setCurrentValues({});
+            require(select->currentValues().isEmpty() &&
                         select->placeholder() == QStringLiteral("Select scenarios"),
                     "empty shutter sound selection displays its scenario placeholder");
             auto& languages = snow_shot::presentation::LanguageManager::instance();
@@ -1453,7 +1453,7 @@ void multiSettingsSelectsSearch(const settings::SettingsRegistry& registry,
             for (auto it = placeholders.cbegin(); it != placeholders.cend(); ++it) {
                 require(languages.setLanguage(it.key()), "load the scenario placeholder language");
                 drainEvents();
-                require(select->placeholder() == it.value() && select->selectedValues().isEmpty(),
+                require(select->placeholder() == it.value() && select->currentValues().isEmpty(),
                         "language changes update the placeholder while preserving empty selection");
             }
             require(languages.setLanguage(QStringLiteral("en_US")),
@@ -1461,11 +1461,11 @@ void multiSettingsSelectsSearch(const settings::SettingsRegistry& registry,
             drainEvents();
             require(select->placeholder() == QStringLiteral("Select scenarios"),
                     "restoring English updates the existing placeholder");
-            select->setSelectedValues(selected);
+            select->setCurrentValues(selected);
         }
         select->setSearchText(QStringLiteral("no-matching-setting-option-1937"));
         require(!hasSelectableOption(select->view()->model()) &&
-                    select->selectedValues() == selected,
+                    select->currentValues() == selected,
                 "multi-select filtering cannot alter the selection");
         select->setSearchText(QString());
         require(hasSelectableOption(select->view()->model()),
@@ -1527,18 +1527,18 @@ void fullscreenDisablingSettings(const settings::SettingsRegistry& registry,
                     QStringLiteral("game_windows"),
             "the game filter selector materializes and remains editable while suppression is off");
     using MultiSelectBinding = settings::SettingsMultiSelectBinding;
-    auto* scope = shortcuts.findChild<adqt::widgets::AdMultiSelect*>(
+    auto* scope = shortcuts.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("settings-control-global-hotkeys-disable-scope"));
     const QVariantList defaultScope{QStringLiteral("global_shortcuts")};
     const QVariantList bothScopes{QStringLiteral("global_shortcuts"),
                                   QStringLiteral("global_mouse")};
-    require(scope && scope->isEnabled() && scope->selectedValues() == defaultScope &&
+    require(scope && scope->isEnabled() && scope->currentValues() == defaultScope &&
                 scope->mapTo(&shortcuts, QPoint()).y() > filter->mapTo(&shortcuts, QPoint()).y(),
             "the scope appears below the window filter with shortcuts selected");
-    scope->setSelectedValues(bothScopes);
+    scope->setCurrentValues(bothScopes);
     require(session.multiSelectValue(MultiSelectBinding::FullscreenDisableScope) == bothScopes,
             "choosing both scopes in the control saves both selections");
-    scope->setSelectedValues({});
+    scope->setCurrentValues({});
     require(
         session.multiSelectValue(MultiSelectBinding::FullscreenDisableScope).isEmpty() &&
             session.applyMultiSelectValue(MultiSelectBinding::FullscreenDisableScope, bothScopes),
@@ -1563,7 +1563,7 @@ void fullscreenDisablingSettings(const settings::SettingsRegistry& registry,
     drainEvents();
     require(filter->currentValue() == QStringLiteral("game_windows") && filter->isEnabled(),
             "reset refreshes the selected game filter while leaving it editable");
-    require(scope->selectedValues() == defaultScope,
+    require(scope->currentValues() == defaultScope,
             "reset restores only the global shortcuts scope");
     auto& filterLanguage = snow_shot::presentation::LanguageManager::instance();
     for (const QString& locale :
@@ -1593,7 +1593,7 @@ void fullscreenDisablingSettings(const settings::SettingsRegistry& registry,
                         QCoreApplication::translate("SettingsCatalog", "Global shortcuts") &&
                     scopeOptions.at(1).label ==
                         QCoreApplication::translate("SettingsCatalog", "Global mouse") &&
-                    scope->selectedValues() == defaultScope,
+                    scope->currentValues() == defaultScope,
                 "language changes retranslate the scope without changing its selection");
     }
     require(filterLanguage.setLanguage(QStringLiteral("en_US")),
@@ -1610,24 +1610,23 @@ void silentExecutionSettings(const settings::SettingsRegistry& registry,
     page.reveal({page.pageId(), QStringLiteral("silent-execution"),
                  QStringLiteral("silent-execution.applies-to")});
     drainEvents();
-    auto* scenarios = page.findChild<adqt::widgets::AdMultiSelect*>(
+    auto* scenarios = page.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("settings-control-silent-execution-applies-to"));
     auto* minimalMode = page.findChild<adqt::widgets::AdSwitch*>(
         QStringLiteral("settings-control-silent-execution-minimal-mode"));
-    auto* exclusions = page.findChild<adqt::widgets::AdMultiSelect*>(
+    auto* exclusions = page.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("settings-control-silent-execution-excluded-actions"));
     require(scenarios && minimalMode && exclusions && scenarios->options().size() == 3 &&
-                exclusions->options().size() == 4 &&
-                scenarios->popupWidthMode() ==
-                    adqt::widgets::AdMultiSelect::PopupWidthMode::ContentWidth &&
+                exclusions->options().size() == 4 && !scenarios->popupMatchSelectWidth() &&
+                scenarios->popupWidth() == 0 &&
                 scenarios->placeholder() == QStringLiteral("Select scenarios") &&
-                scenarios->selectedValues().isEmpty() && exclusions->selectedValues().isEmpty() &&
+                scenarios->currentValues().isEmpty() && exclusions->currentValues().isEmpty() &&
                 minimalMode->isChecked() && minimalMode->accessibleName() == u"Minimal mode",
             "silent execution starts with empty selectors and Minimal mode on");
 
-    scenarios->setSelectedValues(
+    scenarios->setCurrentValues(
         {QStringLiteral("global_mouse"), QStringLiteral("auto_execute_after_text_recognition")});
-    exclusions->setSelectedValues(
+    exclusions->setCurrentValues(
         {QStringLiteral("copy_to_clipboard"), QStringLiteral("quick_save")});
     minimalMode->click();
     drainEvents();
@@ -1644,9 +1643,9 @@ void silentExecutionSettings(const settings::SettingsRegistry& registry,
         QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")), true,
         false);
     require(reloaded.value(QStringLiteral("silent_execution/applies_to")).toArray() ==
-                    QJsonArray::fromVariantList(scenarios->selectedValues()) &&
+                    QJsonArray::fromVariantList(scenarios->currentValues()) &&
                 reloaded.value(QStringLiteral("silent_execution/excluded_actions")).toArray() ==
-                    QJsonArray::fromVariantList(exclusions->selectedValues()) &&
+                    QJsonArray::fromVariantList(exclusions->currentValues()) &&
                 reloaded.value(QStringLiteral("silent_execution/minimal_mode")) ==
                     QJsonValue(false),
             "all preferences survive reloading the configuration");
@@ -1665,15 +1664,15 @@ void silentExecutionSettings(const settings::SettingsRegistry& registry,
                         QCoreApplication::translate("SettingsCatalog", "Quick save") &&
                     minimalMode->accessibleName() ==
                         QCoreApplication::translate("SettingsCatalog", "Minimal mode") &&
-                    !minimalMode->isChecked() && scenarios->selectedValues().size() == 2 &&
-                    exclusions->selectedValues().size() == 2,
+                    !minimalMode->isChecked() && scenarios->currentValues().size() == 2 &&
+                    exclusions->currentValues().size() == 2,
                 "controls retranslate in place and preserve selected IDs");
     }
     require(session.reset(settings::SettingsSectionReset::SilentExecution),
             "reset the silent execution section");
     drainEvents();
-    require(minimalMode->isChecked() && scenarios->selectedValues().isEmpty() &&
-                exclusions->selectedValues().isEmpty() && preferences.minimalMode() &&
+    require(minimalMode->isChecked() && scenarios->currentValues().isEmpty() &&
+                exclusions->currentValues().isEmpty() && preferences.minimalMode() &&
                 preferences.scenarios().isEmpty() && preferences.excludedActions().isEmpty(),
             "section reset enables Minimal mode and clears the scenarios and exclusions");
 }
@@ -1696,13 +1695,13 @@ void pinnedExportProcessingSettings(const settings::SettingsRegistry& registry,
     page.show();
     page.reveal({page.pageId(), QStringLiteral("pin-to-screen-settings"), id});
     drainEvents();
-    auto* select = page.findChild<adqt::widgets::AdMultiSelect*>(
+    auto* select = page.findChild<adqt::widgets::AdSelect*>(
         settings::generatedObjectName(QStringLiteral("settings-control"), id));
     const auto* autoResize = page.findChild<adqt::widgets::AdSwitch*>(
         QStringLiteral("settings-control-pin-to-screen-auto-resize-window"));
     require(select && select->isVisible() && autoResize &&
                 select->placeholder() == QStringLiteral("Image processing options") &&
-                select->selectedValues().isEmpty() &&
+                select->currentValues().isEmpty() &&
                 select->mapTo(&page, QPoint()).y() > autoResize->mapTo(&page, QPoint()).y(),
             "the empty multi-select appears below Auto resize window with its placeholder");
     const QStringList labels{QStringLiteral("Opacity"), QStringLiteral("Scale"),
@@ -1715,7 +1714,7 @@ void pinnedExportProcessingSettings(const settings::SettingsRegistry& registry,
         require(choices.at(i).label == labels.at(i) && choices.at(i).value == keys.at(i),
                 "each processing choice has the expected label and stable value");
     }
-    select->setSelectedValues({keys.at(0), keys.at(2)});
+    select->setCurrentValues({keys.at(0), keys.at(2)});
     require(preferences.ignoredExportImageProcessing() == QStringList{keys.at(0), keys.at(2)} &&
                 storage.flushNow().success,
             "choosing multiple options persists exactly those selections");
@@ -1725,7 +1724,7 @@ void pinnedExportProcessingSettings(const settings::SettingsRegistry& registry,
     require(reloaded.value(key).toArray() == QJsonArray{keys.at(0), keys.at(2)},
             "the selected options survive a settings reload");
     require(session.reset(settings::SettingsSectionReset::PinToScreenBehavior) &&
-                select->selectedValues().isEmpty() &&
+                select->currentValues().isEmpty() &&
                 preferences.ignoredExportImageProcessing().isEmpty(),
             "Interaction reset clears every export processing selection");
 }

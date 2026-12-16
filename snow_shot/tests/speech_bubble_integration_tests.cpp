@@ -54,7 +54,8 @@ void defaultsPersistIndependently() {
     require(restored.speechBubble == changed && restored.rectangle == initial.rectangle &&
                 restored.text == initial.text,
             "partial Speech Bubble edits preserve other appearance and Shape/Text defaults");
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     applyScreenshotCanvasToolStyles(canvas, restored);
     require(canvas.setCanvasTool(SnowCanvasTool::SpeechBubble) &&
                 canvas.canvasStyleToolbarState().source ==

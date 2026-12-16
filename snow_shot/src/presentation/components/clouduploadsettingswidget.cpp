@@ -11,7 +11,7 @@
 #include "widgets/modal.h"
 #include "widgets/input_number.h"
 #include "widgets/tag.h"
-#include "widgets/combo_box.h"
+#include "widgets/select.h"
 #include <QSignalBlocker>
 #include <QEvent>
 #include <QApplication>
@@ -100,7 +100,7 @@ CloudUploadSettingsWidget::CloudUploadSettingsWidget(settings::SettingsRuntimeSe
                          {}, options);
     m_default = defaultField.field;
     layout->addWidget(m_default->viewWidget());
-    connect(defaultField.editor, &AdComboBox::currentValueChanged, this,
+    connect(defaultField.editor, &AdSelect::currentValueChanged, this,
             [this](const QVariant& value) {
                 if (m_default->isSynchronizing())
                     return;

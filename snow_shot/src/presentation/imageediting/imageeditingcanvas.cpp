@@ -35,7 +35,6 @@ ImageEditingCanvas::ImageEditingCanvas(ImageEditingDocument& document, QWidget* 
     setClearBackgroundEnabled(false);
     setAttribute(Qt::WA_OpaquePaintEvent, false);
     setAutoFillBackground(false);
-    setWheelZoomEnabled(false);
     setMouseTracking(true);
     setMode(Mode::Pan);
     m_zoomReadout->setObjectName(QStringLiteral("imageEditingZoom"));

@@ -1,21 +1,12 @@
 #pragma once
 
-#include "snow/image/document.h"
-#include "snow/image/export.h"
 #include "snow/image/raster.h"
 
 #include <cstdint>
-#include <array>
-#include <limits>
 #include <memory>
-#include <optional>
 #include <stop_token>
 
 namespace snow::image {
-
-class PixelSink;
-
-enum class AnimationPolicy : std::uint8_t { first_frame, preserve };
 
 enum class ResamplingMethod : std::uint8_t {
     nearest,
@@ -39,69 +30,20 @@ struct ResizeOptions final {
     std::uint64_t maximum_worker_cache_bytes = kDefaultResizeWorkerCacheBytes;
 };
 
-// Resizes a single full-canvas packed raster directly into caller-owned storage. The source must
-// describe exactly one frame and one packed plane; destination dimensions must match options and
-// its format must match the source plane.
-SNOW_IMAGE_API Result<void> resize_raster_into(const RasterSource& source,
-                                               const ResizeOptions& options,
-                                               MutablePlaneView destination,
-                                               std::stop_token stop = {});
+// Resize into caller-owned storage with the source pixel format. Row padding
+// after the last row is optional.
+Result<void> resize_raster_into(const RasterSource& source, const ResizeOptions& options,
+                                MutableImageView destination, std::stop_token stop = {});
 
 // Prepares immutable full-image filter tables once. Reads produce only the requested output rows
 // with bounded scratch; coefficients and alpha/color math match resize_raster_into(). The source
-// must retain one full-canvas packed plane and support random rows.
-[[nodiscard]] SNOW_IMAGE_API Result<std::shared_ptr<const RasterSource>>
+// must support random row reads.
+[[nodiscard]] Result<std::shared_ptr<const RasterSource>>
 prepare_resized_raster(std::shared_ptr<const RasterSource> source, const ResizeOptions& options,
                        std::stop_token stop = {});
 
-struct PaletteOptions final {
-    std::uint16_t maximum_colors = 256;
-    float dithering = 1.0F;
-};
+[[nodiscard]] Result<AlphaContent> classify_alpha(ImageView image, std::stop_token stop = {});
 
-struct TransformOptions final {
-    std::optional<ResizeOptions> resize;
-    std::optional<PaletteOptions> palette;
-    AnimationPolicy animation_policy = AnimationPolicy::preserve;
-};
-
-SNOW_IMAGE_API Result<Document> transform(const Document& document, const TransformOptions& options,
-                                          std::stop_token stop = {});
-
-SNOW_IMAGE_API Result<void> transform_to_sink(const Document& document,
-                                              const TransformOptions& options, PixelSink& sink,
-                                              std::stop_token stop = {});
-
-SNOW_IMAGE_API Result<Document> flatten_animation(const Document& document,
-                                                  std::stop_token stop = {});
-
-[[nodiscard]] SNOW_IMAGE_API Result<AlphaContent> classify_alpha(ImageView image,
-                                                                 std::stop_token stop = {});
-
-[[nodiscard]] SNOW_IMAGE_API Result<AlphaContent> classify_alpha(const Image& image,
-                                                                 std::stop_token stop = {});
-
-SNOW_IMAGE_API Result<Document> composite_alpha(const Document& document, std::uint8_t red,
-                                                std::uint8_t green, std::uint8_t blue,
-                                                bool linear_rgb = true, std::stop_token stop = {});
-
-struct SdrConversionOptions final {
-    bool tone_map_hdr = true;
-    AlphaContent verified_alpha_content = AlphaContent::non_opaque;
-    std::optional<std::array<std::uint8_t, 3>> background;
-    PixelFormat output_format = kRgba8;
-};
-
-// Converts color, tone maps, and optionally composites in one pixel pass. The
-// alpha classification is trusted as pixel-verified and is never rescanned.
-SNOW_IMAGE_API Result<Document> convert_to_sdr_srgb(const Document& document,
-                                                    const SdrConversionOptions& options,
-                                                    std::stop_token stop = {});
-
-SNOW_IMAGE_API Result<Document>
-convert_to_sdr_srgb(const Document& document, bool tone_map_hdr = true, std::stop_token stop = {});
-
-SNOW_IMAGE_API Result<Document> convert_to_hdr_rec2020_pq16(const Document& document,
-                                                            std::stop_token stop = {});
+[[nodiscard]] Result<AlphaContent> classify_alpha(const Image& image, std::stop_token stop = {});
 
 } // namespace snow::image

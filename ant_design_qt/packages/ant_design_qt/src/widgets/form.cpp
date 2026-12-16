@@ -374,12 +374,12 @@ void focusControlWidget(QWidget* widget) {
   widget->setFocus(Qt::OtherFocusReason);
 }
 
-bool itemMatchesFieldName(const AdFormItem* item, const QString& fieldName) {
+bool itemMatchesFieldKey(const AdFormItem* item, const QString& fieldKey) {
   if (!item) {
     return false;
   }
-  return item->fieldName() == fieldName ||
-         detail::sameFieldPath(item->namePath(), detail::parseFieldPath(fieldName));
+  return item->fieldKey() == fieldKey ||
+         detail::sameFieldPath(item->fieldPath(), detail::parseFieldPath(fieldKey));
 }
 
 }  // namespace
@@ -572,15 +572,10 @@ void AdForm::setRequiredMessageTemplate(const QString& value) {
   emit requiredMessageTemplateChanged(requiredMessageTemplate_);
 }
 
-AdFormItem* AdForm::addItem(const QString& label, QWidget* controlWidget,
-                            const QString& fieldName) {
-  auto* item = new AdFormItem(label, controlWidget, fieldName, this);
+AdFormItem* AdForm::addField(const QString& label, QWidget* editor, const QString& fieldKey) {
+  auto* item = new AdFormItem(label, editor, fieldKey, this);
   addItem(item);
   return item;
-}
-
-AdFormItem* AdForm::addField(const QString& label, QWidget* editor, const QString& fieldKey) {
-  return addItem(label, editor, fieldKey);
 }
 
 void AdForm::addItem(AdFormItem* item) { insertItem(static_cast<int>(items_.size()), item); }
@@ -626,47 +621,31 @@ QVector<AdFormItem*> AdForm::items() const {
   return result;
 }
 
-AdFormItem* AdForm::itemForName(const QString& fieldName) const {
+AdFormItem* AdForm::field(const QString& fieldKey) const {
   for (const QPointer<AdFormItem>& item : items_) {
-    if (item && item->fieldName() == fieldName) {
+    if (item && item->fieldKey() == fieldKey) {
       return item;
     }
   }
   return nullptr;
 }
-
-AdFormItem* AdForm::itemForNamePath(const QStringList& namePath) const {
-  for (const QPointer<AdFormItem>& item : items_) {
-    if (item && detail::sameFieldPath(item->namePath(), namePath)) {
-      return item;
-    }
-  }
-  return nullptr;
-}
-
-AdFormItem* AdForm::field(const QString& fieldKey) const { return itemForName(fieldKey); }
 
 AdFormItem* AdForm::fieldAtPath(const QStringList& fieldPath) const {
-  return itemForNamePath(fieldPath);
-}
-
-QStringList AdForm::fieldKeys() const {
-  QStringList result;
   for (const QPointer<AdFormItem>& item : items_) {
-    if (item && !item->fieldKey().isEmpty()) {
-      result.append(item->fieldKey());
+    if (item && detail::sameFieldPath(item->fieldPath(), fieldPath)) {
+      return item;
     }
   }
-  return result;
+  return nullptr;
 }
 
 QVariantMap AdForm::values() const {
   QVariant root = QVariantMap();
   for (const QPointer<AdFormItem>& item : items_) {
-    if (!item || item->fieldName().isEmpty()) {
+    if (!item || item->fieldKey().isEmpty()) {
       continue;
     }
-    const QStringList path = item->namePath();
+    const QStringList path = item->fieldPath();
     if (path.isEmpty()) {
       continue;
     }
@@ -675,15 +654,13 @@ QVariantMap AdForm::values() const {
   return root.toMap();
 }
 
-QVariantMap AdForm::fieldValues() const { return values(); }
-
 QVariantMap AdForm::flatValues() const {
   QVariantMap result;
   for (const QPointer<AdFormItem>& item : items_) {
-    if (!item || item->fieldName().isEmpty()) {
+    if (!item || item->fieldKey().isEmpty()) {
       continue;
     }
-    result.insert(item->fieldName(), item->value());
+    result.insert(item->fieldKey(), item->value());
   }
   return result;
 }
@@ -692,14 +669,14 @@ void AdForm::setValues(const QVariantMap& values) {
   const QVariant root(values);
   const QVariantMap& flat = values;
   for (const QPointer<AdFormItem>& item : items_) {
-    if (!item || item->fieldName().isEmpty()) {
+    if (!item || item->fieldKey().isEmpty()) {
       continue;
     }
 
     bool found = false;
-    QVariant next = detail::valueAtFieldPath(root, item->namePath(), &found);
-    if (!found && flat.contains(item->fieldName())) {
-      next = flat.value(item->fieldName());
+    QVariant next = detail::valueAtFieldPath(root, item->fieldPath(), &found);
+    if (!found && flat.contains(item->fieldKey())) {
+      next = flat.value(item->fieldKey());
       found = true;
     }
     if (found) {
@@ -708,65 +685,51 @@ void AdForm::setValues(const QVariantMap& values) {
   }
 }
 
-void AdForm::setFieldValues(const QVariantMap& values) { setValues(values); }
-
-QVariant AdForm::value(const QString& fieldName) const {
-  if (AdFormItem* item = itemForName(fieldName)) {
+QVariant AdForm::value(const QString& fieldKey) const {
+  if (AdFormItem* item = field(fieldKey)) {
     return item->value();
   }
   bool found = false;
   const QVariant next =
-      detail::valueAtFieldPath(QVariant(values()), detail::parseFieldPath(fieldName), &found);
+      detail::valueAtFieldPath(QVariant(values()), detail::parseFieldPath(fieldKey), &found);
   return found ? next : QVariant();
 }
 
-QVariant AdForm::value(const QStringList& namePath) const {
-  if (AdFormItem* item = itemForNamePath(namePath)) {
+QVariant AdForm::value(const QStringList& fieldPath) const {
+  if (AdFormItem* item = fieldAtPath(fieldPath)) {
     return item->value();
   }
   bool found = false;
-  const QVariant next = detail::valueAtFieldPath(QVariant(values()), namePath, &found);
+  const QVariant next = detail::valueAtFieldPath(QVariant(values()), fieldPath, &found);
   return found ? next : QVariant();
 }
 
-QVariant AdForm::fieldValue(const QString& fieldKey) const { return value(fieldKey); }
-
-QVariant AdForm::fieldValue(const QStringList& fieldPath) const { return value(fieldPath); }
-
-void AdForm::setValue(const QString& fieldName, const QVariant& value) {
-  if (AdFormItem* item = itemForName(fieldName)) {
+void AdForm::setValue(const QString& fieldKey, const QVariant& value) {
+  if (AdFormItem* item = field(fieldKey)) {
     item->setValue(value);
     return;
   }
-  setValue(detail::parseFieldPath(fieldName), value);
+  setValue(detail::parseFieldPath(fieldKey), value);
 }
 
-void AdForm::setValue(const QStringList& namePath, const QVariant& value) {
-  if (AdFormItem* item = itemForNamePath(namePath)) {
+void AdForm::setValue(const QStringList& fieldPath, const QVariant& value) {
+  if (AdFormItem* item = fieldAtPath(fieldPath)) {
     item->setValue(value);
   }
-}
-
-void AdForm::setFieldValue(const QString& fieldKey, const QVariant& value) {
-  setValue(fieldKey, value);
-}
-
-void AdForm::setFieldValue(const QStringList& fieldPath, const QVariant& value) {
-  setValue(fieldPath, value);
 }
 
 bool AdForm::validate() { return validateFields().isEmpty(); }
 
-QVector<AdFormItem*> AdForm::validateFields(const QStringList& fieldNames) {
+QVector<AdFormItem*> AdForm::validateFields(const QStringList& fieldKeys) {
   QVector<AdFormItem*> invalid;
   for (const QPointer<AdFormItem>& item : items_) {
     if (!item) {
       continue;
     }
 
-    bool include = fieldNames.isEmpty();
-    for (const QString& fieldName : fieldNames) {
-      if (itemMatchesFieldName(item, fieldName)) {
+    bool include = fieldKeys.isEmpty();
+    for (const QString& fieldKey : fieldKeys) {
+      if (itemMatchesFieldKey(item, fieldKey)) {
         include = true;
         break;
       }
@@ -783,17 +746,17 @@ QVector<AdFormItem*> AdForm::validateFields(const QStringList& fieldNames) {
   return invalid;
 }
 
-bool AdForm::validateField(const QString& fieldName) {
-  if (AdFormItem* item = itemForName(fieldName)) {
+bool AdForm::validateField(const QString& fieldKey) {
+  if (AdFormItem* item = field(fieldKey)) {
     const bool valid = item->validate();
     emit validationFinished(valid);
     return valid;
   }
-  return validateField(detail::parseFieldPath(fieldName));
+  return validateField(detail::parseFieldPath(fieldKey));
 }
 
-bool AdForm::validateField(const QStringList& namePath) {
-  AdFormItem* item = itemForNamePath(namePath);
+bool AdForm::validateField(const QStringList& fieldPath) {
+  AdFormItem* item = fieldAtPath(fieldPath);
   const bool valid = !item || item->validate();
   emit validationFinished(valid);
   return valid;
@@ -819,15 +782,15 @@ void AdForm::resetValidation() {
 
 void AdForm::resetFields() { resetFields(QStringList()); }
 
-void AdForm::resetFields(const QStringList& fieldNames) {
+void AdForm::resetFields(const QStringList& fieldKeys) {
   for (const QPointer<AdFormItem>& item : items_) {
     if (!item) {
       continue;
     }
 
-    bool include = fieldNames.isEmpty();
-    for (const QString& fieldName : fieldNames) {
-      if (itemMatchesFieldName(item, fieldName)) {
+    bool include = fieldKeys.isEmpty();
+    for (const QString& fieldKey : fieldKeys) {
+      if (itemMatchesFieldKey(item, fieldKey)) {
         include = true;
         break;
       }
@@ -838,36 +801,36 @@ void AdForm::resetFields(const QStringList& fieldNames) {
   }
 }
 
-void AdForm::resetField(const QString& fieldName) {
-  if (AdFormItem* item = itemForName(fieldName)) {
+void AdForm::resetField(const QString& fieldKey) {
+  if (AdFormItem* item = field(fieldKey)) {
     resetItemToInitial(item);
     return;
   }
-  resetField(detail::parseFieldPath(fieldName));
+  resetField(detail::parseFieldPath(fieldKey));
 }
 
-void AdForm::resetField(const QStringList& namePath) {
-  if (AdFormItem* item = itemForNamePath(namePath)) {
+void AdForm::resetField(const QStringList& fieldPath) {
+  if (AdFormItem* item = fieldAtPath(fieldPath)) {
     resetItemToInitial(item);
   }
 }
 
-bool AdForm::isFieldTouched(const QString& fieldName) const {
-  if (AdFormItem* item = itemForName(fieldName)) {
+bool AdForm::isFieldTouched(const QString& fieldKey) const {
+  if (AdFormItem* item = field(fieldKey)) {
     return item->isTouched();
   }
-  return isFieldTouched(detail::parseFieldPath(fieldName));
+  return isFieldTouched(detail::parseFieldPath(fieldKey));
 }
 
-bool AdForm::isFieldTouched(const QStringList& namePath) const {
-  AdFormItem* item = itemForNamePath(namePath);
+bool AdForm::isFieldTouched(const QStringList& fieldPath) const {
+  AdFormItem* item = fieldAtPath(fieldPath);
   return item && item->isTouched();
 }
 
 bool AdForm::isFieldsTouched(bool allTouched) const {
   bool sawField = false;
   for (const QPointer<AdFormItem>& item : items_) {
-    if (!item || item->fieldName().isEmpty()) {
+    if (!item || item->fieldKey().isEmpty()) {
       continue;
     }
     sawField = true;
@@ -881,15 +844,15 @@ bool AdForm::isFieldsTouched(bool allTouched) const {
   return allTouched ? sawField : false;
 }
 
-bool AdForm::isFieldDirty(const QString& fieldName) const {
-  if (AdFormItem* item = itemForName(fieldName)) {
+bool AdForm::isFieldDirty(const QString& fieldKey) const {
+  if (AdFormItem* item = field(fieldKey)) {
     return item->isDirty();
   }
-  return isFieldDirty(detail::parseFieldPath(fieldName));
+  return isFieldDirty(detail::parseFieldPath(fieldKey));
 }
 
-bool AdForm::isFieldDirty(const QStringList& namePath) const {
-  AdFormItem* item = itemForNamePath(namePath);
+bool AdForm::isFieldDirty(const QStringList& fieldPath) const {
+  AdFormItem* item = fieldAtPath(fieldPath);
   return item && item->isDirty();
 }
 
@@ -901,22 +864,22 @@ bool AdForm::submit() {
     emit submitSucceeded(values());
   } else {
     if (scrollToFirstError_ && !invalidItems.isEmpty()) {
-      scrollToField(invalidItems.first()->namePath(), true);
+      scrollToField(invalidItems.first()->fieldPath(), true);
     }
     emit submitFailed(invalidItems);
   }
   return valid;
 }
 
-bool AdForm::scrollToField(const QString& fieldName, bool focusControl) {
-  if (AdFormItem* item = itemForName(fieldName)) {
-    return scrollToField(item->namePath(), focusControl);
+bool AdForm::scrollToField(const QString& fieldKey, bool focusControl) {
+  if (AdFormItem* item = field(fieldKey)) {
+    return scrollToField(item->fieldPath(), focusControl);
   }
-  return scrollToField(detail::parseFieldPath(fieldName), focusControl);
+  return scrollToField(detail::parseFieldPath(fieldKey), focusControl);
 }
 
-bool AdForm::scrollToField(const QStringList& namePath, bool focusControl) {
-  AdFormItem* item = itemForNamePath(namePath);
+bool AdForm::scrollToField(const QStringList& fieldPath, bool focusControl) {
+  AdFormItem* item = fieldAtPath(fieldPath);
   if (!item) {
     return false;
   }
@@ -1047,9 +1010,8 @@ void AdForm::itemValueChanged(AdFormItem* item) {
   QVariant initialValue;
   const bool hasInitialValue = initialValueForItem(item, &initialValue);
   item->setMetaState(true, !hasInitialValue || currentValue != initialValue);
-  emit fieldValueChanged(item->fieldName(), currentValue);
-  emit fieldChanged(item->fieldKey(), currentValue);
-  const QStringList path = item->namePath();
+  emit fieldValueChanged(item->fieldKey(), currentValue);
+  const QStringList path = item->fieldPath();
   emit fieldPathValueChanged(path, currentValue);
   if (isSignalConnected(QMetaMethod::fromSignal(&AdForm::valuesChanged))) {
     QVariant changedRoot = QVariantMap();
@@ -1065,7 +1027,7 @@ void AdForm::revalidateDependents(AdFormItem* sourceItem) {
   if (!sourceItem) {
     return;
   }
-  const QStringList sourcePath = sourceItem->namePath();
+  const QStringList sourcePath = sourceItem->fieldPath();
   if (sourcePath.isEmpty()) {
     return;
   }
@@ -1080,14 +1042,14 @@ void AdForm::revalidateDependents(AdFormItem* sourceItem) {
 }
 
 bool AdForm::initialValueForItem(AdFormItem* item, QVariant* valueOut) const {
-  if (!item || item->fieldName().isEmpty()) {
+  if (!item || item->fieldKey().isEmpty()) {
     return false;
   }
   const QVariant root(initialValues_);
   bool found = false;
-  QVariant value = detail::valueAtFieldPath(root, item->namePath(), &found);
-  if (!found && initialValues_.contains(item->fieldName())) {
-    value = initialValues_.value(item->fieldName());
+  QVariant value = detail::valueAtFieldPath(root, item->fieldPath(), &found);
+  if (!found && initialValues_.contains(item->fieldKey())) {
+    value = initialValues_.value(item->fieldKey());
     found = true;
   }
   if (!found && item->hasInitialValue()) {
@@ -1126,11 +1088,11 @@ AdFormItem::AdFormItem(QWidget* parent) : QWidget(parent) {
           [this]() { refresh(); });
 }
 
-AdFormItem::AdFormItem(const QString& label, QWidget* controlWidget, const QString& fieldName,
+AdFormItem::AdFormItem(const QString& label, QWidget* controlWidget, const QString& fieldKey,
                        QWidget* parent)
     : AdFormItem(parent) {
   label_ = label;
-  fieldName_ = fieldName;
+  fieldKey_ = fieldKey;
   setControlWidget(controlWidget);
 }
 
@@ -1177,47 +1139,26 @@ void AdFormItem::setLabelAccessoryWidget(QWidget* widget) {
   emit labelAccessoryWidgetChanged(widget);
 }
 
-QString AdFormItem::fieldKey() const { return fieldName_; }
+QString AdFormItem::fieldKey() const { return fieldKey_; }
 
-void AdFormItem::setFieldKey(const QString& value) { setFieldName(value); }
-
-QString AdFormItem::fieldName() const { return fieldName_; }
-
-void AdFormItem::setFieldName(const QString& value) {
-  if (fieldName_ == value) {
+void AdFormItem::setFieldKey(const QString& value) {
+  if (fieldKey_ == value) {
     return;
   }
-  const QStringList previousPath = namePath();
-  fieldName_ = value;
-  emit fieldKeyChanged(fieldName_);
-  emit fieldNameChanged(fieldName_);
-  if (!detail::sameFieldPath(previousPath, namePath())) {
-    emit fieldPathChanged(namePath());
-    emit namePathChanged(namePath());
+  const QStringList previousPath = fieldPath();
+  fieldKey_ = value;
+  emit fieldKeyChanged(fieldKey_);
+  const QStringList path = fieldPath();
+  if (!detail::sameFieldPath(previousPath, path)) {
+    emit fieldPathChanged(path);
   }
   refreshAccessibility();
 }
 
-QStringList AdFormItem::fieldPath() const { return namePath(); }
+QStringList AdFormItem::fieldPath() const { return detail::parseFieldPath(fieldKey_); }
 
-void AdFormItem::setFieldPath(const QStringList& value) { setNamePath(value); }
-
-QStringList AdFormItem::namePath() const { return detail::parseFieldPath(fieldName_); }
-
-void AdFormItem::setNamePath(const QStringList& value) {
-  const QString normalized = detail::joinFieldPath(value);
-  if (fieldName_ == normalized) {
-    return;
-  }
-  const QStringList previousPath = namePath();
-  fieldName_ = normalized;
-  emit fieldKeyChanged(fieldName_);
-  emit fieldNameChanged(fieldName_);
-  if (!detail::sameFieldPath(previousPath, namePath())) {
-    emit fieldPathChanged(namePath());
-    emit namePathChanged(namePath());
-  }
-  refreshAccessibility();
+void AdFormItem::setFieldPath(const QStringList& value) {
+  setFieldKey(detail::joinFieldPath(value));
 }
 
 QStringList AdFormItem::dependencies() const { return dependencies_; }
@@ -1364,22 +1305,6 @@ void AdFormItem::clearInitialValue() {
   initialValue_ = QVariant();
   emit initialValueChanged(initialValue_);
 }
-
-QString AdFormItem::valuePropertyName() const { return valuePropertyName_; }
-
-void AdFormItem::setValuePropertyName(const QString& value) {
-  const QString normalized = value.trimmed().isEmpty() ? QStringLiteral("value") : value.trimmed();
-  if (valuePropertyName_ == normalized) {
-    return;
-  }
-  valuePropertyName_ = normalized;
-  emit valuePropertyNameChanged(valuePropertyName_);
-  emit controlValuePropertyChanged(valuePropertyName_);
-}
-
-QString AdFormItem::controlValueProperty() const { return valuePropertyName_; }
-
-void AdFormItem::setControlValueProperty(const QString& value) { setValuePropertyName(value); }
 
 bool AdFormItem::isTouched() const { return touched_; }
 
@@ -1630,7 +1555,7 @@ bool AdFormItem::validate() {
 
   if (required_ && isEmptyValue(currentValue)) {
     result.status = ValidateStatus::Error;
-    const QString labelText = label_.trimmed().isEmpty() ? fieldName_ : label_;
+    const QString labelText = label_.trimmed().isEmpty() ? fieldKey_ : label_;
     const QString displayName = labelText.isEmpty() ? tr("This field") : labelText;
     QString message = requiredMessage_;
     if (message.isEmpty() && form_ && !form_->requiredMessageTemplate().isEmpty()) {
@@ -2323,7 +2248,7 @@ void AdFormItem::refreshAccessibility() {
     return;
   }
 
-  const QString accessibleName = label_.trimmed().isEmpty() ? fieldName_ : label_;
+  const QString accessibleName = label_.trimmed().isEmpty() ? fieldKey_ : label_;
   if (!accessibleName.isEmpty() && widget->accessibleName().isEmpty()) {
     widget->setAccessibleName(accessibleName);
     notifyAccessibleNameChanged(widget);
@@ -2371,7 +2296,7 @@ QVariant AdFormItem::readControlValue() const {
   if (valueReader_) {
     return valueReader_(widget);
   }
-  return detail::readWidgetValue(widget, valuePropertyName_);
+  return detail::readWidgetValue(widget);
 }
 
 void AdFormItem::writeControlValue(const QVariant& value) {
@@ -2383,7 +2308,7 @@ void AdFormItem::writeControlValue(const QVariant& value) {
     valueWriter_(widget, value);
     return;
   }
-  detail::writeWidgetValue(widget, value, valuePropertyName_);
+  detail::writeWidgetValue(widget, value);
 }
 
 void AdFormItem::emitCurrentValueChanged() {
@@ -2395,7 +2320,7 @@ void AdFormItem::emitCurrentValueChanged() {
   }
   setMetaState(true, true);
   previousValue_ = nextValue;
-  emit valueChanged(fieldName_, nextValue);
+  emit valueChanged(fieldKey_, nextValue);
   if (validateOnChange_) {
     scheduleValidation();
   }
@@ -2416,13 +2341,13 @@ void AdFormItem::applyValidateStatus(ValidateStatus value, bool explicitStatus) 
   refresh();
 }
 
-bool AdFormItem::hasDependencyOn(const QStringList& sourceNamePath) const {
-  if (sourceNamePath.isEmpty()) {
+bool AdFormItem::hasDependencyOn(const QStringList& sourceFieldPath) const {
+  if (sourceFieldPath.isEmpty()) {
     return false;
   }
   return std::any_of(
-      dependencies_.cbegin(), dependencies_.cend(), [&sourceNamePath](const QString& dependency) {
-        return detail::sameFieldPath(detail::parseFieldPath(dependency), sourceNamePath);
+      dependencies_.cbegin(), dependencies_.cend(), [&sourceFieldPath](const QString& dependency) {
+        return detail::sameFieldPath(detail::parseFieldPath(dependency), sourceFieldPath);
       });
 }
 

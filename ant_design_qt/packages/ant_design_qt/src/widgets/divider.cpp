@@ -257,12 +257,6 @@ ContentLayout calculateContentLayout(const AdDivider* divider,
                    ? divider->width() - edgeRail - outerWidth
                    : edgeRail;
       break;
-    case AdDivider::TitlePlacement::Left:
-      outerX = edgeRail;
-      break;
-    case AdDivider::TitlePlacement::Right:
-      outerX = divider->width() - edgeRail - outerWidth;
-      break;
   }
 
   const int desiredContentHeight =
@@ -331,18 +325,6 @@ void AdDivider::setOrientation(Orientation value) {
   updateFrameAndSizePolicy();
   refreshAfterStateChange();
   emit orientationChanged(orientation_);
-  emit typeChanged(orientation_);
-  emit verticalChanged(vertical());
-}
-
-AdDivider::Orientation AdDivider::type() const { return orientation_; }
-
-void AdDivider::setType(Orientation value) { setOrientation(value); }
-
-bool AdDivider::vertical() const { return orientation_ == Orientation::Vertical; }
-
-void AdDivider::setVertical(bool value) {
-  setOrientation(value ? Orientation::Vertical : Orientation::Horizontal);
 }
 
 qreal AdDivider::orientationMargin() const {
@@ -372,8 +354,6 @@ void AdDivider::setDividerSize(Size value) {
   emit sizeChanged(size_);
 }
 
-void AdDivider::setSize(Size value) { setDividerSize(value); }
-
 AdDivider::TitlePlacement AdDivider::titlePlacement() const { return titlePlacement_; }
 
 void AdDivider::setTitlePlacement(TitlePlacement value) {
@@ -391,23 +371,9 @@ void AdDivider::setVariant(Variant value) {
   if (variant_ == value) {
     return;
   }
-  const bool wasDashed = dashed();
   variant_ = value;
   refreshAfterStateChange(false);
   emit variantChanged(variant_);
-  if (wasDashed != dashed()) {
-    emit dashedChanged(dashed());
-  }
-}
-
-bool AdDivider::dashed() const { return variant_ == Variant::Dashed; }
-
-void AdDivider::setDashed(bool value) {
-  if (value) {
-    setVariant(Variant::Dashed);
-  } else if (dashed()) {
-    setVariant(Variant::Solid);
-  }
 }
 
 bool AdDivider::plain() const { return plain_; }

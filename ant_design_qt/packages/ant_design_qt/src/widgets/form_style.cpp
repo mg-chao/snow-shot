@@ -34,8 +34,8 @@ int controlHeightForSize(const adqt::theme::ThemeMetrics& metrics, AdForm::Contr
 
 FormVisualStyle resolveFormVisualStyle(const FormStyleInput& input,
                                        const adqt::theme::ResolvedTheme& resolved) {
-  const adqt::theme::ThemeColors& colors = resolved.theme.palette;
-  const adqt::theme::ThemeMetrics& metrics = resolved.theme.metrics;
+  const adqt::theme::ThemeColors& colors = resolved.values;
+  const adqt::theme::ThemeMetrics& metrics = resolved.values;
 
   FormVisualStyle style;
   style.labelColor = toColor(colors.colorText, QColor("#141414"));
@@ -98,12 +98,6 @@ FormVisualStyle resolveFormVisualStyle(const FormStyleInput& input,
   }
 
   return style;
-}
-
-FormVisualStyle resolveFormVisualStyle(const FormStyleInput& input) {
-  const adqt::theme::ResolvedTheme resolved =
-      adqt::theme::makeResolvedTheme(adqt::theme::makeTheme());
-  return resolveFormVisualStyle(input, resolved);
 }
 
 }  // namespace adqt::widgets::detail

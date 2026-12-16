@@ -20,9 +20,6 @@ enum class ThemeDensity {
   Compact,
 };
 
-using AdThemeColorScheme = ThemeScheme;
-using AdThemeDensity = ThemeDensity;
-
 #define ADQT_THEME_ACCENT_FIELDS(X) \
   X(blue)                           \
   X(purple)                         \
@@ -252,19 +249,6 @@ using AdThemeDensity = ThemeDensity;
   X(opacityImage)                   \
   X(backgroundOpacity)
 
-#define ADQT_THEME_INT_FIELDS(X) \
-  X(motionDurationFast)          \
-  X(motionDurationMid)           \
-  X(motionDurationSlow)          \
-  X(timingFrameIntervalMs)       \
-  X(timingSpinnerCycleMs)        \
-  X(timingWaveDurationMs)        \
-  X(timingMenuOpenDelayMs)       \
-  X(timingMenuCloseDelayMs)      \
-  X(timingLoadingDelayMs)        \
-  X(popupArrowSize)              \
-  X(popupZIndexBase)
-
 #define ADQT_THEME_MOTION_INT_FIELDS(X) \
   X(motionDurationFast)                 \
   X(motionDurationMid)                  \
@@ -294,18 +278,24 @@ struct ThemeAccents {
 #define ADQT_THEME_ACCENT_DECL(name) QColor name;
   ADQT_THEME_ACCENT_FIELDS(ADQT_THEME_ACCENT_DECL)
 #undef ADQT_THEME_ACCENT_DECL
+
+  bool operator==(const ThemeAccents&) const = default;
 };
 
 struct ThemeColors {
 #define ADQT_THEME_COLOR_DECL(name) QColor name;
   ADQT_THEME_COLOR_FIELDS(ADQT_THEME_COLOR_DECL)
 #undef ADQT_THEME_COLOR_DECL
+
+  bool operator==(const ThemeColors&) const = default;
 };
 
 struct ThemeSemanticPalette {
 #define ADQT_THEME_SEMANTIC_DECL(name) QColor name;
   ADQT_THEME_SEMANTIC_FIELDS(ADQT_THEME_SEMANTIC_DECL)
 #undef ADQT_THEME_SEMANTIC_DECL
+
+  bool operator==(const ThemeSemanticPalette&) const = default;
 };
 
 struct ThemeMetrics {
@@ -316,6 +306,8 @@ struct ThemeMetrics {
 #define ADQT_THEME_METRIC_INT_DECL(name) int name = 0;
   ADQT_THEME_METRIC_INT_FIELDS(ADQT_THEME_METRIC_INT_DECL)
 #undef ADQT_THEME_METRIC_INT_DECL
+
+  bool operator==(const ThemeMetrics&) const = default;
 };
 
 struct ThemeMotion {
@@ -328,6 +320,8 @@ struct ThemeMotion {
 #define ADQT_THEME_EASING_DECL(name) QEasingCurve name;
   ADQT_THEME_EASING_FIELDS(ADQT_THEME_EASING_DECL)
 #undef ADQT_THEME_EASING_DECL
+
+  bool operator==(const ThemeMotion&) const = default;
 };
 
 struct ThemeConfig : public ThemeAccents {
@@ -358,6 +352,8 @@ struct ThemeConfig : public ThemeAccents {
   bool wireframe = false;
   bool motion = true;
 };
+
+bool operator==(const ThemeConfig& lhs, const ThemeConfig& rhs);
 
 struct ThemeOverride {
   std::optional<ThemeScheme> scheme;
@@ -390,45 +386,30 @@ struct ThemeOverride {
 
   std::optional<bool> wireframe;
   std::optional<bool> motion;
+
+  bool operator==(const ThemeOverride&) const = default;
 };
 
-struct AdTheme {
-  ThemeScheme scheme = ThemeScheme::Light;
-  ThemeDensity density = ThemeDensity::Comfortable;
-  ThemeAccents accents;
-  ThemeSemanticPalette semantic;
-  ThemeColors palette;
-  ThemeMetrics metrics;
-  ThemeMotion motion;
-  QFont appFont;
-  QFont codeFont;
-  bool wireframe = false;
-};
-
-struct ThemeValues : public ThemeAccents,
-                     public ThemeColors,
-                     public ThemeMetrics,
-                     public ThemeMotion {
+struct ThemeMapToken : public ThemeAccents,
+                       public ThemeColors,
+                       public ThemeMetrics,
+                       public ThemeMotion {
   ThemeScheme scheme = ThemeScheme::Light;
   ThemeDensity density = ThemeDensity::Comfortable;
   QFont appFont;
   QFont codeFont;
   bool wireframe = false;
-};
 
-using ThemeSeedToken = ThemeConfig;
-using ThemeMapToken = ThemeValues;
-using AdThemeAccents = ThemeAccents;
-using AdThemePalette = ThemeColors;
-using AdThemeMetrics = ThemeMetrics;
-using AdThemeMotion = ThemeMotion;
+  bool operator==(const ThemeMapToken&) const = default;
+};
 
 struct ResolvedTheme {
   ThemeConfig config;
-  AdTheme theme;
   ThemeSemanticPalette semantic;
-  ThemeValues values;
+  ThemeMapToken values;
   QPalette palette;
+
+  bool operator==(const ResolvedTheme&) const = default;
 };
 
 ThemeConfig mergeThemeConfig(const ThemeConfig& base, const ThemeOverride& overrideValue);
@@ -436,27 +417,10 @@ bool isEmptyThemeOverride(const ThemeOverride& overrideValue);
 
 ThemeConfig defaultThemeConfig(ThemeScheme scheme = ThemeScheme::Light,
                                ThemeDensity density = ThemeDensity::Comfortable);
-ThemeSeedToken defaultSeedToken(ThemeScheme scheme = ThemeScheme::Light,
-                                ThemeDensity density = ThemeDensity::Comfortable);
 
-AdTheme makeTheme(ThemeScheme scheme = ThemeScheme::Light,
-                  ThemeDensity density = ThemeDensity::Comfortable);
-AdTheme makeTheme(const ThemeConfig& config);
 ThemeMapToken resolveThemeValues(const ThemeConfig& config);
 
-ResolvedTheme makeResolvedTheme(const ThemeConfig& config);
-ResolvedTheme makeResolvedTheme(const AdTheme& theme);
-
-bool operator==(const ThemeAccents& lhs, const ThemeAccents& rhs);
-bool operator==(const ThemeColors& lhs, const ThemeColors& rhs);
-bool operator==(const ThemeSemanticPalette& lhs, const ThemeSemanticPalette& rhs);
-bool operator==(const ThemeMetrics& lhs, const ThemeMetrics& rhs);
-bool operator==(const ThemeMotion& lhs, const ThemeMotion& rhs);
-bool operator==(const ThemeConfig& lhs, const ThemeConfig& rhs);
-bool operator==(const ThemeOverride& lhs, const ThemeOverride& rhs);
-bool operator==(const AdTheme& lhs, const AdTheme& rhs);
-bool operator==(const ThemeValues& lhs, const ThemeValues& rhs);
-bool operator==(const ResolvedTheme& lhs, const ResolvedTheme& rhs);
+ResolvedTheme makeResolvedTheme(const ThemeConfig& config, const QPalette& basePalette = {});
 
 }  // namespace adqt::theme
 
@@ -467,6 +431,5 @@ Q_DECLARE_METATYPE(adqt::theme::ThemeMetrics)
 Q_DECLARE_METATYPE(adqt::theme::ThemeMotion)
 Q_DECLARE_METATYPE(adqt::theme::ThemeConfig)
 Q_DECLARE_METATYPE(adqt::theme::ThemeOverride)
-Q_DECLARE_METATYPE(adqt::theme::AdTheme)
-Q_DECLARE_METATYPE(adqt::theme::ThemeValues)
+Q_DECLARE_METATYPE(adqt::theme::ThemeMapToken)
 Q_DECLARE_METATYPE(adqt::theme::ResolvedTheme)

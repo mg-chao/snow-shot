@@ -88,9 +88,7 @@ struct RadioButtonStyleInput {
 
 RadioVisualStyle resolveRadioVisualStyle(const RadioStyleInput& input,
                                          const adqt::theme::ResolvedTheme& resolvedTheme);
-RadioVisualStyle resolveRadioVisualStyle(const RadioStyleInput& input);
 RadioButtonVisualStyle resolveRadioButtonVisualStyle(
     const RadioButtonStyleInput& input, const adqt::theme::ResolvedTheme& resolvedTheme);
-RadioButtonVisualStyle resolveRadioButtonVisualStyle(const RadioButtonStyleInput& input);
 
 }  // namespace adqt::widgets::detail

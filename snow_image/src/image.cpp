@@ -105,39 +105,11 @@ ImageView MutableImageView::as_const() const noexcept {
     return {width, height, format, row_stride, pixels};
 }
 
-SharedPixelBuffer::SharedPixelBuffer(std::shared_ptr<const void> owner, const std::byte* data,
-                                     std::size_t size) noexcept
-    : owner_(std::move(owner)), data_(data), size_(size) {}
-
-Result<SharedPixelBuffer> SharedPixelBuffer::adopt(std::shared_ptr<const void> owner,
-                                                   std::span<const std::byte> pixels) {
-    if (pixels.empty())
-        return SharedPixelBuffer{};
-    if (!owner || !pixels.data()) {
-        return Status::error(ErrorCode::invalid_argument,
-                             "An adopted pixel buffer requires an owner and data.");
-    }
-    return SharedPixelBuffer(std::move(owner), pixels.data(), pixels.size());
-}
-
 Image::Image(std::uint32_t width, std::uint32_t height, PixelFormat format, std::size_t row_stride,
-             SharedPixelBuffer pixels,
+             std::shared_ptr<const std::byte> pixels,
              std::shared_ptr<detail::AlphaAnalysisState> alpha_analysis) noexcept
     : width_(width), height_(height), format_(format), row_stride_(row_stride),
       pixels_(std::move(pixels)), alpha_analysis_(std::move(alpha_analysis)) {}
-
-Result<Image> Image::adopt(std::uint32_t width, std::uint32_t height, PixelFormat format,
-                           std::size_t row_stride, SharedPixelBuffer pixels) {
-    Result<void> valid = validate_view(width, height, format, row_stride, pixels.size());
-    if (!valid)
-        return valid.error();
-    try {
-        return Image(width, height, format, row_stride, std::move(pixels),
-                     make_alpha_analysis(format));
-    } catch (const std::bad_alloc&) {
-        return Status::error(ErrorCode::out_of_memory, "Could not allocate image analysis state.");
-    }
-}
 
 Result<MutableImage> MutableImage::allocate(std::uint32_t width, std::uint32_t height,
                                             PixelFormat format, std::size_t row_alignment) {
@@ -175,9 +147,8 @@ Result<MutableImage> MutableImage::allocate(std::uint32_t width, std::uint32_t h
         image.height_ = height;
         image.format_ = format;
         image.row_stride_ = row_stride;
-        image.writable_ = reinterpret_cast<std::byte*>(allocation.get());
-        image.pixels_ = SharedPixelBuffer(std::shared_ptr<const void>(std::move(allocation)),
-                                          image.writable_, allocation_size.value());
+        image.pixels_ = std::reinterpret_pointer_cast<std::byte>(
+            std::shared_ptr<std::uint8_t[]>(std::move(allocation)));
         image.alpha_analysis_ = make_alpha_analysis(format);
         return image;
     } catch (const std::bad_alloc&) {
@@ -186,7 +157,7 @@ Result<MutableImage> MutableImage::allocate(std::uint32_t width, std::uint32_t h
 }
 
 ImageView Image::view() const noexcept {
-    return {width_, height_, format_, row_stride_, pixels_.span()};
+    return {width_, height_, format_, row_stride_, pixels()};
 }
 
 Result<MutableImage> MutableImage::copy(ImageView source, std::size_t row_alignment) {
@@ -211,7 +182,7 @@ Result<MutableImage> MutableImage::copy(ImageView source, std::size_t row_alignm
 }
 
 ImageView MutableImage::view() const noexcept {
-    return {width_, height_, format_, row_stride_, pixels_.span()};
+    return {width_, height_, format_, row_stride_, pixels()};
 }
 
 MutableImageView MutableImage::mutable_view() noexcept {
@@ -224,7 +195,6 @@ Image MutableImage::freeze() && noexcept {
     width_ = 0;
     height_ = 0;
     row_stride_ = 0;
-    writable_ = nullptr;
     return image;
 }
 

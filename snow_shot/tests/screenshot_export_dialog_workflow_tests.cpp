@@ -2009,8 +2009,8 @@ void previewAndSave(QWidget& owner, const QTemporaryDir& temp) {
     auto* compression = child<AdSelect>(content, "saveCompressionLevelSelect");
     auto* form = content->findChild<AdForm*>();
     require(form != nullptr, "save form is missing");
-    auto* qualityRow = form->itemForName(QStringLiteral("quality"));
-    auto* compressionRow = form->itemForName(QStringLiteral("compression-level"));
+    auto* qualityRow = form->field(QStringLiteral("quality"));
+    auto* compressionRow = form->field(QStringLiteral("compression-level"));
     require(qualityRow != nullptr && compressionRow != nullptr,
             "image encoding option rows are missing");
     auto* filename = child<AdLineEdit>(content, "saveFilenameInput");
@@ -2505,7 +2505,7 @@ void shortcutWrappingAndLanguageChange(QWidget& owner, const QTemporaryDir& temp
                 zoomHint->isHidden(),
             "zoom hint must retranslate without becoming visible");
     const auto* form = qobject_cast<AdForm*>(editor->contentWidget());
-    require(form->itemForName(QStringLiteral("name"))
+    require(form->field(QStringLiteral("name"))
                 ->errorMessages()
                 .contains(QStringLiteral("Translated Please enter a name")),
             "visible validation must retranslate with its dialog");
@@ -2527,7 +2527,7 @@ void duplicateFilenameWarning(QWidget& owner, const QTemporaryDir& temp) {
     auto* directory = child<AdLineEdit>(content, "saveDirectoryInput");
     auto* filename = child<AdLineEdit>(content, "saveFilenameInput");
     auto* format = child<AdSelect>(content, "saveFormatSelect");
-    auto* item = content->findChild<AdForm*>()->itemForName(QStringLiteral("filename"));
+    auto* item = content->findChild<AdForm*>()->field(QStringLiteral("filename"));
     auto* message = child<QLabel>(item, "ad-form-item-explain");
     directory->setText(temp.path());
     format->setCurrentValue(QStringLiteral("png"));
