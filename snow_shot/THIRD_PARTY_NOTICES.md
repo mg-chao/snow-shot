@@ -192,9 +192,8 @@ resolved licenses are included in the generated Rust dependency bundle.
 
 Shared recording source metadata and export settings reuse bincode 1.3.3 (MIT)
 for versioned serialization. Its original notice is included in the resolved
-Rust dependency bundle. Deferred HDR source encoding uses the existing x265
-(GPL-2.0-or-later) dependency with both 8-bit and Main10 APIs; it adds no separate
-codec library or license.
+Rust dependency bundle. Snow Shot uses the 8-bit x265 (GPL-2.0-or-later)
+software HEVC encoder on Windows and macOS.
 
 GPU screen recording uses the repository's GPL-3.0-or-later `snow-d3d11` crate and
 Microsoft windows-rs (MIT OR Apache-2.0). The restricted FFmpeg 9.0 build enables

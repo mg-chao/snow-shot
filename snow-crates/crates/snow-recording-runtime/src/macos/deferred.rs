@@ -20,11 +20,6 @@ fn native_source_config(
 ) -> NativeRecordingConfig {
     let source = config.source_config(path, (coded.width, coded.height));
     capture.cursor = snow_media::CursorMode::Hidden;
-    // Preserve 10-bit HDR until the renderer applies the output color policy.
-    let codec = match capture.dynamic_range {
-        DynamicRange::Hdr => VideoCodec::H265,
-        DynamicRange::Sdr => source.codec,
-    };
     NativeRecordingConfig {
         capture,
         output: coded,
@@ -33,7 +28,7 @@ fn native_source_config(
         loop_animated_images: false,
         fps: source.fps,
         video: source.video,
-        codec,
+        codec: source.codec,
         execution: source.execution_mode,
         audio: None,
         audio_mode: config.audio_mode,
@@ -308,28 +303,45 @@ mod tests {
     use snow_macos::desktop::DesktopTarget;
     use snow_recording_model::VideoEncodingSpeed;
 
+    #[cfg(not(feature = "hdr-encoding"))]
     #[test]
-    fn native_source_preserves_the_recording_profile_and_requires_hevc_for_hdr() {
+    fn sdr_profile_rejects_hdr_before_starting_native_capture() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = DirectRecordingConfig {
+            codec: VideoCodec::H265,
+            output_fps: 30,
+            ..DirectRecordingConfig::audio_only("output.mp4".into())
+        };
+        let mut capture = DesktopConfig::new(DesktopTarget::PrimaryDisplay);
+        capture.dynamic_range = DynamicRange::Hdr;
+        let size = PixelSize::new(320, 240).unwrap();
+        let native =
+            native_source_config(&config, capture, size, directory.path().join("source.mp4"));
+        assert!(matches!(
+            NativeRecordingSession::start_source(native, size),
+            Err(ScreenRecorderError::UnsupportedFeature(message)) if message.contains("HDR")
+        ));
+        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn native_source_preserves_the_recording_profile() {
         let size = PixelSize::new(642, 360).unwrap();
-        for (range, requested, expected, hardware) in [
-            (DynamicRange::Sdr, VideoCodec::H265, VideoCodec::H265, false),
-            (DynamicRange::Sdr, VideoCodec::H264, VideoCodec::H264, true),
-            (DynamicRange::Hdr, VideoCodec::H264, VideoCodec::H265, false),
-        ] {
+        for (codec, hardware) in [(VideoCodec::H265, false), (VideoCodec::H264, true)] {
             let config = DirectRecordingConfig {
                 format: ExportFormat::Gif,
                 output_fps: 24,
                 quality: 64,
                 preset: VideoEncodingSpeed::Slow,
-                codec: requested,
+                codec,
                 prefer_hardware_encoder: hardware,
                 ..DirectRecordingConfig::audio_only("output.gif".into())
             };
-            let mut capture = DesktopConfig::new(DesktopTarget::PrimaryDisplay);
-            capture.dynamic_range = range;
+            let capture = DesktopConfig::new(DesktopTarget::PrimaryDisplay);
             let native = native_source_config(&config, capture, size, "source.mp4".into());
+            assert_eq!(native.capture.dynamic_range, DynamicRange::Sdr);
             assert_eq!(native.format, ExportFormat::Mp4);
-            assert_eq!(native.codec, expected);
+            assert_eq!(native.codec, codec);
             assert_eq!(native.execution, config.encoder_mode());
             assert_eq!(native.video, config.video_encoding());
             assert_eq!(native.fps, 24);

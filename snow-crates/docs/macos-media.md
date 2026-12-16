@@ -121,6 +121,12 @@ upper bounds for every call.
 
 ## Recording and export
 
+Snow Shot records SDR with H.264 or HEVC. Its macOS build disables the
+`hdr-encoding` Cargo feature and uses 8-bit x265. Existing HDR sources are
+tone-mapped to SDR on re-encode. Whole-file copies preserve the original bytes.
+The HDR recording and output paths described below apply to standalone builds
+with `hdr-encoding`. ScreenCaptureKit HDR snapshots are independent of this feature.
+
 For hardware MP4 recording, the worker composites SDR in sRGB BGRA and uses
 `snow_macos::compositor::Nv12Writer` to convert each changed frame on Metal.
 Full-size recordings without overlays skip the blend and still use this conversion.
@@ -183,11 +189,12 @@ Editable keyboard assets remain unsupported. Direct recording supports click,
 trail and keyboard tiles composed through Metal without capture-pixel readback.
 
 `RecordingArtifact::open` opens a completed bundle. `EditingSession` defaults to
-the intermediate's codec. HEVC export from HDR preserves 10-bit BT.2020/PQ; H.264
-and animated outputs explicitly tone-map. The tone mapper uses ST2084 absolute
-luminance, a 203-nit reference/1000-nit Reinhard shoulder, linear BT.2020→BT.709
-conversion, gamut clipping and sRGB transfer. This fixed rendering policy is
-implemented in `snow-media::color` and tested against its scalar reference.
+the intermediate's codec. With `hdr-encoding`, HEVC export from HDR preserves
+10-bit BT.2020/PQ. H.264 and animated outputs explicitly tone-map. The tone
+mapper uses ST2084 absolute luminance, a 203-nit reference/1000-nit Reinhard
+shoulder, linear BT.2020→BT.709 conversion, gamut clipping and sRGB transfer.
+This fixed rendering policy is implemented in `snow-media::color` and tested
+against its scalar reference.
 Editable HDR cursor/click/trail overlays blend in linear BT.2020 light at a
 203-nit SDR reference white before PQ encoding or SDR tone mapping. Video resize
 runs once per decoded source; repeated output frames start from an immutable
@@ -198,7 +205,7 @@ for HDR. Separate macOS cursor assets use alpha blending.
 Hardware-only never opens a software encoder on failure. Hardware-preferred
 may fall back if the software encoder accepts the required pixel depth. Native
 HDR software recording/fallback accepts padded P010 with explicit HDR10 color
-metadata; both macOS profiles provision Main10 x265. The encoder rejects SDR or
+metadata using the standalone media profile's Main10 x265. The encoder rejects SDR or
 RGBA input submitted to that path. Software encoding performs a reported CPU
 readback; native hardware recording retains its no-readback path. Live software
 HDR uses one x265 frame worker, no lookahead and no B-frame reordering, with WPP

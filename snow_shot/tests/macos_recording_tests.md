@@ -7,6 +7,10 @@ desktop transform (the highest intersecting display density), then applies the
 orientation-aware quality cap and output-format alignment. Odd capture dimensions
 and negative origins are retained; output dimensions are fixed at startup.
 
+Use `--no-default-features` for the application recording crates with Snow Shot's
+8-bit x265 build. The [standalone media profile](../../snow-crates/docs/macos-media.md)
+provides Main10 for tests that encode HDR.
+
 ## Focused checks
 
 Use the toolchain described in `../../docs-macos-build.md`:
@@ -24,12 +28,14 @@ ctest --test-dir build/snow-shot-macos-arm64-debug --output-on-failure \
 
 export FFMPEG_DIR="$PWD/.tools/macos/installed/dynamic/arm64-osx-snow-shot"
 export DYLD_LIBRARY_PATH="$FFMPEG_DIR/lib"
-cargo test --manifest-path snow-crates/Cargo.toml \
+cargo test --manifest-path snow-crates/Cargo.toml --no-default-features \
   -p snow-recording-c -p snow-recording-runtime -p snow-recording-effects --lib
-cargo test --manifest-path snow-crates/Cargo.toml \
+cargo test --manifest-path snow-crates/Cargo.toml --no-default-features \
   -p snow-recording-export --lib streaming::tests::
+cargo test --manifest-path snow-crates/Cargo.toml --no-default-features \
+  -p snow-recording-export --test macos_native -- sdr_profile software_sdr
 cargo test --manifest-path snow-crates/Cargo.toml -p snow-macos --lib desktop::tests
-cargo clippy --manifest-path snow-crates/Cargo.toml \
+cargo clippy --manifest-path snow-crates/Cargo.toml --no-default-features \
   -p snow-recording-c -p snow-recording-runtime -p snow-recording-effects \
   -p snow-recording-export --all-targets -- -D warnings
 ```

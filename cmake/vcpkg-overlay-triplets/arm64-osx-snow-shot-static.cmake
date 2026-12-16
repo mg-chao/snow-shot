@@ -8,7 +8,3 @@ set(VCPKG_BUILD_TYPE release)
 string(APPEND VCPKG_C_FLAGS_RELEASE " -O3 -flto -ffunction-sections -fdata-sections")
 string(APPEND VCPKG_CXX_FLAGS_RELEASE " -O3 -flto -ffunction-sections -fdata-sections")
 string(APPEND VCPKG_LINKER_FLAGS_RELEASE " -flto -Wl,-dead_strip")
-
-if(PORT STREQUAL "x265")
-    list(APPEND VCPKG_CMAKE_CONFIGURE_OPTIONS -DHIGH_BIT_DEPTH=ON -DMAIN12=OFF)
-endif()

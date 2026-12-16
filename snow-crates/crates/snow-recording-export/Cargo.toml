@@ -7,8 +7,7 @@ build = "build.rs"
 
 [features]
 default = ["hdr-encoding"]
-# Standalone recording APIs retain HDR output. Snow Shot's Windows recording
-# profile captures SDR and excludes this encoder-only capability.
+# Snow Shot captures SDR on both platforms. Standalone builds retain HDR output.
 hdr-encoding = []
 bench-timing = []
 bench-experiments = []

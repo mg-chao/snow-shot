@@ -69,8 +69,8 @@ architecture fallbacks retain the same bounds and rounding contracts.
 The Windows Snow Shot application profile uses only the 8-bit software x265
 encoder. Its `main8` feature disables loading missing 10/12-bit encoders from DLLs;
 the packaging audit requires the cache-derived schema-2 encoder capability marker.
-Hardware HEVC encoding and HEVC decoding remain available. Standalone compatibility
-and macOS profiles retain independent Main10 support.
+Hardware HEVC encoding and HEVC decoding remain available. Standalone recording
+profiles on Windows and macOS retain Main10 support.
 
 The x265 overlay enables baseline C++ NEON primitives independently of GAS in
 8-bit builds and optional standalone Main10 builds. Windows ARM64 assembly remains disabled by default,

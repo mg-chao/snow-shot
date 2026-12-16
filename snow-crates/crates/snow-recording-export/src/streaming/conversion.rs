@@ -31,7 +31,7 @@ impl Conversion {
             }
             return Ok(Self::Frames(converter));
         }
-        let hdr = input == VideoInput::Hdr10P010;
+        let hdr = input.is_cpu_hdr();
         let source = if hdr { Pixel::P010LE } else { Pixel::RGBA };
         let mut scaler =
             OutputScaler::get(source, width, height, pixel, width, height, Flags::BICUBIC)

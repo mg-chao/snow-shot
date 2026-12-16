@@ -2,10 +2,10 @@
 //! including while VideoToolbox asynchronously retains a submitted frame.
 use crate::error::{RecordingExportError, Result};
 use ffmpeg_next as ffmpeg;
-use snow_media::{ColorDescription, PixelFormat, macos::PixelBuffer};
+use snow_media::{PixelFormat, macos::PixelBuffer};
 
 pub(crate) fn configure(encoder: &mut ffmpeg::codec::encoder::video::Video, format: PixelFormat) {
-    let pixel = if format == PixelFormat::P010 {
+    let pixel = if cfg!(feature = "hdr-encoding") && format == PixelFormat::P010 {
         crate::hdr::context(encoder, ffmpeg::color::TransferCharacteristic::SMPTE2084);
         ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_P010LE
     } else {
@@ -19,7 +19,8 @@ pub(crate) fn configure(encoder: &mut ffmpeg::codec::encoder::video::Video, form
 pub(crate) fn frame(image: PixelBuffer) -> Result<ffmpeg::frame::Video> {
     let hdr = match image.format() {
         PixelFormat::Nv12 if image.is_srgb_nv12() => false,
-        PixelFormat::P010 if image.color() == ColorDescription::HDR10 => true,
+        #[cfg(feature = "hdr-encoding")]
+        PixelFormat::P010 if image.color() == snow_media::ColorDescription::HDR10 => true,
         _ => {
             return Err(RecordingExportError::InvalidConfig(
                 "expected left-sited sRGB NV12 or BT.2020/PQ P010 video".into(),
