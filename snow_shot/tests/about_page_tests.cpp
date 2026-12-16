@@ -40,9 +40,11 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QScreen>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -976,6 +978,60 @@ void checkLinkStartsManualUpdateCheck() {
 #endif
 }
 
+void changingUpdateActionsKeepFocusInThePanel() {
+    using namespace snow_shot::update;
+    UpdateService updates(aboutUpdateOptions());
+    startAboutUpdates(updates);
+    auto& status = const_cast<UpdateStatus&>(updates.status());
+    status.state = UpdateState::Idle;
+    AboutPageWidget page(nullptr, {}, &updates);
+    page.resize(660, 540);
+    page.show();
+    page.activateWindow();
+    flushEvents();
+    auto* action = child<QAbstractButton>(page, "aboutUpdateAction");
+    auto* label = child<QLabel>(page, "aboutUpdateStatus");
+    const auto changeState = [&](UpdateState state) {
+        status.state = state;
+        updates.statusChanged();
+        flushEvents();
+    };
+    {
+        // Exercise AdButton's actual release animation without starting an external updater.
+        const QSignalBlocker block(action);
+        action->setFocus(Qt::MouseFocusReason);
+        const QPoint local = action->rect().center();
+        const QPoint global = action->mapToGlobal(local);
+        QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton,
+                          Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton,
+                            Qt::NoModifier);
+        QApplication::sendEvent(action, &press);
+        QApplication::sendEvent(action, &release);
+        flushEvents();
+        require(action->hasFocus(), "mouse activation focuses the update action");
+    }
+    changeState(UpdateState::Checking);
+    require(label->hasFocus(), "checking for updates must not focus the website");
+    changeState(UpdateState::Idle);
+    QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+    QApplication::sendEvent(label, &tab);
+    require(action->hasFocus(), "Tab reaches the check action again after completion");
+
+    changeState(UpdateState::Available);
+    child<QAbstractButton>(page, "aboutUpdateCheck")->setFocus(Qt::TabFocusReason);
+    changeState(UpdateState::Checking);
+    require(label->hasFocus(), "hiding the recheck action keeps focus in the panel");
+    changeState(UpdateState::Downloading);
+    child<QAbstractButton>(page, "aboutUpdateCancel")->setFocus(Qt::TabFocusReason);
+    changeState(UpdateState::Verifying);
+    require(label->hasFocus(), "retiring cancel keeps focus in the panel");
+    auto* link = child<QAbstractButton>(page, "aboutSourceCode");
+    link->setFocus(Qt::TabFocusReason);
+    changeState(UpdateState::Ready);
+    require(link->hasFocus(), "background updates respect focus outside the update panel");
+}
+
 void updateStatesKeepThePageInPlace() {
     using namespace snow_shot::update;
     UpdateService updates(aboutUpdateOptions());
@@ -1532,6 +1588,7 @@ int main(int argc, char** argv) {
         updatePolicyAndUnavailableCopy();
         updateStatesFitTheVersionPanel();
         checkLinkStartsManualUpdateCheck();
+        changingUpdateActionsKeepFocusInThePanel();
         updateStatesKeepThePageInPlace();
         aboutPageCentersProductAndVersion();
         largerTypeKeepsEveryActionReachable();
@@ -1559,6 +1616,7 @@ int main(int argc, char** argv) {
     updatePolicyAndUnavailableCopy();
     updateStatesFitTheVersionPanel();
     checkLinkStartsManualUpdateCheck();
+    changingUpdateActionsKeepFocusInThePanel();
     updateStatesKeepThePageInPlace();
     aboutPageCentersProductAndVersion();
     traySystemIconColorSettings();

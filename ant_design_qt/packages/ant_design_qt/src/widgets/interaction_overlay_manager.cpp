@@ -53,19 +53,6 @@ bool canMapWidgetToHostWindow(const QWidget* widget, const QWidget* hostWindow) 
   return hostWindow->isAncestorOf(widget);
 }
 
-bool canMapHostWindowToOverlayParent(const QWidget* hostWindow, const QWidget* overlayParent) {
-  if (!hostWindow || !overlayParent) {
-    return false;
-  }
-  if (hostWindow == overlayParent) {
-    return true;
-  }
-  if (overlayParent->window() != hostWindow) {
-    return false;
-  }
-  return hostWindow->isAncestorOf(overlayParent);
-}
-
 qreal expandedCornerRadius(qreal baseRadius, qreal outwardOffset) {
   if (baseRadius <= 0.0) {
     return 0.0;
@@ -183,6 +170,11 @@ bool isOverlayWidget(const QWidget* widget) {
   return widget && widget->property(kInteractionOverlayMarkerProperty).toBool();
 }
 
+bool isScrollViewport(const QObject* object) {
+  const auto* area = qobject_cast<const QAbstractScrollArea*>(object->parent());
+  return area && area->viewport() == object;
+}
+
 QList<QWidget*> visibleSurfaceWidgets(const QWidget* hostWindow) {
   QList<QWidget*> surfaces;
   if (!hostWindow) {
@@ -247,19 +239,6 @@ QRect mapRectToHostWindow(const QWidget* widget, const QWidget* hostWindow) {
     return QRect();
   }
   return QRect(widget->mapTo(const_cast<QWidget*>(hostWindow), QPoint(0, 0)), widget->size());
-}
-
-QRectF mapRectFromHostToOverlay(const QRectF& hostRect, const QWidget* hostWindow,
-                                const QWidget* overlayParent) {
-  if (!hostWindow || !overlayParent || hostWindow == overlayParent) {
-    return hostRect;
-  }
-  if (!canMapHostWindowToOverlayParent(hostWindow, overlayParent)) {
-    return hostRect;
-  }
-
-  const QPoint origin = overlayParent->mapTo(hostWindow, QPoint(0, 0));
-  return hostRect.translated(-origin.x(), -origin.y());
 }
 
 bool tryMapHostRectToOwnerRect(const QWidget* owner, const QWidget* hostWindow,
@@ -369,6 +348,12 @@ class SharedInteractionOverlay final : public QWidget {
       switch (event->type()) {
         case QEvent::Move:
         case QEvent::Resize:
+          // The scroll area can replace its viewport mask in resizeEvent(), after this filter.
+          if (event->type() == QEvent::Resize && isScrollViewport(watched)) {
+            scheduleGeometryRefresh();
+          }
+          refreshGeometry();
+          return QWidget::eventFilter(watched, event);
         case QEvent::Show:
         case QEvent::Hide:
         case QEvent::EnabledChange:
@@ -448,13 +433,15 @@ class SharedInteractionOverlay final : public QWidget {
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
+    // Track geometry and viewport clips are expressed in the overlay parent's coordinates.
+    painter.translate(-pos());
     painter.setClipRegion(surfaceClipRegion());
 
     const qint64 nowMs = detail::timingNowMs();
     const int totalWaveDurationMs = std::max(0, detail::waveDurationMs());
     for (auto it = waveTracks_.cbegin(); it != waveTracks_.cend(); ++it) {
       const WaveTrack& track = it.value();
-      const QRegion clip = trackClipRegion(track.owner);
+      const auto [baseRect, clip] = trackGeometry(track.owner, track.ownerBaseRect);
       if (clip.isEmpty()) {
         continue;
       }
@@ -480,8 +467,7 @@ class SharedInteractionOverlay final : public QWidget {
       const qreal outwardOffset = strokeWidth * 0.5;
 
       const QRectF waveRect =
-          resolveTrackRect(track.owner, track.ownerBaseRect)
-              .adjusted(-outwardOffset, -outwardOffset, outwardOffset, outwardOffset);
+          baseRect.adjusted(-outwardOffset, -outwardOffset, outwardOffset, outwardOffset);
       const QPainterPath wavePath =
           roundedRectPath(waveRect, expandedCornerRadius(track.request.topLeft, outwardOffset),
                           expandedCornerRadius(track.request.topRight, outwardOffset),
@@ -506,15 +492,14 @@ class SharedInteractionOverlay final : public QWidget {
 
     for (auto it = focusTracks_.cbegin(); it != focusTracks_.cend(); ++it) {
       const FocusTrack& track = it.value();
-      const QRegion clip = trackClipRegion(track.owner);
+      const auto [baseRect, clip] = trackGeometry(track.owner, track.ownerBaseRect);
       if (clip.isEmpty()) {
         continue;
       }
       const qreal strokeWidth = std::max<qreal>(1.0, track.request.strokeWidth);
       const qreal outwardOffset = std::max<qreal>(0.0, track.request.offset) + strokeWidth / 2.0;
-      const QRectF focusBaseRect = resolveTrackRect(track.owner, track.ownerBaseRect);
       const QRectF focusRect =
-          focusBaseRect.adjusted(-outwardOffset, -outwardOffset, outwardOffset, outwardOffset);
+          baseRect.adjusted(-outwardOffset, -outwardOffset, outwardOffset, outwardOffset);
       const QPainterPath focusPath =
           roundedRectPath(focusRect, expandedCornerRadius(track.request.topLeft, outwardOffset),
                           expandedCornerRadius(track.request.topRight, outwardOffset),
@@ -582,7 +567,7 @@ class SharedInteractionOverlay final : public QWidget {
   }
 
   QRegion surfaceClipRegion() {
-    QRegion clip(rect());
+    QRegion clip(parentWidget()->rect());
     if (!clipAgainstSurfaces_ || !hostWindow_) {
       return clip;
     }
@@ -594,11 +579,8 @@ class SharedInteractionOverlay final : public QWidget {
           isOverlayWidget(surface)) {
         continue;
       }
-      const QRect surfaceRectInHost = mapRectToHostWindow(surface, hostWindow_);
-      if (surfaceRectInHost.isValid()) {
-        clip -= QRect(mapFrom(hostWindow_.data(), surfaceRectInHost.topLeft()),
-                      surfaceRectInHost.size());
-      }
+      // Only the base overlay, parented directly to the host, clips against surfaces.
+      clip -= mapRectToHostWindow(surface, hostWindow_);
     }
     return clip;
   }
@@ -611,15 +593,12 @@ class SharedInteractionOverlay final : public QWidget {
     return parentWidget() == (surface ? surface : hostWindow_.data());
   }
 
-  QRectF resolveTrackRect(const QWidget* owner, const QRectF& ownerBaseRect) const {
-    if (!acceptsOwner(owner)) {
-      return {};
-    }
-    const QPoint origin = owner->mapTo(hostWindow_, QPoint(0, 0));
-    return mapRectFromHostToOverlay(ownerBaseRect.translated(origin), hostWindow_, parentWidget());
-  }
+  struct TrackGeometry {
+    QRectF baseRect;
+    QRegion clip;
+  };
 
-  QRegion trackClipRegion(const QWidget* owner) const {
+  TrackGeometry trackGeometry(const QWidget* owner, const QRectF& ownerBaseRect) const {
     if (!acceptsOwner(owner) || !owner->isVisible() || !owner->isEnabled()) {
       return {};
     }
@@ -628,8 +607,7 @@ class SharedInteractionOverlay final : public QWidget {
     // must never escape a scroll viewport (including nested scroll areas/item views).
     for (const QWidget* ancestor = owner == hostWindow_ ? nullptr : owner->parentWidget(); ancestor;
          ancestor = ancestor->parentWidget()) {
-      const auto* area = qobject_cast<const QAbstractScrollArea*>(ancestor->parentWidget());
-      if (area && area->viewport() == ancestor) {
+      if (isScrollViewport(ancestor)) {
         const QPoint origin = ancestor->mapTo(hostWindow_, QPoint(0, 0)) -
                               parentWidget()->mapTo(hostWindow_, QPoint(0, 0));
         QRegion viewport(ancestor->rect());
@@ -642,7 +620,7 @@ class SharedInteractionOverlay final : public QWidget {
         break;
       }
     }
-    return clip;
+    return {ownerBaseRect.translated(owner->mapTo(parentWidget(), QPoint())), clip};
   }
 
   void scheduleGeometryRefresh() {
@@ -737,41 +715,64 @@ class SharedInteractionOverlay final : public QWidget {
                                  [this](qint64, qint64) { refreshOverlayState(); });
   }
 
+  // A mask can lose an interior ring without moving or shrinking the widget.
+  // Qt's parent update skips opaque descendants, so also invalidate the exposed
+  // part of each intersecting child (notably scroll viewports and their contents).
+  void updateExposedChildren(QWidget* parent, const QRegion& exposed) {
+    for (QObject* object : parent->children()) {
+      auto* child = qobject_cast<QWidget*>(object);
+      if (!child || child == this || !child->isVisible() || child->isWindow() ||
+          !exposed.intersects(child->geometry())) {
+        continue;
+      }
+      const QRegion local = exposed.translated(-child->pos()) & child->rect();
+      child->update(local);
+      updateExposedChildren(child, local);
+    }
+  }
+
   bool syncGeometryToParent() {
     QWidget* parent = parentWidget();
     if (!parent) {
       return false;
     }
-    const QRect parentRect = parent->rect();
-    if (geometry() != parentRect) {
-      setGeometry(parentRect);
-    }
-
     // Native siblings can promote this transparent overlay to a child window. Limit its
     // footprint to the tracked controls so it cannot occlude unrelated native content.
     QRegion footprint;
+    const auto includeTrack = [&](const auto& track, qreal margin) {
+      const auto [baseRect, clip] = trackGeometry(track.owner, track.ownerBaseRect);
+      if (clip.isEmpty()) return;
+      footprint += clip & baseRect.adjusted(-margin, -margin, margin, margin).toAlignedRect();
+    };
     for (auto it = waveTracks_.cbegin(); it != waveTracks_.cend(); ++it) {
       const qreal strokeScale = std::max<qreal>(0.1, it->request.strokeWidthScale);
-      const qreal margin = std::max<qreal>(0.6, 6.0 * strokeScale) + 1.0;
-      footprint += QRegion(resolveTrackRect(it->owner, it->ownerBaseRect)
-                               .adjusted(-margin, -margin, margin, margin)
-                               .toAlignedRect()) &
-                   trackClipRegion(it->owner);
+      includeTrack(*it, std::max<qreal>(0.6, 6.0 * strokeScale) + 1.0);
     }
     for (auto it = focusTracks_.cbegin(); it != focusTracks_.cend(); ++it) {
       const qreal margin = std::max<qreal>(0.0, it->request.offset) +
                            std::max<qreal>(1.0, it->request.strokeWidth) + 1.0;
-      footprint += QRegion(resolveTrackRect(it->owner, it->ownerBaseRect)
-                               .adjusted(-margin, -margin, margin, margin)
-                               .toAlignedRect()) &
-                   trackClipRegion(it->owner);
+      includeTrack(*it, margin);
     }
     footprint &= surfaceClipRegion();
-    if (mask() != footprint) {
+    // An empty QWidget mask means "unmasked", so keep the old mask until hide().
+    if (footprint.isEmpty()) {
+      return false;
+    }
+    // Move the widget with its contents. Qt invalidates the old backing-store area on
+    // moves and resizes, and ordinary scrolling leaves the local mask unchanged.
+    const QRect bounds = footprint.boundingRect();
+    const QRect previous = geometry();
+    if (bounds != previous) setGeometry(bounds);
+    footprint.translate(-bounds.topLeft());
+    const QRegion oldMask = mask();
+    if (oldMask != footprint) {
+      if (isVisible() && bounds.contains(previous) && bounds.topLeft() == previous.topLeft()) {
+        const QRegion exposed = oldMask - footprint;
+        if (!exposed.isEmpty()) updateExposedChildren(parent, exposed.translated(pos()));
+      }
       setMask(footprint);
     }
-    // An empty QWidget mask means "unmasked", so the caller must hide the overlay.
-    return !footprint.isEmpty();
+    return true;
   }
 
   void refreshZOrder() {
@@ -800,7 +801,10 @@ class SharedInteractionOverlay final : public QWidget {
     pruneFinishedWaveTracks();
     syncGeometryObservers();
     refreshFrameSubscription();
+    refreshGeometry();
+  }
 
+  void refreshGeometry() {
     if (!hasAnyTrack() || !syncGeometryToParent()) {
       hide();
       return;

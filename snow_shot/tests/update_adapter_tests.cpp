@@ -1054,10 +1054,15 @@ int main(int argc, char** argv) {
         service.check(true);
         require(waitUntil([&] { return service.status().state == UpdateState::Checking; }),
                 "user check remains in progress until its automatic deadline is delivered");
+        bool checkAvailable = false;
+        QObject::connect(&service, &UpdateService::statusChanged, &service, [&] {
+            checkAvailable = service.status().state == UpdateState::Idle && service.canCheck();
+        });
         expireScheduledTimer(service, std::chrono::hours(1));
         releaseSidecar(cache, QStringLiteral("manual-check"));
         require(waitUntil([&] { return counterValue(userComplete) == 1 && !service.busy(); }),
                 "successful user check completes while the startup timer is due");
+        require(checkAvailable, "status observers can offer another check after the helper exits");
         require(counterValue(periodic) == 0,
                 "successful user check removes a queued automatic check and resets its timer");
         expireScheduledTimer(service, std::chrono::hours(2));

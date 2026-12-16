@@ -204,7 +204,13 @@ struct UpdateService::Impl {
                 lifecycle = Lifecycle::Stopped;
                 if (intentional) {
                     activeOperation = Operation::None;
-                    launchPending();
+                    if (pendingOperation != Operation::None) {
+                        launchPending();
+                    } else if (!stopping && q.canCheck()) {
+                        // The final status was delivered while the helper still owned the
+                        // operation. Observers can only offer another check after it exits.
+                        emit q.statusChanged();
+                    }
                     return;
                 }
                 if (status.state == UpdateState::Checking ||
