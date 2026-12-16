@@ -203,9 +203,9 @@ Before submission:
 - Test coexistence with a standalone installation. Upgrade from a lower package
   version and verify that Store settings/data are preserved. Check quiet restart
   and uninstall.
-- Keep edited pins and a recording active during an update. Check deferred shutdown,
-  cancellation and next-launch recovery after both successful and interrupted
-  recording finalization. Apply the recovery limitations below when assessing results.
+- Keep edited pins and a recording active during an update. Check shutdown
+  deferral and cancellation. Interrupt an overlay export and verify that the
+  finalized MP4 remains playable in the output folder.
 - Run [Windows App Certification Kit](https://learn.microsoft.com/en-us/windows/uwp/debug-test-perf/windows-app-certification-kit)
   against the real package in an active administrative user session. Retain its
   XML/HTML report, package hashes, OS/build/architecture and test results.
@@ -233,10 +233,10 @@ Microphone and camera features remain subject to Windows privacy settings.
 
 During an update, Snow Shot can defer cooperative shutdown while work is active.
 When notified of forced shutdown, it attempts to preserve work for up to four
-seconds. The most recent pin edit may still be lost. Recording recovery can reopen
-a finalized `.snowrec` source or reveal retained files on the next launch.
-Interrupted raw staging may require manual recovery; keeping it does not guarantee
-that incomplete media can be played or exported.
+seconds. The most recent pin edit may still be lost. Snow Shot attempts to finalize
+the active recording and leaves completed source files in the output folder.
+A forced exit during capture can leave incomplete media. The next launch
+does not resume exports or prompt for recording recovery.
 
 ## Submit and roll out updates
 

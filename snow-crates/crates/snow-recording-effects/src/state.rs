@@ -1,4 +1,4 @@
-//! Clocked input state used by live CPU/GPU adapters, previews and recorded replay.
+//! Clocked input state used by live CPU/GPU adapters and previews.
 use std::collections::VecDeque;
 
 use snow_recording_model::input::{DesktopPointerSample, PointerViewport};
@@ -46,12 +46,6 @@ impl CoalescedPointer {
         self.path_broken |= position.is_none();
         self.pending = Some((position, at_ms));
         changed
-    }
-
-    pub(crate) fn has_due_observation(&self, now: u64) -> bool {
-        self.pending.is_some_and(|(position, at_ms)| {
-            at_ms <= now && (position != self.position || (self.path_broken && position.is_some()))
-        })
     }
 
     pub fn advance(

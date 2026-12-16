@@ -27,6 +27,7 @@ pub struct NativeEffectsConfig {
     pub clicks: bool,
     pub trail: bool,
     pub keyboard: Option<KeyboardOverlayConfig>,
+    pub reserve_playback_time: bool,
     pub keyboard_filter: KeyboardFilterConfig,
     pub show_keyboard: bool,
     pub record_mouse_clicks: bool,
@@ -45,6 +46,7 @@ impl Default for NativeEffectsConfig {
             clicks: false,
             trail: false,
             keyboard: None,
+            reserve_playback_time: false,
             show_keyboard: false,
             record_mouse_clicks: false,
             record_mouse_scrolling: false,
@@ -157,17 +159,18 @@ impl Effects {
         } else {
             None
         };
+        let reserve_timer = config.reserve_playback_time;
         let keyboard = config
             .keyboard
             .as_ref()
             .map(|config| {
                 let rasterizer = snow_recording_effects::keyboard_rasterizer::create(config)
                     .map_err(ScreenRecorderError::UnsupportedFeature)?;
-                Ok::<_, ScreenRecorderError>(
-                    KeyboardOverlay::new((output.width, output.height), rasterizer)
-                        .with_keycap_size(config.keycap_size)
-                        .with_icon_color(config.text_rgba),
-                )
+                KeyboardOverlay::new((output.width, output.height), rasterizer)
+                    .with_keycap_size(config.keycap_size)
+                    .with_icon_color(config.text_rgba)
+                    .reserve_playback_time(reserve_timer, config)
+                    .map_err(ScreenRecorderError::UnsupportedFeature)
             })
             .transpose()?;
         let mut effects = Self::with_sources(config, output, separate, input, cursor, keyboard);
@@ -801,12 +804,9 @@ mod tests {
     }
 
     #[test]
-    fn desktop_trail_retains_the_offscreen_turn_in_live_and_editable_frames() {
-        use snow_recording_effects::{recorded::RecordedEffects, surface::TILE_SIZE};
-        use snow_recording_model::{RecordedInput, RecordedInputEvent, RenderConfig, RenderFrame};
-
+    fn desktop_trail_retains_the_offscreen_turn() {
+        use snow_recording_effects::surface::TILE_SIZE;
         let (mut live, clock, mut transform, _) = effects_fixture();
-        let size = (256, 128);
         transform.source.x = -128.25;
         transform.source.y = -55.5;
         transform.source.width = 128.0;
@@ -850,71 +850,15 @@ mod tests {
                 )
             }),
         ));
-        let mut replay = RecordedEffects::new(
-            RenderConfig {
-                output_width: size.0,
-                output_height: size.1,
-                output_fps: 60,
-                playback_overlay: snow_recording_model::PlaybackOverlay::None,
-                effects: snow_recording_model::EffectsConfig {
-                    show_cursor: false,
-                    mouse_trail_rgba: live.config.trail_rgba,
-                    mouse_trail_duration_ms: live.config.trail_duration_ms,
-                    ..Default::default()
-                },
-            },
-            size,
-            None,
-        )
-        .unwrap();
-        let mut sequence = 0;
-        let mut admit = |replay: &mut RecordedEffects, time, event| {
-            replay
-                .observe(&RecordedInputEvent {
-                    timestamp_ms: time,
-                    sequence,
-                    event,
-                })
-                .unwrap();
-            sequence += 1;
-        };
-        let view = |t: DesktopTransform| {
-            RecordedInput::DesktopPointerViewport(PointerViewport {
-                desktop: t.source,
-                content: crop,
-            })
-        };
-        admit(&mut replay, 0, view(transform));
-        for sample in samples {
-            admit(
-                &mut replay,
-                sample.at_ms,
-                RecordedInput::DesktopPointerSample(sample),
-            );
-        }
         for (i, now) in [90, 100, 600].into_iter().enumerate() {
             if i == 1 {
                 transform.source.x += 96.0;
-                admit(&mut replay, now, view(transform));
             }
             live.draw(&clock, transform, crop, Duration::from_millis(now))
                 .unwrap();
             let tiles = live.tiles();
-            let saved = replay
-                .render_tiles(RenderFrame {
-                    timestamp_ms: now,
-                    index: i as u64,
-                    pts: i as u64,
-                    progress: 0.0,
-                })
-                .unwrap();
-            assert_eq!(tiles.len(), saved.len());
             let mut visible = Vec::new();
-            for (tile, saved) in tiles.iter().zip(saved) {
-                assert_eq!(
-                    (tile.x, tile.y, &tile.pixels),
-                    (saved.x, saved.y, &saved.pixels)
-                );
+            for tile in tiles {
                 for (offset, _) in tile
                     .pixels
                     .chunks_exact(4)

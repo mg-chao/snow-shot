@@ -729,7 +729,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                                            QStringLiteral("fps"),
                                            QStringLiteral("quality"),
                                            QStringLiteral("encoding_preset"),
-                                           QStringLiteral("deferred"),
+                                           QStringLiteral("post_processing"),
                                            QStringLiteral("first_frame"),
                                            QStringLiteral("end_frame"),
                                            QStringLiteral("start_us"),

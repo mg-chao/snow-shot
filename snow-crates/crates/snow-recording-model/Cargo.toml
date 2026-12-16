@@ -7,11 +7,9 @@ license.workspace = true
 [dependencies]
 snow-memory = { path = "../snow-memory", features = ["serde"] }
 snow-media = { path = "../snow-media" }
-bincode.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-zstd.workspace = true
 
 [dev-dependencies]
 proptest = "1.11.0"
-uuid.workspace = true
+bincode.workspace = true

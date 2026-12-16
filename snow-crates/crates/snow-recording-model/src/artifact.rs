@@ -1,8 +1,4 @@
-use std::path::PathBuf;
-
 use serde::{Deserialize, Serialize};
-
-use crate::shared::{IntermediateRecordingProfile, VideoEncodeConfig};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum AudioTrackRole {
@@ -13,7 +9,7 @@ pub enum AudioTrackRole {
 
 /// Sample encoding of a recorded audio track.
 ///
-/// Audio assets expose interleaved PCM after any bundle decompression.
+/// Audio assets contain interleaved PCM.
 /// The manifest describes the sample encoding and channel layout.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum AudioSampleFormat {
@@ -29,14 +25,7 @@ impl AudioSampleFormat {
         }
     }
 }
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PauseInterval {
-    pub start_ms: u64,
-    pub end_ms: u64,
-}
-
-/// Describes one audio track asset inside a recording bundle.
+/// Describes one audio track asset in a recording.
 ///
 /// This manifest is the single source of format metadata for the asset: the
 /// asset bytes are `duration_frames` frames of `channels` interleaved samples
@@ -59,22 +48,4 @@ impl AudioTrackManifest {
     pub fn frame_bytes(&self) -> u64 {
         u64::from(self.channels.max(1)) * u64::from(self.sample_format.bytes_per_sample())
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SessionManifest {
-    pub media: crate::media::RecordedMedia,
-    pub video_codec: crate::shared::VideoCodec,
-    pub session_id: String,
-    pub output_dir: PathBuf,
-    pub keep_temp_files: bool,
-    pub fps: u32,
-    pub intermediate_profile: IntermediateRecordingProfile,
-    pub recording_video: VideoEncodeConfig,
-    pub width: u32,
-    pub height: u32,
-    pub capture_origin_x: i32,
-    pub capture_origin_y: i32,
-    pub audio_tracks: Vec<AudioTrackManifest>,
-    pub pause_intervals: Vec<PauseInterval>,
 }

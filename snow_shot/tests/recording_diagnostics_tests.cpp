@@ -62,7 +62,7 @@ void ffmpegErrorsAndRecordingMetadataReachExportedLogs() {
                              {QStringLiteral("export_attempt"), 2},
                              {QStringLiteral("stage"), QStringLiteral("exporting")},
                              {QStringLiteral("action"), QStringLiteral("save")},
-                             {QStringLiteral("deferred"), true},
+                             {QStringLiteral("post_processing"), true},
                              {QStringLiteral("detached"), false},
                              {QStringLiteral("cache_hit"), false},
                              {QStringLiteral("first_frame"), 15},

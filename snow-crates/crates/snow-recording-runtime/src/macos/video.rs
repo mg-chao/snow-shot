@@ -15,7 +15,10 @@ pub(super) enum VideoOutput {
 }
 
 impl VideoOutput {
-    pub fn open(config: StreamingEncoderConfig, source: bool) -> Result<(StreamingEncoder, Self)> {
+    pub fn open(
+        config: StreamingEncoderConfig,
+        playback_source: bool,
+    ) -> Result<(StreamingEncoder, Self)> {
         let mode = config.execution_mode;
         let mp4 = config.format == ExportFormat::Mp4;
         let size = PixelSize {
@@ -23,10 +26,18 @@ impl VideoOutput {
             height: config.height,
         };
         let mut builder = StreamingEncoder::builder(config);
-        if source {
-            builder = builder.recording_source();
+        if playback_source {
+            builder = builder.playback_source();
         }
-        if mp4 && mode != ExportExecutionMode::SoftwareOnly {
+        let needs_padding = mp4 && (size.width | size.height) & 1 != 0;
+        if needs_padding {
+            if mode == ExportExecutionMode::HardwareOnly {
+                return Err(ScreenRecorderError::InvalidConfig(
+                    "native NV12 input requires even dimensions".into(),
+                ));
+            }
+            builder = builder.pad_animation_canvas();
+        } else if mp4 && mode != ExportExecutionMode::SoftwareOnly {
             let native = Nv12Writer::new(size).map_err(native_error);
             let result = native.and_then(|writer| {
                 Ok((
@@ -82,6 +93,29 @@ mod tests {
     use super::*;
     use snow_macos::compositor::Compositor;
     use snow_recording_export::{SoftwareH264Priority, VideoCodec};
+
+    #[test]
+    fn odd_animation_capture_preserves_srgb_canvas_without_native_surfaces() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = StreamingEncoderConfig::mp4(directory.path().join("odd.mp4"), 33, 25, 10);
+        config.execution_mode = ExportExecutionMode::HardwareOnly;
+        assert!(VideoOutput::open(config.clone(), true).is_err());
+        config.execution_mode = ExportExecutionMode::HardwarePreferred;
+        config.prefer_hardware_h264 = true;
+        let (mut encoder, output) = VideoOutput::open(config.clone(), true).unwrap();
+        assert!(output.is_cpu());
+        encoder
+            .push_rgba_frame_at_pts(0, &[160; 33 * 25 * 4])
+            .unwrap();
+        let report = encoder.finish_at_duration_ms(500).unwrap();
+        let capture = report.playback_source.unwrap();
+        assert_eq!(capture.path, config.output_path);
+        capture.original.open_verified(&capture.path).unwrap();
+        let clip =
+            snow_recording_export::clip::ClipSource::open(&config.output_path, config.clone())
+                .unwrap();
+        assert_eq!(clip.canvas(), (33, 25));
+    }
 
     #[test]
     #[ignore = "requires Metal and hardware VideoToolbox H.264"]

@@ -108,11 +108,12 @@ RecordingTrimSession::~RecordingTrimSession() {
     })).detach();
 }
 
-void RecordingTrimSession::open(const QString& sourcePath, const QString& outputPath,
-                                const SnowRecordingClipOptions& options, bool deferred,
-                                bool saveWhenReady,
-                                snow_shot::storage::ScreenshotExportContext exportContext,
-                                uint32_t exportPreset) {
+void RecordingTrimSession::open(
+    const QString& sourcePath, const QString& outputPath,
+    const snow_shot::presentation::recording::RecordingExportProfile& profile,
+    const snow_shot::presentation::recording::RecordingPlaybackSettings& playback,
+    std::shared_ptr<SnowRecordingCapture> published, bool saveWhenReady,
+    snow_shot::storage::ScreenshotExportContext exportContext) {
     if (!m_chooseAtExport)
         m_format = QFileInfo(outputPath).suffix().toLower();
     m_panel->setExportFormat(m_format, m_chooseAtExport);
@@ -130,17 +131,23 @@ void RecordingTrimSession::open(const QString& sourcePath, const QString& output
     m_outputPath = outputPath;
     m_exportContext = std::move(exportContext);
     m_saveWhenReady = saveWhenReady;
-    m_deferred = deferred;
-    m_options = options;
-    m_exportPreset = exportPreset;
+    m_playback = playback;
+    m_options = profile.captureOptions(playback.enabled());
+    m_exportOptions = profile.exportOptions();
+    // With a direct recording, retain its exact timing, including animation delays.
+    if (!playback.enabled())
+        m_exportOptions.target = {};
     m_operation = QUuid::createUuid().toString(QUuid::Id128);
     report(QStringLiteral("recording.trim_open_started"));
     m_openFuture = std::async(
-        std::launch::async, snow_shot::runtime::trackRuntimeWork([sourcePath, options, deferred] {
+        std::launch::async,
+        snow_shot::runtime::trackRuntimeWork([sourcePath, options = m_options,
+                                              published = std::move(published)] {
             snow_shot::platform::applyApplicationQoSToCurrentThread();
             OpenResult result;
-            result.clip = snow_recording_clip_open(sourcePath.toUtf8().constData(),
-                                                   deferred ? nullptr : &options);
+            result.clip = published
+                              ? snow_recording_capture_open_clip(published.get(), &options)
+                              : snow_recording_clip_open(sourcePath.toUtf8().constData(), &options);
             if (!result.clip)
                 result.error = nativeError();
             return result;
@@ -299,16 +306,14 @@ void RecordingTrimSession::exportClip(bool save) {
         return;
     seek(static_cast<int>(m_first), false);
     auto edits = selection();
-    SnowRecordingClipExportOptions options{};
-    options.export_preset = m_deferred ? SNOW_RECORDING_CLIP_EXPORT_PRESET_INHERIT : m_exportPreset;
+    auto options = m_exportOptions;
     if (m_chooseAtExport) {
         const QSize sourceSize(static_cast<int>(m_info.width), static_cast<int>(m_info.height));
         options = snow_shot::presentation::recording::RecordingExportProfile::resolve(m_format,
                                                                                       sourceSize)
                       .exportOptions();
     }
-    options.version = SNOW_RECORDING_CLIP_EXPORT_OPTIONS_VERSION;
-    options.struct_size = sizeof(options);
+    m_playback.applyTo(options);
     options.speed_percent = edits.speedPercent;
     options.volume_percent = edits.volumePercent;
     edits.plan.reset(snow_recording_clip_prepare_export(m_clip, edits.first, edits.end, &options),
@@ -464,12 +469,6 @@ void RecordingTrimSession::prepareForSessionEnd() {
     // destructors may cancel work or join, which is unsuitable during session termination.
     setParent(nullptr);
 }
-QString RecordingTrimSession::sourcePath() const {
-    return m_sourcePath;
-}
-QString RecordingTrimSession::outputPath() const {
-    return m_outputPath;
-}
 void RecordingTrimSession::releaseMedia() {
     m_timer.stop();
     deleteLater();
@@ -486,7 +485,7 @@ void RecordingTrimSession::report(const QString& event, const QString& message, 
 
 QJsonObject RecordingTrimSession::diagnosticFields(const Selection& selection) const {
     return {{QStringLiteral("operation"), m_operation},
-            {QStringLiteral("deferred"), m_deferred},
+            {QStringLiteral("post_processing"), m_playback.enabled()},
             {QStringLiteral("detached"), m_detached},
             {QStringLiteral("width"), static_cast<int>(m_info.width)},
             {QStringLiteral("height"), static_cast<int>(m_info.height)},

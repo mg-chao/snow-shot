@@ -100,7 +100,7 @@ fn recording_config(
     config
 }
 
-fn round_trip(format: PixelFormat, codec: VideoCodec, source: bool) {
+fn round_trip(format: PixelFormat, codec: VideoCodec) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("native.mp4");
     let size = PixelSize::new(318, 190).unwrap();
@@ -109,13 +109,7 @@ fn round_trip(format: PixelFormat, codec: VideoCodec, source: bool) {
     let mut compositor = Compositor::new(size, PixelFormat::Bgra8, 4).unwrap();
     let builder =
         StreamingEncoder::builder(recording_config(&path, size, codec)).native_input(format);
-    let mut encoder = if source {
-        builder.recording_source()
-    } else {
-        builder
-    }
-    .create()
-    .unwrap();
+    let mut encoder = builder.create().unwrap();
     for pts in 0..8 {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let frame = loop {
@@ -195,14 +189,12 @@ fn check_recording(path: &std::path::Path, size: PixelSize, codec: VideoCodec) {
 #[test]
 #[ignore = "requires a native Metal device and VideoToolbox H.264 hardware encoder"]
 fn native_sdr_h264_round_trip() {
-    round_trip(PixelFormat::Nv12, VideoCodec::H264, false);
-    round_trip(PixelFormat::Nv12, VideoCodec::H264, true);
+    round_trip(PixelFormat::Nv12, VideoCodec::H264);
 }
 #[test]
 #[ignore = "requires a native Metal device and VideoToolbox HEVC hardware encoder"]
 fn native_sdr_hevc_round_trip() {
-    round_trip(PixelFormat::Nv12, VideoCodec::H265, false);
-    round_trip(PixelFormat::Nv12, VideoCodec::H265, true);
+    round_trip(PixelFormat::Nv12, VideoCodec::H265);
 }
 
 fn cpu_sdr_round_trip(codec: VideoCodec, hardware: bool, offline: bool) {

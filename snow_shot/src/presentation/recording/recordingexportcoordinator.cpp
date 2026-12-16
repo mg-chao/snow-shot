@@ -173,14 +173,10 @@ void RecordingExportCoordinator::keepSources(const QString& recordingId) {
     }
 }
 
-RecordingExportCoordinator::Recoveries RecordingExportCoordinator::prepareForSessionEnd() {
-    Recoveries records;
+void RecordingExportCoordinator::prepareForSessionEnd() {
     for (auto& entry : m_entries) {
-        if (entry.worker) {
-            records.insert(entry.request.recordingId,
-                           {entry.worker->state().sourcePath, entry.request.recoveryOutput, {}});
+        if (entry.worker)
             entry.worker->prepareForSessionEnd();
-        }
     }
     m_waiting.clear();
     m_running.clear();
@@ -189,7 +185,6 @@ RecordingExportCoordinator::Recoveries RecordingExportCoordinator::prepareForSes
     changed = {};
     completed = {};
     setParent(nullptr);
-    return records;
 }
 
 void RecordingExportCoordinator::watchWindow(QWidget* window) {

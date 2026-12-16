@@ -7,15 +7,8 @@ use ffmpeg::software::scaling::Flags;
 use ffmpeg_next as ffmpeg;
 use std::{ffi::c_void, ptr};
 
-enum SdrSource {
-    Recording,
-    // Camera tracks have their own full-range BT.709 replay policy.
-    Camera,
-}
-
 pub(crate) struct SdrToRgba {
     context: *mut ffmpeg::ffi::SwsContext,
-    source: SdrSource,
 }
 
 impl Drop for SdrToRgba {
@@ -37,22 +30,12 @@ impl SdrToRgba {
         }
         // SAFETY: this new context is exclusively owned by the decoder.
         unsafe { (*context).threads = 1 };
-        Ok(Self {
-            context,
-            source: SdrSource::Recording,
-        })
-    }
-
-    pub(crate) fn use_camera_colors(&mut self) {
-        self.source = SdrSource::Camera;
+        Ok(Self { context })
     }
 
     fn colors(&self, frame: &Video) -> (Space, Range) {
         if crate::color::is_rgb(frame.format()) {
             return (Space::RGB, Range::JPEG);
-        }
-        if matches!(self.source, SdrSource::Camera) {
-            return (Space::BT709, Range::JPEG);
         }
         let matrix = match frame.color_space() {
             Space::RGB | Space::Unspecified | Space::Reserved => Space::BT709,

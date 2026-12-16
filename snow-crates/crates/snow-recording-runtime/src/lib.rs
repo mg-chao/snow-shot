@@ -1,6 +1,5 @@
 pub mod bench_timing;
 pub mod config;
-pub mod deferred;
 pub mod direct;
 pub mod error;
 
@@ -29,10 +28,6 @@ pub use keyboard_overlay::{KeyboardOverlayConfig, KeyboardOverlayFont};
 pub use snow_recording_effects::KeyboardFilterConfig;
 
 pub use config::{CaptureBackendKind, RecordingRegion};
-pub use deferred::{
-    DeferredRecordingOptions, DeferredRecordingSession, DeferredRecordingSource,
-    DeferredRenderProgress, DeferredRenderState, DeferredRenderTask,
-};
 pub use direct::{
     DirectRecordingConfig, DirectRecordingReport, DirectRecordingSession, RecordingAudioMode,
 };

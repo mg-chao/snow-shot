@@ -47,7 +47,6 @@ class ScreenRecordingController final : public QObject {
     void openRecordingFolder();
     // Terminal session shutdown: preserve media without dialogs or an event loop.
     void prepareForSessionEnd(int timeoutMs);
-    void offerRecordingRecovery(const QStringList& markers);
     // The same recording lifecycle as the UI, with per-session options that do not
     // overwrite user preferences. Errors are reported in state instead of modal dialogs.
     [[nodiscard]] QJsonObject automationState() const;
@@ -67,7 +66,6 @@ class ScreenRecordingController final : public QObject {
     void setCaptureExclusionSetterForTests(std::function<bool(QWidget*, bool)> setter);
     void setFollowClockForTests(std::function<std::chrono::steady_clock::time_point()> clock);
     void pollCaptureViewportForTests();
-    void setRecoveryDirectoryForTests(const QString& directory);
 #endif
 
   signals:

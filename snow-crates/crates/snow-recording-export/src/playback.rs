@@ -444,6 +444,13 @@ pub struct ClipExportTask {
     worker: Option<JoinHandle<()>>,
 }
 impl ClipExportTask {
+    pub fn start_upgrade(plan: ClipExportPlan) -> Result<Self> {
+        Self::spawn(move |token, progress| {
+            plan.upgrade_original(token, progress)?;
+            Ok(ClipExportOutcome::ReusedSource)
+        })
+    }
+
     pub fn start_delivery(
         plan: ClipExportPlan,
         path: std::path::PathBuf,
@@ -471,7 +478,7 @@ impl ClipExportTask {
         let progress = Arc::new(Mutex::new(ClipExportProgress::default()));
         let shared = Arc::clone(&progress);
         let worker = std::thread::Builder::new()
-            .name("snow-recording-trim-export".into())
+            .name("snow-recording-clip-export".into())
             .spawn(move || {
                 snow_core::qos::apply_current_thread();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -480,7 +487,9 @@ impl ClipExportTask {
                     })
                 }))
                 .unwrap_or_else(|_| {
-                    Err(RecordingExportError::Export("trim worker panicked".into()))
+                    Err(RecordingExportError::Export(
+                        "clip export worker panicked".into(),
+                    ))
                 });
                 let mut progress = shared.lock().unwrap_or_else(|e| e.into_inner());
                 match result {
@@ -567,7 +576,7 @@ mod tests {
             }
         }
         encoder.finish_at_duration_ms(1000).unwrap();
-        let source = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
+        let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
         (directory, source)
     }
     fn playback_config(
@@ -860,7 +869,7 @@ mod tests {
             .push(&config.audio[0].track_id, 0, &samples)
             .unwrap();
         encoder.finish(1_000_000, None).unwrap();
-        let source = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
+        let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
         let audio = Arc::new(SinkState::default());
         let worker_audio = audio.clone();
         let playback = Playback::open_with(

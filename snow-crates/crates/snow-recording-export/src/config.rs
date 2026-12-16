@@ -1,14 +1,8 @@
-use serde::{Deserialize, Serialize};
+pub use snow_recording_model::{VideoCodec, VideoEncodeConfig, VideoEncodingSpeed};
 
-pub use snow_recording_model::{
-    IntermediateRecordingProfile, VideoCodec, VideoEncodeConfig, VideoEncodingSpeed,
-};
-
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-// These tags are stored in .snowrec output settings. Tag 1 is reserved for
-// the retired AVI exporter, so removing it must not renumber animations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// Tag 1 is reserved for the retired AVI exporter.
 #[repr(u32)]
-#[serde(try_from = "u32", into = "u32")]
 pub enum ExportFormat {
     #[default]
     Mp4 = 0,
@@ -62,7 +56,7 @@ impl ExportFormat {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExportExecutionMode {
     #[default]
     HardwarePreferred,
@@ -70,14 +64,14 @@ pub enum ExportExecutionMode {
     SoftwareOnly,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SoftwareH264Priority {
     OpenH264First,
     #[default]
     X264First,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportPerformanceConfig {
     pub mode: ExportExecutionMode,
     pub software_h264_priority: SoftwareH264Priority,
@@ -125,7 +119,7 @@ mod tests {
     use super::ExportFormat;
 
     #[test]
-    fn bundle_output_format_tags_stay_stable() {
+    fn output_format_tags_stay_stable() {
         for (tag, format) in [
             (0_u32, ExportFormat::Mp4),
             (2, ExportFormat::Gif),
@@ -133,15 +127,11 @@ mod tests {
             (4, ExportFormat::Webp),
             (5, ExportFormat::M4a),
         ] {
-            let bytes = tag.to_le_bytes();
-            assert_eq!(
-                bincode::deserialize::<ExportFormat>(&bytes).unwrap(),
-                format
-            );
-            assert_eq!(bincode::serialize(&format).unwrap(), bytes);
+            assert_eq!(ExportFormat::try_from(tag).unwrap(), format);
+            assert_eq!(u32::from(format), tag);
         }
         for retired in [1_u32, 6, u32::MAX] {
-            assert!(bincode::deserialize::<ExportFormat>(&retired.to_le_bytes()).is_err());
+            assert!(ExportFormat::try_from(retired).is_err());
         }
     }
 

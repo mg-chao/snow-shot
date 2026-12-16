@@ -682,12 +682,6 @@ mod tests {
 
     #[test]
     fn mixed_keycap_batches_match_chronological_input_before_and_after_admission() {
-        use crate::recorded::RecordedEffects;
-        use snow_recording_model::{
-            EffectsConfig, InputMouseButton, PlaybackOverlay, RecordedInput, RecordedInputEvent,
-            RecordedMouseClick, RenderConfig,
-        };
-
         struct Colored;
         impl KeycapRasterizer for Colored {
             fn rasterize(
@@ -760,27 +754,8 @@ mod tests {
                 cfg.record_mouse_scrolling = true;
                 cfg.keyboard = Some(style.clone());
                 let mut preview = EffectsPreview::new(cfg, Some(Box::new(Colored)));
-                let mut replay = RecordedEffects::new(
-                    RenderConfig {
-                        output_width: 640,
-                        output_height: 480,
-                        output_fps: 30,
-                        playback_overlay: PlaybackOverlay::None,
-                        effects: EffectsConfig {
-                            show_cursor: false,
-                            show_keyboard: true,
-                            record_mouse_clicks: true,
-                            record_mouse_scrolling: true,
-                            keyboard: Some(style.clone()),
-                            ..Default::default()
-                        },
-                    },
-                    (640, 480),
-                    Some(Box::new(Colored)),
-                )
-                .unwrap();
                 let mut reference = KeyboardOverlay::new((640, 480), Box::new(Colored));
-                for (sequence, index) in order.into_iter().enumerate() {
+                for index in order {
                     let key = events[index].clone();
                     let button = match key.key {
                         0x200 => Some(ObservedMouseButton::Left),
@@ -788,7 +763,7 @@ mod tests {
                         0x206 => Some(ObservedMouseButton::ScrollDown),
                         _ => None,
                     };
-                    let record = if let Some(button) = button {
+                    if let Some(button) = button {
                         preview.mouse_event(
                             &MouseClickObservation {
                                 at: Instant::now(),
@@ -800,28 +775,9 @@ mod tests {
                             },
                             key.at_ms,
                         );
-                        if button.scroll_direction().is_some() {
-                            RecordedInput::Scroll(key)
-                        } else {
-                            RecordedInput::Click(RecordedMouseClick {
-                                x: 0,
-                                y: 0,
-                                button: InputMouseButton::Left,
-                                down: key.down,
-                                key,
-                            })
-                        }
                     } else {
-                        preview.key_event(key.clone());
-                        RecordedInput::Key(key)
-                    };
-                    replay
-                        .observe(&RecordedInputEvent {
-                            timestamp_ms: admission_ms,
-                            sequence: sequence as u64,
-                            event: record,
-                        })
-                        .unwrap();
+                        preview.key_event(key);
+                    }
                 }
                 let mut next = 0;
                 for now in [0, 9, 10, 20, 30, 50, 60, 80, 100, 280, 1300, 1600, 2000] {
@@ -842,12 +798,6 @@ mod tests {
                         &expected,
                         &description,
                     );
-                    let mut actual = TileSurface::new((640, 480));
-                    replay
-                        .input_effects
-                        .draw_keyboard_to(&mut actual, now)
-                        .unwrap();
-                    assert_tiles(actual.snapshot(), &expected, &description);
                 }
             }
         }
@@ -880,11 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn scrolling_preview_matches_replay_and_unchanged_bursts_do_not_publish() {
-        use crate::recorded::RecordedEffects;
-        use snow_recording_model::{
-            EffectsConfig, PlaybackOverlay, RecordedInput, RecordedInputEvent, RenderConfig,
-        };
+    fn scrolling_preview_unchanged_bursts_do_not_publish() {
         struct Blank;
         impl KeycapRasterizer for Blank {
             fn rasterize(&mut self, _: &str, _: f32) -> Result<Keycap, String> {
@@ -914,32 +860,13 @@ mod tests {
         cfg.record_mouse_scrolling = true;
         cfg.keyboard = Some(style.clone());
         let mut preview = EffectsPreview::new(cfg.clone(), Some(Box::new(Blank)));
-        let policy = RenderConfig {
-            output_width: cfg.canvas.0,
-            output_height: cfg.canvas.1,
-            output_fps: 30,
-            playback_overlay: PlaybackOverlay::None,
-            effects: EffectsConfig {
-                show_cursor: false,
-                record_mouse_scrolling: true,
-                keyboard: Some(style.clone()),
-                ..EffectsConfig::default()
-            },
-        };
-        let mut replay =
-            RecordedEffects::new(policy.clone(), cfg.canvas, Some(Box::new(Blank))).unwrap();
-        let mut records = Vec::new();
-        let mut revision = 0;
-        for (sequence, (at_ms, button, changed)) in [
+        for (at_ms, button, changed) in [
             (0, ObservedMouseButton::ScrollUp, true),
             (200, ObservedMouseButton::ScrollUp, false),
             (450, ObservedMouseButton::ScrollUp, false),
             (500, ObservedMouseButton::ScrollDown, true),
             (751, ObservedMouseButton::ScrollDown, false),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ] {
             let observation = MouseClickObservation {
                 at: Instant::now(),
                 x: 20,
@@ -949,80 +876,9 @@ mod tests {
                 modifiers: [true; 8],
             };
             preview.mouse_event(&observation, at_ms);
-            let record = RecordedInputEvent {
-                timestamp_ms: at_ms,
-                sequence: sequence as u64,
-                event: RecordedInput::Scroll(observation.event(at_ms, &style, true)),
-            };
-            if let RecordedInput::Scroll(key) = &record.event {
-                assert!(key.modifiers.is_empty());
-            }
-            replay.observe(&record).unwrap();
-            records.push(record);
-            assert_eq!(replay.observation_revision(), revision);
+            assert!(observation.event(at_ms, &style, true).modifiers.is_empty());
             assert_eq!(preview.input_effects.keyboard_needs_frame(at_ms), changed);
-            assert_eq!(replay.needs_frame(at_ms), changed);
-            revision = replay.observation_revision();
-            let live = preview.render(at_ms + 180).unwrap();
-            let mut surface = TileSurface::new(cfg.canvas);
-            replay
-                .input_effects
-                .draw_keyboard_to(&mut surface, at_ms + 180)
-                .unwrap();
-            let saved = surface.snapshot();
-            assert_eq!(live.keyboard.len(), saved.len());
-            for (a, b) in live.keyboard.iter().zip(saved.iter()) {
-                assert_eq!((a.x, a.y, &a.pixels), (b.x, b.y, &b.pixels));
-            }
-        }
-        // Seeking reconstructs the same burst history from original observation timestamps.
-        let mut seek = RecordedEffects::new(policy, cfg.canvas, Some(Box::new(Blank))).unwrap();
-        for record in &records {
-            seek.observe(record).unwrap();
-        }
-        let mut a = TileSurface::new(cfg.canvas);
-        let mut b = TileSurface::new(cfg.canvas);
-        replay.input_effects.draw_keyboard_to(&mut a, 1000).unwrap();
-        seek.input_effects.draw_keyboard_to(&mut b, 1000).unwrap();
-        for (a, b) in a.snapshot().iter().zip(b.snapshot().iter()) {
-            assert_eq!(a.pixels, b.pixels);
-        }
-        // A reversal admitted on an earlier output slot cannot change current pixels.
-        let future = KeyEvent {
-            at_ms: 1100,
-            key: 0x205,
-            down: true,
-            label: "Localized up".into(),
-            modifiers: vec![],
-        };
-        replay
-            .observe(&RecordedInputEvent {
-                timestamp_ms: 1000,
-                sequence: 99,
-                event: RecordedInput::Scroll(future.clone()),
-            })
-            .unwrap();
-        a.clear();
-        b.clear();
-        replay.input_effects.draw_keyboard_to(&mut a, 1050).unwrap();
-        seek.input_effects.draw_keyboard_to(&mut b, 1050).unwrap();
-        assert_eq!(a.snapshot().len(), b.snapshot().len());
-        for (a, b) in a.snapshot().iter().zip(b.snapshot().iter()) {
-            assert_eq!(a.pixels, b.pixels);
-        }
-        seek.observe(&RecordedInputEvent {
-            timestamp_ms: 1100,
-            sequence: 99,
-            event: RecordedInput::Scroll(future),
-        })
-        .unwrap();
-        a.clear();
-        b.clear();
-        replay.input_effects.draw_keyboard_to(&mut a, 1280).unwrap();
-        seek.input_effects.draw_keyboard_to(&mut b, 1280).unwrap();
-        assert_eq!(a.snapshot().len(), b.snapshot().len());
-        for (a, b) in a.snapshot().iter().zip(b.snapshot().iter()) {
-            assert_eq!(a.pixels, b.pixels);
+            preview.render(at_ms + 180).unwrap();
         }
         preview.reset_inputs(1000);
         preview.mouse_event(

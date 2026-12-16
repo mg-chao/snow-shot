@@ -8,8 +8,18 @@ use snow_recording_export::playback::{ClipExportTask, Playback};
 use snow_recording_export::{ExportExecutionMode, SoftwareH264Priority, StreamingEncoderConfig};
 use std::sync::Arc;
 
-const CLIP_EXPORT_OPTIONS_VERSION: u32 = 2;
-const CLIP_EXPORT_PRESET_INHERIT: u32 = 6;
+const CLIP_EXPORT_OPTIONS_VERSION: u32 = 3;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SnowRecordingPlaybackOptions {
+    overlay: u32,
+    progress_bar_rgba: u32,
+    progress_bar_size: u32,
+    keyboard_font_family_utf8: *const c_char,
+    keyboard_cjk_font_family_utf8: *const c_char,
+    keyboard_font_weight: u32,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -36,6 +46,7 @@ pub struct SnowRecordingClipExportOptions {
     speed_percent: u32,
     volume_percent: u32,
     export_preset: u32,
+    playback: SnowRecordingPlaybackOptions,
 }
 
 impl SnowRecordingClipOptions {
@@ -63,7 +74,7 @@ impl SnowRecordingClipOptions {
     }
 }
 
-unsafe fn export_options(
+pub(super) unsafe fn export_options(
     options: *const SnowRecordingClipExportOptions,
 ) -> Result<ClipExportOptions, String> {
     let options =
@@ -102,12 +113,40 @@ unsafe fn export_options(
     };
     let export_preset = match options.export_preset {
         0 => ClipExportPreset::Disabled,
-        CLIP_EXPORT_PRESET_INHERIT => ClipExportPreset::Inherit,
         preset => ClipExportPreset::HigherEffort(
             video_preset(preset - 1).ok_or("invalid export encoding preset")?,
         ),
     };
+    use snow_recording_model::PlaybackOverlay;
+    let playback = options.playback;
+    let playback_overlay = match playback.overlay {
+        0 => PlaybackOverlay::None,
+        1 => PlaybackOverlay::ProgressBar {
+            rgba: packed_rgba(playback.progress_bar_rgba),
+            height: if playback.progress_bar_size == 0 {
+                PlaybackOverlay::DEFAULT_BAR_HEIGHT
+            } else {
+                playback.progress_bar_size
+            },
+        },
+        2 => PlaybackOverlay::PlaybackTime { rgba: [255; 4] },
+        _ => return Err("invalid playback overlay".into()),
+    };
+    playback_overlay.validate()?;
+    let playback_font = if matches!(playback_overlay, PlaybackOverlay::PlaybackTime { .. }) {
+        unsafe {
+            parse_font(
+                playback.keyboard_font_family_utf8,
+                playback.keyboard_cjk_font_family_utf8,
+                playback.keyboard_font_weight,
+            )
+        }?
+    } else {
+        None
+    };
     Ok(ClipExportOptions {
+        playback_overlay,
+        playback_font,
         target,
         export_preset,
         speed: PlaybackSpeed::from_percent(options.speed_percent)?,
@@ -159,40 +198,36 @@ pub(super) unsafe fn path(value: *const c_char) -> Result<PathBuf, String> {
 pub(super) unsafe fn recorded_config(
     file: &std::path::Path,
     options: *const SnowRecordingClipOptions,
-) -> Result<Option<StreamingEncoderConfig>, String> {
-    Ok(if options.is_null() {
-        None
+) -> Result<StreamingEncoderConfig, String> {
+    let options = unsafe { read_options(options, 1, "clip options") }?;
+    let format = parse_output_format(options.format)?;
+    if format == ExportFormat::M4a {
+        Ok(StreamingEncoderConfig::audio_only(
+            file.to_owned(),
+            Vec::new(),
+        ))
     } else {
-        let options = unsafe { read_options(options, 1, "clip options") }?;
-        let format = parse_output_format(options.format)?;
-        if format == ExportFormat::M4a {
-            Some(StreamingEncoderConfig::audio_only(
-                file.to_owned(),
-                Vec::new(),
-            ))
-        } else {
-            let (codec, video) = options.video_settings()?;
-            Some(StreamingEncoderConfig {
-                output_path: file.to_owned(),
-                format,
-                codec,
-                video,
-                width: 1,
-                height: 1,
-                fps: options.fps,
-                prefer_hardware_h264: options.hardware != 0,
-                execution_mode: if options.hardware != 0 {
-                    ExportExecutionMode::HardwarePreferred
-                } else {
-                    ExportExecutionMode::SoftwareOnly
-                },
-                software_h264_priority: SoftwareH264Priority::X264First,
-                encode_threads: 0,
-                audio: Vec::new(),
-                loop_animated_images: options.loop_images != 0,
-            })
-        }
-    })
+        let (codec, video) = options.video_settings()?;
+        Ok(StreamingEncoderConfig {
+            output_path: file.to_owned(),
+            format,
+            codec,
+            video,
+            width: 1,
+            height: 1,
+            fps: options.fps,
+            prefer_hardware_h264: options.hardware != 0,
+            execution_mode: if options.hardware != 0 {
+                ExportExecutionMode::HardwarePreferred
+            } else {
+                ExportExecutionMode::SoftwareOnly
+            },
+            software_h264_priority: SoftwareH264Priority::X264First,
+            encode_threads: 0,
+            audio: Vec::new(),
+            loop_animated_images: options.loop_images != 0,
+        })
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -204,13 +239,35 @@ pub unsafe extern "C" fn snow_recording_clip_open(
         let file = unsafe { path(file) }?;
         let config = unsafe { recorded_config(&file, options) }?;
         let source = ClipSource::open(&file, config).map_err(|e| e.to_string())?;
-        let playback = Playback::open(source.clone()).map_err(|e| e.to_string())?;
-        Ok(SnowRecordingClipImpl {
-            source: Arc::new(source),
-            playback,
-        })
+        open_playback(source)
     })();
     into_handle(result)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_recording_capture_open_clip(
+    published: *const PublishedCapture,
+    options: *const SnowRecordingClipOptions,
+) -> *mut SnowRecordingClipImpl {
+    let result = (|| -> Result<_, String> {
+        let published = unsafe { published.as_ref() }.ok_or("playback capture is null")?;
+        let config = unsafe { recorded_config(&published.path, options) }?;
+        if config.format != ExportFormat::Mp4 {
+            return Err("a playback capture must be an MP4".into());
+        }
+        let source =
+            ClipSource::open_capture(config, &published.original).map_err(|e| e.to_string())?;
+        open_playback(source)
+    })();
+    into_handle(result)
+}
+
+fn open_playback(source: ClipSource) -> Result<SnowRecordingClipImpl, String> {
+    let playback = Playback::open(source.clone()).map_err(|e| e.to_string())?;
+    Ok(SnowRecordingClipImpl {
+        source: Arc::new(source),
+        playback,
+    })
 }
 
 fn into_handle<T>(result: Result<T, String>) -> *mut T {
@@ -586,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn clip_export_preset_distinguishes_inherit_from_disabled() {
+    fn clip_export_validates_preset_and_playback_settings() {
         let mut options = SnowRecordingClipExportOptions {
             version: 1,
             struct_size: std::mem::offset_of!(SnowRecordingClipExportOptions, export_preset) as u32,
@@ -597,6 +654,7 @@ mod tests {
             speed_percent: 100,
             volume_percent: 100,
             export_preset: 3,
+            playback: Default::default(),
         };
         let preset = |options| unsafe { export_options(options) }.unwrap().export_preset;
         assert!(unsafe { export_options(&options) }.is_err());
@@ -612,8 +670,23 @@ mod tests {
         );
         options.export_preset = 0;
         assert_eq!(preset(&options), ClipExportPreset::Disabled);
-        options.export_preset = CLIP_EXPORT_PRESET_INHERIT;
-        assert_eq!(preset(&options), ClipExportPreset::Inherit);
+        options.export_preset = 6;
+        assert!(unsafe { export_options(&options) }.is_err());
+        options.export_preset = 0;
+        options.playback.overlay = 1;
+        options.playback.progress_bar_rgba = 0x12345678;
+        let parsed = unsafe { export_options(&options) }.unwrap();
+        assert_eq!(
+            parsed.playback_overlay,
+            snow_recording_model::PlaybackOverlay::ProgressBar {
+                rgba: [0x12, 0x34, 0x56, 0x78],
+                height: 12
+            }
+        );
+        options.playback.progress_bar_size = 33;
+        assert!(unsafe { export_options(&options) }.is_err());
+        options.playback.overlay = 3;
+        assert!(unsafe { export_options(&options) }.is_err());
     }
 
     #[test]
@@ -661,6 +734,194 @@ mod tests {
     }
 
     #[test]
+    fn playback_export_retries_without_overwriting_or_discarding_a_replacement() {
+        use capture_export::*;
+        let directory = test_directory("playback");
+        let path = directory.join("capture.mp4");
+        let output = directory.join("published.mp4");
+        let config = StreamingEncoderConfig::mp4(path.clone(), 32, 24, 10);
+        let mut encoder = snow_recording_export::StreamingEncoder::builder(config.clone())
+            .playback_source()
+            .create()
+            .unwrap();
+        encoder
+            .push_rgba_frame_at_pts(0, &[255; 32 * 24 * 4])
+            .unwrap();
+        let mut session = SnowRecordingSessionImpl {
+            recording: None,
+            published: encoder.finish_at_duration_ms(500).unwrap().playback_source,
+            state: RecordingState::Stopped,
+        };
+        let original = std::fs::read(&path).unwrap();
+        let file = CString::new(path.to_str().unwrap()).unwrap();
+        let destination = CString::new(output.to_str().unwrap()).unwrap();
+        let capture = SnowRecordingClipOptions {
+            version: 1,
+            struct_size: std::mem::size_of::<SnowRecordingClipOptions>() as u32,
+            format: 0,
+            codec: 0,
+            preset: 0,
+            quality: 90,
+            fps: 10,
+            hardware: 0,
+            loop_images: 0,
+        };
+        let options = SnowRecordingClipExportOptions {
+            version: CLIP_EXPORT_OPTIONS_VERSION,
+            struct_size: std::mem::size_of::<SnowRecordingClipExportOptions>() as u32,
+            target: capture,
+            maximum_width: 32,
+            maximum_height: 24,
+            audio_bitrate_kbps: 160,
+            speed_percent: 100,
+            volume_percent: 100,
+            export_preset: 0,
+            playback: SnowRecordingPlaybackOptions {
+                overlay: 1,
+                progress_bar_rgba: 0xff0000ff,
+                progress_bar_size: 4,
+                ..Default::default()
+            },
+        };
+        unsafe {
+            let published = snow_recording_session_take_capture(&mut session);
+            assert!(!published.is_null());
+            assert!(snow_recording_session_take_capture(&mut session).is_null());
+            drop(session);
+            let mut source = ptr::null_mut();
+            assert_eq!(
+                snow_recording_capture_prepare_export(
+                    published,
+                    &capture,
+                    file.as_ptr(),
+                    &options,
+                    &mut source
+                ),
+                SnowRecordingResult::InvalidArgument
+            );
+            assert!(source.is_null());
+            let temporarily_unavailable = directory.join("unavailable.mp4");
+            std::fs::rename(&path, &temporarily_unavailable).unwrap();
+            assert_eq!(
+                snow_recording_capture_prepare_export(
+                    published,
+                    &capture,
+                    destination.as_ptr(),
+                    &options,
+                    &mut source
+                ),
+                SnowRecordingResult::IoError
+            );
+            assert!(source.is_null());
+            assert_eq!(
+                snow_recording_capture_prepare_mp4_upgrade(published, &capture, 3, &mut source),
+                SnowRecordingResult::IoError
+            );
+            assert!(source.is_null());
+            // A file appearing before the first successful bind must not be adopted,
+            // even if it is a valid MP4 with exactly the same contents.
+            std::fs::copy(&temporarily_unavailable, &path).unwrap();
+            assert_eq!(
+                snow_recording_capture_prepare_export(
+                    published,
+                    &capture,
+                    destination.as_ptr(),
+                    &options,
+                    &mut source
+                ),
+                SnowRecordingResult::IoError
+            );
+            assert!(source.is_null() && !output.exists());
+            assert_eq!(
+                snow_recording_capture_prepare_mp4_upgrade(published, &capture, 3, &mut source),
+                SnowRecordingResult::IoError
+            );
+            assert!(source.is_null());
+            assert!(snow_recording_capture_open_clip(published, &capture).is_null());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            std::fs::remove_file(&path).unwrap();
+            std::fs::rename(&temporarily_unavailable, &path).unwrap();
+            assert_eq!(
+                snow_recording_capture_prepare_mp4_upgrade(published, &capture, 3, &mut source),
+                SnowRecordingResult::Ok
+            );
+            snow_recording_source_destroy(source);
+            let clip = snow_recording_capture_open_clip(published, &capture);
+            assert!(!clip.is_null());
+            snow_recording_clip_destroy(clip);
+            assert_eq!(
+                snow_recording_capture_prepare_export(
+                    published,
+                    &capture,
+                    destination.as_ptr(),
+                    &options,
+                    &mut source
+                ),
+                SnowRecordingResult::Ok
+            );
+            snow_recording_capture_destroy(published);
+            std::fs::write(&output, b"another export").unwrap();
+            for expected in [3, 1] {
+                let mut task = ptr::null_mut();
+                assert_eq!(
+                    snow_recording_source_render_start(source, &mut task),
+                    SnowRecordingResult::Ok
+                );
+                assert_eq!(
+                    snow_recording_source_discard(source),
+                    SnowRecordingResult::InvalidState
+                );
+                let mut progress = SnowRecordingRenderProgress {
+                    version: PROGRESS_VERSION,
+                    struct_size: std::mem::size_of::<SnowRecordingRenderProgress>() as u32,
+                    state: 0,
+                    stage: 0,
+                    percent: 0.,
+                    duration_ms: 0,
+                };
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while progress.state == 0 {
+                    assert!(std::time::Instant::now() < deadline);
+                    assert_eq!(
+                        snow_recording_render_task_poll(task, &mut progress),
+                        SnowRecordingResult::Ok
+                    );
+                    std::thread::yield_now();
+                }
+                assert_eq!(progress.state, expected);
+                assert_eq!(progress.duration_ms, 500);
+                snow_recording_render_task_destroy(task);
+                assert_eq!(std::fs::read(&path).unwrap(), original);
+                if expected == 3 {
+                    assert_eq!(std::fs::read(&output).unwrap(), b"another export");
+                    std::fs::remove_file(&output).unwrap();
+                }
+            }
+            assert_eq!(
+                ClipSource::open(&output, config).unwrap().duration_us,
+                500_000
+            );
+            let moved = directory.join("moved.mp4");
+            std::fs::rename(&path, &moved).unwrap();
+            std::fs::copy(&moved, &path).unwrap();
+            assert_ne!(
+                snow_recording_source_discard(source),
+                SnowRecordingResult::Ok
+            );
+            assert!(path.exists());
+            std::fs::remove_file(&path).unwrap();
+            std::fs::rename(&moved, &path).unwrap();
+            assert_eq!(
+                snow_recording_source_discard(source),
+                SnowRecordingResult::Ok
+            );
+            snow_recording_source_destroy(source);
+            assert!(!path.exists() && output.exists());
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn owned_clip_abi_keeps_frames_and_exports_alive_after_editor_close() {
         let directory = test_directory("export");
         let config = StreamingEncoderConfig {
@@ -681,11 +942,18 @@ mod tests {
             audio: Vec::new(),
             loop_animated_images: false,
         };
-        let mut encoder = snow_recording_export::StreamingEncoder::create(config.clone()).unwrap();
+        let mut encoder = snow_recording_export::StreamingEncoder::builder(config.clone())
+            .playback_source()
+            .create()
+            .unwrap();
         encoder
             .push_rgba_frame_at_pts(0, &[255; 32 * 24 * 4])
             .unwrap();
-        encoder.finish_at_duration_ms(500).unwrap();
+        let published = encoder
+            .finish_at_duration_ms(500)
+            .unwrap()
+            .playback_source
+            .unwrap();
         let file = CString::new(config.output_path.to_str().unwrap()).unwrap();
         let destination = CString::new(directory.join("trim.mp4").to_str().unwrap()).unwrap();
         let fast_destination = CString::new(directory.join("fast.mp4").to_str().unwrap()).unwrap();
@@ -703,8 +971,8 @@ mod tests {
         unsafe {
             let mut upgrade_source = ptr::null_mut();
             assert_eq!(
-                deferred::snow_recording_prepare_mp4_upgrade(
-                    file.as_ptr(),
+                capture_export::snow_recording_capture_prepare_mp4_upgrade(
+                    &published,
                     &options,
                     3,
                     &mut upgrade_source,
@@ -716,16 +984,16 @@ mod tests {
             std::fs::rename(&config.output_path, &moved).unwrap();
             std::fs::copy(&moved, &config.output_path).unwrap();
             assert_ne!(
-                deferred::snow_recording_source_verify_original(upgrade_source),
+                capture_export::snow_recording_source_verify_original(upgrade_source),
                 SnowRecordingResult::Ok
             );
             std::fs::remove_file(&config.output_path).unwrap();
             std::fs::rename(moved, &config.output_path).unwrap();
             assert_eq!(
-                deferred::snow_recording_source_verify_original(upgrade_source),
+                capture_export::snow_recording_source_verify_original(upgrade_source),
                 SnowRecordingResult::Ok
             );
-            deferred::snow_recording_source_destroy(upgrade_source);
+            capture_export::snow_recording_source_destroy(upgrade_source);
 
             options.version = 999;
             assert!(snow_recording_clip_open(file.as_ptr(), &options).is_null());
@@ -742,6 +1010,7 @@ mod tests {
                 speed_percent: 100,
                 volume_percent: 100,
                 export_preset: 0,
+                playback: Default::default(),
             };
             let original = snow_recording_clip_prepare_export(clip, 0, 5, &edits);
             assert_eq!(snow_recording_clip_export_plan_reuses_source(original), 1);
@@ -882,7 +1151,7 @@ mod tests {
             snow_recording_clip_destroy(ptr::null_mut());
         }
         assert!(config.output_path.exists());
-        let fast = ClipSource::open(&directory.join("fast.mp4"), Some(config.clone())).unwrap();
+        let fast = ClipSource::open(&directory.join("fast.mp4"), config.clone()).unwrap();
         assert!(fast.duration_us.abs_diff(66_667) < 2_000);
         for file in [
             config.output_path,

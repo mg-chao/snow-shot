@@ -4,9 +4,9 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::clip::CaptureFile;
 use crate::presets::{AppliedPreset, PresetRequest, SourceVideoEncoding};
 use ffmpeg_next as ffmpeg;
-use serde::{Deserialize, Serialize};
 use snow_recording_model::{VideoCodec, VideoEncodeConfig, VideoEncodingSpeed};
 use uuid::Uuid;
 
@@ -65,7 +65,7 @@ pub enum GpuFailureStage {
     Stop,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamingAudioConfig {
     /// Stable routing identity, unique within the output.
     pub track_id: String,
@@ -101,7 +101,7 @@ impl StreamingAudioConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct StreamingEncoderConfig {
     /// Whether animated image outputs repeat indefinitely.
     pub loop_animated_images: bool,
@@ -112,7 +112,7 @@ pub struct StreamingEncoderConfig {
     pub fps: u32,
     pub codec: VideoCodec,
     /// Prefer hardware for the selected codec, including H.265. The historical
-    /// field name is retained for Rust and serialized configuration compatibility.
+    /// field name is retained for Rust API compatibility.
     pub prefer_hardware_h264: bool,
     pub execution_mode: ExportExecutionMode,
     pub software_h264_priority: SoftwareH264Priority,
@@ -173,15 +173,20 @@ impl VideoInput {
     }
 }
 
+/// The logical size of an animation captured into an even-sized MP4.
+pub(crate) const CANVAS_METADATA: &str = "snow_animation_canvas";
+
 /// Startup policies separate from the stable streaming configuration. This
 /// builder contains only Rust configuration; create it on any thread and open
 /// the encoder on its owning thread with `create`.
 #[derive(Clone)]
 pub struct StreamingEncoderBuilder {
     config: StreamingEncoderConfig,
+    input_canvas: Option<(u32, u32)>,
     software_fallback_threads: Option<u8>,
     force_hardware_failure: bool,
     recoverable: bool,
+    playback_source: bool,
     purpose: VideoEncoderPurpose,
     export_preset: Option<VideoEncodingSpeed>,
     source_encoding: Option<SourceVideoEncoding>,
@@ -196,9 +201,11 @@ impl From<StreamingEncoderConfig> for StreamingEncoderBuilder {
     fn from(config: StreamingEncoderConfig) -> Self {
         Self {
             config,
+            input_canvas: None,
             software_fallback_threads: None,
             force_hardware_failure: false,
             recoverable: false,
+            playback_source: false,
             purpose: VideoEncoderPurpose::LiveOutput,
             export_preset: None,
             source_encoding: None,
@@ -212,6 +219,19 @@ impl From<StreamingEncoderConfig> for StreamingEncoderBuilder {
 }
 
 impl StreamingEncoderBuilder {
+    /// Keep the composited canvas intact when an MP4 intermediate needs a
+    /// final column or row for 4:2:0. Native surfaces require even dimensions.
+    pub fn pad_animation_canvas(mut self) -> Self {
+        let (width, height) = (self.config.width, self.config.height);
+        if self.config.format == ExportFormat::Mp4 && (width | height) & 1 != 0 {
+            self.input_canvas = Some((width, height));
+            self.config.width = width.saturating_add(width & 1);
+            self.config.height = height.saturating_add(height & 1);
+            self = self.software_only();
+        }
+        self
+    }
+
     /// Prefer a supported decoded CPU format to avoid redundant chroma rearrangement.
     pub fn cpu_input_format_hint(mut self, format: ffmpeg::format::Pixel) -> Self {
         self.cpu_input_format_hint = Some(format);
@@ -228,20 +248,6 @@ impl StreamingEncoderBuilder {
     #[cfg(target_os = "macos")]
     pub fn native_input(mut self, format: snow_media::PixelFormat) -> Self {
         self.input = VideoInput::Native(format);
-        self
-    }
-    pub(crate) fn bundle_input(self, _color: snow_media::ColorDescription) -> Self {
-        #[cfg(target_os = "macos")]
-        if self.config.format == ExportFormat::Mp4
-            && _color.transfer == snow_media::TransferFunction::Srgb
-        {
-            return self.srgb_input();
-        }
-        self
-    }
-    /// Raise source quality and bound delay and seek distance for replay.
-    pub fn recording_source(mut self) -> Self {
-        self.purpose = VideoEncoderPurpose::RecordingSource;
         self
     }
     /// Enable buffered compression for rendering after capture has finished.
@@ -322,7 +328,29 @@ impl StreamingEncoderBuilder {
         self
     }
 
-    pub fn create(mut self) -> Result<StreamingEncoder> {
+    /// Publish an intermediate MP4 without replacing an existing file. Keep
+    /// the recording recoverable on failure and report its identity on success.
+    pub fn playback_source(mut self) -> Self {
+        self.playback_source = true;
+        self
+    }
+
+    pub fn create(self) -> Result<StreamingEncoder> {
+        let playback_source = self.playback_source;
+        if playback_source && self.config.format != ExportFormat::Mp4 {
+            return Err(RecordingExportError::InvalidConfig(
+                "a playback source must be an MP4".into(),
+            ));
+        }
+        let mut encoder = self.open()?;
+        if playback_source {
+            encoder.playback_source = true;
+            encoder.retain_failed_output();
+        }
+        Ok(encoder)
+    }
+
+    fn open(self) -> Result<StreamingEncoder> {
         if self.config.format == ExportFormat::M4a {
             return Err(RecordingExportError::InvalidConfig(
                 "M4A requires the audio-only encoder".into(),
@@ -339,7 +367,8 @@ impl StreamingEncoderBuilder {
         }
         if self.recoverable
             && (self.purpose == VideoEncoderPurpose::OfflineOutput
-                || self.audio_input_channels.is_some())
+                || self.audio_input_channels.is_some()
+                || self.input_canvas.is_some())
         {
             return Err(RecordingExportError::InvalidConfig(
                 "segmented recovery requires capture-time output with matching PCM input".into(),
@@ -356,13 +385,6 @@ impl StreamingEncoderBuilder {
                 "native input recovery is not available".into(),
             ));
         }
-        // Apply this once, before recovery takes its snapshot. Reopened segments
-        // and hardware fallbacks must use the same first-pass quality.
-        if self.purpose == VideoEncoderPurpose::RecordingSource
-            && self.config.format == ExportFormat::Mp4
-        {
-            self.config.video.quality = reencode_source_quality(self.config.video.quality);
-        }
         if self.recoverable {
             return recovery::create(self);
         }
@@ -378,6 +400,7 @@ impl StreamingEncoderBuilder {
             #[cfg(windows)]
             self.gpu_input,
             self.input,
+            self.input_canvas,
         )
     }
 }
@@ -401,7 +424,8 @@ pub fn scaled_output_dimensions(
     )
 }
 
-fn output_dimensions(
+/// Fit content into the size limit before any encoder-side padding.
+pub fn output_dimensions(
     src_w: u32,
     src_h: u32,
     maximum_width: Option<u32>,
@@ -436,12 +460,20 @@ fn output_dimensions(
 impl StreamingEncoderConfig {
     pub fn audio_only(output_path: PathBuf, audio: Vec<StreamingAudioConfig>) -> Self {
         Self {
-            output_path,
             audio,
             format: ExportFormat::M4a,
-            width: 0,
-            height: 0,
-            fps: 0,
+            ..Self::mp4(output_path, 0, 0, 0)
+        }
+    }
+
+    pub fn mp4(output_path: PathBuf, width: u32, height: u32, fps: u32) -> Self {
+        Self {
+            output_path,
+            audio: Vec::new(),
+            format: ExportFormat::Mp4,
+            width,
+            height,
+            fps,
             encode_threads: 0,
             codec: VideoCodec::H264,
             video: Default::default(),
@@ -511,8 +543,17 @@ pub struct VideoStartupReport {
     pub fallback_reason: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedCapture {
+    pub path: PathBuf,
+    pub original: CaptureFile,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StreamingEncoderReport {
+    /// Identity taken before publishing a playback source. Later attempts must
+    /// never adopt a different file at the same name.
+    pub playback_source: Option<PublishedCapture>,
     pub startup: VideoStartupReport,
     pub recovery_count: u32,
     pub video_packets: u64,
@@ -638,9 +679,11 @@ pub struct StreamingEncoder {
     frame_reuse: VideoFrameReuse,
     admitted_frames: u64,
     spare_rgba: RasterBuffer,
+    input_canvas: Option<(u32, u32)>,
     pending_timed_durations: VideoPacketDurations,
     audio: Vec<StreamingAudioState>,
     staging: Option<StagedOutput>,
+    playback_source: bool,
     report: StreamingEncoderReport,
     finished: bool,
     final_duration_us: Option<u64>,
@@ -716,6 +759,7 @@ impl StreamingEncoder {
         cpu_input_format_hint: Option<ffmpeg::format::Pixel>,
         #[cfg(windows)] gpu_input: Option<crate::gpu::GpuInputConfig>,
         input: VideoInput,
+        input_canvas: Option<(u32, u32)>,
     ) -> Result<Self> {
         config
             .validate()
@@ -736,6 +780,7 @@ impl StreamingEncoder {
             #[cfg(windows)]
             gpu_input,
             input,
+            input_canvas,
             false,
         )
     }
@@ -752,6 +797,7 @@ impl StreamingEncoder {
         cpu_input_format_hint: Option<ffmpeg::format::Pixel>,
         #[cfg(windows)] gpu_input: Option<crate::gpu::GpuInputConfig>,
         input: VideoInput,
+        input_canvas: Option<(u32, u32)>,
         fragmented: bool,
     ) -> Result<Self> {
         let staging_path = staging.path();
@@ -1145,9 +1191,15 @@ impl StreamingEncoder {
             options.set("movflags", "frag_every_frame+empty_moov+default_base_moof");
         }
         if config.format == ExportFormat::Mp4
-            && (export_preset.is_some() || applied_preset.is_some() || !config.audio.is_empty())
+            && (input_canvas.is_some()
+                || export_preset.is_some()
+                || applied_preset.is_some()
+                || !config.audio.is_empty())
         {
             let mut metadata = output.metadata().to_owned();
+            if let Some((width, height)) = input_canvas {
+                metadata.set(CANVAS_METADATA, &format!("{width}x{height}"));
+            }
             if let Some(speed) = export_preset {
                 metadata.set(
                     crate::presets::EXPORT_PRESET_KEY,
@@ -1276,9 +1328,11 @@ impl StreamingEncoder {
             frame_reuse: VideoFrameReuse::Encode,
             admitted_frames: 0,
             spare_rgba: RasterBuffer::new(),
+            input_canvas,
             pending_timed_durations: VideoPacketDurations::default(),
             audio,
             staging: Some(staging),
+            playback_source: false,
             report: StreamingEncoderReport {
                 requested_video_encoder,
                 video_encoder,
@@ -1357,7 +1411,8 @@ impl StreamingEncoder {
 
     /// Submit using the encoder's integer frame time base without millisecond rounding.
     pub fn push_rgba_frame_at_pts(&mut self, pts: u64, rgba: &[u8]) -> Result<()> {
-        let expected = self.width as usize * self.height as usize * 4;
+        let (width, height) = self.input_canvas.unwrap_or((self.width, self.height));
+        let expected = width as usize * height as usize * 4;
         if rgba.len() != expected {
             return Err(RecordingExportError::InvalidConfig(format!(
                 "streaming RGBA frame has {} bytes; expected {expected}",
@@ -1365,10 +1420,27 @@ impl StreamingEncoder {
             )));
         }
         let mut owned = std::mem::take(&mut self.spare_rgba);
-        owned.resize(expected, 0);
+        let stride = self.width as usize * 4;
+        owned.resize(stride * self.height as usize, 0);
         #[cfg(feature = "bench-timing")]
         let copy_started = std::time::Instant::now();
-        owned.copy_from_slice(rgba);
+        if self.input_canvas.is_some() {
+            // Duplicate edge pixels so the last visible chroma samples don't
+            // pick up black padding. Leave the compositor's history untouched.
+            let row = width as usize * 4;
+            for (src, dst) in rgba.chunks_exact(row).zip(owned.chunks_exact_mut(stride)) {
+                dst[..row].copy_from_slice(src);
+                if row < stride {
+                    dst[row..].copy_from_slice(&src[row - 4..]);
+                }
+            }
+            if height < self.height {
+                let end = height as usize * stride;
+                owned.copy_within(end - stride..end, end);
+            }
+        } else {
+            owned.copy_from_slice(rgba);
+        }
         #[cfg(feature = "bench-timing")]
         {
             self.report.timings.copied_bytes += rgba.len() as u64;
@@ -1376,12 +1448,24 @@ impl StreamingEncoder {
                 .timings
                 .record("encode.pending_copy", copy_started);
         }
-        self.spare_rgba = self.push_raster_rgba_frame_at_pts(pts, owned)?;
+        self.spare_rgba = self.push_coded_rgba_frame_at_pts(pts, owned)?;
         Ok(())
     }
 
     /// Transfer mapped raster ownership and return the previous reusable buffer.
     pub fn push_raster_rgba_frame_at_pts(
+        &mut self,
+        pts: u64,
+        rgba: RasterBuffer,
+    ) -> Result<RasterBuffer> {
+        if self.input_canvas.is_some() {
+            self.push_rgba_frame_at_pts(pts, &rgba)?;
+            return Ok(rgba);
+        }
+        self.push_coded_rgba_frame_at_pts(pts, rgba)
+    }
+
+    fn push_coded_rgba_frame_at_pts(
         &mut self,
         pts: u64,
         rgba: RasterBuffer,
@@ -2343,10 +2427,11 @@ impl StreamingEncoder {
                 .unwrap_or_else(|| endpoint.max(1) as u64 * 1_000_000 / u64::from(self.fps)),
             self.loop_images,
         )?;
-        self.staging
+        self.report.playback_source = self
+            .staging
             .take()
             .expect("open streaming output")
-            .publish(cancellation, || {
+            .publish(cancellation, self.playback_source, || {
                 format!(
                     "fps={}\nframes={}\n",
                     self.fps(),
@@ -3080,28 +3165,39 @@ fn create_staging_path(final_path: &Path) -> std::io::Result<PathBuf> {
     ))
 }
 
-fn publish_staging_file(staging_path: &Path, final_path: &Path) -> std::io::Result<()> {
-    // Both paths share a filesystem. Replacement is atomic, after cancellation's
-    // final commit; failure/cancel leaves the preceding destination intact.
-    // The encoder retains responsibility for failure recovery and staging cleanup.
-    let mut staged = tempfile::TempPath::try_from_path(staging_path.to_path_buf())?;
-    staged.disable_cleanup(true);
-    staged.persist(final_path).map_err(|failure| failure.error)
-}
-
 fn publish_unless_canceled(
     staging: &Path,
     destination: &Path,
     cancellation: Option<&snow_core::cancellation::CancellationToken>,
-) -> Result<()> {
-    let publish = || publish_staging_file(staging, destination);
-    match cancellation {
+    playback_source: bool,
+) -> Result<Option<PublishedCapture>> {
+    let publish = || -> std::io::Result<Option<PublishedCapture>> {
+        // The encoder owns staging cleanup and recovery if publication fails.
+        let mut staged = tempfile::TempPath::try_from_path(staging.to_owned())?;
+        staged.disable_cleanup(true);
+        if !playback_source {
+            staged
+                .persist(destination)
+                .map_err(|failure| failure.error)?;
+            return Ok(None);
+        }
+        // Only the closed staging file is trusted. Never adopt a file found at
+        // the intermediate path, even on the first export attempt.
+        let original = CaptureFile::read(staging)?;
+        staged
+            .persist_noclobber(destination)
+            .map_err(|failure| failure.error)?;
+        Ok(Some(PublishedCapture {
+            path: destination.to_owned(),
+            original,
+        }))
+    };
+    Ok(match cancellation {
         Some(token) => token
             .commit(publish)
             .map_err(|_| RecordingExportError::ExportCanceled)??,
         None => publish()?,
-    }
-    Ok(())
+    })
 }
 
 fn is_direct_staging_name(name: &str) -> bool {
@@ -3293,13 +3389,66 @@ mod tests {
     }
 
     #[test]
+    fn playback_source_publication_protects_late_files_and_recovers_media() {
+        for segmented in [false, true] {
+            for conflict in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let path = directory.path().join("recording-source.mp4");
+                let config = StreamingEncoderConfig::mp4(path.clone(), 32, 32, 10);
+                let builder = StreamingEncoder::builder(config.clone())
+                    .playback_source()
+                    .software_only();
+                let mut encoder = if segmented {
+                    builder.recoverable()
+                } else {
+                    builder
+                }
+                .create()
+                .unwrap();
+                for pts in 0..5 {
+                    encoder
+                        .push_rgba_frame_at_pts(pts, &[150; 32 * 32 * 4])
+                        .unwrap();
+                }
+                assert!(!path.exists());
+                if conflict {
+                    fs::write(&path, b"another recording").unwrap();
+                }
+                let result = encoder.finish_at_duration_ms(500);
+                if conflict {
+                    assert_eq!(fs::read(&path).unwrap(), b"another recording");
+                    let message = result.unwrap_err().to_string();
+                    let (_, retained) = message
+                        .split_once("recoverable media is retained in ")
+                        .unwrap_or_else(|| panic!("{message}"));
+                    let media = Path::new(retained).join(if segmented {
+                        "assembled.mp4"
+                    } else {
+                        "recording-source.mp4"
+                    });
+                    assert_eq!(
+                        crate::clip::ClipSource::open(&media, config)
+                            .unwrap()
+                            .duration_us,
+                        500_000
+                    );
+                } else {
+                    let capture = result.unwrap().playback_source.unwrap();
+                    assert_eq!(capture.path, path);
+                    capture.original.open_verified(&path).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn successful_publication_atomically_replaces_an_existing_destination() {
         let directory = tempfile::tempdir().unwrap();
         let staging = directory.path().join("staged.mp4");
         let destination = directory.path().join("recording.mp4");
         fs::write(&staging, b"new recording").unwrap();
         fs::write(&destination, b"existing recording").unwrap();
-        publish_staging_file(&staging, &destination).unwrap();
+        publish_unless_canceled(&staging, &destination, None, false).unwrap();
         assert_eq!(fs::read(&destination).unwrap(), b"new recording");
         assert!(!staging.exists());
     }
@@ -3318,7 +3467,10 @@ mod tests {
                     let barrier = &barrier;
                     scope.spawn(move || {
                         barrier.wait();
-                        (index, publish_staging_file(&staging, destination).is_ok())
+                        (
+                            index,
+                            publish_unless_canceled(&staging, destination, None, false).is_ok(),
+                        )
                     })
                 })
                 .collect();
@@ -3348,12 +3500,12 @@ mod tests {
         let cancellation = snow_core::cancellation::CancellationToken::default();
         cancellation.cancel();
         assert!(matches!(
-            publish_unless_canceled(&staging, &destination, Some(&cancellation)),
+            publish_unless_canceled(&staging, &destination, Some(&cancellation), false),
             Err(RecordingExportError::ExportCanceled)
         ));
         assert!(!destination.exists());
         assert!(staging.exists());
-        publish_unless_canceled(&staging, &destination, None).unwrap();
+        publish_unless_canceled(&staging, &destination, None, false).unwrap();
         assert_eq!(fs::read(&destination).unwrap(), b"finalized-video");
     }
 
@@ -4255,7 +4407,6 @@ mod tests {
             let output = directory.path().join("recording.mp4");
             let mut encoder =
                 StreamingEncoder::builder(encoder_config(output.clone(), ExportFormat::Mp4))
-                    .recording_source()
                     .software_only()
                     .create()
                     .unwrap();
@@ -4298,7 +4449,6 @@ mod tests {
                         output.clone(),
                         ExportFormat::Mp4,
                     ))
-                    .recording_source()
                     .software_only()
                     .create()
                     .unwrap();
@@ -5576,8 +5726,7 @@ mod tests {
         let mut config = encoder_config(directory.path().join("source.mp4"), ExportFormat::Mp4);
         (config.width, config.height, config.fps) = (640, 360, 30);
         let builder = StreamingEncoder::builder(config.clone()).software_only();
-        let source = builder.clone().recording_source();
-        let export = source
+        let export = builder
             .clone()
             .offline_output_with_preset(Some(VideoEncodingSpeed::Medium));
         let original = crate::presets::OriginalVideo {
@@ -5597,9 +5746,8 @@ mod tests {
             false,
         );
         for (pass, quality, max_rate) in [
-            (builder, 80, 0),
-            (source.clone().recording_source(), 90, 0),
-            (source.offline_output(), 80, 0),
+            (builder.clone(), 80, 0),
+            (builder.offline_output(), 80, 0),
             (export.clone(), 80, 0),
             (export.source_encoding(Some(budget)), 80, ceiling as i64),
         ] {
@@ -5618,16 +5766,11 @@ mod tests {
             );
         }
         config.video.quality = 101;
-        assert!(
-            StreamingEncoder::builder(config)
-                .recording_source()
-                .create()
-                .is_err()
-        );
+        assert!(StreamingEncoder::builder(config).create().is_err());
     }
 
     #[test]
-    fn x265_source_threads_are_bounded_for_software_and_hardware_fallback() -> anyhow::Result<()> {
+    fn x265_threads_are_bounded_for_software_and_hardware_fallback() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let automatic = crate::codec::auto_thread_count_from_physical_cores().min(16);
         for (requested, fallback, expected) in [
@@ -5644,7 +5787,7 @@ mod tests {
                 config.prefer_hardware_h264 = true;
                 config.execution_mode = ExportExecutionMode::HardwarePreferred;
             }
-            let mut builder = StreamingEncoder::builder(config).recording_source();
+            let mut builder = StreamingEncoder::builder(config);
             if let Some(threads) = fallback {
                 builder = builder.software_fallback_threads(threads);
                 builder.force_hardware_failure = true;
@@ -5652,24 +5795,6 @@ mod tests {
             let mut encoder = builder.create()?;
             assert_eq!(encoder.opened_video_encoder(), ("libx265", false));
             assert_eq!(encoder.report.effective_encode_threads, expected);
-            // SAFETY: the encoder is open and FFmpeg returns an owned copy of its options.
-            let params = unsafe {
-                let mut dict = std::ptr::null_mut();
-                let context = encoder.encoder.ffmpeg().unwrap().as_ptr();
-                assert_eq!(
-                    ffmpeg::ffi::av_opt_get_dict_val(
-                        (*context).priv_data,
-                        c"x265-params".as_ptr(),
-                        0,
-                        &mut dict,
-                    ),
-                    0
-                );
-                ffmpeg::Dictionary::own(dict)
-            };
-            assert_eq!(params.get("pools"), (expected == 1).then_some("none"));
-            assert_eq!(params.get("bframes"), Some("0"));
-            assert_eq!(params.get("rc-lookahead"), Some("0"));
             encoder.push_rgba_frame_at_pts(0, &[128; 16 * 16 * 4])?;
             encoder.finish_at_pts(1)?;
         }
@@ -5680,7 +5805,6 @@ mod tests {
     fn hevc_hardware_failure_preserves_codec_quality_audio_and_cleanup() {
         for purpose in [
             VideoEncoderPurpose::LiveOutput,
-            VideoEncoderPurpose::RecordingSource,
             VideoEncoderPurpose::OfflineOutput,
         ] {
             let directory = tempfile::tempdir().unwrap();
@@ -5694,10 +5818,7 @@ mod tests {
             config.prefer_hardware_h264 = true;
             config.execution_mode = ExportExecutionMode::HardwarePreferred;
             config.audio = vec![StreamingAudioConfig::default()];
-            let mut expected = config.video;
-            if purpose == VideoEncoderPurpose::RecordingSource {
-                expected.quality = 75;
-            }
+            let expected = config.video;
             let budget = smart_quality_bitrate_bps(
                 config.width,
                 config.height,
@@ -5708,7 +5829,6 @@ mod tests {
             let builder = StreamingEncoder::builder(config).software_fallback_threads(2);
             let mut builder = match purpose {
                 VideoEncoderPurpose::LiveOutput => builder,
-                VideoEncoderPurpose::RecordingSource => builder.recording_source(),
                 VideoEncoderPurpose::OfflineOutput => builder.offline_output(),
             };
             builder.force_hardware_failure = true;
@@ -5724,10 +5844,6 @@ mod tests {
             );
             let context = unsafe { &*encoder.encoder.ffmpeg().unwrap().as_ptr() };
             assert_eq!(context.bit_rate, budget as i64);
-            if purpose == VideoEncoderPurpose::RecordingSource {
-                assert_eq!(context.max_b_frames, 0);
-                assert_eq!(context.gop_size, 10);
-            }
             let mut crf = 0.0;
             assert!(
                 unsafe {
@@ -5864,6 +5980,7 @@ mod tests {
             #[cfg(windows)]
             None,
             VideoInput::Rgba,
+            None,
         )
         .unwrap();
         assert_eq!(encoder.opened_video_encoder(), ("libx264", false));

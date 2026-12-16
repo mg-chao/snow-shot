@@ -218,7 +218,7 @@ fn default_effort(kind: Family, purpose: VideoEncoderPurpose) -> Option<Effort> 
         (Family::Nvenc, OfflineOutput) => return Some(("preset", "p5", 5)),
         (Family::Qsv, OfflineOutput) => return Some(("preset", "slow", 5)),
         (Family::Amf, OfflineOutput) => VerySlow,
-        (Family::Nvenc | Family::Qsv | Family::Amf, LiveOutput | RecordingSource) => Medium,
+        (Family::Nvenc | Family::Qsv | Family::Amf, LiveOutput) => Medium,
         _ => return None,
     };
     hardware_effort(kind, speed)
@@ -611,7 +611,7 @@ mod tests {
 
     #[test]
     fn hardware_output_and_recording_sources_use_the_selected_base() {
-        use VideoEncoderPurpose::{LiveOutput, OfflineOutput, RecordingSource};
+        use VideoEncoderPurpose::{LiveOutput, OfflineOutput};
         for (family, key, values) in [
             ("nvenc", "preset", ["p1", "p2", "p4", "p6", "p7"]),
             (
@@ -630,7 +630,7 @@ mod tests {
             for codec in ["h264", "hevc"] {
                 let name = format!("{codec}_{family}");
                 for (base, expected) in PRESETS.into_iter().zip(values) {
-                    for purpose in [LiveOutput, OfflineOutput, RecordingSource] {
+                    for purpose in [LiveOutput, OfflineOutput] {
                         let mut attempts = Vec::new();
                         open_encoder(&name, purpose, request(base, None), |preset| {
                             attempts.push(preset);
@@ -657,29 +657,28 @@ mod tests {
 
     #[test]
     fn native_videotoolbox_uses_speed_hints_without_lookahead_presets() {
-        use VideoEncoderPurpose::{LiveOutput, RecordingSource};
+        use VideoEncoderPurpose::LiveOutput;
         use ffmpeg::format::Pixel::VIDEOTOOLBOX;
 
         for name in ["h264_videotoolbox", "hevc_videotoolbox"] {
             for (base, hint) in PRESETS.into_iter().zip(["1", "1", "0", "0", "0"]) {
-                for purpose in [LiveOutput, RecordingSource] {
-                    open_encoder(name, purpose, request(base, None), |preset| {
-                        let mut options = ffmpeg::Dictionary::new();
-                        crate::codec::apply_hardware_encoder_options(
-                            &mut options,
-                            name,
-                            VIDEOTOOLBOX,
-                            80,
-                            purpose,
-                            false,
-                            preset,
-                        );
-                        assert_eq!(options.get("snow_effort"), None);
-                        assert_eq!(options.get("prio_speed"), Some(hint));
-                        Ok(((), None))
-                    })
-                    .unwrap();
-                }
+                let purpose = LiveOutput;
+                open_encoder(name, purpose, request(base, None), |preset| {
+                    let mut options = ffmpeg::Dictionary::new();
+                    crate::codec::apply_hardware_encoder_options(
+                        &mut options,
+                        name,
+                        VIDEOTOOLBOX,
+                        80,
+                        purpose,
+                        false,
+                        preset,
+                    );
+                    assert_eq!(options.get("snow_effort"), None);
+                    assert_eq!(options.get("prio_speed"), Some(hint));
+                    Ok(((), None))
+                })
+                .unwrap();
             }
         }
     }

@@ -1,4 +1,4 @@
-//! Windows recording primitives shared by live output and clean deferred sources.
+//! Windows GPU recording primitives.
 use crate::error::{Result, ScreenRecorderError};
 
 mod canvas;

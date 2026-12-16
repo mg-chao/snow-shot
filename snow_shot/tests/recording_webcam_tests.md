@@ -12,7 +12,7 @@ crops and scales admitted frames, and retains at most four immutable images.
 Native callback queues hold one sample. Pause clears queued images. A failure
 clears the overlay and stays latched until explicit re-enable or a new session.
 Camera errors never become screen-recording errors. Stop retires the camera
-before encoder draining or deferred-bundle packing, even while preview and
+before encoder draining, even while preview and
 recording configurations still retain the shared source.
 
 The native camera format is selected for the full 500 px / 30 fps editable range and is
@@ -50,19 +50,13 @@ v1 remains readable with identity orientation at the original 48 px inset.
 GPU capture does not read the desktop back to the CPU; it uploads a compact camera texture
 only when the camera image changes.
 
-Direct C configuration v16 and preview v11 add orientation (quarter-turns in bits
-0..1, horizontal reflection before rotation in bit 2). Direct v15 and preview v10
-retain their original sizes, including tail padding, and use identity orientation.
-Direct v14 and preview v9 retain the camera source and offsets.
-Direct v13 and preview v8 retain the camera at the default inset; earlier layouts
-remain accepted with the camera disabled. Deferred bundles optionally
-contain `WebcamVideo`, `WebcamIndex`, and versioned `WebcamMetadata` assets. Their
-timestamps and availability transitions use active recording time. Playback,
-trim, speed changes, and export reuse the same camera replay and renderer.
+Use the current recording and preview C configurations. Orientation uses bits
+0..1 for quarter-turns and bit 2 for horizontal reflection before rotation.
+Live capture composites webcam pixels into the video. Trimming, speed changes
+and playback export read that video without reopening the camera.
 Orientation is fused into the shared resampling/mask pass. Sampling coordinates,
 pixel buffers, masks and placement-only textures are reused; changing orientation
-does not restart the device or clear the current preview. Deferred camera video
-remains untransformed, and replay applies its metadata orientation exactly once.
+does not restart the device or clear the current preview.
 
 ## Automated checks
 
@@ -85,7 +79,7 @@ cargo test -p snow-recording-model -p snow-recording-effects -p snow-recording-e
 cargo test -p snow-recording-runtime --no-default-features --lib direct::tests::
 cargo test -p snow-recording-runtime --no-default-features --lib webcam::tests::
 cargo test -p snow-recording-runtime --no-default-features --lib hardware_sparse_effects_and_webcam -- --ignored
-cargo test -p snow-recording-export --lib deferred::tests::
+cargo test -p snow-recording-export --lib clip::tests::
 ```
 
 The GPU test requires a D3D11 VideoProcessor and H.264 encoder, but renders
@@ -93,8 +87,8 @@ offscreen. Other new camera tests use synthetic sources. They cover crop and
 orientation, positive/negative native pitch, padded rows, bounded ownership,
 pause/fresh resume, late callbacks, failure latching, physical-pixel preview,
 circle edges, small regions, CPU/GPU layer order and clearing, direct output
-after disconnect, deferred output in all four formats, backward preview seeks,
-trim/speed changes, retries, old configurations and old bundles.
+after disconnect, playback overlays in all four video and animation formats,
+backward preview seeks, trim and speed changes, and retries.
 
 The controller tests replace camera FFI calls with an inactive fake source. They
 cover saved enablement on first open, live preview style changes, disable/re-enable,

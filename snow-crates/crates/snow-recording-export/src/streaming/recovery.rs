@@ -15,7 +15,6 @@ struct Segment {
 
 pub(super) struct RecoveryState {
     config: StreamingEncoderConfig,
-    purpose: VideoEncoderPurpose,
     directory: PathBuf,
     segments: Vec<Segment>,
     pub(super) current_start: Option<i64>,
@@ -59,7 +58,6 @@ pub(super) fn create(builder: StreamingEncoderBuilder) -> Result<StreamingEncode
     fs::create_dir(&directory)?;
     let mut recovery = RecoveryState {
         config: builder.config.clone(),
-        purpose: builder.purpose,
         directory,
         segments: Vec::new(),
         audio_path: None,
@@ -73,7 +71,6 @@ pub(super) fn create(builder: StreamingEncoderBuilder) -> Result<StreamingEncode
     config.output_path = recovery.directory.join("video-0.mp4");
     let mut encoder = segment(
         config,
-        builder.purpose,
         builder.input,
         builder.software_fallback_threads,
         #[cfg(windows)]
@@ -116,7 +113,6 @@ pub(super) fn create(builder: StreamingEncoderBuilder) -> Result<StreamingEncode
 
 fn segment(
     config: StreamingEncoderConfig,
-    purpose: VideoEncoderPurpose,
     input: VideoInput,
     fallback_threads: Option<u8>,
     #[cfg(windows)] gpu: Option<crate::gpu::GpuInputConfig>,
@@ -127,7 +123,7 @@ fn segment(
         staging,
         false,
         fallback_threads,
-        purpose,
+        VideoEncoderPurpose::LiveOutput,
         None,
         None,
         None,
@@ -135,6 +131,7 @@ fn segment(
         #[cfg(windows)]
         gpu,
         input,
+        None,
         true,
     )
 }
@@ -157,7 +154,6 @@ impl StreamingEncoder {
         config.software_h264_priority = SoftwareH264Priority::X264First;
         let next = segment(
             config,
-            state.purpose,
             self.input,
             None,
             #[cfg(windows)]
@@ -190,6 +186,7 @@ impl StreamingEncoder {
         {
             next.report.timings = std::mem::take(&mut self.report.timings);
         }
+        next.playback_source = self.playback_source;
         next.recovery = Some(state);
         *self = next;
         Ok(())
@@ -398,7 +395,12 @@ impl StreamingEncoder {
             None,
             cancellation,
         )?;
-        publish_unless_canceled(&assembled, &state.config.output_path, cancellation)?;
+        self.report.playback_source = publish_unless_canceled(
+            &assembled,
+            &state.config.output_path,
+            cancellation,
+            self.playback_source,
+        )?;
         Ok(())
     }
 }
@@ -858,7 +860,6 @@ mod tests {
         let mut settings = config(path.clone());
         settings.audio.clear();
         let mut encoder = StreamingEncoder::builder(settings)
-            .recording_source()
             .recoverable()
             .software_only()
             .create()?;
@@ -953,7 +954,6 @@ mod tests {
         let mut settings = config(directory.path().join("ordinary-source.mp4"));
         settings.audio.clear();
         let mut encoder = StreamingEncoder::builder(settings)
-            .recording_source()
             .software_only()
             .create()?;
         assert!(!encoder.needs_video_frame(false));
@@ -967,22 +967,22 @@ mod tests {
     }
 
     #[test]
-    fn recording_source_recovery_keeps_quality_and_bounded_delay_policy() {
+    fn recovery_keeps_capture_quality_and_encoding_speed() {
         let directory = tempfile::tempdir().unwrap();
-        let mut settings = config(directory.path().join("source.mp4"));
+        let path = directory.path().join("source.mp4");
+        let mut settings = config(path.clone());
         settings.audio.clear();
         settings.video.speed = snow_recording_model::VideoEncodingSpeed::Slow;
-        let mut source_video = settings.video;
-        source_video.quality = 90;
+        settings.video.quality = reencode_source_quality(settings.video.quality);
+        let source_video = settings.video;
         let mut encoder = StreamingEncoder::builder(settings)
-            .recording_source()
+            .playback_source()
             .recoverable()
             .software_only()
             .create()
             .unwrap();
         for recovered in [false, true] {
             let state = encoder.recovery.as_ref().unwrap();
-            assert_eq!(state.purpose, VideoEncoderPurpose::RecordingSource);
             assert_eq!(state.config.video, source_video);
             assert!(
                 encoder
@@ -992,11 +992,6 @@ mod tests {
                     .matches_tier(source_video.speed)
             );
             assert_eq!(state.recovered, recovered);
-            // A source encoder must not accumulate reordered B-frames.
-            assert_eq!(
-                unsafe { (*encoder.encoder.ffmpeg().unwrap().as_ptr()).max_b_frames },
-                0
-            );
             for pts in 0..8 {
                 encoder
                     .push_raster_rgba_frame_at_pts(
@@ -1005,13 +1000,15 @@ mod tests {
                     )
                     .unwrap();
             }
-            assert!(encoder.report.video_packets > 0);
             if !recovered {
                 encoder.recover_to_software("injected device loss").unwrap();
             }
         }
         let report = encoder.finish_at_pts(20).unwrap();
         assert_eq!(report.recovery_count, 1);
+        let capture = report.playback_source.unwrap();
+        assert_eq!(capture.path, path);
+        capture.original.open_verified(&path).unwrap();
     }
 
     #[test]
@@ -1162,20 +1159,21 @@ mod tests {
             let mut settings = config(path.clone());
             settings.audio.clear();
             let mut encoder = StreamingEncoder::builder(settings)
-                .recording_source()
                 .recoverable()
                 .software_only()
                 .create()
                 .unwrap();
             encoder.retain_failed_output();
-            for pts in 0..8 {
+            // Exercise the real capture preset, including its lookahead. Only packets
+            // already emitted by the failed encoder can survive a device loss.
+            for pts in 0..64 {
                 encoder
                     .push_raster_rgba_frame_at_pts(pts, vec![50; 32 * 32 * 4].into())
                     .unwrap();
             }
             if recovered {
                 encoder.recover_to_software("injected device loss").unwrap();
-                for pts in 8..16 {
+                for pts in 64..128 {
                     encoder
                         .push_raster_rgba_frame_at_pts(pts, vec![150; 32 * 32 * 4].into())
                         .unwrap();
@@ -1221,7 +1219,6 @@ mod tests {
             let mut settings = config(path);
             settings.audio.clear();
             let mut encoder = StreamingEncoder::builder(settings)
-                .recording_source()
                 .recoverable()
                 .software_only()
                 .create()
@@ -1280,7 +1277,6 @@ mod tests {
             let mut settings = config(path.clone());
             settings.audio.clear();
             let mut encoder = StreamingEncoder::builder(settings)
-                .recording_source()
                 .recoverable()
                 .software_only()
                 .create()

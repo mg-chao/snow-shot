@@ -3,8 +3,8 @@ use crate::error::{RecordingExportError, Result};
 use crate::presets::{AppliedPreset, PresetRequest};
 use crate::{ExportExecutionMode, ExportFormat, StreamingAudioConfig, StreamingEncoderConfig};
 use snow_recording_model::{
-    AudioSampleTiming, PlaybackSpeed, RetimedFrameTiming, TrimRange, VideoCodec, VideoEncodeConfig,
-    VideoEncodingSpeed,
+    AudioSampleTiming, KeyboardOverlayFont, PlaybackOverlay, PlaybackSpeed, RetimedFrameTiming,
+    TrimRange, VideoCodec, VideoEncodeConfig, VideoEncodingSpeed,
 };
 use std::sync::Arc;
 
@@ -69,7 +69,6 @@ pub struct ClipExportTarget {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ClipExportPreset {
     #[default]
-    Inherit,
     Disabled,
     /// Request compact MP4 output. Separate copies may trade some quality for size.
     HigherEffort(VideoEncodingSpeed),
@@ -82,6 +81,8 @@ pub struct ClipExportOptions {
     pub export_preset: ClipExportPreset,
     pub speed: PlaybackSpeed,
     pub volume: ClipVolume,
+    pub playback_overlay: PlaybackOverlay,
+    pub playback_font: Option<KeyboardOverlayFont>,
 }
 
 impl ClipExportTarget {
@@ -159,6 +160,8 @@ pub struct ClipExportPlan {
     pub(crate) timing: RetimedFrameTiming,
     pub(crate) audio: AudioSampleTiming,
     pub(crate) volume: ClipVolume,
+    pub(crate) playback_overlay: PlaybackOverlay,
+    pub(crate) playback_font: Option<KeyboardOverlayFont>,
     pub(super) action: ClipExportAction,
     pub(super) variable_delays: bool,
 }
@@ -202,7 +205,21 @@ impl ClipExportPlan {
         options: &ClipExportOptions,
     ) -> Result<Self> {
         let speed = options.speed;
-        let variable_delays = options.target.is_none() && source.fixed_timeline.is_none();
+        let playback_overlay = if config.format == ExportFormat::M4a {
+            PlaybackOverlay::None
+        } else {
+            options.playback_overlay
+        };
+        playback_overlay
+            .validate()
+            .map_err(RecordingExportError::InvalidConfig)?;
+        let playback_font = match playback_overlay {
+            PlaybackOverlay::PlaybackTime { .. } => options.playback_font.clone(),
+            _ => None,
+        };
+        let variable_delays = !playback_overlay.enabled()
+            && options.target.is_none()
+            && source.fixed_timeline.is_none();
         config
             .validate()
             .map_err(RecordingExportError::InvalidConfig)?;
@@ -214,7 +231,6 @@ impl ClipExportPlan {
         };
         let requested = if config.format == ExportFormat::Mp4 {
             match options.export_preset {
-                ClipExportPreset::Inherit => source.export_preset,
                 ClipExportPreset::Disabled => None,
                 ClipExportPreset::HigherEffort(preset) => Some(preset),
             }
@@ -224,7 +240,7 @@ impl ClipExportPlan {
         let original = source.original_video.as_ref();
         let base = config.video.speed;
         let recorded = source.config.video.speed;
-        let whole_file = source.metadata.is_none()
+        let whole_file = !playback_overlay.enabled()
             && range.start_us == 0
             && range.end_us == source.duration_us
             && speed == PlaybackSpeed::default()
@@ -261,8 +277,18 @@ impl ClipExportPlan {
                 .audio_samples(48_000)
                 .map_err(RecordingExportError::InvalidConfig)?,
             volume,
+            playback_overlay,
+            playback_font,
             variable_delays,
         })
+    }
+
+    pub fn duration_ms(&self) -> u64 {
+        if matches!(self.action, ClipExportAction::Render { .. }) {
+            self.timing.duration_us().unwrap_or(self.source.duration_us) / 1000
+        } else {
+            self.source.playback_duration_us / 1000
+        }
     }
 
     pub fn reuses_source(&self) -> bool {
@@ -316,6 +342,8 @@ impl ClipExportPlan {
             && self.range == other.range
             && self.speed == other.speed
             && self.volume == other.volume
+            && self.playback_overlay == other.playback_overlay
+            && self.playback_font == other.playback_font
             && self.variable_delays == other.variable_delays
             && same_encoding(&self.config, &other.config)
     }

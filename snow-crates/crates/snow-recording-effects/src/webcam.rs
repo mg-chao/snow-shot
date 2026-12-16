@@ -1,4 +1,4 @@
-//! One mask and placement implementation for preview, live compositors, and deferred replay.
+//! One mask and placement implementation for preview and live compositors.
 use crate::surface::Surface;
 use snow_recording_model::{WebcamOrientation, WebcamShape, WebcamStyle};
 use snow_webcam::Frame;

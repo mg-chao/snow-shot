@@ -479,7 +479,7 @@ mod tests {
         let mut config = DirectRecordingConfig::audio_only(path.clone());
         config.enable_microphone = true;
         let source =
-            snow_recording_export::clip::ClipSource::open(&path, Some(config.streaming_config()))
+            snow_recording_export::clip::ClipSource::open(&path, config.streaming_config())
                 .unwrap();
         assert!(source.duration_us > 0 && source.frame_count() > 0);
         let mut reader = snow_recording_export::clip::AudioReader::open(&source).unwrap();

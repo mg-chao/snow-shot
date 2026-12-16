@@ -1,15 +1,18 @@
 //! Functional native acceptance: immutable desktop pixels through capture,
-//! encoding and deferred replay. Never inject physical mouse/keyboard input.
+//! encoding and playback export. Never inject physical mouse/keyboard input.
 #![cfg(all(windows, feature = "bench-synthetic-input"))]
 
 use anyhow::{Context, Result, bail};
 use ffmpeg_next as ffmpeg;
 use snow_capture::{CaptureSystem, region::MonitorGeometry};
-use snow_recording_export::{ExportFormat, VideoCodec};
-use snow_recording_model::VideoEncodingSpeed;
+use snow_recording_export::{
+    ExportFormat, StreamingEncoderConfig, VideoCodec,
+    clip::{ClipExportOptions, ClipSource},
+};
+use snow_recording_model::{PlaybackOverlay, VideoEncodingSpeed};
 use snow_recording_runtime::{
-    CaptureBackendKind, DeferredRecordingOptions, DeferredRecordingSession, DirectRecordingConfig,
-    DirectRecordingSession, FollowSnapshot, RecordingRegion,
+    CaptureBackendKind, DirectRecordingConfig, DirectRecordingSession, FollowSnapshot,
+    RecordingRegion,
 };
 use std::{
     path::Path,
@@ -221,6 +224,9 @@ fn config(path: &Path, initial: (i32, i32)) -> DirectRecordingConfig {
         record_mouse_scrolling: false,
         keyboard: None,
         keyboard_filter: Default::default(),
+        playback_source: false,
+        reserve_playback_time: false,
+        animation_source: false,
         mouse_trail_rgba: [0; 4],
         mouse_trail_duration_ms: 500,
         mouse_click_rgba: [0; 4],
@@ -501,28 +507,13 @@ fn verify_full_display_handoff(directory: &Path, monitors: &[MonitorGeometry]) -
     direct.stop()?;
     verify_video(&direct_path)?;
 
-    let deferred_path = directory.join("full-display-deferred.mp4");
-    snow_capture::set_bench_follow_mouse_position(Some(pointer(other)));
-    let mut deferred = DeferredRecordingSession::create(
-        make_config(&deferred_path),
-        DeferredRecordingOptions {
-            working_directory: Some(directory.join("full-display-sources")),
-            ..Default::default()
-        },
-    )?;
-    deferred.start()?;
-    switch(&|| deferred.follow_snapshot())?;
-    let source = deferred.stop()?;
-    source.render_async()?.wait()?;
-    verify_video(&deferred_path)?;
-    source.discard()?;
-    eprintln!("Verified full-display direct and deferred handoff at {size:?}");
+    eprintln!("Verified full-display handoff at {size:?}");
     Ok(())
 }
 
 #[test]
 #[ignore = "requires an unlocked interactive Windows desktop; opens nonactivating test panels"]
-fn native_follow_direct_and_deferred_decode_static_pans_and_monitor_handoff() -> Result<()> {
+fn native_follow_direct_and_playback_decode_static_pans_and_monitor_handoff() -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -595,31 +586,26 @@ fn native_follow_direct_and_deferred_decode_static_pans_and_monitor_handoff() ->
     let direct = decode(&direct_path, size)?;
     assert_timeline_and_views(&direct, &expected, "direct");
 
-    snow_capture::set_bench_follow_mouse_position(Some(initial));
-    let deferred_path = directory.join("follow-deferred.mp4");
-    let mut deferred = DeferredRecordingSession::create(
-        config(&deferred_path, initial),
-        DeferredRecordingOptions {
-            export_preset: None,
-            working_directory: Some(directory.join("sources")),
-            ..Default::default()
+    let rendered_path = directory.join("follow-playback.mp4");
+    let profile = StreamingEncoderConfig::mp4(direct_path.clone(), size.0, size.1, 15);
+    let source = ClipSource::open(&direct_path, profile)?;
+    let options = ClipExportOptions {
+        playback_overlay: PlaybackOverlay::ProgressBar {
+            rgba: [255; 4],
+            height: 4,
         },
+        ..Default::default()
+    };
+    source.export_with_options(
+        source.range(0, source.frame_count())?,
+        &options,
+        &rendered_path,
+        &Default::default(),
+        |_| {},
     )?;
-    deferred.start().context("native deferred startup")?;
-    drive(&points, || deferred.follow_snapshot())?;
-    let source = deferred.stop()?;
-    if std::env::var_os("SNOW_TEST_KEEP_FOLLOW").is_some() {
-        let retained = directory.join("source-before-render.snowrec");
-        std::fs::copy(source.path(), &retained)?;
-        eprintln!("Retained clean source: {}", retained.display());
-    }
-    source
-        .render_async()?
-        .wait()
-        .context("deferred rendering")?;
-    let rendered = decode(&deferred_path, size)?;
-    assert_timeline_and_views(&rendered, &expected, "deferred");
-    // Both independently encoded paths must reproduce the same desktop colors.
+    let rendered = decode(&rendered_path, size)?;
+    assert_timeline_and_views(&rendered, &expected, "playback");
+    // Both encodes must reproduce the same desktop colors.
     for expected in &expected {
         let best = |frames: &[Rgb]| {
             *frames
@@ -638,13 +624,12 @@ fn native_follow_direct_and_deferred_decode_static_pans_and_monitor_handoff() ->
             .zip(best(&rendered.colors))
             .any(|(a, b)| a.abs_diff(b) > 15)
         {
-            bail!("direct/deferred color parity differs for {expected:?}");
+            bail!("direct/playback color parity differs for {expected:?}");
         }
     }
-    source.discard()?;
     verify_full_display_handoff(&directory, &monitors)?;
     eprintln!(
-        "Verified direct+deferred {size:?}, {} static views, {} monitors, PTS ends {}/{}ms",
+        "Verified direct+playback {size:?}, {} static views, {} monitors, PTS ends {}/{}ms",
         expected.len(),
         monitors.len(),
         direct.end_ms,

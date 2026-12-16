@@ -1,7 +1,6 @@
 #pragma once
 
 #include "recordingexporttask.h"
-#include "recordingrecovery.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include <QHash>
 #include <QSet>
@@ -16,14 +15,12 @@ class RecordingExportCoordinator final : public QObject {
         QString recordingId;
         QString destination;
         QString format;
-        QString recoveryOutput;
         qint64 durationMs = 0;
         bool copy = false;
         bool notify = false;
         bool automated = false;
         bool showProgress = true;
         bool autoExit = false;
-        std::function<void()> recovered;
     };
     struct Snapshot : RecordingExportState {
         qint64 revision = 0;
@@ -40,8 +37,7 @@ class RecordingExportCoordinator final : public QObject {
     [[nodiscard]] bool active() const {
         return !m_entries.isEmpty();
     }
-    using Recoveries = QHash<QString, snow_shot::presentation::recording::RecoveryRecord>;
-    Recoveries prepareForSessionEnd();
+    void prepareForSessionEnd();
     void shutdown();
 
     std::function<bool()> startRecording;

@@ -33,11 +33,16 @@ int main(void) {
     REQUIRE(state == SNOW_RECORDING_STATE_CREATED);
     snow_recording_session_destroy(session);
 
-    SnowRecordingDeferredOptions options = {0};
-    options.version = SNOW_RECORDING_DEFERRED_OPTIONS_VERSION;
-    options.struct_size = sizeof(options);
-    REQUIRE(snow_recording_session_create_deferred(&config, &options, &session) ==
-            SNOW_RECORDING_RESULT_OK);
+    config.retain_capture_identity = 2;
+    REQUIRE(snow_recording_session_create_direct(&config, &session) ==
+            SNOW_RECORDING_RESULT_INVALID_ARGUMENT);
+    config.retain_capture_identity = 1;
+    REQUIRE(snow_recording_session_create_direct(&config, &session) == SNOW_RECORDING_RESULT_OK);
     snow_recording_session_destroy(session);
+    config.retain_capture_identity = 0;
+    config.playback_overlay = SNOW_RECORDING_PLAYBACK_OVERLAY_PLAYBACK_TIME;
+    REQUIRE(snow_recording_session_create_direct(&config, &session) == SNOW_RECORDING_RESULT_OK);
+    snow_recording_session_destroy(session);
+    REQUIRE(snow_recording_clip_open("capture.mp4", NULL) == NULL);
     return 0;
 }

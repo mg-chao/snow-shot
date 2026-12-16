@@ -130,6 +130,29 @@ pub struct PlaybackRenderer {
 }
 
 impl PlaybackRenderer {
+    /// Use the same UI font and glyph metrics for preview, keyboard layout and export.
+    pub fn from_font(
+        overlay: PlaybackOverlay,
+        output: (u32, u32),
+        font: Option<snow_recording_model::KeyboardOverlayFont>,
+    ) -> Result<Self, String> {
+        let rasterizer = if matches!(overlay, PlaybackOverlay::PlaybackTime { .. }) {
+            Some(crate::keyboard_rasterizer::create(
+                &snow_recording_model::KeyboardOverlayConfig {
+                    font,
+                    keycap_size: 64,
+                    background_rgba: [0; 4],
+                    text_rgba: [255; 4],
+                    border_rgba: [0; 4],
+                    labels: Default::default(),
+                },
+            )?)
+        } else {
+            None
+        };
+        Self::new(overlay, output, rasterizer)
+    }
+
     pub fn new(
         overlay: PlaybackOverlay,
         output: (u32, u32),

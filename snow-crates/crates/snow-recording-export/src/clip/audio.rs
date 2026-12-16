@@ -3,12 +3,6 @@ use crate::error::Result;
 use ffmpeg::Rescale;
 use ffmpeg_next as ffmpeg;
 use snow_core::cancellation::CancellationToken;
-use snow_recording_model::BundleAudioReader;
-
-struct PcmSource {
-    file: BundleAudioReader,
-    id: String,
-}
 struct EncodedSource {
     input: ffmpeg::format::context::Input,
     stream: usize,
@@ -22,86 +16,52 @@ struct EncodedSource {
 }
 
 pub struct AudioReader {
-    pcm: Vec<PcmSource>,
     encoded: Vec<EncodedSource>,
-    routes: Vec<String>,
     output: Vec<Vec<i16>>,
-    scratch: Vec<u8>,
 }
 
 impl AudioReader {
     pub fn open(source: &ClipSource) -> Result<Self> {
-        let mut pcm = Vec::new();
         let mut encoded = Vec::new();
-        if source.metadata.is_some() {
-            let footer = snow_recording_model::read_recording_bundle_footer(&source.path)?;
-            for track in footer
-                .manifest
-                .audio_tracks
-                .iter()
-                .filter(|track| track.recorded)
-            {
-                if track.sample_rate_hz != 48_000 || track.channels != 2 {
-                    return Err(media_error("unsupported source PCM layout"));
-                }
-                let asset = footer
-                    .audio_track(&track.asset_id)
-                    .ok_or_else(|| media_error("missing source PCM"))?;
-                pcm.push(PcmSource {
-                    file: BundleAudioReader::open(&source.path, asset)?,
-                    id: track.track_id.clone(),
-                });
-            }
-        } else {
-            let input = open_input(&source.path)?;
-            for stream in input
-                .streams()
-                .filter(|s| s.parameters().medium() == ffmpeg::media::Type::Audio)
-            {
-                let mut decoder =
-                    ffmpeg::codec::context::Context::from_parameters(stream.parameters())
-                        .map_err(media_error)?
-                        .decoder()
-                        .audio()
-                        .map_err(media_error)?;
-                if decoder.channel_layout().is_empty() {
-                    decoder.set_channel_layout(ffmpeg::ChannelLayout::default(i32::from(
-                        decoder.channels(),
-                    )));
-                }
-                let resampler = ffmpeg::software::resampling::Context::get(
-                    decoder.format(),
-                    decoder.channel_layout(),
-                    decoder.rate(),
-                    ffmpeg::format::Sample::I16(ffmpeg::format::sample::Type::Packed),
-                    ffmpeg::ChannelLayout::STEREO,
-                    48_000,
-                )
+        let input = open_input(&source.path)?;
+        for stream in input
+            .streams()
+            .filter(|s| s.parameters().medium() == ffmpeg::media::Type::Audio)
+        {
+            let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+                .map_err(media_error)?
+                .decoder()
+                .audio()
                 .map_err(media_error)?;
-                encoded.push(EncodedSource {
-                    input: open_input(&source.path)?,
-                    stream: stream.index(),
-                    time_base: stream.time_base(),
-                    decoder,
-                    resampler,
-                    samples: Vec::new(),
-                    start: 0,
-                    eof: false,
-                    exhausted: false,
-                });
+            if decoder.channel_layout().is_empty() {
+                decoder.set_channel_layout(ffmpeg::ChannelLayout::default(i32::from(
+                    decoder.channels(),
+                )));
             }
+            let resampler = ffmpeg::software::resampling::Context::get(
+                decoder.format(),
+                decoder.channel_layout(),
+                decoder.rate(),
+                ffmpeg::format::Sample::I16(ffmpeg::format::sample::Type::Packed),
+                ffmpeg::ChannelLayout::STEREO,
+                48_000,
+            )
+            .map_err(media_error)?;
+            encoded.push(EncodedSource {
+                input: open_input(&source.path)?,
+                stream: stream.index(),
+                time_base: stream.time_base(),
+                decoder,
+                resampler,
+                samples: Vec::new(),
+                start: 0,
+                eof: false,
+                exhausted: false,
+            });
         }
         Ok(Self {
-            pcm,
             encoded,
-            routes: source
-                .config
-                .audio
-                .iter()
-                .map(|track| track.track_id.clone())
-                .collect(),
             output: vec![Vec::new(); source.config.audio.len()],
-            scratch: Vec::new(),
         })
     }
 
@@ -116,20 +76,6 @@ impl AudioReader {
         for output in &mut self.output {
             output.resize(count * 2, 0);
             output.fill(0);
-        }
-        for pcm in &mut self.pcm {
-            let offset = start.saturating_mul(4).min(pcm.file.len());
-            let len = ((pcm.file.len() - offset) as usize).min(count * 4);
-            self.scratch.resize(len, 0);
-            pcm.file.read_exact_at(offset, &mut self.scratch)?;
-            for (route, output) in self.routes.iter().zip(&mut self.output) {
-                if route != "mixed" && route != &pcm.id {
-                    continue;
-                }
-                for (sample, bytes) in output.iter_mut().zip(self.scratch.chunks_exact(2)) {
-                    *sample = sample.saturating_add(i16::from_le_bytes([bytes[0], bytes[1]]));
-                }
-            }
         }
         for (source, output) in self.encoded.iter_mut().zip(&mut self.output) {
             source.read(start, count, output, token)?;

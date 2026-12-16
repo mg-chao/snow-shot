@@ -57,7 +57,6 @@ windows-core = "0.62.2"
 num_cpus = "1.17.0"
 whatlang = "0.18.0"
 rstar = "0.12.2"
-zstd = "0.13.3"
 
 [profile.release]
 opt-level = 3

@@ -1,5 +1,5 @@
 //! Compare a known PCM system track with decoded AAC from both streaming
-//! recording and a deferred Snow Shot bundle rendered through ClipSource.
+//! recording and a playback overlay exported through ClipSource.
 //!
 //! The test asserts that the pipeline itself does not inject noise:
 //! * whole-signal SNR between the exported audio and the source stays above
@@ -12,38 +12,25 @@
 //!   into the front of the track would appear as a loud click there.
 //!
 //! The exported MP4 is decoded back to PCM with the pure-Rust `symphonia`
-//! dev-dependency because the workspace ffmpeg build registers no audio
-//! decoders ("snow-shot-minimal" feature set).
-//!
-//! Both the bundle exporter and the real-time streaming encoder are checked.
+//! dev-dependency to check the result independently of the encoder.
 //! These tests exercise PCM → AAC → MP4 mux → decode without audio devices;
 //! capture processing and live packet alignment need their own coverage.
 
+use snow_recording_export::{
+    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingAudioConfig,
+    StreamingEncoder, StreamingEncoderConfig,
+    clip::{ClipExportOptions, ClipSource},
+};
+use snow_recording_model::{PlaybackOverlay, VideoCodec, VideoEncodeConfig};
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-
-use ffmpeg_next as ffmpeg;
-use snow_recording_export::{
-    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingAudioConfig,
-    StreamingEncoder, StreamingEncoderConfig, clip::ClipSource, write_deferred_output_settings,
-};
-use snow_recording_model::{
-    AudioSampleFormat, AudioTrackManifest, AudioTrackRole, BundleAssetKind, EffectsConfig,
-    FinalizedTimeline, InputStoreWriter, IntermediateRecordingProfile, RecordingBundleAsset,
-    RenderConfig, RenderMetadata, SessionManifest, VideoCodec, VideoEncodeConfig,
-    write_recording_bundle, write_render_metadata,
-};
 use tempfile::tempdir;
 
 const FIXTURE_WAV: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../snow-audio-recorder/tests/sample-15s.wav"
 );
-const TRACK_ID: &str = "system";
-const VIDEO_WIDTH: u32 = 320;
-const VIDEO_HEIGHT: u32 = 240;
 const VIDEO_FPS: u32 = 1;
 const VIDEO_FRAMES: u32 = 20;
 
@@ -61,46 +48,7 @@ fn streaming_system_audio_does_not_add_noise_to_the_source() {
         let path = directory
             .path()
             .join(format!("streaming-{sample_rate_hz}.mp4"));
-        let mut encoder = StreamingEncoder::create(StreamingEncoderConfig {
-            loop_animated_images: true,
-            output_path: path.clone(),
-            format: ExportFormat::Mp4,
-            width: 16,
-            height: 16,
-            fps: VIDEO_FPS,
-            codec: VideoCodec::H264,
-            prefer_hardware_h264: false,
-            execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
-            video: VideoEncodeConfig::default(),
-            encode_threads: 1,
-            audio: vec![StreamingAudioConfig {
-                sample_rate_hz,
-                channels: source.channels,
-                bitrate_kbps: 160,
-                ..Default::default()
-            }],
-        })
-        .expect("streaming encoder should initialize");
-        let packet_samples = sample_rate_hz as usize / 100 * usize::from(source.channels);
-        for packet_index in 0..VIDEO_FRAMES as usize * 100 {
-            let timestamp_ms = packet_index as u64 * 10;
-            if packet_index % 100 == 0 {
-                encoder
-                    .push_rgba_frame(timestamp_ms, &[120, 120, 120, 255].repeat(16 * 16))
-                    .expect("streaming video should encode");
-            }
-            let start = (packet_index * packet_samples).min(source.samples.len());
-            let end = (start + packet_samples).min(source.samples.len());
-            let mut packet = vec![0; packet_samples];
-            packet[..end - start].copy_from_slice(&source.samples[start..end]);
-            encoder
-                .push_audio_pcm_i16(timestamp_ms, &packet)
-                .expect("streaming audio should encode");
-        }
-        let report = encoder.finish().expect("streaming MP4 should finalize");
-        assert_eq!(report.dropped_audio_frames, 0);
-        assert_eq!(report.inserted_silence_frames, 0);
+        record_wav(&source, sample_rate_hz, &path);
         let decoded = decode_exported_audio(&path).expect("streaming MP4 audio should decode");
         assert_eq!(decoded.sample_rate_hz, sample_rate_hz);
         assert_eq!(decoded.channels, source.channels);
@@ -133,7 +81,6 @@ fn streaming_system_audio_does_not_add_noise_to_the_source() {
 
 #[test]
 fn exported_system_audio_does_not_add_noise_to_the_source() {
-    ensure_ffmpeg_initialized().expect("ffmpeg should initialize");
     let mut source = read_wav_pcm16(Path::new(FIXTURE_WAV))
         .unwrap_or_else(|err| panic!("failed to read WAV fixture {FIXTURE_WAV}: {err}"));
     // Use the fixture samples as the reference at the recorder's fixed PCM rate.
@@ -241,324 +188,72 @@ fn exported_system_audio_does_not_add_noise_to_the_source() {
     }
 }
 
-/// Packages the WAV into a synthetic recording bundle and runs the production
-/// deferred clip export on it.
-fn export_wav_as_system_track(source: &WavAudio, output_dir: &Path) -> PathBuf {
-    let temp = tempdir().expect("temporary directory should be created");
-
-    let video_path = temp.path().join("intermediate.mp4");
-    encode_reference_video(&video_path).expect("reference mp4 video should encode");
-
-    let index_path = temp.path().join("video_index.bin");
-    write_video_index(&index_path).expect("video index should be written");
-
-    let inputs = temp.path().join("inputs.bin");
-    InputStoreWriter::new(&inputs).unwrap().finish().unwrap();
-    let render = temp.path().join("render.bin");
-    write_render_metadata(
-        &render,
-        &RenderMetadata {
-            render: RenderConfig {
-                output_width: VIDEO_WIDTH,
-                output_height: VIDEO_HEIGHT,
-                output_fps: VIDEO_FPS,
-                effects: EffectsConfig {
-                    show_cursor: false,
-                    ..Default::default()
-                },
-                playback_overlay: Default::default(),
-            },
-            timeline: FinalizedTimeline::new(
-                u64::from(VIDEO_FRAMES) * 1000 / u64::from(VIDEO_FPS),
-                VIDEO_FPS,
-            )
-            .unwrap(),
-            coded_width: VIDEO_WIDTH,
-            coded_height: VIDEO_HEIGHT,
-        },
-    )
-    .unwrap();
-    let settings = temp.path().join("settings.bin");
-    write_deferred_output_settings(
-        &settings,
-        &StreamingEncoderConfig {
-            loop_animated_images: false,
-            output_path: temp.path().join("output.mp4"),
-            format: ExportFormat::Mp4,
-            width: VIDEO_WIDTH,
-            height: VIDEO_HEIGHT,
-            fps: VIDEO_FPS,
-            codec: VideoCodec::H264,
-            prefer_hardware_h264: false,
-            execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
-            video: VideoEncodeConfig::default(),
-            encode_threads: 1,
-            audio: vec![StreamingAudioConfig {
-                track_id: TRACK_ID.into(),
-                sample_rate_hz: source.sample_rate_hz,
-                channels: source.channels,
-                bitrate_kbps: 192,
-                ..Default::default()
-            }],
-        },
-    )
-    .unwrap();
-
-    let pcm_path = temp.path().join(format!("audio-{TRACK_ID}.pcm"));
-    write_pcm_i16_le(&pcm_path, &source.samples).expect("raw PCM track should be written");
-
-    let track_frames = source.samples.len() / usize::from(source.channels);
-    let manifest = SessionManifest {
-        video_codec: snow_recording_model::VideoCodec::H264,
-        media: snow_recording_model::media::RecordedMedia::new(
-            snow_media::ColorDescription::SRGB,
-            snow_media::CursorMode::Separate,
-            vec![],
-        ),
-        session_id: "audio-noise-check".to_string(),
-        output_dir: temp.path().to_path_buf(),
-        keep_temp_files: false,
+fn record_wav(source: &WavAudio, sample_rate_hz: u32, path: &Path) -> StreamingEncoderConfig {
+    let config = StreamingEncoderConfig {
+        loop_animated_images: true,
+        output_path: path.into(),
+        format: ExportFormat::Mp4,
+        width: 16,
+        height: 16,
         fps: VIDEO_FPS,
-        intermediate_profile: IntermediateRecordingProfile::EditFast,
-        recording_video: VideoEncodeConfig::default(),
-        width: VIDEO_WIDTH,
-        height: VIDEO_HEIGHT,
-        capture_origin_x: 0,
-        capture_origin_y: 0,
-        audio_tracks: vec![AudioTrackManifest {
-            track_id: TRACK_ID.to_string(),
-            role: AudioTrackRole::SystemOutput,
-            asset_id: format!("audio/{TRACK_ID}.pcm"),
-            sample_rate_hz: source.sample_rate_hz,
+        codec: VideoCodec::H264,
+        prefer_hardware_h264: false,
+        execution_mode: ExportExecutionMode::SoftwareOnly,
+        software_h264_priority: SoftwareH264Priority::X264First,
+        video: VideoEncodeConfig::default(),
+        encode_threads: 1,
+        audio: vec![StreamingAudioConfig {
+            sample_rate_hz,
             channels: source.channels,
-            sample_format: AudioSampleFormat::PcmS16Le,
-            duration_frames: track_frames as u64,
-            recorded: true,
+            bitrate_kbps: 160,
+            ..Default::default()
         }],
-        pause_intervals: Vec::new(),
     };
+    let mut encoder =
+        StreamingEncoder::create(config.clone()).expect("streaming encoder should initialize");
+    let packet_samples = sample_rate_hz as usize / 100 * usize::from(source.channels);
+    for packet_index in 0..VIDEO_FRAMES as usize * 100 {
+        let timestamp_ms = packet_index as u64 * 10;
+        if packet_index % 100 == 0 {
+            encoder
+                .push_rgba_frame(timestamp_ms, &[120, 120, 120, 255].repeat(16 * 16))
+                .expect("streaming video should encode");
+        }
+        let start = (packet_index * packet_samples).min(source.samples.len());
+        let end = (start + packet_samples).min(source.samples.len());
+        let mut packet = vec![0; packet_samples];
+        packet[..end - start].copy_from_slice(&source.samples[start..end]);
+        encoder
+            .push_audio_pcm_i16(timestamp_ms, &packet)
+            .expect("streaming audio should encode");
+    }
+    let report = encoder.finish().expect("streaming MP4 should finalize");
+    assert_eq!(report.dropped_audio_frames, 0);
+    assert_eq!(report.inserted_silence_frames, 0);
+    config
+}
 
-    let bundle_path = temp.path().join("audio-noise-check.snowrec");
-    fs::copy(&video_path, &bundle_path).expect("video payload should become the bundle head");
-    write_recording_bundle(
-        &bundle_path,
-        &manifest,
-        &[
-            RecordingBundleAsset {
-                kind: BundleAssetKind::VideoIndex,
-                asset_id: None,
-                path: &index_path,
-            },
-            RecordingBundleAsset {
-                kind: BundleAssetKind::InputEvents,
-                asset_id: None,
-                path: &inputs,
-            },
-            RecordingBundleAsset {
-                kind: BundleAssetKind::RenderMetadata,
-                asset_id: None,
-                path: &render,
-            },
-            RecordingBundleAsset {
-                kind: BundleAssetKind::OutputSettings,
-                asset_id: None,
-                path: &settings,
-            },
-            RecordingBundleAsset {
-                kind: BundleAssetKind::AudioTrack,
-                asset_id: Some(&manifest.audio_tracks[0].asset_id),
-                path: &pcm_path,
-            },
-        ],
-    )
-    .expect("recording bundle should be assembled");
-
-    let exported_path = output_dir.join("exported.mp4");
-
-    let clip = ClipSource::open(&bundle_path, None).unwrap();
-    clip.export(
+fn export_wav_as_system_track(source: &WavAudio, output_dir: &Path) -> PathBuf {
+    let path = output_dir.join("capture.mp4");
+    let config = record_wav(source, source.sample_rate_hz, &path);
+    let clip = ClipSource::open(&path, config).unwrap();
+    let output = output_dir.join("playback.mp4");
+    let options = ClipExportOptions {
+        playback_overlay: PlaybackOverlay::ProgressBar {
+            rgba: [255; 4],
+            height: 4,
+        },
+        ..Default::default()
+    };
+    clip.export_with_options(
         clip.range(0, clip.frame_count()).unwrap(),
-        &exported_path,
+        &options,
+        &output,
         &Default::default(),
         |_| {},
     )
-    .expect("deferred audio export should succeed");
-    exported_path
-}
-
-fn ensure_ffmpeg_initialized() -> Result<(), String> {
-    static INIT: OnceLock<Result<(), String>> = OnceLock::new();
-    INIT.get_or_init(|| ffmpeg::init().map_err(|err| err.to_string()))
-        .clone()
-}
-
-fn is_eagain(err: &ffmpeg::Error) -> bool {
-    matches!(
-        err,
-        ffmpeg::Error::Other { errno } if *errno == ffmpeg::error::EAGAIN
-    )
-}
-
-/// Encodes the stand-in recording video exactly like the live recorder does:
-/// MP4 container with libx264, all-intra (`g=1`, `bf=0`, zerolatency).
-fn encode_reference_video(path: &Path) -> Result<(), String> {
-    let mut output = ffmpeg::format::output_as(path, "mp4")
-        .map_err(|err| format!("failed to create mp4 output: {err}"))?;
-    let codec = ffmpeg::encoder::find_by_name("libx264")
-        .ok_or_else(|| "libx264 encoder is unavailable in this ffmpeg build".to_string())?;
-
-    let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
-        .encoder()
-        .video()
-        .map_err(|err| format!("failed to create video encoder context: {err}"))?;
-    encoder.set_width(VIDEO_WIDTH);
-    encoder.set_height(VIDEO_HEIGHT);
-    encoder.set_format(ffmpeg::format::Pixel::YUV420P);
-    encoder.set_time_base(ffmpeg::Rational(1, VIDEO_FPS as i32));
-    encoder.set_frame_rate(Some(ffmpeg::Rational(VIDEO_FPS as i32, 1)));
-    if output
-        .format()
-        .flags()
-        .contains(ffmpeg::format::Flags::GLOBAL_HEADER)
-    {
-        encoder.set_flags(ffmpeg::codec::Flags::GLOBAL_HEADER);
-    }
-
-    let mut options = ffmpeg::Dictionary::new();
-    options.set("preset", "ultrafast");
-    options.set("tune", "zerolatency");
-    options.set("g", "1");
-    options.set("bf", "0");
-    options.set("crf", "28");
-    let mut encoder = encoder
-        .open_as_with(codec, options)
-        .map_err(|err| format!("failed to open libx264: {err}"))?;
-
-    let stream_index = {
-        let mut stream = output
-            .add_stream(codec)
-            .map_err(|err| format!("failed to add video stream: {err}"))?;
-        stream.set_time_base(ffmpeg::Rational(1, VIDEO_FPS as i32));
-        stream.set_rate(ffmpeg::Rational(VIDEO_FPS as i32, 1));
-        stream.set_avg_frame_rate(ffmpeg::Rational(VIDEO_FPS as i32, 1));
-        stream.set_parameters(&encoder);
-        stream.index()
-    };
+    .expect("playback export should succeed");
     output
-        .write_header()
-        .map_err(|err| format!("failed to write mp4 header: {err}"))?;
-    let stream_time_base = output
-        .stream(stream_index)
-        .map(|stream| stream.time_base())
-        .ok_or_else(|| "video stream disappeared after header".to_string())?;
-
-    let mut frame =
-        ffmpeg::frame::Video::new(ffmpeg::format::Pixel::YUV420P, VIDEO_WIDTH, VIDEO_HEIGHT);
-    for pts in 0..i64::from(VIDEO_FRAMES) {
-        fill_video_frame(&mut frame);
-        frame.set_pts(Some(pts));
-        encoder
-            .send_frame(&frame)
-            .map_err(|err| format!("failed to send video frame {pts}: {err}"))?;
-        drain_video_packets(
-            &mut encoder,
-            &mut output,
-            stream_index,
-            stream_time_base,
-            false,
-        )?;
-    }
-    encoder
-        .send_eof()
-        .map_err(|err| format!("failed to flush video encoder: {err}"))?;
-    drain_video_packets(
-        &mut encoder,
-        &mut output,
-        stream_index,
-        stream_time_base,
-        true,
-    )?;
-    output
-        .write_trailer()
-        .map_err(|err| format!("failed to write mp4 trailer: {err}"))?;
-    Ok(())
-}
-
-fn drain_video_packets(
-    encoder: &mut ffmpeg::encoder::video::Video,
-    output: &mut ffmpeg::format::context::Output,
-    stream_index: usize,
-    stream_time_base: ffmpeg::Rational,
-    draining: bool,
-) -> Result<(), String> {
-    loop {
-        let mut packet = ffmpeg::Packet::empty();
-        match encoder.receive_packet(&mut packet) {
-            Ok(()) => {
-                packet.set_stream(stream_index);
-                packet.rescale_ts(encoder.time_base(), stream_time_base);
-                packet
-                    .write_interleaved(output)
-                    .map_err(|err| format!("failed to write reference video packet: {err}"))?;
-            }
-            Err(ffmpeg::Error::Eof) => break,
-            Err(err) if is_eagain(&err) && !draining => break,
-            Err(err) if is_eagain(&err) && draining => continue,
-            Err(err) => return Err(format!("failed to receive reference video packet: {err}")),
-        }
-    }
-    Ok(())
-}
-
-fn fill_video_frame(frame: &mut ffmpeg::frame::Video) {
-    fill_plane(frame, 0, 120, VIDEO_WIDTH as usize, VIDEO_HEIGHT as usize);
-    let (chroma_width, chroma_height) = ((VIDEO_WIDTH / 2) as usize, (VIDEO_HEIGHT / 2) as usize);
-    fill_plane(frame, 1, 128, chroma_width, chroma_height);
-    fill_plane(frame, 2, 128, chroma_width, chroma_height);
-}
-
-fn fill_plane(
-    frame: &mut ffmpeg::frame::Video,
-    plane: usize,
-    value: u8,
-    width: usize,
-    height: usize,
-) {
-    let stride = frame.stride(plane);
-    let data = frame.data_mut(plane);
-    for row in 0..height {
-        let start = row * stride;
-        if let Some(line) = data.get_mut(start..start + width) {
-            line.fill(value);
-        }
-    }
-}
-
-/// Frame index in the exact `VideoIndexWriter` wire format:
-/// `SVIDX\0\0` + records of `{u64 index, u64 timestamp_ms, u32 duration_ms}`.
-fn write_video_index(path: &Path) -> Result<(), String> {
-    let mut file = File::create(path).map_err(|err| err.to_string())?;
-    file.write_all(b"SVIDX\0\0")
-        .map_err(|err| err.to_string())?;
-    for frame in 0..u64::from(VIDEO_FRAMES) {
-        let mut record = [0u8; 20];
-        record[..8].copy_from_slice(&frame.to_le_bytes());
-        record[8..16].copy_from_slice(&(frame * 1000).to_le_bytes());
-        record[16..20].copy_from_slice(&1000u32.to_le_bytes());
-        file.write_all(&record).map_err(|err| err.to_string())?;
-    }
-    file.flush().map_err(|err| err.to_string())
-}
-
-fn write_pcm_i16_le(path: &Path, samples: &[i16]) -> Result<(), String> {
-    let mut file = File::create(path).map_err(|err| err.to_string())?;
-    let mut bytes = Vec::with_capacity(samples.len() * 2);
-    for sample in samples {
-        bytes.extend_from_slice(&sample.to_le_bytes());
-    }
-    file.write_all(&bytes).map_err(|err| err.to_string())?;
-    file.flush().map_err(|err| err.to_string())
 }
 
 struct WavAudio {

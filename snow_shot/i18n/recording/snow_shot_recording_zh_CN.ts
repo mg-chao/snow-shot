@@ -133,6 +133,10 @@
             <translation>另一个导出任务正在使用此文件</translation>
         </message>
         <message>
+            <source>Unable to discard the source recording</source>
+            <translation>无法丢弃原始录制文件</translation>
+        </message>
+        <message>
             <source>Unable to export the recording with the selected preset</source>
             <translation>无法使用所选预设导出录屏</translation>
         </message>
@@ -312,10 +316,6 @@
             <translation>%1不可用。</translation>
         </message>
         <message>
-            <source>A recording was interrupted when Windows ended the session. Recover the saved recording or open its folder</source>
-            <translation>Windows 结束会话时中断了屏幕录制。您可以恢复已保存的录制内容或打开其文件夹</translation>
-        </message>
-        <message>
             <source>Enable the microphone or system audio before starting an M4A recording.</source>
             <translation>请先启用麦克风或系统音频，再开始录制 M4A。</translation>
         </message>
@@ -332,24 +332,12 @@
             <translation>无法预览动效：%1</translation>
         </message>
         <message>
-            <source>Open folder</source>
-            <translation>打开文件夹</translation>
-        </message>
-        <message>
             <source>Recorded audio was saved to %1.</source>
             <translation>已将录制的音频保存到 %1。</translation>
         </message>
         <message>
-            <source>Recover</source>
-            <translation>恢复</translation>
-        </message>
-        <message>
             <source>Screen recording</source>
             <translation>屏幕录制</translation>
-        </message>
-        <message>
-            <source>Screen recording recovery</source>
-            <translation>屏幕录制恢复</translation>
         </message>
         <message>
             <source>System audio</source>

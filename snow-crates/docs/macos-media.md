@@ -19,7 +19,7 @@ are listed below rather than implied by a successful compilation.
 - `snow-capture`: the common capture facade and a macOS native extension.
   Snapshots use `SCScreenshotManager` sample buffers; continuous sources use
   persistent `SCStream` instances.
-- `snow-recording-runtime::macos` handles direct and deferred SDR recording.
+- `snow-recording-runtime::macos` handles live SDR recording.
   Native hardware recording submits NV12 surfaces to FFmpeg VideoToolbox.
 - `snow-recording-export`: encoding, muxing, editable transcoding and export.
 - `snow-capture-c`: capture-only static library, independently buildable without
@@ -124,7 +124,7 @@ Full-size recordings without overlays skip the blend and still use this conversi
 The output is limited-range BT.709 NV12 with sRGB transfer and left-sited chroma.
 The horizontal filter weights adjacent columns 1, 2, 1 around each even column,
 replicating the left edge. It averages the two rows vertically. Software and
-deferred MP4 conversion of sRGB recordings use the same filter and color tags.
+offline MP4 conversion of sRGB recordings use the same filter and color tags.
 
 Native `StreamingEncoder` input uses `.native_input(PixelFormat::Nv12)` with
 the result of `Nv12Writer::convert`. The live pool holds four surfaces.
@@ -162,10 +162,11 @@ is unavailable. Hardware-preferred mode can fall back to software. Software
 encoding, animated export and editable transcoding use CPU conversion or
 readback.
 
-`ClipSource::open` reads the current deferred bundle for trimming and recovery.
-The recording payload uses MP4. The footer uses version 4 when an audio track
-is packed and version 3 otherwise. The clip reader validates render metadata
-against the recording dimensions and frame rate before playback.
+`ClipSource::open` reads finalized media for trimming and export. With
+post-processing enabled, the live recorder captures a high-quality MP4 with
+effects already applied. The clip exporter draws the progress bar or timer
+at the final output resolution and frame rate. A failed or canceled export
+leaves the MP4 available until the user discards it.
 
 ## Standalone build
 
@@ -218,8 +219,9 @@ three-second sample/host-timeline check without requiring a display. `input`
 counts passive events for three seconds without logging keys or mouse locations.
 The recording harness accepts `software` or `preferred` to select an encoding
 policy; its default is hardware-only. Do not run several capture acceptance harnesses at once.
-Export uses `macos_export INPUT.snowrec OUTPUT [hevc|h264|gif|apng|webp]` from the
-Rust examples directory, with `DYLD_LIBRARY_PATH="$FFMPEG_DIR/lib"` when running
+Export with a progress bar using
+`macos_export INPUT.mp4 OUTPUT [hevc|h264|gif|apng|webp] [FPS]` from the
+Rust examples directory. FPS defaults to 30. Set `DYLD_LIBRARY_PATH="$FFMPEG_DIR/lib"` when running
 that unbundled executable.
 
 ## Historical validation record (2026-09-16)
@@ -389,20 +391,17 @@ recreation. Lists are bounded to 4096 entries and normalized; direct window
 capture rejects display exclusions before native acquisition. The common C
 interfaces use `SnowCaptureExclusions`, copy input arrays during creation, and
 carry the same filters through direct recording. Stream config version 2 and
-direct recording config version 6 include this structure. Recompile unversioned
-C desktop/monitor/region configuration callers after this layout change.
+the current recording config include this structure. Recompile C callers after
+layout changes.
 
-Direct and deferred recording callers use configuration version 11. Its appended
-`system_audio_gain_db` and `microphone_gain_db` fields accept integer gains from
--24 to 24 dB; versions 1 through 10 remain supported with 0 dB defaults. Gain is
-applied to each source before mixing or separate-track encoding. Live controls
-use `snow_recording_session_set_audio_gain`; opt-in metering uses
+Use `SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION` and the matching structure size.
+The `system_audio_gain_db` and `microphone_gain_db` fields accept integer gains
+from -24 to 24 dB. Gain is applied before mixing or separate-track encoding.
+Live controls use `snow_recording_session_set_audio_gain`. Opt-in metering uses
 `snow_recording_session_set_audio_metering` and
 `snow_recording_session_take_audio_levels` to read processed peaks and source status.
-Deferred capture writes the gained PCM to its source tracks; rendering reuses
-those samples without applying gain again.
 
-Direct and deferred recording can update exclusions without restarting video capture.
+Recording can update exclusions without restarting video capture.
 `snow_recording_session_request_exclusions` copies the new IDs and required popup
 IDs and returns a generation immediately. Content discovery runs on a separate
 worker, retries until required windows are available, and initiates asynchronous

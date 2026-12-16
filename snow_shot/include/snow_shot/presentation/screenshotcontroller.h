@@ -115,7 +115,6 @@ class ScreenshotController : public QObject {
         const snow_shot::presentation::AppPermissionSnapshot& snapshot);
 #endif
     void prepareForSessionEnd(int timeoutMs);
-    void offerRecordingRecovery();
 
     [[nodiscard]] QJsonObject mcpState() const;
     using McpCompletion = std::function<void(QJsonObject, QString)>;

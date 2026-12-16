@@ -7,7 +7,7 @@ use snow_recording_export::{
 };
 
 // No display, capture permission, microphone or GUI is needed. These fixtures
-// exercise the actual hardware codec and MP4 muxer used by deferred/trim export.
+// exercise the actual hardware codec and MP4 muxer used by playback and trim exports.
 #[test]
 #[ignore = "requires a native VideoToolbox H.264 hardware encoder"]
 fn offline_h264_preserves_reordered_timestamps() {
