@@ -1771,7 +1771,7 @@ struct ScreenRecordingController::Impl {
                 config.maximum_width = static_cast<uint32_t>(video->maximumSize.width());
                 config.maximum_height = static_cast<uint32_t>(video->maximumSize.height());
                 config.codec = capture.codec;
-                config.preset = video->preset;
+                config.preset = capture.preset;
                 config.retain_capture_identity =
                     !sessionPlayback.enabled() && sessionOutputSettings.profile.exportPreset != 0;
                 config.quality = config.retain_capture_identity
@@ -1784,7 +1784,7 @@ struct ScreenRecordingController::Impl {
                      sessionOutputSettings.profile.format != SNOW_RECORDING_OUTPUT_FORMAT_MP4);
                 if (config.playback_overlay == SNOW_RECORDING_PLAYBACK_OVERLAY_PLAYBACK_TIME)
                     sessionPlayback.font = keyboardFont;
-                config.encoder_preference = video->useHardwareEncoder
+                config.encoder_preference = capture.hardware
                                                 ? SNOW_CAPTURE_ENCODER_PREFERENCE_HARDWARE
                                                 : SNOW_CAPTURE_ENCODER_PREFERENCE_SOFTWARE;
                 config.loop_animated_images = sessionOutputSettings.profile.loopAnimatedImages;

@@ -54,7 +54,8 @@ impl Negotiation {
         if attempts.last() != Some(&report.video_encoder) {
             attempts.push(report.video_encoder.clone());
         }
-        report.hardware_fallback |= self.reason.is_some();
+        // A capture or composition fallback can still feed a hardware encoder.
+        // Keep the actual encoder outcome reported by the streaming layer.
         report.startup = VideoStartupReport {
             adapter: self.adapter,
             encoder_attempts: attempts,
@@ -89,7 +90,7 @@ fn finish_probe(
 
 #[cfg(windows)]
 pub(crate) fn probe_encoder(
-    mut settings: snow_recording_export::StreamingEncoderConfig,
+    settings: &snow_recording_export::StreamingEncoderBuilder,
     device: snow_d3d11::SharedDevice,
     diagnostics: &mut Negotiation,
     mut compose: impl FnMut(u64, &snow_recording_export::gpu::GpuEncoderFrame) -> Result<()>,
@@ -97,14 +98,14 @@ pub(crate) fn probe_encoder(
     use snow_recording_export::gpu::{GpuInputConfig, encoder_name};
 
     diagnostics.stage = Some("encoder_startup".into());
-    if let Some(name) = encoder_name(device.identity().vendor, settings.codec) {
+    if let Some(name) = encoder_name(device.identity().vendor, settings.video_codec()) {
         diagnostics.encoder_attempts.push(name.into());
     }
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("probe.mp4");
-    settings.output_path = path.clone();
-    settings.audio.clear();
-    let mut encoder = StreamingEncoder::builder(settings)
+    let mut encoder = settings
+        .clone()
+        .video_only(path.clone())
         .gpu_input(GpuInputConfig { device })
         .create()?;
     for pts in 0..4 {
@@ -169,7 +170,7 @@ pub(crate) fn prepare_capture(
 mod tests {
     use super::*;
     use snow_recording_export::{
-        ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoderConfig, VideoCodec,
+        ExportExecutionMode, ExportFormat, StreamingEncoderConfig, VideoCodec,
     };
 
     fn settings(path: std::path::PathBuf) -> StreamingEncoderConfig {
@@ -181,9 +182,7 @@ mod tests {
             height: 16,
             fps: 30,
             codec: VideoCodec::H264,
-            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
             video: Default::default(),
             encode_threads: 1,
             audio: Vec::new(),
@@ -225,26 +224,30 @@ mod tests {
         config.width = size.0;
         config.height = size.1;
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
-        config.prefer_hardware_encoder = true;
         let mut diagnostics = Negotiation::default();
-        probe_encoder(config, device.clone(), &mut diagnostics, |pts, output| {
-            let _lock = device.lock();
-            if pts == 0 {
-                assert!(video.convert(&undersized, output).is_err());
-            }
-            let pixels = [pts as u8 * 50, 32, 210, 255].repeat((size.0 * size.1) as usize);
-            unsafe {
-                device.context().UpdateSubresource(
-                    texture.raw(),
-                    0,
-                    None,
-                    pixels.as_ptr().cast(),
-                    size.0 * 4,
-                    0,
-                )
-            };
-            video.convert(&texture, output)
-        })?;
+        probe_encoder(
+            &StreamingEncoder::builder(config),
+            device.clone(),
+            &mut diagnostics,
+            |pts, output| {
+                let _lock = device.lock();
+                if pts == 0 {
+                    assert!(video.convert(&undersized, output).is_err());
+                }
+                let pixels = [pts as u8 * 50, 32, 210, 255].repeat((size.0 * size.1) as usize);
+                unsafe {
+                    device.context().UpdateSubresource(
+                        texture.raw(),
+                        0,
+                        None,
+                        pixels.as_ptr().cast(),
+                        size.0 * 4,
+                        0,
+                    )
+                };
+                video.convert(&texture, output)
+            },
+        )?;
         assert!(diagnostics.stage.is_none());
         assert_eq!(diagnostics.encoder_attempts.len(), 1);
         // Probe media never publishes to the caller's recording destination.
@@ -267,13 +270,14 @@ mod tests {
                 .is_none()
         );
         let mut report = StreamingEncoderReport {
-            video_encoder: "libx264".into(),
+            video_encoder: "h264_mf".into(),
+            used_hardware_video_encoder: true,
             ..Default::default()
         };
         diagnostics.apply(&mut report);
-        assert!(report.hardware_fallback);
+        assert!(!report.hardware_fallback);
         assert_eq!(report.startup.adapter.as_deref(), Some("test adapter"));
-        assert_eq!(report.startup.encoder_attempts, ["hardware", "libx264"]);
+        assert_eq!(report.startup.encoder_attempts, ["hardware", "h264_mf"]);
         assert_eq!(
             report.startup.fallback_stage.as_deref(),
             Some("composition_probe")

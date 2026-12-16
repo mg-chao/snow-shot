@@ -27,11 +27,12 @@ use snow_cursor::{AttachedCursorSample, CursorCompositionMode, CursorShape, Curs
 use snow_media::follow_mouse::FollowViewport;
 use snow_media::geometry::PixelRect;
 use snow_recording_effects::surface::{RgbaSurface, Surface};
+#[cfg(test)]
+use snow_recording_export::ExportExecutionMode;
 use snow_recording_export::resize::RecordingResizePlan;
 use snow_recording_export::{
-    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingAudioConfig,
-    StreamingEncoder, StreamingEncoderBuilder, StreamingEncoderConfig, StreamingEncoderReport,
-    VideoCodec,
+    ExportFormat, StreamingAudioConfig, StreamingEncoder, StreamingEncoderBuilder,
+    StreamingEncoderConfig, StreamingEncoderReport, VideoCodec,
 };
 use snow_recording_model::input::{DesktopPointerSample, PointerViewport};
 use snow_recording_model::{VideoEncodeConfig, VideoEncodingSpeed};
@@ -368,37 +369,10 @@ impl DirectRecordingConfig {
         )
     }
 
-    pub(crate) fn capture_codec(&self, width: u32, height: u32) -> VideoCodec {
-        // Choose at export can begin with HEVC even for an eventual GIF.
-        // libx265 requires a minimum coded side of 16 (32 for Placebo).
-        let minimum = if self.preset == VideoEncodingSpeed::Placebo {
-            32
-        } else {
-            16
-        };
-        let coded_side = width
-            .min(height)
-            .checked_next_multiple_of(2)
-            .unwrap_or(u32::MAX);
-        if self.animation_source && self.codec == VideoCodec::H265 && coded_side < minimum {
-            VideoCodec::H264
-        } else {
-            self.codec
-        }
-    }
-
     pub(crate) fn video_encoding(&self) -> VideoEncodeConfig {
         VideoEncodeConfig {
             quality: self.quality,
             speed: self.preset,
-        }
-    }
-
-    pub(crate) fn encoder_mode(&self) -> ExportExecutionMode {
-        if self.prefer_hardware_encoder {
-            ExportExecutionMode::HardwarePreferred
-        } else {
-            ExportExecutionMode::SoftwareOnly
         }
     }
 
@@ -414,51 +388,24 @@ impl DirectRecordingConfig {
             );
         }
         let supports_audio = self.format == ExportFormat::Mp4;
+        let (width, height) = self.output_dimensions();
         StreamingEncoderConfig {
             audio: self.audio_mode.tracks(
                 supports_audio && self.enable_system_audio,
                 supports_audio && self.enable_microphone,
                 self.audio_bitrate_kbps,
             ),
-            ..self.video_stream(
-                self.output_path.clone(),
-                self.format,
-                self.output_dimensions(),
-            )
-        }
-    }
-
-    fn video_stream(
-        &self,
-        output_path: PathBuf,
-        format: ExportFormat,
-        (width, height): (u32, u32),
-    ) -> StreamingEncoderConfig {
-        StreamingEncoderConfig {
             loop_animated_images: self.loop_animated_images,
-            output_path,
-            format,
+            output_path: self.output_path.clone(),
+            format: self.format,
             width,
             height,
             fps: self.output_fps,
-            codec: self.capture_codec(width, height),
-            prefer_hardware_encoder: self.prefer_hardware_encoder,
-            execution_mode: self.encoder_mode(),
-            software_h264_priority: SoftwareH264Priority::X264First,
+            codec: self.codec,
+            execution_mode: self.format.encoder_mode(self.prefer_hardware_encoder),
             video: self.video_encoding(),
             encode_threads: self.automatic_encode_threads(),
-            audio: Vec::new(),
         }
-    }
-
-    #[cfg(any(windows, test))]
-    fn retry_hardware_with_cpu_input(&self) -> bool {
-        // HEVC may be available through a CPU-input MFT (notably ARM64), or
-        // on a device without compatible native-surface interop. Retain the
-        // validated complete software fallback policy for H.264.
-        self.format == ExportFormat::Mp4
-            && self.codec == VideoCodec::H265
-            && self.prefer_hardware_encoder
     }
 
     fn software_policy_domain(&self) -> bool {
@@ -1227,13 +1174,19 @@ impl DirectRecordingSession {
                     #[cfg(windows)]
                     let mut negotiation = gpu::Negotiation::default();
                     #[cfg(windows)]
-                    let gpu_setup = if gpu::eligible(&config) {
+                    let gpu_setup = if gpu::eligible(&config, &streaming_config) {
                         if bench_encoding.1 {
                             Err(ScreenRecorderError::Encode(
                                 "injected GPU initialization failure".into(),
                             ))
                         } else {
-                            gpu::prepare(&config, include_cursor, &mut compositor, &mut negotiation)
+                            gpu::prepare(
+                                &config,
+                                &streaming_config,
+                                include_cursor,
+                                &mut compositor,
+                                &mut negotiation,
+                            )
                         }
                     } else {
                         Ok(None)
@@ -1255,9 +1208,6 @@ impl DirectRecordingSession {
                         ),
                         None => {
                             let reason = negotiation.fallback_reason();
-                            if gpu::eligible(&config) && !config.retry_hardware_with_cpu_input() {
-                                streaming_config = streaming_config.software_only();
-                            }
                             (
                                 DirectCapture::cpu_with_deadline(
                                     &config,
@@ -1277,11 +1227,9 @@ impl DirectRecordingSession {
                     let clock = RecordingClock::new(Instant::now());
                     *control_clock.lock().unwrap_or_else(|e| e.into_inner()) = Some(clock.clone());
                     #[cfg(windows)]
-                    let fallback_config = if config.retry_hardware_with_cpu_input() {
-                        streaming_config.clone().cpu_input()
-                    } else {
-                        streaming_config.clone().software_only()
-                    };
+                    // Losing native surface interop does not rule out a CPU-input
+                    // hardware encoder for either H.264 or HEVC.
+                    let fallback_config = streaming_config.clone().cpu_input();
                     #[cfg(windows)]
                     let asynchronous = asynchronous && gpu_compositor.is_none();
                     let created = RecordingEncoder::new(
@@ -2389,12 +2337,13 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
             "d3d11_to_software"
         } else if gpu_compositor.is_some() {
             "d3d11"
+        } else if report.used_hardware_video_encoder {
+            "cpu_to_hardware"
         } else {
             "software"
         }
         .into();
         report.fallback_reason = fallback_reason.or(report.fallback_reason);
-        report.hardware_fallback |= report.fallback_reason.is_some();
         report.fallback_stage = report.fallback_stage.or_else(|| {
             report.fallback_reason.as_deref().map(|reason| {
                 if reason.contains("stop") || reason.contains("Stop") {
@@ -4119,7 +4068,14 @@ mod tests {
                     ..config()
                 };
                 let output = config.streaming_config();
-                assert_eq!(output.prefer_hardware_encoder, hardware);
+                assert_eq!(
+                    output.execution_mode,
+                    if hardware && format == ExportFormat::Mp4 {
+                        ExportExecutionMode::HardwarePreferred
+                    } else {
+                        ExportExecutionMode::SoftwareOnly
+                    }
+                );
                 assert_eq!(output.fps, 24);
                 assert_eq!(output.video.quality, quality);
                 assert_eq!(output.video.speed, VideoEncodingSpeed::Slow);
@@ -4131,15 +4087,17 @@ mod tests {
     }
 
     #[test]
-    fn animation_source_uses_the_coded_canvas_for_hevc_fallback() {
+    fn small_animation_sources_keep_hevc_and_restore_the_logical_canvas() {
         use snow_recording_export::clip::{ClipExportOptions, ClipExportTarget, ClipSource};
-        for (height, preset) in [
-            (10, VideoEncodingSpeed::VeryFast),
-            (13, VideoEncodingSpeed::VeryFast),
-            (24, VideoEncodingSpeed::Placebo),
+        for (height, preset, coded_height) in [
+            (10, VideoEncodingSpeed::UltraFast, 16),
+            (13, VideoEncodingSpeed::VeryFast, 16),
+            (15, VideoEncodingSpeed::Medium, 16),
+            (14, VideoEncodingSpeed::VerySlow, 16),
+            (24, VideoEncodingSpeed::Placebo, 32),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let mut settings = DirectRecordingConfig {
+            let settings = DirectRecordingConfig {
                 region: RecordingRegion::new(0, 0, 320, height),
                 output_path: dir.path().join("source.mp4"),
                 output_fps: 10,
@@ -4149,8 +4107,7 @@ mod tests {
                 ..config()
             };
             let capture = settings.streaming_config();
-            assert_eq!(capture.codec, VideoCodec::H264);
-            assert_eq!(settings.codec, VideoCodec::H265);
+            assert_eq!(capture.codec, VideoCodec::H265);
             let mut encoder = StreamingEncoder::builder(capture.clone())
                 .pad_animation_canvas()
                 .create()
@@ -4158,8 +4115,11 @@ mod tests {
             encoder
                 .push_rgba_frame_at_pts(0, &vec![120; 320 * height as usize * 4])
                 .unwrap();
-            encoder.finish_at_duration_ms(500).unwrap();
+            let report = encoder.finish_at_duration_ms(500).unwrap();
+            assert_eq!(report.video_encoder, "libx265");
             let source = ClipSource::open(&capture.output_path, capture.clone()).unwrap();
+            assert_eq!(source.config.height, coded_height);
+            assert_eq!(source.canvas(), (320, height));
             let output = dir.path().join("chosen.gif");
             let options = ClipExportOptions {
                 target: Some(ClipExportTarget {
@@ -4194,14 +4154,6 @@ mod tests {
                 ClipSource::open(&output, profile).unwrap().canvas(),
                 (320, height)
             );
-            let boundary = if preset == VideoEncodingSpeed::Placebo {
-                31
-            } else {
-                15
-            };
-            assert_eq!(settings.capture_codec(boundary, 320), VideoCodec::H265);
-            settings.animation_source = false;
-            assert_eq!(settings.streaming_config().codec, VideoCodec::H265);
         }
     }
 
@@ -4888,20 +4840,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn hevc_native_negotiation_keeps_cpu_input_hardware_candidates() {
-        let mut settings = config();
-        settings.prefer_hardware_encoder = true;
-        assert!(!settings.retry_hardware_with_cpu_input());
-        settings.codec = VideoCodec::H265;
-        assert!(settings.retry_hardware_with_cpu_input());
-        settings.prefer_hardware_encoder = false;
-        assert!(!settings.retry_hardware_with_cpu_input());
-        settings.prefer_hardware_encoder = true;
-        settings.format = ExportFormat::Gif;
-        assert!(!settings.retry_hardware_with_cpu_input());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Export a finalized MP4 with a playback bar with the same clip pipeline as the app.
 use snow_recording_export::{
-    ExportFormat, StreamingEncoderConfig, VideoCodec,
+    ExportExecutionMode, ExportFormat, StreamingEncoderConfig, VideoCodec,
     clip::{ClipExportOptions, ClipExportTarget, ClipSource},
 };
 use std::path::Path;
@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             maximum_size: source.canvas(),
             fps: config.fps,
             video: config.video,
-            hardware: config.prefer_hardware_encoder,
+            hardware: config.execution_mode != ExportExecutionMode::SoftwareOnly,
             loop_images: config.loop_animated_images,
             audio_bitrate_kbps: config.audio.first().map_or(160, |track| track.bitrate_kbps),
         });

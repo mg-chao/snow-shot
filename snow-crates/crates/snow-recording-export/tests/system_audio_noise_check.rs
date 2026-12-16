@@ -17,8 +17,8 @@
 //! capture processing and live packet alignment need their own coverage.
 
 use snow_recording_export::{
-    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingAudioConfig,
-    StreamingEncoder, StreamingEncoderConfig,
+    ExportExecutionMode, ExportFormat, StreamingAudioConfig, StreamingEncoder,
+    StreamingEncoderConfig,
     clip::{ClipExportOptions, ClipSource},
 };
 use snow_recording_model::{PlaybackOverlay, VideoCodec, VideoEncodeConfig};
@@ -197,9 +197,7 @@ fn record_wav(source: &WavAudio, sample_rate_hz: u32, path: &Path) -> StreamingE
         height: 16,
         fps: VIDEO_FPS,
         codec: VideoCodec::H264,
-        prefer_hardware_encoder: false,
         execution_mode: ExportExecutionMode::SoftwareOnly,
-        software_h264_priority: SoftwareH264Priority::X264First,
         video: VideoEncodeConfig::default(),
         encode_threads: 1,
         audio: vec![StreamingAudioConfig {

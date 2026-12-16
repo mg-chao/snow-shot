@@ -1,11 +1,11 @@
 use super::*;
 use snow_recording_export::PlaybackSpeed;
+use snow_recording_export::StreamingEncoderConfig;
 use snow_recording_export::clip::{
     ClipExportOptions, ClipExportOutcome, ClipExportPlan, ClipExportPreset, ClipExportTarget,
     ClipSource, ClipVolume,
 };
 use snow_recording_export::playback::{ClipExportTask, Playback};
-use snow_recording_export::{ExportExecutionMode, SoftwareH264Priority, StreamingEncoderConfig};
 use std::sync::Arc;
 
 const CLIP_EXPORT_OPTIONS_VERSION: u32 = 3;
@@ -216,13 +216,7 @@ pub(super) unsafe fn recorded_config(
             width: 1,
             height: 1,
             fps: options.fps,
-            prefer_hardware_encoder: options.hardware != 0,
-            execution_mode: if options.hardware != 0 {
-                ExportExecutionMode::HardwarePreferred
-            } else {
-                ExportExecutionMode::SoftwareOnly
-            },
-            software_h264_priority: SoftwareH264Priority::X264First,
+            execution_mode: format.encoder_mode(options.hardware != 0),
             encode_threads: 0,
             audio: Vec::new(),
             loop_animated_images: options.loop_images != 0,
@@ -929,9 +923,7 @@ mod tests {
             width: 32,
             height: 24,
             fps: 10,
-            prefer_hardware_encoder: false,
-            execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
+            execution_mode: snow_recording_export::ExportExecutionMode::SoftwareOnly,
             format: ExportFormat::Mp4,
             codec: VideoCodec::H264,
             video: VideoEncodeConfig {

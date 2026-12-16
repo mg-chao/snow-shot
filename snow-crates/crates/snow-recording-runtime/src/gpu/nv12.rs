@@ -28,22 +28,30 @@ impl Nv12Writer {
         if !rgb.device().same_device(output.device()) {
             return Err(gpu_error("encoder output belongs to another GPU device"));
         }
-        if rgb.dimensions() != output.dimensions() {
-            return Err(gpu_error("RGB size differs from the visible encoder frame"));
+        if rgb.dimensions() != output.canvas() {
+            return Err(gpu_error("RGB size differs from the recording canvas"));
         }
-        self.write(rgb, &output.texture()?, output.slice())
+        self.write(rgb, &output.texture()?, output.slice(), output.dimensions())
     }
 
-    pub(crate) fn write(&self, rgb: &Texture, output: &ID3D11Texture2D, slice: u32) -> Result<()> {
+    pub(crate) fn write(
+        &self,
+        rgb: &Texture,
+        output: &ID3D11Texture2D,
+        slice: u32,
+        (width, height): (u32, u32),
+    ) -> Result<()> {
         let device = &self.graphics.device;
         let _lock = device.lock();
-        let (width, height) = rgb.dimensions();
+        let (source_width, source_height) = rgb.dimensions();
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { output.GetDesc(&mut desc) };
         if !device.same_device(rgb.device())
             || unsafe { output.GetDevice() }.map_err(gpu_error)? != *device.device()
             || !width.is_multiple_of(2)
             || !height.is_multiple_of(2)
+            || source_width > width
+            || source_height > height
             || desc.Format != DXGI_FORMAT_NV12
             || desc.Width < width
             || desc.Height < height
@@ -53,7 +61,7 @@ impl Nv12Writer {
         }
         let source = input_view(rgb)?;
         // FFmpeg can align the underlying allocation to 16 or 32 rows. Only
-        // render the visible image, with the UV viewport at half resolution.
+        // render the coded picture, with the UV viewport at half resolution.
         for (format, shader, size) in [
             (DXGI_FORMAT_R8_UNORM, &self.luma, (width, height)),
             (

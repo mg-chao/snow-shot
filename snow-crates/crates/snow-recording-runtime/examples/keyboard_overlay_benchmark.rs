@@ -7,8 +7,7 @@ mod keyboard_rasterizer;
 
 use keyboard_overlay::{KeyEvent, KeyboardOverlay, KeyboardOverlayConfig};
 use snow_recording_export::{
-    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoder,
-    StreamingEncoderConfig, VideoCodec,
+    ExportExecutionMode, ExportFormat, StreamingEncoder, StreamingEncoderConfig, VideoCodec,
 };
 use snow_recording_model::{VideoEncodeConfig, VideoEncodingSpeed};
 use std::path::{Path, PathBuf};
@@ -134,9 +133,7 @@ fn encode_fixture(output: &Path, format: ExportFormat) -> Result<(), String> {
         height: size.1,
         fps: 30,
         codec: VideoCodec::H264,
-        prefer_hardware_encoder: false,
         execution_mode: ExportExecutionMode::SoftwareOnly,
-        software_h264_priority: SoftwareH264Priority::X264First,
         video: VideoEncodeConfig {
             quality: 80,
             speed: VideoEncodingSpeed::VeryFast,

@@ -2,8 +2,7 @@
 
 use ffmpeg_next::{self as ffmpeg, Rescale};
 use snow_recording_export::{
-    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoder,
-    StreamingEncoderConfig, VideoCodec,
+    ExportExecutionMode, ExportFormat, StreamingEncoder, StreamingEncoderConfig, VideoCodec,
 };
 
 // No display, capture permission, microphone or GUI is needed. These fixtures
@@ -121,9 +120,7 @@ fn round_trip(codec: VideoCodec, timestamps: &[u64]) {
         height,
         fps,
         codec,
-        prefer_hardware_encoder: true,
         execution_mode: ExportExecutionMode::HardwareOnly,
-        software_h264_priority: SoftwareH264Priority::X264First,
         video: snow_recording_export::config::VideoEncodeConfig {
             quality: 80,
             ..Default::default()

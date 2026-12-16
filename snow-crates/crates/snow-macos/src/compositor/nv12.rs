@@ -14,7 +14,8 @@ use objc2_metal::{
 use snow_media::{ColorDescription, PixelFormat, geometry::PixelSize, macos::PixelBuffer};
 
 pub struct Nv12Writer {
-    size: PixelSize,
+    source: PixelSize,
+    coded: PixelSize,
     pool: OutputPool,
     metal: MetalResources,
     pipeline: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
@@ -25,12 +26,22 @@ pub struct Nv12Writer {
 unsafe impl Send for Nv12Writer {}
 
 impl Nv12Writer {
-    pub fn new(size: PixelSize) -> MacResult<Self> {
-        size.byte_len(4)
+    /// Convert a logical BGRA canvas into an even NV12 picture. The kernel
+    /// extends the right and bottom edges before filtering chroma.
+    pub fn new(source: PixelSize, coded: PixelSize) -> MacResult<Self> {
+        source
+            .byte_len(4)
             .map_err(|e| MacError::InvalidConfig(e.to_string()))?;
-        if !size.width.is_multiple_of(2) || !size.height.is_multiple_of(2) {
+        coded
+            .byte_len(4)
+            .map_err(|e| MacError::InvalidConfig(e.to_string()))?;
+        if !coded.width.is_multiple_of(2)
+            || !coded.height.is_multiple_of(2)
+            || coded.width < source.width
+            || coded.height < source.height
+        {
             return Err(MacError::InvalidConfig(
-                "NV12 requires even dimensions".into(),
+                "NV12 requires an even picture covering the source".into(),
             ));
         }
         objc2::rc::autoreleasepool(|_| {
@@ -52,9 +63,10 @@ impl Nv12Writer {
                 .map_err(|e| MacError::from_native(&e))?;
             // One pending frame plus in-flight VideoToolbox submissions. The
             // caller can retry the latest observation when this pool is full.
-            let pool = OutputPool::new(size, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, 4)?;
+            let pool = OutputPool::new(coded, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, 4)?;
             Ok(Self {
-                size,
+                source,
+                coded,
                 pool,
                 metal,
                 pipeline,
@@ -63,7 +75,7 @@ impl Nv12Writer {
     }
 
     pub fn convert(&mut self, image: &PixelBuffer) -> MacResult<PixelBuffer> {
-        if image.size() != self.size
+        if image.size() != self.source
             || image.format() != PixelFormat::Bgra8
             || image.color() != ColorDescription::SRGB
         {
@@ -73,8 +85,8 @@ impl Nv12Writer {
         }
         objc2::rc::autoreleasepool(|_| {
             let output = self.pool.allocate()?;
-            let w = self.size.width as usize;
-            let h = self.size.height as usize;
+            let w = self.coded.width as usize;
+            let h = self.coded.height as usize;
             let cache = &self.metal.cache;
             // SAFETY: All three CoreVideo leases and their texture views stay alive
             // until the command completes. Only the newly allocated output is written.
@@ -84,8 +96,8 @@ impl Nv12Writer {
                     image.native_buffer(),
                     MTLPixelFormat::BGRA8Unorm,
                     0,
-                    w,
-                    h,
+                    self.source.width as usize,
+                    self.source.height as usize,
                 )?;
                 let y = metal_texture(cache, &output, MTLPixelFormat::R8Unorm, 0, w, h)?;
                 let uv = metal_texture(cache, &output, MTLPixelFormat::RG8Unorm, 1, w / 2, h / 2)?;
@@ -191,7 +203,7 @@ mod tests {
                 true,
             )
             .unwrap();
-        let mut writer = Nv12Writer::new(size).unwrap();
+        let mut writer = Nv12Writer::new(size, size).unwrap();
         let frame = writer.convert(&image).unwrap();
         assert!(frame.is_srgb_nv12());
         assert_eq!(frame.format(), PixelFormat::Nv12);
@@ -248,14 +260,69 @@ mod tests {
     }
 
     #[test]
+    fn nv12_extends_logical_edges_before_chroma_filtering() {
+        let coded = PixelSize::new(32, 16).unwrap();
+        for (width, height) in [(31, 15), (31, 16), (32, 15), (11, 5)] {
+            let size = PixelSize::new(width, height).unwrap();
+            let image = |source: PixelSize| {
+                let mut pixels = Vec::new();
+                for y in 0..source.height {
+                    for x in 0..source.width {
+                        pixels.extend(if x >= width - 1 {
+                            [255, 0, 0, 255]
+                        } else if y >= height - 1 {
+                            [0, 0, 255, 255]
+                        } else {
+                            [0, 255, 0, 255]
+                        });
+                    }
+                }
+                Compositor::new(source, PixelFormat::Bgra8, 2)
+                    .unwrap()
+                    .compose_with_overlays(
+                        &[],
+                        &[RgbaOverlay {
+                            x: 0,
+                            y: 0,
+                            width: source.width,
+                            height: source.height,
+                            stride: source.width as usize * 4,
+                            bytes: &pixels,
+                        }],
+                        true,
+                    )
+                    .unwrap()
+            };
+            let convert = |source| {
+                Nv12Writer::new(source, coded)
+                    .unwrap()
+                    .convert(&image(source))
+                    .unwrap()
+                    .to_cpu()
+                    .unwrap()
+            };
+            let actual = convert(size);
+            let expected = convert(coded);
+            for plane in 0..2 {
+                assert_eq!(
+                    actual.plane_bytes(plane).unwrap(),
+                    expected.plane_bytes(plane).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn nv12_rejects_odd_sizes_and_mismatched_sources() {
         for (w, h) in [(15, 16), (16, 15)] {
             assert!(matches!(
-                Nv12Writer::new(PixelSize::new(w, h).unwrap()),
+                Nv12Writer::new(PixelSize::new(8, 8).unwrap(), PixelSize::new(w, h).unwrap()),
                 Err(MacError::InvalidConfig(_))
             ));
         }
-        let mut writer = Nv12Writer::new(PixelSize::new(16, 16).unwrap()).unwrap();
+        let size = PixelSize::new(16, 16).unwrap();
+        assert!(Nv12Writer::new(PixelSize::new(17, 16).unwrap(), size).is_err());
+        let mut writer = Nv12Writer::new(size, size).unwrap();
         let untagged = unsafe {
             PixelBuffer::from_retained(
                 writer.pool.allocate().unwrap(),

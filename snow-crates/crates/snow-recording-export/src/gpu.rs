@@ -89,6 +89,7 @@ pub(crate) struct HardwareFrames {
     qsv_device: Option<Buffer>,
     mapped: Option<Buffer>,
     size: (u32, u32),
+    canvas: (u32, u32),
     outstanding: Arc<AtomicUsize>,
     capacity: usize,
     // Release FFmpeg's pool references before the final device trim.
@@ -110,6 +111,7 @@ impl HardwareFrames {
         config: GpuInputConfig,
         codec: crate::VideoCodec,
         size: (u32, u32),
+        canvas: Option<(u32, u32)>,
         capacity: usize,
     ) -> Result<Self> {
         let device = config.device;
@@ -181,6 +183,7 @@ impl HardwareFrames {
             qsv_device,
             mapped,
             size,
+            canvas: canvas.unwrap_or(size),
             outstanding: Arc::new(AtomicUsize::new(0)),
             capacity,
         })
@@ -254,6 +257,7 @@ impl HardwareFrames {
         native.set_height(self.size.1);
         Ok(Some(GpuEncoderFrame {
             native,
+            canvas: self.canvas,
             device: self.device.clone(),
         }))
     }
@@ -292,11 +296,17 @@ impl HardwareFrames {
 /// even after submit returns and the application drops its copy.
 pub struct GpuEncoderFrame {
     native: ffmpeg::frame::Video,
+    canvas: (u32, u32),
     device: SharedDevice,
 }
 
 impl GpuEncoderFrame {
-    /// Visible image, excluding the codec's allocation alignment.
+    /// Logical input expected from the compositor, before edge extension.
+    pub fn canvas(&self) -> (u32, u32) {
+        self.canvas
+    }
+
+    /// Coded picture, excluding the codec's allocation alignment.
     pub fn dimensions(&self) -> (u32, u32) {
         (self.native.width(), self.native.height())
     }
@@ -338,9 +348,11 @@ mod tests {
             },
             crate::VideoCodec::H264,
             (30, 26),
+            Some((29, 25)),
             2,
         )?;
         let first = pool.allocate()?.unwrap();
+        assert_eq!(first.canvas(), (29, 25));
         assert_eq!(first.dimensions(), (30, 26));
         let composed_texture = first.texture()?;
         let composed_slice = first.slice();
@@ -358,6 +370,7 @@ mod tests {
         let mut encoder_reference = ffmpeg::frame::Video::empty();
         check(unsafe { av_frame_ref(encoder_reference.as_mut_ptr(), native.as_ptr()) })?;
         let second = pool.allocate()?.unwrap();
+        assert_eq!(second.canvas(), (29, 25));
         assert!(pool.allocate()?.is_none());
         drop(native);
         assert!(
@@ -370,6 +383,7 @@ mod tests {
             GpuInputConfig { device },
             crate::VideoCodec::H264,
             (30, 26),
+            None,
             1,
         )?;
         assert!(

@@ -40,8 +40,17 @@ fn main() -> anyhow::Result<()> {
     let mut recording = cached
         .then(|| RecordingCompositor::new(size, PixelFormat::Bgra8, 4))
         .transpose()?;
+    // Odd inputs measure the same edge extension as a live intermediate.
+    let output = if args[2] == "nv12" {
+        PixelSize::new(
+            size.width.next_multiple_of(2),
+            size.height.next_multiple_of(2),
+        )?
+    } else {
+        size
+    };
     let mut writer = (args[2] == "nv12")
-        .then(|| Nv12Writer::new(size))
+        .then(|| Nv12Writer::new(size, output))
         .transpose()?;
     let input = if resize {
         PixelSize::new(size.width * 2, size.height * 2)?
@@ -162,7 +171,7 @@ fn main() -> anyhow::Result<()> {
     // Read back once outside timing to verify native output and pixel ownership.
     let pixels = presented.context("no native output")?.to_cpu()?;
     anyhow::ensure!(
-        pixels.size == size && !pixels.bytes.is_empty(),
+        pixels.size == output && !pixels.bytes.is_empty(),
         "invalid output surface"
     );
     if writer.is_some() {

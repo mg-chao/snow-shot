@@ -12,13 +12,14 @@ kernel void to_nv12(texture2d<float, access::read> src [[texture(0)]],
     if (q.x >= uv.get_width() || q.y >= uv.get_height()) return;
     const float3 w = float3(0.2126f, 0.7152f, 0.0722f);
     const uint2 p = q * 2u;
+    const uint2 last = uint2(src.get_width(), src.get_height()) - 1u;
     float3 sum = float3(0);
     for (uint row = 0; row < 2; ++row) {
         const uint2 a = p + uint2(0, row);
         const uint2 b = a + uint2(1, 0);
-        const float3 left = src.read(uint2(a.x == 0 ? 0 : a.x - 1, a.y)).rgb;
-        const float3 center = src.read(a).rgb;
-        const float3 right = src.read(b).rgb;
+        const float3 left = src.read(min(uint2(a.x == 0 ? 0 : a.x - 1, a.y), last)).rgb;
+        const float3 center = src.read(min(a, last)).rgb;
+        const float3 right = src.read(min(b, last)).rgb;
         y.write(float4((16.f + 219.f * dot(w, center)) / 255.f), a);
         y.write(float4((16.f + 219.f * dot(w, right)) / 255.f), b);
         sum += left + 2.f * center + right;

@@ -32,7 +32,7 @@ mod tests {
     use super::*;
     use ffmpeg_next::{self as ffmpeg, Rescale};
     use snow_recording_export::{
-        ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoderConfig, VideoCodec,
+        ExportExecutionMode, ExportFormat, StreamingEncoderConfig, VideoCodec,
     };
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -46,9 +46,7 @@ mod tests {
             height: 16,
             fps,
             codec: VideoCodec::H264,
-            prefer_hardware_encoder: false,
             execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
             video: Default::default(),
             encode_threads: 1,
             audio: Vec::new(),

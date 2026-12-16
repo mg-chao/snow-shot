@@ -2,8 +2,7 @@
 use snow_macos::compositor::{Compositor, Nv12Writer, RgbaOverlay};
 use snow_media::{PixelFormat, geometry::PixelSize};
 use snow_recording_export::{
-    ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoder,
-    StreamingEncoderConfig, VideoCodec,
+    ExportExecutionMode, ExportFormat, StreamingEncoder, StreamingEncoderConfig, VideoCodec,
 };
 
 // The first strip is a set of swatches followed by a repeating neutral
@@ -89,9 +88,7 @@ fn recording_config(
         height: size.height,
         fps: 30,
         codec,
-        prefer_hardware_encoder: true,
         execution_mode: ExportExecutionMode::HardwareOnly,
-        software_h264_priority: SoftwareH264Priority::X264First,
         video: Default::default(),
         encode_threads: 1,
         audio: Vec::new(),
@@ -105,7 +102,7 @@ fn round_trip(format: PixelFormat, codec: VideoCodec) {
     let path = directory.path().join("native.mp4");
     let size = PixelSize::new(318, 190).unwrap();
     let chart = color_chart(size);
-    let mut writer = Nv12Writer::new(size).unwrap();
+    let mut writer = Nv12Writer::new(size, size).unwrap();
     let mut compositor = Compositor::new(size, PixelFormat::Bgra8, 4).unwrap();
     let builder =
         StreamingEncoder::builder(recording_config(&path, size, codec)).native_input(format);

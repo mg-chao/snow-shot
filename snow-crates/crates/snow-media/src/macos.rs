@@ -330,6 +330,16 @@ impl PixelBuffer {
         destination: &mut [u8],
         swap_red_blue: bool,
     ) -> Result<(), PixelBufferError> {
+        self.copy_packed_to_canvas(destination, self.size, swap_red_blue)
+    }
+
+    /// Read directly into a possibly larger packed canvas in a single mapping.
+    pub fn copy_packed_to_canvas(
+        &self,
+        destination: &mut [u8],
+        canvas: PixelSize,
+        swap_red_blue: bool,
+    ) -> Result<(), PixelBufferError> {
         if !matches!(self.format, PixelFormat::Bgra8 | PixelFormat::Rgba8) {
             return Err(crate::CpuFormatError::Unsupported.into());
         }
@@ -360,10 +370,7 @@ impl PixelBuffer {
         let height = self.size.height as usize;
         let stride = CVPixelBufferGetBytesPerRow(buffer);
         let row_bytes = width.checked_mul(4).ok_or(PixelBufferError::Layout)?;
-        let needed = row_bytes
-            .checked_mul(height)
-            .ok_or(PixelBufferError::Layout)?;
-        if destination.len() != needed || stride < row_bytes {
+        if stride < row_bytes {
             return Err(PixelBufferError::Layout);
         }
         let ptr = CVPixelBufferGetBaseAddress(buffer);
@@ -375,21 +382,15 @@ impl PixelBuffer {
             .and_then(|value| value.checked_add(row_bytes))
             .ok_or(PixelBufferError::Layout)?;
         let source = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), readable) };
-        if !swap_red_blue && stride == row_bytes {
-            destination.copy_from_slice(source);
-            return Ok(());
-        }
-        for row in 0..height {
-            let start = row * stride;
-            let src = &source[start..start + row_bytes];
-            let dst = &mut destination[row * row_bytes..(row + 1) * row_bytes];
-            if swap_red_blue {
-                crate::convert::copy_swap_red_blue(src, dst);
-            } else {
-                dst.copy_from_slice(src);
-            }
-        }
-        Ok(())
+        crate::convert::copy_packed_to_canvas(
+            source,
+            stride,
+            self.size,
+            destination,
+            canvas,
+            swap_red_blue,
+        )
+        .map_err(|_| PixelBufferError::Layout)
     }
 }
 
