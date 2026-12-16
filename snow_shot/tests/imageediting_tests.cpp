@@ -1073,7 +1073,11 @@ void verifyEditingToolbar(snow_shot::presentation::ImageEditingWindow& window) {
     });
     const qreal dpr = screen->devicePixelRatio();
     const QRect nativeBounds(0, 0, qRound(1800 * dpr), qRound(1200 * dpr));
-    QWindowSystemInterface::handleScreenGeometryChange(screen, nativeBounds, nativeBounds);
+    // Reserve space on every edge so the Dock or taskbar can disqualify a placement
+    // that would otherwise fit on the display.
+    const int inset = qRound(96 * dpr);
+    QWindowSystemInterface::handleScreenGeometryChange(
+        screen, nativeBounds, nativeBounds.adjusted(inset, inset, -inset, -inset));
     QWindowSystemInterface::flushWindowSystemEvents();
     QApplication::processEvents();
     auto* editor = window.canvas()->window();
@@ -1087,7 +1091,8 @@ void verifyEditingToolbar(snow_shot::presentation::ImageEditingWindow& window) {
             "native toolbar window follows the editor stacking order");
     const auto geometry = editor->geometry();
     const auto minimum = editor->minimumSize();
-    const auto available = editor->screen()->geometry();
+    const auto available = editor->screen()->availableGeometry();
+    require(available != screen->geometry(), "the editing toolbar fixture reserves screen edges");
     editor->setMinimumSize(0, 0);
     editor->resize(available.width() - 24, available.height() / 3);
     editor->move(available.topLeft() + QPoint(12, 12));
@@ -1106,7 +1111,7 @@ void verifyEditingToolbar(snow_shot::presentation::ImageEditingWindow& window) {
                 "visible editing toolbar aligns with the window right edge like a pin toolbar");
         require(above ? main.bottom() == frame.top() - 5 : main.top() == frame.bottom() + 6,
                 "editing toolbar uses the pin toolbar gap without shadow or scroll padding");
-        require(available.contains(occupiedRect()), "all editing toolbar panels fit on screen");
+        require(available.contains(occupiedRect()), "all editing toolbar panels fit the work area");
         if (window.palette()->styleToolbarVisible()) {
             auto* style = window.palette()->stylePanel();
             const QRect settings(style->mapToGlobal(QPoint()), style->size());
@@ -1215,7 +1220,13 @@ void verifyEditingToolbar(snow_shot::presentation::ImageEditingWindow& window) {
     requireAnchored();
     require(mainRect() == below, "closing settings restores the preferred bottom placement");
 
-    // Clamp visible panels at monitor edges, including settings wider than a compact main row.
+    editor->setGeometry(available);
+    window.palette()->setActiveTool(Tool::Shape);
+    QApplication::processEvents();
+    require(available.contains(occupiedRect()) && occupiedRect().bottom() == available.bottom(),
+            "a maximized editor keeps the toolbar and its settings above the Dock or taskbar");
+
+    // Clamp visible panels at work area edges, including settings wider than a compact main row.
     const auto drawing = snow_shot::storage::ScreenshotToolbarSettings().layout(
         snow_shot::storage::ScreenshotToolbarLayoutKind::DrawingTools);
     const auto actions = snow_shot::storage::ScreenshotToolbarSettings().layout(
@@ -1234,11 +1245,11 @@ void verifyEditingToolbar(snow_shot::presentation::ImageEditingWindow& window) {
     QApplication::processEvents();
     require(occupiedRect().width() > mainRect().width() &&
                 occupiedRect().left() == available.left() && available.contains(occupiedRect()),
-            "wider settings remain visible at the left edge of the monitor");
+            "wider settings remain visible at the left edge of the work area");
     editor->move(editor->pos() + QPoint(available.right() - editor->frameGeometry().right(), 0));
     QApplication::processEvents();
     require(occupiedRect().right() == available.right() && available.contains(occupiedRect()),
-            "editing toolbar remains visible at the right edge of the monitor");
+            "editing toolbar remains visible at the right edge of the work area");
     window.palette()->setToolbarLayout(drawing);
     window.palette()->setActionToolsLayout(actions);
     window.palette()->setActiveTool(Tool::Move);

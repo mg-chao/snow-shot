@@ -5932,7 +5932,7 @@ if(SNOW_SHOT_BUILD_TESTS)
             COMMAND snow-shot-pinned-window-tests --image-editing-only --image-editing-toolbar-only
                 -platform offscreen)
         set_tests_properties(${_snow_editor_toolbar_test} PROPERTIES
-            LABELS "unit" RUN_SERIAL TRUE TIMEOUT 60
+            LABELS "unit" SNOW_TEST_CROSS_PLATFORM TRUE RUN_SERIAL TRUE TIMEOUT 60
             ENVIRONMENT "QT_SCALE_FACTOR=${_snow_editor_toolbar_dpr};${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     endforeach()
     if(WIN32)
