@@ -2306,6 +2306,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     target_compile_definitions(snow_shot PRIVATE SNOW_SHOT_MCP_TEST_FIXTURE=1)
     target_compile_definitions(snow_shot PRIVATE SNOW_SHOT_CONTROLLER_LIFETIME_TESTS=1)
     target_sources(snow_shot PRIVATE tests/screenshot_controller_lifetime_tests.cpp
+        tests/recording_folder_test_support.h
         tests/screenshot_controller_clipboard_tests.cpp
         tests/mcp_application_lifecycle_tests.cpp
         tests/mcp_source_resolver_tests.cpp)
@@ -9361,6 +9362,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     add_executable(snow-shot-screen-recording-controller-tests
         ${_recording_test_sources}
         tests/screen_recording_controller_tests.cpp
+        tests/recording_folder_test_support.h
         tests/screen_recording_toolbar_auto_hide_tests.cpp
         tests/recording_color_sampler_tests.cpp
         tests/recording_popup_exclusion_tests.cpp
@@ -9570,6 +9572,9 @@ if(SNOW_SHOT_BUILD_TESTS)
     add_test(NAME snow-shot-recording-background-exports-tests
         COMMAND snow-shot-screen-recording-controller-tests --background-exports-only -platform offscreen)
     set_tests_properties(snow-shot-recording-background-exports-tests PROPERTIES LABELS "unit" TIMEOUT 60)
+    add_test(NAME snow-shot-recording-folder-tests
+        COMMAND snow-shot-screen-recording-controller-tests --recording-folder-only -platform offscreen)
+    set_tests_properties(snow-shot-recording-folder-tests PROPERTIES LABELS "unit" TIMEOUT 60)
     add_test(NAME snow-shot-recording-export-naming-tests
         COMMAND snow-shot-screen-recording-controller-tests --export-naming-only -platform offscreen)
     set_tests_properties(snow-shot-recording-export-naming-tests PROPERTIES LABELS "unit" TIMEOUT 60)

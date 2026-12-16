@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/screenshotcontroller.h"
 #include "snow_shot/presentation/screenrecordingcontroller.h"
 #include "snow_shot/presentation/screenrecordingareawindow.h"
+#include "snow_shot/presentation/systemtraycontroller.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/presentation/directcapturecontroller.h"
 #include "snow_shot/app/applicationcontroller.h"
@@ -20,6 +21,7 @@
 #include "snow_shot/presentation/languagemanager.h"
 #include "../src/presentation/capture/screenshotscrollingpipeline.h"
 #include "screenshot_controller_test_access.h"
+#include "recording_folder_test_support.h"
 #include "snow_shot/presentation/screenshotselectionparams.h"
 
 #include "widgets/platform_compatibility.h"
@@ -31,6 +33,7 @@
 #include <QDir>
 #include <QEvent>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -697,6 +700,48 @@ void recordingHandoffPreservesEditableSelection() {
     }
 }
 
+void recordingFolderShortcut(QApplication& application, const QString& directory) {
+    using Action = snow_shot::presentation::GlobalShortcutAction;
+    const snow_shot::storage::RecordingSettings settings;
+    RecordingFolderTestReceiver receiver;
+    const auto previousFormat = settings.outputFormat();
+    require(settings.setVideoSaveDirectory(directory) &&
+                settings.setOutputFormat(QStringLiteral("m4a")),
+            "configure an audio recording without capturing the desktop");
+    snow_shot::app::ApplicationController app(application);
+    auto* tray = app.findChild<snow_shot::presentation::SystemTrayController*>();
+    require(tray, "the application owns the quick action dispatcher");
+    const auto openFolder = [&] { tray->quickActionRequested(Action::OpenScreenRecordingFolder); };
+    openFolder();
+    require(receiver.directories == QStringList{directory} &&
+                !app.findChild<ScreenshotController*>(),
+            "the folder quick action works before capture services are initialized");
+    receiver.directories.clear();
+
+    app.restorePinnedWindows();
+    auto* controller = app.findChild<ScreenshotController*>();
+    require(controller, "the capture controller is initialized");
+    openFolder();
+    require(receiver.directories == QStringList{directory} &&
+                !controller->findChild<ScreenRecordingController*>(),
+            "opening the folder without a recorder must keep recording initialization lazy");
+    receiver.directories.clear();
+
+    tray->quickActionRequested(Action::ScreenRecord);
+    auto* recorder = controller->findChild<ScreenRecordingController*>();
+    require(recorder && recorder->isOpen(), "the recording action opens the audio controls");
+    recorder->setFileManagerForTests(receiver.launcher());
+    require(QDir(directory).mkpath(QStringLiteral("elsewhere")), "create a separate destination");
+    QFile output(QDir(directory).filePath(QStringLiteral("elsewhere/chosen.m4a")));
+    require(output.open(QIODevice::WriteOnly), "create the completed recording");
+    output.close();
+    recorder->completeRecordingForTests(output.fileName());
+    openFolder();
+    require(receiver.files == QStringList{output.fileName()} && receiver.directories.isEmpty(),
+            "the global action reveals the current recording through the existing recorder");
+    require(settings.setOutputFormat(previousFormat), "restore the recording format");
+}
+
 void audioShortcutOpensWithoutCapturingTheDesktop() {
     const snow_shot::storage::RecordingSettings settings;
     require(settings.setMicrophoneEnabled(true) && settings.setSystemAudioEnabled(false) &&
@@ -1237,6 +1282,7 @@ int runScreenshotControllerLifetimeTests(int argc, char** argv) {
             "controller lifetime tests require isolated storage");
 
     if (application.arguments().contains(QStringLiteral("--recording-shortcut-launch-tests"))) {
+        recordingFolderShortcut(application, temporary.path());
         recordingHandoffPreservesEditableSelection();
         audioShortcutOpensWithoutCapturingTheDesktop();
         return 0;

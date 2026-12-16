@@ -132,6 +132,7 @@
 #include "snow_shot/presentation/screenshottoolbarwindow.h"
 #include "snow_shot/presentation/screenshottoolcommandworkflow.h"
 #include "snow_shot/presentation/screenrecordingcontroller.h"
+#include "snow_shot/presentation/screenrecordingfolder.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include "../pinned/screenshotpintoperfinstrumentation.h"
 #include "../recording/screenshotrecordingworkflow.h"
@@ -8032,9 +8033,10 @@ void ScreenshotController::startOrStopScreenRecordingAndCopy() {
 }
 
 void ScreenshotController::openScreenRecordingFolder() {
-    if (m_impl->ensureRecordingFeature()) {
+    if (m_impl->m_screenRecordingController)
         m_impl->m_screenRecordingController->openRecordingFolder();
-    }
+    else
+        static_cast<void>(snow_shot::presentation::recording::openScreenRecordingFolder());
 }
 
 void ScreenshotController::editHistoryRecord(const QString& recordId) {

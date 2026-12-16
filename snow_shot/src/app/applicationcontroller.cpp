@@ -2106,7 +2106,10 @@ class ApplicationController::Impl {
             }
             break;
         case presentation::GlobalShortcutAction::OpenScreenRecordingFolder:
-            static_cast<void>(presentation::recording::openScreenRecordingFolder());
+            if (screenshotController)
+                screenshotController->openScreenRecordingFolder();
+            else
+                static_cast<void>(presentation::recording::openScreenRecordingFolder());
             break;
         case presentation::GlobalShortcutAction::OpenCaptureHistory:
             ensureMainWindow().showScreenshotHistory();
