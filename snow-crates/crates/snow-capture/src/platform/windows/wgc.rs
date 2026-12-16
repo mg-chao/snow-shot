@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED,
-    DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR, IDXGIDevice,
+    DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR, IDXGIAdapter, IDXGIDevice,
 };
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::WinRT::Direct3D11::{
@@ -471,39 +472,90 @@ fn open_snapshot_device<A, D>(
     create_device(&adapter)
 }
 
+fn open_snapshot_item(
+    acquisition: &Acquisition,
+    create: impl FnOnce() -> CaptureResult<GraphicsCaptureItem>,
+    watch: impl FnOnce(&GraphicsCaptureItem) -> windows::core::Result<SnapshotMonitorItem>,
+) -> CaptureResult<(GraphicsCaptureItem, Option<SnapshotMonitorItem>)> {
+    let item = acquisition.blocking_call(create)?;
+    // Watch while the device opens. A subscription error only disables reuse.
+    // Cancellation and deadline errors must still end the request.
+    let watched = acquisition.blocking_call(|| Ok(watch(&item).ok()))?;
+    Ok((item, watched))
+}
+
+// A successful registration must also be revoked if startup times out or
+// the monitor disappears before the worker takes ownership.
+struct ClosedSubscription {
+    item: GraphicsCaptureItem,
+    token: i64,
+}
+
+impl ClosedSubscription {
+    fn new(
+        item: &GraphicsCaptureItem,
+        handler: TypedEventHandler<GraphicsCaptureItem, IInspectable>,
+    ) -> windows::core::Result<Self> {
+        let token = item.Closed(&handler)?;
+        Ok(Self {
+            item: item.clone(),
+            token,
+        })
+    }
+}
+
+impl Drop for ClosedSubscription {
+    fn drop(&mut self) {
+        let _com = CoInitGuard::init_multithreaded().ok();
+        let _ = self.item.RemoveClosed(self.token);
+    }
+}
+
+// Recreating the last GraphicsCaptureItem on every shot can leave an ALPC
+// port behind each time. Keep one passive target per prepared monitor. The
+// automatic backend discards the whole candidate on failure or display change.
+// The idle handler must never retain a worker, transport or frame pool.
+struct SnapshotMonitorItem {
+    subscription: ClosedSubscription,
+    closed: Arc<AtomicBool>,
+}
+
+impl SnapshotMonitorItem {
+    fn watch(item: &GraphicsCaptureItem) -> windows::core::Result<Self> {
+        let closed = Arc::new(AtomicBool::new(false));
+        let signal = closed.clone();
+        let subscription = ClosedSubscription::new(
+            item,
+            TypedEventHandler::new(move |_, _| {
+                signal.store(true, Ordering::Release);
+                Ok(())
+            }),
+        )?;
+        Ok(Self {
+            subscription,
+            closed,
+        })
+    }
+
+    fn reusable(&self) -> Option<GraphicsCaptureItem> {
+        (!self.closed.load(Ordering::Acquire)).then(|| self.subscription.item.clone())
+    }
+}
+
+fn check_snapshot_open(closed: Option<&AtomicBool>) -> CaptureResult<()> {
+    if closed.is_some_and(|signal| signal.load(Ordering::Acquire)) {
+        return Err(CaptureError::MonitorLost);
+    }
+    Ok(())
+}
+
 // Only passive handles can outlive the capture thread. No pool, session,
-// borrowed surface or callback is shared with the delivery path.
+// borrowed surface or frame callback is shared with the delivery path.
 #[derive(Clone)]
 struct SnapshotResources {
     item: GraphicsCaptureItem,
+    closed: Option<Arc<AtomicBool>>,
     gpu: d3d11::CaptureDevice,
-}
-
-impl SnapshotResources {
-    fn open(monitor: usize, adapter_luid: u64, acquisition: &Acquisition) -> CaptureResult<Self> {
-        let (item, gpu) = open_snapshot_pair(
-            || {
-                let _com = CoInitGuard::init_multithreaded().map_err(CaptureError::platform)?;
-                acquisition
-                    .blocking_call(|| create_monitor_capture_item(HMONITOR(monitor as *mut c_void)))
-            },
-            || {
-                open_snapshot_device(
-                    acquisition,
-                    || super::monitor::resolve_adapter_by_luid(adapter_luid),
-                    |adapter| {
-                        d3d11::CaptureDevice::open(
-                            acquisition,
-                            CaptureBackendKind::WindowsGraphicsCapture,
-                            adapter_luid,
-                            adapter,
-                        )
-                    },
-                )
-            },
-        )?;
-        Ok(Self { item, gpu })
-    }
 }
 
 /// Holds only inactive native handles until the monitor worker sends the frame.
@@ -526,6 +578,7 @@ struct PreparedWgcCapturer {
     acquisition: Acquisition,
     target: WorkerTarget,
     active: Option<WindowsGraphicsCaptureCapturer>,
+    snapshot_item: Option<SnapshotMonitorItem>,
     capture_mode: CaptureMode,
     gpu_hdr_conversion_enabled: bool,
     hdr_tonemap_lut_enabled: bool,
@@ -548,6 +601,7 @@ impl PreparedWgcCapturer {
             target,
             acquisition: Acquisition::default(),
             active: None,
+            snapshot_item: None,
             capture_mode: CaptureMode::Snapshot,
             gpu_hdr_conversion_enabled: true,
             hdr_tonemap_lut_enabled: true,
@@ -577,6 +631,59 @@ impl PreparedWgcCapturer {
         }
     }
 
+    fn open_snapshot(
+        &mut self,
+        readback: ReadbackTarget,
+        create_item: impl FnOnce(HMONITOR) -> CaptureResult<GraphicsCaptureItem>,
+        resolve_adapter: impl Fn(u64) -> CaptureResult<IDXGIAdapter> + Sync,
+    ) -> CaptureResult<Option<SnapshotResources>> {
+        let Some((monitor, adapter_luid)) = self.snapshot_monitor(readback) else {
+            return Ok(None);
+        };
+        let _com = CoInitGuard::init_multithreaded().map_err(CaptureError::platform)?;
+        let acquisition = &self.acquisition;
+        let open_device = || {
+            open_snapshot_device(
+                acquisition,
+                || resolve_adapter(adapter_luid),
+                |adapter| {
+                    d3d11::CaptureDevice::open(
+                        acquisition,
+                        CaptureBackendKind::WindowsGraphicsCapture,
+                        adapter_luid,
+                        adapter,
+                    )
+                },
+            )
+        };
+        let cached = self
+            .snapshot_item
+            .as_ref()
+            .and_then(SnapshotMonitorItem::reusable);
+        let (item, gpu) = if let Some(item) = cached {
+            (item, open_device()?)
+        } else {
+            let ((item, watched), gpu) = open_snapshot_pair(
+                || {
+                    open_snapshot_item(
+                        acquisition,
+                        || create_item(HMONITOR(monitor as *mut c_void)),
+                        SnapshotMonitorItem::watch,
+                    )
+                },
+                open_device,
+            )?;
+            self.snapshot_item = watched;
+            (item, gpu)
+        };
+        let closed = self
+            .snapshot_item
+            .as_ref()
+            .map(|watch| watch.closed.clone());
+        check_snapshot_open(closed.as_deref())?;
+        Ok(Some(SnapshotResources { item, closed, gpu }))
+    }
+
     fn ensure_active(
         &mut self,
         readback: ReadbackTarget,
@@ -589,14 +696,11 @@ impl PreparedWgcCapturer {
             } else {
                 WGC_WORKER_START_TIMEOUT
             };
-            // Start both operations on the committed monitor request, before
-            // starting the dedicated WGC worker. Preparation never enters here.
-            let snapshot = self
-                .snapshot_monitor(readback)
-                .map(|(monitor, adapter)| {
-                    SnapshotResources::open(monitor, adapter, &self.acquisition)
-                })
-                .transpose()?;
+            let snapshot = self.open_snapshot(
+                readback,
+                create_monitor_capture_item,
+                super::monitor::resolve_adapter_by_luid,
+            )?;
             self.acquisition.check()?;
             let mut active = WindowsGraphicsCaptureCapturer::spawn(
                 self.target,
@@ -694,6 +798,7 @@ impl PreparedWgcCapturer {
 
     fn release_capture_access(&mut self) {
         self.active = None;
+        self.snapshot_item = None;
     }
 
     fn capture_access_active(&self) -> bool {
@@ -815,13 +920,11 @@ impl SourcePhase {
 
 struct WgcWorker {
     acquisition: Acquisition,
-    gpu: d3d11::CaptureDevice,
     winrt_device: IDirect3DDevice,
-    item: GraphicsCaptureItem,
+    closed_subscription: Option<ClosedSubscription>,
     frame_pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     frame_arrived_token: i64,
-    closed_token: i64,
     transport: FrameTransport,
     frame_notifications: Receiver<()>,
     pool_size: SizeInt32,
@@ -849,6 +952,8 @@ struct WgcWorker {
     record_stage_timings: bool,
     closed: bool,
     terminal_error: Option<(CaptureError, Option<FailureContext>)>,
+    // Drop the pool, WinRT wrapper and all textures before the last device owner.
+    gpu: d3d11::CaptureDevice,
     _com: CoInitGuard,
 }
 
@@ -859,6 +964,29 @@ enum WorkerDevice<'a> {
 }
 
 impl WgcWorker {
+    fn watch_closed(
+        item: &GraphicsCaptureItem,
+        transport: FrameTransport,
+        snapshot_closed: Option<&AtomicBool>,
+        acquisition: &Acquisition,
+    ) -> CaptureResult<ClosedSubscription> {
+        acquisition.blocking_call(|| {
+            let subscription = ClosedSubscription::new(
+                item,
+                TypedEventHandler::new(move |_, _| {
+                    transport.mark_closed();
+                    Ok(())
+                }),
+            );
+            // Check after subscribing so a close between device setup and
+            // worker startup is observed even if the event isn't replayed.
+            check_snapshot_open(snapshot_closed)?;
+            subscription
+                .context("GraphicsCaptureItem::Closed registration failed")
+                .map_err(CaptureError::platform)
+        })
+    }
+
     fn new_with_device(
         target: WorkerTarget,
         source: WorkerDevice<'_>,
@@ -868,9 +996,9 @@ impl WgcWorker {
     ) -> CaptureResult<Self> {
         let com = CoInitGuard::init_multithreaded().map_err(CaptureError::platform)?;
         let hdr_to_sdr = target.hdr_to_sdr();
-        let (gpu, item) = match (target, source) {
+        let (gpu, item, snapshot_closed) = match (target, source) {
             (WorkerTarget::Monitor { .. }, WorkerDevice::Snapshot(resources)) => {
-                (resources.gpu, resources.item)
+                (resources.gpu, resources.item, resources.closed)
             }
             (
                 WorkerTarget::Monitor {
@@ -883,25 +1011,29 @@ impl WgcWorker {
                 let adapter = acquisition
                     .blocking_call(|| super::monitor::resolve_adapter_by_luid(adapter_luid))?;
                 let gpu = if let WorkerDevice::Shared(shared) = source {
-                    d3d11::CaptureDevice::Shared(shared.clone())
+                    d3d11::CaptureDevice::borrowed(shared)
                 } else {
-                    let (device, context) = acquisition.blocking_call(|| {
-                        d3d11::create_d3d11_device_for_adapter(&adapter, false)
-                    })?;
-                    d3d11::CaptureDevice::Private(device, context)
+                    acquisition.blocking_call(|| d3d11::CaptureDevice::private(Some(&adapter)))?
                 };
                 let monitor = HMONITOR(monitor as *mut c_void);
                 let item = acquisition.blocking_call(|| create_monitor_capture_item(monitor))?;
-                (gpu, item)
+                (gpu, item, None)
             }
             (WorkerTarget::Window { hwnd, .. }, _) => {
-                let (device, context) =
-                    acquisition.blocking_call(|| d3d11::create_d3d11_device_default(false))?;
+                let gpu = acquisition.blocking_call(|| d3d11::CaptureDevice::private(None))?;
                 let hwnd = HWND(hwnd as *mut c_void);
                 let item = acquisition.blocking_call(|| create_window_capture_item(hwnd))?;
-                (d3d11::CaptureDevice::Private(device, context), item)
+                (gpu, item, None)
             }
         };
+        let (notification_tx, notification_rx) = crossbeam_channel::bounded(1);
+        let transport = FrameTransport::new(WGC_ORDERED_QUEUE_CAPACITY, notification_tx);
+        let closed_subscription = Self::watch_closed(
+            &item,
+            transport.clone(),
+            snapshot_closed.as_deref(),
+            acquisition,
+        )?;
         let winrt_device = create_winrt_device(gpu.device())?;
         let pool_size = item
             .Size()
@@ -947,8 +1079,6 @@ impl WgcWorker {
                 Err(_) => false,
             };
 
-        let (notification_tx, notification_rx) = crossbeam_channel::bounded(1);
-        let transport = FrameTransport::new(WGC_ORDERED_QUEUE_CAPACITY, notification_tx);
         let transport_for_frames = transport.clone();
         let frame_arrived_token = frame_pool
             .FrameArrived(
@@ -964,26 +1094,14 @@ impl WgcWorker {
             .context("Direct3D11CaptureFramePool::FrameArrived registration failed")
             .map_err(CaptureError::platform)?;
 
-        let transport_for_closed = transport.clone();
-        let closed_token = item
-            .Closed(
-                &TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
-                    transport_for_closed.mark_closed();
-                    Ok(())
-                }),
-            )
-            .context("GraphicsCaptureItem::Closed registration failed")
-            .map_err(CaptureError::platform)?;
-
         let ordered_health = OrderedHealth::default();
         let worker = Self {
             gpu,
             winrt_device,
-            item,
+            closed_subscription: Some(closed_subscription),
             frame_pool,
             session,
             frame_arrived_token,
-            closed_token,
             transport,
             frame_notifications: notification_rx,
             pool_size,
@@ -1949,7 +2067,7 @@ impl Drop for WgcWorker {
             self.invalidate_capture_source();
         }
         let _ = self.frame_pool.RemoveFrameArrived(self.frame_arrived_token);
-        let _ = self.item.RemoveClosed(self.closed_token);
+        self.closed_subscription = None;
         let _ = self.session.Close();
         let _ = self.frame_pool.Close();
     }

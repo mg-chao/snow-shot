@@ -1962,7 +1962,6 @@ fn dxgi_frame_has_no_metadata(info: &DXGI_OUTDUPL_FRAME_INFO) -> bool {
 }
 
 struct OutputCapturer {
-    gpu: d3d11::CaptureDevice,
     acquisition: Acquisition,
     screen_color_transform: Option<crate::color_effect::ScreenColorTransform>,
     pending_screen_color_transform: Option<crate::color_effect::PendingScreenColorTransform>,
@@ -2037,6 +2036,8 @@ struct OutputCapturer {
     /// Whether per-stage capture timings are recorded onto frame metadata.
     #[cfg(feature = "stage-timing")]
     record_stage_timings: bool,
+    // Release all output interfaces and textures before the last device owner.
+    gpu: d3d11::CaptureDevice,
 }
 
 impl OutputCapturer {
