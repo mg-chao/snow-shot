@@ -15,6 +15,7 @@
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include "recording_effect_test_source.h"
+#include "recording_folder_test_support.h"
 #include "../src/presentation/recording/recordingwebcamcontrol.h"
 #include "../src/presentation/recording/recordingeffectstyle.h"
 #include "../src/presentation/recording/recordingeffectgeometry.h"
@@ -7379,6 +7380,179 @@ void recordingExportRetainedSources(const QString& directory) {
             "an unreserved source can still be kept safely");
 }
 
+void recordingFolderTests(const QString& directory) {
+    const snow_shot::storage::RecordingSettings settings;
+    require(settings.setStartDelaySeconds(0) && settings.setPostProcessingEnabled(false) &&
+                settings.setExportEncodingPreset(QStringLiteral("disabled")) &&
+                settings.setMicrophoneEnabled(true) &&
+                settings.setAutoExitAfterRecordingEnds(false),
+            "configure direct recording exports");
+    recordingFileFixture = true;
+    const auto reset = qScopeGuard([] {
+        recordingFileFixture = false;
+        configureClipExport = {};
+        clipExportState = SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
+    });
+    const QRect region(80, 80, 320, 240);
+    RecordingFolderTestReceiver receiver;
+    ScreenRecordingController controller(testEffectsSource);
+    controller.setFileManagerForTests(receiver.launcher());
+    const auto expectDirectory = [&](const QString& expected) {
+        controller.openRecordingFolder();
+        require(receiver.files.isEmpty() && receiver.directories == QStringList{expected},
+                "open the configured directory once when no current export is available");
+        receiver.directories.clear();
+    };
+    const auto expectFolder = [&] { expectDirectory(directory); };
+    const auto expectFile = [&](const QString& path) {
+        controller.openRecordingFolder();
+        auto* button = recordingToolbarButton("Open recording folder");
+        require(button && button->isEnabled(), "the toolbar can open the recording folder");
+        button->click();
+        require(receiver.directories.isEmpty() && receiver.files == QStringList{path, path},
+                "the controller and toolbar both reveal the latest completed export");
+        receiver.files.clear();
+    };
+    expectFolder();
+    controller.open(region);
+    expectFolder();
+    auto* format = palette()->findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("screenRecordingOutputFormat"));
+    require(format, "recording format selector is available");
+    for (const auto& extension :
+         {QStringLiteral("mp4"), QStringLiteral("m4a"), QStringLiteral("gif"),
+          QStringLiteral("apng"), QStringLiteral("webp")}) {
+        format->setCurrentValue(extension);
+        controller.startRecording();
+        waitForRecording(controller);
+        expectFolder();
+        palette()->recordingStopRequested();
+        waitForIdle(controller);
+        require(QFileInfo(recordingOutputPath).suffix() == extension,
+                "the direct export uses the requested media format");
+        expectFile(recordingOutputPath);
+    }
+    palette()->recordingCloseRequested();
+    expectFolder();
+
+    require(settings.setOutputFormat(QStringLiteral("mp4")), "prepare a trimmable recording");
+    const auto startTrim = [&] {
+        controller.open(region);
+        controller.startRecording();
+        waitForRecording(controller);
+        palette()->recordingTrimRequested();
+        require(QTest::qWaitFor([&] {
+                    return controller.automationState().value(QStringLiteral("state")) ==
+                           QStringLiteral("trimming");
+                }),
+                "the recording is ready for several exports");
+        expectFolder();
+    };
+    startTrim();
+    const auto setTrimStart = [](int frame) {
+        auto* first = palette()->findChild<QSlider*>(QStringLiteral("screenRecordingTrimStart"));
+        require(first, "the clip start can be edited");
+        first->setValue(frame);
+    };
+    const auto copy = [&](int frame) {
+        setTrimStart(frame);
+        palette()->recordingCopyRequested();
+    };
+    const auto held = std::make_shared<std::atomic<uint32_t>>(SNOW_RECORDING_RENDER_STATE_RUNNING);
+    QString heldPath;
+    configureClipExport = [&](SnowRecordingClipExport& task) {
+        task.controlledState = held;
+        heldPath = task.destination;
+    };
+    copy(2);
+    configureClipExport = {};
+    require(!heldPath.isEmpty(), "the first export is running");
+    expectFolder();
+
+    const auto chosen = QDir(directory).filePath(QStringLiteral("elsewhere/selected.mp4"));
+    require(QDir().mkpath(QFileInfo(chosen).absolutePath()), "create a separate save directory");
+    setTrimStart(3);
+    palette()->recordingSaveRequested();
+    auto* dialog = recordingAreaWindow()->findChild<QFileDialog*>();
+    require(dialog, "Save opens a file picker");
+    dialog->selectFile(chosen);
+    QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+    require(QTest::qWaitFor([&] {
+                return controller.automationState().value(QStringLiteral("path")) == chosen;
+            }),
+            "the second export finishes in the chosen folder first");
+    expectFile(chosen);
+    receiver.unavailableDirectory = QFileInfo(chosen).absolutePath();
+    controller.openRecordingFolder();
+    require(receiver.files == QStringList{chosen} &&
+                receiver.directories == QStringList{receiver.unavailableDirectory, directory},
+            "when selection and opening its parent fail, open the configured folder once");
+    receiver.files.clear();
+    receiver.directories.clear();
+    receiver.unavailableDirectory.clear();
+    expectFile(chosen);
+    held->store(SNOW_RECORDING_RENDER_STATE_SUCCEEDED);
+    waitForIdle(controller);
+    expectFile(heldPath);
+    require(controller.automationState().value(QStringLiteral("path")) == chosen,
+            "the folder follows completion order while automation keeps the newest submission");
+
+    clipExportState = SNOW_RECORDING_RENDER_STATE_RUNNING;
+    copy(4);
+    require(controller.hasPendingExports(), "another export is in progress");
+    expectFile(heldPath);
+    clipExportState = SNOW_RECORDING_RENDER_STATE_CANCELED;
+    waitForIdle(controller);
+    expectFile(heldPath);
+    clipExportState = SNOW_RECORDING_RENDER_STATE_FAILED;
+    copy(5);
+    QString error;
+    require(
+        QTest::qWaitFor([&] {
+            return controller.automationState().value(QStringLiteral("source_retained")).toBool();
+        }) &&
+            controller.controlAutomation(QStringLiteral("keep_source"), {}, &error),
+        "retire the failed clip export");
+    waitForIdle(controller);
+    expectFile(heldPath);
+    require(QFile::remove(heldPath), "remove the latest export while the earlier file exists");
+    expectFolder();
+
+    for (bool autoExit : {false, true}) {
+        require(settings.setAutoExitAfterRecordingEnds(autoExit), "choose the close behavior");
+        if (autoExit)
+            startTrim();
+        clipExportState = SNOW_RECORDING_RENDER_STATE_RUNNING;
+        copy(6);
+        if (!autoExit)
+            palette()->recordingCloseRequested();
+        require(!controller.isOpen() && controller.hasPendingExports(),
+                "the recording UI closes before the export finishes");
+        expectFolder();
+        controller.open(region);
+        clipExportState = SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
+        waitForIdle(controller);
+        expectFolder();
+        palette()->recordingCloseRequested();
+    }
+
+    require(settings.setVideoSaveDirectory(QDir(directory).filePath(QStringLiteral("{AN}/{WN}"))),
+            "use recording-specific directory names");
+    desktopWindowNames = {QStringLiteral("Browser"), QStringLiteral("Document")};
+    controller.open(region);
+    controller.startRecording();
+    waitForRecording(controller);
+    desktopWindowNames = {};
+    expectDirectory(QDir(directory).filePath(QStringLiteral("Browser/Document")));
+    palette()->recordingCloseRequested();
+    waitForIdle(controller);
+    const auto unnamed = QDir(directory).filePath(QStringLiteral("Unknown/Unknown"));
+    expectDirectory(unnamed);
+    controller.open(region);
+    expectDirectory(unnamed);
+    palette()->recordingCloseRequested();
+}
+
 void recordingBackgroundExports(const QString& directory) {
     using namespace adqt::widgets;
     using namespace snow_shot::presentation::recording;
@@ -7414,7 +7588,9 @@ void recordingBackgroundExports(const QString& directory) {
         adqt::icons::makeIcon(snow_shot::presentation::icons::custom::app::ApplicationIcon()));
 #endif
     const QRect region(80, 80, 320, 240);
+    RecordingFolderTestReceiver receiver;
     ScreenRecordingController controller(testEffectsSource);
+    controller.setFileManagerForTests(receiver.launcher());
     QStringList notifications;
     QObject::connect(&controller, &ScreenRecordingController::exportNotificationRequested,
                      &controller, [&](const QString& path) { notifications.append(path); });
@@ -7680,6 +7856,9 @@ void recordingBackgroundExports(const QString& directory) {
             clipboardPath() == fullPath &&
             !controller.automationState().value(QStringLiteral("finalized")).toBool(),
         "the older full Copy releases its source and completes independently of the new capture");
+    controller.openRecordingFolder();
+    require(receiver.files.isEmpty() && receiver.directories == QStringList{directory},
+            "older exports cannot become the new recording's folder target");
     require(controller.controlAutomation(QStringLiteral("close"), {}, &error),
             "close the replacement recording");
     waitForIdle(controller);
@@ -8622,6 +8801,22 @@ void recoveredVideoTrimsWithM4aSelected(const QString& directory) {
     clipPreviewEnabled = true;
     const int reads = clipPreviewReads;
     ScreenRecordingController controller(testEffectsSource);
+    QString error;
+    require(controller.startAutomation(
+                {},
+                {{QStringLiteral("microphone"), true},
+                 {QStringLiteral("start_delay_seconds"), 0},
+                 {QStringLiteral("path"), output.filePath(QStringLiteral("earlier.m4a"))}},
+                &error),
+            "start an earlier audio recording on the same controller");
+    waitForRecording(controller);
+    require(controller.controlAutomation(QStringLiteral("stop"), {}, &error),
+            "finish the earlier recording");
+    waitForIdle(controller);
+    require(controller.automationState().value(QStringLiteral("finalized")).toBool() &&
+                controller.controlAutomation(QStringLiteral("close"), {}, &error),
+            "retire the earlier recording with a finalized path");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     const auto markers = snow_shot::presentation::recording::recordingRecoveryMarkers(directory);
     require(markers == QStringList{marker}, "startup discovers a background marker on its own");
     controller.offerRecordingRecovery(markers);
@@ -8644,8 +8839,24 @@ void recoveredVideoTrimsWithM4aSelected(const QString& directory) {
     }
     require(clipPreviewReads > reads && clipDeferred && clipPath == sourcePath,
             "the trim window opens and decodes the saved video bundle");
+    const auto recovered = controller.automationState();
+    require(!recovered.value(QStringLiteral("automated")).toBool() &&
+                !recovered.value(QStringLiteral("options"))
+                     .toObject()
+                     .contains(QStringLiteral("path")) &&
+                !recovered.value(QStringLiteral("finalized")).toBool() &&
+                recovered.value(QStringLiteral("path")).toString().isEmpty() &&
+                recovered.value(QStringLiteral("task_id")).toString().isEmpty() &&
+                recovered.value(QStringLiteral("source_path")).toString() == sourcePath,
+            "the recovered operation owns its source and no earlier export result");
     require(settings.setPostProcessingEnabled(!originalPostProcessing),
             "refresh the controller while trimming recovered video");
+    require(controller.automationState()
+                    .value(QStringLiteral("options"))
+                    .toObject()
+                    .value(QStringLiteral("post_processing"))
+                    .toBool() == !originalPostProcessing,
+            "a recovered recording observes manual preferences after an automated capture");
     auto* area = recordingAreaWindow();
     auto* prompt = area->findChild<QWidget*>(QStringLiteral("screenRecordingStatusPrompt"));
     require(!area->audioOnly() && prompt && !prompt->isVisible(),
@@ -11370,6 +11581,11 @@ template <typename Application> int runRecordingControllerTests(Application& app
         return 0;
     }
 #endif
+    if (app.arguments().contains(QStringLiteral("--recording-folder-only"))) {
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        recordingFolderTests(temporary.path());
+        return 0;
+    }
     if (app.arguments().contains(QStringLiteral("--background-exports-only"))) {
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
         recordingBackgroundExports(temporary.path());
@@ -11926,6 +12142,34 @@ template <typename Application> int runRecordingControllerTests(Application& app
         require(exports == previousExports + 1 &&
                     controller.automationState().value(QStringLiteral("finalized")).toBool(),
                 "disconnect must finalize exactly once and retain the output artifact");
+
+        // Allow silent preflight, then deny either Start or the final check before scheduling.
+        const QRect region(10, 10, 320, 240);
+        const QJsonObject options{{QStringLiteral("start_delay_seconds"), 0}};
+        for (int denyAt : {1, 2}) {
+            const int startsBeforeDenial = starts.load();
+            controller.setPermissionCheck([denyAt](bool, bool, bool, bool notify) mutable {
+                return !notify || --denyAt > 0;
+            });
+            require(!controller.startAutomation(region, options, &error) &&
+                        error == QStringLiteral("permission_required"),
+                    "revoking permission after preflight must reject an automated start");
+            const auto denied = controller.automationState();
+            require(!controller.isOpen() && !denied.value(QStringLiteral("busy")).toBool() &&
+                        !denied.value(QStringLiteral("automated")).toBool() &&
+                        !denied.value(QStringLiteral("finalized")).toBool() &&
+                        denied.value(QStringLiteral("path")).toString().isEmpty() &&
+                        denied.value(QStringLiteral("task_id")).toString().isEmpty() &&
+                        !controller.controlAutomation(QStringLiteral("copy"), {}, &error) &&
+                        error == QStringLiteral("invalid_state") && starts == startsBeforeDenial,
+                    "a denied start cannot expose or copy the previous export");
+            controller.setPermissionCheck({});
+            require(controller.startAutomation(region, options, &error),
+                    "automation can retry immediately after permission is granted");
+            waitForRecording(controller);
+            controller.detachAutomation();
+            waitForIdle(controller);
+        }
         require(preferenceSnapshot() == saved,
                 "recording lifecycle must preserve persistent preferences");
         return 0;

@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENRECORDINGFOLDER_H
 #define SNOW_SHOT_PRESENTATION_SCREENRECORDINGFOLDER_H
 
+#include "snow_shot/platform/filemanager.h"
 #include "snow_shot/storage/screenshotexportvariables.h"
 
 #include <memory>
@@ -28,8 +29,12 @@ using RecordingPathLease = std::shared_ptr<const QString>;
                                                             const QString& baseName,
                                                             const QString& extension);
 [[nodiscard]] bool recordingPathInUse(const QString& path);
-[[nodiscard]] bool openScreenRecordingFolder(const storage::ScreenshotExportContext& names = {});
-[[nodiscard]] bool revealScreenRecordingFile(const QString& path);
+// Prefer the actual export destination, which may differ from the configured directory.
+[[nodiscard]] bool openScreenRecordingFolder(const storage::ScreenshotExportContext& names = {},
+                                             const QString& exportedPath = {},
+                                             const platform::FileManagerLauncher& launcher = {});
+[[nodiscard]] bool revealScreenRecordingFile(const QString& path,
+                                             const platform::FileManagerLauncher& launcher = {});
 } // namespace snow_shot::presentation::recording
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENRECORDINGFOLDER_H

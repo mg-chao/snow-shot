@@ -1,16 +1,13 @@
 #include "snow_shot/presentation/screenrecordingfolder.h"
-#include "snow_shot/platform/filemanager.h"
 
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/exportfilename.h"
 #include "snow_shot/storage/timevariables.h"
 
-#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
-#include <QUrl>
 #include <QMutex>
 #include <QHash>
 #ifdef Q_OS_MACOS
@@ -168,12 +165,17 @@ RecordingPathLease reserveRecordingOutputPath(const QStringList& directories,
     return result;
 }
 
-bool openScreenRecordingFolder(const storage::ScreenshotExportContext& names) {
-    const QString path = screenRecordingDirectory(QDateTime::currentDateTime(), names);
-    return !path.isEmpty() && QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+bool openScreenRecordingFolder(const storage::ScreenshotExportContext& names,
+                               const QString& exportedPath,
+                               const platform::FileManagerLauncher& launcher) {
+    if (revealScreenRecordingFile(exportedPath, launcher))
+        return true;
+    const QString directory = screenRecordingDirectory(QDateTime::currentDateTime(), names);
+    return platform::revealInFileManager(directory, launcher);
 }
 
-bool revealScreenRecordingFile(const QString& path) {
-    return !path.isEmpty() && QFileInfo(path).isFile() && platform::revealInFileManager(path);
+bool revealScreenRecordingFile(const QString& path, const platform::FileManagerLauncher& launcher) {
+    return !path.isEmpty() && QFileInfo(path).isFile() &&
+           platform::revealInFileManager(path, launcher);
 }
 } // namespace snow_shot::presentation::recording
