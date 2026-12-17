@@ -20,11 +20,16 @@ struct ScreenshotBatchFileOptions {
 class ScreenshotBatchFileExport final : public QObject {
   public:
     struct File {
+        // NewOnly writers claim an unused path and clean up failed writes themselves.
+        // Document writers can reference companions by their final names.
+        enum class Staging { Image, NewOnly, Document };
+
         QStringList suffixes;
         qint64 workingBytes = 0;
-        std::function<ScreenshotExportTaskResult(const QString&,
+        std::function<ScreenshotExportTaskResult(const QString& path, const QString& fileName,
                                                  const ScreenshotExportCancellation&)>
             write;
+        Staging staging = Staging::Image;
     };
     struct Image {
         std::shared_ptr<ScreenshotExportArtifact> artifact;

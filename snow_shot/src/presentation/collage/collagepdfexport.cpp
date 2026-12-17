@@ -13,7 +13,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
-#include <QTemporaryDir>
 
 #include <algorithm>
 #include <limits>
@@ -23,6 +22,7 @@
 
 namespace snow_shot::presentation {
 namespace {
+using screenshot_export_file_transfer::StagedFile;
 [[maybe_unused]] constexpr const char* labels[] = {
     QT_TRANSLATE_NOOP("ImageStitchingPdfExport", "Export was canceled"),
     QT_TRANSLATE_NOOP("ImageStitchingPdfExport", "The PDF settings or images are invalid"),
@@ -155,7 +155,7 @@ ScreenshotImageRowSource pageRows(const ImageStitchingItem& item,
     return rows;
 }
 
-QString publishUnique(const QString& stagingPath, const QDir& output, const QString& base,
+QString publishUnique(StagedFile& staging, const QDir& output, const QString& base,
                       const std::function<bool()>& cancelled, QString* error) {
     for (qint64 suffix = 1; suffix <= std::numeric_limits<int>::max(); ++suffix) {
         if (cancelled && cancelled())
@@ -163,8 +163,7 @@ QString publishUnique(const QString& stagingPath, const QDir& output, const QStr
         const QString name = suffix == 1 ? base + QStringLiteral(".pdf")
                                          : QStringLiteral("%1_%2.pdf").arg(base).arg(suffix);
         const QString path = output.filePath(name);
-        const auto publication =
-            screenshot_export_file_transfer::moveExclusive(stagingPath, path, cancelled);
+        const auto publication = staging.publish(path, cancelled);
         if (publication.success)
             return path;
         if (!publication.conflict) {
@@ -329,15 +328,12 @@ ImageStitchingPdfExportResult exportImageStitchingPdf(
                     return result;
                 }
             } else {
-                // QTemporaryFile::close() retains its native handle on Windows and blocks
-                // the exclusive move. A regular QFile releases that handle; the private
-                // directory owns cleanup and keeps staging on the destination filesystem.
-                QTemporaryDir staging(directory.filePath(QStringLiteral(".snow-shot-pdf-XXXXXX")));
-                if (!staging.isValid()) {
+                StagedFile staging(directory, QStringLiteral("document.tmp"));
+                if (staging.path().isEmpty()) {
                     setError(result, "The PDF could not be saved: %1", {staging.errorString()});
                     return result;
                 }
-                QFile file(staging.filePath(QStringLiteral("document.pdf")));
+                QFile file(staging.path());
                 if (!file.open(QIODevice::WriteOnly)) {
                     setError(result, "The PDF could not be saved: %1", {file.errorString()});
                     return result;
@@ -347,8 +343,7 @@ ImageStitchingPdfExportResult exportImageStitchingPdf(
                     return result;
                 }
                 file.close();
-                const auto publication = screenshot_export_file_transfer::moveExclusive(
-                    file.fileName(), path, cancelled);
+                const auto publication = staging.publish(path, cancelled);
                 if (!publication.success) {
                     if (stopped())
                         stop();
@@ -373,12 +368,12 @@ ImageStitchingPdfExportResult exportImageStitchingPdf(
                     stop();
                     return result;
                 }
-                QTemporaryDir staging(directory.filePath(QStringLiteral(".snow-shot-pdf-XXXXXX")));
-                if (!staging.isValid()) {
+                StagedFile staging(directory, QStringLiteral("document.tmp"));
+                if (staging.path().isEmpty()) {
                     failure(staging.errorString());
                     return result;
                 }
-                QFile file(staging.filePath(QStringLiteral("document.pdf")));
+                QFile file(staging.path());
                 if (!file.open(QIODevice::WriteOnly)) {
                     failure(file.errorString());
                     return result;
@@ -396,8 +391,7 @@ ImageStitchingPdfExportResult exportImageStitchingPdf(
                                      ImageStitchingPdfStitchingMethod::TemplateBased
                                  ? QStringLiteral("page")
                                  : safeImageName(items[index].label));
-                const QString path =
-                    publishUnique(file.fileName(), directory, base, cancelled, &error);
+                const QString path = publishUnique(staging, directory, base, cancelled, &error);
                 if (path.isEmpty()) {
                     failure(error);
                     return result;

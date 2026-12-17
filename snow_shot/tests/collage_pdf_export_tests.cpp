@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "snow_shot/presentation/collagepdfexport.h"
 #include "snow_draw_qt/snow_canvas_image.h"
+#include "export_permissions_test_support.h"
 
 #include <QColorSpace>
 #include <QCoreApplication>
@@ -123,6 +124,10 @@ void publicationReleasesFiles(const QString& directory) {
          {ImageStitchingPdfExportMode::Combined, ImageStitchingPdfExportMode::PerPage}) {
         const QDir output(
             QDir(directory).filePath(QStringLiteral("publication-%1").arg(static_cast<int>(mode))));
+#ifdef Q_OS_WIN
+        require(output.mkpath(QStringLiteral(".")), "create PDF permissions fixture");
+        export_permissions_test::configureDirectory(output.path());
+#endif
         ImageStitchingPdfSettings settings;
         settings.exportMode = mode;
         const QString destination = mode == ImageStitchingPdfExportMode::Combined
@@ -133,6 +138,11 @@ void publicationReleasesFiles(const QString& directory) {
         require(result.paths.size() == 1 && result.completedPages == QVector<qsizetype>{1},
                 "new combined and per-page exports must publish their completed PDF");
         structure(read(result.paths.first()), 1);
+#ifdef Q_OS_WIN
+        require(export_permissions_test::fileDacl(result.paths.first())
+                    .contains(QStringLiteral(";;;SY)")),
+                "PDF must inherit immediate file permissions from the destination");
+#endif
         const QString moved = result.paths.first() + QStringLiteral(".moved");
         require(QFile::rename(result.paths.first(), moved) && QFile::remove(moved),
                 "published PDFs must have no export-owned handle blocking rename or removal");
@@ -180,12 +190,18 @@ void cancellationCleansNewFiles(const QString& directory) {
                                         ? output.filePath(QStringLiteral("new.pdf"))
                                         : output.path();
         bool cancelled = false;
+        QStringList pdfsDuringEncoding;
         const auto result = exportImageStitchingPdf(
             document.items(), settings, {destination}, [&] { return cancelled; },
             [&](const ImageStitchingPdfExportProgress& value) {
-                if (value.pageFraction > 0.2)
+                if (!cancelled && value.pageFraction > 0.2) {
+                    pdfsDuringEncoding =
+                        output.entryList({QStringLiteral("*.pdf")}, QDir::Files | QDir::Hidden);
                     cancelled = true;
+                }
             });
+        require(cancelled && pdfsDuringEncoding.isEmpty(),
+                "a folder watcher must see no PDF during encoding");
         require(result.cancelled && result.paths.isEmpty() && result.completedPages.isEmpty(),
                 "cancellation before publication must not report any completed PDF");
         require(output.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty(),
