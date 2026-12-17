@@ -1057,7 +1057,7 @@ void StylePreviewButton::setOutlined(bool outlined) {
 
 StrokeWidthPreviewButton::StrokeWidthPreviewButton(QWidget* parent)
     : StylePreviewButton(parent), m_strokeWidth(DEFAULT_RECTANGLE_STROKE_WIDTH) {
-    setAccessibleDescription(strokeWidthText(m_strokeWidth));
+    updateAccessibleWidth();
 }
 
 void StrokeWidthPreviewButton::setStrokeWidth(double strokeWidth) {
@@ -1066,8 +1066,7 @@ void StrokeWidthPreviewButton::setStrokeWidth(double strokeWidth) {
         return;
     }
     m_strokeWidth = strokeWidth;
-    setAccessibleDescription(m_mixed ? QCoreApplication::translate("ScreenshotToolPalette", "Mixed")
-                                     : strokeWidthText(m_strokeWidth));
+    updateAccessibleWidth();
     syncScreenshotToolPaletteNumericSliders(this);
     update();
 }
@@ -1085,9 +1084,19 @@ void StrokeWidthPreviewButton::setMixed(bool mixed) {
         return;
     }
     m_mixed = mixed;
+    updateAccessibleWidth();
+    update();
+}
+
+void StrokeWidthPreviewButton::updateAccessibleWidth() {
     setAccessibleDescription(m_mixed ? QCoreApplication::translate("ScreenshotToolPalette", "Mixed")
                                      : strokeWidthText(m_strokeWidth));
-    update();
+}
+
+void StrokeWidthPreviewButton::changeEvent(QEvent* event) {
+    StylePreviewButton::changeEvent(event);
+    if (event->type() == QEvent::LanguageChange && m_mixed)
+        updateAccessibleWidth();
 }
 
 void StrokeWidthPreviewButton::setTextFallbackEnabled(bool enabled) {

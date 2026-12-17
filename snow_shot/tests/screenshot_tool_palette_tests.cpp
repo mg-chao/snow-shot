@@ -16063,6 +16063,11 @@ void arrowOutlineEditorMatchesTextStroke() {
     QCoreApplication::processEvents();
     auto* popup = picker->findChild<adqt::widgets::AdPopover*>();
     require(popup != nullptr, "outline picker owns its shared popup");
+    auto* summary =
+        dynamic_cast<StrokeWidthPreviewButton*>(picker->popupContent()->findChild<QWidget*>(
+            QStringLiteral("screenshotOutlineWidthSummary")));
+    require(summary, "arrow outline popup has the shared width summary");
+    auto* firstWidthPreset = popoverButtonWithTooltip(popup, "Arrow outline width 2px");
     for (const char* label :
          {"Arrow outline width 2px", "Arrow outline width 4px", "Arrow outline width 8px"})
         require(popoverButtonWithTooltip(popup, label) != nullptr,
@@ -16079,8 +16084,9 @@ void arrowOutlineEditorMatchesTextStroke() {
     require(language.setLanguage(QStringLiteral("zh_CN")),
             "outline translates to Simplified Chinese");
     QCoreApplication::processEvents();
-    require(widthPreset->toolTip() == QStringLiteral("箭头描边宽度 4 像素"),
-            "open outline popup retranslates");
+    require(widthPreset->toolTip() == QStringLiteral("箭头描边宽度 4 像素") &&
+                summary->accessibleName() == picker->accessibleName(),
+            "open outline popup retranslates the width summary and presets");
     require(language.setLanguage(QStringLiteral("zh_TW")),
             "outline translates to Traditional Chinese");
     QCoreApplication::processEvents();
@@ -16096,10 +16102,19 @@ void arrowOutlineEditorMatchesTextStroke() {
         SnowCanvasShapeStyleMixedArrowOutlineColor | SnowCanvasShapeStyleMixedArrowOutlineWidth;
     palette.setStyleToolbarState(selected);
     require(picker->property("mixed").toBool(), "mixed outline colors are displayed");
-    wheel(120);
+    picker->setPopupVisible(true);
+    require(summary->mixed() &&
+                firstWidthPreset->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text,
+            "mixed outline width clears the selected preset");
+    const QPointF local = summary->rect().center();
+    QWheelEvent event(local, summary->mapToGlobal(local), {}, {0, 120}, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(summary, &event);
     require(properties == SnowCanvasShapeStylePropertyArrowOutlineWidth &&
-                emitted.arrowOutlineWidth == 3 && picker->property("mixed").toBool(),
+                emitted.arrowOutlineWidth == 3 && !summary->mixed() &&
+                picker->property("mixed").toBool(),
             "width edit leaves mixed outline color intact");
+    picker->setPopupVisible(false);
     palette.setActiveTool(ScreenshotToolPalette::Tool::Text);
     palette.setActiveTool(ScreenshotToolPalette::Tool::Arrow);
     QCoreApplication::processEvents();
@@ -16909,9 +16924,11 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
     auto* strokeWidthPresetLayout = strokeWidthPresets != nullptr
                                         ? qobject_cast<QHBoxLayout*>(strokeWidthPresets->layout())
                                         : nullptr;
-    require(strokeWidthPresetLayout != nullptr && strokeWidthPresetLayout->count() == 4 &&
-                strokeWidthPresetLayout->itemAt(3)->spacerItem() != nullptr,
-            "text stroke width presets should use the fill color row layout");
+    require(strokeWidthPresetLayout != nullptr && strokeWidthPresetLayout->count() == 5 &&
+                strokeWidthPresetLayout->itemAt(0)->widget()->objectName() ==
+                    QStringLiteral("screenshotOutlineWidthSummary") &&
+                strokeWidthPresetLayout->itemAt(4)->spacerItem() != nullptr,
+            "text outline width summary should precede the three presets");
     QWidget* strokeColorPresets = nullptr;
     QWidget* textFillColorPresets = nullptr;
     for (QWidget* widget : QApplication::allWidgets()) {
@@ -18163,6 +18180,7 @@ void numericSlidersCoverToolbarControls() {
     options.showWatermarkTool = true;
     options.styleDefaults.magnifier.shape = SnowCanvasRectangleShape::Rectangle;
     options.styleDefaults.magnifier.connectionType = SnowCanvasMagnifierConnectionType::LeaderLine;
+    options.styleDefaults.rectangleHighlight.strokeWidth = 0;
     ScreenshotToolPalette palette(options);
     palette.show();
     const auto selectTool = [&](Tool tool) {
@@ -18195,23 +18213,101 @@ void numericSlidersCoverToolbarControls() {
     const auto checkWidthColorPicker = [&](Tool tool, const char* label) {
         selectTool(tool);
         auto* picker = colorPickerWithAccessibleName(palette, label);
-        require(picker && picker->triggerContent() && !numericControlWithLabel(palette, label),
-                "outline width retains its color picker trigger");
+        require(picker && picker->triggerContent() && !picker->popupContent(),
+                "outline width keeps its original trigger and builds its popup on demand");
         picker->setPopupVisible(true);
         auto* content = picker->popupContent();
-        require(content && !numericSlider(content), "outline popup has no width slider");
+        require(content, "outline picker builds its popup contents");
         const auto controls = content->findChildren<adqt::widgets::AdButton*>();
-        require(std::count_if(controls.begin(), controls.end(),
-                              [](QWidget* button) {
-                                  return dynamic_cast<StrokeWidthPreviewButton*>(button) != nullptr;
-                              }) >= 3,
-                "outline popup retains its width presets");
         require(std::any_of(controls.begin(), controls.end(),
                             [](QWidget* button) {
                                 return dynamic_cast<ColorSwatchButton*>(button) != nullptr;
                             }),
                 "outline popup retains its color presets");
+        auto* summary = dynamic_cast<StrokeWidthPreviewButton*>(
+            content->findChild<QWidget*>(QStringLiteral("screenshotOutlineWidthSummary")));
+        require(summary && !popoverForTrigger(summary) &&
+                    summary->accessibleName() == QString::fromUtf8(label) &&
+                    summary->cursor().shape() == Qt::SplitVCursor &&
+                    summary->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Outline &&
+                    summary->accessibleDescription() == QStringLiteral("0px"),
+                "outline summary uses the arrow width button without a slider popup");
+        auto* row = summary->parentWidget()->layout();
+        require(row && row->count() == 5 && row->itemAt(0)->widget() == summary,
+                "outline summary precedes its three presets and the trailing space");
+        auto* firstPreset = dynamic_cast<StrokeWidthPreviewButton*>(row->itemAt(1)->widget());
+        require(firstPreset && firstPreset->strokeWidth() == 2 &&
+                    firstPreset->size() == summary->size(),
+                "outline summary matches its preset dimensions");
+
+        int changes = 0;
+        palette.setStyleEditHandler([&](const SnowCanvasStyleEdit& command) {
+            if (tool == Tool::Text) {
+                const auto* edit = std::get_if<SnowCanvasTextEdit>(&command);
+                require(edit && edit->properties == SnowCanvasTextStyleMixedStrokeWidth &&
+                            edit->style.stroke == options.styleDefaults.text.stroke,
+                        "text outline input edits width only");
+            } else {
+                const auto* edit = std::get_if<SnowCanvasShapeEdit>(&command);
+                if (tool == Tool::Arrow) {
+                    require(edit && edit->kind == SnowCanvasShapeKind::Arrow &&
+                                edit->properties == SnowCanvasShapeStylePropertyArrowOutlineWidth &&
+                                edit->style.strokeWidth == options.styleDefaults.arrow.strokeWidth,
+                            "arrow outline input edits outline width only");
+                } else {
+                    require(edit && edit->kind == SnowCanvasShapeKind::RectangleHighlight &&
+                                edit->properties == SnowCanvasShapeStylePropertyStrokeWidth &&
+                                edit->style.stroke ==
+                                    options.styleDefaults.rectangleHighlight.stroke,
+                            "highlight outline input edits width only");
+                }
+            }
+            ++changes;
+            palette.rememberStyleEdit(command);
+            return true;
+        });
+        const auto wheel = [](QWidget* receiver, const QPoint& pixel, const QPoint& angle,
+                              Qt::ScrollPhase phase = Qt::NoScrollPhase) {
+            const QPointF local = receiver->rect().center();
+            QWheelEvent event(local, receiver->mapToGlobal(local), pixel, angle, Qt::NoButton,
+                              Qt::NoModifier, phase, false);
+            event.ignore();
+            QApplication::sendEvent(receiver, &event);
+            return event.isAccepted();
+        };
+        require(wheel(summary, {}, {0, -120}) && changes == 0,
+                "scrolling down at zero consumes input without an edit");
+        require(wheel(summary, {}, {0, 120}) && changes == 1 && summary->strokeWidth() == 1,
+                "one mouse notch increments the outline once");
+        require(wheel(summary, {}, {0, 240}) && changes == 2 && summary->strokeWidth() == 3,
+                "two combined mouse notches add two pixels in one edit");
+        require(wheel(summary, {0, -1}, {0, 120}, Qt::ScrollBegin) && changes == 3 &&
+                    summary->strokeWidth() == 2,
+                "a precise wheel gesture responds immediately using the pixel delta");
+        require(wheel(summary, {0, -1}, {}, Qt::ScrollUpdate) && changes == 3 &&
+                    summary->strokeWidth() == 2,
+                "a small trackpad update is consumed without an edit");
+        require(wheel(summary, {0, -99}, {}, Qt::ScrollUpdate) && changes == 4 &&
+                    summary->strokeWidth() == 1,
+                "trackpad updates accumulate to a full step");
+        wheel(summary, {}, {}, Qt::ScrollEnd);
+        require(wheel(summary, {0, -100}, {}, Qt::ScrollMomentum) && changes == 4 &&
+                    summary->strokeWidth() == 1,
+                "trackpad momentum is consumed without an edit");
+        summary->click();
+        require(changes == 4 && summary->strokeWidth() == 1 && picker->popupVisible(),
+                "clicking the summary leaves the width and picker unchanged");
+        firstPreset->click();
+        require(changes == 5 && summary->strokeWidth() == 2,
+                "the existing preset still sets the outline width");
+        require(firstPreset->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Tonal,
+                "the selected preset follows the summary");
         picker->setPopupVisible(false);
+        picker->setPopupVisible(true);
+        require(picker->popupContent() == content && summary->strokeWidth() == 2,
+                "reopening retains the row and the edited width");
+        picker->setPopupVisible(false);
+        palette.setStyleEditHandler({});
     };
     checkSlider(Tool::Shape, "Stroke width", 1, 72);
     checkSlider(Tool::Shape, "Corner radius", 0, 83);
@@ -18452,6 +18548,26 @@ void numericSliderPreservesAnActiveTextDraft() {
                 saves == 1 && runtime.documentCheckpoint() == before,
             "font slider remembers the size once and preserves the draft");
     popup->hide();
+
+    auto* outline = colorPickerWithAccessibleName(palette, "Text outline width");
+    require(outline, "text editing exposes the outline picker");
+    outline->setPopupVisible(true);
+    QApplication::processEvents();
+    auto* widthSummary =
+        dynamic_cast<StrokeWidthPreviewButton*>(outline->popupContent()->findChild<QWidget*>(
+            QStringLiteral("screenshotOutlineWidthSummary")));
+    require(widthSummary, "text outline popup exposes the wheel control");
+    const double initialWidth = widthSummary->strokeWidth();
+    const QPointF local = widthSummary->rect().center();
+    QWheelEvent wheel(local, widthSummary->mapToGlobal(local), {}, {0, 120}, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(widthSummary, &wheel);
+    require(outline->popupVisible() && canvas.hasActiveTextEditing() &&
+                widthSummary->strokeWidth() == initialWidth + 1 &&
+                canvas.canvasStyleToolbarState().textStyle.strokeWidth == initialWidth + 1 &&
+                saves == 2 && runtime.documentCheckpoint() == before,
+            "scrolling the outline width remembers one edit and preserves the text draft");
+    outline->setPopupVisible(false);
 }
 
 void numericSliderPreviewsWatermarkWithoutSaving() {

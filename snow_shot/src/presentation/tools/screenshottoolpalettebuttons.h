@@ -211,9 +211,12 @@ class StrokeWidthPreviewButton final : public StylePreviewButton {
     void commitControlScale(const adqt::widgets::AdControlScaleContext& context) override;
 
   protected:
+    void changeEvent(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
 
   private:
+    void updateAccessibleWidth();
+
     double m_strokeWidth;
     qreal m_physicalScale = 1.0;
     bool m_active = false;

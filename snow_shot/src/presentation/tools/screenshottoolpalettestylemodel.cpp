@@ -397,8 +397,7 @@ double ScreenshotToolPaletteRectangleStyleModel::clampedCornerRadius(double corn
 }
 
 ScreenshotToolPaletteTextStyleModel::ScreenshotToolPaletteTextStyleModel()
-    : m_fontSizeValues{style_presets::fontSizes()},
-      m_strokeWidthValues{style_presets::strokePresetWidths()} {
+    : m_fontSizeValues{style_presets::fontSizes()} {
     reset();
 }
 
@@ -432,10 +431,6 @@ void ScreenshotToolPaletteTextStyleModel::setTextStyle(const SnowCanvasTextStyle
 
 const QVector<double>& ScreenshotToolPaletteTextStyleModel::fontSizeValues() const {
     return m_fontSizeValues;
-}
-
-const QVector<double>& ScreenshotToolPaletteTextStyleModel::strokeWidthValues() const {
-    return m_strokeWidthValues;
 }
 
 QVector<QColor> ScreenshotToolPaletteTextStyleModel::colorValues() const {

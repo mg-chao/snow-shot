@@ -694,10 +694,6 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Default"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mixed"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text alignment"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text outline width"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text outline width %1px"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrow outline width"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrow outline width %1px"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrow outline color transparent"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrow outline color %1"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text outline color transparent"),
@@ -756,7 +752,6 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Align text left"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Align text center"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Align text right"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text outline width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Crosshatched text background"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Hatched text background"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid text background"),
@@ -766,7 +761,6 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Hatched sequence number background"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid sequence number background"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "%1 (unavailable)"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Highlight outline width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Opacity"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust opacity"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mosaic type"),
@@ -2251,19 +2245,18 @@ QWidget* ScreenshotToolPaletteStyleControls::buildArrowFamily(
         host.addGroupSeparator(layout);
     }
     ScreenshotToolPaletteWidthColorEditorConfig arrowOutlineConfig;
-    arrowOutlineConfig.accessibleName = QStringLiteral("Arrow outline width");
     arrowOutlineConfig.popupObjectName = QStringLiteral("screenshotArrowOutlineWidthOptions");
     arrowOutlineConfig.widthRowObjectName = QStringLiteral("screenshotArrowOutlineWidthPresets");
     arrowOutlineConfig.colorRowObjectName = QStringLiteral("screenshotArrowOutlineColorPresets");
+    arrowOutlineConfig.accessibleName =
+        QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrow outline width");
+    arrowOutlineConfig.widthPresetTooltip =
+        QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrow outline width %1px");
     arrowOutlineConfig.widthValues = style_presets::strokePresetWidths();
     arrowOutlineConfig.colorValues = style_presets::textFillColors();
     arrowOutlineConfig.presetSource =
         snow_shot::presentation::ScreenshotToolPaletteColorPresetSource::Fill;
     arrowOutlineConfig.observePopup = true;
-    arrowOutlineConfig.widthTooltip = [](double width) {
-        return ScreenshotToolPaletteTranslationText("Arrow outline width %1px")
-            .arg(width, 0, 'g', 3);
-    };
     arrowOutlineConfig.colorTooltip = [](const QColor& color) {
         return color.alpha() == 0
                    ? ScreenshotToolPaletteTranslationText("Arrow outline color transparent")
@@ -3551,20 +3544,19 @@ QWidget* ScreenshotToolPaletteStyleControls::buildHighlightFamily(
         host.addGroupSeparator(layout);
 
     ScreenshotToolPaletteWidthColorEditorConfig highlightStrokeConfig;
-    highlightStrokeConfig.accessibleName = QStringLiteral("Highlight outline width");
     highlightStrokeConfig.popupObjectName = QStringLiteral("screenshotHighlightStrokeOptions");
     highlightStrokeConfig.widthRowObjectName =
         QStringLiteral("screenshotHighlightStrokeWidthPresets");
     highlightStrokeConfig.colorRowObjectName =
         QStringLiteral("screenshotHighlightStrokeColorPresets");
+    highlightStrokeConfig.accessibleName =
+        QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Highlight outline width");
+    highlightStrokeConfig.widthPresetTooltip =
+        QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Highlight outline width %1px");
     highlightStrokeConfig.widthValues = m_state.m_highlightStyle.strokeWidthValues();
     highlightStrokeConfig.colorValues = m_state.m_highlightStyle.strokeColorValues();
     highlightStrokeConfig.presetSource =
         snow_shot::presentation::ScreenshotToolPaletteColorPresetSource::Stroke;
-    highlightStrokeConfig.widthTooltip = [](double width) {
-        return ScreenshotToolPaletteTranslationText("Highlight outline width %1px")
-            .arg(width, 0, 'g', 3);
-    };
     highlightStrokeConfig.colorTooltip = [](const QColor& color) {
         return ScreenshotToolPaletteTranslationText("Highlight outline color %1").arg(color.name());
     };
@@ -3812,19 +3804,18 @@ QWidget* ScreenshotToolPaletteStyleControls::buildTextFamily(
         host.addGroupSeparator(layout);
     }
     ScreenshotToolPaletteWidthColorEditorConfig textStrokeConfig;
-    textStrokeConfig.accessibleName = QStringLiteral("Text outline width");
     textStrokeConfig.popupObjectName = QStringLiteral("screenshotTextStrokeWidthOptions");
     textStrokeConfig.widthRowObjectName = QStringLiteral("screenshotTextStrokeWidthPresets");
     textStrokeConfig.colorRowObjectName = QStringLiteral("screenshotTextStrokeColorPresets");
-    textStrokeConfig.widthValues = m_state.m_textStyle.strokeWidthValues();
+    textStrokeConfig.accessibleName =
+        QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text outline width");
+    textStrokeConfig.widthPresetTooltip =
+        QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text outline width %1px");
+    textStrokeConfig.widthValues = style_presets::strokePresetWidths();
     textStrokeConfig.colorValues = m_state.m_textStyle.fillColorValues();
     textStrokeConfig.presetSource =
         snow_shot::presentation::ScreenshotToolPaletteColorPresetSource::Fill;
     textStrokeConfig.observePopup = true;
-    textStrokeConfig.widthTooltip = [](double width) {
-        return ScreenshotToolPaletteTranslationText("Text outline width %1px")
-            .arg(width, 0, 'g', 3);
-    };
     textStrokeConfig.colorTooltip = [](const QColor& color) {
         return color.alpha() == 0
                    ? ScreenshotToolPaletteTranslationText("Text outline color transparent")
