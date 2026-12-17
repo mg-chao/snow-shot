@@ -74,7 +74,6 @@ class ScreenshotToolPaletteTextStyleModel final {
     void setTextStyle(const SnowCanvasTextStyle& style);
 
     [[nodiscard]] const QVector<double>& fontSizeValues() const;
-    [[nodiscard]] const QVector<double>& strokeWidthValues() const;
     [[nodiscard]] QVector<QColor> colorValues() const;
     [[nodiscard]] QVector<QColor> fillColorValues() const;
 
@@ -100,7 +99,6 @@ class ScreenshotToolPaletteTextStyleModel final {
     [[nodiscard]] static double clampedCornerRadius(double cornerRadius);
 
     QVector<double> m_fontSizeValues;
-    QVector<double> m_strokeWidthValues;
     SnowCanvasTextStyle m_style;
 };
 

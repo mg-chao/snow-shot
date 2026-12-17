@@ -2,6 +2,7 @@
 
 #include "screenshottoolbarperfinstrumentation.h"
 #include "screenshottoolpalettestylepresets.h"
+#include "snow_shot/presentation/screenshotwheelinput.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationstore.h"
 
@@ -28,6 +29,7 @@
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <QWidget>
 
 #include <algorithm>
@@ -159,6 +161,39 @@ namespace {
 
 constexpr int kColorPickerOptionSpacing = 4;
 constexpr int kEditorItemSpacing = 4;
+
+class OutlineWidthWheelFilter final : public QObject {
+  public:
+    OutlineWidthWheelFilter(QObject* context, std::function<void(int)> stepWidth)
+        : QObject(context), m_stepWidth(std::move(stepWidth)) {}
+
+  protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        const auto type = event->type();
+        if (type == QEvent::Hide || type == QEvent::EnabledChange)
+            m_wheelSteps.reset();
+        if (type != QEvent::Wheel || !static_cast<QWidget*>(watched)->isEnabled())
+            return false;
+
+        const auto& wheel = *static_cast<QWheelEvent*>(event);
+        const int steps = m_wheelSteps.consume(wheel);
+        const int delta =
+            usesPreciseWheelDelta(wheel) ? wheel.pixelDelta().y() : wheel.angleDelta().y();
+        if (delta == 0)
+            return false;
+
+        event->accept();
+        if (steps != 0) {
+            const auto stepWidth = m_stepWidth;
+            stepWidth(steps);
+        }
+        return true;
+    }
+
+  private:
+    WheelStepAccumulator m_wheelSteps;
+    std::function<void(int)> m_stepWidth;
+};
 
 void configureStylePopupTrigger(QWidget* trigger, const QString& source) {
     if (trigger == nullptr) {
@@ -1241,22 +1276,16 @@ void ScreenshotToolPaletteWidthColorEditor::build(
         return;
     }
 
-    m_setWidth = std::make_shared<std::function<void(double)>>(setWidth);
+    m_setWidth = setWidth;
     m_setColor = std::make_shared<std::function<void(const QColor&)>>(setColor);
     m_handlingChange = std::make_shared<bool>(false);
     m_config = config;
-    m_currentWidth = initialWidth;
-    m_currentColor = initialColor;
-    m_widthMixed = false;
-    m_colorMixed = false;
+    const QString accessibleName = QString::fromUtf8(config.accessibleName);
+    m_picker = createScreenshotToolPaletteColorPicker(parent, accessibleName, initialColor, true,
+                                                      config.observePopup, services, receiver);
 
-    m_widthValues = config.widthValues;
-    m_picker = createScreenshotToolPaletteColorPicker(
-        parent, config.accessibleName, initialColor, true, config.observePopup, services, receiver);
-
-    m_trigger = createScreenshotToolPaletteColorPickerTrigger(m_picker, config.accessibleName,
-                                                              initialColor, metrics,
-                                                              ColorPickerTrigger::Preview::Outline);
+    m_trigger = createScreenshotToolPaletteColorPickerTrigger(
+        m_picker, accessibleName, initialColor, metrics, ColorPickerTrigger::Preview::Outline);
 
     const ScreenshotToolPaletteButtonMetrics popupMetrics = popupButtonMetrics(metrics);
     QObject::connect(m_picker, &adqt::widgets::AdColorPicker::popupOpening, receiver,
@@ -1276,11 +1305,13 @@ void ScreenshotToolPaletteWidthColorEditor::build(
 
 void ScreenshotToolPaletteWidthColorEditor::update(double width, const QColor& color,
                                                    bool widthMixed, bool colorMixed) {
+    const bool widthChanged = width != m_currentWidth || widthMixed != m_widthMixed;
+    const bool colorChanged = color != m_currentColor || colorMixed != m_colorMixed;
     m_currentWidth = width;
     m_currentColor = color;
     m_widthMixed = widthMixed;
     m_colorMixed = colorMixed;
-    if (m_picker != nullptr) {
+    if (colorChanged && m_picker != nullptr) {
         const QSignalBlocker blocker(m_picker);
         m_picker->setValue(adqt::widgets::AdColorValue::solid(color));
         m_picker->setProperty("mixed", colorMixed);
@@ -1290,12 +1321,10 @@ void ScreenshotToolPaletteWidthColorEditor::update(double width, const QColor& c
         m_trigger->setStrokeWidth(width);
         m_trigger->setMixed(widthMixed || colorMixed);
     }
-    for (int index = 0; index < m_widthButtons.size() && index < m_widthValues.size(); ++index) {
-        setScreenshotToolPaletteStyleButtonActive(
-            m_widthButtons.at(index),
-            !widthMixed && qFuzzyCompare(m_widthValues.at(index) + 1.0, width + 1.0));
-    }
-    m_colorButtons.update(color, colorMixed);
+    if (widthChanged)
+        m_widthEditor.update(width, widthMixed);
+    if (colorChanged)
+        m_colorButtons.update(color, colorMixed);
 }
 
 void ScreenshotToolPaletteWidthColorEditor::updatePreviewFill(const QColor& color, bool mixed) {
@@ -1308,16 +1337,14 @@ void ScreenshotToolPaletteWidthColorEditor::rebind(
     const ScreenshotToolPaletteWidthColorEditorConfig& config,
     const std::function<void(double)>& setWidth,
     const std::function<void(const QColor&)>& setColor) {
-    if (m_setWidth != nullptr) {
-        *m_setWidth = setWidth;
-    }
+    m_setWidth = setWidth;
     if (m_setColor != nullptr) {
         *m_setColor = setColor;
     }
     m_config = config;
-    m_widthValues = config.widthValues;
+    const QString accessibleName = QString::fromUtf8(config.accessibleName);
     if (m_picker != nullptr) {
-        configureStylePopupTrigger(m_picker, config.accessibleName);
+        configureStylePopupTrigger(m_picker, accessibleName);
         if (QWidget* popup = m_picker->popupContent()) {
             popup->setObjectName(config.popupObjectName);
             if (popup->layout() != nullptr && popup->layout()->count() >= 2) {
@@ -1331,14 +1358,11 @@ void ScreenshotToolPaletteWidthColorEditor::rebind(
         }
     }
     if (m_trigger != nullptr) {
-        configureStylePopupTrigger(m_trigger, config.accessibleName);
+        configureStylePopupTrigger(m_trigger, accessibleName);
     }
-    for (int index = 0; index < m_widthButtons.size() && index < m_widthValues.size(); ++index) {
-        const double width = m_widthValues.at(index);
-        configureScreenshotToolPaletteTooltip(
-            m_widthButtons.at(index),
-            config.widthTooltip ? config.widthTooltip(width)
-                                : ScreenshotToolPaletteTranslationText(QString::number(width)));
+    if (m_widthEditor.summary()) {
+        m_widthEditor.rebind(widthPresetConfig(), {}, m_setWidth);
+        configureStylePopupTrigger(m_widthEditor.summary(), accessibleName);
     }
     m_colorButtons.rebind(config.colorValues, config.colorTooltip, config.presetSource);
 }
@@ -1352,24 +1376,16 @@ void ScreenshotToolPaletteWidthColorEditor::ensurePopupContent(
         createColorPickerPopupContent(m_picker, m_config.popupObjectName, metrics);
     ColorPickerPopupLayout widthRow =
         addColorPickerPopupRow(popupContent, m_config.widthRowObjectName, metrics);
-    for (double width : std::as_const(m_widthValues)) {
-        const ScreenshotToolPaletteTranslationText tooltip =
-            m_config.widthTooltip ? m_config.widthTooltip(width)
-                                  : ScreenshotToolPaletteTranslationText(QString::number(width));
-        auto* button = createScreenshotToolPaletteStrokeWidthButton(widthRow.widget, nullptr, width,
-                                                                    false, metrics);
-        configureScreenshotToolPaletteTooltip(button, tooltip);
-        setScreenshotToolPaletteStyleButtonActive(
-            button, !m_widthMixed && qFuzzyCompare(width + 1.0, m_currentWidth + 1.0));
-        m_widthButtons.push_back(button);
-        widthRow.layout->addWidget(button);
-        QObject::connect(button, &adqt::widgets::AdButton::clicked, callbackContext(),
-                         [callback = m_setWidth, width]() {
-                             if (callback != nullptr && *callback) {
-                                 (*callback)(width);
-                             }
-                         });
-    }
+    m_widthEditor.buildInRow(widthRow.layout, widthRow.widget, callbackContext(),
+                             widthPresetConfig(), m_currentWidth, m_setWidth, metrics);
+    auto* summary = m_widthEditor.summary();
+    configureStylePopupTrigger(summary, QString::fromUtf8(m_config.accessibleName));
+    summary->installEventFilter(new OutlineWidthWheelFilter(callbackContext(), [this](int steps) {
+        const auto setWidth = m_setWidth;
+        setWidth(m_currentWidth + steps);
+    }));
+    if (m_widthMixed)
+        m_widthEditor.update(m_currentWidth, true);
     widthRow.layout->addStretch(1);
 
     ColorPickerPopupLayout colorRow =
@@ -1388,6 +1404,18 @@ void ScreenshotToolPaletteWidthColorEditor::ensurePopupContent(
     m_picker->setPopupContent(popupContent.widget);
 }
 
+ScreenshotToolPaletteNumericPresetEditorConfig
+ScreenshotToolPaletteWidthColorEditor::widthPresetConfig() const {
+    ScreenshotToolPaletteNumericPresetEditorConfig config;
+    config.summaryObjectName = QStringLiteral("screenshotOutlineWidthSummary");
+    config.values = m_config.widthValues;
+    config.presetTooltip = [source = m_config.widthPresetTooltip](int, double width) {
+        return ScreenshotToolPaletteTranslationText(source).arg(width, 0, 'g', 3);
+    };
+    config.strokePreview = true;
+    return config;
+}
+
 void ScreenshotToolPaletteWidthColorEditor::refreshMetrics(
     const ScreenshotToolPaletteButtonMetrics& metrics) {
     refreshRootMetrics(metrics);
@@ -1402,10 +1430,9 @@ void ScreenshotToolPaletteWidthColorEditor::resetPopupMetrics(
 void ScreenshotToolPaletteWidthColorEditor::release() {
     m_picker = nullptr;
     m_trigger = nullptr;
-    m_widthButtons.clear();
-    m_widthValues.clear();
+    m_widthEditor.release();
     m_colorButtons.clear();
-    m_setWidth.reset();
+    m_setWidth = {};
     m_setColor.reset();
     m_handlingChange.reset();
     releaseRoot();
@@ -1428,11 +1455,24 @@ void ScreenshotToolPaletteNumericPresetEditor::build(
         return;
     }
 
+    buildInRow(layout, parent, receiver, config, initialValue, setValue, metrics);
     m_cycleValue = std::make_shared<std::function<void()>>(cycleValue);
+    QObject::connect(m_summary, &adqt::widgets::AdButton::clicked, receiver,
+                     [callback = m_cycleValue]() {
+                         if (*callback)
+                             (*callback)();
+                     });
+    finalizeRoot();
+}
+
+void ScreenshotToolPaletteNumericPresetEditor::buildInRow(
+    QBoxLayout* layout, QWidget* parent, QObject* receiver,
+    const ScreenshotToolPaletteNumericPresetEditorConfig& config, double initialValue,
+    const std::function<void(double)>& setValue,
+    const ScreenshotToolPaletteButtonMetrics& metrics) {
     m_setValue = std::make_shared<std::function<void(double)>>(setValue);
 
     m_values = config.values;
-    m_strokePreview = config.strokePreview;
     m_summary =
         config.strokePreview
             ? static_cast<adqt::widgets::AdButton*>(createScreenshotToolPaletteStrokeWidthButton(
@@ -1446,12 +1486,6 @@ void ScreenshotToolPaletteNumericPresetEditor::build(
     slider.commit = setValue;
     bindScreenshotToolPaletteNumericSlider(m_summary, slider);
     layout->addWidget(m_summary);
-    QObject::connect(m_summary, &adqt::widgets::AdButton::clicked, receiver,
-                     [callback = m_cycleValue]() {
-                         if (callback != nullptr && *callback) {
-                             (*callback)();
-                         }
-                     });
 
     for (int index = 0; index < m_values.size(); ++index) {
         const double value = m_values.at(index);
@@ -1481,7 +1515,6 @@ void ScreenshotToolPaletteNumericPresetEditor::build(
                          });
     }
     update(initialValue, false);
-    finalizeRoot();
 }
 
 void ScreenshotToolPaletteNumericPresetEditor::update(double value, bool mixed) {
@@ -1549,7 +1582,6 @@ void ScreenshotToolPaletteNumericPresetEditor::release() {
     m_values.clear();
     m_cycleValue.reset();
     m_setValue.reset();
-    m_strokePreview = false;
     releaseRoot();
 }
 
