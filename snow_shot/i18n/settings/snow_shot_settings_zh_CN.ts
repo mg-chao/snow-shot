@@ -2165,6 +2165,10 @@
             <translation>焦点窗口全屏时自动禁用</translation>
         </message>
         <message>
+            <source>Automatically downscale exported screenshots based on the display scale factor. Enabling this option will blur the image, so use it with caution</source>
+            <translation>根据显示器缩放自动缩小导出的截图。启用后将导致图像模糊，请谨慎启用</translation>
+        </message>
+        <message>
             <source>Automatically select newly created elements</source>
             <translation>自动选中新创建的元素</translation>
         </message>
@@ -3091,10 +3095,6 @@
         <message>
             <source>Download automatically</source>
             <translation>自动下载</translation>
-        </message>
-        <message>
-            <source>Downscale copied and saved screenshots. Auto preserves selections spanning displays with different scaling factors</source>
-            <translation>缩小复制和保存的截图。自动模式保留跨越不同缩放比例显示器的选区</translation>
         </message>
         <message>
             <source>Drag annotation tools to reorder them or stack them in the same toolbar position</source>

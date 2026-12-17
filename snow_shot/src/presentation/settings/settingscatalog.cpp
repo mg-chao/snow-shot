@@ -1806,8 +1806,9 @@ SettingsItemDefinition hiDpiImageScalingItem() {
         QStringLiteral("screenshot.hidpi-image-scaling"),
         QT_TRANSLATE_NOOP("SettingsCatalog", "HiDPI image scaling"),
         QT_TRANSLATE_NOOP("SettingsCatalog",
-                          "Downscale copied and saved screenshots. Auto preserves selections "
-                          "spanning displays with different scaling factors"),
+                          "Automatically downscale exported screenshots based on the display "
+                          "scale factor. Enabling this option will blur the image, so use it "
+                          "with caution"),
         QStringLiteral("screenshot/hidpi_image_scaling"),
         SettingsSelectBinding::ScreenshotHiDpiImageScaling,
         {

@@ -14,6 +14,7 @@
 #include <QLineEdit>
 #include <QScopeGuard>
 #include <QScopedValueRollback>
+#include <QTextBoundaryFinder>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -155,16 +156,39 @@ struct FormField::Impl {
     QString feedbackAction;
     bool descriptionError = false;
 
-    void refreshDescriptionStyle(const styles::ThemeColorScheme& scheme) const {
-        if (description) {
-            QPalette palette = description->palette();
-            palette.setColor(QPalette::WindowText, descriptionError
-                                                       ? scheme.map.colorErrorText
-                                                       : scheme.map.colorTextSecondary);
-            palette.setColor(QPalette::Link, scheme.map.colorLink);
-            palette.setColor(QPalette::LinkVisited, scheme.map.colorLink);
-            description->setPalette(palette);
+    void refreshDescriptionLabel(const QString& text,
+                                 const styles::ThemeColorScheme& scheme) const {
+        QPalette palette = description->palette();
+        palette.setColor(QPalette::WindowText, descriptionError ? scheme.map.colorErrorText
+                                                                : scheme.map.colorTextSecondary);
+        palette.setColor(QPalette::Link, scheme.map.colorLink);
+        palette.setColor(QPalette::LinkVisited, scheme.map.colorLink);
+        description->setPalette(palette);
+
+        const bool hasAction = metadata.descriptionAction.isValid();
+        const bool hasDanger = metadata.dangerAfterFirstSentence && descriptionOverride.isEmpty();
+        if (!hasAction && !hasDanger) {
+            description->setTextFormat(Qt::PlainText);
+            description->setText(text);
+            return;
         }
+        QString html = text.toHtmlEscaped();
+        if (hasDanger) {
+            QTextBoundaryFinder sentences(QTextBoundaryFinder::Sentence, text);
+            const auto start = sentences.toNextBoundary();
+            if (start > 0 && start < text.size()) {
+                html = QStringLiteral("%1<span style=\"color: %2\">%3</span>")
+                           .arg(text.left(start).toHtmlEscaped(), scheme.map.colorError.name(),
+                                text.mid(start).toHtmlEscaped());
+            }
+        }
+        html.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+        if (hasAction) {
+            html += QStringLiteral(" <a href=\"description-action\">%1</a>")
+                        .arg(metadata.descriptionAction.translated().toHtmlEscaped());
+        }
+        description->setTextFormat(Qt::RichText);
+        description->setText(html);
     }
 
     [[nodiscard]] QString descriptionText() const {
@@ -503,19 +527,13 @@ void FormField::retranslateUi() {
             const QString description = state.descriptionText();
             if (state.description) {
                 const bool hasAction = copy.descriptionAction.isValid();
-                state.description->setTextFormat(hasAction ? Qt::RichText : Qt::PlainText);
                 state.description->setTextInteractionFlags(
                     hasAction ? Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard
                               : Qt::NoTextInteraction);
                 state.description->setFocusPolicy(hasAction ? Qt::StrongFocus : Qt::NoFocus);
-                state.description->setText(
-                    hasAction ? description.toHtmlEscaped().replace(QLatin1Char('\n'),
-                                                                    QStringLiteral("<br>")) +
-                                    QStringLiteral(" <a href=\"description-action\">%1</a>")
-                                        .arg(copy.descriptionAction.translated().toHtmlEscaped())
-                              : description);
+                state.refreshDescriptionLabel(description,
+                                              styles::ThemeManager::instance().themeColorScheme());
                 state.description->setVisible(!description.isEmpty() || hasAction);
-                state.refreshDescriptionStyle(styles::ThemeManager::instance().themeColorScheme());
             }
             state.item->setTooltipText(description);
             state.control->setToolTip(description);
@@ -563,7 +581,7 @@ void FormField::retranslateUi() {
 void FormField::applyTheme(const styles::ThemeColorScheme& scheme) {
     if (m_impl->title && m_impl->description) {
         components::applySettingItemTheme(m_impl->title, m_impl->description, scheme);
-        m_impl->refreshDescriptionStyle(scheme);
+        m_impl->refreshDescriptionLabel(m_impl->descriptionText(), scheme);
         if (auto* layout = qobject_cast<QHBoxLayout*>(m_impl->view->layout())) {
             layout->setSpacing(scheme.metricAlias.marginLG);
         }

@@ -6413,6 +6413,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/services/screenshotclipboardservice.cpp)
     target_link_libraries(snow-shot-hidpi-image-scaling-settings-tests PRIVATE
         snow_shot_settings snow_shot_image_codec)
+    snow_shot_add_translations(snow-shot-hidpi-image-scaling-settings-tests)
     snow_shot_import_offscreen_platform(snow-shot-hidpi-image-scaling-settings-tests)
     add_test(NAME snow-shot-hidpi-image-scaling-settings-tests
         COMMAND snow-shot-hidpi-image-scaling-settings-tests -platform offscreen)
