@@ -29,6 +29,10 @@ The [Rust drawing engine](https://github.com/mg-chao/snow-draw-engine) and
 [Qt canvas](https://github.com/mg-chao/snow_draw_qt) are Apache-2.0 components.
 Their license and copyright notices are bundled separately.
 
+The Rust drawing engine uses ICU4X Unicode bidirectional character properties
+to determine conservative text paint bounds. ICU4X and its data and dependency
+licenses are included in the generated Rust dependency notice bundle.
+
 Windows installers use the public-domain LZMA SDK 26.05 C decoder for their
 executable-filtered payload archives. The native extraction helper is temporary
 installer machinery and is not installed with the application. The SDK's pinned
