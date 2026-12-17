@@ -227,6 +227,8 @@ void lossyAndAutomatic(const QString& directory) {
         QDateTime::currentDateTime(), {ScreenshotPdfPageSize::ImageSize, 1});
     require(saved.succeeded(), "automatic PDF must save");
     const auto pdf = read(saved.path);
+    require(pdf.contains("006100750074006f006d0061007400690063>"),
+            "automatic PDF title must use the output name, not the random staging name");
     require(pdf.contains("/MediaBox [0 0 192.75000000 192.75000000]") &&
                 !pdf.contains("/DCTDecode"),
             "automatic PDF must force lossless and use pixels at 96 DPI regardless of source DPI");

@@ -177,8 +177,22 @@ void historyExports(ExportUi& ui) {
 
     QTemporaryDir destination;
     require(destination.isValid(), "allocate a batch save destination");
+#ifdef Q_OS_WIN
+    export_permissions_test::configureDirectory(destination.path());
+#endif
     const QString collision = destination.filePath(QStringLiteral("HistorySave_1.png"));
     write(collision, QByteArrayLiteral("existing"));
+    require(!history.copyResultPngPreservingRecord(first, collision, {}).success &&
+                read(collision) == QByteArrayLiteral("existing"),
+            "an exclusive history writer cannot claim or remove an existing file");
+    const auto interrupted = destination.filePath(QStringLiteral("interrupted.tmp"));
+    bool cancelledDuringWrite = false;
+    const auto cancelledCopy = history.copyResultPngPreservingRecord(first, interrupted, [&] {
+        cancelledDuringWrite = QFileInfo::exists(interrupted);
+        return cancelledDuringWrite;
+    });
+    require(!cancelledCopy.success && cancelledDuringWrite && !QFileInfo::exists(interrupted),
+            "cancelling an exclusive history write removes the claimed staging file");
     require(QDir().mkpath(destination.filePath(QStringLiteral("HistorySave_2.png"))),
             "seed a directory collision too");
     ui.chooseDirectory({Action::SaveAsFile, records}, {});
@@ -191,6 +205,13 @@ void historyExports(ExportUi& ui) {
                 read(destination.filePath(QStringLiteral("HistorySave_4.png"))) == lastPng &&
                 settings.lastManualSaveDirectory() == destination.path(),
             "save uses collision-safe pinned batch naming and remembers the destination");
+    require(QDir(destination.path()).entryList(QDir::Files | QDir::Hidden).size() == 3,
+            "a corrupt history item must not leave a staging file behind");
+#ifdef Q_OS_WIN
+    require(export_permissions_test::fileDacl(saved) ==
+                export_permissions_test::fileDacl(collision),
+            "history PNG export must inherit the destination's file permissions");
+#endif
     write(saved, QByteArrayLiteral("edited"));
     history.drain();
     require(read(*firstPath) == firstPng && history.records().size() == records.size(),
@@ -383,7 +404,7 @@ void companionFilesRollBackAndRetryTogether() {
         [occupied](qsizetype, Batch::ItemReady ready) {
             ready(Batch::File{{QStringLiteral(".md"), QStringLiteral(".txt")},
                               0,
-                              [occupied](const QString& primary, const auto&) {
+                              [occupied](const QString& primary, const QString&, const auto&) {
                                   const QFileInfo file(primary);
                                   const auto companion =
                                       file.completeBaseName() + QStringLiteral(".txt");

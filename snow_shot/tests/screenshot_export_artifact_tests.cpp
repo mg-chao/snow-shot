@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -1902,6 +1903,11 @@ void fileEncodingsCoalesceAndNormalizeOptions() {
     }
 }
 
+QByteArray readExportFile(const QString& path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
 void automaticSaveRetriesANameTakenDuringEncoding() {
     QTemporaryDir output;
     require(output.isValid(), "create an automatic save destination");
@@ -1909,10 +1915,6 @@ void automaticSaveRetriesANameTakenDuringEncoding() {
         QFile file(path);
         return file.open(QIODevice::WriteOnly | QIODevice::NewOnly) &&
                file.write(contents.data(), contents.size()) == contents.size();
-    };
-    const auto read = [](const QString& path) {
-        QFile file(path);
-        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
     };
     const auto occupied = output.filePath(QStringLiteral("Race_1.png"));
     require(write(output.filePath(QStringLiteral("Race.png")), "existing"),
@@ -1935,10 +1937,10 @@ void automaticSaveRetriesANameTakenDuringEncoding() {
     auto saved = ScreenshotImageFileService::saveAutomatically(
         rows, {output.path()}, ScreenshotImageFileFormat::Png, QStringLiteral("Race"),
         QDateTime::currentDateTime(), {}, {}, {}, true);
-    require(placed && saved.succeeded() && read(occupied) == "batch export" &&
+    require(placed && saved.succeeded() && readExportFile(occupied) == "batch export" &&
                 saved.path == output.filePath(QStringLiteral("Race_2.png")) &&
                 QImage(saved.path).pixelColor(0, 0) == Qt::cyan && saved.reader &&
-                saved.reader->readAll() == read(saved.path),
+                saved.reader->readAll() == readExportFile(saved.path),
             "automatic save retries the filename with its completed bytes and retained reader");
 }
 
@@ -1951,35 +1953,54 @@ void stagedFilesPublishExclusivelyWithBoundedFallback() {
         require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(),
                 "create immutable staged fixture");
     }
-    for (const bool link : {true, false}) {
-        const auto destination =
-            directory.filePath(link ? QStringLiteral("linked") : QStringLiteral("copied"));
-        QString error;
-        require(screenshot_export_file_transfer::publishExclusive(source, destination, {}, &error,
-                                                                  link),
-                "exclusive staged publication succeeds");
-        QFile file(destination);
-        require(file.open(QIODevice::ReadOnly) && file.readAll() == bytes &&
-                    QFileInfo::exists(source),
-                "published bytes match and staging survives for companion rollback");
-        require(!screenshot_export_file_transfer::publishExclusive(source, destination, {}, &error,
-                                                                   link),
-                "existing destinations cannot be overwritten by either transfer path");
-        file.close();
-        require(file.remove(), "published fixture can be removed independently");
-        int checkpoints = 0;
-        bool visibleDuringCopy = false;
-        require(!screenshot_export_file_transfer::publishExclusive(
-                    source, destination,
-                    [&] {
-                        visibleDuringCopy |= QFileInfo::exists(destination);
-                        return ++checkpoints >= 4;
-                    },
-                    &error, false) &&
-                    !visibleDuringCopy && !QFileInfo::exists(destination),
-                "the destination is private throughout a cancellable fallback copy");
-        require(QFileInfo(source).size() == bytes.size(), "cancelled transfer preserves staging");
+    namespace transfer = screenshot_export_file_transfer;
+    const auto destination = directory.filePath(QStringLiteral("exported"));
+    const auto clipboard = directory.filePath(QStringLiteral("clipboard"));
+    const auto stagedFiles = [&] {
+        return QDir(directory.path())
+            .entryList({QStringLiteral(".snow-shot-*")}, QDir::Files | QDir::Hidden);
+    };
+    bool sawStaging = false;
+    bool visibleDuringCopy = false;
+    const auto interrupted = transfer::publishExclusive(source, destination, [&] {
+        visibleDuringCopy |= QFileInfo::exists(destination);
+        sawStaging |= !stagedFiles().isEmpty();
+        return sawStaging;
+    });
+    require(!interrupted.success && sawStaging && !visibleDuringCopy && stagedFiles().isEmpty() &&
+                !QFileInfo::exists(destination) && readExportFile(source) == bytes,
+            "cancellation removes only the staging file and never exposes partial content");
+
+    require(transfer::publishExclusive(source, destination, {}).success &&
+                readExportFile(destination) == bytes && stagedFiles().isEmpty(),
+            "publish an independent copy of the completed encoding");
+    QFile edited(destination);
+    require(edited.open(QIODevice::WriteOnly) && edited.write("edited") == 6,
+            "edit the user-visible file");
+    edited.close();
+    require(transfer::publishExclusive(source, destination, {}).conflict &&
+                readExportFile(destination) == QByteArrayLiteral("edited") &&
+                readExportFile(source) == bytes,
+            "editing the exported file leaves the cache intact and retry cannot overwrite it");
+
+    require(!transfer::publishClipboardFile(source, clipboard, [] { return true; }).success &&
+                !QFileInfo::exists(clipboard),
+            "a cancelled clipboard export creates no link");
+    require(transfer::publishClipboardFile(source, clipboard, {}).success &&
+                transfer::publishClipboardFile(source, clipboard, {}).conflict,
+            "clipboard publication claims its own filename exclusively");
+    std::error_code error;
+    const auto original = QFileInfo(source).filesystemFilePath();
+    const QFileInfo probe(directory.filePath(QStringLiteral("probe")));
+    std::filesystem::create_hard_link(original, probe.filesystemFilePath(), error);
+    if (!error) {
+        require(
+            std::filesystem::equivalent(original, QFileInfo(clipboard).filesystemFilePath(), error),
+            "clipboard publication reuses the encoding when the volume supports hard links");
+        require(QFile::remove(probe.filePath()), "remove test link");
     }
+    require(QFile::remove(source) && readExportFile(clipboard) == bytes,
+            "the clipboard file survives removal of the editor cache");
 }
 
 ScreenshotExportSource sharedEncodingSource(const QImage& image, bool loaded) {

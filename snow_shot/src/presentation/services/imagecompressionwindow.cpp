@@ -96,10 +96,11 @@ ScreenshotExportTaskResult prepareClipboardExport(const screenshot_save_export::
             return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::File,
                                                        result.error);
         const auto file = QDir(directory->path()).filePath(filename);
-        if (!screenshot_export_file_transfer::publishExclusive(encoded.path, file, cancelled,
-                                                               &result.error))
+        auto published =
+            screenshot_export_file_transfer::publishClipboardFile(encoded.path, file, cancelled);
+        if (!published.success)
             return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::File,
-                                                       result.error);
+                                                       std::move(published.error));
         output = ScreenshotClipboardService::withFile(
             std::move(output), file,
             [directory = std::shared_ptr(std::move(directory))] { directory->retain(); });
@@ -619,12 +620,13 @@ class ImageCompressionWindow final : public ImageExportEditor {
                             return ScreenshotExportTaskResult::failure(
                                 ScreenshotExportFailureStage::File, file.error);
                         result.savedPath = file.path;
-                    } else if (screenshot_export_file_transfer::publishExclusive(
-                                   encoded->path, path, cancelled, &result.error)) {
-                        result.savedPath = path;
                     } else {
-                        return ScreenshotExportTaskResult::failure(
-                            ScreenshotExportFailureStage::File, result.error);
+                        auto published = screenshot_export_file_transfer::publishExclusive(
+                            encoded->path, path, cancelled);
+                        if (!published.success)
+                            return ScreenshotExportTaskResult::failure(
+                                ScreenshotExportFailureStage::File, std::move(published.error));
+                        result.savedPath = path;
                     }
                     return result;
                 }

@@ -1,5 +1,6 @@
 #include "snow_shot/presentation/screenshotimagefileservice.h"
 #include "../src/presentation/services/screenshotexportfiletransfer_p.h"
+#include "export_permissions_test_support.h"
 
 #include "snowimageqtcodec.h"
 
@@ -10,6 +11,7 @@
 #include <QGuiApplication>
 #include <QMimeData>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QTemporaryDir>
 #include <QTimeZone>
 #include <QTranslator>
@@ -191,6 +193,75 @@ void writesLosslessImageAndPreservesCollisionNames() {
             "saved screenshot PNG must declare its sRGB color space");
 }
 
+#ifdef Q_OS_WIN
+void exportsInheritDestinationPermissions() {
+    using export_permissions_test::fileDacl;
+    QTemporaryDir directory;
+    require(directory.isValid(), "create an isolated export directory");
+    export_permissions_test::configureDirectory(directory.path());
+    QFile reference(directory.filePath(QStringLiteral("ordinary.png")));
+    require(reference.open(QIODevice::WriteOnly | QIODevice::NewOnly), "create reference file");
+    reference.close();
+    const auto expected = fileDacl(reference.fileName());
+    require(expected.contains(QStringLiteral(";;;SY)")), "ordinary file must inherit SYSTEM read");
+
+    const auto saved = ScreenshotImageFileService::saveAutomatically(image(), {directory.path()},
+                                                                     QDateTime::currentDateTime());
+    require(saved.succeeded() && fileDacl(saved.path) == expected,
+            "automatic PNG must inherit the same permissions as a new file in its destination");
+    const auto privateDir = directory.filePath(QStringLiteral("private"));
+    require(QDir().mkdir(privateDir), "create directory without the immediate-file grant");
+    const auto manual = ScreenshotImageFileService::write(
+        image(), QDir(privateDir).filePath(QStringLiteral("manual.png")),
+        ScreenshotImageFileFormat::Png);
+    const auto copied = ScreenshotImageFileService::saveEncodedAutomatically(
+        saved.path, {privateDir}, ScreenshotImageFileFormat::Png, QStringLiteral("copy"),
+        QDateTime::currentDateTime());
+    require(manual.succeeded() && copied.succeeded() &&
+                !fileDacl(manual.path).contains(QStringLiteral(";;;SY)")) &&
+                fileDacl(copied.path) == fileDacl(manual.path),
+            "encoded exports must not carry over grants from the original file");
+
+    const auto published = directory.filePath(QStringLiteral("published.png"));
+    require(screenshot_export_file_transfer::publishExclusive(manual.path, published, {}).success &&
+                fileDacl(published) == expected && fileDacl(manual.path) == fileDacl(copied.path),
+            "publishing a cached image must inherit destination permissions and leave the cache "
+            "private");
+}
+
+void exportsEncryptedCacheToExfat() {
+    const auto destinationRoot = qEnvironmentVariable("SNOW_TEST_EXFAT_EXPORT_DIR");
+    if (destinationRoot.isEmpty())
+        return;
+
+    QTemporaryDir cache;
+    require(cache.isValid(), "create cache on the EFS-capable temp volume");
+    const auto sourcePath = cache.filePath(QStringLiteral("encoded.png"));
+    const auto saved =
+        ScreenshotImageFileService::write(image(), sourcePath, ScreenshotImageFileFormat::Png);
+    require(saved.succeeded(), "write the cached image");
+    using snow_shot::platform::windows::extendedFilePath;
+    require(EncryptFileW(qUtf16Printable(extendedFilePath(sourcePath))) != FALSE,
+            "encrypt the cached image with EFS");
+
+    QTemporaryDir destination(
+        QDir(destinationRoot).absoluteFilePath(QStringLiteral("snow-shot-efs-test-XXXXXX")));
+    require(destination.isValid() &&
+                QStorageInfo(destination.path()).fileSystemType().toLower() == "exfat",
+            "provide a writable exFAT test destination");
+    QFile exported(destination.filePath(QStringLiteral("export.png")));
+    const auto result =
+        screenshot_export_file_transfer::publishExclusive(sourcePath, exported.fileName(), {});
+    QFile source(sourcePath);
+    require(result.success && source.open(QIODevice::ReadOnly) &&
+                exported.open(QIODevice::ReadOnly) && exported.readAll() == source.readAll(),
+            "publish the cached image bytes to a destination without EFS");
+    const auto attributes = GetFileAttributesW(qUtf16Printable(extendedFilePath(sourcePath)));
+    require(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_ENCRYPTED),
+            "publishing must leave the cached image encrypted");
+}
+#endif
+
 void exclusiveCopyPreservesExistingFilesAndCleansUpOnCancellation() {
     QTemporaryDir directory;
     require(directory.isValid(), "create an exclusive copy destination");
@@ -202,13 +273,10 @@ void exclusiveCopyPreservesExistingFilesAndCleansUpOnCancellation() {
             "write the staged source");
     input.close();
 
-    int checks = 0;
     bool copiedPartially = false;
     const auto cancelled = screenshot_export_file_transfer::copyExclusive(source, target, [&] {
-        if (++checks < 3)
-            return false;
         copiedPartially = QFileInfo(target).size() > 0;
-        return true;
+        return copiedPartially;
     });
     require(!cancelled.success && copiedPartially && !QFileInfo::exists(target) &&
                 QFileInfo(source).size() == bytes.size(),
@@ -297,8 +365,8 @@ void jpegUsesTheCodecTransparencyPolicy() {
             "transparent JPEG output must be encoded and decoded by snow_image");
 
     const QColor pixel = decoded.pixelColor(decoded.width() / 2, decoded.height() / 2);
-    const auto near = [](int actual, int expected) { return std::abs(actual - expected) <= 4; };
-    require(near(pixel.red(), 80) && near(pixel.green(), 40) && near(pixel.blue(), 20),
+    const auto closeTo = [](int actual, int expected) { return std::abs(actual - expected) <= 4; };
+    require(closeTo(pixel.red(), 80) && closeTo(pixel.green(), 40) && closeTo(pixel.blue(), 20),
             "the Snow Shot bridge must delegate JPEG alpha removal to the codec's black matte");
 }
 
@@ -340,6 +408,17 @@ void streamsRowsToAtomicFileAndCancelsWithoutPublishing() {
         ScreenshotImageFileService::write(source, cancelledPath, ScreenshotImageFileFormat::Png);
     require(!cancelled.succeeded() && !QFileInfo::exists(cancelledPath),
             "a cancelled row-source save must not publish its temporary file");
+
+    rowRequests = 0;
+    source.cancellationRequested = [&] { return rowRequests > 0; };
+    const auto automatic = ScreenshotImageFileService::saveAutomatically(
+        source, {directory.path()}, ScreenshotImageFileFormat::Png, QStringLiteral("cancelled"),
+        QDateTime::currentDateTime());
+    const auto contents =
+        QDir(directory.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
+    require(rowRequests > 0 && !automatic.succeeded() &&
+                contents == QStringList{QStringLiteral("rows.png")},
+            "cancellation during encoding must remove every temporary export");
 }
 
 void automaticDirectoriesUseSystemLocations() {
@@ -694,6 +773,10 @@ int main(int argc, char** argv) {
         namingAndFormatSelection();
         tiffNamesCompressionAndAtomicStaging();
         writesLosslessImageAndPreservesCollisionNames();
+#ifdef Q_OS_WIN
+        exportsInheritDestinationPermissions();
+        exportsEncryptedCacheToExfat();
+#endif
         exclusiveCopyPreservesExistingFilesAndCleansUpOnCancellation();
         validatesPngAtLongPath();
         writesEveryAdvertisedFormat();

@@ -1,15 +1,23 @@
 #include "screenshotsaveexportpipeline.h"
+#include "screenshotexportfiletransfer_p.h"
 
 #include "snow_shot/presentation/screenshotexportcoordinator.h"
+#include "snow_shot/storage/capturehistoryrepository.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QColorSpace>
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
 #include <QImage>
+#include <QRandomGenerator>
+#include <QTemporaryDir>
 #include <QThread>
+#include <QUuid>
 
 #include <algorithm>
 #include <atomic>
@@ -269,6 +277,82 @@ double milliseconds(qint64 nanoseconds) {
     return double(nanoseconds) / 1'000'000.0;
 }
 
+void benchmarkPublication(int samples) {
+    namespace transfer = screenshot_export_file_transfer;
+    namespace storage = snow_shot::storage;
+    QTemporaryDir root;
+    require(root.isValid(), root.errorString());
+    QDir out(root.path());
+    QTemporaryDir cache(out.filePath(QStringLiteral("cache-XXXXXX")));
+    require(cache.isValid(), cache.errorString());
+    const auto measure = [&](const char* name, int count, const auto& publish) {
+        std::vector<qint64> times;
+        for (int sample = -1; sample < samples; ++sample) {
+            QElapsedTimer timer;
+            timer.start();
+            for (int i = 0; i < count; ++i)
+                publish(out.filePath(QStringLiteral("result-%1.png").arg(i)));
+            if (sample >= 0)
+                times.push_back(timer.nsecsElapsed());
+            for (int i = 0; i < count; ++i)
+                require(out.remove(QStringLiteral("result-%1.png").arg(i)),
+                        QStringLiteral("remove benchmark output"));
+        }
+        std::cout << name << " files=" << count << " median_ms=" << std::fixed
+                  << std::setprecision(3) << milliseconds(median(times)) << '\n';
+    };
+
+    // The compression editor retains a completed file for subsequent preview and export.
+    QRandomGenerator random(42);
+    for (const int mib : {1, 32}) {
+        QFile source(cache.filePath(QStringLiteral("encoded")));
+        require(source.open(QIODevice::WriteOnly), source.errorString());
+        std::vector<quint32> block(1024 * 1024 / sizeof(quint32));
+        for (int i = 0; i < mib; ++i) {
+            random.generate(block.begin(), block.end());
+            require(source.write(reinterpret_cast<const char*>(block.data()), 1024 * 1024) ==
+                        1024 * 1024,
+                    source.errorString());
+        }
+        source.close();
+        std::cout << "encoded_mib=" << mib << ' ';
+        measure("compression", 1, [&](const QString& path) {
+            const auto result =
+                transfer::publishExclusive(source.fileName(), path, [] { return false; });
+            require(result.success, result.error);
+        });
+        std::cout << "encoded_mib=" << mib << ' ';
+        measure("clipboard_file", 1, [&](const QString& path) {
+            const auto result =
+                transfer::publishClipboardFile(source.fileName(), path, [] { return false; });
+            require(result.success, result.error);
+        });
+    }
+
+    auto repository = storage::makeCaptureHistoryRepository(root.path());
+    storage::CaptureHistoryDraft draft;
+    draft.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    draft.contentKind = storage::CaptureHistoryContentKind::ResultOnly;
+    draft.createdUtc = QDateTime::currentDateTimeUtc();
+    draft.resultImage = makeImage({256, 144});
+    draft.canvasBounds = draft.resultImage->rect();
+    draft.selection.rectangle = draft.canvasBounds;
+    draft.selection.shadowColor = Qt::black;
+    draft.desktopGeometry = storage::CaptureHistoryDesktopGeometry{};
+    const auto saved = repository->publish(std::move(draft)).get();
+    require(saved.storage.success, saved.storage.error);
+    repository->drain();
+    measure("history_png", 64, [&](const QString& path) {
+        const auto staging = transfer::newStagingPath(out);
+        const auto copy =
+            repository->copyResultPngPreservingRecord(saved.record, staging, [] { return false; });
+        require(copy.success, copy.error);
+        transfer::StagedFile file(staging);
+        const auto result = file.publish(path, {});
+        require(result.success, result.error);
+    });
+}
+
 void report(const Scenario& scenario, const std::vector<Sample>& samples) {
     const auto values = [&](const auto& member) {
         std::vector<qint64> result;
@@ -334,6 +418,10 @@ int main(int argc, char* argv[]) {
                                      QStringLiteral("Samples per scenario (median is reported)."),
                                      QStringLiteral("count"), QStringLiteral("3"));
     parser.addOption(samplesOption);
+    const QCommandLineOption publication(
+        QStringLiteral("publication"),
+        QStringLiteral("Measure cached image and history export only."));
+    parser.addOption(publication);
     parser.process(application);
     bool validSamples = false;
     const int sampleCount = parser.value(samplesOption).toInt(&validSamples);
@@ -352,6 +440,10 @@ int main(int argc, char* argv[]) {
 
     try {
         std::cout << "Save-to-File pipeline medians, samples=" << sampleCount << '\n';
+        if (parser.isSet(publication)) {
+            benchmarkPublication(sampleCount);
+            return 0;
+        }
         for (const auto& scenario : scenarios) {
             const QImage image = scenario.streaming ? QImage{} : makeImage(scenario.sourceSize);
             std::vector<Sample> samples;

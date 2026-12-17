@@ -10,6 +10,7 @@
 #include "../src/app/mcp/mcppinnedstate_p.h"
 #include "../src/app/mcp/mcppinnedworkflowowners_p.h"
 #include "cloud_upload_test_support.h"
+#include "export_permissions_test_support.h"
 #include "print_diagnostics_test_support.h"
 #include "snow_shot/presentation/screenshotairdropservice.h"
 #include "recognition_workbook_test_support.h"

@@ -857,8 +857,8 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
         if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly))
             return StorageResult::failure(output.errorString());
         auto removeIncomplete = qScopeGuard([&] { output.remove(); });
-        QByteArray buffer(kMiB, Qt::Uninitialized);
         auto remaining = record.result->encodedBytes;
+        QByteArray buffer(std::min(remaining, kMiB), Qt::Uninitialized);
         while (remaining > 0 && !stopped()) {
             const auto count = input.read(buffer.data(), std::min(remaining, kMiB));
             if (count <= 0)

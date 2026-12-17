@@ -12,6 +12,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 namespace snow_shot::presentation {
@@ -75,7 +76,7 @@ void removeStagedPaths(const QStringList& paths) {
 } // namespace
 
 struct ScreenshotBatchFileExport::Output {
-    std::unique_ptr<QTemporaryDir> staging;
+    std::optional<QTemporaryDir> groupDirectory;
     std::unique_ptr<storage::ClipboardFileCache::ExportDirectory> clipboard;
     QDir directory;
     int nextSuffix = 1;
@@ -95,18 +96,19 @@ struct ScreenshotBatchFileExport::Output {
             directory.setPath(clipboard->path());
         } else {
             directory.setPath(folder);
-            staging = std::make_unique<QTemporaryDir>(
-                directory.filePath(QStringLiteral(".snow-shot-export-XXXXXX")));
-            if (!staging->isValid())
-                return fileFailure(staging->errorString(), cancel);
         }
         return {};
     }
 
     ScreenshotExportTaskResult writeItem(const QString& baseName, const File& file,
                                          const ScreenshotExportCancellation& cancel) {
+        std::optional<transfer::StagedFile> single;
         QStringList staged;
-        const auto cleanup = qScopeGuard([&] { removeStagedPaths(staged); });
+        const auto cleanup = qScopeGuard([&] {
+            if (!single)
+                removeStagedPaths(staged);
+        });
+        const auto cancelled = [&] { return cancel.isCancellationRequested(); };
         for (; nextSuffix < 1000000; ++nextSuffix) {
             if (cancel.isCancellationRequested())
                 return fileFailure({}, cancel);
@@ -115,21 +117,44 @@ struct ScreenshotBatchFileExport::Output {
                 continue;
 
             if (staged.isEmpty()) {
-                // Clipboard files stay private until the URL list is committed.
-                for (const auto& target : targets) {
-                    staged.append(staging ? staging->filePath(QFileInfo(target).fileName())
-                                          : target);
+                const auto name = QFileInfo(targets.first()).fileName();
+                QString newPath;
+                if (clipboard) {
+                    // The cache already owns a private directory until clipboard commit.
+                    staged = targets;
+                } else if (file.staging == File::Staging::NewOnly) {
+                    Q_ASSERT(targets.size() == 1);
+                    newPath = transfer::newStagingPath(directory);
+                } else if (targets.size() == 1 && file.staging == File::Staging::Image) {
+                    single.emplace(directory, name);
+                    if (single->path().isEmpty())
+                        return fileFailure(single->errorString(), cancel);
+                    staged.append(single->path());
+                } else {
+                    if (!groupDirectory)
+                        groupDirectory.emplace(
+                            directory.filePath(QStringLiteral(".snow-shot-export-XXXXXX")));
+                    if (!groupDirectory->isValid())
+                        return fileFailure(groupDirectory->errorString(), cancel);
+                    for (const auto& target : targets)
+                        staged.append(groupDirectory->filePath(QFileInfo(target).fileName()));
                 }
-                auto result = file.write(staged.first(), cancel);
+                auto result =
+                    file.write(newPath.isEmpty() ? staged.first() : newPath, name, cancel);
                 if (!result.succeeded())
                     return result;
+                if (!newPath.isEmpty()) {
+                    // Take ownership only after the writer successfully claimed the path.
+                    single.emplace(std::move(newPath));
+                    staged.append(single->path());
+                }
             }
             if (cancel.isCancellationRequested())
                 return fileFailure({}, cancel);
 
-            if (staging) {
-                auto publication =
-                    publishItem(staged, targets, [&] { return cancel.isCancellationRequested(); });
+            if (!clipboard) {
+                auto publication = single ? single->publish(targets.first(), cancelled)
+                                          : publishItem(staged, targets, cancelled);
                 if (!publication.success) {
                     if (!publication.conflict)
                         return fileFailure(std::move(publication.error), cancel);
@@ -267,9 +292,10 @@ void ScreenshotBatchFileExport::prepare(Item item) {
                 }
                 write({{u'.' + ScreenshotImageFileService::extension(m_options.format)},
                        writer.workingBytes,
-                       [write = std::move(writer.write)](const QString& path, const auto& cancel) {
-                           auto saved =
-                               write(path, [&] { return cancel.isCancellationRequested(); }, false);
+                       [write = std::move(writer.write)](const QString& path, const QString& name,
+                                                         const auto& cancel) {
+                           auto saved = write(
+                               path, name, [&] { return cancel.isCancellationRequested(); }, false);
                            return saved.succeeded() ? ScreenshotExportTaskResult{}
                                                     : fileFailure(std::move(saved.error), cancel);
                        }});
