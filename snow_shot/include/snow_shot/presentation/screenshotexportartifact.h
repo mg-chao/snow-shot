@@ -278,8 +278,8 @@ class ScreenshotExportArtifact final : public QObject {
     [[nodiscard]] std::optional<ScreenshotClipboardAppearance> clipboardAppearance() const;
     struct PreparedFileWriter {
         qint64 workingBytes = 0;
-        std::function<ScreenshotImageFileSaveResult(const QString&, const std::function<bool()>&,
-                                                    bool retainFile)>
+        std::function<ScreenshotImageFileSaveResult(const QString& path, const QString& fileName,
+                                                    const std::function<bool()>&, bool retainFile)>
             write;
     };
     using FileWriterCallback = std::function<void(PreparedFileWriter, QString)>;

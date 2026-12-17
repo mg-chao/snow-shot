@@ -171,7 +171,8 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
         for (const auto& path : paths)
             suffixes.append(QFileInfo(path).fileName().mid(stem.size()));
         return {std::move(suffixes), std::numeric_limits<qint64>::max(),
-                [snapshot = std::move(snapshot)](const QString& path, const auto& cancel) {
+                [snapshot = std::move(snapshot)](const QString& path, const QString&,
+                                                 const auto& cancel) {
                     auto saved = ScreenshotRecognitionFileExport::saveToPath(
                         snapshot, path, false, [&] { return cancel.isCancellationRequested(); });
                     if (saved.succeeded())
@@ -180,7 +181,8 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
                         saved.wasCancelled ? ScreenshotExportFailureStage::Cancelled
                                            : ScreenshotExportFailureStage::File,
                         std::move(saved.error));
-                }};
+                },
+                ScreenshotBatchFileExport::File::Staging::Document};
     }
 #endif
 

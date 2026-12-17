@@ -84,7 +84,8 @@ class CaptureHistoryRepository {
     }
     [[nodiscard]] virtual std::optional<PreparedPngImage>
     loadResultPng(const CaptureHistoryRecord& record) const = 0;
-    // Copies and validates the original PNG in private staging. Read failures preserve history.
+    // Exclusively creates a new staging file, validates it and removes it on failure.
+    // Read failures preserve the history record. The caller publishes the completed file.
     [[nodiscard]] virtual StorageResult
     copyResultPngPreservingRecord(const CaptureHistoryRecord&, const QString&,
                                   const std::function<bool()>&) const {
