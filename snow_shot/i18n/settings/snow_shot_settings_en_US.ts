@@ -2165,6 +2165,10 @@
             <translation>Automatically disable when a focused fullscreen window exists</translation>
         </message>
         <message>
+            <source>Automatically downscale exported screenshots based on the display scale factor. Enabling this option will blur the image, so use it with caution</source>
+            <translation>Automatically downscale exported screenshots based on the display scale factor. Enabling this option will blur the image, so use it with caution</translation>
+        </message>
+        <message>
             <source>Automatically select newly created elements</source>
             <translation>Automatically select newly created elements</translation>
         </message>
@@ -3091,10 +3095,6 @@
         <message>
             <source>Download automatically</source>
             <translation>Download automatically</translation>
-        </message>
-        <message>
-            <source>Downscale copied and saved screenshots. Auto preserves selections spanning displays with different scaling factors</source>
-            <translation>Downscale copied and saved screenshots. Auto preserves selections spanning displays with different scaling factors</translation>
         </message>
         <message>
             <source>Drag annotation tools to reorder them or stack them in the same toolbar position</source>

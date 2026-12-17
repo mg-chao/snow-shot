@@ -2165,6 +2165,10 @@
             <translation>Автоматически отключать при наличии активного полноэкранного окна</translation>
         </message>
         <message>
+            <source>Automatically downscale exported screenshots based on the display scale factor. Enabling this option will blur the image, so use it with caution</source>
+            <translation>Автоматически уменьшать экспортируемые скриншоты с учётом масштаба экрана. При включении изображение станет размытым, поэтому используйте эту настройку с осторожностью</translation>
+        </message>
+        <message>
             <source>Automatically select newly created elements</source>
             <translation>Автоматически выбирать только что созданные элементы</translation>
         </message>
@@ -3091,10 +3095,6 @@
         <message>
             <source>Download automatically</source>
             <translation>Загружать автоматически</translation>
-        </message>
-        <message>
-            <source>Downscale copied and saved screenshots. Auto preserves selections spanning displays with different scaling factors</source>
-            <translation>Уменьшать копируемые и сохраняемые скриншоты. Режим «Авто» сохраняет области, охватывающие дисплеи с разным масштабом.</translation>
         </message>
         <message>
             <source>Drag annotation tools to reorder them or stack them in the same toolbar position</source>

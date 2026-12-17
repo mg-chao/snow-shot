@@ -38,6 +38,7 @@ struct Metadata {
     settings::TranslatableText suffix = {};
     // Optional inline help action for settings-row descriptions.
     settings::TranslatableText descriptionAction = {};
+    bool dangerAfterFirstSentence = false;
 };
 
 struct Options {
