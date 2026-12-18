@@ -435,6 +435,7 @@ class ScreenshotShortcutSettings final {
     [[nodiscard]] shortcuts::ShortcutBindingList copyColor() const;
     [[nodiscard]] shortcuts::ShortcutBindingList toggleCoordinateMode() const;
     [[nodiscard]] shortcuts::ShortcutBindingList toggleGuides() const;
+    [[nodiscard]] shortcuts::ShortcutBindingList toggleColorPicker() const;
 
     [[nodiscard]] shortcuts::ShortcutBindingList shortcuts(const QString& actionId) const;
     bool setShortcuts(const QString& actionId,

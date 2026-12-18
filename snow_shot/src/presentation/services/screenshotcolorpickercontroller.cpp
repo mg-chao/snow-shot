@@ -13,6 +13,8 @@
 #include <QClipboard>
 #include <QCursor>
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 
 namespace {
@@ -38,6 +40,9 @@ ScreenshotColorPickerController::ScreenshotColorPickerController(
 void ScreenshotColorPickerController::reset() {
     m_overlay = nullptr;
     m_suppressed = false;
+    m_sessionOverride.reset();
+    clearKeyboardNudge();
+    m_lastVisible = false;
 }
 
 void ScreenshotColorPickerController::hide() const {
@@ -60,7 +65,11 @@ void ScreenshotColorPickerController::setDisplayMode(ScreenshotColorPickerDispla
         return;
     }
     m_displayMode = mode;
-    if (m_displayMode == ScreenshotColorPickerDisplayMode::AlwaysHide) {
+    m_sessionOverride.reset();
+    clearKeyboardNudge();
+    m_lastVisible = false;
+    if (m_displayMode == ScreenshotColorPickerDisplayMode::AlwaysHide ||
+        m_displayMode == ScreenshotColorPickerDisplayMode::OnDemand) {
         hide();
     }
 }
@@ -69,12 +78,16 @@ void ScreenshotColorPickerController::updateForOverlay(
     ScreenshotOverlayWindow* overlay, const QPointF& localPosition,
     const ScreenshotColorPickerContext& context) {
     if (overlay == nullptr || !enabled(context)) {
+        clearKeyboardNudge();
         hide();
         return;
     }
 
     const QPointF virtualPosition =
         m_geometry.canvasPositionForOverlayLocalPoint(m_displaySession, overlay, localPosition);
+    if (!isKeyboardNudgeWarpEcho(virtualPosition)) {
+        clearKeyboardNudge();
+    }
     updateAtCanvasPoint(virtualPosition, context);
 }
 
@@ -110,8 +123,10 @@ void ScreenshotColorPickerController::updateAtPhysicalPoint(
     const auto patch = m_displaySession.cursorVisible ? screenshotDisplayCursor(*display)
                                                       : ScreenshotCursorPatch{};
     const auto imagePoint = screenshotCaptureImagePoint(m_geometry, *display, physicalPoint);
-    if (!visibleForPoint(m_geometry.canvasPositionForPhysicalPoint(*display, physicalPoint),
-                         context)) {
+    const bool visible = visibleForPoint(
+        m_geometry.canvasPositionForPhysicalPoint(*display, physicalPoint), context);
+    m_lastVisible = visible;
+    if (!visible) {
         // Keep color-copy commands current without moving the hidden native popup.
         m_overlayCoordinator.sampleColorPicker(display->image, display->image.rect(), imagePoint,
                                                patch);
@@ -173,6 +188,14 @@ void ScreenshotColorPickerController::updateAtCurrentCursor(
 
 void ScreenshotColorPickerController::updateForSelectionDrag(
     const QPointF& virtualPosition, const ScreenshotColorPickerContext& context) {
+    if (!isKeyboardNudgeWarpEcho(virtualPosition)) {
+        clearKeyboardNudge();
+    }
+    updateForSelectionDragInternal(virtualPosition, context);
+}
+
+void ScreenshotColorPickerController::updateForSelectionDragInternal(
+    const QPointF& virtualPosition, const ScreenshotColorPickerContext& context) {
     if (!enabled(context) || !context.dragging) {
         return;
     }
@@ -200,8 +223,15 @@ void ScreenshotColorPickerController::updateAfterCursorMove(
         return;
     }
 
+    m_keyboardNudgeActive = true;
+    m_keyboardNudgePhysicalPosition = physicalPosition;
+    m_keyboardNudgeCanvasPosition = canvasPositionForPhysicalPoint(physicalPosition);
+    if (m_displayMode == ScreenshotColorPickerDisplayMode::OnDemand &&
+        m_sessionOverride.has_value() && !*m_sessionOverride) {
+        m_sessionOverride.reset();
+    }
     if (context.dragging) {
-        updateForSelectionDrag(canvasPositionForPhysicalPoint(physicalPosition), context);
+        updateForSelectionDragInternal(*m_keyboardNudgeCanvasPosition, context);
     } else {
         updateAtPhysicalPoint(physicalPosition, context);
     }
@@ -229,6 +259,29 @@ bool ScreenshotColorPickerController::toggleCoordinateMode(
     return true;
 }
 
+bool ScreenshotColorPickerController::toggleVisibility(
+    const ScreenshotColorPickerContext& context) {
+    if (!enabled(context)) {
+        return false;
+    }
+    const bool currentlyVisible =
+        m_sessionOverride.has_value()
+            ? *m_sessionOverride
+            : (m_displayMode == ScreenshotColorPickerDisplayMode::OnDemand ? m_keyboardNudgeActive
+                                                                           : m_lastVisible);
+    const bool nextVisible = !currentlyVisible;
+    clearKeyboardNudge();
+    if (m_displayMode == ScreenshotColorPickerDisplayMode::AlwaysHide && !nextVisible) {
+        m_sessionOverride.reset();
+    } else if (m_displayMode == ScreenshotColorPickerDisplayMode::OnDemand && !nextVisible) {
+        m_sessionOverride.reset();
+    } else {
+        m_sessionOverride = nextVisible;
+    }
+    updateAtCurrentCursor(context);
+    return true;
+}
+
 bool ScreenshotColorPickerController::cycleFormat(const ScreenshotColorPickerContext& context) {
     if (!enabled(context)) {
         return false;
@@ -240,6 +293,32 @@ bool ScreenshotColorPickerController::cycleFormat(const ScreenshotColorPickerCon
     }
     picker->cycleColorFormat();
     return true;
+}
+
+void ScreenshotColorPickerController::clearKeyboardNudge() {
+    m_keyboardNudgeActive = false;
+    m_keyboardNudgePhysicalPosition.reset();
+    m_keyboardNudgeCanvasPosition.reset();
+}
+
+bool ScreenshotColorPickerController::isKeyboardNudgeWarpEcho(const QPointF& canvasPoint) const {
+    if (!m_keyboardNudgeActive || !m_keyboardNudgeCanvasPosition.has_value()) {
+        return false;
+    }
+    if (m_keyboardNudgePhysicalPosition.has_value()) {
+        if (const auto currentPhysical = m_physicalCursor.position();
+            currentPhysical.has_value() && *currentPhysical != *m_keyboardNudgePhysicalPosition) {
+            return false;
+        }
+    }
+    const auto* display = m_geometry.displayForCanvasPoint(m_displaySession, canvasPoint);
+    const qreal scale =
+        display != nullptr
+            ? std::max({qreal{1.0}, display->backingScale, display->logicalToPhysicalScale})
+            : 1.0;
+    const qreal tolerance = scale > 1.0 ? scale : 0.5;
+    const QPointF delta = canvasPoint - *m_keyboardNudgeCanvasPosition;
+    return std::abs(delta.x()) <= tolerance && std::abs(delta.y()) <= tolerance;
 }
 
 bool ScreenshotColorPickerController::enabled(const ScreenshotColorPickerContext& context) const {
@@ -284,5 +363,7 @@ bool ScreenshotColorPickerController::visibleForPoint(
                            context.dragging,
                            hasSelection,
                            hasSelection && QRectF(toleratedSelection).contains(canvasPoint),
+                           m_sessionOverride,
+                           m_keyboardNudgeActive,
                        });
 }

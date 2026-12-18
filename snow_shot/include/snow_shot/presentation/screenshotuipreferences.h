@@ -9,11 +9,13 @@
 #include <QtGlobal>
 
 #include <algorithm>
+#include <optional>
 
 enum class ScreenshotColorPickerDisplayMode {
     HideOutsideSelection,
     AlwaysShow,
     AlwaysHide,
+    OnDemand,
 };
 
 struct ScreenshotUiPreferences {
@@ -91,6 +93,9 @@ screenshotColorPickerDisplayModeFromString(const QString& value) {
     if (value == QStringLiteral("always_hide")) {
         return ScreenshotColorPickerDisplayMode::AlwaysHide;
     }
+    if (value == QStringLiteral("on_demand")) {
+        return ScreenshotColorPickerDisplayMode::OnDemand;
+    }
     return ScreenshotColorPickerDisplayMode::HideOutsideSelection;
 }
 
@@ -100,13 +105,21 @@ struct ScreenshotColorPickerVisibilityState {
     bool dragging = false;
     bool hasSelection = false;
     bool pointInsideSelection = false;
+    std::optional<bool> sessionOverride = std::nullopt;
+    bool keyboardNudgeActive = false;
 };
 
 [[nodiscard]] inline bool
 screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode mode,
                              const ScreenshotColorPickerVisibilityState& state) {
+    if (state.sessionOverride.has_value()) {
+        return *state.sessionOverride;
+    }
     if (mode == ScreenshotColorPickerDisplayMode::AlwaysHide) {
         return false;
+    }
+    if (mode == ScreenshotColorPickerDisplayMode::OnDemand) {
+        return state.keyboardNudgeActive;
     }
     if (state.manualSelecting && state.dragging) {
         return true;

@@ -70,9 +70,14 @@ class ScreenshotColorPickerController final {
     [[nodiscard]] bool copyColorToClipboard(const ScreenshotColorPickerContext& context);
     [[nodiscard]] bool cycleFormat(const ScreenshotColorPickerContext& context);
     [[nodiscard]] bool toggleCoordinateMode(const ScreenshotColorPickerContext& context);
+    [[nodiscard]] bool toggleVisibility(const ScreenshotColorPickerContext& context);
     [[nodiscard]] bool enabled(const ScreenshotColorPickerContext& context) const;
 
   private:
+    void clearKeyboardNudge();
+    [[nodiscard]] bool isKeyboardNudgeWarpEcho(const QPointF& canvasPoint) const;
+    void updateForSelectionDragInternal(const QPointF& virtualPosition,
+                                        const ScreenshotColorPickerContext& context);
     void updateAtCanvasPoint(const QPointF& point, const ScreenshotColorPickerContext& context,
                              std::optional<QPoint> cursorLogicalPosition = std::nullopt);
     [[nodiscard]] const CapturedDisplayModel* displayForPhysicalPoint(const QPointF& point) const;
@@ -90,6 +95,11 @@ class ScreenshotColorPickerController final {
     bool m_suppressed = false;
     ScreenshotColorPickerDisplayMode m_displayMode =
         ScreenshotColorPickerDisplayMode::HideOutsideSelection;
+    std::optional<bool> m_sessionOverride;
+    bool m_keyboardNudgeActive = false;
+    std::optional<QPoint> m_keyboardNudgePhysicalPosition;
+    std::optional<QPointF> m_keyboardNudgeCanvasPosition;
+    bool m_lastVisible = false;
 };
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTCOLORPICKERCONTROLLER_H

@@ -717,7 +717,7 @@ constexpr ConfigurationIntegerRange kSchemaRange13{0, 72, 1};
 constexpr SchemaString kSchemaStrings107[] = {u"physical_pixels", u"logical_pixels"};
 constexpr SchemaAllowedValues kSchemaAllowed39 = {kSchemaStrings107, std::size(kSchemaStrings107)};
 constexpr SchemaString kSchemaStrings108[] = {u"hide_outside_selection", u"always_show",
-                                              u"always_hide"};
+                                              u"always_hide", u"on_demand"};
 constexpr SchemaAllowedValues kSchemaAllowed40 = {kSchemaStrings108, std::size(kSchemaStrings108)};
 constexpr SchemaString kSchemaStrings109[] = {u"global", u"relative"};
 constexpr SchemaAllowedValues kSchemaAllowed41 = {kSchemaStrings109, std::size(kSchemaStrings109)};
@@ -1472,6 +1472,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"screenshot_shortcuts/toggle_coordinate_mode", stringsDefault(kSchemaStrings63),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screenshot_shortcuts/toggle_guides", stringsDefault(kSchemaStrings64),
+     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
+    {u"screenshot_shortcuts/toggle_color_picker", emptyArrayDefault(),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screenshot_shortcuts/copy_color", stringsDefault(kSchemaStrings65),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},

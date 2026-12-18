@@ -147,6 +147,7 @@ const QStringList& screenshotShortcutActionIds() {
             QStringLiteral("copy_color"),
             QStringLiteral("toggle_coordinate_mode"),
             QStringLiteral("toggle_guides"),
+            QStringLiteral("toggle_color_picker"),
             QStringLiteral("table_recognition"),
             QStringLiteral("qr_code_recognition"),
             QStringLiteral("video_recording"),
@@ -1746,6 +1747,10 @@ shortcuts::ShortcutBindingList ScreenshotShortcutSettings::toggleCoordinateMode(
 
 shortcuts::ShortcutBindingList ScreenshotShortcutSettings::toggleGuides() const {
     return shortcuts(QStringLiteral("toggle_guides"));
+}
+
+shortcuts::ShortcutBindingList ScreenshotShortcutSettings::toggleColorPicker() const {
+    return shortcuts(QStringLiteral("toggle_color_picker"));
 }
 
 shortcuts::ShortcutBindingList ScreenshotShortcutSettings::copyColor() const {

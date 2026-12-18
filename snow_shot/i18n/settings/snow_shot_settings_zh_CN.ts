@@ -5241,6 +5241,10 @@
             <translation>显示主窗口</translation>
         </message>
         <message>
+            <source>Show on demand</source>
+            <translation>按需显示</translation>
+        </message>
+        <message>
             <source>Show original image preview</source>
             <translation>显示原图预览</translation>
         </message>
@@ -5643,6 +5647,10 @@
         <message>
             <source>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</source>
             <translation>切换全屏时自动禁用所选输入功能。启用自动禁用后，此快捷键仍然有效</translation>
+        </message>
+        <message>
+            <source>Toggle color picker</source>
+            <translation>切换颜色拾取器</translation>
         </message>
         <message>
             <source>Toggle cursor visibility</source>

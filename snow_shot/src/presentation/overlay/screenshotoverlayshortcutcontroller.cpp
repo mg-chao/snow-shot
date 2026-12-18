@@ -306,6 +306,7 @@ struct ScreenshotOverlayShortcutController::Impl {
             QStringLiteral("copy_color"),
             QStringLiteral("toggle_coordinate_mode"),
             QStringLiteral("toggle_guides"),
+            QStringLiteral("toggle_color_picker"),
             QStringLiteral("table_recognition"),
             QStringLiteral("qr_code_recognition"),
             QStringLiteral("video_recording"),
@@ -403,7 +404,8 @@ struct ScreenshotOverlayShortcutController::Impl {
                            actions.recaptureAvailable();
                 }
                 if (actionId == QStringLiteral("copy_color") ||
-                    actionId == QStringLiteral("toggle_coordinate_mode")) {
+                    actionId == QStringLiteral("toggle_coordinate_mode") ||
+                    actionId == QStringLiteral("toggle_color_picker")) {
                     return interaction.moveToolActive() && actions.localShortcutInputAllowed();
                 }
                 if (actionId.startsWith(QStringLiteral("move_cursor_"))) {
@@ -471,6 +473,9 @@ struct ScreenshotOverlayShortcutController::Impl {
                 }
                 if (actionId == QStringLiteral("toggle_guides")) {
                     return actions.toggleGuidesForCurrentSession();
+                }
+                if (actionId == QStringLiteral("toggle_color_picker")) {
+                    return actions.toggleColorPickerVisibility();
                 }
                 if (actionId == QStringLiteral("copy_color")) {
                     if (!actions.copyColorPickerColorToClipboard()) {

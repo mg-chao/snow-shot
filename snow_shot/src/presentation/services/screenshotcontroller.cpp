@@ -2628,6 +2628,14 @@ void ScreenshotController::Impl::createOverlayInputPipeline() {
     actions.recognitionCopyInputAllowed = [localShortcutInputAllowed](const QKeyEvent& event) {
         return localShortcutInputAllowed(&event);
     };
+    actions.toggleColorPickerVisibility = [this] {
+        if (m_presentationServices == nullptr || m_colorPickerController == nullptr) {
+            return false;
+        }
+        m_presentationServices->flushColorPickerPresentation();
+        return m_colorPickerController->toggleVisibility(
+            m_presentationServices->colorPickerContext());
+    };
     m_overlayInputHandler =
         std::make_unique<ScreenshotOverlayInputHandler>(ScreenshotOverlayInputHandlerContext{
             m_captureState,
