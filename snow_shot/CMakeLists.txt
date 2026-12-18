@@ -2331,7 +2331,7 @@ target_link_libraries(snow_shot PRIVATE
 )
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/SnowShotUpdates.cmake")
 if(WIN32)
-    target_link_libraries(snow_shot PRIVATE ole32 oleaut32 shell32 uuid)
+    target_link_libraries(snow_shot PRIVATE dwmapi ole32 oleaut32 shell32 uuid)
 endif()
 target_compile_definitions(snow_shot PRIVATE
     QT_MESSAGELOGCONTEXT
@@ -5297,6 +5297,9 @@ if(SNOW_SHOT_BUILD_TESTS)
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
     )
     target_link_libraries(snow-shot-scrolling-auto-scroll-tests PRIVATE Qt6::Core Qt6::Gui)
+    if(WIN32)
+        target_link_libraries(snow-shot-scrolling-auto-scroll-tests PRIVATE dwmapi)
+    endif()
     add_test(NAME snow-shot-scrolling-auto-scroll-tests
         COMMAND snow-shot-scrolling-auto-scroll-tests)
     target_include_directories(snow-shot-scrolling-capture-cadence-tests PRIVATE
