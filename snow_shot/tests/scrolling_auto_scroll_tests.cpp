@@ -8,6 +8,7 @@
 
 #if defined(Q_OS_WIN)
 #include <qt_windows.h>
+#include <dwmapi.h>
 #include <windowsx.h>
 #endif
 
@@ -24,6 +25,7 @@ void require(bool condition, const char* message) {
 
 #if defined(Q_OS_WIN)
 const QRect nativeSelection(-30000, -30000, 200, 200);
+enum class NativeOverlay { None, Transparent, Cloaked };
 
 LRESULT CALLBACK scrollTargetProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     static int steps = 0;
@@ -47,7 +49,7 @@ LRESULT CALLBACK scrollTargetProcedure(HWND window, UINT message, WPARAM wParam,
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
-int runNativeTarget(bool withTransparentOverlay, bool transparentTarget, bool layeredTarget) {
+int runNativeTarget(NativeOverlay overlayType, bool transparentTarget, bool layeredTarget) {
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW windowClass{};
     windowClass.lpfnWndProc = scrollTargetProcedure;
@@ -69,18 +71,32 @@ int runNativeTarget(bool withTransparentOverlay, bool transparentTarget, bool la
                                        0, 200, 200, window, nullptr, instance, nullptr);
     require(child != nullptr, "native scrollable child must be created");
     ShowWindow(window, SW_SHOWNOACTIVATE);
-    // Reproduce system overlays such as Shell Handwriting Canvas: visible and enabled,
-    // covering the target in Z order, but transparent to real mouse input.
     HWND overlay = nullptr;
-    if (withTransparentOverlay) {
-        overlay = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
-            windowClass.lpszClassName, L"", WS_POPUP, nativeSelection.x(), nativeSelection.y(),
-            nativeSelection.width(), nativeSelection.height(), nullptr, nullptr, instance, nullptr);
-        require(overlay != nullptr, "input-transparent overlay must be created");
-        require(SetLayeredWindowAttributes(overlay, 0, 1, LWA_ALPHA),
-                "input-transparent overlay must be layered");
+    if (overlayType != NativeOverlay::None) {
+        const DWORD overlayStyles =
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST |
+            (overlayType == NativeOverlay::Transparent ? WS_EX_LAYERED | WS_EX_TRANSPARENT : 0);
+        overlay = CreateWindowExW(overlayStyles, windowClass.lpszClassName, L"", WS_POPUP,
+                                  nativeSelection.x(), nativeSelection.y(), nativeSelection.width(),
+                                  nativeSelection.height(), nullptr, nullptr, instance, nullptr);
+        require(overlay != nullptr, "native overlay must be created");
+        if (overlayType == NativeOverlay::Transparent) {
+            // Reproduce input-transparent system overlays such as Shell Handwriting Canvas.
+            require(SetLayeredWindowAttributes(overlay, 0, 1, LWA_ALPHA),
+                    "input-transparent overlay must be layered");
+        }
         ShowWindow(overlay, SW_SHOWNOACTIVATE);
+        if (overlayType == NativeOverlay::Cloaked) {
+            // Hidden PowerToys Command Palette windows retain their visible window style.
+            const BOOL cloak = TRUE;
+            require(SUCCEEDED(DwmSetWindowAttribute(overlay, DWMWA_CLOAK, &cloak, sizeof(cloak))),
+                    "native overlay must support DWM cloaking");
+            DWORD cloaked = 0;
+            require(SUCCEEDED(
+                        DwmGetWindowAttribute(overlay, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+                        cloaked != 0 && IsWindowVisible(overlay),
+                    "cloaked overlay must retain its visible window style");
+        }
     }
     SetTimer(window, 1, 10000, nullptr);
     std::cout << "ready" << std::endl;
@@ -95,12 +111,14 @@ int runNativeTarget(bool withTransparentOverlay, bool transparentTarget, bool la
     return static_cast<int>(message.wParam);
 }
 
-void nativeWheelMessagesReachTheSelection(bool withTransparentOverlay, bool transparentTarget,
+void nativeWheelMessagesReachTheSelection(NativeOverlay overlayType, bool transparentTarget,
                                           bool layeredTarget) {
     QProcess target;
     QStringList arguments{QStringLiteral("--native-target")};
-    if (withTransparentOverlay)
+    if (overlayType == NativeOverlay::Transparent)
         arguments.append(QStringLiteral("--transparent-overlay"));
+    if (overlayType == NativeOverlay::Cloaked)
+        arguments.append(QStringLiteral("--cloaked-overlay"));
     if (transparentTarget)
         arguments.append(QStringLiteral("--transparent-target"));
     if (layeredTarget)
@@ -128,15 +146,20 @@ int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
 #if defined(Q_OS_WIN)
     if (application.arguments().contains(QStringLiteral("--native-target"))) {
+        NativeOverlay overlayType = NativeOverlay::None;
+        if (application.arguments().contains(QStringLiteral("--transparent-overlay")))
+            overlayType = NativeOverlay::Transparent;
+        if (application.arguments().contains(QStringLiteral("--cloaked-overlay")))
+            overlayType = NativeOverlay::Cloaked;
         return runNativeTarget(
-            application.arguments().contains(QStringLiteral("--transparent-overlay")),
-            application.arguments().contains(QStringLiteral("--transparent-target")),
+            overlayType, application.arguments().contains(QStringLiteral("--transparent-target")),
             application.arguments().contains(QStringLiteral("--layered-target")));
     }
-    for (const bool withOverlay : {false, true}) {
-        nativeWheelMessagesReachTheSelection(withOverlay, false, false);
-        nativeWheelMessagesReachTheSelection(withOverlay, true, false);
-        nativeWheelMessagesReachTheSelection(withOverlay, false, true);
+    for (const auto overlay :
+         {NativeOverlay::None, NativeOverlay::Transparent, NativeOverlay::Cloaked}) {
+        nativeWheelMessagesReachTheSelection(overlay, false, false);
+        nativeWheelMessagesReachTheSelection(overlay, true, false);
+        nativeWheelMessagesReachTheSelection(overlay, false, true);
     }
 #endif
     using snow_shot::capture_detail::scrollingStepDelta;

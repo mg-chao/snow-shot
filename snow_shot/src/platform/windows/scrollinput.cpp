@@ -2,6 +2,7 @@
 
 #if defined(Q_OS_WIN) || defined(_WIN32)
 #include <qt_windows.h>
+#include <dwmapi.h>
 #endif
 
 namespace snow_shot::platform::windows {
@@ -28,6 +29,12 @@ ScrollInputResult sendScrollingWheelStep(const QRect& physicalSelection, const Q
         if (processId != GetCurrentProcessId() && IsWindowVisible(window) &&
             IsWindowEnabled(window) && (styles & passThroughStyles) != passThroughStyles &&
             GetWindowRect(window, &bounds) && PtInRect(&bounds, screenPoint)) {
+            // DWM-cloaked windows can retain WS_VISIBLE and their last screen bounds.
+            DWORD cloaked = 0;
+            if (SUCCEEDED(
+                    DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+                cloaked != 0)
+                continue;
             target = window;
             break;
         }
