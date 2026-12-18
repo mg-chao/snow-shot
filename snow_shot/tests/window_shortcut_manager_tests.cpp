@@ -2044,6 +2044,136 @@ void cursorMovementHoldsStackAndBalanceInput() {
     }
 }
 
+void windowsNonLatinLayoutShortcutsMatchAndRelease() {
+#ifdef Q_OS_WIN
+    namespace domain = snow_shot::shortcuts;
+    // Russian ЙЦУКЕН Unicode codepoints for physical W/A/S/D/Z/C and OEM keys.
+    constexpr auto kCyrillicTse = static_cast<Qt::Key>(0x0426);
+    constexpr auto kCyrillicEf = static_cast<Qt::Key>(0x0424);
+    constexpr auto kCyrillicYeru = static_cast<Qt::Key>(0x042B);
+    constexpr auto kCyrillicVe = static_cast<Qt::Key>(0x0412);
+    constexpr auto kCyrillicYa = static_cast<Qt::Key>(0x042F);
+    constexpr auto kCyrillicEs = static_cast<Qt::Key>(0x0421);
+    constexpr auto kCyrillicKha = static_cast<Qt::Key>(0x0425);
+    constexpr auto kCyrillicHard = static_cast<Qt::Key>(0x042A);
+    constexpr auto kCyrillicBe = static_cast<Qt::Key>(0x0411);
+    constexpr auto kCyrillicYu = static_cast<Qt::Key>(0x042E);
+    constexpr auto kCyrillicYo = static_cast<Qt::Key>(0x0401);
+
+    // Single-letter and modified shortcuts on a Russian layout match via nativeVirtualKey.
+    const QKeyEvent cyrillicCtrlZ(QEvent::KeyPress, kCyrillicYa, Qt::ControlModifier, 0, 'Z', 0);
+    require(domain::shortcutMatchesEvent(domain::bindingFromPortableText(QStringLiteral("Ctrl+Z")),
+                                         cyrillicCtrlZ) &&
+                domain::commandKey(cyrillicCtrlZ) == Qt::Key_Z,
+            "Ctrl+Я on Windows must match Ctrl+Z via its virtual key");
+
+    const QKeyEvent cyrillicCtrlShiftS(QEvent::KeyPress, kCyrillicYeru,
+                                       Qt::ControlModifier | Qt::ShiftModifier, 0, 'S', 0);
+    const auto ctrlShiftS = domain::bindingFromPortableText(QStringLiteral("Ctrl+Shift+S"));
+    require(domain::shortcutMatchesEvent(ctrlShiftS, cyrillicCtrlShiftS),
+            "Ctrl+Shift+Ы on Windows must match Ctrl+Shift+S");
+
+    const QKeyEvent cyrillicAltW(QEvent::KeyPress, kCyrillicTse, Qt::AltModifier, 0, 'W', 0);
+    require(domain::shortcutMatchesEvent(domain::bindingFromPortableText(QStringLiteral("Alt+W")),
+                                         cyrillicAltW),
+            "Alt+Ц on Windows must match Alt+W");
+
+    // OEM punctuation mapped to Cyrillic letters must match the corresponding OEM shortcuts.
+    const struct {
+        QString portable;
+        Qt::Key cyrillicKey;
+        quint32 vk;
+    } oemCases[] = {
+        {.portable = QStringLiteral("["), .cyrillicKey = kCyrillicKha, .vk = 0xDB},
+        {.portable = QStringLiteral("]"), .cyrillicKey = kCyrillicHard, .vk = 0xDD},
+        {.portable = QStringLiteral(","), .cyrillicKey = kCyrillicBe, .vk = 0xBC},
+        {.portable = QStringLiteral("."), .cyrillicKey = kCyrillicYu, .vk = 0xBE},
+        {.portable = QStringLiteral("`"), .cyrillicKey = kCyrillicYo, .vk = 0xC0},
+    };
+    for (const auto& item : oemCases) {
+        const QKeyEvent press(QEvent::KeyPress, item.cyrillicKey, Qt::NoModifier, 0, item.vk, 0);
+        const auto expected = domain::bindingFromPortableText(item.portable);
+        require(domain::shortcutMatchesEvent(expected, press) &&
+                    domain::shortcutReleaseMatchesEvent(expected, press),
+                "non-Latin OEM keys on Windows must match and release their OEM shortcut");
+    }
+
+    // Explicit non-Latin user bindings remain supported without matching Latin keys.
+    const auto explicitCyrillic = domain::bindingFromPortableText(QStringLiteral("Ц"));
+    const QKeyEvent cyrillicW(QEvent::KeyPress, kCyrillicTse, Qt::NoModifier, 0, 'W', 0);
+    const QKeyEvent latinW(QEvent::KeyPress, Qt::Key_W, Qt::NoModifier, 0, 'W', 0);
+    require(domain::shortcutMatchesEvent(explicitCyrillic, cyrillicW) &&
+                !domain::shortcutMatchesEvent(explicitCyrillic, latinW),
+            "explicit Cyrillic bindings must match Cyrillic input without matching Latin W");
+
+    // Latin keyboard layouts (such as QWERTZ) keep their logical key identity.
+    const QKeyEvent qwertzCtrlY(QEvent::KeyPress, Qt::Key_Y, Qt::ControlModifier, 0, 'Z', 0);
+    require(domain::shortcutMatchesEvent(domain::bindingFromPortableText(QStringLiteral("Ctrl+Y")),
+                                         qwertzCtrlY) &&
+                !domain::shortcutMatchesEvent(
+                    domain::bindingFromPortableText(QStringLiteral("Ctrl+Z")), qwertzCtrlY),
+            "Latin layouts must not override an ASCII logical key with nativeVirtualKey");
+
+    // Synthetic unknown events without a virtual key must not match anything.
+    const QKeyEvent emptyUnknown(QEvent::KeyPress, Qt::Key_unknown, Qt::NoModifier);
+    require(!domain::shortcutMatchesEvent(domain::bindingFromPortableText(QStringLiteral("W")),
+                                          emptyUnknown),
+            "synthetic Key_unknown with zero nativeVirtualKey must not match");
+
+    // Standard editing shortcuts remain preserved for text editors on non-Latin layouts.
+    const QKeyEvent cyrillicCtrlC(QEvent::KeyPress, kCyrillicEs, Qt::ControlModifier, 0, 'C', 0);
+    const QKeyEvent cyrillicCtrlD(QEvent::KeyPress, kCyrillicVe, Qt::ControlModifier, 0, 'D', 0);
+    require(!WindowShortcutManager::shortcutPreservesTextEditing(cyrillicCtrlC) &&
+                !WindowShortcutManager::shortcutPreservesTextEditing(cyrillicCtrlZ) &&
+                WindowShortcutManager::shortcutPreservesTextEditing(cyrillicCtrlD),
+            "Ctrl+С and Ctrl+Я must stay reserved for text editing while Ctrl+В remains routable");
+
+    // Held WASD cursor movement works on Cyrillic layout and survives mid-hold layout switch.
+    QWidget window;
+    WindowShortcutManager manager;
+    manager.addScopeWindow(&window);
+    snow_shot::presentation::CursorMovementShortcuts movement;
+    QVector<QPoint> moves;
+    const struct {
+        Qt::Key key;
+        QPoint direction;
+    } wasd[] = {
+        {Qt::Key_W, QPoint(0, -1)},
+        {Qt::Key_A, QPoint(-1, 0)},
+        {Qt::Key_S, QPoint(0, 1)},
+        {Qt::Key_D, QPoint(1, 0)},
+    };
+    for (const auto& item : wasd) {
+        WindowShortcutManager::Binding cursor;
+        cursor.keyCombinations = {QKeyCombination(Qt::NoModifier, item.key)};
+        movement.configureBinding(cursor, item.direction, [&](const QPoint& direction) {
+            moves.push_back(direction);
+            return true;
+        });
+        require(manager.addBinding(&window, std::move(cursor)) != 0,
+                "WASD cursor movement binding must register");
+    }
+
+    const bool pressedUp =
+        sendNativeKey(&window, QEvent::KeyPress, kCyrillicTse, Qt::NoModifier, 'W');
+    const bool pressedLeft =
+        sendNativeKey(&window, QEvent::KeyPress, kCyrillicEf, Qt::NoModifier, 'A');
+    require(pressedUp && pressedLeft && moves == QVector<QPoint>{QPoint(0, -1), QPoint(-1, -1)},
+            "held Ц and Ф on Windows must drive W and A diagonal cursor movement");
+    // Release W after switching back to Latin layout and A while still Cyrillic.
+    require(sendNativeKey(&window, QEvent::KeyRelease, Qt::Key_W, Qt::NoModifier, 'W') &&
+                sendNativeKey(&window, QEvent::KeyPress, kCyrillicEf, Qt::NoModifier, 'A', true) &&
+                moves.size() == 3 && moves.constLast() == QPoint(-1, 0),
+            "releasing W on Latin layout must release a hold started with Ц");
+    require(sendNativeKey(&window, QEvent::KeyRelease, kCyrillicEf, Qt::NoModifier, 'A'),
+            "releasing Ф must release the remaining held cursor direction");
+    require(sendNativeKey(&window, QEvent::KeyPress, kCyrillicVe, Qt::NoModifier, 'D') &&
+                moves.size() == 4 && moves.constLast() == QPoint(1, 0),
+            "no stale held directions may remain after releasing Cyrillic movement keys");
+    sendNativeKey(&window, QEvent::KeyRelease, kCyrillicVe, Qt::NoModifier, 'D');
+#endif
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2083,6 +2213,7 @@ int main(int argc, char** argv) {
     heldBindingsReleaseByTriggerKey();
     heldModifierParsingAndAdditionalModifiersAreScoped();
     macPhysicalBindingsSurviveLogicalLayoutChanges();
+    windowsNonLatinLayoutShortcutsMatchAndRelease();
     inputSuspensionBlocksDispatchAndClearsHeldState();
     modalWindowsIsolateShortcutScopes();
     aBlockedScopeCannotBorrowAnUnblockedScope();
