@@ -784,6 +784,10 @@
             <translation>Зелёный</translation>
         </message>
         <message>
+            <source>Grid</source>
+            <translation>Сетка</translation>
+        </message>
+        <message>
             <source>Horizontal</source>
             <translation>По горизонтали</translation>
         </message>
@@ -828,6 +832,18 @@
             <translation>Направление макета</translation>
         </message>
         <message>
+            <source>Layout style</source>
+            <translation>Стиль макета</translation>
+        </message>
+        <message>
+            <source>Layout type</source>
+            <translation>Тип макета</translation>
+        </message>
+        <message>
+            <source>Masonry</source>
+            <translation>Кладка</translation>
+        </message>
+        <message>
             <source>Original size</source>
             <translation>Исходный размер</translation>
         </message>
@@ -856,6 +872,10 @@
             <translation>Проценты</translation>
         </message>
         <message>
+            <source>Percentage of the column width</source>
+            <translation>Процент от ширины столбца</translation>
+        </message>
+        <message>
             <source>Percentage of the first image’s original height after rotation</source>
             <translation>Процент от исходной высоты первого изображения после поворота</translation>
         </message>
@@ -864,8 +884,8 @@
             <translation>Процент от наибольшей исходной высоты изображений после поворота</translation>
         </message>
         <message>
-            <source>Percentage of the grid cell width</source>
-            <translation>Процент ширины ячейки сетки</translation>
+            <source>Percentage of the row height</source>
+            <translation>Процент от высоты строки</translation>
         </message>
         <message>
             <source>Percentage of the tallest image after sizing</source>

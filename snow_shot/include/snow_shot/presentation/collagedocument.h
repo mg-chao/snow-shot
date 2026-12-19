@@ -13,7 +13,6 @@
 #include <QRectF>
 #include <QSizeF>
 #include <QString>
-#include <QStringList>
 #include <QTransform>
 #include <QVector>
 
@@ -23,9 +22,11 @@
 
 namespace snow_shot::presentation {
 
-enum class ImageStitchingDirection { Vertical, Horizontal, Free, Custom };
-[[nodiscard]] QString imageStitchingDirectionKey(ImageStitchingDirection direction);
-[[nodiscard]] ImageStitchingDirection imageStitchingDirectionFromKey(QStringView key);
+enum class ImageStitchingLayoutType { Vertical, Horizontal, Free, Custom };
+[[nodiscard]] QString imageStitchingLayoutTypeKey(ImageStitchingLayoutType layoutType);
+[[nodiscard]] ImageStitchingLayoutType imageStitchingLayoutTypeFromKey(QStringView key);
+enum class ImageStitchingLayoutStyle { Grid, Masonry };
+enum class ImageStitchingLayoutDirection { Vertical, Horizontal };
 enum class ImageStitchingSizing { Original, Uniform };
 enum class ImageStitchingOutputType { StaticImage, PdfDocument };
 enum class ImageStitchingPdfPaperSize { A3, A4, A5, B5, Letter, Legal, Custom, ImageSize };
@@ -86,15 +87,36 @@ validateImageStitchingPdfSettings(const ImageStitchingPdfSettings& settings);
 calculateImageStitchingPdfPageLayout(QSize transformedPixels,
                                      const ImageStitchingPdfSettings& settings);
 
+struct ImageStitchingCustomLayout final {
+    ImageStitchingLayoutStyle style = ImageStitchingLayoutStyle::Grid;
+    ImageStitchingLayoutDirection direction = ImageStitchingLayoutDirection::Vertical;
+    // Unset displays 1 while waiting for the first nonempty import batch.
+    std::optional<int> count;
+
+    friend bool operator==(const ImageStitchingCustomLayout&,
+                           const ImageStitchingCustomLayout&) = default;
+};
+
 struct ImageStitchingSettings final {
-    ImageStitchingDirection direction = ImageStitchingDirection::Vertical;
+    ImageStitchingLayoutType layoutType = ImageStitchingLayoutType::Vertical;
     ImageStitchingSizing sizing = ImageStitchingSizing::Uniform;
     int border = 0;
     int spacing = 0;
     QColor background = Qt::white;
-    int rows = 1;
-    int columns = 1;
-    bool customGridInitialized = false;
+    ImageStitchingCustomLayout custom;
+
+    [[nodiscard]] bool isMasonry() const {
+        return layoutType == ImageStitchingLayoutType::Custom &&
+               custom.style == ImageStitchingLayoutStyle::Masonry;
+    }
+    [[nodiscard]] bool usesColumnWidth() const {
+        return layoutType == ImageStitchingLayoutType::Vertical ||
+               (layoutType == ImageStitchingLayoutType::Custom &&
+                custom.direction == ImageStitchingLayoutDirection::Vertical);
+    }
+    [[nodiscard]] bool usesFirstImageSize() const {
+        return isMasonry() || sizing == ImageStitchingSizing::Uniform;
+    }
 
     friend bool operator==(const ImageStitchingSettings&, const ImageStitchingSettings&) = default;
 };
@@ -220,6 +242,11 @@ class ImageStitchingDocument final : public QObject {
     [[nodiscard]] ImageStitchingLayout layout() const;
     [[nodiscard]] QString lastError() const;
 
+    // The import queue can append several images for one request. Delay the default
+    // Custom count until all accepted images are known, even if Custom is selected mid-batch.
+    [[nodiscard]] bool importInProgress() const;
+    void beginImportBatch();
+    void endImportBatch(bool cancelled = false);
     quint64 append(QImage image, QString label, QImage preview = {});
     bool replace(quint64 id, QImage image, QString label, QImage preview = {});
     bool remove(quint64 id);
@@ -242,7 +269,7 @@ class ImageStitchingDocument final : public QObject {
     void selectionChanged();
     void pdfPlacementChanged(quint64 id);
     void staticPlacementChanged(quint64 id);
-    void customGridAdjusted(const QStringList& fields);
+    void customCountInitialized();
 
   private:
     struct Impl;

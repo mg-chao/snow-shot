@@ -891,7 +891,11 @@ constexpr SchemaString kSchemaStrings130[] = {u"system", u"snow_shot"};
 constexpr SchemaAllowedValues kSchemaAllowed61 = {kSchemaStrings130, std::size(kSchemaStrings130)};
 constexpr SchemaString kSchemaStrings131[] = {u"vertical", u"horizontal", u"free", u"custom"};
 constexpr SchemaAllowedValues kSchemaAllowed62 = {kSchemaStrings131, std::size(kSchemaStrings131)};
-constexpr ConfigurationIntegerRange kSchemaRange22{1, std::numeric_limits<int>::max(), 1};
+constexpr SchemaString kCollageStyles[] = {u"grid", u"masonry"};
+constexpr SchemaAllowedValues kCollageStyleValues{kCollageStyles, std::size(kCollageStyles)};
+constexpr SchemaString kCollageDirections[] = {u"vertical", u"horizontal"};
+constexpr SchemaAllowedValues kCollageDirectionValues{kCollageDirections,
+                                                      std::size(kCollageDirections)};
 constexpr SchemaString kSchemaStrings132[] = {u"original", u"uniform"};
 constexpr SchemaAllowedValues kSchemaAllowed63 = {kSchemaStrings132, std::size(kSchemaStrings132)};
 constexpr ConfigurationIntegerRange kSchemaRange23{0, std::numeric_limits<int>::max(), 1};
@@ -1870,9 +1874,12 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"screenshot/save_path_shortcuts", emptyArrayDefault(), ConfigurationValueKind::Structured},
     {u"collage/direction", stringDefault(u"vertical"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed62},
-    {u"collage/rows", integerDefault(1), ConfigurationValueKind::Integer, &kSchemaRange22},
-    {u"collage/columns", integerDefault(1), ConfigurationValueKind::Integer, &kSchemaRange22},
-    {u"collage/custom_grid_initialized", booleanDefault(false), ConfigurationValueKind::Boolean},
+    {u"collage/custom_style", stringDefault(u"grid"), ConfigurationValueKind::String, nullptr,
+     &kCollageStyleValues},
+    {u"collage/custom_direction", stringDefault(u"vertical"), ConfigurationValueKind::String,
+     nullptr, &kCollageDirectionValues},
+    // Zero represents a pending first import. The editor only accepts positive counts.
+    {u"collage/custom_count", integerDefault(0), ConfigurationValueKind::Integer, &kSchemaRange23},
     {u"collage/sizing_mode", stringDefault(u"uniform"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed63},
     {u"collage/border_px", integerDefault(0), ConfigurationValueKind::Integer, &kSchemaRange23},

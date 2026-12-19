@@ -39,7 +39,7 @@ QJsonObject measure(int count, QSize size, bool transformed, int batch, bool lay
     auto settings = document.settings();
     settings.sizing = ImageStitchingSizing::Original;
     if (layered) {
-        settings.direction = ImageStitchingDirection::Free;
+        settings.layoutType = ImageStitchingLayoutType::Free;
         settings.background = Qt::transparent;
     }
     document.setSettings(settings);
