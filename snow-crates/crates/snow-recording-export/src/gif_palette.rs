@@ -1,7 +1,7 @@
 //! Bounded GIF quantization of changed RGB pixels, without dithering. Unchanged
 //! source pixels retain their previously displayed colors across palette changes.
 
-use ffmpeg_next as ffmpeg;
+use crate::ffmpeg_util::CpuVideoFrame;
 use std::ops::Range;
 
 const BINS: usize = 32 * 32 * 32;
@@ -18,6 +18,42 @@ impl Bin {
     fn color(self) -> [u8; 3] {
         self.sum
             .map(|sum| ((sum + self.count / 2) / self.count) as u8)
+    }
+}
+
+struct PaletteSample {
+    key: u16,
+    count: u32,
+    color: [u8; 3],
+}
+
+struct ColorBox {
+    bins: Vec<PaletteSample>,
+    count: u64,
+    axis: usize,
+    score: u64,
+}
+
+impl ColorBox {
+    fn new(bins: Vec<PaletteSample>) -> Self {
+        let mut low = [255u8; 3];
+        let mut high = [0u8; 3];
+        let mut count = 0;
+        for bin in &bins {
+            let color = bin.color;
+            count += u64::from(bin.count);
+            for c in 0..3 {
+                low[c] = low[c].min(color[c]);
+                high[c] = high[c].max(color[c]);
+            }
+        }
+        let axis = (0..3).max_by_key(|&c| high[c] - low[c]).unwrap();
+        Self {
+            bins,
+            count,
+            axis,
+            score: count * u64::from(high[axis] - low[axis]).pow(2),
+        }
     }
 }
 
@@ -66,74 +102,69 @@ impl GifPalette {
     }
 
     fn nearest(&self, rgb: [u8; 3]) -> (usize, u32) {
-        self.colors
+        // A squared RGB distance fits in 18 bits. Appending the 8-bit index
+        // preserves first-match ties and lets LLVM reduce a single minimum.
+        let best = self
+            .colors
             .iter()
             .enumerate()
-            .map(|(index, color)| (index, distance(rgb, *color)))
-            .min_by_key(|&(_, error)| error)
-            .expect("initialized GIF palette")
+            .map(|(index, color)| distance(rgb, *color) << 8 | index as u32)
+            .min()
+            .expect("initialized GIF palette");
+        ((best & 255) as usize, best >> 8)
     }
 
     fn rebuild(&mut self, darkest: [u8; 3], lightest: [u8; 3]) {
         let mut endpoints = vec![darkest, lightest];
         endpoints.sort_unstable();
         endpoints.dedup();
-        let mut boxes = vec![
+        // Only the children of the chosen box acquire new extents. Keep the
+        // original box order for deterministic ties and palette assignment.
+        let mut boxes = vec![ColorBox::new(
+            // There are 32³ keys and at most 65535² pixels in a GIF canvas.
             self.histogram
                 .iter()
-                .copied()
-                .filter(|bin| bin.count != 0)
-                .collect::<Vec<_>>(),
-        ];
+                .enumerate()
+                .filter(|(_, bin)| bin.count != 0)
+                .map(|(key, bin)| PaletteSample {
+                    key: key as u16,
+                    count: bin.count as u32,
+                    color: bin.color(),
+                })
+                .collect(),
+        )];
         while boxes.len() < self.max_colors - endpoints.len() {
-            // Split the box with the largest population-weighted color range.
-            let choice = boxes
+            let Some((index, chosen)) = boxes
                 .iter()
                 .enumerate()
-                .filter(|(_, bins)| bins.len() > 1)
-                .map(|(index, bins)| {
-                    let mut low = [255u8; 3];
-                    let mut high = [0u8; 3];
-                    let mut count = 0u64;
-                    for bin in bins {
-                        let color = bin.color();
-                        count += bin.count;
-                        for c in 0..3 {
-                            low[c] = low[c].min(color[c]);
-                            high[c] = high[c].max(color[c]);
-                        }
-                    }
-                    let axis = (0..3).max_by_key(|&c| high[c] - low[c]).unwrap();
-                    (
-                        index,
-                        axis,
-                        count * u64::from(high[axis] - low[axis]).pow(2),
-                    )
-                })
-                .max_by_key(|&(_, _, score)| score);
-            let Some((index, axis, _)) = choice else {
+                .filter(|(_, group)| group.bins.len() > 1)
+                .max_by_key(|(_, group)| group.score)
+            else {
                 break;
             };
-            let bins = &mut boxes[index];
-            bins.sort_unstable_by_key(|bin| bin.color()[axis]);
-            let half = bins.iter().map(|bin| bin.count).sum::<u64>().div_ceil(2);
+            let axis = chosen.axis;
+            let half = chosen.count.div_ceil(2);
+            let bins = &mut boxes[index].bins;
+            bins.sort_unstable_by_key(|bin| bin.color[axis]);
             let mut count = 0;
             let split = bins
                 .iter()
                 .position(|bin| {
-                    count += bin.count;
+                    count += u64::from(bin.count);
                     count >= half
                 })
                 .unwrap()
                 + 1;
             let tail = bins.split_off(split.min(bins.len() - 1));
-            boxes.push(tail);
+            boxes[index] = ColorBox::new(std::mem::take(bins));
+            boxes.push(ColorBox::new(tail));
         }
         self.colors = boxes
             .iter()
-            .map(|bins| {
+            .map(|group| {
                 let mut combined = Bin::default();
-                for bin in bins {
+                for sample in &group.bins {
+                    let bin = &self.histogram[usize::from(sample.key)];
                     combined.count += bin.count;
                     for c in 0..3 {
                         combined.sum[c] += bin.sum[c];
@@ -152,34 +183,31 @@ impl GifPalette {
 
     pub(crate) fn convert(
         &mut self,
-        rgb: &ffmpeg::frame::Video,
-        output: &mut ffmpeg::frame::Video,
+        rgb: &CpuVideoFrame<'_>,
+        output: &mut Vec<u8>,
         previous: &[u8],
     ) -> Option<(Range<usize>, Range<usize>)> {
-        assert_eq!(rgb.format(), ffmpeg::format::Pixel::RGB24);
-        assert_eq!(output.format(), ffmpeg::format::Pixel::PAL8);
-        assert_eq!(
-            (rgb.width(), rgb.height()),
-            (output.width(), output.height())
-        );
         self.histogram.resize(BINS, Bin::default());
         self.histogram.fill(Bin::default());
         self.lookup.resize(BINS, u16::MAX);
-        let width = rgb.width() as usize;
-        let height = rgb.height() as usize;
+        let (width, height) = rgb.dimensions();
         assert!(previous.is_empty() || previous.len() == width * height * 3);
         let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
         let mut changed = 0u64;
         let mut darkest = (luma([255; 3]), [255; 3]);
         let mut lightest = (0, [0; 3]);
-        for (y, row) in rgb.data(0).chunks(rgb.stride(0)).take(height).enumerate() {
-            let row = &row[..width * 3];
+        for y in 0..height {
+            let row = rgb.row(0, y);
             let prior = previous.get(y * width * 3..(y + 1) * width * 3);
             if prior == Some(row) {
                 continue;
             }
-            for (x, pixel) in row.chunks_exact(3).enumerate() {
+            let span = prior.map_or(0..width, |prev| {
+                crate::animation::changed_span::<3>(row, prev)
+            });
+            for x in span {
                 let at = x * 3;
+                let pixel = &row[at..at + 3];
                 if prior.is_some_and(|prior| pixel == &prior[at..at + 3]) {
                     continue;
                 }
@@ -205,63 +233,58 @@ impl GifPalette {
         }
         // Retain a palette below eight RGB levels RMS, but refresh even for a
         // small newly introduced UI color if any occupied bin is badly represented.
-        let mut error = 0u64;
-        let mut worst = 0;
-        if !self.colors.is_empty() {
-            for bin in self.histogram.iter().filter(|bin| bin.count != 0) {
-                let (_, distance) = self.nearest(bin.color());
-                error += u64::from(distance) * bin.count;
-                worst = worst.max(distance);
-            }
-        }
-        // Average error can hide a small new dark stroke or bright highlight.
-        // A retained palette must still cover the source's contrast range.
         let range_expanded =
             darkest.0 < luma(self.endpoints[0].0) || lightest.0 > luma(self.endpoints[1].0);
+        // Error is monotonic. Stop testing the old palette as soon as either
+        // limit fails, including when a single stroke extends contrast.
+        let mut error = 0u64;
         if changed != 0
             && (self.colors.is_empty()
                 || range_expanded
-                || error > changed * 3 * PALETTE_RMS_LIMIT.pow(2)
-                || worst > 3 * BIN_RMS_LIMIT.pow(2))
+                || self
+                    .histogram
+                    .iter()
+                    .filter(|bin| bin.count != 0)
+                    .any(|bin| {
+                        let (_, distance) = self.nearest(bin.color());
+                        error += u64::from(distance) * bin.count;
+                        distance > 3 * BIN_RMS_LIMIT.pow(2)
+                            || error > changed * 3 * PALETTE_RMS_LIMIT.pow(2)
+                    }))
         {
             self.rebuild(darkest.1, lightest.1);
         }
 
-        let mut palette = [0xff00_0000u32; 256];
-        for (entry, color) in palette.iter_mut().zip(&self.colors) {
-            *entry |=
-                (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2]);
+        // Write only the GIF update, with the compact transparent index.
+        // Repeated observations still need a transparent 1x1 frame for timing.
+        let transparent = self.colors.len() as u8;
+        if changed == 0 {
+            output.clear();
+            output.push(transparent);
+            return None;
         }
-        palette[255] = 0; // Unchanged pixels; remapped to a compact index by GifEncoder.
-        // SAFETY: av_frame_get_buffer allocates AVPALETTE_SIZE bytes in PAL8
-        // data[1], even though its linesize is zero. The caller made it writable.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                palette.as_ptr().cast::<u8>(),
-                (*output.as_mut_ptr()).data[1],
-                1024,
-            );
-        }
-        let stride = output.stride(0);
-        for y in 0..height {
-            let row = &rgb.data(0)[y * rgb.stride(0)..][..width * 3];
-            let dst = &mut output.data_mut(0)[y * stride..][..width];
+        let stride = right - left;
+        output.resize(stride * (bottom - top), transparent);
+        for y in top..bottom {
+            let row = rgb.row(0, y);
+            let dst = &mut output[(y - top) * stride..][..stride];
             let prior = previous.get(y * width * 3..(y + 1) * width * 3);
             if prior == Some(row) {
-                dst.fill(255);
+                dst.fill(transparent);
                 continue;
             }
-            for (x, pixel) in row.chunks_exact(3).enumerate() {
+            for x in left..right {
                 let at = x * 3;
+                let pixel = &row[at..at + 3];
                 if prior.is_some_and(|prior| pixel == &prior[at..at + 3]) {
-                    dst[x] = 255;
+                    dst[x - left] = transparent;
                     continue;
                 }
                 let color = [pixel[0], pixel[1], pixel[2]];
-                dst[x] = self.index(color);
+                dst[x - left] = self.index(color);
             }
         }
-        (changed != 0).then_some((left..right, top..bottom))
+        Some((left..right, top..bottom))
     }
 
     fn index(&mut self, color: [u8; 3]) -> u8 {
@@ -288,34 +311,71 @@ impl GifPalette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ffmpeg_next as ffmpeg;
+
+    fn rows(frame: &ffmpeg::frame::Video) -> CpuVideoFrame<'_> {
+        crate::ffmpeg_util::validate_cpu_video_frame(frame).unwrap()
+    }
+
+    #[test]
+    fn gif_palette_respects_inverted_stride_and_partial_blocks() {
+        crate::ffmpeg_util::ensure_ffmpeg_initialized().unwrap();
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 103, 3);
+        let stride = frame.stride(0);
+        frame.data_mut(0).fill(0);
+        frame.data_mut(0)[102 * 3..][..3].fill(255);
+        // SAFETY: start at the last allocated row and keep all visible rows
+        // inside the original reference-counted frame.
+        unsafe {
+            let raw = &mut *frame.as_mut_ptr();
+            raw.data[0] = raw.data[0].add(2 * stride);
+            raw.linesize[0] *= -1;
+        }
+        let mut palette = GifPalette::new(100);
+        let mut indices = Vec::new();
+        assert_eq!(
+            palette.convert(&rows(&frame), &mut indices, &[0; 103 * 3 * 3]),
+            Some((102..103, 2..3))
+        );
+        assert_eq!(indices.len(), 1);
+        assert_eq!(palette.colors[indices[0] as usize], [255; 3]);
+    }
+
+    #[test]
+    fn gif_nearest_color_keeps_the_first_match_on_ties() {
+        let mut palette = GifPalette::new(100);
+        palette.colors = vec![[0; 3], [2; 3], [254; 3]];
+        assert_eq!(palette.nearest([1; 3]), (0, 3));
+        assert_eq!(palette.nearest([255; 3]), (2, 3));
+    }
 
     #[test]
     fn gif_palette_bounds_track_visible_changes_on_padded_rows() {
         crate::ffmpeg_util::ensure_ffmpeg_initialized().unwrap();
         let (width, height) = (17, 9);
         let mut rgb = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, width, height);
-        let mut indexed = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::PAL8, width, height);
+        let mut indexed = Vec::new();
         let mut palette = GifPalette::new(80);
         rgb.data_mut(0).fill(128);
         assert_eq!(
-            palette.convert(&rgb, &mut indexed, &[]),
+            palette.convert(&rows(&rgb), &mut indexed, &[]),
             Some((0..17, 0..9))
         );
         let mut previous = vec![128; 17 * 9 * 3];
-        assert_eq!(palette.convert(&rgb, &mut indexed, &previous), None);
+        assert_eq!(palette.convert(&rows(&rgb), &mut indexed, &previous), None);
         let stride = rgb.stride(0);
         for (x, y) in [(12, 2), (3, 6)] {
             rgb.data_mut(0)[y * stride + x * 3..][..3].fill(200);
         }
         assert_eq!(
-            palette.convert(&rgb, &mut indexed, &previous),
+            palette.convert(&rows(&rgb), &mut indexed, &previous),
             Some((3..13, 2..7))
         );
-        assert_eq!(indexed.data(0)[4 * indexed.stride(0)], 255);
+        assert_eq!(indexed[2 * 10], palette.colors.len() as u8);
         for (x, y) in [(12, 2), (3, 6)] {
             previous[(y * 17 + x) * 3..][..3].fill(200);
         }
-        assert_eq!(palette.convert(&rgb, &mut indexed, &previous), None);
+        assert_eq!(palette.convert(&rows(&rgb), &mut indexed, &previous), None);
     }
 
     #[test]
@@ -323,7 +383,7 @@ mod tests {
         crate::ffmpeg_util::ensure_ffmpeg_initialized().unwrap();
         // Odd widths exercise AVFrame stride padding.
         let mut rgb = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 17, 9);
-        let mut output = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::PAL8, 17, 9);
+        let mut output = Vec::new();
         let mut quantizer = GifPalette::new(80);
         for colors in [
             [[23, 37, 51], [209, 151, 77]],
@@ -335,20 +395,17 @@ mod tests {
                     rgb.data_mut(0)[y * stride + x * 3..][..3].copy_from_slice(&colors[x % 2]);
                 }
             }
-            quantizer.convert(&rgb, &mut output, &[]);
+            quantizer.convert(&rows(&rgb), &mut output, &[]);
             let palette = quantizer.colors.clone();
             for y in 0..9 {
                 for x in 0..17 {
-                    assert_eq!(
-                        palette[output.data(0)[y * output.stride(0) + x] as usize],
-                        colors[x % 2]
-                    );
+                    assert_eq!(palette[output[y * 17 + x] as usize], colors[x % 2]);
                 }
             }
-            let indices = output.data(0).to_vec();
-            quantizer.convert(&rgb, &mut output, &[]);
+            let indices = output.to_vec();
+            quantizer.convert(&rows(&rgb), &mut output, &[]);
             assert_eq!(quantizer.colors, palette);
-            assert_eq!(output.data(0), indices);
+            assert_eq!(output, indices);
             assert_eq!(quantizer.histogram.len(), BINS);
             assert_eq!(quantizer.lookup.len(), BINS);
         }
@@ -358,7 +415,7 @@ mod tests {
     fn gif_palette_preserves_endpoints_inside_averaged_bins() {
         crate::ffmpeg_util::ensure_ffmpeg_initialized().unwrap();
         let mut rgb = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 17, 9);
-        let mut output = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::PAL8, 17, 9);
+        let mut output = Vec::new();
         let stride = rgb.stride(0);
         let colors = [[0; 3], [3; 3], [7; 3], [248; 3], [252; 3], [255; 3]];
         for y in 0..9 {
@@ -368,15 +425,12 @@ mod tests {
             }
         }
         let mut quantizer = GifPalette::new(80);
-        quantizer.convert(&rgb, &mut output, &[]);
+        quantizer.convert(&rows(&rgb), &mut output, &[]);
         for y in 0..9 {
             for x in 0..17 {
                 let color = colors[x % colors.len()];
                 if color == [0; 3] || color == [255; 3] {
-                    assert_eq!(
-                        quantizer.colors[usize::from(output.data(0)[y * output.stride(0) + x])],
-                        color
-                    );
+                    assert_eq!(quantizer.colors[usize::from(output[y * 17 + x])], color);
                 }
             }
         }
@@ -387,21 +441,21 @@ mod tests {
     fn gif_palette_refreshes_when_sparse_details_extend_contrast() {
         crate::ffmpeg_util::ensure_ffmpeg_initialized().unwrap();
         let mut rgb = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 17, 9);
-        let mut output = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::PAL8, 17, 9);
+        let mut output = Vec::new();
         rgb.data_mut(0).fill(128);
         let mut quantizer = GifPalette::new(80);
         for endpoints in [[[16; 3], [239; 3]], [[0; 3], [255; 3]]] {
             rgb.data_mut(0)[..3].copy_from_slice(&endpoints[0]);
             rgb.data_mut(0)[3..6].copy_from_slice(&endpoints[1]);
-            quantizer.convert(&rgb, &mut output, &[]);
+            quantizer.convert(&rows(&rgb), &mut output, &[]);
             for (x, endpoint) in endpoints.iter().enumerate() {
-                assert_eq!(quantizer.colors[usize::from(output.data(0)[x])], *endpoint);
+                assert_eq!(quantizer.colors[usize::from(output[x])], *endpoint);
             }
             let palette = quantizer.colors.clone();
-            let indices = output.data(0).to_vec();
-            quantizer.convert(&rgb, &mut output, &[]);
+            let indices = output.to_vec();
+            quantizer.convert(&rows(&rgb), &mut output, &[]);
             assert_eq!(quantizer.colors, palette);
-            assert_eq!(output.data(0), indices);
+            assert_eq!(output, indices);
         }
     }
 
@@ -409,7 +463,7 @@ mod tests {
     fn gif_quantization_does_not_dither_flat_regions() {
         crate::ffmpeg_util::ensure_ffmpeg_initialized().unwrap();
         let mut rgb = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 256, 9);
-        let mut output = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::PAL8, 256, 9);
+        let mut output = Vec::new();
         let stride = rgb.stride(0);
         for y in 0..9 {
             for x in 0..256 {
@@ -417,12 +471,9 @@ mod tests {
             }
         }
         let mut quantizer = GifPalette::new(0);
-        quantizer.convert(&rgb, &mut output, &[]);
+        quantizer.convert(&rows(&rgb), &mut output, &[]);
         for y in 1..9 {
-            assert_eq!(
-                &output.data(0)[..256],
-                &output.data(0)[y * output.stride(0)..][..256]
-            );
+            assert_eq!(&output[..256], &output[y * 256..][..256]);
         }
     }
 }

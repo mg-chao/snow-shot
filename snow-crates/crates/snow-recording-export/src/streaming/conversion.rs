@@ -10,12 +10,31 @@ use snow_memory::RasterBuffer;
 
 pub(super) enum Conversion {
     Surface,
+    DirectRgba,
+    Cpu {
+        converter: CpuConverter,
+        frame: Video,
+    },
+}
+
+pub(super) enum CpuConverter {
     Scaler(OutputScaler),
     Frames(FrameConverter),
 }
 
 impl Conversion {
-    pub(super) fn cpu(
+    pub(super) fn details(&self) -> (&'static str, Option<usize>) {
+        match self {
+            Self::Surface if cfg!(target_os = "macos") => ("native_surface", None),
+            Self::Surface => ("d3d11_video_processor", None),
+            Self::DirectRgba => ("direct_rgba", None),
+            Self::Cpu { converter, .. } => converter.details(),
+        }
+    }
+}
+
+impl CpuConverter {
+    pub(super) fn new(
         format: ExportFormat,
         width: u32,
         height: u32,
@@ -52,10 +71,8 @@ impl Conversion {
         Ok(Self::Scaler(scaler))
     }
 
-    pub(super) fn details(&self) -> (&'static str, Option<usize>) {
+    fn details(&self) -> (&'static str, Option<usize>) {
         match self {
-            Self::Surface if cfg!(target_os = "macos") => ("native_surface", None),
-            Self::Surface => ("d3d11_video_processor", None),
             Self::Frames(converter) => ("owned_sws_scale_frame", converter.thread_count()),
             // SAFETY: the initialized context lives as long as the scaler.
             Self::Scaler(scaler) => ("legacy_sws_scale", unsafe {
@@ -70,9 +87,6 @@ impl Conversion {
             Self::Scaler(scaler) => scaler
                 .run(frame, output)
                 .map_err(|e| RecordingExportError::Encode(e.to_string())),
-            Self::Surface => Err(RecordingExportError::InvalidConfig(
-                "CPU scaler unavailable".into(),
-            )),
         }
     }
 
@@ -87,9 +101,6 @@ impl Conversion {
                 Ok(())
             }
             Self::Scaler(scaler) => scaler.run_owned_rgba(pixels, output),
-            Self::Surface => Err(RecordingExportError::InvalidConfig(
-                "CPU scaler unavailable".into(),
-            )),
         }
     }
 }

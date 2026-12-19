@@ -68,7 +68,11 @@ pub(crate) struct CpuVideoFrame<'a> {
 }
 
 impl CpuVideoFrame<'_> {
-    fn row(&self, plane: usize, row: usize) -> &[u8] {
+    pub(crate) fn dimensions(&self) -> (usize, usize) {
+        (self.frame.width as usize, self.frame.height as usize)
+    }
+
+    pub(crate) fn row(&self, plane: usize, row: usize) -> &[u8] {
         let (bytes, rows) = self.planes[plane];
         assert!(row < rows);
         let offset = self.frame.linesize[plane] as isize * row as isize;

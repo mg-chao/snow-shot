@@ -11667,6 +11667,7 @@ if(APPLE AND SNOW_SHOT_BUILD_BENCHMARKS)
             "${CARGO_EXECUTABLE}" build --locked --release
             --target ${SNOW_SHOT_RUST_TARGET}
             --package snow-recording-export --example recording_encoder_benchmark
+            --example animation_benchmark
             --example macos_mp4_benchmark
         WORKING_DIRECTORY "${SNOW_SHOT_CAPTURE_CRATES_DIR}"
         USES_TERMINAL VERBATIM)
@@ -11785,20 +11786,7 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
             "${CARGO_EXECUTABLE}" build --locked --release
             --target ${SNOW_SHOT_RUST_TARGET}
             --package snow-recording-export --example recording_encoder_benchmark
-        WORKING_DIRECTORY "${SNOW_SHOT_CAPTURE_CRATES_DIR}"
-        USES_TERMINAL
-        VERBATIM
-    )
-
-    add_custom_target(snow-shot-gif-encoding-performance-benchmark
-        COMMAND "${CMAKE_COMMAND}" -E env ${_snow_shot_benchmark_environment}
-            "CARGO_TARGET_DIR=${SNOW_RUST_CARGO_TARGET_DIR}"
-            "FFMPEG_DIR=${SNOW_FFMPEG_ROOT}"
-            "SNOW_GIF_BENCH_OUTPUT=${CMAKE_BINARY_DIR}/gif-encoding-performance"
-            "${CARGO_EXECUTABLE}" test --locked --release
-            --target ${SNOW_SHOT_RUST_TARGET}
-            --package snow-recording-export --test gif_encoding
-            gif_encoding_release_comparison -- --ignored --exact --nocapture
+            --example animation_benchmark
         WORKING_DIRECTORY "${SNOW_SHOT_CAPTURE_CRATES_DIR}"
         USES_TERMINAL
         VERBATIM

@@ -12,6 +12,7 @@ pub mod streaming;
 pub mod bench_timing;
 
 mod animation;
+mod apng_encoder;
 #[doc(hidden)]
 pub mod ffmpeg_util;
 mod frame_converter;
