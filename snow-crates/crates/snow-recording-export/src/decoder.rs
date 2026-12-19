@@ -19,7 +19,7 @@ impl Drop for SdrToRgba {
 }
 
 impl SdrToRgba {
-    pub(crate) fn new() -> Result<Self> {
+    pub(crate) fn new(threads: u8) -> Result<Self> {
         // SAFETY: the dynamic frame API initializes and caches the scaler
         // from each frame's format, dimensions, range, matrix and chroma location.
         let context = unsafe { ffmpeg::ffi::sws_alloc_context() };
@@ -29,7 +29,7 @@ impl SdrToRgba {
             ));
         }
         // SAFETY: this new context is exclusively owned by the decoder.
-        unsafe { (*context).threads = 1 };
+        unsafe { (*context).threads = i32::from(threads) };
         Ok(Self { context })
     }
 
@@ -381,4 +381,44 @@ pub(crate) fn normalize_decoded_video_frame<'a>(
     }
 
     Ok(transferred)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ffmpeg::format::Pixel;
+
+    #[test]
+    fn parallel_sdr_conversion_preserves_every_visible_pixel() {
+        // Include unaligned row widths, partial worker slices and high chroma contrast.
+        let size = (1278, 722);
+        let mut serial = SdrToRgba::new(1).unwrap();
+        let mut parallel = SdrToRgba::new(4).unwrap();
+        for format in [Pixel::YUV420P, Pixel::NV12] {
+            let mut input = Video::new(format, size.0, size.1);
+            crate::color::srgb_video_frame(&mut input);
+            for plane in 0..input.planes() {
+                for (i, byte) in input.data_mut(plane).iter_mut().enumerate() {
+                    *byte = (i * 137 + i / 29 + plane * 47) as u8;
+                }
+            }
+            let mut expected = Video::empty();
+            let mut actual = Video::empty();
+            serial
+                .convert(&input, &mut expected, size, Flags::BILINEAR)
+                .unwrap();
+            parallel
+                .convert(&input, &mut actual, size, Flags::BILINEAR)
+                .unwrap();
+            let row_bytes = size.0 as usize * 4;
+            for (row, (a, b)) in expected
+                .data(0)
+                .chunks_exact(expected.stride(0))
+                .zip(actual.data(0).chunks_exact(actual.stride(0)))
+                .enumerate()
+            {
+                assert!(a[..row_bytes] == b[..row_bytes], "{format:?} row {row}");
+            }
+        }
+    }
 }

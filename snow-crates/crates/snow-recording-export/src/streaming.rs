@@ -1267,7 +1267,7 @@ impl StreamingEncoder {
             // SAFETY: the encoder owns this live codec context.
             unsafe { (*encoder.as_ptr()).thread_count.max(0) as usize }
         });
-        Ok(Self {
+        let mut result = Self {
             applied_preset,
             offline_mp4: config.format == ExportFormat::Mp4
                 && purpose == VideoEncoderPurpose::OfflineOutput,
@@ -1327,7 +1327,20 @@ impl StreamingEncoder {
             },
             finished: false,
             final_duration_us: None,
-        })
+        };
+        if input == VideoInput::SrgbRgba
+            && purpose == VideoEncoderPurpose::LiveOutput
+            && !used_hardware_video_encoder
+        {
+            let threads = crate::frame_converter::live_srgb_conversion_threads(
+                &config,
+                crate::codec::auto_thread_count_from_physical_cores(),
+            );
+            // Additional workers are optional. Keep the initialized single-threaded
+            // converter if the system cannot provide them.
+            let _ = result.configure_conversion_threads(threads);
+        }
+        Ok(result)
     }
 
     /// Choose CPU color conversion workers before the first video submission.
@@ -3633,6 +3646,20 @@ mod tests {
             .create()
             .unwrap();
         assert_eq!(encoder.input_pixel_format(), YUV444P);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn live_srgb_fallback_uses_one_conversion_thread_at_1080p24() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = encoder_config(directory.path().join("fallback.mp4"), ExportFormat::Mp4);
+        (config.width, config.height, config.fps) = (1920, 1080, 24);
+        config.execution_mode = ExportExecutionMode::HardwarePreferred;
+        let mut builder = StreamingEncoder::builder(config).srgb_input();
+        builder.force_hardware_failure = true;
+        let encoder = builder.create().unwrap();
+        assert!(encoder.report.hardware_fallback);
+        assert_eq!(encoder.report.effective_conversion_threads, Some(1));
     }
 
     #[cfg(target_os = "macos")]
