@@ -1,4 +1,5 @@
-#include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/presentation/windowshortcutmanager.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/components/translationpagewidget.h"
 
 #include "snow_shot/network/snowshotapiclient.h"
@@ -382,21 +383,29 @@ bool TranslationPageWidget::eventFilter(QObject* watched, QEvent* event) {
     }
     if (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride) {
         auto* key = static_cast<QKeyEvent*>(event);
-        const bool copy = snow_shot::shortcuts::matchesStandardShortcut(*key, QKeySequence::Copy);
-        static const snow_shot::shortcuts::ShortcutBinding copyCloseBinding =
-            snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Ctrl+Q"));
-        const bool copyClose = snow_shot::shortcuts::shortcutMatchesEvent(copyCloseBinding, *key);
-        if (copy) {
-            if (const auto* editor = qobject_cast<QTextEdit*>(widget);
-                editor != nullptr && editor->textCursor().hasSelection()) {
-                return false;
-            }
-            if (const auto* editor = qobject_cast<QLineEdit*>(widget);
-                editor != nullptr && editor->hasSelectedText()) {
-                return false;
-            }
-        }
+        static const auto copyKeys = snow_shot::shortcuts::standardShortcuts(QKeySequence::Copy);
+        static const auto copyCloseKey =
+            snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::ControlModifier, Qt::Key_Q));
+        const auto input = snow_shot::shortcuts::resolveKeyEvent(*key);
+        const bool copy = copyKeys.contains(input);
+        const bool copyClose = copyCloseKey.matches(input);
         if (copy || copyClose) {
+            // With no selection, Copy can still export the result. A different
+            // native editing command must never trigger Copy or Copy and Close.
+            using Manager = snow_shot::presentation::WindowShortcutManager;
+            const bool nativeCopy = key->matches(QKeySequence::Copy);
+            // The read-only result still handles selection and copy commands.
+            if ((widget == m_result || Manager::focusAcceptsTextInput(widget)) &&
+                !(copy && nativeCopy) && !Manager::shortcutPreservesTextEditing(*key))
+                return false;
+            if (copy || nativeCopy) {
+                if (const auto* editor = qobject_cast<QTextEdit*>(widget);
+                    editor && editor->textCursor().hasSelection())
+                    return false;
+                if (const auto* editor = qobject_cast<QLineEdit*>(widget);
+                    editor && editor->hasSelectedText())
+                    return false;
+            }
             key->accept();
             if (event->type() == QEvent::KeyPress) {
                 copyResult(copyClose);
@@ -581,12 +590,14 @@ void TranslationPageWidget::retranslateActions() {
     const auto copyCloseBinding =
         snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Ctrl+Q"));
     if (m_copy)
-        m_copy->setText(
-            tr("Copy (%1)").arg(snow_shot::shortcuts::formatShortcutDisplayText(copyBinding)));
+        m_copy->setText(tr("Copy (%1)")
+                            .arg(snow_shot::shortcuts::formatShortcutDisplayText(
+                                copyBinding, snow_shot::shortcuts::ShortcutPolicy::Application)));
     if (m_copyClose)
         m_copyClose->setText(
             tr("Copy and close (%1)")
-                .arg(snow_shot::shortcuts::formatShortcutDisplayText(copyCloseBinding)));
+                .arg(snow_shot::shortcuts::formatShortcutDisplayText(
+                    copyCloseBinding, snow_shot::shortcuts::ShortcutPolicy::Application)));
     if (m_zoomHint) {
         m_zoomHint->setText(
             tr("Zoom text (%1+Mouse wheel)")

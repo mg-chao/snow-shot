@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_GLOBALMOUSEMANAGER_H
 
 #include "snow_shot/presentation/globalmousegesture.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 
 #include <QObject>
 #include <atomic>
@@ -19,6 +20,8 @@ class GlobalMouseBackend {
     virtual void configure(const GlobalMouseConfiguration& configuration) = 0;
     virtual void cancel(quint64 id) = 0;
     virtual void beginButtonDrag(settings::SettingsGlobalMouseAction action) = 0;
+    // Called on the UI thread for non-modifier positions during focus handoff.
+    [[nodiscard]] virtual bool shortcutKeyDown(quint32 position) const = 0;
     virtual GlobalMousePermissionState permissionState() const {
         return {GlobalMousePermissionState::Status::Ready, true, true, true};
     }
@@ -64,6 +67,7 @@ class GlobalMouseManager final : public QObject {
     void setRadialMenuAvailable(bool available);
     void cancelGesture(quint64 id);
     [[nodiscard]] Qt::KeyboardModifiers heldActivationModifiers() const;
+    [[nodiscard]] bool shortcutKeyDown(shortcuts::PhysicalKey key) const;
     void deliverPendingDrag(quint64 id, bool includeTerminal = false);
     void beginButtonDrag(settings::SettingsGlobalMouseAction action);
     [[nodiscard]] GlobalMousePermissionState permissionState() const;

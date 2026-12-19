@@ -473,7 +473,7 @@ void secondaryRevealPreservesPreferredHeldKeyboardShortcuts() {
                                         Qt::KeyboardModifiers additional, HeldShortcut& held) {
             ShortcutManager::Binding binding;
             binding.id = id;
-            binding.keyCombinations = {key};
+            binding.shortcuts = {snow_shot::shortcuts::resolveShortcut(key)};
             binding.allowedAdditionalModifiers = additional;
             binding.canActivate = [&](const auto& context) {
                 return context.receiver == fixture.primary.canvas() &&
@@ -501,7 +501,8 @@ void secondaryRevealPreservesPreferredHeldKeyboardShortcuts() {
                        QKeyCombination(Qt::NoModifier, Qt::Key_Space), Qt::ShiftModifier, space);
         ShortcutManager::Binding escape;
         escape.id = QStringLiteral("reveal-escape");
-        escape.keyCombinations = {QKeyCombination(Qt::NoModifier, Qt::Key_Escape)};
+        escape.shortcuts = {
+            snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::NoModifier, Qt::Key_Escape))};
         escape.activate = [&](const auto& context) {
             require(context.scopeWindow == &fixture.primary,
                     "Escape must remain in the preferred display's keyboard scope");

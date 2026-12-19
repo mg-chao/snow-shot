@@ -15,6 +15,7 @@
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
 #include "snow_shot/presentation/screenshotsourceimagecomposer.h"
 #include "snow_shot/presentation/screenshotcontroller.h"
+#include "snow_shot/presentation/globalmousedragkeys.h"
 #include "snow_shot/presentation/imagesplitwindow.h"
 #include "snow_shot/presentation/screenshotexporttasks.h"
 #ifdef SNOW_SHOT_CONTROLLER_LIFETIME_TESTS
@@ -939,7 +940,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     PendingCaptureCommand m_pendingCaptureCommand;
     QSet<QObject*> m_backgroundCopies;
     ScreenshotGlobalMouseDrag m_globalMouseDrag;
-    std::function<Qt::KeyboardModifiers()> m_globalMouseActivationModifiers;
+    snow_shot::presentation::GlobalMouseDragKeys m_globalMouseDragKeys;
     bool m_ocrFromQuickOcrAction = false;
     bool m_ocrTranslateAfterRecognition = false;
     quint64 m_ocrActivationId = 0;
@@ -1554,9 +1555,7 @@ void ScreenshotController::Impl::createPresentationInfrastructure() {
         rememberKeyboardOwner(focused);
         if (m_globalMouseDrag.ready() && !m_globalMouseDrag.released() && m_keyboardOwnerOverlay &&
             focused == m_keyboardOwnerOverlay->canvas() && m_keyboardOwnerOverlay->isVisible()) {
-            m_overlayShortcutController->reconcileExternalDragHolds(
-                focused, m_globalMouseActivationModifiers ? m_globalMouseActivationModifiers()
-                                                          : Qt::NoModifier);
+            m_overlayShortcutController->reconcileExternalDragHolds(focused, m_globalMouseDragKeys);
         }
     });
     m_messages = std::make_unique<ScreenshotMessageService>(
@@ -7780,9 +7779,9 @@ bool ScreenshotController::beginGlobalMouseCapture(
     return true;
 }
 
-void ScreenshotController::setGlobalMouseActivationModifiersQuery(
-    std::function<Qt::KeyboardModifiers()> query) {
-    m_impl->m_globalMouseActivationModifiers = std::move(query);
+void ScreenshotController::setGlobalMouseDragKeys(
+    snow_shot::presentation::GlobalMouseDragKeys keys) {
+    m_impl->m_globalMouseDragKeys = std::move(keys);
 }
 
 void ScreenshotController::requestGlobalMouseFrame(quint64 gestureId, const QPointF& position) {

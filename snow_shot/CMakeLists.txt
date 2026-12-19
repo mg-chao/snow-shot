@@ -787,6 +787,10 @@ endif()
 add_library(snow_shot_shortcuts STATIC
     include/snow_shot/shortcuts/shortcutbinding.h
     include/snow_shot/shortcuts/shortcutdisplayservice.h
+    include/snow_shot/shortcuts/shortcutresolver.h
+    src/shortcuts/physicalkeyboard_p.h
+    src/shortcuts/physicalkeyboard.cpp
+    src/shortcuts/shortcutresolver.cpp
     src/shortcuts/shortcutbinding.cpp
     src/shortcuts/shortcutdisplayservice.cpp
 )
@@ -916,6 +920,9 @@ target_include_directories(snow_shot_window_shortcuts PUBLIC
 )
 target_link_libraries(snow_shot_window_shortcuts PUBLIC Qt6::Widgets PRIVATE Qt6::GuiPrivate)
 target_link_libraries(snow_shot_window_shortcuts PUBLIC snow_shot_shortcuts)
+if(WIN32)
+    target_sources(snow_shot_window_shortcuts PRIVATE src/platform/windows/windowshortcutinput.cpp)
+endif()
 if(APPLE)
     target_sources(snow_shot_window_shortcuts PRIVATE src/platform/macos/windowshortcutinput.mm)
     target_link_libraries(snow_shot_window_shortcuts PRIVATE "-framework AppKit" "-framework CoreGraphics")

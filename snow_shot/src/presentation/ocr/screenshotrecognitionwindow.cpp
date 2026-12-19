@@ -1,3 +1,4 @@
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
 #include "recognitioncompanioncontroller.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
@@ -118,16 +119,6 @@ bool isHttpUrl(const QString& text, QUrl* result = nullptr) {
     return valid;
 }
 #endif
-
-QList<QKeyCombination> standardCombinations(QKeySequence::StandardKey standardKey) {
-    QList<QKeyCombination> combinations;
-    for (const QKeySequence& sequence : QKeySequence::keyBindings(standardKey)) {
-        if (sequence.count() == 1 && !combinations.contains(sequence[0])) {
-            combinations.push_back(sequence[0]);
-        }
-    }
-    return combinations;
-}
 
 bool focusInside(const QWidget* container, const QWidget* focus) {
     return container != nullptr && focus != nullptr &&
@@ -1648,7 +1639,8 @@ void ScreenshotRecognitionWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding cancelBox;
     cancelBox.id = QStringLiteral("recognition.cancel_box_selection");
-    cancelBox.keyCombinations = {QKeyCombination(Qt::NoModifier, Qt::Key_Escape)};
+    cancelBox.shortcuts = {
+        snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::NoModifier, Qt::Key_Escape))};
     cancelBox.allowedAdditionalModifiers =
         Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier;
     cancelBox.priority = ShortcutManager::StandardPriority::WindowCommand + 2;
@@ -1665,7 +1657,8 @@ void ScreenshotRecognitionWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding cancel;
     cancel.id = QStringLiteral("recognition.cancel");
-    cancel.keyCombinations = {QKeyCombination(Qt::NoModifier, Qt::Key_Escape)};
+    cancel.shortcuts = {
+        snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::NoModifier, Qt::Key_Escape))};
     cancel.priority = ShortcutManager::StandardPriority::WindowCommand;
     cancel.activationTrigger = ShortcutManager::Binding::ActivationTrigger::Release;
     cancel.canActivate = [this](const ShortcutManager::ActivationContext& context) {
@@ -1688,7 +1681,8 @@ void ScreenshotRecognitionWindow::registerWindowShortcuts() {
 #if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
     ShortcutManager::Binding cancelEdit;
     cancelEdit.id = QStringLiteral("recognition.cancel_edit");
-    cancelEdit.keyCombinations = {QKeyCombination(Qt::NoModifier, Qt::Key_Escape)};
+    cancelEdit.shortcuts = {
+        snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::NoModifier, Qt::Key_Escape))};
     cancelEdit.priority = ShortcutManager::StandardPriority::WindowCommand + 1;
     cancelEdit.canActivate = [this](const auto& context) {
         return context.scopeWindow == this && isVisible() && !m_showOriginalImage &&
@@ -1743,7 +1737,20 @@ void ScreenshotRecognitionWindow::registerWindowShortcuts() {
             return focusInside(m_tableEditor, focus);
         }
         if (m_textEditor != nullptr) {
-            return focusInside(m_textEditor, focus);
+            if (!focusInside(m_textEditor, focus))
+                return false;
+            // With no selection Copy can still export the full draft. Otherwise
+            // leave native editing commands on the layout chosen by the user.
+            const auto* event = context.event;
+            if (!event || m_textEditor->isReadOnly())
+                return true;
+#ifdef Q_OS_WIN
+            if (snow_shot::shortcuts::commandKey(*event) == Qt::Key_0)
+                return true; // Consume the reserved keypad Insert below.
+#endif
+            return ShortcutManager::shortcutPreservesTextEditing(*event) ||
+                   (event->matches(QKeySequence::Copy) &&
+                    !m_textEditor->textCursor().hasSelection());
         }
         if (m_qrBrowser != nullptr) {
             return focusInside(m_qrBrowser, focus);
@@ -1754,7 +1761,7 @@ void ScreenshotRecognitionWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding selectAll;
     selectAll.id = QStringLiteral("recognition.select_all");
-    selectAll.keyCombinations = standardCombinations(QKeySequence::SelectAll);
+    selectAll.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::SelectAll);
     selectAll.allowedAdditionalModifiers = Qt::ShiftModifier | Qt::AltModifier | Qt::KeypadModifier;
     selectAll.priority = ShortcutManager::StandardPriority::WindowCommand;
     selectAll.canActivate = recognitionCommandsAllowed;
@@ -1786,16 +1793,19 @@ void ScreenshotRecognitionWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding copy;
     copy.id = QStringLiteral("recognition.copy");
-    copy.keyCombinations = standardCombinations(QKeySequence::Copy);
+    copy.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Copy);
+#ifdef Q_OS_WIN
+    // Reserve the separate keypad Insert position without copying or closing OCR.
+    copy.shortcuts.append(snow_shot::shortcuts::resolveShortcut(
+        QKeyCombination(Qt::ControlModifier | Qt::KeypadModifier, Qt::Key_Insert)));
+#endif
     copy.allowedAdditionalModifiers = Qt::ShiftModifier | Qt::AltModifier | Qt::KeypadModifier;
     copy.priority = ShortcutManager::StandardPriority::WindowCommand;
     copy.canActivate = copyCommandsAllowed;
     copy.activate = [this]([[maybe_unused]] const ShortcutManager::ActivationContext& context) {
 #ifdef Q_OS_WIN
         if (context.event != nullptr &&
-            context.event->keyCombination() ==
-                QKeyCombination(Qt::ControlModifier | Qt::KeypadModifier, Qt::Key_Insert)) {
-            // Consume keypad Ctrl+Insert so another shortcut cannot handle it.
+            snow_shot::shortcuts::commandKey(*context.event) == Qt::Key_0) {
             return true;
         }
 #endif
@@ -1813,36 +1823,6 @@ void ScreenshotRecognitionWindow::registerWindowShortcuts() {
         return true;
     };
     static_cast<void>(m_shortcutManager->addBinding(this, std::move(copy)));
-
-    const auto textEditorWritable = [this](const ShortcutManager::ActivationContext& context) {
-        // Embedded recognition shares its host's top-level shortcut scope. The focused
-        // editor identifies which recognition surface owns the text history command.
-        return context.scopeWindow == window() && m_textEditor != nullptr &&
-               !m_textEditor->isReadOnly() && focusInside(m_textEditor, context.focusWidget);
-    };
-    ShortcutManager::Binding undo;
-    undo.id = QStringLiteral("recognition.text.undo");
-    undo.keyCombinations = standardCombinations(QKeySequence::Undo);
-    undo.priority = ShortcutManager::StandardPriority::WindowCommand;
-    undo.canActivate = textEditorWritable;
-    undo.activate = [this](const auto&) {
-        const auto callback = m_actions.handleUndoTextEdit;
-        callback();
-        return true;
-    };
-    static_cast<void>(m_shortcutManager->addBinding(this, std::move(undo)));
-
-    ShortcutManager::Binding redo;
-    redo.id = QStringLiteral("recognition.text.redo");
-    redo.keyCombinations = standardCombinations(QKeySequence::Redo);
-    redo.priority = ShortcutManager::StandardPriority::WindowCommand;
-    redo.canActivate = textEditorWritable;
-    redo.activate = [this](const auto&) {
-        const auto callback = m_actions.handleRedoTextEdit;
-        callback();
-        return true;
-    };
-    static_cast<void>(m_shortcutManager->addBinding(this, std::move(redo)));
 }
 
 void ScreenshotRecognitionWindow::setTextEditorEditingEnabled(bool enabled) {
@@ -2545,6 +2525,23 @@ bool ScreenshotRecognitionWindow::forwardFormattedTextPointerEvent(QObject* watc
 }
 
 bool ScreenshotRecognitionWindow::eventFilter(QObject* watched, QEvent* event) {
+    // Text history follows the editor's native layout, including in embedded OCR windows.
+    if (watched == m_textEditor && event &&
+        (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) &&
+        m_textEditor->hasFocus() && !m_textEditor->isReadOnly() && m_shortcutManager &&
+        !m_shortcutManager->inputSuspended()) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        const bool redo = key->matches(QKeySequence::Redo);
+        if (redo || key->matches(QKeySequence::Undo)) {
+            event->accept();
+            if (event->type() == QEvent::KeyPress && !key->isAutoRepeat()) {
+                const auto callback =
+                    redo ? m_actions.handleRedoTextEdit : m_actions.handleUndoTextEdit;
+                callback();
+            }
+            return true;
+        }
+    }
 #ifdef Q_OS_WIN
     if (watched == this && event && m_screenshotToolbar &&
         (event->type() == QEvent::WindowActivate || event->type() == QEvent::ZOrderChange)) {

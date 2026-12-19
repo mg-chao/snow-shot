@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "physical_key_test_support.h"
 #include "snow_shot/presentation/components/collageeditorwidget.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
 #include "snow_shot/presentation/components/overlaycontrolbutton.h"
@@ -324,7 +325,7 @@ void replacementHighlightMatchesDrawEngineMarquee() {
                     QRectF(target.topLeft() * dpr, target.size() * dpr).toAlignedRect();
                 require(actual.copy(patch) == expected.copy(patch),
                         "swap targets must use PDF's solid one-pixel marquee and translucent fill");
-                QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                PhysicalKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
                 QApplication::sendEvent(&canvas, &escape);
                 mouse(&canvas, QEvent::MouseButtonRelease, target.center(), Qt::LeftButton,
                       Qt::NoButton);
@@ -472,7 +473,7 @@ void centeredStaticResizeMoveAndCancellation() {
         mouse(canvas, QEvent::MouseButtonRelease, point, Qt::LeftButton, Qt::NoButton);
     };
     const auto escape = [&] {
-        QKeyEvent event(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        PhysicalKeyEvent event(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
         QApplication::sendEvent(canvas, &event);
     };
     const auto frame = snowCanvasImageSelectionFrame(fitted);
@@ -622,7 +623,7 @@ void freeCanvasGestures() {
         mouse(canvas, QEvent::MouseButtonRelease, p, Qt::LeftButton, Qt::NoButton);
     };
     const auto key = [&](QEvent::Type type, int code) {
-        QKeyEvent event(type, code, Qt::NoModifier);
+        PhysicalKeyEvent event(type, code, Qt::NoModifier);
         QApplication::sendEvent(canvas, &event);
     };
 #ifdef Q_OS_MACOS
@@ -1224,6 +1225,13 @@ void floatingFitToCanvasFollowsViewport() {
             "panning must not extend the collage zoom readout");
     verifyToolbar();
     const auto selection = document.selectedId();
+    QKeyEvent wrongFit(QEvent::KeyPress, Qt::Key_F, Qt::NoModifier, 0x10, 12, 0);
+    QApplication::sendEvent(canvas, &wrongFit);
+    require(!qFuzzyCompare(canvas->zoom(), fittedZoom), "a logical F alone must not fit");
+    QKeyEvent physicalFit(QEvent::KeyPress, Qt::Key_Q, Qt::NoModifier, 0x21, 3, 0);
+    QApplication::sendEvent(canvas, &physicalFit);
+    require(qFuzzyCompare(canvas->zoom(), fittedZoom), "the physical F position must fit");
+    wheel(canvas, {120, 100}, 240);
     click(fit);
     require(qFuzzyCompare(canvas->zoom(), fittedZoom) &&
                 (canvas->offset() - fittedOffset).manhattanLength() < .001 &&
@@ -1290,7 +1298,7 @@ void arrangementChangesFitToCanvas() {
             auto* option = direction->childAt(direction->optionRect(1).center());
             require(option != nullptr, "selected arrangement must expose its button");
             option->setFocus(Qt::TabFocusReason);
-            QKeyEvent previous(QEvent::KeyPress, Qt::Key_Left, Qt::NoModifier);
+            PhysicalKeyEvent previous(QEvent::KeyPress, Qt::Key_Left, Qt::NoModifier);
             QApplication::sendEvent(option, &previous);
             pump();
         }
@@ -1726,7 +1734,7 @@ void controlsEmptyBusyAndPresets() {
     auto* sizingOption = sizing->childAt(sizing->optionRect(sizing->currentIndex()).center());
     require(sizingOption != nullptr, "selected image sizing must expose its interactive button");
     sizingOption->setFocus(Qt::TabFocusReason);
-    QKeyEvent nextSizing(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+    PhysicalKeyEvent nextSizing(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
     QApplication::sendEvent(sizingOption, &nextSizing);
     require(document.settings().sizing == ImageStitchingSizing::Original &&
                 fields.contains(QStringLiteral("sizing_mode")),

@@ -24,6 +24,7 @@
 #include "snow_shot/storage/recordingareahistory.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/shortcuts/menuaccesskey.h"
 #include "snow_shot/shortcuts/screenshotregiontypeshortcut.h"
@@ -2207,7 +2208,8 @@ ConfigurationNormalization normalizeLanguage(const QJsonValue& value) {
 }
 
 ConfigurationNormalization normalizeShortcuts(const QString& key, const QJsonValue& value,
-                                              int maximumItems) {
+                                              int maximumItems,
+                                              ConfigurationSchema::UnmappedShortcuts unmapped) {
     bool changed = false;
     bool valid = false;
     const auto policy = key.startsWith(QStringLiteral("global_shortcuts/"))
@@ -2216,6 +2218,10 @@ ConfigurationNormalization normalizeShortcuts(const QString& key, const QJsonVal
     const auto bindings = shortcuts::shortcutBindingsFromJson(
         value, ConfigurationSchema::allowsModifierOnlyShift(key), maximumItems, &valid, &changed,
         key == QStringLiteral("screenshot_shortcuts/toggle_guides"), policy);
+    if (policy == shortcuts::ShortcutPolicy::Application &&
+        unmapped == ConfigurationSchema::UnmappedShortcuts::Reject &&
+        std::ranges::any_of(bindings, shortcuts::isUnmappedPortableShortcut))
+        return {};
     if (key.startsWith(QStringLiteral("pin_to_screen_shortcuts/")) &&
         std::ranges::any_of(bindings, PinToScreenShortcutSettings::isReservedShortcut))
         return {};
@@ -2991,7 +2997,8 @@ ConfigurationNormalization normalizeManualSaveFormatOptions(const QJsonValue& va
 } // namespace
 
 ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
-                                                          const QJsonValue& value) {
+                                                          const QJsonValue& value,
+                                                          UnmappedShortcuts unmapped) {
     const ConfigurationSchemaEntry* schemaEntry = entry(key);
     if (schemaEntry == nullptr) {
         return {};
@@ -3281,7 +3288,7 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
     case ConfigurationValueKind::StringList:
         return normalizeAllowedStringList(*schemaEntry, value);
     case ConfigurationValueKind::ShortcutList:
-        return normalizeShortcuts(key, value, schemaEntry->maximumListItems);
+        return normalizeShortcuts(key, value, schemaEntry->maximumListItems, unmapped);
     case ConfigurationValueKind::Structured:
         return exactType(value, QJsonValue::Object);
     }
@@ -3314,11 +3321,12 @@ void migratePinnedOcrShortcut(QMap<QString, QJsonValue>& values) {
 
     const QString key = QStringLiteral("screenshot_shortcuts/text_recognition");
     const auto factory = ConfigurationSchema::defaultValue(key);
-    const auto configured = ConfigurationSchema::normalize(key, values.value(key));
+    constexpr auto restore = ConfigurationSchema::UnmappedShortcuts::PreserveForMigration;
+    const auto configured = ConfigurationSchema::normalize(key, values.value(key), restore);
     if (configured.valid && configured.value != factory)
         return;
 
-    const auto normalizedLegacy = ConfigurationSchema::normalize(key, legacy).value;
+    const auto normalizedLegacy = ConfigurationSchema::normalize(key, legacy, restore).value;
     if (normalizedLegacy == factory || normalizedLegacy.toArray().isEmpty())
         return;
 
@@ -3327,7 +3335,8 @@ void migratePinnedOcrShortcut(QMap<QString, QJsonValue>& values) {
         if (entry.valueKind != ConfigurationValueKind::ShortcutList || entry.key == key ||
             !shortcuts::localShortcutKeysMayConflict(key, entry.key))
             continue;
-        const auto stored = ConfigurationSchema::normalize(entry.key, values.value(entry.key));
+        const auto stored =
+            ConfigurationSchema::normalize(entry.key, values.value(entry.key), restore);
         otherShortcuts.insert(entry.key, stored.valid ? stored.value : entry.defaultValue);
     }
     QJsonArray migrated;
@@ -3343,7 +3352,9 @@ void migratePinnedOcrShortcut(QMap<QString, QJsonValue>& values) {
 
 void repairOcrCopyShortcut(QMap<QString, QJsonValue>& values) {
     const QString key = QStringLiteral("screenshot_shortcuts/text_recognition_copy");
-    auto bindings = shortcuts::shortcutBindingsFromJson(values.value(key), true);
+    auto bindings =
+        shortcuts::shortcutBindingsFromJson(values.value(key), true, -1, nullptr, nullptr, false,
+                                            shortcuts::ShortcutPolicy::Application);
     if (bindings.removeIf([](const auto& binding) {
             return ScreenshotShortcutSettings::isReservedShortcut(
                 binding, QStringLiteral("text_recognition_copy"));
@@ -3398,7 +3409,8 @@ QMap<QString, QJsonValue> ConfigurationSchema::migrateLegacyValues(QMap<QString,
          it != values.end() && it.key().startsWith(pinnedPrefix); ++it) {
         if (!contains(it.key()))
             continue;
-        auto bindings = shortcuts::shortcutBindingsFromJson(it.value(), false);
+        auto bindings = shortcuts::shortcutBindingsFromJson(
+            it.value(), false, -1, nullptr, nullptr, false, shortcuts::ShortcutPolicy::Application);
         if (bindings.removeIf(PinToScreenShortcutSettings::isReservedShortcut) > 0)
             it.value() = shortcuts::shortcutBindingsToJson(bindings);
     }

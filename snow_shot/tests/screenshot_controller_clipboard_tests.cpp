@@ -17,6 +17,7 @@
 #include "snow_shot/presentation/directcapturecontroller.h"
 #include "snow_shot/presentation/directcapturehistory.h"
 #include "snow_shot/presentation/directcaptureworkflow.h"
+#include "snow_shot/presentation/globalmousedragkeys.h"
 #include "snow_shot/presentation/globalshortcuttypes.h"
 #include "snow_shot/presentation/languagemanager.h"
 #include "snow_shot/presentation/mainwindow.h"
@@ -3273,6 +3274,38 @@ void earlyGlobalReleaseUsesCapturedPixelsBeforeShowing() {
         }
         require(shows.count == 0, "buffered input must be resolved before any overlay is shown");
     }
+}
+
+void globalDragAdoptsHeldKeypadShortcutOnFocus() {
+    using Access = ScreenshotControllerTestAccess;
+    const snow_shot::storage::ScreenshotShortcutSettings settings;
+    const auto action = QStringLiteral("keep_selection_width_and_height_consistent");
+    const auto previous = settings.shortcuts(action);
+    const auto restore =
+        qScopeGuard([&] { static_cast<void>(settings.setShortcuts(action, previous)); });
+    require(settings.setShortcuts(action, {QStringLiteral("Num+8")}),
+            "configure a keypad position for the selection aspect ratio");
+    const auto keypad =
+        snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::KeypadModifier, Qt::Key_8));
+    ScreenshotController controller;
+    controller.setGlobalMouseDragKeys({{}, [keypad](auto key) { return key == keypad.key; }});
+    QImage image(48, 48, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::green);
+    Access::prepareSelection(controller, std::move(image), {});
+    QObject::connect(&controller, &ScreenshotController::globalMouseSampleRequested,
+                     [&](quint64 id, bool) { controller.updateGlobalMouseCapture(id, {20, 15}); });
+    Access::prepareGlobalMouseSelection(controller, ScreenshotController::CaptureAction::None, 9,
+                                        {3, 4});
+    auto* overlay = Access::presentSelection(controller);
+    overlay->activateWindow();
+    overlay->canvas()->setFocus();
+    QApplication::processEvents();
+    require(overlay->canvas()->hasFocus(), "the external drag transfers focus to the canvas");
+    PhysicalKeyEvent release(QEvent::KeyRelease, Qt::Key_Up, Qt::NoModifier);
+    QApplication::sendEvent(overlay->canvas(), &release);
+    controller.finishGlobalMouseCapture(9, {20, 15});
+    require(Access::selection(controller).pixelSelection() == QRect(3, 4, 18, 18),
+            "a held keypad 8 constrains the drag across focus handoff and an unrelated Up release");
 }
 
 void globalReleaseUsesModifiersPressedSinceTheLastMovement() {
@@ -6667,6 +6700,7 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
         earlyGlobalReleaseUsesCapturedPixelsBeforeShowing();
         globalReleaseUsesModifiersPressedSinceTheLastMovement();
+        globalDragAdoptsHeldKeypadShortcutOnFocus();
         return EXIT_SUCCESS;
     }
     if (application.arguments().contains(QStringLiteral("--export-tasks"))) {

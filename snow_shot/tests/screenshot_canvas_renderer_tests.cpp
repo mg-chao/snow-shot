@@ -8,6 +8,7 @@
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include "close_release_native_test_support.h"
 #include "screenshot_guide_targets_test_support.h"
+#include "shortcut_layout_test_support.h"
 #include "snow_shot/presentation/screenshotcanvasrenderer.h"
 #include "snow_shot/presentation/crosshaircursor.h"
 #include "snow_shot/presentation/screenshotcursorimagesource.h"
@@ -2166,7 +2167,7 @@ void guideVisibilityResetsAtEachCaptureSession() {
 void shortcutHintStagesUseTheExactRequiredLines() {
     const auto keyLine = [](const QString& label, const QStringList& keys) {
         return label + QStringLiteral(": ") +
-               snow_shot::shortcuts::formatShortcutListDisplayText(
+               snow_shot::presentation::formatShortcutListDisplayText(
                    snow_shot::shortcuts::bindingsFromPortableText(keys, true));
     };
     const QStringList cursorLines{
@@ -2177,7 +2178,7 @@ void shortcutHintStagesUseTheExactRequiredLines() {
                 {QStringLiteral("D"), QStringLiteral("Right")}),
     };
     const QStringList commonLines{
-        QStringLiteral("Copy color: C"),
+        keyLine(QStringLiteral("Copy color"), {QStringLiteral("C")}),
         keyLine(QStringLiteral("Toggle global/relative coordinates"), {QStringLiteral("Shift+P")}),
         keyLine(QStringLiteral("Toggle cursor visibility"), {QStringLiteral("`")}),
         QStringLiteral("Switch color format: %1")
@@ -2191,14 +2192,14 @@ void shortcutHintStagesUseTheExactRequiredLines() {
         keyLine(QStringLiteral("Move entire selection"), {QStringLiteral("Space")}),
         keyLine(QStringLiteral("Keep selection width and height consistent"),
                 {QStringLiteral("Shift")}),
-        QStringLiteral("Selection aspect ratio snap: Q"),
+        keyLine(QStringLiteral("Selection aspect ratio snap"), {QStringLiteral("Q")}),
     });
     selectionLines.append(commonLines);
     QStringList smartLines = cursorLines;
     smartLines.append({
         QStringLiteral("Switch element level: Mouse wheel"),
         keyLine(QStringLiteral("Select window/window sub-element"), {QStringLiteral("Tab")}),
-        QStringLiteral("Selection aspect ratio snap: Q"),
+        keyLine(QStringLiteral("Selection aspect ratio snap"), {QStringLiteral("Q")}),
     });
     smartLines.append(commonLines);
 
@@ -8296,7 +8297,8 @@ void regionEventsRemainOwnedByOverlay() {
     const auto nextDefault = settings.shortcuts(nextId);
     const auto previousDefault = settings.shortcuts(previousId);
     const auto display = [](const auto& bindings) {
-        return snow_shot::shortcuts::formatShortcutListDisplayText(bindings);
+        return snow_shot::shortcuts::formatShortcutListDisplayText(
+            bindings, snow_shot::shortcuts::ShortcutPolicy::Application);
     };
     const auto nextHint = [&display](const auto& bindings) {
         return QStringLiteral("%1 to switch region type").arg(display(bindings));
@@ -8354,6 +8356,10 @@ void regionEventsRemainOwnedByOverlay() {
             "keyboard-layout display refresh must rebuild the cached next cycling hint");
     qApp->removeTranslator(&translator);
     QCoreApplication::sendEvent(control, &language);
+    require(settings.setShortcuts(nextId, {snow_shot::shortcuts::unavailableForeignShortcut()}) &&
+                !settings.shortcuts(nextId).isEmpty() && hintLabel->isHidden() &&
+                hintLabel->text().isEmpty(),
+            "an unavailable saved shortcut must hide the entire cycling hint");
     require(settings.setShortcuts(nextId, {}) && hintLabel->isHidden() &&
                 hintLabel->text().isEmpty(),
             "disabling next cycling must hide its hint even when previous cycling is enabled");
@@ -9680,7 +9686,8 @@ void overlayRightClickClosesOnRelease(bool native = false) {
         manager.addScopeWindow(&overlay);
         WindowShortcutManager::Binding cancel;
         cancel.id = QStringLiteral("overlay.cancel.native-test");
-        cancel.keyCombinations = {QKeyCombination(Qt::NoModifier, Qt::Key_Escape)};
+        cancel.shortcuts = {
+            snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::NoModifier, Qt::Key_Escape))};
         cancel.activationTrigger = WindowShortcutManager::Binding::ActivationTrigger::Release;
         cancel.activate = [&](const auto&) {
             overlay.hide();
@@ -11421,7 +11428,9 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--shortcut-hints-only"))) {
-        shortcutHintStagesUseTheExactRequiredLines();
+        snow_shot::shortcuts::ShortcutDisplayServiceTestAccess::switchLayouts(
+            Qt::Key_Q, QStringLiteral("A"),
+            [](const QString&) { shortcutHintStagesUseTheExactRequiredLines(); });
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--eraser-source-only"))) {

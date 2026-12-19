@@ -30,6 +30,7 @@
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
 #include "snow_shot/shortcuts/menuaccesskey.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
 
 #include <QJsonArray>
@@ -2241,8 +2242,8 @@ BuiltInSettingsBackend::validateLocalShortcut(SettingsLocalShortcutScope scope,
     const shortcuts::ShortcutBinding canonical =
         shortcuts::canonicalBinding(shortcut, allowModifierOnlyShift,
                                     key == QStringLiteral("screenshot_shortcuts/toggle_guides"),
-                                    false, shortcuts::ShortcutPolicy::Application);
-    if (canonical.portableText.isEmpty()) {
+                                    shortcuts::ShortcutPolicy::Application);
+    if (canonical.portableText.isEmpty() || shortcuts::isUnmappedPortableShortcut(canonical)) {
         return {shortcut.portableText, false, GlobalShortcutFailureReason::InvalidShortcut,
                 canonical};
     }

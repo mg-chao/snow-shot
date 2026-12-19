@@ -27,8 +27,7 @@ ScreenRecordingShortcutController::ScreenRecordingShortcutController(
 
     ShortcutManager::Binding selectScreen;
     selectScreen.id = QStringLiteral("recording.select_current_screen");
-    for (const auto& sequence : QKeySequence::keyBindings(QKeySequence::SelectAll))
-        selectScreen.keyCombinations.append(sequence[0]);
+    selectScreen.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::SelectAll);
     selectScreen.priority = ShortcutManager::StandardPriority::WindowCommand;
     selectScreen.canActivate = [this](const auto& context) {
         return m_selectCurrentScreen && canChangeArea(context);

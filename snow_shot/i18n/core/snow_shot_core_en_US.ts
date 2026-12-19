@@ -624,6 +624,10 @@
     <context>
         <name>ShortcutDisplayService</name>
         <message>
+            <source>%1 (unavailable)</source>
+            <translation>%1 (unavailable)</translation>
+        </message>
+        <message>
             <source>Enter</source>
             <translation>Enter</translation>
         </message>

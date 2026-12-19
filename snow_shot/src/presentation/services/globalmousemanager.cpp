@@ -211,6 +211,10 @@ Qt::KeyboardModifiers GlobalMouseManager::heldActivationModifiers() const {
     return modifiers;
 }
 
+bool GlobalMouseManager::shortcutKeyDown(shortcuts::PhysicalKey key) const {
+    return m_impl->backend->shortcutKeyDown(static_cast<quint32>(key));
+}
+
 void GlobalMouseManager::deliverPendingDrag(quint64 id, bool includeTerminal) {
     using Kind = GlobalMouseDragEvent::Kind;
     GlobalMouseDragEvent event;
