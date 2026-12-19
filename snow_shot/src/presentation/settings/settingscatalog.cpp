@@ -607,6 +607,8 @@ SettingsItemDefinition colorPickerDisplayModeItem() {
     payload.options = {
         {QStringLiteral("hide_outside_selection"),
          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Hide when outside selection"))},
+        {QStringLiteral("follow_guide_visibility"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Follow guide visibility"))},
         {QStringLiteral("always_show"),
          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Always show"))},
         {QStringLiteral("always_hide"),

@@ -99,13 +99,11 @@ void ScreenshotInteractionState::confirmSelection() {
     if (dragging()) {
         return;
     }
-    m_mode = ScreenshotCaptureMode::MovingSelection;
+    // Applying a preset or finishing a resize confirms geometry without changing tools.
+    m_mode =
+        moveToolActive() ? ScreenshotCaptureMode::MovingSelection : ScreenshotCaptureMode::Editing;
     m_dragMode = ScreenshotSelectionDragMode::None;
     m_dragging = false;
-}
-
-void ScreenshotInteractionState::applySelectionParams() {
-    confirmSelection();
 }
 
 void ScreenshotInteractionState::enterScrollingCapture() {
@@ -235,6 +233,10 @@ bool ScreenshotInteractionState::cursorMovementEnabled() const {
     // Cursor navigation belongs to the screenshot interaction, independently of the active tool
     // and its hint rows. Input ownership and physical cursor availability are guarded by callers.
     return selecting() || movingSelection() || editing();
+}
+
+bool ScreenshotInteractionState::guidesAvailable() const {
+    return !inactive() && !usesRectangularViewport();
 }
 
 bool ScreenshotInteractionState::canEditSelectionProperties() const {

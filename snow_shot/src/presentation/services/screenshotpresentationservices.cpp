@@ -147,6 +147,19 @@ struct PresentationSnapshot {
 
 enum class ColorPickerSource { None, Hover, SelectionDrag };
 
+// A hover sample and its guide share one position. Never retain a display model across frames.
+struct OverlayPointer {
+    QPointer<ScreenshotOverlayWindow> owner;
+    QRect captureGeometry;
+    QPointF local;
+    std::optional<QPoint> global;
+    std::optional<QPoint> physical;
+
+    [[nodiscard]] bool geometryChanged() const {
+        return owner && captureGeometry != owner->captureGeometry();
+    }
+};
+
 QColor guideCaptureColor(const CapturedDisplayModel& display, const QPoint& imagePoint,
                          bool cursorVisible) {
     if (!display.image.rect().contains(imagePoint)) {
@@ -171,21 +184,16 @@ struct ScreenshotPresentationServices::State {
     ScreenshotSelectionDragMode dragMode = ScreenshotSelectionDragMode::None;
     std::optional<PresentationSnapshot> committed;
     ScreenshotShortcutHintMode hintMode = ScreenshotShortcutHintMode::Hidden;
-    QPointer<ScreenshotOverlayWindow> pointerOwner;
+    OverlayPointer pointer;
     QPointer<ScreenshotOverlayWindow> selectionOwner;
     QPointer<ScreenshotOverlayWindow> hintOwner;
-    QPointer<ScreenshotOverlayWindow> colorPickerOwner;
-    QPointF colorPickerPosition;
-    QRect colorPickerCaptureGeometry;
-    quint64 colorPickerSessionId = 0;
-    quint64 colorPickerLayoutGeneration = 0;
+    ScreenshotPointerPolicy pointerPolicy;
+    bool pointerInputSuspended = false;
+    QPointF dragPointer;
     ColorPickerSource colorPickerSource = ColorPickerSource::None;
     ScreenshotSelectionDragMode colorPickerDragMode = ScreenshotSelectionDragMode::None;
     QRectF selectionGlobal;
     QRectF displayedSelectionBounds;
-    QPoint cursorPosition;
-    QPointF pointerLocal;
-    QRect pointerCaptureGeometry;
     quint64 sessionId = 0;
     qint64 lastFrameNs = 0;
     bool initialized = false;
@@ -198,8 +206,23 @@ struct ScreenshotPresentationServices::State {
     bool pointerDirty = false;
     QPointer<QScreen> externalDragScreen;
     bool externalDragPending = false;
-    bool pointerKnown = false;
     bool inFrame = false;
+
+    bool recordPointer(ScreenshotOverlayWindow* overlay, const QPointF& localPosition) {
+        const QRect capture = overlay->captureGeometry();
+        if (pointer.owner == overlay && pointer.local == localPosition &&
+            pointer.captureGeometry == capture)
+            return false;
+        if (pointer.owner != overlay)
+            pointer.owner = overlay;
+        pointer.local = localPosition;
+        pointer.physical.reset();
+        pointer.captureGeometry = capture;
+        pointer.global =
+            capture.topLeft() + QPoint(qFloor(localPosition.x()), qFloor(localPosition.y()));
+        pointerDirty = true;
+        return true;
+    }
 };
 
 ScreenshotPresentationServices::ScreenshotPresentationServices(
@@ -299,6 +322,9 @@ void ScreenshotPresentationServices::setUiPreferences(const ScreenshotUiPreferen
     const auto normalized = preferences.normalized();
     if (m_uiPreferences == normalized && !m_state->preferencesDirty)
         return;
+    if (m_uiPreferences.colorPickerDisplayMode != normalized.colorPickerDisplayMode ||
+        m_uiPreferences.selectionDisplayUnit != normalized.selectionDisplayUnit)
+        m_state->presentationDirty = true;
     m_uiPreferences = normalized;
     m_state->preferencesDirty = true;
     m_smartSelectionTransition.setAnimation(m_uiPreferences.selectionTransitionAnimation,
@@ -307,10 +333,32 @@ void ScreenshotPresentationServices::setUiPreferences(const ScreenshotUiPreferen
 }
 
 void ScreenshotPresentationServices::setGuideLinesVisible(bool visible) {
-    if (m_guideLinesVisible == visible) {
+    if (m_guidesRequested == visible)
         return;
-    }
-    m_guideLinesVisible = visible;
+    m_guidesRequested = visible;
+    m_state->presentationDirty = true;
+    updateOverlayState();
+}
+
+bool ScreenshotPresentationServices::toggleGuideLines() {
+    if (!m_context.interaction.guidesAvailable())
+        return false;
+    setGuideLinesVisible(!m_guidesRequested);
+    return true;
+}
+
+void ScreenshotPresentationServices::setColorPickerSuppressed(bool suppressed) {
+    if (m_pickerSuppressed == suppressed)
+        return;
+    m_pickerSuppressed = suppressed;
+    m_state->presentationDirty = true;
+    updateOverlayState();
+}
+
+void ScreenshotPresentationServices::setCanvasColorSamplingActive(bool active) {
+    if (m_canvasColorSamplingActive == active)
+        return;
+    m_canvasColorSamplingActive = active;
     m_state->presentationDirty = true;
     updateOverlayState();
 }
@@ -361,15 +409,16 @@ void ScreenshotPresentationServices::resetPresentation() {
     m_state->hints = {};
     m_state->dragMode = ScreenshotSelectionDragMode::None;
     m_state->committed.reset();
+    m_state->pointerPolicy = {};
+    m_state->pointerInputSuspended = false;
+    m_pickerSuppressed = false;
+    m_context.colorPicker.reset();
     m_state->hintMode = ScreenshotShortcutHintMode::Hidden;
-    m_state->pointerOwner.clear();
+    m_state->pointer = {};
     m_state->selectionOwner.clear();
     m_state->hintOwner.clear();
     m_state->selectionGlobal = {};
     m_state->displayedSelectionBounds = {};
-    m_state->cursorPosition = {};
-    m_state->pointerLocal = {};
-    m_state->pointerCaptureGeometry = {};
     m_state->sessionId = 0;
     m_state->lastFrameNs = 0;
     m_state->initialized = false;
@@ -380,7 +429,6 @@ void ScreenshotPresentationServices::resetPresentation() {
     m_state->selectionEffectsDirty = false;
     m_state->geometryDirty = false;
     m_state->pointerDirty = false;
-    m_state->pointerKnown = false;
     m_state->externalDragPending = false;
     m_state->externalDragScreen.clear();
     // Keep inFrame intact when a semantic subscriber ends the capture reentrantly.
@@ -438,20 +486,21 @@ ScreenshotPresentationServices::Preparation ScreenshotPresentationServices::prep
     m_state->selectionEffectsDirty = false;
     const bool newSession =
         !m_state->initialized || m_state->sessionId != m_context.captureState.sessionId;
-    if (newSession)
+    if (newSession) {
         resetPresentation();
+        m_guidesRequested = m_uiPreferences.showGuidesByDefault;
+    }
     const auto lifecycle = presentationLifecycle(m_context);
     const bool lifecycleChanged = lifecycle != m_state->lifecycle;
     if (lifecycle.displayRevision != m_state->lifecycle.displayRevision)
         m_state->preferencesDirty = true;
     const bool topologyChanged =
         lifecycle.layoutGeneration != m_state->lifecycle.layoutGeneration ||
-        (m_state->pointerOwner &&
-         m_state->pointerCaptureGeometry != m_state->pointerOwner->captureGeometry());
+        m_state->pointer.geometryChanged();
     if (topologyChanged) {
         discardColorPickerPresentation();
-        m_state->pointerOwner.clear();
-        m_state->pointerKnown = false;
+        m_context.colorPicker.reset();
+        m_state->pointer = {};
         m_state->presentationDirty = true;
     }
     const auto viewport = selectionViewport(m_context);
@@ -496,29 +545,24 @@ ScreenshotPresentationServices::Preparation ScreenshotPresentationServices::prep
     // Reveal the first result and mode boundaries synchronously. Hover results share
     // the display frame boundary with pointer movement and animation sampling.
     return newSession || modeChanged || dragModeChanged || firstSelection || lifecycleChanged ||
-                   !m_context.interaction.intelligentSelecting()
+                   m_state->presentationDirty || !m_context.interaction.intelligentSelecting()
                ? Preparation::Immediate
                : Preparation::Frame;
 }
 
 void ScreenshotPresentationServices::updatePointerPresentation(ScreenshotOverlayWindow* overlay,
                                                                const QPointF& localPosition) {
-    if (!overlay || !m_state->initialized || m_context.interaction.inactive())
-        return;
-    const QPoint position = overlay->captureGeometry().topLeft() +
-                            QPoint(qFloor(localPosition.x()), qFloor(localPosition.y()));
-    if (m_state->pointerKnown && m_state->pointerLocal == localPosition &&
-        m_state->pointerOwner == overlay &&
-        m_state->pointerCaptureGeometry == overlay->captureGeometry())
-        return;
-    m_state->pointerKnown = true;
-    m_state->cursorPosition = position;
-    m_state->pointerLocal = localPosition;
-    m_state->pointerCaptureGeometry = overlay->captureGeometry();
-    if (m_state->pointerOwner != overlay)
-        m_state->pointerOwner = overlay;
-    m_state->pointerDirty = true;
-    scheduleFrame();
+    if (overlay && m_state->initialized && !m_context.interaction.inactive() &&
+        m_state->recordPointer(overlay, localPosition))
+        scheduleFrame();
+}
+
+void ScreenshotPresentationServices::updateCanvasPointerPresentation(
+    ScreenshotOverlayWindow* overlay, const QPointF& localPosition) {
+    if (m_context.interaction.editing())
+        requestColorPickerPresentation(overlay, localPosition);
+    else
+        updatePointerPresentation(overlay, localPosition);
 }
 
 void ScreenshotPresentationServices::requestExternalDragFrame(QScreen* screen) {
@@ -531,8 +575,8 @@ void ScreenshotPresentationServices::scheduleFrame() {
     if (m_state->inFrame)
         return;
     QScreen* screen = m_state->externalDragScreen.data();
-    if (!screen && m_state->pointerOwner)
-        screen = m_state->pointerOwner->screen();
+    if (!screen && m_state->pointer.owner)
+        screen = m_state->pointer.owner->screen();
     if (!screen) {
         const auto* display = m_context.geometry.displayForCanvasRect(
             m_context.displaySession, m_state->toolbar.selectionCanvas);
@@ -547,14 +591,16 @@ void ScreenshotPresentationServices::scheduleFrame() {
 void ScreenshotPresentationServices::requestColorPickerPresentation(
     ScreenshotOverlayWindow* overlay, const QPointF& localPosition) {
     if (!overlay || !m_state->initialized || m_context.interaction.inactive() ||
-        m_context.interaction.dragging() || m_context.captureState.presentationSuppressed)
+        m_context.interaction.dragging())
         return;
-    m_state->colorPickerOwner = overlay;
-    m_state->colorPickerPosition = localPosition;
-    m_state->colorPickerCaptureGeometry = overlay->captureGeometry();
-    m_state->colorPickerSessionId = m_context.captureState.sessionId;
-    m_state->colorPickerLayoutGeneration =
-        m_context.displaySession.startup ? m_context.displaySession.startup->layoutGeneration : 0;
+    const bool moved = m_state->recordPointer(overlay, localPosition);
+    if (m_state->pointerPolicy.picker == ScreenshotColorPickerPolicy::Disabled) {
+        if (moved)
+            scheduleFrame();
+        return;
+    }
+    if (!moved && m_state->colorPickerSource == ColorPickerSource::Hover)
+        return;
     m_state->colorPickerSource = ColorPickerSource::Hover;
     scheduleFrame();
 }
@@ -568,14 +614,11 @@ void ScreenshotPresentationServices::requestSelectionDragColorPickerPresentation
         return;
     const auto dragMode = m_context.interaction.dragMode();
     const bool firstSample = m_state->colorPickerDragMode != dragMode;
-    m_state->colorPickerOwner.clear();
-    const bool guideSampleChanged = m_guideLinesVisible && m_uiPreferences.adaptiveGuideColors &&
+    const bool guideSampleChanged = m_state->pointerPolicy.guidesVisible &&
+                                    m_uiPreferences.adaptiveGuideColors &&
                                     m_uiPreferences.cursorGuideLineColor.alpha() > 0 &&
-                                    (firstSample || m_state->colorPickerPosition != canvasPosition);
-    m_state->colorPickerPosition = canvasPosition;
-    m_state->colorPickerSessionId = m_context.captureState.sessionId;
-    m_state->colorPickerLayoutGeneration =
-        m_context.displaySession.startup ? m_context.displaySession.startup->layoutGeneration : 0;
+                                    (firstSample || m_state->dragPointer != canvasPosition);
+    m_state->dragPointer = canvasPosition;
     m_state->colorPickerDragMode = dragMode;
     m_state->colorPickerSource = ColorPickerSource::SelectionDrag;
     if (firstSample) {
@@ -591,35 +634,75 @@ void ScreenshotPresentationServices::requestSelectionDragColorPickerPresentation
 void ScreenshotPresentationServices::discardColorPickerPresentation() {
     m_state->colorPickerSource = ColorPickerSource::None;
     m_state->colorPickerDragMode = ScreenshotSelectionDragMode::None;
-    m_state->colorPickerOwner.clear();
+}
+
+ScreenshotColorPickerSamplePoint
+ScreenshotPresentationServices::resolveCurrentPointer(std::optional<QPoint> physicalPosition) {
+    const auto sample = m_context.colorPicker.currentCursorSample(physicalPosition);
+    auto* owner = m_context.displaySession.overlayForDisplay(sample.display);
+    if (!sample.display || !owner) {
+        m_state->pointer = {};
+        return {};
+    }
+    const QPointF logical =
+        sample.logicalCursor
+            ? *sample.logicalCursor
+            : m_context.geometry.logicalPositionForPhysicalPoint(*sample.display, sample.physical);
+    m_state->recordPointer(owner, logical - owner->captureGeometry().topLeft());
+    m_state->pointer.physical = sample.physical;
+    return sample;
+}
+
+void ScreenshotPresentationServices::refreshCursorPresentation(
+    std::optional<QPoint> physicalPosition) {
+    discardColorPickerPresentation();
+    const auto context = colorPickerContext();
+    if (!physicalPosition && !context.enabled() && !m_state->pointerPolicy.guidesVisible) {
+        m_context.colorPicker.hide();
+        return;
+    }
+    const auto sample = resolveCurrentPointer(physicalPosition);
+    if (!context.enabled() || !sample.display) {
+        m_context.colorPicker.hide();
+    } else if (context.dragMode != ScreenshotSelectionDragMode::None) {
+        // A keyboard move during a constrained resize still samples the dragged edge.
+        requestSelectionDragColorPickerPresentation(
+            m_context.geometry.canvasPositionForPhysicalPoint(*sample.display, sample.physical));
+    } else {
+        m_context.colorPicker.updateAtPhysicalPoint(sample.physical, context, sample.display);
+    }
+    if (m_state->pointerDirty)
+        scheduleFrame();
 }
 
 void ScreenshotPresentationServices::flushColorPickerPresentation() {
     const auto source = std::exchange(m_state->colorPickerSource, ColorPickerSource::None);
     if (source == ColorPickerSource::None)
         return;
-    const auto owner = m_state->colorPickerOwner;
-    m_state->colorPickerOwner.clear();
-    const quint64 layoutGeneration =
-        m_context.displaySession.startup ? m_context.displaySession.startup->layoutGeneration : 0;
-    if (m_state->colorPickerSessionId != m_context.captureState.sessionId ||
-        m_state->colorPickerLayoutGeneration != layoutGeneration ||
-        m_context.interaction.inactive() || m_context.captureState.presentationSuppressed)
+    if (!pointerSessionCurrent() || m_context.interaction.inactive() ||
+        m_context.captureState.presentationSuppressed)
         return;
     if (source == ColorPickerSource::SelectionDrag) {
         // Resolve the anchor against the latest model, including clipboard/format commands
         // that precede the scheduled geometry presentation.
         if (m_context.interaction.manualSelecting() && m_context.interaction.dragging() &&
-            m_state->colorPickerDragMode == m_context.interaction.dragMode() &&
-            m_context.presentSelectionDragColorPicker)
-            m_context.presentSelectionDragColorPicker(m_state->colorPickerPosition);
+            m_state->colorPickerDragMode == m_context.interaction.dragMode())
+            m_context.colorPicker.updateForSelectionDrag(m_state->dragPointer,
+                                                         colorPickerContext());
         return;
     }
     // Raw pointer coordinates survive selection confirmation. Apply current picker
     // visibility and selection state at delivery; dragging owns a different sample anchor.
-    if (owner && m_state->colorPickerCaptureGeometry == owner->captureGeometry() &&
-        !m_context.interaction.dragging() && m_context.presentColorPicker)
-        m_context.presentColorPicker(owner, m_state->colorPickerPosition);
+    const auto owner = m_state->pointer.owner;
+    if (!owner || m_context.interaction.dragging())
+        return;
+    if (m_state->pointer.physical) {
+        const auto* display = m_context.geometry.displayForOverlay(m_context.displaySession, owner);
+        m_context.colorPicker.updateAtPhysicalPoint(*m_state->pointer.physical,
+                                                    colorPickerContext(), display);
+    } else {
+        m_context.colorPicker.updateForOverlay(owner, m_state->pointer.local, colorPickerContext());
+    }
 }
 
 void ScreenshotPresentationServices::flushPendingFrame() {
@@ -652,12 +735,14 @@ void ScreenshotPresentationServices::flushPendingFrame() {
     const bool notify = requested && (!m_state->committed || snapshot != *m_state->committed);
     const bool semantic =
         requested && (notify || m_state->preferencesDirty || m_state->presentationDirty);
-    if (semantic)
-        m_state->presentationDirty = false;
-    const bool pointer = std::exchange(m_state->pointerDirty, false);
-    if (semantic)
-        m_state->committed = snapshot;
     if (semantic) {
+        const bool coordinatesChanged =
+            m_state->committed &&
+            (snapshot.toolbar.selectionPixels != m_state->committed->toolbar.selectionPixels ||
+             snapshot.toolbar.selectionDisplayUnit !=
+                 m_state->committed->toolbar.selectionDisplayUnit);
+        m_state->presentationDirty = false;
+        m_state->committed = snapshot;
         if (std::exchange(m_state->preferencesDirty, false)) {
             m_context.overlayCoordinator.setSelectionBorderColor(
                 m_context.displaySession, m_uiPreferences.selectionBorderColor);
@@ -670,11 +755,13 @@ void ScreenshotPresentationServices::flushPendingFrame() {
         if (!m_selectionMovementActive)
             m_context.toolbarPresenter.updateSelectionToolbarState(
                 m_state->toolbar, !m_context.interaction.intelligentSelecting());
+        applyPointerPolicy(coordinatesChanged);
         (void)m_smartSelectionTransition.update(m_state->toolbar.selectionCanvas,
                                                 m_context.interaction.intelligentSelecting(),
                                                 now / 1000000);
     }
     (void)m_smartSelectionTransition.advance(now / 1000000);
+    const bool pointer = std::exchange(m_state->pointerDirty, false);
     const bool geometry = std::exchange(m_state->geometryDirty, false);
     const QRectF selection = m_smartSelectionTransition.displayedSelection();
     const bool colorPicker = m_state->colorPickerSource != ColorPickerSource::None;
@@ -720,15 +807,12 @@ void ScreenshotPresentationServices::presentOverlayState(const QRectF& selection
                                                          bool semanticChanged,
                                                          bool geometryChanged) {
     const bool anchored = m_context.displaySession.anchoredCursorPosition().has_value();
-    const QPoint cursorPosition = m_state->pointerKnown && !anchored
-                                      ? m_state->cursorPosition
-                                      : m_context.displaySession.logicalCursorPosition();
-    if (!m_state->pointerKnown && !anchored) {
-        m_state->cursorPosition = cursorPosition;
-        m_state->pointerKnown = true;
-    }
+    if (!anchored && !m_state->pointer.global)
+        m_state->pointer.global = m_context.displaySession.logicalCursorPosition();
+    const QPoint cursorPosition =
+        anchored ? m_context.displaySession.logicalCursorPosition() : *m_state->pointer.global;
     ScreenshotOverlayWindow* cursorOwner =
-        anchored ? m_context.displaySession.startupOverlay() : m_state->pointerOwner.data();
+        anchored ? m_context.displaySession.startupOverlay() : m_state->pointer.owner.data();
     const auto* cursorDisplay =
         m_context.geometry.displayForOverlay(m_context.displaySession, cursorOwner);
     if (!cursorDisplay) {
@@ -790,9 +874,9 @@ void ScreenshotPresentationServices::presentOverlayState(const QRectF& selection
                                                      m_state->selectionGlobal, cursorPosition);
         });
     }
-    if (semanticChanged || m_guideLinesVisible || m_state->pointerOwner) {
+    if (semanticChanged || m_state->pointerPolicy.guidesVisible || m_state->pointer.owner) {
         const QPointF localPosition =
-            cursorOwner && cursorOwner == m_state->pointerOwner ? m_state->pointerLocal
+            cursorOwner && cursorOwner == m_state->pointer.owner ? m_state->pointer.local
             : cursorOwner ? QPointF(cursorOwner->canvasLocalPosition(cursorPosition))
                           : QPointF();
         presentGuideLines(cursorOwner, cursorDisplay, localPosition, anchored);
@@ -828,8 +912,8 @@ void ScreenshotPresentationServices::presentSelectionGridGuide() const {
     const QRectF& bounds = m_state->displayedSelectionBounds;
     const QColor& color = m_uiPreferences.selectionGridGuideLineColor;
     ScreenshotOverlayWindow* owner = nullptr;
-    if (m_guideLinesVisible && color.alpha() > 0 && !bounds.isEmpty() &&
-        !m_context.interaction.inactive() && !m_context.captureState.presentationSuppressed) {
+    if (m_state->pointerPolicy.guidesVisible && color.alpha() > 0 && !bounds.isEmpty() &&
+        !m_context.captureState.presentationSuppressed) {
         const auto& session = m_context.displaySession;
         const auto* display = m_context.geometry.displayForCanvasRect(session, bounds);
         owner = session.overlayForDisplay(display);
@@ -854,7 +938,7 @@ void ScreenshotPresentationServices::presentGuideLines(ScreenshotOverlayWindow* 
                                                        const CapturedDisplayModel* display,
                                                        const QPointF& localPosition,
                                                        bool anchored) const {
-    const bool visible = !m_context.interaction.inactive() && m_guideLinesVisible;
+    const bool visible = m_state->pointerPolicy.guidesVisible;
     QColor cursorColor = m_uiPreferences.cursorGuideLineColor;
     QColor selectionColor = m_uiPreferences.selectionCenterGuideLineColor;
     QColor monitorColor = m_uiPreferences.monitorCenterGuideLineColor;
@@ -865,6 +949,9 @@ void ScreenshotPresentationServices::presentGuideLines(ScreenshotOverlayWindow* 
             ScreenshotColorPickerSamplePoint sample;
             if (anchored && session.startupDisplay() == display) {
                 sample = {display, session.startup->physicalPosition};
+            } else if (m_state->pointer.physical && owner == m_state->pointer.owner &&
+                       !m_context.interaction.dragging()) {
+                sample = {display, *m_state->pointer.physical};
             } else {
                 QPointF canvasPoint =
                     geometry.canvasPositionForOverlayLocalPoint(session, owner, localPosition);
@@ -872,7 +959,7 @@ void ScreenshotPresentationServices::presentGuideLines(ScreenshotOverlayWindow* 
                     const auto mode = m_context.interaction.dragMode();
                     if (m_state->colorPickerDragMode == mode &&
                         mode != ScreenshotSelectionDragMode::None) {
-                        canvasPoint = m_state->colorPickerPosition;
+                        canvasPoint = m_state->dragPointer;
                     }
                     canvasPoint = screenshotSelectionDragAnchor(
                                       m_context.selection.normalizedSelection(), mode, canvasPoint,
@@ -928,21 +1015,94 @@ void ScreenshotPresentationServices::presentGuideLines(ScreenshotOverlayWindow* 
                                                   selectionColor);
 }
 
+bool ScreenshotPresentationServices::pointerSessionCurrent() const {
+    const auto& startup = m_context.displaySession.startup;
+    return m_state->initialized && m_state->sessionId == m_context.captureState.sessionId &&
+           m_state->lifecycle.layoutGeneration == (startup ? startup->layoutGeneration : 0) &&
+           !m_state->pointer.geometryChanged();
+}
+
+bool ScreenshotPresentationServices::pointerInputSuspended() const {
+    const auto& capture = m_context.captureState;
+    return !m_context.interaction.guidesAvailable() || m_pickerSuppressed ||
+           capture.presentationSuppressed || capture.captureInProgress;
+}
+
+ScreenshotPointerPolicy ScreenshotPresentationServices::pointerPolicy(bool hasSelection) const {
+    const bool suppressed = m_canvasColorSamplingActive || pointerInputSuspended();
+    return screenshotPointerPolicy(m_context.interaction,
+                                   {
+                                       .displayMode = m_uiPreferences.colorPickerDisplayMode,
+                                       .guidesRequested = m_guidesRequested,
+                                       .pickerSuppressed = suppressed,
+                                       .hasSelection = hasSelection,
+                                   });
+}
+
+void ScreenshotPresentationServices::applyPointerPolicy(bool coordinatesChanged) {
+    using Picker = ScreenshotColorPickerPolicy;
+    const auto policy = pointerPolicy(m_context.selection.hasPixelSelection());
+    const auto previous = std::exchange(m_state->pointerPolicy, policy);
+
+    // Uncovered canvas can still receive hover events while a separate window owns input.
+    // Neither the last hover before suspension nor one during it is reliable on return.
+    const bool suspended = pointerInputSuspended();
+    const bool ownershipChanged =
+        std::exchange(m_state->pointerInputSuspended, suspended) != suspended;
+    if (ownershipChanged)
+        m_state->pointer = {};
+    const bool pickerChanged = policy.picker != previous.picker;
+    if (pickerChanged && policy.picker == Picker::Disabled) {
+        discardColorPickerPresentation();
+        m_context.colorPicker.hide();
+    }
+    // Capture completion precedes the first complete overlay frame. Its reveal callback
+    // owns the first sample.
+    if (suspended || m_state->lifecycle.startupPhase == ScreenshotStartupContext::Phase::Preparing)
+        return;
+
+    // Keep fractional event coordinates on ordinary toggles. Read the cursor once when
+    // another window owned input, before either the guides or the picker are presented.
+    const bool dragging = m_context.interaction.dragging();
+    if ((ownershipChanged || previous != policy) && !dragging && !m_state->pointer.owner &&
+        (policy.guidesVisible || policy.canPreview()))
+        resolveCurrentPointer();
+
+    if (!pickerChanged) {
+        // A queued sample already uses the latest selection. A stationary sample only needs
+        // the new coordinate conversion and selection-dependent visibility.
+        if (coordinatesChanged && policy.canPreview() &&
+            m_state->colorPickerSource == ColorPickerSource::None)
+            m_context.colorPicker.refreshSelection(colorPickerContext());
+        return;
+    }
+    if (policy.picker == Picker::Disabled)
+        return;
+    if (dragging) {
+        // Hiding the popup must retain the constrained sample for Copy. A reveal goes
+        // through the same frame as any pending drag so it uses the latest geometry.
+        if (policy.picker == Picker::SampleOnly && previous.canPreview())
+            m_context.overlayCoordinator.hideColorPicker();
+        if (policy.canPreview() && !previous.canPreview() &&
+            m_state->colorPickerDragMode != ScreenshotSelectionDragMode::None)
+            m_state->colorPickerSource = ColorPickerSource::SelectionDrag;
+        return;
+    }
+
+    if (policy.picker == Picker::SampleOnly && previous.picker == Picker::Disabled)
+        return; // Copy can acquire the first hidden sample lazily.
+    if (m_state->pointer.owner)
+        requestColorPickerPresentation(m_state->pointer.owner, m_state->pointer.local);
+    else
+        m_context.colorPicker.hide();
+}
+
 ScreenshotColorPickerContext ScreenshotPresentationServices::colorPickerContext() const {
-    ScreenshotColorPickerContext context;
-    context.selectionDisplayUnit = m_uiPreferences.selectionDisplayUnit;
-    context.active =
-        !m_context.interaction.inactive() && !m_context.captureState.presentationSuppressed &&
-        !m_context.captureState.captureInProgress && !m_context.interaction.scrollingCapture();
-    context.moveToolActive = m_context.interaction.moveToolActive();
-    context.intelligentSelecting = m_context.interaction.intelligentSelecting();
-    context.manualSelecting = m_context.interaction.manualSelecting();
-    context.movingSelection = m_context.interaction.movingSelection();
-    context.dragging = m_context.interaction.dragging();
-    context.selectionPixels = m_context.selection.pixelSelection();
-    context.selectionCanvas = m_context.selection.normalizedSelection();
-    context.dragMode = m_context.interaction.dragMode();
-    return context;
+    if (!pointerSessionCurrent())
+        return {};
+    const auto pixels = m_context.selection.pixelSelection();
+    return {m_uiPreferences.selectionDisplayUnit, pointerPolicy(!pixels.isEmpty()).picker, pixels,
+            m_context.selection.normalizedSelection(), m_context.interaction.dragMode()};
 }
 
 ScreenshotToolbarPresentationState

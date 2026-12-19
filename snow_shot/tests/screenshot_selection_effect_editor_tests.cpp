@@ -80,7 +80,7 @@ struct Fixture {
         background.fill(QColor(20, 70, 110));
         overlay.setScreenshotImage(background, display.canvasRect);
         selection.setSelectionRect(QRectF(50, 50, 200, 150));
-        interaction.applySelectionParams();
+        interaction.confirmSelection();
         ScreenshotSelectionEditUiActions ui;
         ui.updateOverlayState = [this] { refresh(); };
         workflow = std::make_unique<ScreenshotSelectionEditWorkflow>(

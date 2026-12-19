@@ -280,28 +280,12 @@ void ScreenshotColorPickerWindow::updatePicker(
 
     const bool previewChanged =
         visible ? updatePreview(physicalPoint) : updateColorSample(physicalPoint);
-    auto values = displayValues.value_or(ScreenshotCoordinateDisplayValues{
-        QPointF(m_currentPhysicalPoint), ScreenshotSelectionDisplayUnit::PhysicalPixels, false});
-    // The readout uses whole pixels; subpixel changes do not invalidate text layout.
-    values.position = QPointF(std::round(values.position.x()), std::round(values.position.y()));
-    if (values.relativePosition) {
-        values.relativePosition = QPointF(std::round(values.relativePosition->x()),
-                                          std::round(values.relativePosition->y()));
-    }
+    setDisplayValues(displayValues.value_or(ScreenshotCoordinateDisplayValues{
+        QPointF(m_currentPhysicalPoint), ScreenshotSelectionDisplayUnit::PhysicalPixels, false}));
     if (!visible) {
-        if (m_displayValues != values) {
-            m_displayValues = values;
-            m_positionText.reset();
-        }
         hidePicker();
         return;
     }
-    const QString previousPositionText = currentPositionText();
-    if (m_displayValues != values) {
-        m_displayValues = values;
-        m_positionText.reset();
-    }
-    const bool coordinatesChanged = previousPositionText != currentPositionText();
     static_cast<void>(updatePosition(overlayLocalPosition));
 
     const bool wasVisible = isVisible();
@@ -309,17 +293,37 @@ void ScreenshotColorPickerWindow::updatePicker(
         show();
         raise();
     }
-    if (previewChanged || coordinatesChanged) {
+    if (previewChanged) {
         update();
+    }
+}
+
+QPointF ScreenshotColorPickerWindow::displayPosition() const {
+    return m_relativeCoordinates && m_displayValues.relativePosition
+               ? *m_displayValues.relativePosition
+               : m_displayValues.position;
+}
+
+void ScreenshotColorPickerWindow::setDisplayValues(ScreenshotCoordinateDisplayValues values) {
+    // The readout uses whole pixels. Keep both modes current, but only repaint the active one.
+    values.position = QPointF(std::round(values.position.x()), std::round(values.position.y()));
+    if (values.relativePosition) {
+        values.relativePosition = QPointF(std::round(values.relativePosition->x()),
+                                          std::round(values.relativePosition->y()));
+    }
+    const QPointF previous = displayPosition();
+    m_displayValues = values;
+    if (previous != displayPosition()) {
+        m_positionText.reset();
+        if (isVisible())
+            update();
     }
 }
 
 QString ScreenshotColorPickerWindow::currentPositionText() const {
     if (m_positionText)
         return *m_positionText;
-    const QPointF position = m_relativeCoordinates && m_displayValues.relativePosition
-                                 ? *m_displayValues.relativePosition
-                                 : m_displayValues.position;
+    const QPointF position = displayPosition();
     const QString x = QStringLiteral("X: %1").arg(screenshotSelectionDisplayValue(position.x()));
     const QString y = QStringLiteral("Y: %1").arg(screenshotSelectionDisplayValue(position.y()));
     m_positionText = x + QLatin1Char(' ') + y;

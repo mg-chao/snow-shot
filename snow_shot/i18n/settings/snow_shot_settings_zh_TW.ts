@@ -3337,6 +3337,10 @@
             <translation>焦點視窗和目前顯示器</translation>
         </message>
         <message>
+            <source>Follow guide visibility</source>
+            <translation>跟隨輔助線顯示狀態</translation>
+        </message>
+        <message>
             <source>Follow mouse movement</source>
             <translation>跟隨滑鼠移動</translation>
         </message>

@@ -1277,9 +1277,7 @@ void toolbarPopoversSuppressPickerAcrossWindowBoundaries() {
         QCoreApplication::processEvents();
         ScreenshotColorPickerController controller(coordinator, geometry, displays, cursor);
         ScreenshotColorPickerContext context;
-        context.active = true;
-        context.moveToolActive = true;
-        context.manualSelecting = true;
+        context.policy = ScreenshotColorPickerPolicy::Preview;
 
         auto* trigger = toolbar->findChild<adqt::widgets::AdButton*>(
             QStringLiteral("screenshotArrowLineButton"));
@@ -1296,7 +1294,7 @@ void toolbarPopoversSuppressPickerAcrossWindowBoundaries() {
                               trigger->parentWidget()->mapToGlobal(QPoint()).y() - 2);
         require(!coordinator.screenshotUiContainsGlobalPoint(gapPoint),
                 "the blank gap must remain part of the screenshot canvas");
-        controller.updateAfterCursorMove(gapPoint, context);
+        controller.updateAtPhysicalPoint(gapPoint, context);
         require(coordinator.colorPicker()->isVisible(),
                 "crossing the canvas gap must be able to reveal the screenshot picker");
 
@@ -1315,9 +1313,20 @@ void toolbarPopoversSuppressPickerAcrossWindowBoundaries() {
         QApplication::sendEvent(surface, &pendingMove);
         require(!queuedPicker && coordinator.colorPicker()->isHidden(),
                 "popup input must cancel queued canvas samples while the picker is already hidden");
-        controller.updateAfterCursorMove(popupPoint, context);
+        controller.updateAtPhysicalPoint(popupPoint, context);
         require(!coordinator.colorPicker()->isVisible(),
                 "picker updates over a popover must keep it hidden");
+
+        ScreenshotColorPickerContext drawing;
+        drawing.policy = ScreenshotColorPickerPolicy::Preview;
+        controller.updateForOverlay(&overlay, overlay.canvasLocalPosition(gapPoint), drawing);
+        require(coordinator.colorPicker()->isVisible(),
+                "guides must reveal the annotation picker over the canvas gap");
+        for (const auto& point : {triggerPoint, popupPoint}) {
+            controller.updateForOverlay(&overlay, overlay.canvasLocalPosition(point), drawing);
+            require(coordinator.colorPicker()->isHidden(),
+                    "guides must not reveal the picker over a toolbar or its popover");
+        }
 
         bool coveredGapReported = false;
         const auto revealPickerOnCanvas = [&]() {
@@ -1348,7 +1357,7 @@ void toolbarPopoversSuppressPickerAcrossWindowBoundaries() {
             require(canvasWidget->rect().contains(canvasWidget->mapFromGlobal(revealPoint)) &&
                         !coordinator.screenshotUiContainsGlobalPoint(revealPoint),
                     "picker restoration must use canvas input outside every visible popup");
-            controller.updateAfterCursorMove(revealPoint, context);
+            controller.updateAtPhysicalPoint(revealPoint, context);
             require(coordinator.colorPicker()->isVisible(),
                     "returning to uncovered canvas input must restore the picker");
         };
@@ -1359,7 +1368,7 @@ void toolbarPopoversSuppressPickerAcrossWindowBoundaries() {
             QApplication::sendEvent(receiver, &event);
             require(!coordinator.colorPicker()->isVisible(),
                     "entering owned screenshot UI must hide the picker without a canvas move");
-            controller.updateAfterCursorMove(global, context);
+            controller.updateAtPhysicalPoint(global, context);
             require(!coordinator.colorPicker()->isVisible(),
                     "subsequent picker updates must respect owned screenshot UI");
         };
@@ -1389,7 +1398,7 @@ void toolbarPopoversSuppressPickerAcrossWindowBoundaries() {
         require(!popupSurface->containsInteractiveGlobalPos(shadow) &&
                     !coordinator.screenshotUiContainsGlobalPoint(shadow),
                 "popup shadows must remain outside screenshot UI");
-        controller.updateAfterCursorMove(shadow, context);
+        controller.updateAtPhysicalPoint(shadow, context);
         require(coordinator.colorPicker()->isVisible(),
                 "picker must remain available in the popup's transparent margin");
         QMouseEvent shadowMove(QEvent::MouseMove, QPoint(0, 0), QPoint(0, 0), shadow, Qt::NoButton,
@@ -1436,7 +1445,7 @@ void toolbarPopoversSuppressPickerAcrossWindowBoundaries() {
         popover->hide();
         require(!coordinator.screenshotUiContainsGlobalPoint(popupPoint),
                 "a closed group popup must release its interaction region");
-        controller.updateAfterCursorMove(popupPoint, context);
+        controller.updateAtPhysicalPoint(popupPoint, context);
         require(coordinator.colorPicker()->isVisible(),
                 "closing the group popup must restore canvas magnification there");
         enterWidget(trigger);
@@ -1474,7 +1483,7 @@ void toolbarPopoversSuppressPickerAcrossWindowBoundaries() {
         require(!coordinator.screenshotUiContainsGlobalPoint(triggerPoint) &&
                     !coordinator.screenshotUiContainsGlobalPoint(popupPoint),
                 "hidden screenshot toolbar must release its entire popup interaction surface");
-        controller.updateAfterCursorMove(triggerPoint, context);
+        controller.updateAtPhysicalPoint(triggerPoint, context);
         require(coordinator.colorPicker()->isVisible(),
                 "hidden toolbar must not suppress canvas magnification");
     }
@@ -1829,10 +1838,7 @@ void hiddenPickerSamplesWithoutPreparingPresentation() {
     picker->resetWorkCounters();
     ScreenshotColorPickerController controller(coordinator, geometry, displays, cursor);
     ScreenshotColorPickerContext context;
-    context.active = true;
-    context.moveToolActive = true;
-    context.intelligentSelecting = true;
-    controller.setDisplayMode(ScreenshotColorPickerDisplayMode::AlwaysHide);
+    context.policy = ScreenshotColorPickerPolicy::SampleOnly;
     const auto* sampledDisplay = &displays.displayAt(1);
     controller.updateAtPhysicalPoint(QPoint(100, 20), context, sampledDisplay);
     require(controller.copyColorToClipboard(context) &&
@@ -1861,7 +1867,7 @@ void hiddenPickerSamplesWithoutPreparingPresentation() {
     controller.updateAtPhysicalPoint(QPoint(100, 20), context, sampledDisplay);
     require(picker->workCounters().samples == 0,
             "an unchanged hidden sample must reuse the clean capture when the cursor is disabled");
-    controller.setDisplayMode(ScreenshotColorPickerDisplayMode::AlwaysShow);
+    context.policy = ScreenshotColorPickerPolicy::Preview;
     picker->resetWorkCounters();
     controller.updateAtPhysicalPoint(QPoint(100, 20), context, sampledDisplay);
     counters = picker->workCounters();
@@ -1876,21 +1882,28 @@ void hiddenPickerSamplesWithoutPreparingPresentation() {
     scaled.cursorPixelRect = QRect(31, 35, 3, 3);
     scaled.image.setPixelColor(32, 36, Qt::red);
     context.selectionDisplayUnit = ScreenshotSelectionDisplayUnit::PhysicalPixels;
-    controller.setDisplayMode(ScreenshotColorPickerDisplayMode::AlwaysHide);
+    context.policy = ScreenshotColorPickerPolicy::SampleOnly;
     controller.updateAtPhysicalPoint(QPoint(100, 20), context, &scaled);
     require(picker->isHidden() && controller.copyColorToClipboard(context) &&
                 QApplication::clipboard()->text() == QStringLiteral("FF0000"),
             "hidden sampling must map the offset canvas to native image pixels");
     displays.cursorVisible = true;
-    controller.setDisplayMode(ScreenshotColorPickerDisplayMode::AlwaysShow);
+    context.policy = ScreenshotColorPickerPolicy::Preview;
     controller.updateAtPhysicalPoint(QPoint(100, 20), context, &scaled);
     require(picker->isVisible() && picker->currentColorText() == QStringLiteral("00FF00") &&
                 picker->currentPositionText().simplified() == QStringLiteral("X: 100 Y: 20"),
             "the magnifier must sample the scaled cursor and retain desktop coordinates");
+    picker->resetWorkCounters();
+    context.selectionPixels = QRect(90, 10, 30, 30);
+    require(controller.toggleCoordinateMode(context) &&
+                picker->currentPositionText() == QStringLiteral("X: 10 Y: 10") &&
+                controller.toggleCoordinateMode(context) &&
+                picker->currentPositionText() == QStringLiteral("X: 100 Y: 20") &&
+                picker->workCounters().samples == 0 && picker->workCounters().previews == 0 &&
+                picker->workCounters().moves == 0,
+            "a toggle before selection presentation must use the desktop pixel of a scaled image");
 
-    controller.setDisplayMode(ScreenshotColorPickerDisplayMode::HideOutsideSelection);
-    context.intelligentSelecting = false;
-    context.manualSelecting = true;
+    context.policy = ScreenshotColorPickerPolicy::PreviewInsideSelection;
     context.selectionPixels = QRect(80, 0, 10, 10);
     picker->resetWorkCounters();
     controller.updateAtPhysicalPoint(QPoint(110, 20), context, sampledDisplay);
@@ -1899,7 +1912,7 @@ void hiddenPickerSamplesWithoutPreparingPresentation() {
                 counters.ownerChanges == 0 && picker->isHidden() &&
                 controller.copyColorToClipboard(context),
             "hide-outside-selection must use the same accurate sample-only path");
-    controller.setSuppressed(true);
+    context.policy = ScreenshotColorPickerPolicy::Disabled;
     require(!controller.copyColorToClipboard(context),
             "suppression must continue to block copying hidden samples");
     coordinator.releaseColorPicker();
@@ -1967,9 +1980,7 @@ void startupPickerUsesResolvedOwnerWithoutSamplingNativeCursor() {
     coordinator.prepareColorPickerSurface(displays);
     ScreenshotColorPickerController controller(coordinator, geometry, displays, cursor);
     ScreenshotColorPickerContext context;
-    context.active = true;
-    context.moveToolActive = true;
-    context.intelligentSelecting = true;
+    context.policy = ScreenshotColorPickerPolicy::Preview;
     context.selectionDisplayUnit = ScreenshotSelectionDisplayUnit::PhysicalPixels;
     context.selectionPixels = QRect(90, 10, 30, 30);
     controller.updateAtCurrentCursor(context);
@@ -1979,25 +1990,21 @@ void startupPickerUsesResolvedOwnerWithoutSamplingNativeCursor() {
                 picker->currentPositionText().simplified() == QStringLiteral("X: 10 Y: 10"),
             "controller must deliver selection-relative positions and refresh on toggle");
     context.selectionPixels.translate(5, 5);
-    controller.updateAtCurrentCursor(context);
+    controller.refreshSelection(context);
     require(picker->currentPositionText().simplified() == QStringLiteral("X: 5 Y: 5"),
             "selection movement must refresh the origin with a stationary sample");
     context.selectionPixels = {};
-    controller.updateAtCurrentCursor(context);
+    controller.refreshSelection(context);
     require(picker->currentPositionText().simplified() == QStringLiteral("X: 100 Y: 20"),
             "empty selection must display global coordinates");
     context.selectionPixels = QRect(100, 20, 20, 20);
-    controller.updateAtCurrentCursor(context);
+    controller.refreshSelection(context);
     require(picker->currentPositionText().simplified() == QStringLiteral("X: 0 Y: 0"),
             "relative mode must resume when a selection appears");
-    controller.setSuppressed(true);
+    context.policy = ScreenshotColorPickerPolicy::Disabled;
     require(!controller.toggleCoordinateMode(context),
             "suppression must disable coordinate toggle");
-    controller.setSuppressed(false);
-    context.active = false;
-    require(!controller.toggleCoordinateMode(context),
-            "inactive capture must disable coordinate toggle");
-    context.active = true;
+    context.policy = ScreenshotColorPickerPolicy::Preview;
     require(controller.toggleCoordinateMode(context) &&
                 picker->currentPositionText().simplified() == QStringLiteral("X: 100 Y: 20"),
             "toggling back must restore desktop coordinates");

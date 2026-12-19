@@ -235,7 +235,7 @@ void ScreenshotSelectionEditWorkflow::applySelectionParams(
 
     commitSelectionEffects();
 
-    m_context.interaction.applySelectionParams();
+    m_context.interaction.confirmSelection();
     m_context.captureState.sessionState = ScreenshotSessionState::Editing;
     if (m_context.ui.updateOverlayState) {
         m_context.ui.updateOverlayState();

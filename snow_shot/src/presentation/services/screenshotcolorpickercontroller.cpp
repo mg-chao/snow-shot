@@ -36,39 +36,27 @@ ScreenshotColorPickerController::ScreenshotColorPickerController(
       m_displaySession(displaySession), m_physicalCursor(physicalCursor) {}
 
 void ScreenshotColorPickerController::reset() {
-    m_overlay = nullptr;
-    m_suppressed = false;
+    m_sample = {};
 }
 
-void ScreenshotColorPickerController::hide() const {
+void ScreenshotColorPickerController::hide() {
+    reset();
     m_overlayCoordinator.hideColorPicker();
 }
 
-void ScreenshotColorPickerController::setSuppressed(bool suppressed) {
-    if (m_suppressed == suppressed) {
-        return;
-    }
-
-    m_suppressed = suppressed;
-    if (m_suppressed) {
-        hide();
-    }
-}
-
-void ScreenshotColorPickerController::setDisplayMode(ScreenshotColorPickerDisplayMode mode) {
-    if (m_displayMode == mode) {
-        return;
-    }
-    m_displayMode = mode;
-    if (m_displayMode == ScreenshotColorPickerDisplayMode::AlwaysHide) {
-        hide();
-    }
+bool ScreenshotColorPickerContext::showsPreview(const QPointF& canvasPoint) const {
+    if (policy != ScreenshotColorPickerPolicy::PreviewInsideSelection)
+        return policy == ScreenshotColorPickerPolicy::Preview;
+    const QRect tolerated =
+        selectionPixels.adjusted(-kSelectionVisibilityTolerance, -kSelectionVisibilityTolerance,
+                                 kSelectionVisibilityTolerance, kSelectionVisibilityTolerance);
+    return QRectF(tolerated).contains(canvasPoint);
 }
 
 void ScreenshotColorPickerController::updateForOverlay(
     ScreenshotOverlayWindow* overlay, const QPointF& localPosition,
     const ScreenshotColorPickerContext& context) {
-    if (overlay == nullptr || !enabled(context)) {
+    if (overlay == nullptr || !context.enabled()) {
         hide();
         return;
     }
@@ -88,7 +76,7 @@ void ScreenshotColorPickerController::updateAtCanvasPoint(
 void ScreenshotColorPickerController::updateAtPhysicalPoint(
     const QPoint& physicalPoint, const ScreenshotColorPickerContext& context,
     const CapturedDisplayModel* display, std::optional<QPoint> cursorLogicalPosition) {
-    if (!enabled(context)) {
+    if (!context.enabled()) {
         hide();
         return;
     }
@@ -110,70 +98,101 @@ void ScreenshotColorPickerController::updateAtPhysicalPoint(
     const auto patch = m_displaySession.cursorVisible ? screenshotDisplayCursor(*display)
                                                       : ScreenshotCursorPatch{};
     const auto imagePoint = screenshotCaptureImagePoint(m_geometry, *display, physicalPoint);
-    if (!visibleForPoint(m_geometry.canvasPositionForPhysicalPoint(*display, physicalPoint),
-                         context)) {
+    if (!context.showsPreview(m_geometry.canvasPositionForPhysicalPoint(*display, physicalPoint))) {
         // Keep color-copy commands current without moving the hidden native popup.
         m_overlayCoordinator.sampleColorPicker(display->image, display->image.rect(), imagePoint,
                                                patch);
-        m_overlay = overlay;
-        return;
+    } else {
+        const QPointF overlayLocalPosition = QPointF(logicalPoint - overlay->geometry().topLeft());
+        m_overlayCoordinator.updateColorPicker(
+            overlay, display->image, display->image.rect(), imagePoint, overlayLocalPosition,
+            displayValues(*display, physicalPoint, context), patch);
     }
-
-    const QPointF overlayLocalPosition = QPointF(logicalPoint - overlay->geometry().topLeft());
-    const auto conversion =
-        screenshotSelectionDisplayConversion(m_geometry, m_displaySession, context.selectionPixels,
-                                             context.selectionDisplayUnit, display);
-    const ScreenshotCoordinateDisplayValues displayValues{
-        screenshotMagnifierDisplayPosition(m_geometry, *display, physicalPoint, conversion),
-        context.selectionDisplayUnit, conversion.canvasUsesPoints,
-        screenshotMagnifierRelativeDisplayPosition(m_geometry, *display, physicalPoint,
-                                                   context.selectionPixels, conversion)};
-    m_overlayCoordinator.updateColorPicker(overlay, display->image, display->image.rect(),
-                                           imagePoint, overlayLocalPosition, displayValues, patch);
-    m_overlay = overlay;
+    m_sample = {overlay, physicalPoint};
 }
 
-void ScreenshotColorPickerController::updateAtCurrentCursor(
+ScreenshotCoordinateDisplayValues
+ScreenshotColorPickerController::displayValues(const CapturedDisplayModel& display,
+                                               const QPoint& physicalPoint,
+                                               const ScreenshotColorPickerContext& context) const {
+    const auto conversion =
+        screenshotSelectionDisplayConversion(m_geometry, m_displaySession, context.selectionPixels,
+                                             context.selectionDisplayUnit, &display);
+    return {screenshotMagnifierDisplayPosition(m_geometry, display, physicalPoint, conversion),
+            context.selectionDisplayUnit, conversion.canvasUsesPoints,
+            screenshotMagnifierRelativeDisplayPosition(m_geometry, display, physicalPoint,
+                                                       context.selectionPixels, conversion)};
+}
+
+void ScreenshotColorPickerController::refreshSelection(
     const ScreenshotColorPickerContext& context) {
-    if (!enabled(context)) {
+    auto* picker = m_overlayCoordinator.colorPicker();
+    if (!context.enabled() || !m_sample.owner || !picker || !picker->hasCurrentColor())
+        return;
+    const auto* display = m_geometry.displayForOverlay(m_displaySession, m_sample.owner);
+    if (!display) {
         hide();
         return;
     }
-
-    if (const auto* startup = m_displaySession.startup.get(); startup && startup->anchored()) {
-        const CapturedDisplayModel* display = m_displaySession.startupDisplay();
-        if (display)
-            updateAtPhysicalPoint(startup->physicalPosition, context, display);
-        else
-            hide();
-        return;
+    if (context.policy == ScreenshotColorPickerPolicy::PreviewInsideSelection) {
+        const auto canvas = m_geometry.canvasPositionForPhysicalPoint(*display, m_sample.physical);
+        if (!context.showsPreview(canvas)) {
+            m_overlayCoordinator.hideColorPicker();
+            return;
+        }
+        if (picker->isHidden()) {
+            updateAtPhysicalPoint(m_sample.physical, context, display);
+            return;
+        }
     }
+    if (picker->isVisible())
+        picker->setDisplayValues(displayValues(*display, m_sample.physical, context));
+}
+
+ScreenshotColorPickerSamplePoint
+ScreenshotColorPickerController::currentCursorSample(std::optional<QPoint> physicalPosition) const {
+    if (const auto* startup = m_displaySession.startup.get();
+        !physicalPosition && startup && startup->anchored())
+        return {m_displaySession.startupDisplay(), startup->physicalPosition,
+                startup->logicalPosition};
+
 #ifdef Q_OS_MACOS
     const auto logical = m_physicalCursor.logicalPosition();
     const QPointF point = logical ? *logical : QPointF(QCursor::pos());
     const auto* display = m_geometry.displayForLogicalPoint(m_displaySession, point);
-    if (display)
-        updateAtPhysicalPoint(m_geometry.physicalPositionForLogicalPoint(m_displaySession, point),
-                              context, display);
+    if (display) {
+        const auto pixel =
+            physicalPosition ? *physicalPosition
+                             : m_geometry.physicalPositionForLogicalPoint(m_displaySession, point);
+        return {display, pixel, point};
+    }
+    if (!physicalPosition)
+        return {};
+    return {m_geometry.displayForPhysicalPoint(m_displaySession, *physicalPosition),
+            *physicalPosition};
+#else
+    auto position = physicalPosition ? physicalPosition : m_physicalCursor.position();
+    if (!position && !m_physicalCursor.isSupported())
+        position = m_geometry.physicalPositionForLogicalPoint(m_displaySession, QCursor::pos());
+    if (!position)
+        return {};
+    return {m_geometry.displayForPhysicalPoint(m_displaySession, *position), *position};
+#endif
+}
+
+void ScreenshotColorPickerController::updateAtCurrentCursor(
+    const ScreenshotColorPickerContext& context) {
+    const auto sample =
+        context.enabled() ? currentCursorSample() : ScreenshotColorPickerSamplePoint{};
+    if (sample.display)
+        updateAtPhysicalPoint(sample.physical, context, sample.display);
     else
         hide();
-#else
-    std::optional<QPoint> currentPosition = m_physicalCursor.position();
-    if (!currentPosition.has_value() && !m_physicalCursor.isSupported()) {
-        currentPosition =
-            m_geometry.physicalPositionForLogicalPoint(m_displaySession, QCursor::pos());
-    }
-    if (!currentPosition.has_value()) {
-        hide();
-        return;
-    }
-    updateAtPhysicalPoint(currentPosition.value(), context);
-#endif
 }
 
 void ScreenshotColorPickerController::updateForSelectionDrag(
     const QPointF& virtualPosition, const ScreenshotColorPickerContext& context) {
-    if (!enabled(context) || !context.dragging) {
+    if (!context.enabled() || context.dragMode == ScreenshotSelectionDragMode::None) {
         return;
     }
 
@@ -193,27 +212,18 @@ void ScreenshotColorPickerController::updateForSelectionDrag(
     updateAtCanvasPoint(anchor.value(), context, cursorLogicalPosition);
 }
 
-void ScreenshotColorPickerController::updateAfterCursorMove(
-    const QPoint& physicalPosition, const ScreenshotColorPickerContext& context) {
-    if (!enabled(context)) {
-        hide();
-        return;
-    }
-
-    if (context.dragging) {
-        updateForSelectionDrag(canvasPositionForPhysicalPoint(physicalPosition), context);
-    } else {
-        updateAtPhysicalPoint(physicalPosition, context);
-    }
-}
-
 bool ScreenshotColorPickerController::copyColorToClipboard(
     const ScreenshotColorPickerContext& context) {
-    ScreenshotColorPickerWindow* picker = m_overlayCoordinator.colorPicker();
-    if (m_overlay == nullptr || picker == nullptr || !picker->hasCurrentColor() ||
-        !enabled(context)) {
+    if (!context.enabled())
         return false;
-    }
+    // A disabled tool or popup invalidates the last sample. Hidden mode has no preview to
+    // refresh on re-entry, so resolve the cursor lazily if Copy precedes the next input.
+    if (!m_sample.owner && context.policy == ScreenshotColorPickerPolicy::SampleOnly &&
+        context.dragMode == ScreenshotSelectionDragMode::None)
+        updateAtCurrentCursor(context);
+    const auto* picker = m_overlayCoordinator.colorPicker();
+    if (!m_sample.owner || !picker || !picker->hasCurrentColor())
+        return false;
 
     QApplication::clipboard()->setText(picker->currentColorText());
     return true;
@@ -221,16 +231,20 @@ bool ScreenshotColorPickerController::copyColorToClipboard(
 
 bool ScreenshotColorPickerController::toggleCoordinateMode(
     const ScreenshotColorPickerContext& context) {
-    ScreenshotColorPickerWindow* picker = m_overlayCoordinator.colorPicker();
-    if (!enabled(context) || picker == nullptr) {
+    if (!context.enabled())
         return false;
-    }
+    // A command may precede the next smart-selection frame.
+    if (context.policy != ScreenshotColorPickerPolicy::SampleOnly)
+        refreshSelection(context);
+    auto* picker = m_overlayCoordinator.colorPicker();
+    if (!picker)
+        return false;
     picker->toggleCoordinateMode();
     return true;
 }
 
 bool ScreenshotColorPickerController::cycleFormat(const ScreenshotColorPickerContext& context) {
-    if (!enabled(context)) {
+    if (!context.enabled()) {
         return false;
     }
 
@@ -240,11 +254,6 @@ bool ScreenshotColorPickerController::cycleFormat(const ScreenshotColorPickerCon
     }
     picker->cycleColorFormat();
     return true;
-}
-
-bool ScreenshotColorPickerController::enabled(const ScreenshotColorPickerContext& context) const {
-    return !m_suppressed && context.active && context.moveToolActive &&
-           (context.intelligentSelecting || context.manualSelecting || context.movingSelection);
 }
 
 const CapturedDisplayModel*
@@ -261,28 +270,4 @@ ScreenshotColorPickerController::displayForPhysicalPoint(const QPointF& point) c
 QPoint ScreenshotColorPickerController::logicalPositionForPhysicalPoint(
     const QPointF& point, const CapturedDisplayModel& display) const {
     return m_geometry.logicalPositionForPhysicalPoint(display, point).toPoint();
-}
-
-QPointF
-ScreenshotColorPickerController::canvasPositionForPhysicalPoint(const QPointF& point) const {
-    if (const auto* owner = displayForPhysicalPoint(point))
-        return m_geometry.canvasPositionForPhysicalPoint(*owner, point);
-    return point;
-}
-
-bool ScreenshotColorPickerController::visibleForPoint(
-    const QPointF& canvasPoint, const ScreenshotColorPickerContext& context) const {
-    const bool hasSelection =
-        context.selectionPixels.width() >= 1 && context.selectionPixels.height() >= 1;
-    const QRect toleratedSelection = context.selectionPixels.adjusted(
-        -kSelectionVisibilityTolerance, -kSelectionVisibilityTolerance,
-        kSelectionVisibilityTolerance, kSelectionVisibilityTolerance);
-    return screenshotColorPickerVisible(
-        m_displayMode, ScreenshotColorPickerVisibilityState{
-                           context.intelligentSelecting,
-                           context.manualSelecting,
-                           context.dragging,
-                           hasSelection,
-                           hasSelection && QRectF(toleratedSelection).contains(canvasPoint),
-                       });
 }

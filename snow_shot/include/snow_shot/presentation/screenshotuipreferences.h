@@ -12,6 +12,7 @@
 
 enum class ScreenshotColorPickerDisplayMode {
     HideOutsideSelection,
+    FollowGuideVisibility,
     AlwaysShow,
     AlwaysHide,
 };
@@ -65,26 +66,11 @@ struct ScreenshotUiPreferences {
     }
 };
 
-class ScreenshotGuideVisibilityState {
-  public:
-    void beginSession(const ScreenshotUiPreferences& preferences) {
-        m_visible = preferences.showGuidesByDefault;
-    }
-
-    void toggle() {
-        m_visible = !m_visible;
-    }
-
-    [[nodiscard]] bool visible() const {
-        return m_visible;
-    }
-
-  private:
-    bool m_visible = false;
-};
-
 [[nodiscard]] inline ScreenshotColorPickerDisplayMode
 screenshotColorPickerDisplayModeFromString(const QString& value) {
+    if (value == QStringLiteral("follow_guide_visibility")) {
+        return ScreenshotColorPickerDisplayMode::FollowGuideVisibility;
+    }
     if (value == QStringLiteral("always_show")) {
         return ScreenshotColorPickerDisplayMode::AlwaysShow;
     }
@@ -92,33 +78,6 @@ screenshotColorPickerDisplayModeFromString(const QString& value) {
         return ScreenshotColorPickerDisplayMode::AlwaysHide;
     }
     return ScreenshotColorPickerDisplayMode::HideOutsideSelection;
-}
-
-struct ScreenshotColorPickerVisibilityState {
-    bool intelligentSelecting = false;
-    bool manualSelecting = false;
-    bool dragging = false;
-    bool hasSelection = false;
-    bool pointInsideSelection = false;
-};
-
-[[nodiscard]] inline bool
-screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode mode,
-                             const ScreenshotColorPickerVisibilityState& state) {
-    if (mode == ScreenshotColorPickerDisplayMode::AlwaysHide) {
-        return false;
-    }
-    if (state.manualSelecting && state.dragging) {
-        return true;
-    }
-    if (!state.hasSelection) {
-        return state.intelligentSelecting || state.manualSelecting;
-    }
-    if (mode == ScreenshotColorPickerDisplayMode::HideOutsideSelection &&
-        !state.intelligentSelecting && !state.pointInsideSelection) {
-        return false;
-    }
-    return true;
 }
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTUIPREFERENCES_H
