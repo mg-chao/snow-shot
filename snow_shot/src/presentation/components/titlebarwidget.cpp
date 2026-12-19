@@ -108,6 +108,7 @@ class WindowControlButton final : public adqt::widgets::AdButton {
 constexpr int CAPTION_HEIGHT = 32;
 constexpr int CAPTION_BUTTON_WIDTH = 46;
 constexpr int CAPTION_ICON_SIZE = 10;
+constexpr int CAPTION_WORDMARK_GAP = 10;
 
 class WindowControlButton final : public QAbstractButton {
   public:
@@ -305,10 +306,11 @@ void TitleBarWidget::paintEvent(QPaintEvent* event) {
         m_logoHeight, palette().color(QPalette::WindowText), devicePixelRatioF());
 #ifdef Q_OS_WIN
     const qreal scale = devicePixelRatioF();
+    const int x = m_applicationIcon->x() + m_applicationIcon->width() + CAPTION_WORDMARK_GAP;
     const qreal y = qRound((height() * scale - wordmark.height()) / 2.0) / scale;
-    painter.setClipRect(QRect(48, 0, std::max(0, m_minimizeButton->x() - 64), height()));
+    painter.setClipRect(QRect(x, 0, std::max(0, m_minimizeButton->x() - 16 - x), height()));
     painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
-    painter.drawPixmap(QPointF(48, y), wordmark);
+    painter.drawPixmap(QPointF(x, y), wordmark);
 #else
     if (!wordmark.isNull()) {
         const qreal devicePixelRatio =

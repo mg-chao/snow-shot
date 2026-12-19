@@ -77,7 +77,7 @@ void requireEditionWordmark(TitleBarWidget& titleBar, const QColor& ink, int hei
     expected.setDevicePixelRatio(scale);
     expected.fill(titleBar.palette().color(QPalette::Window));
 #ifdef Q_OS_WIN
-    const QPointF position(48, qRound((titleBar.height() * scale - pixmap.height()) / 2.0) / scale);
+    const QPointF position(42, qRound((titleBar.height() * scale - pixmap.height()) / 2.0) / scale);
 #else
     const QPointF position((titleBar.width() - qRound(pixmap.width() / scale)) / 2.0,
                            (titleBar.height() - qRound(pixmap.height() / scale)) / 2.0);
