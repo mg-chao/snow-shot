@@ -106,7 +106,7 @@ pub(super) unsafe fn export_options(
             fps: target.fps,
             codec,
             video,
-            hardware: target.hardware != 0,
+            execution_mode: format.encoder_mode(target.hardware != 0),
             loop_images: target.loop_images != 0,
             audio_bitrate_kbps: options.audio_bitrate_kbps as u16,
         })
@@ -1004,6 +1004,17 @@ mod tests {
                 export_preset: 0,
                 playback: Default::default(),
             };
+            // The app's hardware toggle allows software fallback when the device is unavailable.
+            edits.target.hardware = 1;
+            assert_eq!(
+                export_options(&edits)
+                    .unwrap()
+                    .target
+                    .unwrap()
+                    .execution_mode,
+                snow_recording_export::ExportExecutionMode::HardwarePreferred
+            );
+            edits.target.hardware = 0;
             let original = snow_recording_clip_prepare_export(clip, 0, 5, &edits);
             assert_eq!(snow_recording_clip_export_plan_reuses_source(original), 1);
             edits.export_preset = 3;

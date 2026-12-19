@@ -3,8 +3,9 @@ mod compact;
 mod discard;
 mod options;
 mod render;
+mod yuv;
 use crate::decoder::{
-    SdrToRgba, SourceVideoDecoder, normalize_decoded_video_frame, open_source_video_decoder,
+    SdrScaler, SourceVideoDecoder, normalize_decoded_video_frame, open_source_video_decoder,
 };
 use crate::error::{RecordingExportError as Error, Result};
 use crate::{ExportPerformanceConfig, StreamingEncoderConfig};
@@ -476,7 +477,8 @@ impl ClipSource {
             destination,
             token,
             progress,
-        )
+        )?;
+        Ok(())
     }
 }
 
@@ -498,7 +500,7 @@ pub struct VideoReader {
     decoder_drained: bool,
     current: Option<(u64, ffmpeg::frame::Video)>,
     next: Option<(u64, ffmpeg::frame::Video)>,
-    scaler: SdrToRgba,
+    scaler: SdrScaler,
     converted: ffmpeg::frame::Video,
     hardware: bool,
     decode_threads: u8,
@@ -540,7 +542,7 @@ impl VideoReader {
             time_base: stream.time_base(),
             first_picture_us: source_start_us(stream.start_time().max(0), stream.time_base()).max(0)
                 as u64,
-            scaler: SdrToRgba::new(rgba_threads)?,
+            scaler: SdrScaler::new(rgba_threads)?,
             source,
             input,
             decoder,
@@ -823,6 +825,21 @@ mod tests {
             .unwrap()
     }
 
+    fn artifact_with_preset(
+        plan: ClipExportPlan,
+        preset: &crate::presets::AppliedPreset,
+    ) -> ClipExportArtifact {
+        let name = preset.encoder_name();
+        ClipExportArtifact {
+            plan,
+            video: Some(options::EncodedVideo {
+                name: name.to_owned(),
+                hardware: !matches!(name, "libx264" | "libx265"),
+                applied_preset: Some(preset.clone()),
+            }),
+        }
+    }
+
     // A capture can contain frequent intra pictures (e.g. around recovery boundaries).
     // Retain the same detailed background so fresh inter prediction has a measurable benefit.
     fn push_intra_picture(
@@ -914,10 +931,7 @@ mod tests {
         let disabled_cut = plan(None, cut_range);
         let compact_cut = plan(Some(VideoEncodingSpeed::VeryFast), cut_range);
         assert!(!compact_cut.same_output(&disabled_cut));
-        let disabled_artifact = ClipExportArtifact {
-            plan: disabled_cut,
-            applied_preset: Some(base.clone()),
-        };
+        let disabled_artifact = artifact_with_preset(disabled_cut, base);
         assert!(!disabled_artifact.matches(&compact_cut));
         let upgrade = plan(Some(VideoEncodingSpeed::Medium), full);
         assert!(upgrade.is_preset_upgrade());
@@ -1211,6 +1225,71 @@ mod tests {
         assert_eq!(std::fs::read(&saved).unwrap(), bytes);
     }
 
+    fn chroma_stripe(config: &StreamingEncoderConfig) -> ffmpeg::frame::Video {
+        use ffmpeg::format::Pixel;
+        // A single Cb column exposes any horizontal shift from a YUV -> RGB -> YUV round trip.
+        let mut frame = ffmpeg::frame::Video::new(Pixel::YUV420P, config.width, config.height);
+        frame.data_mut(0).fill(126);
+        frame.data_mut(1).fill(128);
+        frame.data_mut(2).fill(128);
+        let stride = frame.stride(1);
+        for row in frame.data_mut(1).chunks_exact_mut(stride) {
+            row[32] = 176;
+        }
+        frame
+    }
+
+    #[test]
+    fn progress_export_preserves_chroma_strokes_above_the_track() {
+        use ffmpeg::color::TransferCharacteristic;
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = fixture(dir.path(), ExportFormat::Mp4);
+        (config.width, config.height) = (320, 192);
+        config.video.speed = VideoEncodingSpeed::VeryFast;
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        let frame = chroma_stripe(&config);
+        encoder.push_prepared_video_frame_at_pts(0, frame).unwrap();
+        encoder.finish_at_pts(5).unwrap();
+        let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
+        let token = CancellationToken::default();
+        let output = dir.path().join("progress.mp4");
+        let options = ClipExportOptions {
+            playback_overlay: PlaybackOverlay::ProgressBar {
+                height: 7,
+                rgba: [22, 119, 255, 255],
+            },
+            ..Default::default()
+        };
+        source
+            .export_with_options(
+                source.range(0, 5).unwrap(),
+                &options,
+                &output,
+                &token,
+                |_| {},
+            )
+            .unwrap();
+        let clip = ClipSource::open(&output, config).unwrap();
+        assert_eq!(clip.frame_count(), 5);
+        let mut reader = VideoReader::open(clip, false).unwrap();
+        for at in [0, 200_000, 400_000] {
+            reader.read(at, &token).unwrap();
+            let decoded = reader.current_frame().unwrap();
+            assert_eq!(
+                decoded.color_transfer_characteristic(),
+                TransferCharacteristic::BT709
+            );
+            assert_eq!(decoded.chroma_location(), ffmpeg::chroma::Location::Left);
+            let stripe = &decoded.data(1)[31..34];
+            for (&sample, expected) in stripe.iter().zip([128, 176, 128]) {
+                assert!(
+                    sample.abs_diff(expected) <= 3,
+                    "progress at {at} changed Cb samples {stripe:?}"
+                );
+            }
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn ordinary_srgb_trim_preserves_left_sited_chroma() {
@@ -1224,15 +1303,7 @@ mod tests {
             .create()
             .unwrap();
         assert_eq!(encoder.input_pixel_format(), Pixel::YUV420P);
-        // A single Cb column exposes any horizontal shift from a YUV -> RGB -> YUV round trip.
-        let mut frame = ffmpeg::frame::Video::new(Pixel::YUV420P, config.width, config.height);
-        frame.data_mut(0).fill(126);
-        frame.data_mut(1).fill(128);
-        frame.data_mut(2).fill(128);
-        let stride = frame.stride(1);
-        for row in frame.data_mut(1).chunks_exact_mut(stride) {
-            row[32] = 176;
-        }
+        let frame = chroma_stripe(&config);
         for pts in 0..4 {
             encoder
                 .push_prepared_video_frame_ref_at_pts(pts, &frame)
@@ -1346,10 +1417,10 @@ mod tests {
             ("h264_mf:1", true),
             ("h264_nvenc:6", false),
         ] {
-            let previous = ClipExportArtifact {
-                plan: high(VideoEncodingSpeed::VerySlow),
-                applied_preset: crate::presets::AppliedPreset::parse(encoder),
-            };
+            let previous = artifact_with_preset(
+                high(VideoEncodingSpeed::VerySlow),
+                &crate::presets::AppliedPreset::parse(encoder).unwrap(),
+            );
             assert!(previous.matches(&high(VideoEncodingSpeed::VerySlow)));
             assert_eq!(
                 previous.matches(&high(VideoEncodingSpeed::Placebo)),
@@ -1527,25 +1598,25 @@ mod tests {
         };
         let compact = ClipExportPreset::HigherEffort(Medium);
         for encoder in ["libx264:5", "h264_nvenc:4", "h264_amf:1"] {
-            let artifact = ClipExportArtifact {
-                plan: plan(VeryFast, compact),
-                applied_preset: crate::presets::AppliedPreset::parse(encoder),
-            };
+            let artifact = artifact_with_preset(
+                plan(VeryFast, compact),
+                &crate::presets::AppliedPreset::parse(encoder).unwrap(),
+            );
             assert!(artifact.matches(&plan(UltraFast, compact)));
             assert!(!artifact.matches(&plan(VerySlow, compact)));
         }
         let disabled = ClipExportPreset::Disabled;
-        let artifact = ClipExportArtifact {
-            plan: plan(VerySlow, disabled),
-            applied_preset: crate::presets::AppliedPreset::parse("h264_mf:2"),
-        };
+        let artifact = artifact_with_preset(
+            plan(VerySlow, disabled),
+            &crate::presets::AppliedPreset::parse("h264_mf:2").unwrap(),
+        );
         assert!(artifact.matches(&plan(Placebo, disabled)));
         assert!(!artifact.matches(&plan(Medium, disabled)));
         assert!(!artifact.matches(&plan(Placebo, compact)));
-        let capped = ClipExportArtifact {
-            plan: plan(VerySlow, compact),
-            applied_preset: crate::presets::AppliedPreset::parse("h264_mf:1"),
-        };
+        let capped = artifact_with_preset(
+            plan(VerySlow, compact),
+            &crate::presets::AppliedPreset::parse("h264_mf:1").unwrap(),
+        );
         assert!(capped.matches(&plan(VerySlow, ClipExportPreset::HigherEffort(Placebo))));
         assert!(!capped.matches(&plan(VerySlow, disabled)));
     }
@@ -1674,6 +1745,35 @@ mod tests {
     }
 
     #[test]
+    fn mp4_clip_targets_preserve_the_requested_execution_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Arc::new(still_recording(dir.path(), 128, 128));
+        let range = source.range(0, source.frame_count()).unwrap();
+        for mode in [
+            ExportExecutionMode::HardwareOnly,
+            ExportExecutionMode::HardwarePreferred,
+            ExportExecutionMode::SoftwareOnly,
+        ] {
+            let options = ClipExportOptions {
+                target: Some(ClipExportTarget {
+                    format: ExportFormat::Mp4,
+                    maximum_size: (64, 64),
+                    fps: source.config.fps,
+                    codec: source.config.codec,
+                    video: source.config.video,
+                    execution_mode: mode,
+                    loop_images: false,
+                    audio_bitrate_kbps: 160,
+                }),
+                ..Default::default()
+            };
+            let plan = ClipExportPlan::new(source.clone(), range, &options).unwrap();
+            assert!(!plan.reuses_source());
+            assert_eq!(plan.config.execution_mode, mode);
+        }
+    }
+
+    #[test]
     fn whole_mp4_export_honors_an_explicit_base_preset() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = fixture(dir.path(), ExportFormat::Mp4);
@@ -1691,7 +1791,7 @@ mod tests {
             fps: config.fps,
             codec: config.codec,
             video: config.video,
-            hardware: config.execution_mode != ExportExecutionMode::SoftwareOnly,
+            execution_mode: config.execution_mode,
             loop_images: config.loop_animated_images,
             audio_bitrate_kbps: 160,
         };
@@ -1741,6 +1841,7 @@ mod tests {
             panic!("the selected base preset requires a render");
         };
         assert!(result.matches(&render));
+        assert_eq!(result.opened_video_encoder(), Some(("libx264", false)));
         let competing = dir.path().join("competing.mp4");
         let mut started = false;
         let result = render.deliver(&competing, false, &Default::default(), |_| {
@@ -1832,7 +1933,7 @@ mod tests {
                 fps: 10,
                 codec: config.codec,
                 video: config.video,
-                hardware: false,
+                execution_mode: ExportExecutionMode::SoftwareOnly,
                 loop_images: false,
                 audio_bitrate_kbps: 128,
             }),
@@ -1864,7 +1965,7 @@ mod tests {
                 fps: output.fps,
                 codec: source.config.codec,
                 video: source.config.video,
-                hardware: false,
+                execution_mode: ExportExecutionMode::SoftwareOnly,
                 loop_images: true,
                 audio_bitrate_kbps: 0,
             }),
@@ -2002,7 +2103,7 @@ mod tests {
                         fps: output.fps,
                         codec: config.codec,
                         video: config.video,
-                        hardware: false,
+                        execution_mode: ExportExecutionMode::SoftwareOnly,
                         loop_images: true,
                         audio_bitrate_kbps: 0,
                     }),
@@ -2603,7 +2704,7 @@ mod tests {
                         fps: 10,
                         codec,
                         video: config.video,
-                        hardware: true,
+                        execution_mode: format.encoder_mode(true),
                         loop_images: false,
                         audio_bitrate_kbps: 160,
                     }),
@@ -2672,7 +2773,7 @@ mod tests {
                 fps: 10,
                 codec: VideoCodec::H264,
                 video: config.video,
-                hardware: false,
+                execution_mode: ExportExecutionMode::SoftwareOnly,
                 loop_images: false,
                 audio_bitrate_kbps: 160,
             }),
@@ -2734,7 +2835,7 @@ mod tests {
                     fps: config.fps,
                     codec: config.codec,
                     video: config.video,
-                    hardware: false,
+                    execution_mode: ExportExecutionMode::SoftwareOnly,
                     loop_images: false,
                     audio_bitrate_kbps: 160,
                 }),
@@ -2793,7 +2894,7 @@ mod tests {
                     fps: 5,
                     codec: VideoCodec::H264,
                     video: source.config.video,
-                    hardware: false,
+                    execution_mode: ExportExecutionMode::SoftwareOnly,
                     loop_images: false,
                     audio_bitrate_kbps: 160,
                 }),

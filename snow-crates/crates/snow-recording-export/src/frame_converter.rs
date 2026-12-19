@@ -175,7 +175,7 @@ impl FrameConverter {
         Self::create(width, height, pixel, threads, false)
     }
 
-    pub(crate) fn srgb(
+    pub(crate) fn bt709_420(
         width: u32,
         height: u32,
         pixel: ffmpeg::format::Pixel,
@@ -183,7 +183,7 @@ impl FrameConverter {
     ) -> Result<Self> {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) || !is_supported_yuv420(pixel) {
             return Err(RecordingExportError::InvalidConfig(
-                "sRGB recording conversion requires even-sized 8-bit 4:2:0 video".into(),
+                "BT.709 recording conversion requires even-sized 8-bit 4:2:0 video".into(),
             ));
         }
         let mut converter = Self::create(width, height, pixel, threads, true)?;
@@ -360,7 +360,6 @@ impl FrameConverter {
         }
         if self.left_sited {
             correct_border(input, output);
-            crate::color::srgb_video_frame(output);
         }
         Ok(())
     }
@@ -443,17 +442,17 @@ mod tests {
     }
 
     #[test]
-    fn srgb_recording_rejects_ten_bit_conversion() {
+    fn bt709_420_rejects_ten_bit_conversion() {
         for format in [Pixel::YUV420P10LE, Pixel::P010LE] {
             assert!(matches!(
-                FrameConverter::srgb(32, 24, format, 1),
+                FrameConverter::bt709_420(32, 24, format, 1),
                 Err(RecordingExportError::InvalidConfig(_))
             ));
         }
     }
 
     #[test]
-    fn srgb_matches_reference_chroma_across_odd_strokes_edges_and_strides() {
+    fn bt709_420_matches_reference_chroma_across_odd_strokes_edges_and_strides() {
         use ffmpeg::format::Pixel;
         for (w, h) in [
             (2, 2),
@@ -477,10 +476,9 @@ mod tests {
             }
             for format in YUV420_FORMATS {
                 for threads in [1, 2, 3, 4] {
-                    let mut converter = FrameConverter::srgb(w, h, format, threads).unwrap();
+                    let mut converter = FrameConverter::bt709_420(w, h, format, threads).unwrap();
                     let mut output = ffmpeg::frame::Video::new(format, w, h);
                     converter.convert_frame(&input, &mut output).unwrap();
-                    assert_eq!(output.chroma_location(), ffmpeg::chroma::Location::Left);
                     let rows = input.data(0).chunks_exact(stride).collect::<Vec<_>>();
                     for y in (0..h as usize).step_by(2) {
                         for x in (0..w as usize).step_by(2) {

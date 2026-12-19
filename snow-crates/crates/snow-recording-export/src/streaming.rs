@@ -688,6 +688,18 @@ impl StreamingVideoEncoder {
         }
     }
 
+    fn tag_frame(&self, frame: &mut ffmpeg::frame::Video) {
+        use ffmpeg::color::TransferCharacteristic::{BT709, IEC61966_2_1};
+        let transfer = match self
+            .ffmpeg()
+            .map(|encoder| encoder.color_transfer_characteristic())
+        {
+            Some(BT709) => BT709,
+            _ => IEC61966_2_1,
+        };
+        crate::color::frame(frame, transfer);
+    }
+
     fn ffmpeg_mut(&mut self) -> Option<&mut ffmpeg::encoder::video::Encoder> {
         match self {
             Self::Ffmpeg(encoder) => Some(encoder),
@@ -721,6 +733,7 @@ pub struct StreamingEncoder {
     stream_time_base: ffmpeg::Rational,
     last_video_mux_dts: Option<i64>,
     conversion: Conversion,
+    #[cfg(target_os = "macos")]
     input: VideoInput,
     #[cfg(windows)]
     hardware_frames: Option<crate::gpu::HardwareFrames>,
@@ -743,10 +756,6 @@ pub struct StreamingEncoder {
 }
 
 impl StreamingEncoder {
-    pub(crate) fn uses_srgb_input(&self) -> bool {
-        self.input == VideoInput::SrgbRgba
-    }
-
     #[cfg(target_os = "macos")]
     pub fn poll_native_packets(&mut self) -> Result<()> {
         if matches!(self.input, VideoInput::Native(_)) {
@@ -952,7 +961,10 @@ impl StreamingEncoder {
                         crate::color::context(&mut encoder, transfer);
                     }
                     VideoInput::Rgba => {}
-                    VideoInput::SrgbRgba => crate::color::srgb_video_context(&mut encoder),
+                    VideoInput::SrgbRgba => crate::color::context(
+                        &mut encoder,
+                        ffmpeg::color::TransferCharacteristic::IEC61966_2_1,
+                    ),
                     #[cfg(target_os = "macos")]
                     VideoInput::Native(_) => crate::videotoolbox::configure(&mut encoder),
                 }
@@ -1240,14 +1252,7 @@ impl StreamingEncoder {
         let conversion = if gpu_enabled {
             Conversion::Surface
         } else {
-            Conversion::cpu(
-                input,
-                config.format,
-                config.width,
-                config.height,
-                pixel_format,
-                0,
-            )?
+            Conversion::cpu(config.format, config.width, config.height, pixel_format, 0)?
         };
         let (backend, effective_conversion_threads) = conversion.details();
         let report = StreamingEncoderReport::default();
@@ -1288,6 +1293,7 @@ impl StreamingEncoder {
             stream_time_base,
             last_video_mux_dts: None,
             conversion,
+            #[cfg(target_os = "macos")]
             input,
             #[cfg(windows)]
             hardware_frames,
@@ -1368,7 +1374,6 @@ impl StreamingEncoder {
             return Ok(());
         }
         self.conversion = Conversion::cpu(
-            self.input,
             self.format,
             self.width,
             self.height,
@@ -1837,9 +1842,7 @@ impl StreamingEncoder {
         }
         ensure_video_frame_writable(&mut self.encode_frame)?;
         self.conversion.run(frame, &mut self.encode_frame)?;
-        if !self.uses_srgb_input() {
-            crate::color::frame(&mut self.encode_frame);
-        }
+        self.encoder.tag_frame(&mut self.encode_frame);
         let mut retained = ffmpeg::frame::Video::empty();
         let status =
             unsafe { ffmpeg::ffi::av_frame_ref(retained.as_mut_ptr(), self.encode_frame.as_ptr()) };
@@ -1902,11 +1905,7 @@ impl StreamingEncoder {
             frame.set_kind(ffmpeg::picture::Type::None);
             unsafe { (*frame.as_mut_ptr()).flags &= !ffmpeg::ffi::AV_FRAME_FLAG_KEY };
         }
-        if self.uses_srgb_input() {
-            crate::color::srgb_video_frame(&mut frame);
-        } else {
-            crate::color::frame(&mut frame);
-        }
+        self.encoder.tag_frame(&mut frame);
         self.admit_prepared_frame(pts, frame)
     }
     /// Retain immutable prepared pixels while the caller reuses its frame shell.
@@ -2543,6 +2542,9 @@ impl StreamingEncoder {
             let color_started = std::time::Instant::now();
             self.conversion
                 .run_owned(&mut pending.rgba, &mut self.encode_frame)?;
+            if self.format == ExportFormat::Mp4 {
+                self.encoder.tag_frame(&mut self.encode_frame);
+            }
             #[cfg(feature = "bench-timing")]
             self.report
                 .timings
@@ -3695,28 +3697,36 @@ mod tests {
         );
     }
     #[test]
-    fn conversion_report_tracks_opened_worker_setting_and_restores_legacy_metadata() {
+    fn mp4_conversion_keeps_left_siting_when_returning_to_default_workers() {
         let directory = tempfile::tempdir().unwrap();
         let mut encoder = StreamingEncoder::create(encoder_config(
             directory.path().join("workers.mp4"),
             ExportFormat::Mp4,
         ))
         .unwrap();
-        let legacy_threads = encoder.report.effective_conversion_threads;
-        assert_eq!(encoder.report.conversion_threads, 0);
-        assert_eq!(encoder.report.conversion_backend, "legacy_sws_scale");
-        for count in [1, 2, 4] {
+        for count in [0, 1, 2, 4, 0] {
             encoder.set_conversion_threads(count).unwrap();
             assert_eq!(encoder.report.conversion_backend, "owned_sws_scale_frame");
             assert_eq!(
                 encoder.report.effective_conversion_threads,
-                Some(usize::from(count))
+                Some(usize::from(count.max(1)))
             );
+            assert_eq!(encoder.report.conversion_threads, count);
+            let mut rgba = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 16, 16);
+            let stride = rgba.stride(0);
+            for row in rgba.data_mut(0).chunks_exact_mut(stride) {
+                row.fill(0);
+                row[3 * 4 + 2] = 255;
+            }
+            let frame = encoder.prepare_rgba_video_frame(&rgba).unwrap();
+            assert_eq!(frame.chroma_location(), ffmpeg::chroma::Location::Left);
+            assert_eq!(
+                frame.color_transfer_characteristic(),
+                ffmpeg::color::TransferCharacteristic::BT709
+            );
+            // An odd blue stem contributes equally to the two neighboring Cb samples.
+            assert_eq!(&frame.data(1)[..4], &[128, 156, 156, 128]);
         }
-        encoder.set_conversion_threads(0).unwrap();
-        assert_eq!(encoder.report.conversion_threads, 0);
-        assert_eq!(encoder.report.conversion_backend, "legacy_sws_scale");
-        assert_eq!(encoder.report.effective_conversion_threads, legacy_threads);
     }
 
     #[test]
@@ -4773,6 +4783,12 @@ mod tests {
         assert!(matches!(error, RecordingExportError::InvalidConfig(_)));
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
         let mut config = config;
+        config.execution_mode = ExportExecutionMode::HardwareOnly;
+        let mut strict = StreamingEncoder::builder(config.clone()).offline_output();
+        strict.force_hardware_failure = true;
+        assert!(strict.create().is_err());
+        assert!(!config.output_path.exists());
+
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
         let mut builder = StreamingEncoder::builder(config)
             .offline_output()

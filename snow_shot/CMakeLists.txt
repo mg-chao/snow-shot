@@ -11613,6 +11613,7 @@ if(SNOW_SHOT_BUILD_BENCHMARKS AND (WIN32 OR APPLE))
             "${CARGO_EXECUTABLE}" build --locked --release
             --target ${SNOW_SHOT_RUST_TARGET}
             --package snow-recording-export --features bench-timing
+            --example mp4_quality_benchmark
             --example postprocessing_export_benchmark
             --example native_effects_compositor_benchmark
         WORKING_DIRECTORY "${SNOW_SHOT_CAPTURE_CRATES_DIR}"

@@ -4220,7 +4220,7 @@ mod tests {
                     fps: 10,
                     codec: settings.codec,
                     video: capture.video,
-                    hardware: false,
+                    execution_mode: ExportExecutionMode::SoftwareOnly,
                     loop_images: false,
                     audio_bitrate_kbps: 160,
                 }),
