@@ -30,7 +30,7 @@ def main() -> int:
             variant, model = "twotone", "twoTone"
         elif name in {"snow-shot-logo", "snow-shot-mini-logo"}:
             variant = "brand"
-        elif name == "selection-shadow-cursor":
+        elif name in {"selection-shadow-cursor", "wheel-adjustment-cursor"}:
             variant, model = "cursor", "fullColor"
         entry = {
             "variant": variant,

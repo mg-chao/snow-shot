@@ -24,6 +24,7 @@ class QPaintEvent;
 class QShowEvent;
 class QListView;
 class QTimer;
+class QWheelEvent;
 class ScreenshotSelectionToolbarCommandSink;
 namespace adqt::widgets {
 class AdSelect;
@@ -71,6 +72,10 @@ class ScreenshotSelectionToolbarWidget final : public QWidget {
         Radius,
         EffectWidth,
     };
+    struct FieldControl {
+        Field field;
+        QLabel* label;
+    };
 
     bool eventFilter(QObject* watched, QEvent* event) override;
     void changeEvent(QEvent* event) override;
@@ -78,7 +83,6 @@ class ScreenshotSelectionToolbarWidget final : public QWidget {
     void showEvent(QShowEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
 
-    static Qt::CursorShape cursorShapeForField(Field field);
     QLabel* addValueLabel(const QString& tooltip, Field field);
     QLabel* addStaticLabel(const QString& text, const QString& tooltip = QString(),
                            const QMargins& margins = QMargins());
@@ -90,14 +94,15 @@ class ScreenshotSelectionToolbarWidget final : public QWidget {
     void refreshSelectionQuickSets();
     void prepareAspectRatioPopupInput();
     void updateAspectRatioSelectStyle();
-    void updatePopupAvailability();
+    void updateInputAvailability();
     void closeAspectRatioPopup();
-    void showEffectSliderPopover(Field field);
+    void showEffectSliderPopover(FieldControl control);
     void closeEffectSliderPopovers();
     void releaseEffectSliderPopovers();
     void updatePopupInteraction();
-    bool fieldForObject(QObject* object, Field* outField) const;
-    void handleFieldWheel(Field field, int deltaY);
+    bool canResizeSelection() const;
+    bool canAdjustField(FieldControl control) const;
+    bool handleFieldWheel(FieldControl control, QWheelEvent* event);
     bool isPointInInteractiveContent(const QPoint& localPosition) const;
     void updateInputRegion();
     void releaseNativeInputSurface();
@@ -106,6 +111,7 @@ class ScreenshotSelectionToolbarWidget final : public QWidget {
     void updateLockIconPixmap();
     void updateIconPixmaps();
     void updateDisplayMode();
+    void updateFieldAvailability(FieldControl control);
     void updateMouseEventTransparency();
     bool pointerInteractionEnabled() const;
     bool selectionInputEnabled() const;
@@ -114,6 +120,7 @@ class ScreenshotSelectionToolbarWidget final : public QWidget {
 
     ScreenshotSelectionToolbarCommandSink& m_commands;
     QWidget* m_panel = nullptr;
+    QList<FieldControl> m_fieldControls;
     QLabel* m_xLabel = nullptr;
     QLabel* m_yLabel = nullptr;
     bool m_selectionEditable = true;

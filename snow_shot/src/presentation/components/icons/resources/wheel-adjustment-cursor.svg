@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="32"
+     height="32"
+     viewBox="0 0 32 32"
+     fill="none">
+  <title>Wheel adjustment cursor</title>
+  <defs>
+    <filter id="soft-black-edge"
+            x="-50%"
+            y="-50%"
+            width="200%"
+            height="200%"
+            color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="0.32" result="blur"/>
+      <feOffset in="blur" dx="-1.5" dy="1.5" result="offset-blur"/>
+      <feFlood flood-color="#000000" flood-opacity="0.68" result="shadow-color"/>
+      <feComposite in="shadow-color" in2="offset-blur" operator="in" result="shadow"/>
+      <feMerge>
+        <feMergeNode in="shadow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="soft-black-edge-light"
+            x="-50%"
+            y="-50%"
+            width="200%"
+            height="200%"
+            color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="0.12" result="blur"/>
+      <feOffset in="blur" dx="-1.5" dy="1.5" result="offset-blur"/>
+      <feFlood flood-color="#000000" flood-opacity="0.40" result="shadow-color"/>
+      <feComposite in="shadow-color" in2="offset-blur" operator="in" result="shadow"/>
+      <feMerge>
+        <feMergeNode in="shadow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Match the pointer and hotspot of snow_draw_qt/resources/cursors/corner-radius.svg. -->
+  <g transform="translate(0.5 0.5) scale(0.66)"
+     stroke-linecap="round"
+     stroke-linejoin="round">
+    <g filter="url(#soft-black-edge)">
+      <path d="M 5.72 5.50
+               C 5.36 5.36, 5.12 5.73, 5.27 6.10
+               L 12.93 25.36
+               C 13.20 26.03, 14.15 26.02, 14.41 25.35
+               L 17.52 17.79
+               C 17.64 17.48, 17.88 17.24, 18.19 17.12
+               L 25.987 14.19
+               C 26.667 13.93, 26.687 12.98, 26.007 12.71
+               Z"
+            fill="#000000"
+            stroke="#FFFFFF"
+            stroke-width="2.484375"
+            transform="matrix(1.08330 0 0 1.08330 -1.44035 -1.34575)"/>
+    </g>
+  </g>
+
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <g filter="url(#soft-black-edge-light)" stroke="#FFFFFF">
+      <rect x="20.25" y="16.25" width="5.5" height="8.5" rx="2.75" fill="#FFFFFF" stroke-width="2"/>
+      <path d="M20.5 14.5 23 12.75 25.5 14.5 M20.5 26.5 23 28.25 25.5 26.5"
+            stroke-width="3.6"/>
+    </g>
+    <rect x="20.25" y="16.25" width="5.5" height="8.5" rx="2.75" fill="#000000"/>
+    <path d="M20.5 14.5 23 12.75 25.5 14.5 M20.5 26.5 23 28.25 25.5 26.5"
+          stroke="#000000" stroke-width="1.6"/>
+    <path d="M22 18.5 H24 M22 20.5 H24 M22 22.5 H24"
+          stroke="#FFFFFF" stroke-width="0.9"/>
+  </g>
+</svg>

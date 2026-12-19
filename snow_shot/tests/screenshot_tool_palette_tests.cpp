@@ -11,6 +11,7 @@
 #include "snow_shot/presentation/recordinginputs.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
 #include "snow_shot/presentation/screenshottoolbarmainpanel.h"
+#include "snow_shot/presentation/wheeladjustmentcursor.h"
 #include "snow_shot/ocrtextoptions.h"
 #include "snow_shot/translation/translationlanguagecatalog.h"
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
@@ -124,6 +125,11 @@
 
 namespace {
 using snow_shot::tests::require;
+
+bool hasWheelAdjustmentCursor(const QWidget* widget) {
+    return widget->cursor() ==
+           snow_shot::presentation::wheelAdjustmentCursor(widget->devicePixelRatioF());
+}
 
 void canvasToolBindingsRespectCapabilitiesAndLifetime() {
     using namespace snow_shot::presentation;
@@ -11678,9 +11684,9 @@ void watermarkToolExposesSharedStyleControls() {
             "Watermark templates should use a borderless small select");
     require(angle->toolTip().isEmpty() &&
                 angle->accessibleName() == QStringLiteral("Watermark angle") &&
-                angle->cursor().shape() == Qt::SplitVCursor && gap->toolTip().isEmpty() &&
+                hasWheelAdjustmentCursor(angle) && gap->toolTip().isEmpty() &&
                 gap->accessibleName() == QStringLiteral("Watermark spacing") &&
-                gap->cursor().shape() == Qt::SplitVCursor && angle->size() == gap->size(),
+                hasWheelAdjustmentCursor(gap) && angle->size() == gap->size(),
             "Watermark angle and gap should use shared numeric icon editors");
     require(!opacityIcon->pixmap().isNull() && opacityIcon->size() == QSize(28, 28) &&
                 opacityIcon->toolTip() == QStringLiteral("Opacity") &&
@@ -13324,7 +13330,7 @@ void spotlightCornerRadiusEditorReusesShapeBehavior() {
         auto* radius = dynamic_cast<CornerRadiusEditorButton*>(
             palette.findChild<QWidget*>(QStringLiteral("screenshotSelectionCornerRadiusButton")));
         require(radius == editor && radius->size() == referenceSize &&
-                    radius->cursor().shape() == Qt::SplitVCursor && radius->value() == 17,
+                    hasWheelAdjustmentCursor(radius) && radius->value() == 17,
                 "Spotlight must reuse Shape's radius editor with its independent value");
         SnowCanvasStyleToolbarState state;
         state.source = SnowCanvasStyleToolbarSource::SelectedSpotlight;
@@ -16017,7 +16023,7 @@ void arrowOutlineEditorMatchesTextStroke() {
     require(picker != nullptr && picker->alphaChannelEnabled(),
             "outline uses the alpha-enabled shared picker");
     require(picker->triggerContent()->accessibleDescription() == QStringLiteral("0px") &&
-                picker->triggerContent()->cursor().shape() == Qt::SplitVCursor,
+                hasWheelAdjustmentCursor(picker->triggerContent()),
             "outline starts at 0px and uses the text stroke adjustment cursor");
     const auto initial = palette.creationStyleDefaults().arrow;
     require(initial.arrowOutlineWidth == 0 && initial.arrowOutlineColor == QColor(0xff, 0xcc, 0xc7),
@@ -16156,7 +16162,7 @@ void arrowRatioEditorAdjustsAndResets() {
                     rootInRow(controlWithAccessibleName(palette, "Arrow outline width")) &&
                 rowWidgets.at(ratioIndex + 1) == rootInRow(start),
             "arrow type, separator, outline, ratio, and start arrowhead must be consecutive");
-    require(editor->cursor().shape() == Qt::SplitVCursor,
+    require(hasWheelAdjustmentCursor(editor),
             "ratio uses the same adjustment cursor as rounded corners");
     const auto wheel = [&palette, &editor](int delta) {
         const QPoint local = editor->rect().center();
@@ -16815,8 +16821,8 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
     require(fontSizeSummary != nullptr, "text font-size summary should be present");
     require(fontSizeSummary->accessibleDescription() == QStringLiteral("30px"),
             "text font-size summary should display the exact value and unit");
-    require(fontSizeSummary->cursor().shape() == Qt::SplitVCursor,
-            "text font-size summary should use the vertical split cursor");
+    require(hasWheelAdjustmentCursor(fontSizeSummary),
+            "text font-size summary should use the wheel cursor");
     const QStringList fontSizePresetTooltips{
         QStringLiteral("Text font size S (24px)"),
         QStringLiteral("Text font size M (30px)"),
@@ -16907,8 +16913,8 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
     require(strokePicker->triggerContent() != nullptr &&
                 strokePicker->triggerContent()->accessibleDescription() == QStringLiteral("0px"),
             "zero text outline width should remain accessible as 0px");
-    require(strokePicker->triggerContent()->cursor().shape() == Qt::SplitVCursor,
-            "text stroke-width trigger should use the vertical split cursor");
+    require(hasWheelAdjustmentCursor(strokePicker->triggerContent()),
+            "text stroke-width trigger should use the wheel cursor");
     strokePicker->setPopupVisible(true);
     strokePicker->setPopupVisible(false);
     fillPicker->setPopupVisible(true);
@@ -17772,14 +17778,14 @@ void stylePopoverTriggersProvideMouseFeedback() {
     auto* strokeWidthButton = qobject_cast<adqt::widgets::AdButton*>(strokeWidthSummary);
     require(strokeWidthButton != nullptr,
             "stroke width summary should use the shared preview button");
-    require(strokeWidthSummary->cursor().shape() == Qt::SplitVCursor,
-            "stroke width summary should use the vertical split cursor");
+    require(hasWheelAdjustmentCursor(strokeWidthSummary),
+            "stroke width summary should use the wheel cursor");
     QWidget* strokeWidthPreset = controlWithTooltip(palette, "Stroke width 2");
-    require(strokeWidthPreset != nullptr && strokeWidthPreset->cursor().shape() != Qt::SplitVCursor,
+    require(strokeWidthPreset != nullptr && !hasWheelAdjustmentCursor(strokeWidthPreset),
             "fixed stroke-width presets should not indicate wheel adjustment");
     QWidget* cornerRadius = numericControlWithLabel(palette, "Corner radius");
-    require(cornerRadius != nullptr && cornerRadius->cursor().shape() == Qt::SplitVCursor,
-            "corner-radius editor should use the vertical split cursor");
+    require(cornerRadius != nullptr && hasWheelAdjustmentCursor(cornerRadius),
+            "corner-radius editor should use the wheel cursor");
 
     QList<QWidget*> triggers;
     QList<adqt::widgets::AdColorPicker*> popupPickers;
@@ -18000,8 +18006,8 @@ void numericSettingsSlidersPreviewAndCommit() {
                                   double maximum, int& commits) {
         auto* trigger =
             dynamic_cast<IconNumericValuePreviewButton*>(numericControlWithLabel(owner, label));
-        require(trigger && trigger->toolTip().isEmpty(),
-                "setting has a numeric trigger without a tooltip");
+        require(trigger && trigger->toolTip().isEmpty() && hasWheelAdjustmentCursor(trigger),
+                "numeric settings should advertise wheel adjustment without a tooltip");
         auto* setting = hoverNumericTrigger(trigger);
         auto* handle = numericSlider(setting->contentWidget());
         require(handle && handle->minimum() == minimum && handle->maximum() == maximum,
@@ -18228,7 +18234,7 @@ void numericSlidersCoverToolbarControls() {
             content->findChild<QWidget*>(QStringLiteral("screenshotOutlineWidthSummary")));
         require(summary && !popoverForTrigger(summary) &&
                     summary->accessibleName() == QString::fromUtf8(label) &&
-                    summary->cursor().shape() == Qt::SplitVCursor &&
+                    hasWheelAdjustmentCursor(summary) &&
                     summary->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Outline &&
                     summary->accessibleDescription() == QStringLiteral("0px"),
                 "outline summary uses the arrow width button without a slider popup");
@@ -23428,6 +23434,8 @@ void layoutCompactionToolbar() {
         palette.findChild<QWidget*>(QStringLiteral("screenshotSelectionBackgroundOpacityEditor")));
     require(opacity && !opacity->isEnabled() && opacity->valueText() == QStringLiteral("0%"),
             "opacity editor defaults to zero and waits for a selection");
+    require(!hasWheelAdjustmentCursor(editor) && !hasWheelAdjustmentCursor(opacity),
+            "disabled spacing and opacity editors must not advertise wheel adjustment");
     require(opacity->x() > editor->x() && separator->x() > opacity->x() &&
                 opacity->width() == editor->width(),
             "opacity editor must match spacing and appear immediately after it");
@@ -23464,9 +23472,11 @@ void layoutCompactionToolbar() {
     QCoreApplication::sendEvent(opacity, &opacityMove);
     opacity->setEnabled(false);
     require(!opacityPreview, "disabling the hovered opacity editor dismisses its preview");
+    require(!hasWheelAdjustmentCursor(opacity), "disabling opacity must remove its wheel cursor");
     QCoreApplication::sendEvent(opacity, &opacityMove);
     require(!opacityPreview, "a disabled opacity editor ignores hover movement");
     opacity->setEnabled(true);
+    require(hasWheelAdjustmentCursor(opacity), "enabling opacity must restore its wheel cursor");
     QEnterEvent opacityEnter(QPointF(5, 5), QPointF(5, 5),
                              QPointF(opacity->mapToGlobal(QPoint(5, 5))));
     QCoreApplication::sendEvent(opacity, &opacityEnter);

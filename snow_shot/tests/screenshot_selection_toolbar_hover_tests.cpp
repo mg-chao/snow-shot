@@ -1,9 +1,11 @@
 #include "antd_icons.h"
 #include "screenshotselectiontoolbarwidgets.h"
+#include "snow_draw_qt/snow_canvas_cursor.h"
 #include "snow_shot/presentation/components/overlayslider.h"
 #include "snow_shot/presentation/screenshotselectionlimits.h"
 #include "snow_shot/presentation/screenshotselectiontoolbarwidget.h"
 #include "snow_shot/presentation/screenshottoolbarcommands.h"
+#include "snow_shot/presentation/wheeladjustmentcursor.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include "theme/theme_manager.h"
 #include "widgets/popover.h"
@@ -638,6 +640,153 @@ void selectionToolbarLabelsFollowApplicationFontFamily() {
         require(label->font().family() == QApplication::font().family(),
                 "selection toolbar labels must follow the application font family");
     }
+}
+
+void wheelCursorPreservesArtworkAndHotspotAtEachScale() {
+    using snow_shot::presentation::wheelAdjustmentCursor;
+    for (const qreal dpr : {1.0, 1.25, 1.5, 1.75, 2.0}) {
+        const QCursor cursor = wheelAdjustmentCursor(dpr);
+        const QImage image = cursor.pixmap().toImage();
+        const QCursor corner = snowCanvasCornerRadiusCursor(dpr);
+        require(cursor.shape() == Qt::BitmapCursor && cursor.hotSpot() == corner.hotSpot() &&
+                    image.devicePixelRatio() == dpr && image.size() == QSize(32, 32) * dpr,
+                "wheel cursor must preserve its logical size and pointer tip across scales");
+        const QRect pointer(QPoint(), QSize(16, 16) * dpr);
+        require(image.copy(pointer) == corner.pixmap().toImage().copy(pointer),
+                "wheel and corner adjustments must share the pointer artwork");
+        const auto sample = [&](qreal x, qreal y) {
+            return image.pixelColor(qFloor(x * dpr), qFloor(y * dpr));
+        };
+        // At 1x the rounded tread ends partially cover the adjacent wheel pixels.
+        const auto wheel = sample(21, 20.5);
+        const auto tread = sample(23, 20.5);
+        require(sample(23, 13).alpha() > 200 && sample(23, 28).alpha() > 200 &&
+                    wheel.alpha() > 200 && tread.value() > wheel.value() + 80 &&
+                    sample(31, 31).alpha() == 0,
+                "the wheel must have light tread, two direction marks and a transparent surround");
+        require(cursor == wheelAdjustmentCursor(dpr),
+                "wheel controls on the same display must reuse the cursor");
+    }
+
+    QWidget control;
+    snow_shot::presentation::installWheelAdjustmentCursor(&control);
+    const qreal dpr = control.devicePixelRatioF();
+    control.setCursor(wheelAdjustmentCursor(dpr + 1));
+    QEvent scaleChanged(QEvent::DevicePixelRatioChange);
+    QApplication::sendEvent(&control, &scaleChanged);
+    require(control.cursor() == wheelAdjustmentCursor(dpr),
+            "the cursor must refresh when a control changes displays");
+    control.setEnabled(false);
+    require(control.cursor().shape() == Qt::ArrowCursor,
+            "disabling a control must release its wheel cursor");
+    control.setCursor(Qt::ForbiddenCursor);
+    QApplication::sendEvent(&control, &scaleChanged);
+    require(control.cursor().shape() == Qt::ForbiddenCursor,
+            "changing displays must preserve a control's own disabled cursor");
+    control.setEnabled(true);
+    require(control.cursor() == wheelAdjustmentCursor(dpr),
+            "enabling a control must restore the cursor for its current display");
+}
+
+void selectionToolbarCursorsFollowEditAvailability() {
+    using Mode = ScreenshotSelectionToolbarWidget::DisplayMode;
+    NoOpSelectionToolbarCommands commands;
+    ScreenshotSelectionToolbarWidget toolbar(commands);
+    const QRect selection(80, 70, 317, 181);
+    toolbar.setSelectionState(selection, false, 0, 0);
+    const auto field = [&](const char* name) -> QLabel* {
+        for (QLabel* label : toolbar.findChildren<QLabel*>()) {
+            if (label->accessibleName() == QLatin1String(name)) {
+                return label;
+            }
+        }
+        require(false, "selection toolbar field missing");
+        return nullptr;
+    };
+    auto* x = field("X coordinate");
+    auto* y = field("Y coordinate");
+    auto* width = field("Width");
+    auto* height = field("Height");
+    auto* radius = field("Corner radius");
+    auto* shadow = field("Shadow width");
+    auto* lock = field("Lock selection aspect ratio");
+    const QList<QLabel*> fields{x, y, width, height, radius, shadow};
+    const auto wheel = snow_shot::presentation::wheelAdjustmentCursor(toolbar.devicePixelRatioF());
+    const auto press = [](QWidget* target) {
+        const QPoint local = target->rect().center();
+        QMouseEvent event(QEvent::MouseButtonPress, local, target->mapToGlobal(local),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(target, &event);
+    };
+    const auto checkState = [&](const QList<QLabel*>& adjustable) {
+        for (auto* label : fields) {
+            const bool editable = adjustable.contains(label);
+            require(label->cursor() == (editable ? wheel : QCursor(Qt::ArrowCursor)),
+                    "each field must advertise only available wheel adjustments");
+            const int before = commands.interactionCount;
+            const QPoint local = label->rect().center();
+            QWheelEvent event(local, label->mapToGlobal(local), {}, QPoint(0, 120), Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(label, &event);
+            require(commands.interactionCount == before + (editable ? 1 : 0),
+                    "a field must dispatch one command exactly when its wheel cursor is shown");
+        }
+        const bool resizable = adjustable.contains(width);
+        require(lock->cursor().shape() == (resizable ? Qt::PointingHandCursor : Qt::ArrowCursor),
+                "only resizable selections must advertise the aspect ratio lock");
+        const int toggles = commands.lockToggleCount;
+        press(lock);
+        require(commands.lockToggleCount == toggles + (resizable ? 1 : 0) &&
+                    commands.resizeModalCount == 0,
+                "a lock press must respect resize capability and never open the resize dialog");
+    };
+
+    checkState(fields);
+    toolbar.setCornerRadiusApplicable(false);
+    checkState({x, y, width, height, shadow});
+    toolbar.setCornerRadiusApplicable(true);
+    toolbar.setPointerInteractionEnabled(false);
+    checkState({});
+    toolbar.setPointerInteractionEnabled(true);
+    checkState(fields);
+    toolbar.setEnabled(false);
+    checkState({});
+    toolbar.setEnabled(true);
+    checkState(fields);
+    toolbar.setSelectionEditCapabilities(true, false);
+    checkState({x, y, radius, shadow});
+    QEvent scaleChanged(QEvent::DevicePixelRatioChange);
+    QApplication::sendEvent(width, &scaleChanged);
+    x->setCursor(snow_shot::presentation::wheelAdjustmentCursor(x->devicePixelRatioF() + 1));
+    QApplication::sendEvent(x, &scaleChanged);
+    checkState({x, y, radius, shadow});
+    toolbar.setSelectionEditCapabilities(false, false);
+    checkState({});
+    press(width);
+    require(commands.resizeModalCount == 0,
+            "a read-only selection must not open the resize dialog");
+
+    struct CursorChanges final : QObject {
+        int count = 0;
+        bool eventFilter(QObject*, QEvent* event) override {
+            if (event->type() == QEvent::CursorChange) {
+                ++count;
+            }
+            return false;
+        }
+    } changes;
+    for (auto* label : fields) {
+        label->installEventFilter(&changes);
+    }
+    lock->installEventFilter(&changes);
+    toolbar.setSelectionState(selection, false, 0, 0, Mode::SizeOnly);
+    toolbar.setSelectionEditCapabilities(true, true);
+    require(changes.count == 0, "unchanged read-only cursors must not receive cursor changes");
+    checkState({});
+    toolbar.setSelectionState(selection, false, 0, 0, Mode::Full);
+    checkState(fields);
+    press(width);
+    require(commands.resizeModalCount == 1, "editing must restore the resize dialog");
 }
 
 void selectionToolbarUsesCanvasUnitsForEditingAndSmartSelection() {
@@ -2058,6 +2207,8 @@ int main(int argc, char* argv[]) {
     valueLabelCentersIconsAtEveryRenderScale();
     selectionToolbarInputSurfaceMatchesInteractivePanel();
     selectionToolbarLabelsFollowApplicationFontFamily();
+    wheelCursorPreservesArtworkAndHotspotAtEachScale();
+    selectionToolbarCursorsFollowEditAvailability();
     selectionToolbarUsesCanvasUnitsForEditingAndSmartSelection();
     smartSelectionDefersHiddenFieldsUntilEditing();
     smartSelectionToolbarIsClickThroughAcrossCaptureLifecycles();

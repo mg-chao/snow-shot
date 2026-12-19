@@ -46,6 +46,14 @@
       "fit": "contain"
     },
     {
+      "variant": "cursor",
+      "symbol": "WheelAdjustmentCursor",
+      "name": "wheel-adjustment-cursor",
+      "source": "../src/presentation/components/icons/resources/wheel-adjustment-cursor.svg",
+      "colorModel": "fullColor",
+      "fit": "contain"
+    },
+    {
       "variant": "outlined",
       "symbol": "ActualSize",
       "name": "actual-size",

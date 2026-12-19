@@ -6,6 +6,7 @@
 #include "snow_shot/presentation/screenshottoolbarmainpanel.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 #include "snow_shot/presentation/styles/thememanager.h"
+#include "snow_shot/presentation/wheeladjustmentcursor.h"
 
 #include "widgets/control_scale.h"
 #include "widgets/radio.h"
@@ -301,9 +302,9 @@ class NumericSliderBinding final : public QObject {
             widget && (widget == m_trigger ||
                        (surface && (widget == surface || surface->isAncestorOf(widget))));
         const auto* window = widget ? widget->window() : nullptr;
-        const bool inScope = popupControl ||
-                             (window && (window == m_trigger->window() ||
-                                         window == m_config.additionalEscapeWindow));
+        const bool inScope =
+            popupControl || (window && (window == m_trigger->window() ||
+                                        window == m_config.additionalEscapeWindow));
 
         if (m_escapeReleasePending) {
             const bool newPress = type == QEvent::KeyPress && !key->isAutoRepeat();
@@ -1126,8 +1127,9 @@ void StrokeWidthPreviewButton::paintEvent(QPaintEvent* event) {
                            m_textFallbackEnabled);
 }
 
-NumericValuePreviewButton::NumericValuePreviewButton(QWidget* parent)
-    : StylePreviewButton(parent) {}
+NumericValuePreviewButton::NumericValuePreviewButton(QWidget* parent) : StylePreviewButton(parent) {
+    snow_shot::presentation::installWheelAdjustmentCursor(this);
+}
 
 void NumericValuePreviewButton::setValue(double value) {
     if (!std::isfinite(value)) {
@@ -1388,7 +1390,7 @@ ColorPickerTrigger::ColorPickerTrigger(Preview preview, QWidget* parent)
     setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Outline);
     setAccentRole(adqt::widgets::AdButton::AccentRole::Neutral);
     if (preview == Preview::Outline) {
-        setCursor(Qt::SplitVCursor);
+        snow_shot::presentation::installWheelAdjustmentCursor(this);
     }
     updateAccessibleValue();
 }
@@ -1568,7 +1570,9 @@ void FillStylePreviewButton::paintEvent(QPaintEvent* event) {
 }
 
 IconNumericValuePreviewButton::IconNumericValuePreviewButton(QWidget* parent)
-    : adqt::widgets::AdButton(parent) {}
+    : adqt::widgets::AdButton(parent) {
+    snow_shot::presentation::installWheelAdjustmentCursor(this);
+}
 
 void IconNumericValuePreviewButton::setValue(double value) {
     if (m_value == value) {
@@ -1686,8 +1690,9 @@ void IconNumericValuePreviewButton::paintEvent(QPaintEvent* event) {
     painter.drawText(valueRect, Qt::AlignHCenter | Qt::AlignVCenter, valueText);
 }
 
-adqt::widgets::AdPopover* bindScreenshotToolPaletteNumericSlider(
-    QWidget* trigger, const ScreenshotToolPaletteNumericSliderConfig& config) {
+adqt::widgets::AdPopover*
+bindScreenshotToolPaletteNumericSlider(QWidget* trigger,
+                                       const ScreenshotToolPaletteNumericSliderConfig& config) {
     if (!trigger || !config.label)
         return nullptr;
     auto* binding = numericSliderBinding(trigger);
@@ -2345,7 +2350,7 @@ createScreenshotToolPaletteStrokeWidthButton(QWidget* parent, const char* toolti
     button->setActiveStrokeWidth(summary);
     button->setTextFallbackEnabled(summary);
     if (summary) {
-        button->setCursor(Qt::SplitVCursor);
+        snow_shot::presentation::installWheelAdjustmentCursor(button);
     }
     return button;
 }
@@ -2358,7 +2363,6 @@ createScreenshotToolPaletteNumericValueButton(QWidget* parent, const char* toolt
     configureScreenshotToolPaletteStyleButton(button, tooltip, metrics);
     button->setValue(value);
     button->setSuffix(suffix);
-    button->setCursor(Qt::SplitVCursor);
     return button;
 }
 
@@ -2450,7 +2454,6 @@ createScreenshotToolPaletteCornerRadiusEditor(QWidget* parent, const char* toolt
     button->setCornerRadius(cornerRadius);
     button->setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Text);
     button->setAccentRole(adqt::widgets::AdButton::AccentRole::Neutral);
-    button->setCursor(Qt::SplitVCursor);
     return button;
 }
 
@@ -2475,7 +2478,6 @@ IconNumericValuePreviewButton* createScreenshotToolPaletteIconNumericValueButton
     applySharedButtonAccessibility(button, tooltip);
     button->setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Text);
     button->setAccentRole(adqt::widgets::AdButton::AccentRole::Neutral);
-    button->setCursor(Qt::SplitVCursor);
     return button;
 }
 
@@ -2502,7 +2504,6 @@ createScreenshotToolPaletteRecordingDelayEditor(QWidget* parent, const char* too
     applySharedButtonAccessibility(button, tooltip);
     button->setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Text);
     button->setAccentRole(adqt::widgets::AdButton::AccentRole::Neutral);
-    button->setCursor(Qt::SplitVCursor);
     return button;
 }
 
