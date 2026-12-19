@@ -20,6 +20,7 @@
 #include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/color_picker.h"
+#include "widgets/form.h"
 #include "widgets/input_line_edit.h"
 #include "widgets/input_number.h"
 #include "widgets/message.h"
@@ -113,9 +114,8 @@ QImage image(QSize size = {3, 2}, QColor color = Qt::red) {
 void resetSettings() {
     const ImageStitchingSettingsStore settings(
         storage::ApplicationStorage::instance().configuration());
-    for (const auto* field :
-         {"direction", "sizing_mode", "rows", "columns", "custom_grid_initialized", "border_px",
-          "spacing_px", "background_color"})
+    for (const auto* field : {"direction", "sizing_mode", "custom_style", "custom_direction",
+                              "custom_count", "border_px", "spacing_px", "background_color"})
         require(settings.write(QString::fromLatin1(field), {}), "reset isolated collage settings");
 }
 
@@ -606,7 +606,7 @@ void singletonReusePreservesEditingAndWindowPresentation() {
             "prepare existing singleton image edits");
     document->select(first);
     auto settings = document->settings();
-    settings.direction = ImageStitchingDirection::Horizontal;
+    settings.layoutType = ImageStitchingLayoutType::Horizontal;
     settings.sizing = ImageStitchingSizing::Original;
     settings.border = 7;
     settings.spacing = 9;
@@ -2019,7 +2019,7 @@ void rememberedSettingsMergeWithoutChangingOpenWindows(const QString& configurat
 }
 
 void localizedLayoutControlsUpdateAndRememberSettings() {
-    for (const auto* locale : {"en_US", "zh_CN", "zh_TW"}) {
+    for (const auto* locale : {"en_US", "zh_CN", "zh_TW", "ru"}) {
         resetSettings();
         QTranslator translator;
         require(translator.load(
@@ -2033,25 +2033,34 @@ void localizedLayoutControlsUpdateAndRememberSettings() {
         window.document()->append(image({120, 60}), QStringLiteral("first"));
         window.document()->append(image({60, 120}), QStringLiteral("second"));
         flushEvents();
-        requireImageFormSpacing(*window.editor(), "collageSettingsScroll", "collageDirection",
+        requireImageFormSpacing(*window.editor(), "collageSettingsScroll", "collageLayoutType",
                                 require);
-        auto* direction = window.editor()->findChild<adqt::widgets::AdSegmented*>(
-            QStringLiteral("collageDirection"));
+        auto* typeControl = window.editor()->findChild<adqt::widgets::AdSegmented*>(
+            QStringLiteral("collageLayoutType"));
         auto* sizing = window.editor()->findChild<adqt::widgets::AdSegmented*>(
             QStringLiteral("collageSizing"));
         auto* dimensions = window.editor()->outputDescriptionWidget()->findChild<QLabel*>(
             QStringLiteral("collageOutputDimensions"));
-        auto* grid = window.editor()->findChild<QWidget*>(QStringLiteral("collageCustomGrid"));
-        auto* rows = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
-            QStringLiteral("collageGridRows"));
-        auto* columns = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
-            QStringLiteral("collageGridColumns"));
-        require(direction && sizing && dimensions && grid && rows && columns,
-                "window exposes its layout controls, custom grid and output size");
-        require(!grid->isVisible() && !rows->isVisible() && !columns->isVisible() &&
-                    direction->option(2).value == QStringLiteral("free") &&
-                    direction->option(3).value == QStringLiteral("custom") &&
-                    direction->optionLabel(3) ==
+        auto* style = window.editor()->findChild<adqt::widgets::AdSegmented*>(
+            QStringLiteral("collageLayoutStyle"));
+        auto* flow = window.editor()->findChild<adqt::widgets::AdSegmented*>(
+            QStringLiteral("collageLayoutDirection"));
+        auto* count = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("collageLayoutCount"));
+        auto* form = window.editor()->findChild<adqt::widgets::AdForm*>(
+            QStringLiteral("collageSettingsForm"));
+        const auto translated = [](const char* source) {
+            return QCoreApplication::translate("ImageStitchingEditorWidget", source);
+        };
+        require(typeControl && sizing && dimensions && style && flow && count && form,
+                "window exposes its layout controls and output size");
+        const auto customHidden = [&] {
+            return !style->isVisible() && !flow->isVisible() && !count->isVisible();
+        };
+        require(customHidden() && typeControl->accessibleName() == translated("Layout type") &&
+                    typeControl->option(2).value == QStringLiteral("free") &&
+                    typeControl->option(3).value == QStringLiteral("custom") &&
+                    typeControl->optionLabel(3) ==
                         QCoreApplication::translate("ImageStitchingEditorWidget", "Custom"),
                 "Custom has a stable translated option and hides its grid in vertical layout");
         const auto select = [&](adqt::widgets::AdSegmented* control, int index) {
@@ -2070,10 +2079,10 @@ void localizedLayoutControlsUpdateAndRememberSettings() {
                         control->currentValue() == control->option(index).value,
                     "clicking the visible option center must select its stable value");
         };
-        const auto verify = [&](ImageStitchingDirection layoutDirection,
+        const auto verify = [&](ImageStitchingLayoutType layoutType,
                                 ImageStitchingSizing imageSizing, QSize size) {
             const auto settings = window.document()->settings();
-            require(settings.direction == layoutDirection && settings.sizing == imageSizing &&
+            require(settings.layoutType == layoutType && settings.sizing == imageSizing &&
                         window.document()->layout().size == size &&
                         dimensions->text() ==
                             QCoreApplication::translate("ImageStitchingEditorWidget", "%1 × %2 px")
@@ -2081,160 +2090,195 @@ void localizedLayoutControlsUpdateAndRememberSettings() {
                                 .arg(size.height()),
                     "layout choices must update the document, preview layout, and output size");
         };
-        verify(ImageStitchingDirection::Vertical, ImageStitchingSizing::Uniform, {120, 300});
-        select(direction, 1);
-        verify(ImageStitchingDirection::Horizontal, ImageStitchingSizing::Uniform, {150, 60});
-        require(!grid->isVisible(), "horizontal layout must hide custom grid fields");
+        verify(ImageStitchingLayoutType::Vertical, ImageStitchingSizing::Uniform, {120, 300});
+        select(typeControl, 1);
+        verify(ImageStitchingLayoutType::Horizontal, ImageStitchingSizing::Uniform, {150, 60});
+        require(customHidden(), "horizontal layout must hide custom settings");
         select(sizing, 1);
-        verify(ImageStitchingDirection::Horizontal, ImageStitchingSizing::Original, {180, 120});
+        verify(ImageStitchingLayoutType::Horizontal, ImageStitchingSizing::Original, {180, 120});
         ImageStitchingWindow reopened;
         reopened.present();
         const auto remembered = reopened.document()->settings();
-        require(remembered.direction == ImageStitchingDirection::Horizontal &&
+        require(remembered.layoutType == ImageStitchingLayoutType::Horizontal &&
                     remembered.sizing == ImageStitchingSizing::Original,
                 "both layout choices must be remembered by subsequently opened windows");
-        select(direction, 0);
-        verify(ImageStitchingDirection::Vertical, ImageStitchingSizing::Original, {120, 180});
+        select(typeControl, 0);
+        verify(ImageStitchingLayoutType::Vertical, ImageStitchingSizing::Original, {120, 180});
         select(sizing, 0);
-        verify(ImageStitchingDirection::Vertical, ImageStitchingSizing::Uniform, {120, 300});
+        verify(ImageStitchingLayoutType::Vertical, ImageStitchingSizing::Uniform, {120, 300});
         require(reopened.document()->settings() == remembered,
                 "later layout edits must preserve the independent reopened window");
-        select(direction, 2);
-        verify(ImageStitchingDirection::Free, ImageStitchingSizing::Uniform, {150, 60});
+        select(typeControl, 2);
+        verify(ImageStitchingLayoutType::Free, ImageStitchingSizing::Uniform, {150, 60});
         require(ImageStitchingSettingsStore(storage::ApplicationStorage::instance().configuration())
                         .read()
-                        .direction == ImageStitchingDirection::Free,
+                        .layoutType == ImageStitchingLayoutType::Free,
                 "Free direction is persisted");
-        select(direction, 3);
-        verify(ImageStitchingDirection::Custom, ImageStitchingSizing::Uniform, {240, 60});
-        require(grid->isVisible() && rows->isVisible() && columns->isVisible() &&
-                    rows->value() == 1 && columns->value() == 2 && rows->minimum() == 1 &&
-                    columns->minimum() == 1 && rows->decimals() == 0 && columns->decimals() == 0 &&
-                    rows->accessibleName() ==
-                        QCoreApplication::translate("ImageStitchingEditorWidget", "Rows") &&
-                    columns->accessibleName() ==
-                        QCoreApplication::translate("ImageStitchingEditorWidget", "Columns"),
-                "Custom reveals positive integer inputs with localized accessible names");
-        const auto rowRect = QRect(rows->mapTo(window.editor(), QPoint{}), rows->size());
-        const auto columnRect = QRect(columns->mapTo(window.editor(), QPoint{}), columns->size());
-        const auto directionRect =
-            QRect(direction->mapTo(window.editor(), QPoint{}), direction->size());
-        require(rowRect.right() < columnRect.left() && rowRect.top() == columnRect.top() &&
-                    rowRect.top() > directionRect.bottom(),
-                "custom grid inputs must be side by side below layout direction");
-        for (const auto* source : {"Rows", "Columns"}) {
-            const auto label = QCoreApplication::translate("ImageStitchingEditorWidget", source);
-            bool found = false;
-            for (auto* candidate : grid->findChildren<QLabel*>())
-                found = found || candidate->text() == label;
-            require(found, "custom grid must display localized Rows and Columns labels");
-        }
+        select(typeControl, 3);
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Uniform, {240, 60});
+        require(style->isVisible() && flow->isVisible() && count->isVisible() &&
+                    style->currentValue() == QStringLiteral("grid") &&
+                    flow->currentValue() == QStringLiteral("vertical") && count->value() == 2 &&
+                    count->minimum() == 1 && count->decimals() == 0 &&
+                    style->accessibleName() == translated("Layout style") &&
+                    style->optionLabel(0) == translated("Grid") &&
+                    style->optionLabel(1) == translated("Masonry") &&
+                    flow->accessibleName() == translated("Layout direction") &&
+                    count->accessibleName() == translated("Columns") &&
+                    form->field(count->objectName())->label() == translated("Columns"),
+                "Custom reveals localized controls with two columns in a vertical Grid");
+        const auto bounds = [&](QWidget* widget) {
+            return QRect(widget->mapTo(window.editor(), QPoint{}), widget->size());
+        };
+        require(bounds(typeControl).bottom() < bounds(style).top() &&
+                    bounds(style).bottom() < bounds(flow).top() &&
+                    bounds(flow).bottom() < bounds(count).top() &&
+                    bounds(count).bottom() < bounds(sizing).top() &&
+                    count->width() == typeControl->width(),
+                "style, direction and full-width count appear between type and sizing");
         select(sizing, 1);
-        verify(ImageStitchingDirection::Custom, ImageStitchingSizing::Original, {240, 120});
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Original, {240, 120});
+        select(style, 1);
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Original, {240, 240});
+        require(!sizing->isVisible() && count->value() == 2,
+                "Masonry hides sizing and keeps the count");
+        select(flow, 1);
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Original, {120, 120});
+        require(count->value() == 2 && count->accessibleName() == translated("Rows") &&
+                    form->field(count->objectName())->label() == translated("Rows") &&
+                    count->width() == typeControl->width(),
+                "switching direction relabels the same full-width control");
+        select(style, 0);
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Original, {120, 240});
+        require(sizing->isVisible() && sizing->currentValue() == QStringLiteral("original"),
+                "returning to Grid restores Original size");
         select(sizing, 0);
         for (int index = 0; index < 3; ++index)
             window.document()->append(image({120, 60}), QStringLiteral("extra-%1").arg(index));
-        require(rows->value() == 1 && columns->value() == 5,
-                "new images must expand columns while retaining custom rows");
-        rows->setValue(2);
-        columns->setValue(2);
-        verify(ImageStitchingDirection::Custom, ImageStitchingSizing::Uniform, {360, 120});
-        require(rows->value() == 2 && columns->value() == 3,
-                "a grid edit below capacity must expand columns and keep the requested rows");
-        const auto expanded = window.document()->settings();
-        int changes = 0;
-        QObject::connect(window.document(), &ImageStitchingDocument::changed, &window,
-                         [&] { ++changes; });
-        columns->setValue(1);
-        require(columns->value() == 3 && window.document()->settings() == expanded && changes == 0,
-                "too-small column edits must rebound even when normalized settings are unchanged");
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Uniform, {360, 120});
+        require(count->value() == 2, "adding images keeps the configured number of rows");
+        count->setValue(8);
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Uniform, {120, 300});
         const auto removed = window.document()->items().last().id;
-        require(window.document()->remove(removed) && rows->value() == 2 && columns->value() == 3,
-                "removing images must retain previously expanded grid dimensions");
-        select(direction, 0);
-        require(!grid->isVisible(), "switching away from Custom must hide its form field");
-        select(direction, 3);
-        require(rows->value() == 2 && columns->value() == 3 &&
-                    window.document()->settings().customGridInitialized,
-                "returning to Custom must retain the initialized grid");
+        require(window.document()->remove(removed) && count->value() == 8 &&
+                    window.document()->layout().size == QSize(120, 240),
+                "effective rows shrink on removal without rewriting the count");
+        select(style, 1);
+        const auto custom = window.document()->settings();
+        select(typeControl, 0);
+        require(customHidden() && sizing->isVisible(), "leaving Masonry restores ordinary sizing");
+        select(typeControl, 3);
+        require(count->value() == 8 && window.document()->settings() == custom &&
+                    !sizing->isVisible(),
+                "returning to Custom retains all three settings");
         ImageStitchingWindow customReopened;
         customReopened.present();
-        require(customReopened.document()->settings() == expanded &&
+        require(customReopened.document()->settings() == custom &&
                     reopened.document()->settings() == remembered,
-                "new windows remember expanded custom settings without changing older windows");
+                "new windows remember Custom preferences without changing older windows");
         window.editor()->setExportBusy(true);
-        require(!rows->isEnabled() && !columns->isEnabled(),
-                "exporting must disable custom dimensions with the settings form");
+        require(!style->isEnabled() && !flow->isEnabled() && !count->isEnabled(),
+                "exporting disables every Custom control");
         window.editor()->setExportBusy(false);
     }
     resetSettings();
 }
 
-void customGridInitializesNearSquareAndPersists(const QString& configurationFile) {
-    const std::array<int, 5> counts{0, 1, 2, 5, 10};
-    const std::array<QSize, 5> grids{QSize(1, 1), QSize(1, 1), QSize(2, 1), QSize(3, 2),
-                                     QSize(4, 3)};
-    for (std::size_t caseIndex = 0; caseIndex < counts.size(); ++caseIndex) {
-        // Every case starts from the uninitialized settings used by an existing installation.
+void customCountFollowsCompletedImports() {
+    for (const bool manual : {false, true}) {
         resetSettings();
-        ImageStitchingWindow window;
+        Ports ports;
+        QVector<storage::CaptureHistoryRecord> batch;
+        for (int i = 0; i < 5; ++i) {
+            const auto id = QString::number(i);
+            if (i != 2)
+                ports.history.insert(id, image());
+            batch.append(record(id));
+        }
+        ImageStitchingWindow window(nullptr, ports.services());
         window.present();
-        for (int index = 0; index < counts[caseIndex]; ++index)
-            window.document()->append(image(), QString::number(index));
-        auto* direction = window.editor()->findChild<adqt::widgets::AdSegmented*>(
-            QStringLiteral("collageDirection"));
-        require(direction != nullptr, "first-use Custom exposes its direction control");
-        direction->setCurrentValue(QStringLiteral("custom"));
-        const auto settings = window.document()->settings();
-        require(settings.customGridInitialized && settings.rows == grids[caseIndex].height() &&
-                    settings.columns == grids[caseIndex].width(),
-                "first Custom selection initializes a near-square grid, including empty collages");
+        auto* type = window.editor()->findChild<adqt::widgets::AdSegmented*>(
+            QStringLiteral("collageLayoutType"));
+        auto* count = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("collageLayoutCount"));
+        require(type && count, "Custom count controls are available before loading");
+        type->setCurrentValue(QStringLiteral("custom"));
+        auto& configuration = storage::ApplicationStorage::instance().configuration();
+        require(count->value() == 1 &&
+                    !ImageStitchingSettingsStore(configuration).read().custom.count,
+                "a provisional one is not saved as a configured count");
+        window.present({record(QStringLiteral("missing"))});
+        waitUntil([&] { return !window.loading(); }, "unsuccessful first import completes");
+        require(!window.document()->settings().custom.count,
+                "failed imports leave the count pending");
+        window.present(batch);
+        require(window.loading(), "the import queue is active");
+        if (manual)
+            count->setValue(7);
+        waitUntil([&] { return !window.loading(); }, "mixed first import completes");
+        const int expected = manual ? 7 : 2;
+        require(window.document()->items().size() == 4 && count->value() == expected &&
+                    ImageStitchingSettingsStore(configuration).read().custom.count == expected,
+                "manual edits win, otherwise only the four accepted images initialize the count");
+        window.document()->clear();
+        window.present({record(QStringLiteral("0"))});
+        waitUntil([&] { return !window.loading(); }, "later import completes");
         require(
-            ImageStitchingSettingsStore(storage::ApplicationStorage::instance().configuration())
-                    .read() == settings,
-            "first-use grid initialization must persist direction, dimensions and status together");
+            count->value() == expected && window.document()->layout().size == QSize(3, 2),
+            "a later batch after clearing keeps the configured count and caps effective columns");
     }
+    resetSettings();
+}
+
+void customLayoutSettingsPersist(const QString& configurationFile) {
     resetSettings();
     ImageStitchingWindow first, second;
     first.present();
     second.present();
     require(first.document()->settings() == ImageStitchingSettings{} &&
                 second.document()->settings() == ImageStitchingSettings{},
-            "legacy collage defaults must remain Vertical with an uninitialized custom grid");
-    auto* firstDirection =
-        first.editor()->findChild<adqt::widgets::AdSegmented*>(QStringLiteral("collageDirection"));
-    auto* secondDirection =
-        second.editor()->findChild<adqt::widgets::AdSegmented*>(QStringLiteral("collageDirection"));
-    require(firstDirection && secondDirection, "independent windows expose their layout controls");
-    firstDirection->setCurrentValue(QStringLiteral("custom"));
-    secondDirection->setCurrentValue(QStringLiteral("custom"));
-    auto* rows =
-        first.editor()->findChild<adqt::widgets::AdInputNumber*>(QStringLiteral("collageGridRows"));
-    auto* columns = second.editor()->findChild<adqt::widgets::AdInputNumber*>(
-        QStringLiteral("collageGridColumns"));
-    require(rows && columns, "independent windows expose custom dimensions");
-    rows->setValue(4);
-    columns->setValue(5);
-    require(first.document()->settings().rows == 4 && first.document()->settings().columns == 1 &&
-                second.document()->settings().rows == 1 &&
-                second.document()->settings().columns == 5,
-            "editing custom dimensions must preserve each open window's independent settings");
+            "new windows default to Vertical with an uninitialized custom count");
+    for (int i = 0; i < 5; ++i)
+        first.document()->append(image(), QString::number(i));
+    for (auto* window : {&first, &second})
+        window->editor()
+            ->findChild<adqt::widgets::AdSegmented*>(QStringLiteral("collageLayoutType"))
+            ->setCurrentValue(QStringLiteral("custom"));
+    auto& configuration = storage::ApplicationStorage::instance().configuration();
+    require(
+        first.document()->settings().custom.count == 3 &&
+            ImageStitchingSettingsStore(configuration).read().custom.count == 3 &&
+            !second.document()->settings().custom.count,
+        "selecting Custom initializes from existing content and empty windows do not overwrite it");
+    second.editor()
+        ->findChild<adqt::widgets::AdInputNumber*>(QStringLiteral("collageLayoutCount"))
+        ->setValue(5);
+    first.editor()
+        ->findChild<adqt::widgets::AdSegmented*>(QStringLiteral("collageLayoutStyle"))
+        ->setCurrentValue(QStringLiteral("masonry"));
+    second.editor()
+        ->findChild<adqt::widgets::AdSegmented*>(QStringLiteral("collageLayoutDirection"))
+        ->setCurrentValue(QStringLiteral("horizontal"));
+    require(first.document()->settings().custom.count == 3 &&
+                first.document()->settings().custom.direction ==
+                    ImageStitchingLayoutDirection::Vertical &&
+                second.document()->settings().custom.style == ImageStitchingLayoutStyle::Grid,
+            "open windows retain independent settings");
     ImageStitchingWindow reopened;
     reopened.present();
     const auto remembered = reopened.document()->settings();
-    require(remembered.direction == ImageStitchingDirection::Custom && remembered.rows == 4 &&
-                remembered.columns == 5 && remembered.customGridInitialized,
-            "custom dimensions merge per field for subsequently opened windows");
-    auto& configuration = storage::ApplicationStorage::instance().configuration();
-    require(configuration.flushNow().success, "flush remembered custom grid settings");
+    require(remembered.layoutType == ImageStitchingLayoutType::Custom &&
+                remembered.custom.count == 5 &&
+                remembered.custom.direction == ImageStitchingLayoutDirection::Horizontal &&
+                remembered.isMasonry(),
+            "later windows merge style, direction and count by edited field");
+    require(configuration.flushNow().success, "flush remembered Custom settings");
     storage::ConfigurationStore reloaded(configurationFile, true, true, 60000);
     require(ImageStitchingSettingsStore(reloaded).read() == remembered,
-            "Custom direction, dimensions and initialization survive a fresh disk-backed read");
-    require(!configuration.setValue(QStringLiteral("collage/rows"), 0) &&
-                !configuration.setValue(QStringLiteral("collage/columns"), -1) &&
+            "Custom style, direction and count survive a fresh disk-backed read");
+    require(!configuration.setValue(QStringLiteral("collage/custom_count"), -1) &&
                 ImageStitchingSettingsStore(configuration).read() == remembered,
-            "configuration validation must reject nonpositive grid dimensions without changing "
-            "settings");
+            "negative counts cannot replace remembered settings");
     resetSettings();
 }
 
@@ -2488,7 +2532,7 @@ void freeLayoutExportPixels(const QString& directory) {
     window.present();
     auto* document = window.document();
     auto settings = document->settings();
-    settings.direction = ImageStitchingDirection::Free;
+    settings.layoutType = ImageStitchingLayoutType::Free;
     settings.background = Qt::transparent;
     settings.border = 1;
     document->setSettings(settings);
@@ -2968,8 +3012,9 @@ int main(int argc, char* argv[]) {
     }
     if (arguments.contains(QStringLiteral("--layout-controls-only"))) {
         timed("Localized layout controls", localizedLayoutControlsUpdateAndRememberSettings);
-        timed("Custom grid initialization and persistence", [&] {
-            customGridInitializesNearSquareAndPersists(
+        timed("Custom count during import", customCountFollowsCompletedImports);
+        timed("Custom layout persistence", [&] {
+            customLayoutSettingsPersist(
                 QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")));
         });
         ScreenshotExportCoordinator::shared().shutdown();
@@ -3019,8 +3064,9 @@ int main(int argc, char* argv[]) {
             QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")));
     });
     timed("Localized layout controls", localizedLayoutControlsUpdateAndRememberSettings);
-    timed("Custom grid initialization and persistence", [&] {
-        customGridInitializesNearSquareAndPersists(
+    timed("Custom count during import", customCountFollowsCompletedImports);
+    timed("Custom layout persistence", [&] {
+        customLayoutSettingsPersist(
             QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")));
     });
     timed("Export completion and history isolation",

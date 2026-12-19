@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -100,6 +101,29 @@ const QStringList& historyViewModeKeys() {
     return keys;
 }
 
+void customLayoutSettingsAreValidated() {
+    const auto style = QStringLiteral("collage/custom_style");
+    const auto direction = QStringLiteral("collage/custom_direction");
+    const auto count = QStringLiteral("collage/custom_count");
+    require(ConfigurationSchema::defaultValue(style) == QStringLiteral("grid") &&
+                ConfigurationSchema::defaultValue(direction) == QStringLiteral("vertical") &&
+                ConfigurationSchema::defaultValue(count).toInt(-1) == 0,
+            "Custom defaults to a vertical grid with a pending count");
+    require(ConfigurationSchema::normalize(style, QStringLiteral("masonry")).valid &&
+                ConfigurationSchema::normalize(direction, QStringLiteral("horizontal")).valid &&
+                !ConfigurationSchema::normalize(style, QStringLiteral("horizontal")).valid &&
+                !ConfigurationSchema::normalize(direction, QStringLiteral("free")).valid &&
+                ConfigurationSchema::normalize(count, 1).valid &&
+                ConfigurationSchema::normalize(count, std::numeric_limits<int>::max()).valid &&
+                !ConfigurationSchema::normalize(count, -1).valid &&
+                !ConfigurationSchema::normalize(count, 1.5).valid,
+            "Custom layout has separate style, direction and integral count domains");
+    for (const auto* field : {"rows", "columns", "custom_grid_initialized"})
+        require(
+            !ConfigurationSchema::contains(QStringLiteral("collage/") + QString::fromLatin1(field)),
+            "obsolete independent grid dimensions are no longer stored");
+}
+
 void publicMetadataMatchesOriginal(const QJsonArray& metadata,
                                    [[maybe_unused]] bool exportTasksOnly = false) {
 #ifdef Q_OS_MACOS
@@ -113,6 +137,12 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
 
 #ifdef Q_OS_WIN
     const auto includeEntry = [exportTasksOnly](QStringView key) {
+        // The frozen schema has two grid dimensions and a flag. Their replacements
+        // are covered by customLayoutSettingsAreValidated in both editions.
+        if (key == u"collage/rows" || key == u"collage/columns" ||
+            key == u"collage/custom_grid_initialized" || key == u"collage/custom_style" ||
+            key == u"collage/custom_direction" || key == u"collage/custom_count")
+            return false;
         return !exportTasksOnly || key.startsWith(u"export_tasks/");
     };
     QJsonArray actual;
@@ -737,6 +767,7 @@ int main(int argc, char** argv) {
 #endif
     publicMetadataMatchesOriginal(before);
     historyViewModesAreValidatedAndPersisted();
+    customLayoutSettingsAreValidated();
     selectionOffsetsAreSignedIntegers();
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     translationTextSizeIsValidatedAndPersisted();

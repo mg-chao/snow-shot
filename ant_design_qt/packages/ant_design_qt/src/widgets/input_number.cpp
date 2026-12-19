@@ -786,6 +786,8 @@ AdInputNumber::AdInputNumber(QWidget* parent)
     }
   });
 
+  connect(editor_, &QLineEdit::textEdited, this, &AdInputNumber::textEdited);
+
   // QAbstractSpinBox consumes Return before the line edit can finish editing.
   // Commit first so external editingFinished slots observe the entered value.
   connect(this, &QAbstractSpinBox::editingFinished, this, [this]() {

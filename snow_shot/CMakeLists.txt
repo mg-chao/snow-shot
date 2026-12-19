@@ -1380,6 +1380,7 @@ endif()
 
 add_library(snow_shot_collage_core STATIC
     include/snow_shot/presentation/collagedocument.h
+    src/presentation/collage/collageautomaticlayout.cpp
     src/presentation/collage/collagedocument.cpp
     src/presentation/collage/collagefreelayout.cpp
     src/presentation/collage/collagetransformedrows_p.h

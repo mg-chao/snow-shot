@@ -510,8 +510,8 @@ void sidebarModesAndSelectedTransforms() {
     auto* pdf = control<ImageStitchingPdfSettingsWidget>(editor, "collagePdfSettings");
     const auto formItems = form->items();
     require(formItems.indexOf(form->field(QStringLiteral("output_type"))) <
-                formItems.indexOf(form->field(QStringLiteral("collageDirection"))),
-            "Image Type is placed before Layout Direction");
+                formItems.indexOf(form->field(QStringLiteral("collageLayoutType"))),
+            "Image type is placed before Layout type");
     require(document.outputType() == ImageStitchingOutputType::StaticImage &&
                 editor.canvas()->isVisible() && !editor.pdfGrid()->isVisible() && !pdf->isVisible(),
             "new editor windows retain the static canvas and default image output");
@@ -524,8 +524,9 @@ void sidebarModesAndSelectedTransforms() {
                 !editor.canvas()->isVisible() && editor.pdfGrid()->isVisible() &&
                 pdf->isVisible() && !control<QWidget>(editor, "collageThumbnailRow")->isVisible(),
             "PDF mode displays the grid and PDF form and hides static canvas and thumbnails");
-    for (const auto* name : {"collageDirection", "collageSizing", "collageOuterBorder",
-                             "collageImageSpacing", "collageBackgroundColor"})
+    for (const auto* name :
+         {"collageLayoutType", "collageLayoutStyle", "collageLayoutDirection", "collageLayoutCount",
+          "collageSizing", "collageOuterBorder", "collageImageSpacing", "collageBackgroundColor"})
         require(!control<QWidget>(editor, name)->isVisible(),
                 "PDF mode hides every static-only layout field");
     auto* toolbar = control<QWidget>(editor, "collagePdfImageToolbar");

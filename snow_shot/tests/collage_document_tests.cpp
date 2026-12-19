@@ -42,13 +42,26 @@ QImage asymmetricFixture() {
     return image;
 }
 
-ImageStitchingSettings customSettings(int rows, int columns) {
+ImageStitchingSettings customSettings(std::optional<int> count = std::nullopt) {
     ImageStitchingSettings settings;
-    settings.direction = ImageStitchingDirection::Custom;
-    settings.rows = rows;
-    settings.columns = columns;
-    settings.customGridInitialized = true;
+    settings.layoutType = ImageStitchingLayoutType::Custom;
+    settings.custom.count = count;
     return settings;
+}
+
+QVector<ImageStitchingSettings> automaticLayouts() {
+    ImageStitchingSettings horizontal;
+    horizontal.layoutType = ImageStitchingLayoutType::Horizontal;
+    QVector<ImageStitchingSettings> layouts{ImageStitchingSettings{}, horizontal};
+    for (const auto style : {ImageStitchingLayoutStyle::Grid, ImageStitchingLayoutStyle::Masonry})
+        for (const auto direction :
+             {ImageStitchingLayoutDirection::Vertical, ImageStitchingLayoutDirection::Horizontal}) {
+            auto settings = customSettings(2);
+            settings.custom.style = style;
+            settings.custom.direction = direction;
+            layouts.append(settings);
+        }
+    return layouts;
 }
 
 void narrowPreviewSurvivesImport() {
@@ -91,7 +104,7 @@ void geometry() {
                 QVector<QRect>{QRect(2, 2, 4, 2), QRect(3, 7, 2, 4), QRect(2, 14, 3, 3)},
             "original vertical images center with deterministic odd-pixel placement");
 
-    settings.direction = ImageStitchingDirection::Horizontal;
+    settings.layoutType = ImageStitchingLayoutType::Horizontal;
     document.setSettings(settings);
     layout = document.layout();
     require(layout.size == QSize(19, 8) && layout.rects[0] == QRect(2, 3, 4, 2) &&
@@ -132,7 +145,7 @@ void freeLayoutGeometryAndLifecycle() {
     const auto a = document.append(fixture({40, 20}), QStringLiteral("a"));
     const auto b = document.append(fixture({20, 40}), QStringLiteral("b"));
     auto settings = document.settings();
-    settings.direction = ImageStitchingDirection::Free;
+    settings.layoutType = ImageStitchingLayoutType::Free;
     settings.border = 3;
     settings.spacing = 5;
     document.setSettings(settings);
@@ -191,13 +204,13 @@ void freeLayoutGeometryAndLifecycle() {
                 !document.setFreePlacement(b, {centerB, std::numeric_limits<double>::infinity()}) &&
                 oldLayout.imageRects == document.layout().imageRects,
             "invalid candidates leave the last admitted layout intact");
-    settings.direction = ImageStitchingDirection::Custom;
+    settings.layoutType = ImageStitchingLayoutType::Custom;
     document.setSettings(settings);
     document.setOutputType(ImageStitchingOutputType::PdfDocument);
     require(document.resetTransform(b) && placement(b).pixelsPerPixel == 2.0,
             "reset in PDF mode preserves the hidden Free scale");
     document.setOutputType(ImageStitchingOutputType::StaticImage);
-    settings.direction = ImageStitchingDirection::Free;
+    settings.layoutType = ImageStitchingLayoutType::Free;
     document.setSettings(settings);
     require(document.layout().origin == oldLayout.origin &&
                 document.layout().imageRects == oldLayout.imageRects &&
@@ -224,7 +237,7 @@ void freeLayoutGeometryAndLifecycle() {
 void freeSparseCanvasAtOutputLimit() {
     ImageStitchingDocument document;
     auto settings = document.settings();
-    settings.direction = ImageStitchingDirection::Free;
+    settings.layoutType = ImageStitchingLayoutType::Free;
     settings.sizing = ImageStitchingSizing::Original;
     settings.background = Qt::transparent;
     document.setSettings(settings);
@@ -271,7 +284,7 @@ void freeSparseCanvasAtOutputLimit() {
 void freeSpacingAndLayers() {
     ImageStitchingDocument document;
     auto settings = document.settings();
-    settings.direction = ImageStitchingDirection::Free;
+    settings.layoutType = ImageStitchingLayoutType::Free;
     settings.spacing = 10;
     settings.border = 2;
     settings.background = Qt::transparent;
@@ -287,11 +300,11 @@ void freeSpacingAndLayers() {
     document.setFreePlacement(a, {{-30, -30}, {}});
     document.setFreePlacement(b, {{-22, 30}, {}});
     document.setFreePlacement(c, {{-22, 30}, {}});
-    settings.direction = ImageStitchingDirection::Horizontal;
+    settings.layoutType = ImageStitchingLayoutType::Horizontal;
     document.setSettings(settings);
     settings.spacing = 20;
     document.setSettings(settings);
-    settings.direction = ImageStitchingDirection::Free;
+    settings.layoutType = ImageStitchingLayoutType::Free;
     document.setSettings(settings);
     require(center(a) == QPointF(-30, -30) && center(b) == QPointF(-12, 40) &&
                 center(c) == center(b),
@@ -332,7 +345,7 @@ void customGridGeometry() {
     const auto first = document.append(fixture({4, 2}), QStringLiteral("first"));
     document.append(fixture({2, 4}, Qt::blue), QStringLiteral("second"));
     document.append(fixture({3, 3}, Qt::green), QStringLiteral("third"));
-    auto settings = customSettings(2, 2);
+    auto settings = customSettings(2);
     settings.border = 2;
     settings.spacing = 3;
     document.setSettings(settings);
@@ -364,110 +377,163 @@ void customGridGeometry() {
 
     ImageStitchingDocument single;
     single.append(fixture({4, 2}), QStringLiteral("single"));
-    single.setSettings(customSettings(3, 4));
-    require(single.layout().size == QSize(16, 6) &&
-                single.layout().rects == QVector<QRect>{QRect(0, 0, 4, 2)},
-            "requested rows and columns retain background cells even with only one image");
-
-    settings = customSettings(1, 1);
+    settings = customSettings(std::numeric_limits<int>::max());
     settings.spacing = std::numeric_limits<int>::max();
-    single.setSettings(settings);
-    require(single.layout().size == QSize(4, 2),
-            "single-cell custom layouts do not include unused spacing");
+    for (const auto style : {ImageStitchingLayoutStyle::Grid, ImageStitchingLayoutStyle::Masonry}) {
+        settings.custom.style = style;
+        single.setSettings(settings);
+        require(single.layout().size == QSize(4, 2) && single.settings() == settings &&
+                    single.layout().rects == QVector<QRect>{QRect(0, 0, 4, 2)},
+                "counts are capped before allocating columns and single images have no gaps");
+    }
 
-    const QVector<ImageStitchingItem> items = document.items();
-    const auto requested = customSettings(2, 1);
-    const auto expanded = calculateImageStitchingLayout(items, requested);
-    require(expanded.size == QSize(6, 6) && requested.rows == 2 && requested.columns == 1 &&
-                expanded.rects[2].top() == 3,
-            "pure custom layout calculation expands effective columns without altering settings");
+    settings = customSettings(2);
+    settings.custom.direction = ImageStitchingLayoutDirection::Horizontal;
+    settings.sizing = ImageStitchingSizing::Original;
+    const auto horizontal = calculateImageStitchingLayout(document.items(), settings);
+    require(horizontal.size == QSize(6, 8) &&
+                horizontal.rects ==
+                    QVector<QRect>{QRect(0, 0, 3, 3), QRect(0, 4, 2, 4), QRect(3, 0, 2, 4)},
+            "horizontal original sizing centers transformed images in maximum-size cells");
 }
 
-void customGridInitializationAndGrowth() {
-    for (const auto count : {0, 1, 2, 3, 4, 5, 10, 17}) {
+void customCountLifecycle() {
+    for (const auto count : {1, 2, 3, 4, 5, 10, 17}) {
         ImageStitchingDocument document;
-        for (int index = 0; index < count; ++index)
-            document.append(fixture({1, 1}), QString::number(index));
-        QVector<QStringList> adjusted;
-        QObject::connect(&document, &ImageStitchingDocument::customGridAdjusted,
-                         [&adjusted](const QStringList& fields) { adjusted.append(fields); });
+        for (int i = 0; i < count; ++i)
+            document.append(fixture({1, 1}), QString::number(i));
+        int initialized = 0;
+        QObject::connect(&document, &ImageStitchingDocument::customCountInitialized,
+                         [&] { ++initialized; });
+        document.setSettings(customSettings());
         auto settings = document.settings();
-        settings.direction = ImageStitchingDirection::Custom;
+        const int expected = static_cast<int>(std::ceil(std::sqrt(double(count))));
+        require(settings.custom.count == expected && initialized == 1,
+                "first Custom selection calculates one count from the available images");
+        settings.layoutType = ImageStitchingLayoutType::Horizontal;
         document.setSettings(settings);
-        const auto initialized = document.settings();
-        const int columns = std::max(1, static_cast<int>(std::ceil(std::sqrt(double(count)))));
-        const int rows = std::max(1, count / columns + (count % columns != 0 ? 1 : 0));
-        require(initialized.customGridInitialized && initialized.rows == rows &&
-                    initialized.columns == columns && adjusted.size() == 1 &&
-                    adjusted[0] == QStringList{QStringLiteral("rows"), QStringLiteral("columns"),
-                                               QStringLiteral("custom_grid_initialized")},
-                "first custom selection initializes a near-square grid and announces its snapshot");
-        document.setSettings(initialized);
-        settings = initialized;
-        settings.direction = ImageStitchingDirection::Horizontal;
+        document.append(fixture({2, 1}), QStringLiteral("extra"));
+        settings.layoutType = ImageStitchingLayoutType::Custom;
+        settings.custom.direction = ImageStitchingLayoutDirection::Horizontal;
+        settings.custom.style = ImageStitchingLayoutStyle::Masonry;
         document.setSettings(settings);
-        settings.direction = ImageStitchingDirection::Custom;
-        document.setSettings(settings);
-        require(document.settings() == initialized && adjusted.size() == 1,
-                "an initialized custom grid survives switching layout direction without "
-                "reinitializing");
+        require(document.remove(document.items().front().id) &&
+                    document.replace(document.items().front().id, fixture({3, 2}),
+                                     QStringLiteral("new")),
+                "image removal and replacement succeed");
+        document.clear();
+        document.append(fixture({2, 1}), QStringLiteral("after clear"));
+        require(document.settings().custom.count == expected && initialized == 1 &&
+                    document.layout().size == QSize(2, 1),
+                "style, direction, updates and clearing preserve the configured count");
     }
 
     ImageStitchingDocument document;
-    QVector<QStringList> adjusted;
-    QObject::connect(&document, &ImageStitchingDocument::customGridAdjusted,
-                     [&adjusted](const QStringList& fields) { adjusted.append(fields); });
-    document.setSettings(customSettings(2, 2));
-    for (int index = 0; index < 4; ++index)
-        document.append(fixture({2, 2}), QString::number(index));
-    require(document.settings().rows == 2 && document.settings().columns == 2 && adjusted.isEmpty(),
-            "images fitting an initialized custom grid leave dimensions unchanged");
-    document.append(fixture({2, 2}), QStringLiteral("overflow"));
-    require(document.settings().rows == 2 && document.settings().columns == 3 &&
-                adjusted == QVector<QStringList>{QStringList{QStringLiteral("columns")}},
-            "import overflow increases only columns and announces only that persisted field");
-    document.append(fixture({2, 2}), QStringLiteral("capacity"));
-    require(document.settings().columns == 3 && adjusted.size() == 1,
-            "importing an image at exact expanded capacity does not grow the grid again");
-    document.append(fixture({2, 2}), QStringLiteral("second overflow"));
-    require(document.settings().rows == 2 && document.settings().columns == 4 &&
-                adjusted.size() == 2,
-            "repeated import overflow preserves rows and expands columns as needed");
+    document.setSettings(customSettings());
+    document.beginImportBatch();
+    document.endImportBatch();
+    require(!document.settings().custom.count, "an empty batch leaves initialization pending");
+    document.beginImportBatch();
+    for (int i = 0; i < 5; ++i)
+        document.append(fixture({2, 1}), QString::number(i));
+    require(!document.settings().custom.count && document.layout().size == QSize(2, 5),
+            "progressive previews cannot commit a partial count");
+    document.endImportBatch();
+    require(document.settings().custom.count == 3 && document.layout().size == QSize(6, 2),
+            "the first completed import invalidates the preview and initializes from all images");
+    for (const int invalid : {0, -1}) {
+        document.setSettings(customSettings(invalid));
+        require(document.settings().custom.count == 3,
+                "nonpositive counts must not replace valid settings");
+    }
 
-    auto settings = document.settings();
-    settings.rows = 1;
-    document.setSettings(settings);
-    require(document.settings().rows == 1 && document.settings().columns == 7 &&
-                adjusted.size() == 3,
-            "reducing rows expands columns enough to retain all images");
-    settings = document.settings();
-    settings.columns = 1;
-    document.setSettings(settings);
-    require(document.settings().columns == 7 && adjusted.size() == 3,
-            "a normalized no-op column edit retains actual settings without redundant adjustment "
-            "events");
+    ImageStitchingDocument switched;
+    switched.setSettings(customSettings());
+    switched.beginImportBatch();
+    switched.append(fixture({1, 1}), QStringLiteral("first"));
+    auto other = switched.settings();
+    other.layoutType = ImageStitchingLayoutType::Horizontal;
+    switched.setSettings(other);
+    switched.append(fixture({1, 1}), QStringLiteral("second"));
+    switched.endImportBatch();
+    require(switched.settings().custom.count == 2 && switched.layout().size == QSize(2, 1),
+            "the count finishes initializing after switching away during the first batch");
 
-    settings = document.settings();
-    settings.rows = 0;
-    document.setSettings(settings);
-    require(document.settings().rows == 1, "zero rows do not replace valid custom settings");
-    settings.rows = 1;
-    settings.columns = -1;
-    document.setSettings(settings);
-    require(document.settings().columns == 7,
-            "negative columns do not replace valid custom settings");
-    require(document.remove(document.items().front().id) && document.settings().columns == 7 &&
-                document.replace(document.items().front().id, fixture({3, 4}),
-                                 QStringLiteral("replacement")) &&
-                document.settings().columns == 7 && adjusted.size() == 3,
-            "removing and replacing images do not shrink or grow the remembered grid");
-    document.clear();
-    require(document.settings().rows == 1 && document.settings().columns == 7 &&
-                adjusted.size() == 3,
-            "clearing images keeps the initialized grid and its expanded columns");
+    ImageStitchingDocument manual;
+    manual.beginImportBatch();
+    manual.append(fixture({1, 1}), QStringLiteral("first"));
+    manual.setSettings(customSettings());
+    require(!manual.settings().custom.count, "entering Custom mid-import waits for completion");
+    manual.setSettings(customSettings(1));
+    manual.append(fixture({1, 1}), QStringLiteral("second"));
+    manual.endImportBatch();
+    require(manual.settings().custom.count == 1 && manual.layout().size == QSize(1, 2),
+            "an explicit one during loading is distinct from the provisional one");
+}
 
-    require(!document.append({}, QStringLiteral("failed")) && adjusted.size() == 3,
-            "failed imports do not modify custom dimensions or announce persistence changes");
+void masonryGeometryAndPixels() {
+    const std::array<QSize, 5> sizes{QSize(4, 6), QSize(8, 4), QSize(2, 1), QSize(4, 3),
+                                     QSize(3, 4)};
+    const std::array<QColor, 5> colors{Qt::red, Qt::green, Qt::blue, Qt::magenta, Qt::cyan};
+    for (const bool vertical : {true, false}) {
+        ImageStitchingDocument document;
+        for (size_t i = 0; i < sizes.size(); ++i)
+            document.append(fixture(vertical ? sizes[i] : sizes[i].transposed(), colors[i]),
+                            QString::number(i));
+        auto settings = customSettings(2);
+        settings.custom.direction = vertical ? ImageStitchingLayoutDirection::Vertical
+                                             : ImageStitchingLayoutDirection::Horizontal;
+        settings.custom.style = ImageStitchingLayoutStyle::Masonry;
+        settings.sizing = ImageStitchingSizing::Original;
+        settings.spacing = 2;
+        settings.border = 1;
+        settings.background = QColor(30, 70, 130, 110);
+        document.setSettings(settings);
+        const auto layout = document.layout();
+        const QVector<QRect> expected =
+            vertical ? QVector<QRect>{{1, 1, 4, 6},
+                                      {7, 1, 4, 2},
+                                      {7, 5, 4, 2},
+                                      {1, 9, 4, 3},
+                                      {7, 9, 4, 5}}
+                     : QVector<QRect>{
+                           {1, 1, 6, 4}, {1, 7, 2, 4}, {5, 7, 2, 4}, {9, 1, 3, 4}, {9, 7, 5, 4}};
+        require(
+            layout.size == (vertical ? QSize(12, 15) : QSize(15, 12)) && layout.rects == expected &&
+                layout.clipRects == expected && layout.imageRects == expected,
+            "Masonry uses the shortest stack including gaps, breaks ties by index and rounds once");
+        const auto output =
+            materializeImageStitchingRows(prepareImageStitchingRows(document.items(), settings));
+        require(output.size() == layout.size,
+                "Masonry export spans the longest stack and both borders");
+        for (int y = 0; y < output.height(); ++y)
+            for (int x = 0; x < output.width(); ++x) {
+                auto color = settings.background;
+                for (qsizetype i = 0; i < expected.size(); ++i)
+                    if (expected[i].contains(x, y))
+                        color = colors[static_cast<size_t>(i)];
+                require(output.pixelColor(x, y) == color,
+                        "export uses the preview placement, including background in all gaps");
+            }
+        const auto first = document.items().front().id;
+        require(document.setStaticPlacement(first, {{1, -1}, 2}) &&
+                    document.layout().imageRects.front() != expected.front() &&
+                    document.layout().clipRects == expected &&
+                    document.layout().size == layout.size,
+                "cropping the first image leaves the reference and neighboring images intact");
+        require(document.rotate(first, true) && document.layout().rects.front().size() ==
+                                                    (vertical ? QSize(6, 4) : QSize(4, 6)),
+                "rotating the first image updates the reference even after manual cropping");
+        require(document.flip(first, false) && document.reverseItems() &&
+                    document.layout().rects.front().size() ==
+                        (vertical ? sizes.back() : sizes.back().transposed()),
+                "reversing the order sets a new Masonry reference");
+        require(document.swapItems(first, document.items().front().id) &&
+                    document.replace(first, fixture({5, 3}), QStringLiteral("replacement")) &&
+                    document.layout().rects.front().size() == QSize(5, 3) &&
+                    document.settings().custom.count == 2,
+                "swapping and replacing the reference recalculate layout without changing count");
+    }
 }
 
 void customGridPixelsAndLimits() {
@@ -475,7 +541,7 @@ void customGridPixelsAndLimits() {
     document.append(fixture({2, 2}), QStringLiteral("red"));
     document.append(fixture({2, 2}, Qt::blue), QStringLiteral("blue"));
     document.append(fixture({2, 2}, Qt::green), QStringLiteral("green"));
-    auto settings = customSettings(2, 2);
+    auto settings = customSettings(2);
     settings.border = 1;
     settings.spacing = 1;
     settings.background = QColor(20, 40, 60, 80);
@@ -491,12 +557,20 @@ void customGridPixelsAndLimits() {
             "and gaps");
     document.append(fixture({2, 2}, Qt::yellow), QStringLiteral("yellow"));
     document.append(fixture({2, 2}, Qt::cyan), QStringLiteral("cyan"));
+    output = materializeImageStitchingRows(prepareImageStitchingRows(document.items(), settings));
+    require(output.size() == QSize(7, 10) && output.pixelColor(1, 4) == Qt::green &&
+                output.pixelColor(4, 4) == Qt::yellow && output.pixelColor(1, 7) == Qt::cyan &&
+                output.pixelColor(4, 7) == settings.background,
+            "vertical Grid keeps two columns and grows down");
+    settings.custom.direction = ImageStitchingLayoutDirection::Horizontal;
+    document.setSettings(settings);
     const auto rows = prepareImageStitchingRows(document.items(), document.settings());
     output = materializeImageStitchingRows(rows);
-    require(output.size() == QSize(10, 7) && output.pixelColor(7, 1) == Qt::green &&
-                output.pixelColor(1, 4) == Qt::yellow && output.pixelColor(4, 4) == Qt::cyan &&
+    require(output.size() == QSize(10, 7) && output.pixelColor(1, 4) == Qt::blue &&
+                output.pixelColor(4, 1) == Qt::green && output.pixelColor(4, 4) == Qt::yellow &&
+                output.pixelColor(7, 1) == Qt::cyan &&
                 output.pixelColor(7, 4) == settings.background,
-            "column growth reflows row-major pixels while preserving the specified row count");
+            "horizontal Grid fills two rows before growing to the right");
     const qsizetype stride = qsizetype(output.width()) * 4 + 5;
     QByteArray buffer(stride * 2, '\x5a');
     require(rows.readRows(3, 2, stride, reinterpret_cast<uchar*>(buffer.data()), buffer.size()) &&
@@ -512,7 +586,7 @@ void customGridPixelsAndLimits() {
     QImage portrait = fixture({2, 4}, QColor(255, 0, 0, 128));
     portrait.setPixelColor(0, 0, QColor(0, 0, 255, 128));
     fitted.append(portrait, QStringLiteral("portrait"));
-    settings = customSettings(1, 2);
+    settings = customSettings(2);
     settings.background = Qt::transparent;
     fitted.setSettings(settings);
     output =
@@ -528,19 +602,35 @@ void customGridPixelsAndLimits() {
         const auto layout = calculateImageStitchingLayout(small.items(), candidate);
         return !layout.isValid() && !layout.error.isEmpty();
     };
-    settings = customSettings(std::numeric_limits<int>::max(), std::numeric_limits<int>::max());
-    settings.border = std::numeric_limits<int>::max();
-    settings.spacing = std::numeric_limits<int>::max();
-    require(rejects(settings),
-            "maximum grid dimensions reject arithmetic and output overflow safely");
-    settings = customSettings(1, std::numeric_limits<int>::max());
-    require(rejects(settings), "custom output scanline overflow fails before raster allocation");
-    settings = customSettings(5, std::numeric_limits<int>::max() / 4);
-    require(rejects(settings), "empty grid capacity still obeys the 8 GiB output raster limit");
-    settings = customSettings(1, 1);
-    settings.rows = 0;
-    require(rejects(settings),
-            "pure custom layout calculation rejects nonpositive grid dimensions");
+    small.append(fixture({1, 1}), QStringLiteral("second"));
+    for (const auto style : {ImageStitchingLayoutStyle::Grid, ImageStitchingLayoutStyle::Masonry}) {
+        settings = customSettings(std::numeric_limits<int>::max());
+        settings.custom.style = style;
+        settings.spacing = std::numeric_limits<int>::max();
+        require(rejects(settings), "gap overflow is rejected before allocating output");
+        settings.spacing = 0;
+        settings.border = 30000;
+        require(rejects(settings), "large borders respect the output byte limit");
+        settings.border = 0;
+        settings.custom.count = 0;
+        require(rejects(settings), "pure layout rejects zero count");
+    }
+    ImageStitchingDocument narrow;
+    narrow.append(fixture({1, 5}), QStringLiteral("longest"));
+    narrow.append(fixture({20, 1}), QStringLiteral("short"));
+    narrow.append(fixture({20, 1}), QStringLiteral("shorter"));
+    settings = customSettings(2);
+    settings.custom.style = ImageStitchingLayoutStyle::Masonry;
+    const auto thin = calculateImageStitchingLayout(narrow.items(), settings);
+    require(thin.size == QSize(2, 5) && thin.rects.back() == QRect(1, 1, 1, 1),
+            "thin images have at least one pixel and the last stack need not be the longest");
+    ImageStitchingDocument extreme;
+    extreme.append(fixture({50000, 1}), QStringLiteral("wide"));
+    extreme.append(fixture({1, 50000}), QStringLiteral("tall"));
+    settings = customSettings(1);
+    settings.custom.style = ImageStitchingLayoutStyle::Masonry;
+    require(!calculateImageStitchingLayout(extreme.items(), settings).isValid(),
+            "a scaled Masonry height exceeding the integer range fails before conversion");
 }
 
 void referenceAndManagement() {
@@ -725,11 +815,7 @@ void regionReadsAndLazyResize(bool manualPlacement = false) {
         document.setStaticPlacement(first, {{1, -1}, 3});
         document.setStaticPlacement(document.items()[1].id, {{-2, 1}, .75});
     }
-    for (const auto direction :
-         {ImageStitchingDirection::Vertical, ImageStitchingDirection::Horizontal,
-          ImageStitchingDirection::Custom}) {
-        auto settings = customSettings(2, 2);
-        settings.direction = direction;
+    for (auto settings : automaticLayouts()) {
         settings.border = 2;
         settings.spacing = 3;
         for (const auto background :
@@ -876,10 +962,10 @@ void snapshotsAndResources() {
         first.append(fixture({20, 10}), QStringLiteral("first"));
         second.append(fixture({10, 20}), QStringLiteral("second"));
         auto settings = first.settings();
-        settings.direction = ImageStitchingDirection::Horizontal;
+        settings.layoutType = ImageStitchingLayoutType::Horizontal;
         first.setSettings(settings);
         first.rotate(first.items()[0].id, true);
-        require(second.settings().direction == ImageStitchingDirection::Vertical &&
+        require(second.settings().layoutType == ImageStitchingLayoutType::Vertical &&
                     second.items()[0].transform.isIdentity(),
                 "document editing and settings remain independent");
         snapshot = first.items();
@@ -1025,16 +1111,12 @@ void capturedImagesAdmitMemoryBeforePaintingAndOwnTheirReservation() {
 }
 
 void staticPlacementGeometryAndLifecycle() {
-    for (const auto direction :
-         {ImageStitchingDirection::Vertical, ImageStitchingDirection::Horizontal,
-          ImageStitchingDirection::Custom}) {
+    for (auto settings : automaticLayouts()) {
         for (const auto sizing : {ImageStitchingSizing::Original, ImageStitchingSizing::Uniform}) {
             ImageStitchingDocument document;
             const auto first = document.append(fixture({80, 40}), QStringLiteral("first"));
             const auto second =
                 document.append(fixture({40, 80}, Qt::blue), QStringLiteral("second"));
-            auto settings = customSettings(1, 2);
-            settings.direction = direction;
             settings.sizing = sizing;
             settings.border = 4;
             settings.spacing = 6;
@@ -1234,7 +1316,7 @@ void scalingAndLargeAxes() {
                       QString::number(index),
                       {},
                       {}});
-    settings.direction = ImageStitchingDirection::Horizontal;
+    settings.layoutType = ImageStitchingLayoutType::Horizontal;
     settings.sizing = ImageStitchingSizing::Original;
     const auto wide = prepareImageStitchingRows(items, settings);
     const QImage result = materializeImageStitchingRows(wide);
@@ -1274,7 +1356,8 @@ int main(int argc, char** argv) {
         freeSpacingAndLayers();
         freeSparseCanvasAtOutputLimit();
         customGridGeometry();
-        customGridInitializationAndGrowth();
+        customCountLifecycle();
+        masonryGeometryAndPixels();
         customGridPixelsAndLimits();
         referenceAndManagement();
         transformations();

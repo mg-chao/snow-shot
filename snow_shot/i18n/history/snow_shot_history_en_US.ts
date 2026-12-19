@@ -784,6 +784,10 @@
             <translation>Green</translation>
         </message>
         <message>
+            <source>Grid</source>
+            <translation>Grid</translation>
+        </message>
+        <message>
             <source>Horizontal</source>
             <translation>Horizontal</translation>
         </message>
@@ -828,6 +832,18 @@
             <translation>Layout direction</translation>
         </message>
         <message>
+            <source>Layout style</source>
+            <translation>Layout style</translation>
+        </message>
+        <message>
+            <source>Layout type</source>
+            <translation>Layout type</translation>
+        </message>
+        <message>
+            <source>Masonry</source>
+            <translation>Masonry</translation>
+        </message>
+        <message>
             <source>Original size</source>
             <translation>Original size</translation>
         </message>
@@ -856,6 +872,10 @@
             <translation>Percentage</translation>
         </message>
         <message>
+            <source>Percentage of the column width</source>
+            <translation>Percentage of the column width</translation>
+        </message>
+        <message>
             <source>Percentage of the first image’s original height after rotation</source>
             <translation>Percentage of the first image’s original height after rotation</translation>
         </message>
@@ -864,8 +884,8 @@
             <translation>Percentage of the greatest original image height after rotation</translation>
         </message>
         <message>
-            <source>Percentage of the grid cell width</source>
-            <translation>Percentage of the grid cell width</translation>
+            <source>Percentage of the row height</source>
+            <translation>Percentage of the row height</translation>
         </message>
         <message>
             <source>Percentage of the tallest image after sizing</source>

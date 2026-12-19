@@ -240,15 +240,54 @@ QString writeFixture(const QString& directory) {
     return path;
 }
 
+QJsonObject customLayoutScenario(int count, ImageStitchingLayoutStyle style,
+                                 ImageStitchingLayoutDirection direction) {
+    // Reuse source storage. The measurement is a full geometry calculation, including
+    // transformed dimensions and clipping, with no document cache or raster allocation.
+    const QImage landscape(128, 72, QImage::Format_RGB32);
+    const QImage square(96, 96, QImage::Format_RGB32);
+    QVector<ImageStitchingItem> items(count);
+    for (int i = 0; i < count; ++i) {
+        items[i].image = i % 3 == 1 ? square : landscape;
+        if (i % 3 == 2)
+            items[i].transform.rotate(90);
+    }
+    ImageStitchingSettings settings;
+    settings.layoutType = ImageStitchingLayoutType::Custom;
+    settings.custom = {style, direction, static_cast<int>(std::ceil(std::sqrt(count)))};
+    settings.border = 8;
+    settings.spacing = 4;
+    std::vector<double> samples;
+    for (int i = 0; i < 105; ++i) {
+        QElapsedTimer timer;
+        timer.start();
+        const auto layout = calculateImageStitchingLayout(items, settings);
+        const double ms = elapsedMilliseconds(timer);
+        require(layout.isValid() && layout.imageRects.size() == count,
+                "custom benchmark layout failed");
+        if (i >= 5)
+            samples.push_back(ms);
+    }
+    QJsonObject result;
+    result.insert(QStringLiteral("images"), count);
+    result.insert(QStringLiteral("style"),
+                  settings.isMasonry() ? QStringLiteral("masonry") : QStringLiteral("grid"));
+    result.insert(QStringLiteral("direction"), settings.usesColumnWidth()
+                                                   ? QStringLiteral("vertical")
+                                                   : QStringLiteral("horizontal"));
+    latencyReport(result, QStringLiteral("layout"), samples);
+    return result;
+}
+
 QJsonObject scenario(int count, const QString& input, const QString& directory, bool transformed,
-                     ImageStitchingDirection direction) {
+                     ImageStitchingLayoutType direction) {
     const auto baseline = snow::test_support::memorySnapshot();
     MemorySampler sampler;
     QJsonObject result;
     result.insert(QStringLiteral("images"), count);
     result.insert(QStringLiteral("image_width"), 3840);
     result.insert(QStringLiteral("image_height"), 2160);
-    result.insert(QStringLiteral("direction"), direction == ImageStitchingDirection::Vertical
+    result.insert(QStringLiteral("direction"), direction == ImageStitchingLayoutType::Vertical
                                                    ? QStringLiteral("vertical")
                                                    : QStringLiteral("horizontal"));
     result.insert(QStringLiteral("transformed"), transformed);
@@ -327,7 +366,7 @@ QJsonObject scenario(int count, const QString& input, const QString& directory, 
                      snow::test_support::memorySnapshot(), *loadingSampler);
         loadingSampler.reset();
         auto settings = document.settings();
-        settings.direction = direction;
+        settings.layoutType = direction;
         document.setSettings(settings);
 
         timer.restart();
@@ -578,13 +617,27 @@ int main(int argc, char** argv) {
     QTemporaryDir directory;
     try {
         require(directory.isValid(), "benchmark temporary directory unavailable");
-        const QString fixture = writeFixture(directory.path());
+        const bool customOnly = arguments.contains(QStringLiteral("--custom-layout-only"));
+        const QString fixture = customOnly ? QString{} : writeFixture(directory.path());
         QJsonArray results;
         const int requested = option(QStringLiteral("--images")).toInt();
         const QVector<int> counts = requested > 0 ? QVector<int>{requested} : QVector<int>{20, 100};
         for (int count : counts) {
+            if (customOnly) {
+                for (const auto style :
+                     {ImageStitchingLayoutStyle::Grid, ImageStitchingLayoutStyle::Masonry})
+                    for (const auto direction : {ImageStitchingLayoutDirection::Vertical,
+                                                 ImageStitchingLayoutDirection::Horizontal}) {
+                        const auto result = customLayoutScenario(count, style, direction);
+                        std::cout
+                            << QJsonDocument(result).toJson(QJsonDocument::Compact).constData()
+                            << '\n';
+                        results.append(result);
+                    }
+                continue;
+            }
             for (const auto direction :
-                 {ImageStitchingDirection::Vertical, ImageStitchingDirection::Horizontal}) {
+                 {ImageStitchingLayoutType::Vertical, ImageStitchingLayoutType::Horizontal}) {
                 for (bool transformed : {false, true}) {
                     auto result =
                         scenario(count, fixture, directory.path(), transformed, direction);

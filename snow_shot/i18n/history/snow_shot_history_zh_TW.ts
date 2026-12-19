@@ -784,6 +784,10 @@
             <translation>綠色</translation>
         </message>
         <message>
+            <source>Grid</source>
+            <translation>網格</translation>
+        </message>
+        <message>
             <source>Horizontal</source>
             <translation>水平</translation>
         </message>
@@ -828,6 +832,18 @@
             <translation>版面方向</translation>
         </message>
         <message>
+            <source>Layout style</source>
+            <translation>版面樣式</translation>
+        </message>
+        <message>
+            <source>Layout type</source>
+            <translation>版面類型</translation>
+        </message>
+        <message>
+            <source>Masonry</source>
+            <translation>瀑布流</translation>
+        </message>
+        <message>
             <source>Original size</source>
             <translation>原始尺寸</translation>
         </message>
@@ -856,6 +872,10 @@
             <translation>百分比</translation>
         </message>
         <message>
+            <source>Percentage of the column width</source>
+            <translation>欄寬的百分比</translation>
+        </message>
+        <message>
             <source>Percentage of the first image’s original height after rotation</source>
             <translation>第一張影像旋轉後原始高度的百分比</translation>
         </message>
@@ -864,8 +884,8 @@
             <translation>所有影像旋轉後最大原始高度的百分比</translation>
         </message>
         <message>
-            <source>Percentage of the grid cell width</source>
-            <translation>網格儲存格寬度的百分比</translation>
+            <source>Percentage of the row height</source>
+            <translation>列高的百分比</translation>
         </message>
         <message>
             <source>Percentage of the tallest image after sizing</source>
