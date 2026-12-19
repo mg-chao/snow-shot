@@ -141,6 +141,7 @@ int macPinnedContentDragTests(
 #include <QListView>
 
 #include <QAbstractButton>
+#include <QToolButton>
 #include <QAbstractNativeEventFilter>
 #include <QActionGroup>
 #include <QApplication>
@@ -1250,7 +1251,8 @@ class ScreenshotPinnedWindowTestAccess {
         window.handleTextTranslationRequested();
     }
     static void finishInitialTextDisplay(ScreenshotPinnedWindow& window, bool visible) {
-        window.m_initialRecognitionVisible = visible;
+        if (!visible)
+            window.m_initialTextDisplay.reset();
         window.m_firstContentFramePublished = true;
         window.finishDeferredPresentationSetup(window.m_presentationGeneration);
     }
@@ -11130,9 +11132,17 @@ void pinnedScalingAndAspectLockedResizing(SnowCanvasRuntime&) {
                         reinterpret_cast<LPARAM>(&drawingNative)) == TRUE &&
                 qRectForNativeRect(drawingNative) != drawingProposal,
             "drawing mode must constrain accepted WM_SIZING proposals to the image ratio");
+    // The first WM_SIZING accepted a target that has not yet reached the native window.
+    const QRect acceptedDrawingGeometry = qRectForNativeRect(drawingNative);
     ScreenshotPinnedWindowTestAccess::setRecognitionInteraction(*pinnedWindow, true);
-    require(hasNativeClientCursor(*pinnedWindow, editModeResizePoint, Qt::SizeHorCursor),
-            "recognition modes must preserve native edge resizing");
+    drawingNative = nativeRectForQRect(drawingProposal.adjusted(0, 0, 40, 0));
+    require(nativeHitTest(editModeResizePoint) == HTCLIENT &&
+                pinnedWindow->cursor().shape() != Qt::SizeHorCursor &&
+                SendMessage(pinnedHwnd, WM_SIZING, WMSZ_RIGHT,
+                            reinterpret_cast<LPARAM>(&drawingNative)) == TRUE &&
+                qRectForNativeRect(drawingNative) == acceptedDrawingGeometry,
+            "recognition suppresses the resize cursor and rejects native sizing proposals");
+    SendMessage(pinnedHwnd, WM_EXITSIZEMOVE, 0, 0);
     ScreenshotPinnedWindowTestAccess::setRecognitionInteraction(*pinnedWindow, false);
     drawingAction->setChecked(false);
 
@@ -11309,7 +11319,9 @@ void pinnedResizeWindowNativeInteractions() {
             hwnd, WM_NCHITTEST, 0,
             MAKELPARAM(static_cast<WORD>(position.x()), static_cast<WORD>(position.y())));
     };
-    const auto requireAllResizeHits = [&window](const QRect& geometry, const char* message) {
+    const auto requireAllResizeHits = [&window, &nativeHitTest](const QRect& geometry,
+                                                                const char* message,
+                                                                bool enabled = true) {
         const int right = geometry.left() + geometry.width() - 1;
         const int bottom = geometry.top() + geometry.height() - 1;
         const QPoint center = geometry.center();
@@ -11324,7 +11336,9 @@ void pinnedResizeWindowNativeInteractions() {
             {{geometry.left(), center.y()}, Qt::SizeHorCursor},
         };
         for (const auto& [position, expected] : hitTests) {
-            require(hasNativeClientCursor(*window, position, expected), message);
+            require(nativeHitTest(position) == HTCLIENT &&
+                        (window->cursor().shape() == expected) == enabled,
+                    message);
         }
     };
 
@@ -11387,10 +11401,11 @@ void pinnedResizeWindowNativeInteractions() {
             "canceling native edge adjustment must restore the toolbar and exact drawing tool");
 
     ScreenshotPinnedWindowTestAccess::setRecognitionInteraction(*window, true);
-    requireAllResizeHits(resizeRim, "recognition tools must retain every native resize hit zone");
+    requireAllResizeHits(resizeRim, "recognition tools suppress all eight resize cursors", false);
     require(nativeHitTest(geometry.center()) == HTCLIENT,
             "recognition content without an eligible background must remain client-interactive");
     ScreenshotPinnedWindowTestAccess::setRecognitionInteraction(*window, false);
+    requireAllResizeHits(resizeRim, "leaving recognition restores all native resize hit zones");
 
     QRect requested = geometry;
     requested.setRight(requested.right() + 80);
@@ -19603,8 +19618,9 @@ void pinnedOcrBoxSelectionNativeRouting() {
                 "the recognition surface receives every modifier set for exact binding resolution");
     const QPoint resizeCorner = Access::contentViewport(window).topLeft().toPoint();
     require(hit(resizeCorner, Qt::NoModifier) == HTCLIENT &&
-                Access::decorationResizeHandle(window, resizeCorner) == 0,
-            "the top-left OCR border remains available to the configured resize drag");
+                !Access::decorationResizeHandle(window, resizeCorner) &&
+                canvas->cursor().shape() != Qt::SizeFDiagCursor,
+            "the top-left OCR border routes selection without a resize cursor");
     Access::setLock(window, true);
     require(hit(blank, Qt::NoModifier) == HTCLIENT && hit(blank, Qt::AltModifier) == HTCLIENT &&
                 hit(text, Qt::AltModifier) == HTCLIENT,
@@ -19753,6 +19769,363 @@ void pinnedDragExportNativeHitTest() {
     window.close();
 }
 #endif
+
+adqt::widgets::AdModal* pinnedSelectionPrompt(ScreenshotPinnedWindow& window) {
+    return window.findChild<adqt::widgets::AdModal*>(
+        QStringLiteral("screenshotPinnedRectangularSelectionPrompt"));
+}
+
+void pinnedSelectionPromptSkipsReadOnlyStorage() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    using snow_shot::storage::ConfigurationStore;
+    QTemporaryDir root;
+    IsolatedPinnedStorage storage;
+    require(root.isValid() && QDir(root.path()).mkpath(QStringLiteral("settings")),
+            "create the future-version settings directory");
+    QFile file(QDir(root.path()).filePath(QStringLiteral("settings/config.json")));
+    const auto config =
+        QJsonDocument(QJsonObject{{QStringLiteral("storage"),
+                                   QJsonObject{{QStringLiteral("schema_version"),
+                                                ConfigurationStore::currentSchemaVersion() + 1}}}})
+            .toJson();
+    require(file.open(QIODevice::WriteOnly) && file.write(config) == config.size(),
+            "seed a newer settings schema");
+    file.close();
+    initializeIsolatedPinnedStorage(root.path());
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const snow_shot::storage::PinToScreenSettings settings;
+    require(!store.isWritable() && settings.rectangularTextSelectionWhenDisplayed(),
+            "the future schema is read-only with selection enabled");
+    ScreenshotPinnedWindow window;
+    Access::hiddenSelectionOffscreen(window, cachedOcrPinConfig(nullptr));
+    Access::toggleTextResults(window);
+    QApplication::processEvents();
+    require(!pinnedSelectionPrompt(window) && !settings.rectangularTextSelectionPromptShown(),
+            "read-only storage cannot offer an unsavable choice");
+}
+
+void pinnedSelectionPromptWaitsForStorage() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    const snow_shot::storage::PinToScreenSettings settings;
+    IsolatedPinnedStorage storage;
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    ScreenshotPinnedWindow first;
+    ScreenshotPinnedWindow second;
+    Access::hiddenSelectionOffscreen(first, cachedOcrPinConfig(nullptr));
+    Access::hiddenSelectionOffscreen(second, cachedOcrPinConfig(nullptr));
+    store.suspendWrites(true);
+    Access::toggleTextResults(first);
+    Access::toggleTextResults(second);
+    QApplication::processEvents();
+    require(!pinnedSelectionPrompt(first) && !pinnedSelectionPrompt(second) &&
+                !settings.rectangularTextSelectionPromptShown(),
+            "neither pin can claim first use during a storage move");
+    store.suspendWrites(false);
+    QApplication::processEvents();
+    auto* firstPrompt = pinnedSelectionPrompt(first);
+    auto* secondPrompt = pinnedSelectionPrompt(second);
+    require(bool(firstPrompt) != bool(secondPrompt) &&
+                settings.rectangularTextSelectionPromptShown(),
+            "resuming writes presents the pending prompt on exactly one pin");
+    auto* modal = firstPrompt ? firstPrompt : secondPrompt;
+    require(modal->isOpen(), "the first-use prompt is visible");
+    store.suspendWrites(true);
+    modal->acceptButton()->click();
+    require(modal->isOpen() && modal->acceptButtonBusy() &&
+                settings.rectangularTextSelectionWhenDisplayed(),
+            "a suspended preference write keeps the choice pending");
+    store.suspendWrites(false);
+    require(!modal->isOpen() && !settings.rectangularTextSelectionWhenDisplayed() &&
+                !first.findChild<ScreenshotRecognitionWindow*>()->boxSelectionEnabled() &&
+                !second.findChild<ScreenshotRecognitionWindow*>()->boxSelectionEnabled(),
+            "resuming writes applies the choice to both pins without another click");
+}
+
+void pinnedShowTextPromptOffscreen() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    using namespace snow_shot::mouse;
+    const snow_shot::storage::PinToScreenSettings settings;
+    const auto title = QStringLiteral("Disable dragging to select text in a rectangle");
+    const auto forceKey = definition(Action::ForceMove).key();
+    for (const bool forceMove : {false, true}) {
+        IsolatedPinnedStorage storage;
+        ScreenshotPinnedWindow window;
+        Access::hiddenSelectionOffscreen(window, cachedOcrPinConfig(nullptr));
+        Access::toggleTextResults(window);
+        QApplication::processEvents();
+        auto* modal = pinnedSelectionPrompt(window);
+        require(modal && modal->isOpen(), "show the prompt before changing the settings");
+        auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+        if (forceMove) {
+            require(store.setValues({{definition(Action::Move).key(), QJsonObject{}},
+                                     {forceKey, encode({Kind::Drag, Qt::LeftButton})}}) &&
+                        !modal->isOpen() && settings.rectangularTextSelectionWhenDisplayed(),
+                    "assigning Force Move to the primary drag dismisses the obsolete choice");
+        } else {
+            require(store.setValue(
+                        QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"),
+                        false, snow_shot::storage::ConfigurationWriteOrigin::Remote) &&
+                        !modal->isOpen() && !settings.rectangularTextSelectionWhenDisplayed(),
+                    "a synced preference dismisses the prompt without overwriting the new value");
+        }
+    }
+    {
+        IsolatedPinnedStorage storage;
+        auto config = cachedOcrPinConfig(nullptr);
+        config.restorePersistentState = true;
+        config.persistedRecognitionVisible = true;
+        ScreenshotPinnedWindow restored;
+        auto* session = Access::hiddenSelectionOffscreen(restored, config);
+        Access::finishInitialTextDisplay(restored, true);
+        QApplication::processEvents();
+        require(session->active() && !pinnedSelectionPrompt(restored) &&
+                    !settings.rectangularTextSelectionPromptShown(),
+                "restoring visible results leaves the first explicit activation eligible");
+        Access::toggleTextResults(restored);
+        require(settings.setRectangularTextSelectionWhenDisplayed(false),
+                "disable before activation");
+        Access::toggleTextResults(restored);
+        QApplication::processEvents();
+        require(!pinnedSelectionPrompt(restored) && !settings.rectangularTextSelectionPromptShown(),
+                "disabled selection does not consume the prompt");
+        require(settings.setRectangularTextSelectionWhenDisplayed(true),
+                "enable before activation");
+        Access::toggleTextResults(restored);
+        Access::setLock(restored, true);
+        ScreenshotPinnedWindow other;
+        Access::hiddenSelectionOffscreen(other, cachedOcrPinConfig(nullptr));
+        Access::toggleTextResults(restored);
+        Access::toggleTextResults(other);
+        QApplication::processEvents();
+        auto* modal = pinnedSelectionPrompt(restored);
+        require(modal && modal->isOpen() && settings.rectangularTextSelectionPromptShown() &&
+                    !pinnedSelectionPrompt(other),
+                "one locked pin claims display history before any choice");
+        require(!modal->closeButtonVisible() &&
+                    (!modal->closeButton() || !modal->closeButton()->isVisible()),
+                "the rectangular selection prompt has no visible close button");
+        const auto forceMove = definition(Action::ForceMove).factory;
+        const auto description = [](Binding binding) {
+            return QStringLiteral("“Show text” is currently active. By default, dragging from a "
+                                  "blank area selects text within a rectangle. You can use %1 to "
+                                  "force the window to move. Would you prefer to move the window "
+                                  "by dragging from a blank area instead?")
+                .arg(bindingLabel(binding));
+        };
+        require(modal->windowTitle() == title && modal->text() == description(forceMove) &&
+                    modal->acceptText() == QStringLiteral("Drag to move the window") &&
+                    modal->rejectText() == QStringLiteral("Drag to select text in a rectangle"),
+                "the default prompt uses the settings binding text and names both choices");
+        QTranslator translator;
+        require(translator.load(QStringLiteral(":/i18n/snow_shot_zh_TW.qm")),
+                "load a translated prompt");
+        QApplication::installTranslator(&translator);
+        QEvent languageChange(QEvent::LanguageChange);
+        QApplication::sendEvent(&restored, &languageChange);
+        require(modal->windowTitle() != title &&
+                    modal->acceptText() != QStringLiteral("Drag to move the window") &&
+                    modal->text() != description(forceMove) &&
+                    modal->text().contains(bindingLabel(forceMove)),
+                "the open prompt retranslates in place, including the force move binding");
+        QApplication::removeTranslator(&translator);
+        QApplication::sendEvent(&restored, &languageChange);
+        auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+        const Binding plain{Kind::Drag, Qt::MiddleButton};
+        require(store.setValue(forceKey, encode(plain)) && modal->text() == description(plain),
+                "a plain drag needs no modifier");
+        const Binding custom{Kind::Drag, Qt::MiddleButton, Qt::ShiftModifier | Qt::AltModifier};
+        require(store.setValue(forceKey, encode(custom)) && modal->text() == description(custom),
+                "an edited binding follows the settings order and notation for multiple modifiers");
+        modal->acceptButton()->click();
+        require(!settings.rectangularTextSelectionWhenDisplayed() &&
+                    !restored.findChild<ScreenshotRecognitionWindow*>()->boxSelectionEnabled() &&
+                    !other.findChild<ScreenshotRecognitionWindow*>()->boxSelectionEnabled() &&
+                    store.mouseBindings().get(Action::ForceMove) == custom,
+                "the move choice changes every open pin without rewriting the binding");
+        require(store.setValue(
+                    QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"), true,
+                    snow_shot::storage::ConfigurationWriteOrigin::Remote) &&
+                    restored.findChild<ScreenshotRecognitionWindow*>()->boxSelectionEnabled() &&
+                    other.findChild<ScreenshotRecognitionWindow*>()->boxSelectionEnabled(),
+                "a remote change immediately re-enables selection in both windows");
+        Access::toggleTextResults(other);
+        Access::toggleTextResults(other);
+        QApplication::processEvents();
+        require(!pinnedSelectionPrompt(other) && settings.rectangularTextSelectionPromptShown(),
+                "re-enabling selection never repeats the prompt");
+    }
+    {
+        IsolatedPinnedStorage storage;
+        auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+        const auto moveKey = definition(Action::Move).key();
+        const auto cropKey = definition(Action::Crop).key();
+        const Binding primary{Kind::Drag, Qt::LeftButton};
+        require(store.setValues({{moveKey, QJsonObject{}}, {forceKey, encode(primary)}}),
+                "reserve the primary drag for forced movement");
+        ScreenshotPinnedWindow window;
+        Access::hiddenSelectionOffscreen(window, cachedOcrPinConfig(nullptr));
+        Access::toggleTextResults(window);
+        QApplication::processEvents();
+        require(!pinnedSelectionPrompt(window) && !settings.rectangularTextSelectionPromptShown(),
+                "force move takes precedence, so the prompt would offer no choice");
+        Access::toggleTextResults(window);
+        require(store.setValues({{forceKey, QJsonObject{}}, {cropKey, encode(primary)}}),
+                "assign the primary drag to crop");
+        Access::toggleTextResults(window);
+        QApplication::processEvents();
+        auto* modal = pinnedSelectionPrompt(window);
+        require(modal && modal->isOpen() && modal->windowTitle() == title &&
+                    modal->acceptText() == QStringLiteral("Disable rectangular text selection") &&
+                    modal->rejectText() == QStringLiteral("Keep rectangular text selection") &&
+                    !modal->text().contains(QStringLiteral("move the window")),
+                "a custom primary drag offers a neutral choice");
+        require(store.setValues({{cropKey, QJsonObject{}}, {moveKey, encode(primary)}}) &&
+                    modal->acceptText() == QStringLiteral("Drag to move the window") &&
+                    store.setValue(moveKey, QJsonObject{}) &&
+                    modal->acceptText() == QStringLiteral("Disable rectangular text selection"),
+                "the open prompt follows changes to the ordinary move binding");
+        require(store.setValue(cropKey, encode(primary)), "restore the custom crop drag");
+        modal->acceptButton()->click();
+        require(!settings.rectangularTextSelectionWhenDisplayed() &&
+                    store.mouseBindings().match(Category::Pinned, primary) == Action::Crop,
+                "accepting the prompt preserves the configured primary drag");
+    }
+    for (const bool translated : {false, true}) {
+        IsolatedPinnedStorage storage;
+        auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+        require(store.setValue(forceKey, QJsonObject{}), "remove force move");
+        auto config = cachedOcrPinConfig(nullptr);
+        config.recognitionVisible = true;
+        config.translationVisible = translated;
+        if (translated) {
+            auto& overlay = config.recognitionResults.translatedText;
+            overlay = std::make_shared<ScreenshotOcrPresentation>(
+                *config.recognitionResults.text->presentation);
+            overlay->setLineText(0, QStringLiteral("Partial translation"),
+                                 ScreenshotOcrTextState::Translated);
+            config.recognitionResults.translatedTextComplete = false;
+        }
+        ScreenshotPinnedWindow window;
+        auto* session = Access::hiddenSelectionOffscreen(window, config);
+        if (translated)
+            require(Access::crop(window, {650, 460, 280, 68}), "hide the captured translation");
+        Access::finishInitialTextDisplay(window, true);
+        QApplication::processEvents();
+        if (translated) {
+            require(!pinnedSelectionPrompt(window) &&
+                        !settings.rectangularTextSelectionPromptShown(),
+                    "a cropped-out captured translation leaves first use available");
+            require(Access::crop(window, config.canvasSourceRect),
+                    "reveal the captured translation");
+            QApplication::processEvents();
+        }
+        auto* modal = pinnedSelectionPrompt(window);
+        require(modal && modal->isOpen() && settings.rectangularTextSelectionPromptShown() &&
+                    session->originalImageTranslationActive() == translated &&
+                    !modal->text().contains(QStringLiteral("force the window")),
+                "direct capture with OCR or a partial translation omits unbound force move");
+        if (translated)
+            require(modal->close(), "the translated prompt can be dismissed");
+        else
+            modal->rejectButton()->click();
+        require(settings.rectangularTextSelectionWhenDisplayed() &&
+                    settings.rectangularTextSelectionPromptShown() &&
+                    store.mouseBindings().get(Action::ForceMove).kind == Kind::None,
+                "keeping selection and dismissing preserve the switch and mouse settings");
+    }
+    {
+        IsolatedPinnedStorage storage;
+        auto config = cachedOcrPinConfig(nullptr);
+        config.recognitionResults.text->presentation->setLineText(0, QStringLiteral("  "));
+        ScreenshotPinnedWindow empty;
+        Access::hiddenSelectionOffscreen(empty, config);
+        Access::toggleTextResults(empty);
+        QApplication::processEvents();
+        require(!pinnedSelectionPrompt(empty) && !settings.rectangularTextSelectionPromptShown(),
+                "whitespace has no selectable text for the prompt");
+        ScreenshotPinnedWindow closed;
+        Access::hiddenSelectionOffscreen(closed, cachedOcrPinConfig(nullptr));
+        Access::toggleTextResults(closed);
+        closed.close();
+        QApplication::processEvents();
+        require(!pinnedSelectionPrompt(closed) && !settings.rectangularTextSelectionPromptShown(),
+                "closing before the queued dialog appears preserves first use");
+        ScreenshotPinnedWindow editing;
+        Access::hiddenSelectionOffscreen(editing, cachedOcrPinConfig(nullptr));
+        Access::editSelectionOffscreen(editing, true);
+        Access::toggleTextResults(editing);
+        QApplication::processEvents();
+        require(!pinnedSelectionPrompt(editing) && !settings.rectangularTextSelectionPromptShown(),
+                "annotation leaves first use available");
+    }
+    enum class PendingOcr { Visible, Canceled, Minimized };
+    for (const auto state : {PendingOcr::Visible, PendingOcr::Canceled, PendingOcr::Minimized}) {
+        IsolatedPinnedStorage storage;
+        DeferredShortcutRecognition recognition;
+        auto config = cachedOcrPinConfig(&recognition);
+        config.recognitionResults = {};
+        ScreenshotPinnedWindow window;
+        Access::hiddenSelectionOffscreen(window, config);
+        auto* showText = pinnedMenuActionNamed(window, QStringLiteral("screenshotPinnedOcrAction"));
+        require(showText && showText->isEnabled(), "Show text can start a fresh request");
+        showText->trigger();
+        QApplication::processEvents();
+        require(!pinnedSelectionPrompt(window) && !settings.rectangularTextSelectionPromptShown() &&
+                    recognition.requests.size() == 1,
+                "a pending recognition request is ineligible");
+        if (state == PendingOcr::Canceled)
+            showText->trigger();
+        if (state == PendingOcr::Minimized)
+            window.showMinimized();
+        recognition.complete(0, QStringLiteral("Delayed OCR"));
+        QApplication::processEvents();
+        if (state == PendingOcr::Canceled) {
+            require(!pinnedSelectionPrompt(window) &&
+                        !settings.rectangularTextSelectionPromptShown(),
+                    "a late response after hiding text cannot trigger the dialog");
+            continue;
+        }
+        if (state == PendingOcr::Minimized) {
+            require(window.isMinimized() && !pinnedSelectionPrompt(window) &&
+                        !settings.rectangularTextSelectionPromptShown(),
+                    "a minimized pin cannot consume first use when recognition finishes");
+            window.showNormal();
+            QApplication::processEvents();
+        }
+        auto* modal = pinnedSelectionPrompt(window);
+        require(modal && modal->isOpen() && settings.rectangularTextSelectionPromptShown(),
+                "Show text qualifies once a fresh OCR result is visible");
+        sendShortcut(*modal->rejectButton(), Qt::Key_Escape);
+        require(!modal->isOpen() && settings.rectangularTextSelectionWhenDisplayed(),
+                "Escape dismisses the prompt and preserves the setting");
+    }
+    for (const bool background : {false, true}) {
+        IsolatedPinnedStorage storage;
+        DeferredShortcutRecognition recognition;
+        auto config = cachedOcrPinConfig(&recognition);
+        config.recognitionResults = {};
+        ScreenshotPinnedWindow window;
+        auto* session = Access::hiddenSelectionOffscreen(window, config);
+        if (background)
+            session->prefetchText();
+        else
+            Access::toggleTextResults(window);
+        require(recognition.requests.size() == 1, "a fresh OCR request is pending");
+        if (background)
+            recognition.complete(0, QStringLiteral("Background OCR"));
+        else
+            recognition.completions.first()({{}, QStringLiteral("OCR failed")});
+        QApplication::processEvents();
+        require(!pinnedSelectionPrompt(window) && !settings.rectangularTextSelectionPromptShown(),
+                "neither failed recognition nor successful background work consumes first use");
+        if (background) {
+            Access::toggleTextResults(window);
+            QApplication::processEvents();
+            require(pinnedSelectionPrompt(window) && settings.rectangularTextSelectionPromptShown(),
+                    "explicit display of background OCR qualifies");
+        }
+    }
+}
 
 void pinnedOcrBoxSelectionOffscreen() {
     using Access = ScreenshotPinnedWindowTestAccess;
@@ -19911,11 +20284,16 @@ void pinnedOcrBoxSelectionOffscreen() {
             "controlled box release commits the final edge rectangle");
     const QPoint resizeEdge =
         content->mapFrom(&window, Access::contentViewport(window).topLeft().toPoint());
+    const auto initialGeometry = window.currentNativeGeometry();
+    content->clearOcrSelection();
     pointer(QEvent::MouseButtonPress, resizeEdge, Qt::NoModifier);
-    pointer(QEvent::MouseMove, resizeEdge - QPoint(17, 17), Qt::NoModifier);
-    require(Access::interactionActive(window) && !content->lineBoxSelectionActive(),
-            "a drag starting at the edge keeps controlled window resizing precedence");
-    pointer(QEvent::MouseButtonRelease, resizeEdge - QPoint(17, 17), Qt::NoModifier);
+    pointer(QEvent::MouseMove, imagePoint(240, 80), Qt::NoModifier);
+    require(!Access::interactionActive(window) && content->lineBoxSelectionActive(),
+            "a drag from the corner starts rectangular selection");
+    pointer(QEvent::MouseButtonRelease, imagePoint(240, 80), Qt::NoModifier);
+    require(window.currentNativeGeometry() == initialGeometry &&
+                Access::displayedRecognition(window).selectedText() == source.lines[0].text,
+            "corner selection reaches the first line without resizing the window");
     const QPoint moveOrigin = window.currentNativeGeometry().topLeft();
     pointer(QEvent::MouseButtonPress, blank, Qt::AltModifier, true);
     pointer(QEvent::MouseMove, blank + QPoint(19, 13), Qt::NoModifier);
@@ -30961,8 +31339,24 @@ int main(int argc, char* argv[]) {
             return 0;
         }
 #endif
+        if (app.arguments().contains(QStringLiteral("--show-text-prompt-only"))) {
+#ifdef Q_OS_WIN
+            require(QFontDatabase::addApplicationFont(
+                        QStringLiteral("C:/Windows/Fonts/segoeui.ttf")) >= 0,
+                    "load the offscreen text selection font");
+            QApplication::setFont(QFont(QStringLiteral("Segoe UI")));
+#endif
+            pinnedSelectionPromptSkipsReadOnlyStorage();
+            pinnedSelectionPromptWaitsForStorage();
+            pinnedSelectionPromptWaitsForCharacterSelection();
+            pinnedShowTextPromptOffscreen();
+            pinnedTranslationPromptRequiresVisibleOutput();
+            return 0;
+        }
         if (app.arguments().contains(QStringLiteral("--ocr-box-selection-only"))) {
             pinnedOcrBoxSelectionOffscreen();
+            pinned_mouse_operation_tests::displayedTextDragBindings();
+            pinned_mouse_operation_tests::recognitionResizeEdges();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--layout-compaction-only"))) {
@@ -31487,6 +31881,9 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--text-type-only"))) {
+            require(
+                snow_shot::storage::PinToScreenSettings().markRectangularTextSelectionPromptShown(),
+                "test text type shortcuts with onboarding complete");
             pinnedThumbnailExitsTextDisplay();
             pinnedTextTypeMenuActivatesSelectedResults();
             pinnedTranslatedTextKeepsWindowCommandsWithoutToolbar();

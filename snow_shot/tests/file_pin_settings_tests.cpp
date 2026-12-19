@@ -294,6 +294,12 @@ void textSelectionSettings() {
     require(stored.textSelectionOnRecognitionResults() == QStringLiteral("always"),
             "recognition result text selection defaults to always");
     const auto quickBinding = settings::SettingsSwitchBinding::PinQuickAnnotationForSelectedText;
+    const auto rectangleBinding =
+        settings::SettingsSwitchBinding::PinRectangularTextSelectionWhenDisplayed;
+    require(session.switchEnabled(rectangleBinding) && session.switchValue(rectangleBinding) &&
+                stored.rectangularTextSelectionWhenDisplayed() &&
+                !stored.rectangularTextSelectionPromptShown(),
+            "rectangular selection defaults on with fresh prompt history");
     require(stored.quickAnnotationForSelectedText() && session.switchValue(quickBinding) &&
                 session.switchEnabled(quickBinding),
             "quick annotation defaults on and is available with Always selection");
@@ -322,10 +328,17 @@ void textSelectionSettings() {
                              QStringLiteral("pin-to-screen.automatic-text-recognition"),
             "selection setting follows automatic recognition");
     const auto* quickField = settings::builtInSettingsRegistry().fieldForSwitch(quickBinding);
+    const auto* rectangleField =
+        settings::builtInSettingsRegistry().fieldForSwitch(rectangleBinding);
+    require(rectangleField &&
+                rectangleField->reset == settings::SettingsSectionReset::PinToScreenBehavior &&
+                index + 1 < section->items.size() &&
+                section->items[index + 1].id == rectangleField->id,
+            "rectangular selection directly follows the text selection policy");
     require(quickField &&
                 quickField->reset == settings::SettingsSectionReset::PinToScreenBehavior &&
-                index + 1 < section->items.size() && section->items[index + 1].id == quickField->id,
-            "quick annotation switch follows the text selection policy");
+                index + 2 < section->items.size() && section->items[index + 2].id == quickField->id,
+            "quick annotation follows rectangular selection");
     require(session.applySwitchValue(quickBinding, false) &&
                 !stored.quickAnnotationForSelectedText(),
             "quick annotation switch persists its own preference");
@@ -336,11 +349,30 @@ void textSelectionSettings() {
     require(!session.switchEnabled(quickBinding) && stored.quickAnnotationForSelectedText() &&
                 !backend.applySwitchValue(quickBinding, false),
             "Only when displayed disables the switch without forgetting its preference");
+    require(session.switchEnabled(rectangleBinding) &&
+                session.applySwitchValue(rectangleBinding, false) &&
+                !stored.rectangularTextSelectionWhenDisplayed() &&
+                !stored.rectangularTextSelectionPromptShown() &&
+                stored.markRectangularTextSelectionPromptShown() &&
+                !session.switchValue(rectangleBinding),
+            "the switch remains independent of hidden selection and display history");
+    auto& appStorage = storage::ApplicationStorage::instance();
+    require(appStorage.configuration().flushNow().success,
+            "flush the preference and prompt history");
+    storage::ConfigurationStore reloaded(
+        appStorage.configurationDirectory() + QStringLiteral("/config.json"), true, true, 60000);
+    require(
+        !reloaded.value(rectangleField->configurationKey).toBool() &&
+            reloaded.value(QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"))
+                .toBool(),
+        "both values survive a configuration reload");
     require(!stored.setTextSelectionOnRecognitionResults(QStringLiteral("invalid")) &&
                 stored.textSelectionOnRecognitionResults() == QStringLiteral("only_when_displayed"),
             "schema rejects unsupported selection modes");
-    require(backend.resetSection(settings::SettingsSectionReset::PinToScreenBehavior) &&
+    require(session.reset(settings::SettingsSectionReset::PinToScreenBehavior) &&
                 stored.textSelectionOnRecognitionResults() == QStringLiteral("always") &&
+                session.switchValue(rectangleBinding) &&
+                stored.rectangularTextSelectionPromptShown() &&
                 stored.quickAnnotationForSelectedText() && session.switchEnabled(quickBinding),
             "pin behavior reset restores selection and quick annotation defaults");
 }

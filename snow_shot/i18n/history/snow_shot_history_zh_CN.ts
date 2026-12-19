@@ -2170,6 +2170,10 @@ Files:
             <translation>确定销毁此固定到屏幕窗口吗？此操作无法撤销</translation>
         </message>
         <message>
+            <source>Disable dragging to select text in a rectangle</source>
+            <translation>关闭拖动以框选文本</translation>
+        </message>
+        <message>
             <source>Disable hide at top</source>
             <translation>禁用顶部隐藏</translation>
         </message>
@@ -2178,8 +2182,20 @@ Files:
             <translation>禁用锁定模式</translation>
         </message>
         <message>
+            <source>Disable rectangular text selection</source>
+            <translation>关闭拖动框选文本</translation>
+        </message>
+        <message>
             <source>Disable thumbnail mode</source>
             <translation>禁用缩略图模式</translation>
+        </message>
+        <message>
+            <source>Drag to move the window</source>
+            <translation>拖动以移动窗口</translation>
+        </message>
+        <message>
+            <source>Drag to select text in a rectangle</source>
+            <translation>拖动以框选文本</translation>
         </message>
         <message>
             <source>Enable annotation mode</source>
@@ -2252,6 +2268,10 @@ Files:
         <message>
             <source>Increase speed</source>
             <translation>提高速度</translation>
+        </message>
+        <message>
+            <source>Keep rectangular text selection</source>
+            <translation>保留拖动框选文本</translation>
         </message>
         <message>
             <source>Keep transparent</source>
@@ -2494,6 +2514,22 @@ Files:
         <message>
             <source>Window management</source>
             <translation>窗口管理</translation>
+        </message>
+        <message>
+            <source>You can use %1 to force the window to move</source>
+            <translation>可以使用 %1 强制移动窗口</translation>
+        </message>
+        <message>
+            <source>“Show text” is active. Turn off rectangular text selection to use your configured mouse actions in blank areas?</source>
+            <translation>已开启“显示文本”。是否关闭矩形文本选择，以便在空白区域使用你设置的鼠标操作？</translation>
+        </message>
+        <message>
+            <source>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. Would you prefer to move the window by dragging from a blank area instead?</source>
+            <translation>已开启“显示文本”。默认情况下，从空白区域拖动可框选文本。是否改为从空白区域拖动以移动窗口？</translation>
+        </message>
+        <message>
+            <source>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. You can use %1 to force the window to move. Would you prefer to move the window by dragging from a blank area instead?</source>
+            <translation>已开启“显示文本”。默认情况下，从空白区域拖动可框选文本。使用 %1 可强制移动窗口。是否改为从空白区域拖动以移动窗口？</translation>
         </message>
     </context>
     <context>

@@ -263,6 +263,25 @@ bool PinnedWindowWindowsEvents::handle(ScreenshotPinnedWindow& window, const QBy
             }
         }
 
+        // A system sizing loop can outlive the tool change that removed the resize handles.
+        if (window.recognitionBlocksResizing()) {
+            if (nativeMessage->message == WM_SIZING) {
+                writeNativeRect(window.authoritativeNativeGeometry(),
+                                pointerFromLParam<RECT>(nativeMessage->lParam));
+                if (result)
+                    *result = TRUE;
+                return true;
+            }
+            if ((nativeMessage->message == WM_SYSCOMMAND &&
+                 (nativeMessage->wParam & 0xfff0) == SC_SIZE) ||
+                (nativeMessage->message == WM_NCLBUTTONDOWN &&
+                 resizeEdgesForNativeHitTest(nativeMessage->wParam) != Qt::Edges())) {
+                if (result)
+                    *result = 0;
+                return true;
+            }
+        }
+
         // A system move can still deliver non-client pointer messages. Re-arm its leave
         // tracking after Qt dispatch, which may replace the registration.
         const UINT pointerMessage = nativeMessage->message;
@@ -487,7 +506,8 @@ bool PinnedWindowWindowsEvents::handle(ScreenshotPinnedWindow& window, const QBy
                                         GET_Y_LPARAM(nativeMessage->lParam));
             const ScreenshotPinnedGeometryMapping mapping(
                 window.currentNativeGeometry(), window.size(), window.devicePixelRatioF());
-            if (!window.m_windowDragActive && !window.m_systemSizingActive)
+            if (!window.m_windowDragActive &&
+                (!window.m_systemSizingActive || window.recognitionBlocksResizing()))
                 window.updateWindowDragCursor(mapping.localPosition(nativePosition), modifiers);
             if (result)
                 *result = HTCLIENT;

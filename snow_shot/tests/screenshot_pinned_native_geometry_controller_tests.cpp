@@ -84,6 +84,9 @@ void resizingUsesTheTransactionStartAsItsFixedReference() {
     require(target.has_value(), "resize proposal was rejected");
     require(target->bottomRight() == QRect(1015, 805, 1298, 737).bottomRight(),
             "resize must preserve the opposite transaction-start anchor");
+    require(controller.authoritativeGeometry() == *target &&
+                controller.committedGeometry() != *target,
+            "blocking further sizing must preserve the accepted target before native commit");
     require(controller.finishInteractiveTarget() == *target,
             "validated resize target must remain authoritative");
 }

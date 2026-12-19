@@ -2318,10 +2318,12 @@ void builtInCatalogIsCompleteAndValid() {
     require(pinPage != nullptr && pinPage->sections.size() == 5 &&
                 pinPage->sections.at(0).id == QStringLiteral("pin-to-screen-settings") &&
                 pinPage->sections.at(0).title.translated() == QStringLiteral("Interaction") &&
-                pinPage->sections.at(0).items.size() == 14 &&
-                pinPage->sections.at(0).items.at(4).id ==
-                    QStringLiteral("pin-to-screen.auto-resize-window") &&
+                pinPage->sections.at(0).items.size() == 15 &&
+                pinPage->sections.at(0).items.at(3).id ==
+                    QStringLiteral("pin-to-screen.rectangular-text-selection-when-displayed") &&
                 pinPage->sections.at(0).items.at(5).id ==
+                    QStringLiteral("pin-to-screen.auto-resize-window") &&
+                pinPage->sections.at(0).items.at(6).id ==
                     QStringLiteral("pin-to-screen.ignore-image-processing-on-export") &&
                 pinPage->sections.at(1).id == pinSection.id &&
                 pinSection.title.translated() == QStringLiteral("Window interface") &&

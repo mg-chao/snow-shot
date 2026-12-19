@@ -4809,6 +4809,26 @@
       "defaultStringIsNull": false,
       "defaultValue": true,
       "integerRange": null,
+      "key": "pin_to_screen/rectangular_text_selection_when_displayed",
+      "maximumListItems": -1,
+      "valueKind": "Boolean"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 1,
+      "defaultStringIsNull": false,
+      "defaultValue": false,
+      "integerRange": null,
+      "key": "pin_to_screen/rectangular_text_selection_prompt_shown",
+      "maximumListItems": -1,
+      "valueKind": "Boolean"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 1,
+      "defaultStringIsNull": false,
+      "defaultValue": true,
+      "integerRange": null,
       "key": "pin_to_screen/quick_annotation_for_selected_text",
       "maximumListItems": -1,
       "valueKind": "Boolean"

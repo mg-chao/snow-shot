@@ -1073,6 +1073,8 @@ bool BuiltInSettingsBackend::switchValue(SettingsSwitchBinding binding) const {
         return storage::TextRecognitionSettings().showTextHighlighting();
     case SettingsSwitchBinding::PinAutomaticTextRecognition:
         return storage::PinToScreenSettings().automaticTextRecognition();
+    case SettingsSwitchBinding::PinRectangularTextSelectionWhenDisplayed:
+        return storage::PinToScreenSettings().rectangularTextSelectionWhenDisplayed();
     case SettingsSwitchBinding::PinQuickAnnotationForSelectedText:
         return storage::PinToScreenSettings().quickAnnotationForSelectedText();
     case SettingsSwitchBinding::PinAutoResizeWindow:
@@ -1442,6 +1444,9 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     if (binding == SettingsSwitchBinding::PinAutomaticTextRecognition) {
         return storage::PinToScreenSettings().setAutomaticTextRecognition(value);
     }
+    if (binding == SettingsSwitchBinding::PinRectangularTextSelectionWhenDisplayed) {
+        return storage::PinToScreenSettings().setRectangularTextSelectionWhenDisplayed(value);
+    }
     if (binding == SettingsSwitchBinding::PinQuickAnnotationForSelectedText) {
         return switchEnabled(binding) &&
                storage::PinToScreenSettings().setQuickAnnotationForSelectedText(value);
@@ -1600,6 +1605,7 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     case SettingsSwitchBinding::ShowOriginalImagePreview:
     case SettingsSwitchBinding::ShowTextHighlighting:
     case SettingsSwitchBinding::PinAutomaticTextRecognition:
+    case SettingsSwitchBinding::PinRectangularTextSelectionWhenDisplayed:
     case SettingsSwitchBinding::PinQuickAnnotationForSelectedText:
     case SettingsSwitchBinding::PinAutoResizeWindow:
     case SettingsSwitchBinding::PinShowWindowButtons:
@@ -3146,6 +3152,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
             {QStringLiteral("pin_to_screen/text_selection_on_recognition_results"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("pin_to_screen/text_selection_on_recognition_results"))},
+            {QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"))},
             {QStringLiteral("pin_to_screen/automatic_text_recognition"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("pin_to_screen/automatic_text_recognition"))},

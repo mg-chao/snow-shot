@@ -86,12 +86,13 @@ QSizeF ScreenshotPinnedWindow::scaleReferenceSize() const {
                                               m_quarterTurns, m_cropRect, m_originalPixelSize);
 }
 
-bool ScreenshotPinnedWindow::cropSelectionAllowed() const {
+bool ScreenshotPinnedWindow::cropSelectionAllowed(std::optional<QPointF> press) const {
     return m_presented && m_firstContentFramePublished && !m_closing && !m_lockedMode &&
            !m_cropJob.isValid() && !m_contentReplacementJob.isValid() && !m_clickThroughActive &&
-           !hideToTopActive() && !m_thumbnailMode && !m_ocrMode && !m_geometryAnimating &&
-           !m_interactionPlacement && !m_selectionGeometryActive && !m_windowDragActive &&
-           !animationTransformPending() && (!m_editController || !m_editController->editMode()) &&
+           !hideToTopActive() && !m_thumbnailMode && backgroundMouseOperationsAllowed(press) &&
+           !m_geometryAnimating && !m_interactionPlacement && !m_selectionGeometryActive &&
+           !m_windowDragActive && !animationTransformPending() &&
+           (!m_editController || !m_editController->editMode()) &&
            (!isLiveWindow() || liveFrameAvailable());
 }
 
@@ -473,8 +474,7 @@ bool ScreenshotPinnedWindow::commitPreparedCrop(
     m_originalOcrPresentation.reset();
     m_displayOcrPresentation.reset();
     m_ocrReady = false;
-    m_initialRecognitionVisible = false;
-    m_initialTranslationVisible = false;
+    m_initialTextDisplay.reset();
     m_translateAfterRecognition = false;
     m_originalClipboardContent = {};
     m_formattedTextDocument.reset();
@@ -508,7 +508,7 @@ bool ScreenshotPinnedWindow::commitPreparedCrop(
         configureRecognitionTarget();
         if (recognitionVisible) {
             if (recognitionMode == ScreenshotRecognitionSessionController::Mode::Text)
-                activateSelectedTextResults();
+                activateSelectedTextResults(TextDisplaySource::Crop);
             else
                 activateRecognitionMode(static_cast<int>(recognitionMode), std::nullopt);
         }
