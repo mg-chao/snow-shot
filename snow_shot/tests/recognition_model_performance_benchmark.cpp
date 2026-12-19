@@ -94,7 +94,7 @@ void preparePalette(ScreenshotToolPalette& palette) {
     palette.setRecognitionModelState(Tool::Table, state);
     palette.setRecognitionModelState(Tool::Latex, state);
     palette.setTableEnabled(true);
-    palette.setLatexState(true, false);
+    palette.setLatexEnabled(true);
     palette.resize(600, palette.sizeHint().height());
     palette.show();
     QCoreApplication::processEvents();
@@ -140,6 +140,24 @@ QString tableHtml(const QString& label) {
         html += QStringLiteral("</tr>");
     }
     return html + QStringLiteral("</table>");
+}
+
+void benchmarkRecognitionProgress() {
+    ScreenshotToolPalette palette(paletteOptions());
+    preparePalette(palette);
+    palette.setActiveTool(Tool::Table);
+    const ScreenshotRecognitionProgress pending{.table = true};
+    Samples changed;
+    Samples unchanged;
+    Samples reset;
+    for (int iteration = 0; iteration < 200; ++iteration) {
+        sample(changed, [&] { palette.setRecognitionProgress(pending); });
+        sample(unchanged, [&] { palette.setRecognitionProgress(pending); });
+        sample(reset, [&] { palette.resetRecognitionState(); });
+    }
+    report("recognition_progress_changed", changed);
+    report("recognition_progress_unchanged", unchanged);
+    report("recognition_progress_reset", reset);
 }
 
 void benchmarkCatalogUpdates() {
@@ -197,14 +215,15 @@ void benchmarkCachedModelSwitches() {
         palette->setRecognitionModelState(
             mode == static_cast<int>(Mode::Table) ? Tool::Table : Tool::Latex, state);
     };
-    actions.setTableEditingState = [palette](bool available, bool undo, bool redo, bool merge,
-                                             bool split, bool reset) {
-        palette->setTableEditingState(available, undo, redo, merge, split, reset);
+    actions.setTableEditingState = [palette](const auto& table) {
+        palette->setTableEditingState(table);
     };
-    actions.setLatexEditingState = [palette](bool available, bool undo, bool redo) {
-        palette->setLatexEditingState(available, undo, redo);
+    actions.setLatexEditingState = [palette](const auto& latex) {
+        palette->setLatexEditingState(latex);
     };
-    actions.setBusyState = [palette](bool, bool table, bool) { palette->setTableBusy(table); };
+    actions.setRecognitionProgress = [palette](const auto& progress) {
+        palette->setRecognitionProgress(progress);
+    };
     ScreenshotRecognitionSessionController session(nullptr, nullptr, nullptr, actions);
     QObject::connect(palette, &ScreenshotToolPalette::recognitionModelChanged, &session,
                      &ScreenshotRecognitionSessionController::setRecognitionModel);
@@ -281,15 +300,23 @@ void benchmarkCachedModelSwitches() {
     session.activate(Mode::Latex);
     session.setTextDraft(QStringLiteral("\\frac{a+1}{b}"));
     QCoreApplication::processEvents();
-    auto* latexEditor = content->findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor"));
-    require(latexEditor && !session.busy(), "LaTeX benchmark must use the real source editor");
-    QTextDocument* documentA = latexEditor->document();
+    // A model change destroys the source widget. The model cache owns the editing
+    // document, which must be attached to the new editor on every return.
+    const auto activeLatexDocument = [content]() -> QTextDocument* {
+        auto* editor = content->findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor"));
+        return editor ? editor->document() : nullptr;
+    };
+    const QPointer<QTextDocument> documentA = activeLatexDocument();
+    require(documentA && session.latexDraft() == QStringLiteral("\\frac{a+1}{b}") &&
+                !session.busy(),
+            "LaTeX benchmark starts with an edited model A document");
     session.setRecognitionModel(QStringLiteral("benchmark-b"));
     require(session.latexDraft() == QStringLiteral("\\sqrt{x+1}") && !session.busy(),
             "model B must also reopen from a cached LaTeX result");
     session.setTextDraft(QStringLiteral("\\sqrt{x+2}"));
-    QTextDocument* documentB = latexEditor->document();
-    require(documentA != documentB, "each LaTeX model owns its own editing document");
+    const QPointer<QTextDocument> documentB = activeLatexDocument();
+    require(documentA && documentB && documentA != documentB,
+            "each LaTeX model owns its own editing document");
     session.setRecognitionModel(QStringLiteral("benchmark-a"));
     for (int warmup = 0; warmup < 20; ++warmup) {
         session.setRecognitionModel(QStringLiteral("benchmark-b"));
@@ -301,16 +328,16 @@ void benchmarkCachedModelSwitches() {
         sample(latexSamples, [&] { session.setRecognitionModel(QStringLiteral("benchmark-b")); });
         sample(latexSamples, [&] { session.setRecognitionModel(QStringLiteral("benchmark-a")); });
     }
-    require(content->findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor")) == latexEditor &&
-                latexEditor->document() == documentA &&
+    require(documentA && activeLatexDocument() == documentA &&
                 session.latexDraft() == QStringLiteral("\\frac{a+1}{b}") && !session.busy(),
-            "cached LaTeX switches retain the source editor and model A editing document");
+            "cached LaTeX switches restore model A's editing document and draft");
     session.setRecognitionModel(QStringLiteral("benchmark-b"));
-    require(latexEditor->document() == documentB &&
+    require(documentB && activeLatexDocument() == documentB && !session.busy() &&
                 session.latexDraft() == QStringLiteral("\\sqrt{x+2}"),
             "cached LaTeX switches retain model B's independent editing document");
     report("latex_cached_model_switch", latexSamples);
-    std::cout << "cached_editors_retained=true provider=null network_requests=0\n";
+    std::cout << "table_editor_retained=true latex_documents_retained=true provider=null "
+                 "network_requests=0\n";
 }
 } // namespace
 
@@ -336,6 +363,7 @@ int main(int argc, char** argv) {
     std::cout << std::fixed << std::setprecision(3)
               << "build=Release platform=" << application.platformName().toStdString() << '\n';
     benchmarkToolbarActivation();
+    benchmarkRecognitionProgress();
     benchmarkCatalogUpdates();
     benchmarkCachedModelSwitches();
     snow_shot::storage::ApplicationStorage::instance().shutdown();

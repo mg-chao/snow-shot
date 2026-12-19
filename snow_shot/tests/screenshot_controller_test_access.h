@@ -11,6 +11,7 @@
 #include "snow_shot/platform/macos/screenshotsessionfocus.h"
 #endif
 
+class QMimeData;
 class ScreenshotOverlayWindow;
 class ScreenshotOverlayInputHandler;
 class ScreenshotSelectionModel;
@@ -52,6 +53,8 @@ class ScreenshotControllerTestAccess {
                                     std::function<QString(const QString&, QString*)> choose);
     static void publishSaveHistory(ScreenshotController& controller,
                                    std::shared_ptr<ScreenshotExportArtifact> artifact);
+    static void publishRecognitionPayload(ScreenshotController& controller,
+                                          std::unique_ptr<QMimeData> mime);
     static void setShutterSoundPlayer(ScreenshotController& controller, std::function<void()> play);
     static void prepareSelection(ScreenshotController& controller, QImage image,
                                  const ScreenshotSelectionParams& selection,
@@ -72,6 +75,12 @@ class ScreenshotControllerTestAccess {
         ScreenshotController::CaptureOrigin origin = ScreenshotController::CaptureOrigin::Other);
     [[nodiscard]] static ScreenshotController::CaptureAction
     pendingCaptureAction(const ScreenshotController& controller);
+    [[nodiscard]] static bool startsInMinimalMode(ScreenshotController& controller,
+                                                  ScreenshotController::CaptureAction action,
+                                                  ScreenshotController::CaptureOrigin origin);
+    static void changeDisplayDuringStartup(ScreenshotController& controller,
+                                           ScreenshotController::CaptureAction action,
+                                           ScreenshotController::CaptureOrigin origin);
     [[nodiscard]] static bool exportActive(const ScreenshotController& controller);
     [[nodiscard]] static bool imageEditingHandoffPending(const ScreenshotController& controller);
     [[nodiscard]] static bool clipboardFormulaPending(const ScreenshotController& controller);
@@ -87,6 +96,7 @@ class ScreenshotControllerTestAccess {
                                          ScreenshotScrollingSnapshot snapshot, QRect selection,
                                          ScreenshotOverlayWindow* overlay,
                                          ScreenshotScrollingRecognitionMode mode);
+    [[nodiscard]] static bool hasToolbar(const ScreenshotController& controller);
     static ScreenshotToolbarWindow* toolbar(ScreenshotController& controller);
     using ScrollingSource =
         std::function<std::unique_ptr<snow_shot::capture_detail::ScrollingFrameSource>(QRect)>;

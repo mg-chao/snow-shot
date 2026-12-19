@@ -114,32 +114,12 @@
     <context>
         <name>ScreenshotClipboardService</name>
         <message>
-            <source>The clipboard could not be cleared</source>
-            <translation>Не удалось очистить буфер обмена</translation>
-        </message>
-        <message>
-            <source>The clipboard did not accept the image</source>
-            <translation>Буфер обмена не принял изображение</translation>
-        </message>
-        <message>
-            <source>The clipboard is busy</source>
-            <translation>Буфер обмена занят</translation>
-        </message>
-        <message>
-            <source>The clipboard is unavailable</source>
-            <translation>Буфер обмена недоступен</translation>
-        </message>
-        <message>
-            <source>The clipboard operation failed</source>
-            <translation>Не удалось выполнить операцию с буфером обмена</translation>
+            <source>Failed to write to the clipboard</source>
+            <translation>Не удалось записать данные в буфер обмена</translation>
         </message>
         <message>
             <source>The clipboard operation was cancelled</source>
             <translation>Операция с буфером обмена отменена</translation>
-        </message>
-        <message>
-            <source>The prepared clipboard image is invalid</source>
-            <translation>Изображение, подготовленное для буфера обмена, недопустимо</translation>
         </message>
     </context>
     <context>

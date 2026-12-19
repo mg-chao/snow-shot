@@ -4,6 +4,7 @@
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
 #include "snow_shot/presentation/imageeditingmode.h"
 #include "snow_shot/presentation/screenshotrecognitionmodel.h"
+#include "snow_shot/presentation/screenshotrecognitiontoolbarstate.h"
 #include "icon_core.h"
 #include "widgets/control_scale.h"
 #include "snow_draw_qt/snow_canvas_style_edit.h"
@@ -511,29 +512,20 @@ class ScreenshotToolPalette final : public QWidget,
     void setRecordingKeyboardVisible(bool visible);
     [[nodiscard]] bool recordingKeyboardVisible() const;
     [[nodiscard]] bool recordingCursorVisible() const;
+    void resetRecognitionState();
     void setOcrEnabled(bool enabled);
-    void setOcrBusy(bool busy);
     void setTableEnabled(bool enabled);
-    void setTableBusy(bool busy);
     void setQrEnabled(bool enabled);
-    void setQrBusy(bool busy);
     void setImageConversionEnabled(bool enabled);
-    void setLatexState(bool enabled, bool busy);
+    void setLatexEnabled(bool enabled);
+    void setRecognitionProgress(const ScreenshotRecognitionProgress& progress);
     void setRecognitionModelState(Tool tool, const ScreenshotRecognitionModelState& state);
-    void setLatexEditingState(bool available, bool canUndo, bool canRedo);
-    void setImageConversionBusy(bool markdownBusy, bool htmlBusy);
-    void setTableEditingState(bool available, bool canUndo, bool canRedo, bool canMerge,
-                              bool canSplit, bool canReset);
+    void setLatexEditingState(const ScreenshotRecognitionLatexState& state);
+    void setTableEditingState(const ScreenshotRecognitionTableState& state);
     void setShowOriginalImage(bool show);
     void setOriginalImageToggleEnabled(bool enabled);
-    void setTextEditingState(bool available, bool editing, bool canUndo = false,
-                             bool canRedo = false);
-    void setTextTranslationState(bool available, bool translating, bool streaming,
-                                 bool canUndo = false, bool canRedo = false, bool canReset = false,
-                                 bool originalImage = false);
+    void setRecognitionTextState(const ScreenshotRecognitionTextState& state);
     void setJumpToTranslationPageVisible(bool visible);
-    void setTextTransformSelections(const QString& formatting, const QString& punctuation);
-    void setTextRecognitionModelAvailable(bool available);
     void setTextTargetLanguage(const QString& language);
     void setTextTranslationServices(const QVector<SnowShotChatModel>& models,
                                     const QString& selection, bool loading);
@@ -850,7 +842,9 @@ class ScreenshotToolPalette final : public QWidget,
     void setTableQrEntryTool(Tool tool);
     void refreshTableQrTrigger();
     void selectDynamicEntryTool(Tool tool);
-    void updateTableQrBusy();
+    void refreshRecognitionProgress();
+    void refreshTableEditingControls();
+    void refreshTextEditingControls();
     void updateTableQrEnabled();
     void updateToolbarGeometry();
     void updateStyleToolbarGeometryOnly();
@@ -1098,7 +1092,6 @@ class ScreenshotToolPalette final : public QWidget,
     QVector<adqt::widgets::AdButton*> m_tableQrOptionButtons;
     QVector<int> m_tableQrOptionValues;
     Tool m_tableQrEntryTool = Tool::Table;
-    bool m_showOriginalImage = false;
     bool m_originalImageToggleEnabled = true;
     adqt::widgets::AdButton* m_showOriginalImageButton = nullptr;
     QSpacerItem* m_showOriginalImageSpacing = nullptr;
@@ -1341,37 +1334,26 @@ class ScreenshotToolPalette final : public QWidget,
     QString m_qrCodeError;
     adqt::widgets::AdButton* m_showQrCodeButton = nullptr;
     bool m_ocrEnabled = true;
-    bool m_ocrBusy = false;
     bool m_tableEnabled = true;
     bool m_qrEnabled = true;
-    bool m_tableBusy = false;
-    bool m_qrBusy = false;
-    bool m_tableEditingAvailable = false;
-    bool m_tableCanUndo = false;
-    bool m_tableCanRedo = false;
-    bool m_textEditingAvailable = false;
-    bool m_textEditing = false;
-    bool m_textResultAvailable = false;
-    bool m_textTranslating = false;
-    bool m_textTranslationStreaming = false;
-    bool m_textTranslationInImage = false;
     bool m_jumpToTranslationPageVisible = false;
-    bool m_textCanUndo = false;
-    bool m_textCanRedo = false;
-    bool m_latexEditingAvailable = false;
-    bool m_latexCanUndo = false;
-    bool m_latexCanRedo = false;
-    bool m_textCanReset = false;
-    bool m_tableCanMerge = false;
-    bool m_tableCanSplit = false;
-    bool m_tableCanReset = false;
-    QString m_textFormattingSelection;
-    QString m_textPunctuationSelection;
-    bool m_textRecognitionModelAvailable = false;
+
+    // Only capture-scoped state belongs here. Provider capabilities and user choices
+    // outlive a capture and are refreshed independently by the host.
+    struct RecognitionState {
+        ScreenshotRecognitionProgress progress;
+        ScreenshotRecognitionTextState text;
+        ScreenshotRecognitionTableState table;
+        ScreenshotRecognitionLatexState latex;
+        bool showOriginalImage = false;
+        bool servicesLoading = false;
+
+        [[nodiscard]] bool operator==(const RecognitionState&) const = default;
+    };
+    RecognitionState m_recognition;
     QString m_textTargetLanguageSelection = QStringLiteral("en");
     QVector<SnowShotChatModel> m_textTranslationServices;
     QString m_textTranslationServiceSelection;
-    bool m_textTranslationServicesLoading = false;
     qint64 m_recordingDurationMilliseconds = 0;
     bool m_replayingMaterializedState = false;
     bool m_releasingSecondaryResources = false;

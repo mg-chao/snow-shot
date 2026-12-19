@@ -811,7 +811,7 @@ void largeSeededTablesMaterializeOnlyWhenSelectedAndIgnoreStaleWorkers() {
         BlockedRecognitionWorkers workers;
         int publications = 0;
         auto actions = headlessActions();
-        actions.setBusyState = [&](bool, bool, bool) { ++publications; };
+        actions.setRecognitionProgress = [&](const auto&) { ++publications; };
         auto session = std::make_unique<ScreenshotRecognitionSessionController>(nullptr, nullptr,
                                                                                 nullptr, actions);
         session->setTarget(target(seed.key));

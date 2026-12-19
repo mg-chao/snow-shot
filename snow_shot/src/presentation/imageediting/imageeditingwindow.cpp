@@ -32,6 +32,7 @@
 #include "snow_shot/presentation/pinnedgeometry.h"
 #include "snow_shot/presentation/screenshottoolpalettehost.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
+#include "../ocr/screenshotrecognitiontoolbaractions.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
 #include "snow_shot/presentation/screenshotmessageservice.h"
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
@@ -882,9 +883,8 @@ struct ImageEditingWindow::Impl {
         palette->setTableEnabled((sized && providers.tableRecognition) ||
                                  !cached.tableEntries.isEmpty() || cached.table.has_value());
         palette->setQrEnabled((sized && providers.qrRecognition) || cached.qr.has_value());
-        palette->setLatexState((sized && providers.tableRecognition) ||
-                                   !cached.latexEntries.isEmpty() || cached.latex.has_value(),
-                               session && session->busy(Session::Mode::Latex));
+        palette->setLatexEnabled((sized && providers.tableRecognition) ||
+                                 !cached.latexEntries.isEmpty() || cached.latex.has_value());
         palette->setImageConversionEnabled((sized && providers.tableRecognition) ||
                                            !cached.conversions.isEmpty());
     }
@@ -1198,7 +1198,7 @@ Session* ImageEditingWindow::Impl::ensureSession() {
                               providers.tableRecognition);
         return session;
     }
-    ScreenshotRecognitionSessionActions actions;
+    auto actions = makeScreenshotRecognitionToolbarActions([this] { return palette; });
     const auto owner = std::make_shared<QPointer<Session>>();
     actions.isCurrentSession = [this, owner] { return *owner && session == *owner; };
     actions.ensureContent = [this] { return ensureRecognitionView(); };
@@ -1230,24 +1230,12 @@ Session* ImageEditingWindow::Impl::ensureSession() {
         syncRecognitionDisplay();
         placeToolbar();
     };
-    actions.setTextEditingState = [this](bool available, bool editing, bool undo, bool redo) {
-        palette->setTextEditingState(available, editing, undo, redo);
-        palette->setOriginalImageToggleEnabled(available);
+    actions.setRecognitionTextState = [this](const ScreenshotRecognitionTextState& text) {
+        palette->setRecognitionTextState(text);
+        palette->setOriginalImageToggleEnabled(text.available);
     };
-    actions.setTextTranslationState = [this](bool a, bool b, bool c, bool d, bool e, bool f,
-                                             bool g) {
-        palette->setTextTranslationState(a, b, c, d, e, f, g);
-    };
-    actions.setTableEditingState = [this](bool a, bool b, bool c, bool d, bool e, bool f) {
-        palette->setTableEditingState(a, b, c, d, e, f);
-    };
-    actions.setLatexEditingState = [this](bool a, bool b, bool c) {
-        palette->setLatexEditingState(a, b, c);
-    };
-    actions.setBusyState = [this](bool a, bool b, bool c) {
-        palette->setOcrBusy(a);
-        palette->setTableBusy(b);
-        palette->setQrBusy(c);
+    actions.setRecognitionProgress = [this](const auto& progress) {
+        palette->setRecognitionProgress(progress);
     };
     actions.hideLoading = [this] {
         ScreenshotMessageService::destroyFor(surface->window(),
@@ -1275,19 +1263,6 @@ Session* ImageEditingWindow::Impl::ensureSession() {
                                              QStringLiteral("imageEditingModelDownload"));
     };
     actions.translationSettingsOwner = [this] { return surface->window(); };
-    actions.setTextTransformState = [this](const QString& a, const QString& b) {
-        palette->setTextTransformSelections(a, b);
-    };
-    actions.setTextRecognitionModelAvailable = [this](bool available) {
-        palette->setTextRecognitionModelAvailable(available);
-    };
-    actions.setTextTargetLanguage = [this](const QString& text) {
-        palette->setTextTargetLanguage(text);
-    };
-    actions.setTextTranslationServices = [this](const QVector<SnowShotChatModel>& models,
-                                                const QString& selection, bool modelsLoading) {
-        palette->setTextTranslationServices(models, selection, modelsLoading);
-    };
     actions.setShowOriginalImage = [this](bool show) {
         palette->setShowOriginalImage(show);
         syncRecognitionDisplay();
@@ -1299,19 +1274,6 @@ Session* ImageEditingWindow::Impl::ensureSession() {
                                                        canvas->recognitionBackground(),
                                                        canvas->recognitionBackgroundRect(), true);
         return snapshot ? renderScreenshotRecognitionImage(*snapshot) : QImage{};
-    };
-    actions.setConversionState = [this](bool active, bool busy, auto format) {
-        palette->setImageConversionBusy(
-            active && busy && format == SnowShotImageConversionFormat::Markdown,
-            active && busy && format == SnowShotImageConversionFormat::Html);
-    };
-    actions.setRecognitionModelState = [this](int mode, const auto& state) {
-        const auto tool = mode == int(Session::Mode::Document) ? Tool::Document
-                          : mode == int(Session::Mode::Table)  ? Tool::Table
-                          : mode == int(Session::Mode::Latex)  ? Tool::Latex
-                          : mode == int(Session::Mode::Html)   ? Tool::Html
-                                                               : Tool::Markdown;
-        palette->setRecognitionModelState(tool, state);
     };
     session = new Session(providers.recognition, providers.qrRecognition,
                           providers.tableRecognition, std::move(actions), &q);

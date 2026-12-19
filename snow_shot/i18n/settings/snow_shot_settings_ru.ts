@@ -2373,8 +2373,8 @@
             <translation>Дочерние элементы</translation>
         </message>
         <message>
-            <source>Choose actions that use their usual screenshot workflow</source>
-            <translation>Выберите действия, для которых сохраняется обычный порядок работы со снимком</translation>
+            <source>Choose actions that use the usual screenshot workflow. Excluding Copy after text recognition skips Minimal mode and still copies the text in the background</source>
+            <translation>Выберите действия, для которых сохраняется обычный порядок работы со снимком. Если исключить «Копировать после распознавания текста», минималистичный режим отключится, а текст по-прежнему будет копироваться в фоновом режиме</translation>
         </message>
         <message>
             <source>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</source>
@@ -2549,8 +2549,8 @@
             <translation>Выберите, когда распознанный текст можно выделять на закреплённых скриншотах</translation>
         </message>
         <message>
-            <source>Choose when to close the screenshot interface and run the action in the background</source>
-            <translation>Выберите, когда закрывать интерфейс снимка и выполнять действие в фоновом режиме</translation>
+            <source>Choose when to close the screenshot interface and run actions in the background. For Copy after text recognition, this only controls when capture starts in Minimal mode</source>
+            <translation>Выберите, когда закрывать интерфейс снимка и выполнять действия в фоновом режиме. Для действия «Копировать после распознавания текста» эта настройка определяет только то, когда начинать снимок в минималистичном режиме</translation>
         </message>
         <message>
             <source>Choose when to play the shutter sound</source>

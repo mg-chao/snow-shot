@@ -737,26 +737,23 @@ bool ScreenshotRecognitionWindow::translationCopyActive() const {
 QImage ScreenshotRecognitionWindow::translationDocumentImage() const {
     if (!m_textEditor || m_textEditor->document()->isEmpty())
         return {};
-    // Clone the document so layout and painting cannot alter the live editor or its history.
-    const std::unique_ptr<QTextDocument> document(m_textEditor->document()->clone());
-    document->setTextWidth(std::max(1, m_textEditor->viewport()->width()));
-    const QSizeF size = document->documentLayout()->documentSize();
-    const qreal dpr = m_textEditor->devicePixelRatioF();
-    if (!std::isfinite(size.width()) || !std::isfinite(size.height()) || size.width() <= 0 ||
-        size.height() <= 0 || size.width() * dpr > std::numeric_limits<int>::max() ||
-        size.height() * dpr > std::numeric_limits<int>::max())
-        return {};
-    QImage image(QSize(qCeil(size.width() * dpr), qCeil(size.height() * dpr)),
-                 QImage::Format_ARGB32_Premultiplied);
-    if (image.isNull())
-        return {};
-    image.setDevicePixelRatio(dpr);
-    image.fill(m_textEditorContainer->palette().window().color());
-    QPainter painter(&image);
-    QAbstractTextDocumentLayout::PaintContext context;
-    context.palette = m_textEditor->palette();
-    document->documentLayout()->draw(&painter, context);
-    return image;
+    return translationDocumentStyle().render(m_textEditor->document()->toPlainText());
+}
+
+ScreenshotTranslationDocumentStyle ScreenshotRecognitionWindow::translationDocumentStyle() const {
+    auto style = ScreenshotTranslationDocumentStyle::applicationDefault();
+    style.devicePixelRatio = devicePixelRatioF();
+    style.width = std::max(1, m_textEditor ? m_textEditor->viewport()->width() : width());
+    style.palette = m_textEditor ? m_textEditor->palette() : palette();
+    style.background = m_textEditorContainer ? m_textEditorContainer->palette().window().color()
+                                             : style.palette.window().color();
+    if (m_textEditor) {
+        const auto* document = m_textEditor->document();
+        style.font = document->defaultFont();
+        style.margin = document->documentMargin();
+        style.textOption = document->defaultTextOption();
+    }
+    return style;
 }
 
 QImage ScreenshotRecognitionWindow::printViewportSnapshot(
@@ -1046,6 +1043,11 @@ void ScreenshotRecognitionWindow::cancelPointerTextSelection() {
 }
 
 std::unique_ptr<QMimeData> ScreenshotRecognitionWindow::textSelectionClipboardMimeData() const {
+#if SNOW_SHOT_ENABLE_IMAGE_CONVERSION
+    if (m_conversionView && m_stack->currentWidget() == m_conversionView &&
+        m_conversionView->hasTextSelection())
+        return m_conversionView->clipboardMimeData();
+#endif
     if (m_textEditor && m_stack->currentWidget() == m_textEditorContainer) {
         const auto cursor = m_textEditor->textCursor();
         if (!cursor.hasSelection())

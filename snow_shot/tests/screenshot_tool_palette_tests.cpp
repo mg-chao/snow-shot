@@ -4614,11 +4614,11 @@ void actionGroupButtonsFollowActiveToolWhenEnabled() {
                     recognition->toolTip() == barcodeTooltip && barcodeIcon != tableIcon &&
                     adqt::icons::describeIcon(recognition->iconRef()).key == barcodeIcon,
                 "native and pinned group buttons must show the active recognition tool");
-        palette.setQrBusy(true);
+        palette.setRecognitionProgress({.qr = true});
         recognition->click();
         require(recognition->busy() && palette.activeTool() == Tool::Qr,
                 "a busy recognition button must keep the active tool selected");
-        palette.setQrBusy(false);
+        palette.setRecognitionProgress({});
         recognition->click();
         require(palette.activeTool() == Tool::Select && recognition->toolTip() == tableTooltip &&
                     adqt::icons::describeIcon(recognition->iconRef()).key == tableIcon,
@@ -4643,15 +4643,15 @@ void actionGroupButtonsFollowActiveToolWhenEnabled() {
                     text->property("screenshotToolbarItemId").toString() ==
                         QStringLiteral("text-translation"),
                 "a shortcut must update the destination group and reset the previous group");
-        palette.setOcrBusy(true);
+        palette.setRecognitionProgress({.ocr = true});
         text->click();
         require(text->busy() && palette.activeTool() == Tool::TextTranslation,
                 "a busy translation group button must keep the active tool selected");
-        palette.setOcrBusy(false);
+        palette.setRecognitionProgress({});
         text->click();
         require(palette.activeTool() == Tool::Select && text->toolTip() == ocrTooltip,
                 "clicking the active translation tool must exit and restore the OCR tooltip");
-        palette.setQrBusy(true);
+        palette.setRecognitionProgress({.qr = true});
         require(!recognition->busy() &&
                     recognition->accessibleName() == QStringLiteral("Table recognition"),
                 "busy state must belong to the displayed first action");
@@ -5054,7 +5054,7 @@ void tableBusyStatePreservesSiblingGroupPopovers(bool recoverFromMove = false) {
         popup->hide();
     };
     QObject::connect(&palette, &ScreenshotToolPalette::tableRequested, &palette,
-                     [&]() { palette.setTableBusy(true); });
+                     [&]() { palette.setRecognitionProgress({.table = true}); });
     verifyPopup(actionPopup);
     verifyPopup(tablePopup);
     materializeLazyPopover(table);
@@ -5065,7 +5065,7 @@ void tableBusyStatePreservesSiblingGroupPopovers(bool recoverFromMove = false) {
     verifyPopup(drawingPopup);
     verifyPopup(tablePopup);
     verifyPopup(actionPopup);
-    palette.setTableBusy(false);
+    palette.setRecognitionProgress({});
     verifyPopup(tablePopup);
     verifyPopup(drawingPopup);
     palette.clearActiveTool();
@@ -5279,7 +5279,7 @@ void mainToolbarGroupPopoversRecreateTheirOptions() {
     require(firstActionContent.isNull() && firstTable.isNull() && firstQr.isNull(),
             "action option widgets must be destroyed after deferred events");
 
-    actionPalette.setTableBusy(true);
+    actionPalette.setRecognitionProgress({.table = true});
     actionPalette.setQrEnabled(false);
     actionPopover->show();
     QCoreApplication::processEvents();
@@ -5650,16 +5650,16 @@ void tableQrPopoverSharesOneEntryAndRemembersTheSelectedMode() {
     require(tableOption != nullptr && qrOption != nullptr,
             "reopening the recognition popover should recreate both options");
 
-    palette.setQrBusy(true);
+    palette.setRecognitionProgress({.qr = true});
     require(trigger->busy() && qrOption->busy() && !tableOption->busy(),
             "QR loading should be visible on the shared trigger and QR option only");
-    palette.setTableBusy(true);
+    palette.setRecognitionProgress({.table = true, .qr = true});
     require(trigger->busy() && qrOption->busy() && tableOption->busy(),
             "concurrent recognition should preserve each option's independent busy state");
-    palette.setQrBusy(false);
+    palette.setRecognitionProgress({.table = true});
     require(!trigger->busy() && tableOption->busy(),
             "an inactive recognition option must not make the selected entry busy");
-    palette.setTableBusy(false);
+    palette.setRecognitionProgress({});
 
     palette.setQrEnabled(false);
     require(!qrOption->isEnabled() && tableOption->isEnabled() && trigger->isEnabled(),
@@ -5929,7 +5929,7 @@ void actionStacksKeepEnabledAlternativesReachable() {
     record = popoverButtonWithTooltip(popover, "Record screen");
     require(ocr != nullptr && record != nullptr,
             "reopening the mixed action stack should recreate its options");
-    palette.setOcrBusy(true);
+    palette.setRecognitionProgress({.ocr = true});
     require(!trigger->busy() && ocr->busy() && !record->busy(),
             "only the selected action may contribute the trigger's busy state");
 }
@@ -6625,13 +6625,13 @@ void pinnedActionLayoutUsesGenericStacks() {
             "activating a stacked tool must select its entry through the generic group logic");
     palette.setTableEnabled(false);
     palette.setQrEnabled(true);
-    palette.setQrBusy(true);
+    palette.setRecognitionProgress({.qr = true});
     require(trigger->isEnabled() &&
                 trigger->property("screenshotToolbarItemId").toString() == barcode &&
                 positions() == buttonPositions(expected),
             "recognition state changes must preserve stack membership and entry");
     palette.setTableEnabled(true);
-    palette.setQrBusy(false);
+    palette.setRecognitionProgress({});
     const ScreenshotToolbarLayout mixed{{{translation, table}, {barcode}}, {ocr, markdown, html}};
     palette.setActionToolsLayout(mixed);
     require(positions() == buttonPositions(layout::normalizedLayout(mixed, kind)),
@@ -7233,10 +7233,12 @@ void configurableScreenshotActionLayoutSupportsStacksHidingAndRuntimeReplacement
     translationOption = popoverButtonWithTooltip(textPopover, "Text translation");
     require(recognitionOption != nullptr && translationOption != nullptr,
             "reopening the text action stack should recreate both entries");
-    palette.setOcrBusy(true);
+    palette.setRecognitionProgress({.ocr = true});
     require(textTrigger->busy() && !recognitionOption->busy() && translationOption->busy(),
             "busy state must propagate from the active source action to its stack presentation");
-    palette.setOcrBusy(false);
+    palette.resetRecognitionState();
+    require(!textTrigger->busy() && !recognitionOption->busy() && !translationOption->busy(),
+            "capture reset clears the active stack trigger and both open options");
 
     barcodeButton->click();
     require(qrRequests == 1 && snow_shot::storage::ScreenshotToolbarSettings().tableQrTool() ==
@@ -7481,10 +7483,10 @@ void ocrControlReflectsLoadingState() {
     ocrButton->click();
 
     require(ocrRequests == 1, "OCR toolbar control should remain callable");
-    palette.setOcrBusy(true);
+    palette.setRecognitionProgress({.ocr = true});
     require(ocrButton->busy(),
             "OCR toolbar control should enter a loading state while recognizing");
-    palette.setOcrBusy(false);
+    palette.setRecognitionProgress({});
     require(!ocrButton->busy(),
             "OCR toolbar control should leave its loading state after recognition");
 
@@ -7496,20 +7498,22 @@ void ocrControlReflectsLoadingState() {
                 translationButton->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Solid &&
                 ocrButton->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text,
             "text translation should have its own active toolbar presentation");
-    palette.setOcrBusy(true);
+    palette.setRecognitionProgress({.ocr = true});
     require(translationButton->busy() && !ocrButton->busy(),
             "text translation should show recognition loading on its active toolbar control");
-    palette.setOcrBusy(false);
-    palette.setTextTranslationState(true, true, true);
+    palette.setRecognitionProgress({});
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Translation,
+                                     .streaming = true});
     require(translationButton->busy(),
             "text translation should keep loading while translation is streaming");
-    palette.setTextTranslationState(true, true, false);
+    palette.setRecognitionTextState(
+        {.available = true, .mode = ScreenshotRecognitionTextState::Mode::Translation});
     require(!translationButton->busy(),
             "text translation should stop loading after translation completes");
 
     ocrButton->click();
-    palette.setTextEditingState(true, false);
-    palette.setTextTranslationState(true, false, true);
+    palette.setRecognitionTextState({.available = true, .streaming = true});
     require(translationButton->busy() && !ocrButton->busy() &&
                 palette.activeToolForTests() == ScreenshotToolPalette::Tool::Ocr,
             "background translation must stay busy without changing the active OCR tool");
@@ -7531,7 +7535,8 @@ void ocrControlReflectsLoadingState() {
     QCoreApplication::sendEvent(translationButton, &keyRelease);
     require(palette.activeToolForTests() == ScreenshotToolPalette::Tool::TextTranslation,
             "busy translation must remain accessible by keyboard");
-    palette.setTextTranslationState(true, true, false);
+    palette.setRecognitionTextState(
+        {.available = true, .mode = ScreenshotRecognitionTextState::Mode::Translation});
 
     auto* tableButton =
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Table recognition"));
@@ -7541,10 +7546,10 @@ void ocrControlReflectsLoadingState() {
                      [&tableRequests]() { ++tableRequests; });
     tableButton->click();
     require(tableRequests == 1, "table recognition should remain independently callable");
-    palette.setTableBusy(true);
+    palette.setRecognitionProgress({.table = true});
     require(tableButton->busy() && !ocrButton->busy(),
             "table recognition should expose a busy state independent from OCR");
-    palette.setTableBusy(false);
+    palette.setRecognitionProgress({});
 }
 
 void scrollingSelectionButtonsDragAndLockAxis() {
@@ -8118,7 +8123,7 @@ void latexHistoryActionsUseFormulaHistory() {
     ScreenshotToolPalette palette(options);
     palette.setHistoryState({true, true});
     palette.setActiveTool(ScreenshotToolPalette::Tool::Latex);
-    palette.setLatexEditingState(false, false, false);
+    palette.setLatexEditingState({});
     require(!palette.canActivateScreenshotShortcut(QStringLiteral("undo")) &&
                 !palette.canActivateScreenshotShortcut(QStringLiteral("redo")),
             "LaTeX history does not inherit available canvas history");
@@ -8126,11 +8131,11 @@ void latexHistoryActionsUseFormulaHistory() {
     int redos = 0;
     QObject::connect(&palette, &ScreenshotToolPalette::undoRequested, &palette, [&]() { ++undos; });
     QObject::connect(&palette, &ScreenshotToolPalette::redoRequested, &palette, [&]() { ++redos; });
-    palette.setLatexEditingState(true, true, false);
+    palette.setLatexEditingState({.available = true, .canUndo = true});
     require(palette.activateScreenshotShortcut(QStringLiteral("undo")) && undos == 1 &&
                 !palette.canActivateScreenshotShortcut(QStringLiteral("redo")),
             "LaTeX undo is enabled only by formula history");
-    palette.setLatexEditingState(true, false, true);
+    palette.setLatexEditingState({.available = true, .canRedo = true});
     require(palette.activateScreenshotShortcut(QStringLiteral("redo")) && redos == 1 &&
                 !palette.canActivateScreenshotShortcut(QStringLiteral("undo")),
             "LaTeX redo follows formula history");
@@ -8288,7 +8293,7 @@ void recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections() {
                 select->toolTip() == QStringLiteral("A long custom vision model name") &&
                 select->accessibleDescription() == select->toolTip(),
             "a model change must emit once and expose the complete model name");
-    palette.setTableBusy(true);
+    palette.setRecognitionProgress({.table = true});
     require(select->isEnabled(), "model selection must remain available while recognition is busy");
     palette.setActiveTool(Tool::Latex);
     require(select->currentValue().toString() == QStringLiteral("vision-default") &&
@@ -8368,6 +8373,21 @@ void recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections() {
                 select->loading() && modelChanges == 4,
             "an unresolved server default must stay a disabled placeholder alongside all custom "
             "vision models without choosing a custom fallback");
+
+    latexState.error = QStringLiteral("previous capture");
+    latexState.effectiveModel = QStringLiteral("custom:vision");
+    palette.setRecognitionModelState(Tool::Latex, latexState);
+    require(select->loading() && select->status() == AdSelect::Status::Warning &&
+                select->currentValue().toString() == latexState.effectiveModel,
+            "the previous capture has an effective model and a pending catalog error");
+    palette.resetRecognitionState();
+    require(!select->loading() && select->status() == AdSelect::Status::None &&
+                !select->currentValue().isValid() && select->options().size() == 4,
+            "reset clears progress, errors and the effective model while keeping catalog entries");
+    palette.setActiveTool(Tool::Table);
+    require(select->currentValue().toString() == QStringLiteral("custom:vision") &&
+                modelChanges == 4,
+            "reset preserves the user's explicit model without emitting another selection");
 }
 
 void recognitionModelSelectorPreservesPopupStateAndScalesAndRetranslates() {
@@ -8640,7 +8660,7 @@ void imageConversionToolsExposeRecognitionActions() {
                 !popoverButtonWithTooltip(popover, "Table recognition")->isEnabled(),
             "conversion options remain reachable when the selected barcode and table tools are "
             "unavailable");
-    palette.setLatexState(false, false);
+    palette.setLatexEnabled(false);
     palette.setImageConversionEnabled(false);
     require(!group->isEnabled(),
             "the recognition group disables only when all options are unavailable");
@@ -8670,7 +8690,7 @@ void imageConversionToolsExposeRecognitionActions() {
                 "the original-image toggle is the only button in the conversion sub-toolbar");
     }
     reopenConversionOptions();
-    palette.setImageConversionBusy(true, false);
+    palette.setRecognitionProgress({.markdown = true});
     require(markdown->busy() && group->busy() && !html->busy() && modelSelect->isEnabled(),
             "the group and active option show busy while the model select remains available");
     html->click();
@@ -8685,7 +8705,7 @@ void imageConversionToolsExposeRecognitionActions() {
             "HTML shares the conversion model without emitting a new selection on activation");
     modelSelect->setCurrentValue(builtIn);
     require(modelChanges == QStringList{custom, builtIn}, "HTML routes the selected vision model");
-    palette.setLatexState(true, false);
+    palette.setLatexEnabled(true);
     reopenConversionOptions();
     auto* latex = popoverButtonWithTooltip(popover, "LaTeX formula recognition");
     int latexRequests = 0;
@@ -8704,9 +8724,9 @@ void imageConversionToolsExposeRecognitionActions() {
                 !latexModelSelect->currentValue().isValid() &&
                 latexModelSelect->placeholder() == QStringLiteral("Snow Shot visual understanding"),
             "LaTeX keeps its own default vision model when leaving image conversion");
-    palette.setLatexState(true, true);
+    palette.setRecognitionProgress({.latex = true, .markdown = true});
     require(group->busy(), "LaTeX progress reaches the group button");
-    palette.setLatexState(true, false);
+    palette.setRecognitionProgress({.markdown = true});
     reopenConversionOptions();
     html->click();
     modelSelect = palette.findChild<AdSelect*>(QStringLiteral("screenshotRecognitionModelSelect"));
@@ -8723,7 +8743,7 @@ void imageConversionToolsExposeRecognitionActions() {
             appTheme.setThemeMode(dark ? snow_shot::presentation::styles::ThemeMode::Dark
                                        : snow_shot::presentation::styles::ThemeMode::Light);
             adqt::theme::ThemeManager::instance().applyTo(*qApp);
-            palette.setImageConversionBusy(false, false);
+            palette.setRecognitionProgress({});
             static_cast<void>(showPopoverForTrigger(group));
             const QString suffix = dark ? QStringLiteral("dark") : QStringLiteral("light");
             require(palette.grab().save(QDir(snapshots).filePath(
@@ -8763,7 +8783,7 @@ void imageConversionToolsExposeRecognitionActions() {
             "conversion buttons retranslate to Traditional Chinese");
     require(language.setLanguage(QStringLiteral("en_US")), "restore English toolbar labels");
     QCoreApplication::processEvents();
-    palette.setImageConversionBusy(false, false);
+    palette.setRecognitionProgress({});
     group->click();
     require(!palette.activeTool().has_value() ||
                 palette.activeTool() == ScreenshotToolPalette::Tool::Select,
@@ -8772,7 +8792,7 @@ void imageConversionToolsExposeRecognitionActions() {
     require(htmlRequests == 3 && palette.activeTool() == ScreenshotToolPalette::Tool::Html,
             "the group trigger remembers and reactivates the selected conversion format");
     reopenConversionOptions();
-    palette.setLatexState(false, false);
+    palette.setLatexEnabled(false);
     palette.setImageConversionEnabled(false);
     require(group->isEnabled() && !markdown->isEnabled() && !html->isEnabled(),
             "barcode and table remain reachable when the selected conversion is unavailable");
@@ -8872,7 +8892,7 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 modelSelect->lineEdit()->text() == QStringLiteral("Recognition: Multilingual") &&
                 !modelSelect->isEnabled(),
             "OCR toolbar displays its configured model and waits for a valid image source");
-    palette.setTextRecognitionModelAvailable(true);
+    palette.setRecognitionTextState({.canChangeModel = true});
     int modelRequests = 0;
     bool translateAfterModelChange = true;
     QObject::connect(&palette, &ScreenshotToolPalette::textRecognitionModelRequested,
@@ -8946,7 +8966,7 @@ void ocrToolReplacesSelectionActionToolbarContents() {
         require(select->popupLayerMode() == adqt::widgets::AdSelect::PopupLayerMode::QtTool,
                 "OCR text select popups should use the Qt tool layer");
     }
-    palette.setTextEditingState(true, false);
+    palette.setRecognitionTextState({.available = true, .canChangeModel = true});
     require(edit->isEnabled() && !reset->isEnabled() && textSelects.at(0)->isEnabled() &&
                 textSelects.at(1)->isEnabled(),
             "a text result should enable editing operations but not Reset");
@@ -9032,7 +9052,7 @@ void ocrToolReplacesSelectionActionToolbarContents() {
     require(formattingSelect->currentValue().toString() == QStringLiteral("remove") &&
                 punctuationSelect->currentValue().toString() == QStringLiteral("full"),
             "active OCR transforms should remain displayed on both selects");
-    palette.setTextTransformSelections({}, {});
+    palette.setRecognitionTextState({.available = true, .canChangeModel = true});
     require(!formattingSelect->currentValue().isValid() &&
                 !punctuationSelect->currentValue().isValid(),
             "published manual-edit state should clear both OCR transform selections");
@@ -9048,26 +9068,37 @@ void ocrToolReplacesSelectionActionToolbarContents() {
     require(requestedFormatting == QStringLiteral("none") &&
                 requestedPunctuation == QStringLiteral("none"),
             "both toolbars can explicitly request the shared None choice");
-    palette.setTextEditingState(true, true);
-    palette.setTextTranslationState(true, false, false, false, false, false);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Editing,
+                                     .canChangeModel = true});
     require(edit->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Solid &&
                 edit->accentRole() == adqt::widgets::AdButton::AccentRole::Primary &&
                 reset->isEnabled(),
             "Edit Reset should remain enabled after translation state is published");
-    palette.setTextTranslationState(true, false, true);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Editing,
+                                     .streaming = true,
+                                     .canChangeModel = true});
     require(reset->isEnabled() && formattingSelect->isEnabled() && punctuationSelect->isEnabled(),
             "background translation must not lock source OCR editing controls");
-    palette.setTextTranslationState(true, false, false);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Editing,
+                                     .canChangeModel = true});
     auto* ocrToolButton =
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Text recognition"));
     require(ocrToolButton != nullptr &&
                 buttonBackgroundSample(*edit) == buttonBackgroundSample(*ocrToolButton),
             "the active OCR edit control should match the main toolbar active background");
-    palette.setTextEditingState(true, true, true, false);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Editing,
+                                     .canUndo = true,
+                                     .canChangeModel = true});
     require(undo->isEnabled() && !redo->isEnabled(),
             "OCR editing should expose the text document's undo state on the toolbar");
-    palette.setTextEditingState(true, false);
-    palette.setTextTranslationState(true, true, true, false, false, false);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Translation,
+                                     .streaming = true,
+                                     .canChangeModel = true});
     modelSelect->setCurrentValue(QStringLiteral("korean_v5"));
     require(!modelSelect->isHidden() && modelRequests == 2 && translateAfterModelChange &&
                 modelSelect->lineEdit()->text() == QStringLiteral("Recognition: Korean"),
@@ -9102,18 +9133,25 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 !reset->isEnabled() && !textSelects.at(0)->isEnabled() &&
                 !textSelects.at(1)->isEnabled() && settings->isEnabled(),
             "streaming translation should remain dismissible while edits stay locked");
-    palette.setTextTranslationState(true, true, false, true, false, true);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Translation,
+                                     .canUndo = true,
+                                     .canReset = true,
+                                     .canChangeModel = true});
     require(reset->isEnabled() && undo->isEnabled() && !redo->isEnabled() &&
                 formattingSelect->isEnabled() && punctuationSelect->isEnabled(),
             "completed translation should expose Reset, history, and text formatting");
-    palette.setTextTranslationState(true, true, false, false, false, false, true);
+    palette.setRecognitionTextState(
+        {.available = true,
+         .mode = ScreenshotRecognitionTextState::Mode::OverlayTranslation,
+         .canChangeModel = true});
     require(edit->isEnabled() && translate->isEnabled() && settings->isEnabled() &&
                 edit->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text &&
                 translate->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Solid &&
                 !reset->isEnabled() && !undo->isEnabled() && !redo->isEnabled() &&
                 !formattingSelect->isEnabled() && !punctuationSelect->isEnabled(),
             "the overlay keeps Text translation active and Edit available");
-    palette.setTextTranslationState(true, false, false, false, false, false);
+    palette.setRecognitionTextState({.available = true, .canChangeModel = true});
     require(edit->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text &&
                 edit->accentRole() == adqt::widgets::AdButton::AccentRole::Neutral &&
                 !reset->isEnabled(),
@@ -9753,7 +9791,7 @@ void screenshotShortcutsShareButtonCommandsAndAvailability() {
                 palette.activateScreenshotShortcut(QStringLiteral("table_recognition")) &&
                 palette.activeToolForTests() == Tool::Table,
             "the enabled recognition option must remain reachable through its shortcut");
-    palette.setTableEditingState(true, true, false, false, false, false);
+    palette.setTableEditingState({.available = true, .canUndo = true});
     require(palette.activateScreenshotShortcut(QStringLiteral("undo")) &&
                 !palette.activateScreenshotShortcut(QStringLiteral("redo")),
             "recognition history shortcuts must use the toolbar's history availability");
@@ -9813,11 +9851,12 @@ void tableToolExposesStructureActionsAndOwnHistoryState() {
                 !undo->isEnabled() && !redo->isEnabled(),
             "table commands should remain disabled until a recognized document is ready");
 
-    palette.setTableEditingState(true, true, false, true, false, true);
+    palette.setTableEditingState(
+        {.available = true, .canUndo = true, .canMerge = true, .canReset = true});
     require(open->isEnabled(), "a recognized table enables spreadsheet opening");
-    palette.setTableBusy(true);
+    palette.setRecognitionProgress({.table = true});
     require(!open->isEnabled(), "busy table recognition disables spreadsheet opening");
-    palette.setTableBusy(false);
+    palette.setRecognitionProgress({});
     open->click();
     require(openRequests == 1, "one open click dispatches one command");
     require(merge->isEnabled() && !split->isEnabled() && reset->isEnabled() && undo->isEnabled() &&
@@ -9840,7 +9879,8 @@ void tableToolExposesStructureActionsAndOwnHistoryState() {
                      [&resetRequests]() { ++resetRequests; });
     merge->click();
     reset->click();
-    palette.setTableEditingState(true, true, true, false, true, true);
+    palette.setTableEditingState(
+        {.available = true, .canUndo = true, .canRedo = true, .canSplit = true, .canReset = true});
     split->click();
     require(mergeRequests == 1 && splitRequests == 1 && resetRequests == 1,
             "enabled table action buttons should forward exactly one command");
@@ -23675,10 +23715,7 @@ void documentRecognitionToolbarContract() {
     options.showTableTool = true;
     options.showQrTool = true;
     ScreenshotToolPalette palette(options);
-    ScreenshotRecognitionModelState state;
-    state.selection = screenshotDedicatedRecognitionModelId();
-    state.effectiveModel = QStringLiteral("glm-ocr");
-    palette.setRecognitionModelState(ScreenshotToolPalette::Tool::Document, state);
+    palette.setRecognitionProgress({.documentAvailable = true});
     palette.setActiveTool(ScreenshotToolPalette::Tool::Document);
     palette.show();
     QApplication::processEvents();

@@ -9,6 +9,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "widgets/button.h"
+#include "widgets/select.h"
 #include "widgets/input_number.h"
 #include "widgets/radio_button_group.h"
 #include "widgets/popover.h"
@@ -1859,6 +1860,51 @@ void qtFocusFlagChangeStillRequiresLayeredSurfacePreservation() {
 #endif
 }
 
+void recognitionControlsFollowCaptureReset(ScreenshotToolbarWindow& toolbar) {
+    using Tool = ScreenshotToolPalette::Tool;
+    auto* palette = toolbar.palette();
+    const auto textChoice = [palette](const QString& name) {
+        const auto* select = palette->findChild<adqt::widgets::AdSelect*>(name);
+        require(select, "the OCR toolbar must expose its text transforms");
+        return select->currentValue().toString();
+    };
+    const auto formatting = QStringLiteral("screenshotOcrTextFormattingSelect");
+    const auto punctuation = QStringLiteral("screenshotOcrTextPunctuationSelect");
+    toolbar.setActiveTool(Tool::Ocr);
+    palette->setRecognitionTextState({.available = true,
+                                      .mode = ScreenshotRecognitionTextState::Mode::Editing,
+                                      .canUndo = true,
+                                      .canChangeModel = true,
+                                      .formatting = QStringLiteral("remove"),
+                                      .punctuation = QStringLiteral("full")});
+    require(textChoice(formatting) == u"remove" && textChoice(punctuation) == u"full",
+            "the current OCR editor displays its text transforms");
+
+    toolbar.resetForNewCapture();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    toolbar.setActiveTool(Tool::Ocr);
+    require(textChoice(formatting).isEmpty() && textChoice(punctuation).isEmpty(),
+            "reopening OCR must not replay transforms from a previous capture");
+
+    const auto canOpenDocument = [palette] {
+        const auto* open = palette->findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("screenshotOpenDocumentFileButton"));
+        require(open, "document mode provides an open action");
+        return open->isEnabled();
+    };
+    toolbar.setActiveTool(Tool::Document);
+    require(!canOpenDocument(), "a new document toolbar has no file to open");
+    palette->setRecognitionProgress({.documentAvailable = true});
+    require(canOpenDocument(), "a completed document can be opened");
+    palette->setRecognitionProgress({.document = true, .documentAvailable = true});
+    require(!canOpenDocument(), "opening a document cannot be started twice");
+    toolbar.resetForNewCapture();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    toolbar.setActiveTool(Tool::Document);
+    require(!canOpenDocument(), "the next capture must wait for its own document");
+    toolbar.resetForNewCapture();
+}
+
 void screenshotActionLayoutReloadIsWindowScopedAndFitsThePreset() {
     QTemporaryDir temporary;
     require(temporary.isValid(), "failed to create isolated action-layout test storage");
@@ -1946,6 +1992,37 @@ void screenshotActionLayoutReloadIsWindowScopedAndFitsThePreset() {
         requireDynamicToolbarContentFits(
             screenshotToolbar,
             "the widest screenshot action layout must fit the fixed window preset");
+
+        // Independent slots expose every recognition button, including those normally
+        // represented by a shared group trigger.
+        auto* palette = screenshotToolbar.palette();
+        palette->setLatexEnabled(false);
+        palette->setRecognitionProgress({.table = true,
+                                         .qr = true,
+                                         .latex = true,
+                                         .markdown = true,
+                                         .html = true,
+                                         .document = true});
+        const auto checkProgress = [palette](bool busy) {
+            for (const auto& name :
+                 {"screenshotTableRecognitionButton", "screenshotQrRecognitionButton",
+                  "screenshotDocumentRecognitionButton", "screenshotLatexRecognitionButton",
+                  "screenshotConvertToMarkdownButton", "screenshotConvertToHtmlButton"}) {
+                auto* button =
+                    palette->findChild<adqt::widgets::AdButton*>(QString::fromLatin1(name));
+                require(button && button->busy() == busy,
+                        "each recognition button must reflect only this capture's progress");
+            }
+        };
+        checkProgress(true);
+        screenshotToolbar.resetForNewCapture();
+        checkProgress(false);
+        require(!palette
+                     ->findChild<adqt::widgets::AdButton*>(
+                         QStringLiteral("screenshotLatexRecognitionButton"))
+                     ->isEnabled(),
+                "clearing progress must preserve provider availability");
+        recognitionControlsFollowCaptureReset(screenshotToolbar);
 
         require(toolbarSettings.setLayout(
                     snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools, {}),
@@ -2209,8 +2286,7 @@ void translateButtonRoutesEveryClickThroughTheToggleCommand() {
     NoOpToolbarCommands commands;
     ScreenshotToolbarWindow window(commands);
     window.setActiveTool(ScreenshotToolPalette::Tool::Ocr);
-    window.setTextEditingState(true, false);
-    window.setTextTranslationState(true, false, false);
+    window.palette()->setRecognitionTextState({.available = true});
 
     auto* translate =
         window.findChild<QAbstractButton*>(QStringLiteral("screenshotOcrTextTranslateButton"));
@@ -2220,7 +2296,10 @@ void translateButtonRoutesEveryClickThroughTheToggleCommand() {
     require(commands.textTranslationToggleCount == 1,
             "the first Translate click should enter through the toggle command");
 
-    window.setTextTranslationState(true, true, true);
+    window.palette()->setRecognitionTextState(
+        {.available = true,
+         .mode = ScreenshotRecognitionTextState::Mode::Translation,
+         .streaming = true});
     require(translate->isEnabled(),
             "active Translate should stay clickable while translation is streaming");
     translate->click();
@@ -2264,8 +2343,7 @@ void jumpToTranslationPageFollowsLiveSettingsAndOcrAvailability() {
     require(row->indexOf(translate) < row->indexOf(jump) &&
                 row->indexOf(jump) < row->indexOf(formatting),
             "OCR jump action must follow Text translation and precede formatting");
-    window.setTextEditingState(true, false);
-    window.setTextTranslationState(true, false, false);
+    window.palette()->setRecognitionTextState({.available = true});
     require(jump->isEnabled(), "completed OCR must enable the jump action");
     jump->click();
     require(commands.jumpToTranslationPageCount == 1,
@@ -2299,8 +2377,7 @@ void jumpToTranslationPageCommandMustOutliveItsClickDispatch() {
     QPointer<QAbstractButton> jump = window.findChild<QAbstractButton*>(
         QStringLiteral("screenshotOcrJumpToTranslationPageButton"));
     require(jump != nullptr && !jump->isHidden(), "OCR jump action must be visible");
-    window.setTextEditingState(true, false);
-    window.setTextTranslationState(true, false, false);
+    window.palette()->setRecognitionTextState({.available = true});
     require(jump->isEnabled(), "completed OCR must enable the jump action");
 
     // Release through the real mouse path: the command resets the toolbar for a new
@@ -2345,14 +2422,18 @@ void mainTextTranslationButtonUsesTranslationPresentation() {
                 window.palette()->activeToolForTests() == ScreenshotToolPalette::Tool::Move,
             "the translation request must wait for the controller to select the tool");
     window.setActiveTool(ScreenshotToolPalette::Tool::TextTranslation);
-    window.setOcrBusy(true);
+    window.palette()->setRecognitionProgress({.ocr = true});
     require(translation->busy() && (recognition == nullptr || !recognition->busy()),
             "recognition for Text translation should load on the translation control");
-    window.setOcrBusy(false);
-    window.setTextTranslationState(true, true, true);
+    window.palette()->setRecognitionProgress({});
+    window.palette()->setRecognitionTextState(
+        {.available = true,
+         .mode = ScreenshotRecognitionTextState::Mode::Translation,
+         .streaming = true});
     require(translation->busy(),
             "streaming translation should load on the main translation control");
-    window.setTextTranslationState(true, true, false);
+    window.palette()->setRecognitionTextState(
+        {.available = true, .mode = ScreenshotRecognitionTextState::Mode::Translation});
     require(!translation->busy(),
             "the main translation control should stop loading when streaming completes");
 }

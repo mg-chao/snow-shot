@@ -265,7 +265,10 @@ void removedPaletteToolsCannotMaterializeControls() {
     ScreenshotToolPalette palette(options);
     using Tool = ScreenshotToolPalette::Tool;
     palette.setActiveTool(Tool::Ocr);
-    palette.setTextEditingState(true, true, true, true);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Editing,
+                                     .canUndo = true,
+                                     .canRedo = true});
     require(palette.activeTool() == Tool::Ocr &&
                 palette.findChild<QWidget*>(QStringLiteral("screenshotOcrTextEditButton")) &&
                 palette.findChild<QWidget*>(QStringLiteral("screenshotOcrTextFormattingSelect")),
@@ -276,9 +279,16 @@ void removedPaletteToolsCannotMaterializeControls() {
         require(palette.activeTool() == Tool::Ocr,
                 "removed recognition tools must not replace the active Mini OCR tool");
     }
-    palette.setTextTranslationState(true, true, true, true, true, true);
-    palette.setTableEditingState(true, true, true, true, true, true);
-    palette.setImageConversionBusy(true, true);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Translation,
+                                     .streaming = true});
+    palette.setTableEditingState({.available = true,
+                                  .canUndo = true,
+                                  .canRedo = true,
+                                  .canMerge = true,
+                                  .canSplit = true,
+                                  .canReset = true});
+    palette.setRecognitionProgress({.markdown = true, .html = true});
     require(!palette.ensureActionFamily(ScreenshotToolPalette::ActionFamily::TableRecognition) &&
                 !palette.ensureActionFamily(ScreenshotToolPalette::ActionFamily::ImageConversion),
             "Mini must reject direct requests to materialize removed recognition action families");

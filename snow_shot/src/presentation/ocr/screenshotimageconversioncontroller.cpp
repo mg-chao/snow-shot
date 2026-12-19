@@ -100,37 +100,39 @@ void ScreenshotImageConversionController::bindProviderSignals() {
             }
             notifyResultsChanged();
         });
-        connect(
-            m_api, &SnowShotApiClient::customModelInvalidated, this,
-            [this, providerGeneration](const QString& id, bool, bool vision) {
-                if (providerGeneration != m_providerGeneration)
-                    return;
-                const QPointer<ScreenshotImageConversionController> lifetime(this);
-                if (!vision) {
-                    return;
-                }
-                m_cache.removeIf([&id](const auto& cached) { return cached.result.model == id; });
-                if (Settings().visionModel() == id || (m_active && m_requestModel == id)) {
-                    cancelRequests();
-                    m_source.clear();
-                    if (Settings().visionModel() == id &&
-                        (!m_api->isCustomModel(id) ||
-                         std::none_of(m_api->cachedChatModels().cbegin(),
-                                      m_api->cachedChatModels().cend(), [&id](const auto& model) {
-                                          return model.id == id && model.supportsVision;
-                                      }))) {
-                        Settings().setVisionModel(m_api->fallbackModel(true));
+        connect(m_api, &SnowShotApiClient::customModelInvalidated, this,
+                [this, providerGeneration](const QString& id, bool, bool vision) {
+                    if (providerGeneration != m_providerGeneration)
+                        return;
+                    const QPointer<ScreenshotImageConversionController> lifetime(this);
+                    if (!vision) {
+                        return;
+                    }
+                    m_cache.removeIf(
+                        [&id](const auto& cached) { return cached.result.model == id; });
+                    const bool affected = m_active && m_requestModel == id;
+                    if (affected) {
+                        cancelRequests();
+                        m_source.clear();
+                    }
+                    const auto generation = m_generation;
+                    const Settings settings;
+                    const auto& models = m_api->cachedChatModels();
+                    if (settings.visionModel() == id &&
+                        std::none_of(models.cbegin(), models.cend(), [&id](const auto& model) {
+                            return model.id == id && model.supportsVision;
+                        })) {
+                        settings.setVisionModel(m_api->fallbackModel(true));
                         if (!lifetime || providerGeneration != m_providerGeneration)
                             return;
                     }
-                    if (m_active) {
+                    if (affected && generation == m_generation) {
                         fail(tr("Model configuration changed. Retry to use the updated settings"));
                         if (!lifetime || providerGeneration != m_providerGeneration)
                             return;
                     }
-                }
-                notifyResultsChanged();
-            });
+                    notifyResultsChanged();
+                });
         connect(m_api, &QObject::destroyed, this, [this, providerGeneration]() {
             if (providerGeneration != m_providerGeneration)
                 return;
@@ -335,7 +337,7 @@ void ScreenshotImageConversionController::start(bool refreshModels) {
     m_state = State::LoadingModels;
     if (!notifyChanged())
         return;
-    if (m_api->isCustomModel(Settings().visionModel())) {
+    if (m_api->isCustomModel(m_requestModel)) {
         startWithModels(m_api->cachedChatModels());
         return;
     }
@@ -366,9 +368,11 @@ void ScreenshotImageConversionController::start(bool refreshModels) {
 void ScreenshotImageConversionController::startWithModels(
     const QVector<SnowShotChatModel>& models) {
     const QPointer<ScreenshotImageConversionController> lifetime(this);
-    const QString saved = snowShotResolvedBuiltInModelId(models, Settings().visionModel());
-    auto selected = std::find_if(models.cbegin(), models.cend(), [&saved](const auto& model) {
-        return model.supportsVision && model.id == saved;
+    // Discovery can finish after a different capture has changed the shared preference.
+    const QString requested = m_requestModel;
+    const QString resolved = snowShotResolvedBuiltInModelId(models, requested);
+    auto selected = std::find_if(models.cbegin(), models.cend(), [&resolved](const auto& model) {
+        return model.supportsVision && model.id == resolved;
     });
     if (selected == models.cend()) {
         selected = std::find_if(models.cbegin(), models.cend(), [](const auto& model) {
@@ -380,9 +384,20 @@ void ScreenshotImageConversionController::startWithModels(
         return;
     }
     const QString model = selected->id;
+    // A refreshed catalog may replace a built-in model. Each custom model has its
+    // own connection, so falling back across that boundary requires a new choice.
+    if (!requested.isEmpty() && model != resolved &&
+        (requested.startsWith(QStringLiteral("custom:")) ||
+         model.startsWith(QStringLiteral("custom:")))) {
+        fail(tr("Model configuration changed. Retry to use the updated settings"));
+        return;
+    }
+    const quint64 generation = m_generation;
     m_requestModel = model;
-    Settings().setVisionModel(model);
-    if (!lifetime)
+    const Settings settings;
+    if (model != requested && settings.visionModel() == requested)
+        settings.setVisionModel(model);
+    if (!lifetime || generation != m_generation)
         return;
     if (!m_refreshConversion && restoreCachedResult(model))
         return;
@@ -390,7 +405,6 @@ void ScreenshotImageConversionController::startWithModels(
     m_state = State::Converting;
     if (!notifyChanged())
         return;
-    const quint64 generation = m_generation;
     const auto token = m_api->streamImageConversion(
         {model, m_image, m_format}, this,
         [this, generation](const QString& delta) {
