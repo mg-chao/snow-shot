@@ -2,6 +2,8 @@
 #include "snow_shot/presentation/screenshotcolorpickercontroller.h"
 #include "snow_shot/presentation/screenshotpresentationframescheduler.h"
 #include "snow_shot/presentation/screenshotoverlayinputhandler.h"
+#include "snow_shot/presentation/screenshotoverlayinteractionadapter.h"
+#include "snow_shot/presentation/screenshotselectioneditworkflow.h"
 #include "snow_shot/presentation/screenshotselectionlimits.h"
 #include "widgets/button.h"
 #include "widgets/color_picker.h"
@@ -780,13 +782,13 @@ void canceledRequestsLeaveTheCommittedFrameUntouched() {
 void captureLifecycleChangesNotifyEvenWhenGeometryIsUnchanged() {
     Fixture fixture(QSize(1200, 800), false);
     const QRectF initial = fixture.displayedSelection();
-    require(fixture.services->colorPickerContext().active,
+    require(fixture.services->colorPickerContext().enabled(),
             "a visible capture fixture must initially permit color sampling");
     fixture.captureState.captureInProgress = true;
     fixture.services->updateOverlayState();
     require(fixture.stateNotifications == 1,
             "capture startup must immediately publish a lifecycle change");
-    require(!fixture.services->colorPickerContext().active,
+    require(!fixture.services->colorPickerContext().enabled(),
             "capture startup must disable color sampling even with unchanged geometry");
     fixture.services->updateOverlayState();
     require(fixture.stateNotifications == 1,
@@ -801,7 +803,7 @@ void captureLifecycleChangesNotifyEvenWhenGeometryIsUnchanged() {
     fixture.services->updateOverlayState();
     require(fixture.stateNotifications == 3,
             "capture completion must immediately publish the restored lifecycle state");
-    require(fixture.services->colorPickerContext().active,
+    require(fixture.services->colorPickerContext().enabled(),
             "capture completion must restore color sampling availability");
     require(fixture.displayedSelection() == initial,
             "capture lifecycle boundaries must preserve the selected capture geometry");
@@ -1191,6 +1193,98 @@ QString sampledColor(Fixture& fixture, const QPointF& localPosition) {
         .toUpper();
 }
 
+void pickerFollowsGuidesWithoutPointerMovement() {
+    using Mode = ScreenshotColorPickerDisplayMode;
+    for (const auto mode : {Mode::HideOutsideSelection, Mode::FollowGuideVisibility,
+                            Mode::AlwaysShow, Mode::AlwaysHide}) {
+        Fixture fixture(QSize(800, 600), false);
+        fixture.coordinator.setSelectionToolbarHidden(true);
+        fixture.interaction.confirmSelection();
+        fixture.enableColorPicker(mode);
+        const QPointF outside(630, 420);
+        fixture.displays.startup->physicalPosition =
+            fixture.geometry.physicalPositionForLogicalPoint(fixture.displays, outside);
+        fixture.requestMagnifier(outside);
+        fixture.flushFrame();
+        auto* picker = fixture.coordinator.colorPicker();
+        const auto* renderer = fixture.overlay.screenshotRendererForTesting();
+        const bool visibleWithGuides = mode != Mode::AlwaysHide;
+        require(picker->isVisible() == (mode == Mode::AlwaysShow),
+                "only Always show is visible beyond a confirmed selection without guides");
+        fixture.services->setGuideLinesVisible(true);
+        require(renderer->guideLinesVisible() && picker->isVisible() == visibleWithGuides &&
+                    picker->currentColorText() == sampledColor(fixture, outside),
+                "enabling guides must immediately update the picker at a stationary cursor");
+        fixture.services->setGuideLinesVisible(false);
+        require(!renderer->guideLinesVisible() && picker->isVisible() == (mode == Mode::AlwaysShow),
+                "disabling guides must immediately restore selection boundaries");
+        fixture.requestMagnifier(QPointF(150, 120));
+        fixture.flushFrame();
+        require(picker->isVisible() ==
+                    (mode == Mode::HideOutsideSelection || mode == Mode::AlwaysShow),
+                "Follow guide visibility stays hidden even inside the selection");
+
+        for (const auto tool : {ScreenshotActiveTool::Brush, ScreenshotActiveTool::Shape,
+                                ScreenshotActiveTool::Arrow, ScreenshotActiveTool::Text}) {
+            fixture.interaction.setCanvasTool(tool);
+            fixture.services->updateOverlayState();
+            require(!picker->isVisible(), "annotation must hide the picker with guides off");
+            fixture.services->setGuideLinesVisible(true);
+            require(picker->isVisible() == visibleWithGuides,
+                    "annotation must honor the display mode immediately when guides turn on");
+            const QPointF stroke(191, 143);
+            fixture.requestPointer(stroke);
+            fixture.flushFrame();
+            require(picker->isVisible() == visibleWithGuides &&
+                        (!visibleWithGuides ||
+                         picker->currentColorText() == sampledColor(fixture, stroke)),
+                    "a canvas stroke must sample the original screenshot without a hover event");
+            fixture.requestPointer(QPointF(192, 144));
+            fixture.services->setGuideLinesVisible(false);
+            require(!picker->isVisible(),
+                    "turning guides off hides even Always show while drawing");
+            fixture.flushFrame();
+            require(!picker->isVisible(), "pending annotation samples must not reopen the picker");
+        }
+    }
+}
+
+void canvasEyedropperOwnsSamplingUntilItEnds() {
+    Fixture fixture(QSize(800, 600), false);
+    fixture.interaction.setCanvasTool(ScreenshotActiveTool::Brush);
+    fixture.enableGuides();
+    fixture.enableColorPicker(ScreenshotColorPickerDisplayMode::FollowGuideVisibility);
+    auto* picker = fixture.coordinator.colorPicker();
+    require(picker->isVisible(), "the annotation picker must be visible before sampling");
+    require(
+        !fixture.canvasRuntime
+             .applyAnnotationTransaction(QByteArrayLiteral(
+                 R"({"version":1,"operations":[{"type":"rectangle","bounds":[130,115,40,40],"style":{"fill":[255,0,0,255]}}]})"))
+             .isEmpty(),
+        "place an opaque red annotation over the sample");
+    const QPointF point(150, 135);
+    fixture.requestPointer(point);
+    fixture.flushFrame();
+    require(picker->currentColorText() == sampledColor(fixture, point) &&
+                picker->currentColorText() != QStringLiteral("#FF0000"),
+            "the screenshot picker must see the capture beneath the annotation");
+    fixture.requestPointer(QPointF(151, 135));
+    fixture.services->setCanvasColorSamplingActive(true);
+    require(picker->isHidden(),
+            "the dedicated eyedropper must hide the screenshot picker immediately");
+    fixture.requestMagnifier(QPointF(180, 135));
+    fixture.flushFrame();
+    fixture.services->setGuideLinesVisible(false);
+    fixture.services->setGuideLinesVisible(true);
+    require(picker->isHidden(), "queued or direct updates cannot compete with the eyedropper");
+    fixture.services->setCanvasColorSamplingActive(false);
+    require(picker->isVisible(), "ending sampling restores the eligible picker without a move");
+    fixture.services->setCanvasColorSamplingActive(true);
+    fixture.services->setGuideLinesVisible(false);
+    fixture.services->setCanvasColorSamplingActive(false);
+    require(picker->isHidden(), "ending sampling must honor the current guide state");
+}
+
 void resetDiscardsQueuedPickerInputUntilTheNextCapture() {
     Fixture fixture(QSize(320, 240), false);
     fixture.enableColorPicker(ScreenshotColorPickerDisplayMode::AlwaysHide);
@@ -1204,6 +1298,9 @@ void resetDiscardsQueuedPickerInputUntilTheNextCapture() {
     // Keep the model active and the session unchanged so cancellation must come from teardown.
     fixture.services->resetPresentation();
     fixture.services->flushColorPickerPresentation();
+    require(!fixture.colorPickerController->copyColorToClipboard(
+                fixture.services->colorPickerContext()),
+            "Copy must not reacquire a hidden sample after teardown");
     fixture.requestMagnifier(QPointF(200, 140));
     fixture.services->flushColorPickerPresentation();
     fixture.advanceClock(200);
@@ -1678,6 +1775,520 @@ ScreenshotOverlayInputActions pickerInputActions(Fixture& fixture) {
     };
     actions.showToolbar = [&fixture] { fixture.services->showToolbar(); };
     return actions;
+}
+
+struct TestCursor {
+    QPointF position{30, 30};
+    int reads = 0;
+
+    void install(Fixture& fixture) {
+        fixture.displays.startup->resumeLiveInput();
+        fixture.physicalCursor = snow_shot::platform::PhysicalCursor(
+            {true,
+             [this, &fixture] {
+                 ++reads;
+                 return fixture.geometry.physicalPositionForLogicalPoint(fixture.displays,
+                                                                         position);
+             },
+             {},
+             [this] {
+                 ++reads;
+                 return position;
+             }});
+    }
+};
+
+void pickerWaitsForCaptureReveal() {
+    Fixture fixture(QSize(800, 600), false);
+    fixture.coordinator.setSelectionToolbarHidden(true);
+    fixture.enableColorPicker(ScreenshotColorPickerDisplayMode::AlwaysShow);
+    auto* picker = fixture.coordinator.colorPicker();
+    auto& startup = *fixture.displays.startup;
+    startup.phase = ScreenshotStartupContext::Phase::Preparing;
+    fixture.captureState.captureInProgress = true;
+    fixture.services->updateOverlayState();
+    fixture.resetCounters();
+    const QPointF invocation(181, 146);
+    startup.logicalPosition = invocation.toPoint();
+    startup.physicalPosition =
+        fixture.geometry.physicalPositionForLogicalPoint(fixture.displays, invocation);
+    fixture.captureState.captureInProgress = false;
+    fixture.services->updateOverlayState();
+    fixture.flushFrame();
+    require(picker->isHidden() && picker->workCounters().samples == 0,
+            "finishing capture before the initial smart selection must not open the picker");
+    startup.phase = ScreenshotStartupContext::Phase::Revealed;
+    fixture.services->refreshCursorPresentation();
+    fixture.flushFrame();
+    require(picker->isVisible() &&
+                picker->currentColorText() == sampledColor(fixture, invocation) &&
+                picker->workCounters().samples == 1,
+            "reveal must sample the invocation anchor once");
+}
+
+void hiddenCopyResamplesAfterDisabledTool() {
+    for (const bool flushBeforeSwitch : {false, true}) {
+        TestCursor cursor;
+        Fixture fixture(QSize(800, 600), false);
+        cursor.install(fixture);
+        fixture.interaction.confirmSelection();
+        fixture.coordinator.setSelectionToolbarHidden(true);
+        fixture.enableColorPicker(ScreenshotColorPickerDisplayMode::AlwaysHide);
+        auto* picker = fixture.coordinator.colorPicker();
+        const QString original = picker->currentColorText();
+        fixture.interaction.setCanvasTool(ScreenshotActiveTool::Brush);
+        fixture.services->updateOverlayState();
+        cursor.position = QPointF(182, 137);
+        fixture.requestMagnifier(cursor.position);
+        if (flushBeforeSwitch)
+            fixture.flushFrame();
+        require(!fixture.colorPickerController->copyColorToClipboard(
+                    fixture.services->colorPickerContext()),
+                "a disabled tool must reject Copy even with a cached sample");
+        fixture.interaction.setMoveTool(true, false);
+        fixture.services->updateOverlayState();
+        fixture.services->flushColorPickerPresentation();
+        require(picker->workCounters().samples == 0 && cursor.reads == 0,
+                "hidden re-entry must defer sampling until a command or pointer event");
+        const auto expected = sampledColor(fixture, cursor.position);
+        require(expected != original &&
+                    fixture.colorPickerController->copyColorToClipboard(
+                        fixture.services->colorPickerContext()) &&
+                    QApplication::clipboard()->text() == expected,
+                "Copy before the next pointer event must use the live pixel");
+        fixture.flushFrame();
+        const auto work = picker->workCounters();
+        require(cursor.reads == 1 && work.samples == 1 && work.previews == 0 && work.moves == 0 &&
+                    picker->isHidden(),
+                "a hidden Copy must sample once without moving or rendering the popup");
+    }
+}
+
+void returningFromRestrictedInputRefreshesGuidesAndPickerTogether() {
+    for (const bool scrolling : {false, true}) {
+        TestCursor cursor;
+        Fixture fixture(QSize(800, 600), false);
+        cursor.install(fixture);
+        fixture.coordinator.setSelectionToolbarHidden(true);
+        fixture.interaction.confirmSelection();
+        fixture.enableColorPicker(ScreenshotColorPickerDisplayMode::FollowGuideVisibility);
+        const QPointF previous(141, 120);
+        cursor.position = previous;
+        fixture.requestMagnifier(previous);
+        enableRedPointerGuides(fixture);
+        if (scrolling)
+            fixture.interaction.enterScrollingCapture();
+        else
+            fixture.interaction.setOcrTool();
+        fixture.services->updateOverlayState();
+        require(!fixture.services->toggleGuideLines(),
+                "a suspended guide shortcut must leave the session choice intact");
+        // The uncovered canvas still receives hover events until the pointer enters the
+        // recognition or scrolling window. The keyboard switches tools from inside that window.
+        fixture.requestPointer(QPointF(503, 176));
+        fixture.flushFrame();
+        cursor.reads = 0;
+#ifdef Q_OS_MACOS
+        // Native logical positions can be more precise than the rounded capture pixel.
+        cursor.position = QPointF(182.75, 137.75);
+#else
+        cursor.position = QPointF(182, 137);
+#endif
+        fixture.interaction.setMoveTool(true, false);
+        fixture.services->updateOverlayState();
+        fixture.flushFrame();
+        const auto* picker = fixture.coordinator.colorPicker();
+        const QImage guides = decorationImage(fixture);
+        require(cursor.reads == 1 && picker->isVisible() &&
+                    picker->currentColorText() == sampledColor(fixture, cursor.position) &&
+                    guides.pixelColor(20, 137) == Qt::red && guides.pixelColor(20, 120) != Qt::red,
+                "returning without a pointer event must restore both overlays from one reading");
+    }
+}
+
+void pickerRefreshesOnlyWhenItsEffectivePolicyChanges() {
+    TestCursor cursor;
+    Fixture fixture(QSize(800, 600), false);
+    cursor.install(fixture);
+    fixture.coordinator.setSelectionToolbarHidden(true);
+    fixture.interaction.confirmSelection();
+    fixture.enableColorPicker(ScreenshotColorPickerDisplayMode::FollowGuideVisibility);
+    auto* picker = fixture.coordinator.colorPicker();
+    fixture.interaction.setOcrTool();
+    fixture.services->updateOverlayState();
+    fixture.requestPointer(QPointF(503, 176));
+    cursor.position = QPointF(173, 139);
+    fixture.interaction.setMoveTool(true, false);
+    fixture.services->updateOverlayState();
+    require(cursor.reads == 0 && picker->isHidden(),
+            "a return with both overlays hidden can defer the cursor read");
+    enableRedPointerGuides(fixture);
+    require(cursor.reads == 1 &&
+                picker->currentColorText() == sampledColor(fixture, cursor.position) &&
+                decorationImage(fixture).pixelColor(20, 139) == Qt::red,
+            "a later guide toggle must not resurrect the pre-recognition position");
+
+    fixture.resetCounters();
+    for (const auto tool : {ScreenshotActiveTool::Brush, ScreenshotActiveTool::Arrow}) {
+        fixture.interaction.setCanvasTool(tool);
+        fixture.services->updateOverlayState();
+    }
+    fixture.preferences.selectionMaskColor = QColor(0, 0, 0, 64);
+    fixture.services->setUiPreferences(fixture.preferences);
+    require(cursor.reads == 1 && picker->workCounters().samples == 0 && picker->isVisible(),
+            "equivalent annotation policies and unrelated settings must reuse the preview");
+    fixture.preferences.colorPickerDisplayMode = ScreenshotColorPickerDisplayMode::AlwaysHide;
+    fixture.services->setUiPreferences(fixture.preferences);
+    require(picker->isHidden(), "a display-mode change must hide a stationary annotation preview");
+    fixture.preferences.colorPickerDisplayMode = ScreenshotColorPickerDisplayMode::AlwaysShow;
+    fixture.services->setUiPreferences(fixture.preferences);
+    require(picker->isVisible() && cursor.reads == 1,
+            "re-enabling the preview must reuse the last accepted position");
+
+    fixture.services->setColorPickerSuppressed(true);
+    fixture.requestPointer(QPointF(503, 176));
+    fixture.flushFrame();
+    cursor.position = QPointF(234, 157);
+    require(picker->isHidden() && !fixture.services->colorPickerContext().enabled(),
+            "a resize dialog must suppress the picker and pending samples");
+    fixture.services->setColorPickerSuppressed(false);
+    require(picker->isVisible() && cursor.reads == 2 &&
+                picker->currentColorText() == sampledColor(fixture, cursor.position),
+            "closing a modal must refresh from the cursor it owned");
+}
+
+void stationaryPickerTracksSelectionCoordinates() {
+    TestCursor cursor;
+    Fixture fixture(QSize(800, 600), false);
+    cursor.install(fixture);
+    fixture.coordinator.setSelectionToolbarHidden(true);
+    fixture.interaction.confirmSelection();
+    fixture.preferences.selectionDisplayUnit = ScreenshotSelectionDisplayUnit::PhysicalPixels;
+    fixture.enableColorPicker(ScreenshotColorPickerDisplayMode::AlwaysShow);
+    cursor.position = QPointF(200, 170);
+    fixture.requestMagnifier(cursor.position);
+    fixture.flushFrame();
+    auto* picker = fixture.coordinator.colorPicker();
+    const auto original = fixture.selection.pixelSelection();
+    const auto pixel =
+        fixture.geometry.physicalPositionForLogicalPoint(fixture.displays, cursor.position);
+    const auto readout = [](QPoint point) {
+        return QStringLiteral("X: %1 Y: %2").arg(point.x()).arg(point.y());
+    };
+    require(picker->isVisible() && picker->currentPositionText() == readout(pixel),
+            "the stationary picker must start at the global sample");
+    fixture.resetCounters();
+    cursor.reads = 0;
+    auto actions = pickerInputActions(fixture);
+    actions.currentLogicalCursorPosition = [&cursor] { return cursor.position.toPoint(); };
+    ScreenshotOverlayInputHandler input({fixture.captureState, fixture.interaction,
+                                         fixture.selection, fixture.intelligentSelection,
+                                         fixture.geometry, fixture.displays, std::move(actions)});
+    require(input.selectCurrentScreen(), "the screen shortcut must replace the selection");
+    fixture.services->flushColorPickerPresentation();
+    require(fixture.colorPickerController->toggleCoordinateMode(
+                fixture.services->colorPickerContext()) &&
+                picker->currentPositionText() == readout(pixel),
+            "toggling relative coordinates must use the new screen origin");
+    fixture.requestSelection(QRectF(original));
+    require(picker->currentPositionText() == readout(pixel - original.topLeft()),
+            "a stationary relative readout must follow a changed selection origin");
+    fixture.preferences.selectionDisplayUnit = ScreenshotSelectionDisplayUnit::LogicalPixels;
+    fixture.services->setUiPreferences(fixture.preferences);
+    const qreal scale = fixture.displays.displayAt(0).logicalToPhysicalScale;
+    const QPointF relative(pixel - original.topLeft());
+    require(picker->currentPositionText() == readout((relative / scale).toPoint()),
+            "a unit change must rescale the stationary relative readout");
+    require(fixture.colorPickerController->toggleCoordinateMode(
+                fixture.services->colorPickerContext()) &&
+                picker->currentPositionText() == readout((QPointF(pixel) / scale).toPoint()),
+            "returning to global coordinates must preserve the original sample");
+    const auto work = picker->workCounters();
+    require(cursor.reads == 0 && work.samples == 0 && work.previews == 0 && work.moves == 0,
+            "coordinate changes must not sample, rebuild or move the preview");
+}
+
+void stationaryPickerFollowsSelectionBounds() {
+    TestCursor cursor;
+    Fixture fixture(QSize(800, 600), false);
+    cursor.install(fixture);
+    fixture.coordinator.setSelectionToolbarHidden(true);
+    fixture.interaction.confirmSelection();
+    fixture.enableColorPicker(ScreenshotColorPickerDisplayMode::HideOutsideSelection);
+    cursor.position = QPointF(200, 170);
+    fixture.requestMagnifier(cursor.position);
+    fixture.flushFrame();
+    auto* picker = fixture.coordinator.colorPicker();
+    require(picker->isVisible(), "the pointer must start inside the selection");
+    fixture.resetCounters();
+    cursor.reads = 0;
+    const auto inside = fixture.baseSelection();
+    const auto outside = inside.translated(inside.width(), 0);
+    fixture.requestSelection(outside);
+    require(picker->isHidden() &&
+                fixture.colorPickerController->copyColorToClipboard(
+                    fixture.services->colorPickerContext()) &&
+                QApplication::clipboard()->text() == sampledColor(fixture, cursor.position),
+            "moving the selection away must hide the preview and keep the same sample for Copy");
+    fixture.requestSelection(inside);
+    require(picker->isVisible() && cursor.reads == 0 && picker->workCounters().samples == 0 &&
+                picker->workCounters().previews == 0,
+            "moving the selection back must reveal the same preview without sampling");
+    fixture.colorPickerController->hide();
+    fixture.requestSelection(outside);
+    fixture.requestSelection(inside);
+    require(picker->isHidden(), "selection changes must not reopen a dismissed picker");
+}
+
+void stationaryDragTracksPickerVisibility() {
+    using Mode = ScreenshotColorPickerDisplayMode;
+    TestCursor cursor;
+    Fixture fixture(QSize(800, 600), false);
+    cursor.install(fixture);
+    fixture.coordinator.setSelectionToolbarHidden(true);
+    fixture.enableColorPicker(Mode::AlwaysShow);
+    require(fixture.interaction.enterSelectionDrag(ScreenshotSelectionDragMode::BottomRight),
+            "the picker must own a constrained resize sample");
+    fixture.services->updateOverlayState();
+    const auto corner = fixture.selection.normalizedSelection().bottomRight();
+    fixture.services->requestSelectionDragColorPickerPresentation(corner + QPointF(30, 20));
+    fixture.flushFrame();
+    auto* picker = fixture.coordinator.colorPicker();
+    const auto& display = fixture.displays.displayAt(0);
+    const auto expected =
+        sampledColor(fixture, fixture.geometry.logicalPositionForCanvasPoint(display, corner));
+    require(picker->isVisible() && picker->currentColorText() == expected,
+            "the initial sample must be at the selection corner");
+    fixture.resetCounters();
+    cursor.reads = 0;
+    fixture.preferences.colorPickerDisplayMode = Mode::AlwaysHide;
+    fixture.services->setUiPreferences(fixture.preferences);
+    require(picker->isHidden() &&
+                fixture.colorPickerController->copyColorToClipboard(
+                    fixture.services->colorPickerContext()) &&
+                QApplication::clipboard()->text() == expected,
+            "hiding a stationary drag preview must immediately preserve Copy at the corner");
+    fixture.preferences.colorPickerDisplayMode = Mode::AlwaysShow;
+    fixture.services->setUiPreferences(fixture.preferences);
+    require(picker->isVisible() && picker->currentColorText() == expected,
+            "showing a stationary drag preview must reuse the same corner");
+    const auto work = picker->workCounters();
+    require(cursor.reads == 0 && work.samples == 0 && work.previews == 0 && work.moves == 0,
+            "visibility changes must reuse the constrained sample and its preview");
+
+    const auto resized = fixture.selection.normalizedSelection().adjusted(0, 0, 25, 15);
+    fixture.selection.setDraggedSelectionRect(resized, ScreenshotSelectionDragMode::BottomRight);
+    fixture.services->requestSelectionDragPresentation();
+    fixture.services->requestSelectionDragColorPickerPresentation(resized.bottomRight() +
+                                                                  QPointF(30, 20));
+    fixture.preferences.colorPickerDisplayMode = Mode::FollowGuideVisibility;
+    fixture.services->setUiPreferences(fixture.preferences);
+    const auto latest = sampledColor(
+        fixture, fixture.geometry.logicalPositionForCanvasPoint(display, resized.bottomRight()));
+    require(picker->isHidden() && picker->currentColorText() == latest &&
+                picker->workCounters().samples == 1 && picker->workCounters().previews == 0,
+            "hiding with a pending drag must sample just the latest constrained pixel");
+    fixture.services->setGuideLinesVisible(true);
+    fixture.flushFrame();
+    require(picker->isVisible() && picker->currentColorText() == latest &&
+                picker->workCounters().samples == 1 && picker->workCounters().previews == 1,
+            "enabling guides must reveal the latest drag sample exactly once");
+}
+
+void applyingPresetKeepsCanvasStrokeAndPickerTogether() {
+    ScreenshotOverlayEventAdapter events;
+    Fixture fixture(QSize(800, 600), false, true,
+                    selection_presentation_test::FrameBackend::Automatic, &events);
+    fixture.displays.startup->resumeLiveInput();
+    fixture.interaction.confirmSelection();
+    fixture.captureState.sessionState = ScreenshotSessionState::Editing;
+    fixture.interaction.setCanvasTool(ScreenshotActiveTool::Brush);
+    fixture.coordinator.setCanvasInteractionEnabled(fixture.displays, true);
+    fixture.coordinator.setCanvasTool(fixture.displays, SnowCanvasTool::FreeDraw);
+    fixture.enableColorPicker(ScreenshotColorPickerDisplayMode::FollowGuideVisibility);
+    fixture.enableGuides();
+    auto actions = pickerInputActions(fixture);
+    ScreenshotSelectionEditUiActions ui;
+    ui.updateOverlayState = actions.updateOverlayState;
+    ui.showToolbar = actions.showToolbar;
+    ScreenshotSelectionEditWorkflow workflow(
+        {fixture.overlay, fixture.captureState, fixture.displays, fixture.geometry,
+         fixture.interaction, fixture.selection, std::move(ui)});
+    ScreenshotOverlayInputHandler input({fixture.captureState, fixture.interaction,
+                                         fixture.selection, fixture.intelligentSelection,
+                                         fixture.geometry, fixture.displays, std::move(actions)});
+    events.setEventTargets(
+        input, [] {},
+        [&](auto* overlay, const auto& position) {
+            fixture.services->updateCanvasPointerPresentation(overlay, position);
+        });
+
+    ScreenshotSelectionParams saved;
+    saved.selection = QRect(80, 80, 420, 360);
+    workflow.applySelectionParamsFromToolbar(saved);
+    require(fixture.interaction.editing() &&
+                fixture.interaction.activeTool() == ScreenshotActiveTool::Brush &&
+                fixture.selection.pixelSelection() == saved.selection,
+            "a preset must change the selection without switching away from the editor");
+
+    auto* canvas = fixture.overlay.canvas();
+    const auto send = [&](QEvent::Type type, const QPointF& point, Qt::MouseButton button,
+                          Qt::MouseButtons buttons) {
+        QMouseEvent event(type, point, canvas->mapToGlobal(point), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(canvas, &event);
+    };
+    const QPointF from(177, 157);
+    const QPointF to(212, 177);
+    send(QEvent::MouseMove, from, Qt::NoButton, Qt::NoButton);
+    send(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+    fixture.flushFrame();
+    fixture.resetCounters();
+    send(QEvent::MouseMove, QPointF(189, 167), Qt::NoButton, Qt::LeftButton);
+    send(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+    fixture.flushFrame();
+    const auto* picker = fixture.coordinator.colorPicker();
+    require(!fixture.interaction.dragging() &&
+                fixture.selection.pixelSelection() == saved.selection && picker->isVisible() &&
+                picker->currentColorText() == sampledColor(fixture, to) &&
+                picker->workCounters().samples == 1,
+            "a grabbed stroke must sample its latest pixel once per frame without moving the "
+            "selection");
+    send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+    events.clearEventTargets();
+}
+
+void guideVisibilityResetsAtEachCaptureSession() {
+    Fixture fixture(QSize(800, 600), false);
+    const auto* renderer = fixture.overlay.screenshotRendererForTesting();
+    require(!renderer->guideLinesVisible() && fixture.services->toggleGuideLines() &&
+                renderer->guideLinesVisible(),
+            "guides start hidden and toggle immediately");
+    ++fixture.captureState.sessionId;
+    fixture.services->updateOverlayState();
+    require(!renderer->guideLinesVisible(), "a new capture must discard the previous toggle");
+    fixture.preferences.showGuidesByDefault = true;
+    fixture.services->setUiPreferences(fixture.preferences);
+    fixture.flushFrame();
+    require(!renderer->guideLinesVisible(), "changing the default must leave the session alone");
+    ++fixture.captureState.sessionId;
+    fixture.services->updateOverlayState();
+    require(renderer->guideLinesVisible(), "the next capture must use the updated default");
+}
+
+void restrictedToolsPreserveSessionGuides() {
+    using Mode = ScreenshotColorPickerDisplayMode;
+    for (const auto mode : {Mode::HideOutsideSelection, Mode::FollowGuideVisibility,
+                            Mode::AlwaysShow, Mode::AlwaysHide}) {
+        Fixture fixture(QSize(800, 600), false);
+        fixture.coordinator.setSelectionToolbarHidden(true);
+        fixture.displays.startup->resumeLiveInput();
+        fixture.physicalCursor = snow_shot::platform::PhysicalCursor(
+            {true, [] { return QPoint(30, 30); }, {}, [] { return QPointF(30, 30); }});
+        fixture.preferences.cursorGuideLineColor = Qt::red;
+        fixture.preferences.adaptiveGuideColors = false;
+        fixture.preferences.selectionCenterGuideLineColor = Qt::transparent;
+        fixture.preferences.monitorCenterGuideLineColor = Qt::transparent;
+        fixture.preferences.selectionGridGuideLineColor = Qt::magenta;
+        fixture.preferences.showGuidesByDefault = true;
+        fixture.services->setUiPreferences(fixture.preferences);
+        ++fixture.captureState.sessionId;
+        fixture.services->updateOverlayState();
+        fixture.interaction.confirmSelection();
+        fixture.enableColorPicker(mode);
+        auto* picker = fixture.coordinator.colorPicker();
+        const auto* renderer = fixture.overlay.screenshotRendererForTesting();
+        auto actions = pickerInputActions(fixture);
+        actions.showToolbar = [] {};
+        actions.activateTool = [&](ScreenshotActiveTool tool, ScreenshotToolActivationReason) {
+            if (tool == ScreenshotActiveTool::Move)
+                fixture.interaction.setMoveTool(true, false);
+            else
+                fixture.interaction.setCanvasTool(tool);
+            fixture.services->updateOverlayState();
+            return true;
+        };
+        actions.updateGuideLinesForOverlay = [&](ScreenshotOverlayWindow* overlay,
+                                                 const QPointF& position) {
+            fixture.services->updatePointerPresentation(overlay, position);
+        };
+        ScreenshotOverlayInputHandler input(
+            {fixture.captureState, fixture.interaction, fixture.selection,
+             fixture.intelligentSelection, fixture.geometry, fixture.displays, std::move(actions)});
+        const auto cursorGuideAt = [&](const QPointF& position) {
+            const auto cursor = fixture.geometry.logicalPositionForCanvasPoint(
+                fixture.displays.displayAt(0), position);
+            // The vertical grid line shares the dragged right edge.
+            return decorationImage(fixture).pixelColor(20, qFloor(cursor.y())) == Qt::red;
+        };
+        for (const bool visible : {true, false}) {
+            fixture.services->setGuideLinesVisible(visible);
+            const bool showPicker =
+                mode == Mode::AlwaysShow || (mode != Mode::AlwaysHide && visible);
+            require(renderer->guideLinesVisible() == visible && picker->isVisible() == showPicker,
+                    "Move must respect the initial guide preference and session changes");
+            for (const auto tool :
+                 {ScreenshotActiveTool::Ocr, ScreenshotActiveTool::TextTranslation,
+                  ScreenshotActiveTool::Table, ScreenshotActiveTool::Document,
+                  ScreenshotActiveTool::Qr, ScreenshotActiveTool::Latex,
+                  ScreenshotActiveTool::Markdown, ScreenshotActiveTool::Html}) {
+                fixture.requestMagnifier(QPointF(270, 170));
+                fixture.interaction.setCanvasTool(tool);
+                fixture.services->updateOverlayState();
+                require(!renderer->guideLinesVisible() && !picker->isVisible(),
+                        "recognition must clear the grid, cursor guides and pending picker");
+                const QRectF bounds = fixture.selection.normalizedSelection();
+                const QPointF start(bounds.right(), bounds.center().y());
+                const QPointF end = start + QPointF(10, 5);
+                require(input.beginSelectionResizeAtCanvasPosition(start),
+                        "recognition border resizing must allow temporary Move");
+                if (visible)
+                    require(cursorGuideAt(start),
+                            "the resize press must own the guide as soon as Move takes over");
+                input.updateSelectionResizeAtCanvasPosition(end);
+                fixture.flushFrame();
+                const bool dragPicker = showPicker || mode == Mode::HideOutsideSelection;
+                require(renderer->guideLinesVisible() == visible &&
+                            picker->isVisible() == dragPicker,
+                        "the recognition border drag must restore the normal Move rules");
+                if (visible)
+                    require(cursorGuideAt(end),
+                            "the cursor guide must track drags owned by the recognition window");
+                input.finishSelectionResizeAtCanvasPosition(end);
+                fixture.flushFrame();
+                require(fixture.interaction.activeTool() == tool &&
+                            !renderer->guideLinesVisible() && !picker->isVisible(),
+                        "resuming recognition hides both overlays again");
+            }
+            fixture.interaction.setCanvasTool(ScreenshotActiveTool::Brush);
+            fixture.services->updateOverlayState();
+            require(renderer->guideLinesVisible() == visible &&
+                        picker->isVisible() == (visible && showPicker),
+                    "leaving recognition restores the session choice for drawing");
+            fixture.interaction.setMoveTool(true, false);
+            fixture.services->updateOverlayState();
+            fixture.interaction.enterScrollingCapture();
+            fixture.services->updateOverlayState();
+            require(!renderer->guideLinesVisible() && !picker->isVisible(),
+                    "scrolling must hide guides and the picker despite sharing the Move tool");
+            fixture.interaction.setMoveTool(true, false);
+            fixture.services->updateOverlayState();
+            require(renderer->guideLinesVisible() == visible && picker->isVisible() == showPicker,
+                    "leaving scrolling must restore the same session choice");
+        }
+    }
+}
+
+void runPickerPolicyTests() {
+    stationaryPickerTracksSelectionCoordinates();
+    stationaryPickerFollowsSelectionBounds();
+    stationaryDragTracksPickerVisibility();
+    pickerFollowsGuidesWithoutPointerMovement();
+    pickerWaitsForCaptureReveal();
+    hiddenCopyResamplesAfterDisabledTool();
+    pickerRefreshesOnlyWhenItsEffectivePolicyChanges();
+    returningFromRestrictedInputRefreshesGuidesAndPickerTogether();
+    applyingPresetKeepsCanvasStrokeAndPickerTogether();
+    guideVisibilityResetsAtEachCaptureSession();
 }
 
 void externalSelectionInitializationCommitsTheCompleteHiddenStateOnce() {
@@ -2184,7 +2795,10 @@ void selectionDragsKeepTheColorPickerOpaque() {
                 fixture.services->updateOverlayState();
                 const auto context = fixture.services->colorPickerContext();
                 const QPointF pointer = fixture.baseSelection().center();
-                fixture.colorPickerController->updateForOverlay(&fixture.overlay, pointer, context);
+                const QPointF local = fixture.geometry.logicalPositionForCanvasPoint(
+                                          fixture.displays.displayAt(0), pointer) -
+                                      fixture.overlay.captureGeometry().topLeft();
+                fixture.colorPickerController->updateForOverlay(&fixture.overlay, local, context);
                 requirePickerPresentation();
                 fixture.colorPickerController->updateForSelectionDrag(pointer, context);
                 requirePickerPresentation();
@@ -2193,8 +2807,7 @@ void selectionDragsKeepTheColorPickerOpaque() {
                         "selection drags must preserve color sampling in every display mode");
                 fixture.interaction.finishDrag();
                 fixture.colorPickerController->updateForOverlay(
-                    &fixture.overlay, fixture.baseSelection().center(),
-                    fixture.services->colorPickerContext());
+                    &fixture.overlay, local, fixture.services->colorPickerContext());
                 requirePickerPresentation();
             }
         }
@@ -2355,19 +2968,22 @@ void queuedPickerSamplesTheLatestPointBeforeClipboardCommands() {
 }
 
 void explicitCursorSamplingCannotBeOverwrittenByQueuedHover() {
+    TestCursor cursor;
     Fixture fixture(QSize(1200, 800), false);
+    cursor.install(fixture);
     fixture.enableColorPicker(ScreenshotColorPickerDisplayMode::AlwaysHide);
+    enableRedPointerGuides(fixture);
     fixture.requestMagnifier(QPointF(800, 500));
-    fixture.services->discardColorPickerPresentation();
-    const QPointF keyboardPoint(820, 510);
-    fixture.colorPickerController->updateForOverlay(&fixture.overlay, keyboardPoint,
-                                                    fixture.services->colorPickerContext());
+    cursor.position = QPointF(820, 510);
+    fixture.services->refreshCursorPresentation(
+        fixture.geometry.physicalPositionForLogicalPoint(fixture.displays, cursor.position));
     auto* picker = fixture.coordinator.colorPicker();
     const QString color = picker->currentColorText();
     fixture.flushFrame();
     require(picker->workCounters().samples == 1 && picker->currentColorText() == color &&
-                color == sampledColor(fixture, keyboardPoint),
-            "an immediate cursor update must discard the older queued hover sample");
+                color == sampledColor(fixture, cursor.position) &&
+                decorationImage(fixture).pixelColor(20, 510) == Qt::red,
+            "a keyboard move must supersede queued hover for both picker and guides");
 }
 
 void pickerWorkIsDiscardedAtCaptureAndDisabledToolBoundaries() {
@@ -2396,10 +3012,9 @@ void pickerWorkIsDiscardedAtCaptureAndDisabledToolBoundaries() {
         fixture.services->flushColorPickerPresentation();
         require(fixture.coordinator.colorPicker()->workCounters().samples == 0,
                 "session, suppression, disabled tools and owner geometry must discard old input");
-        if (boundary == 1)
-            require(!fixture.colorPickerController->copyColorToClipboard(
-                        fixture.services->colorPickerContext()),
-                    "suppressed presentation must not copy a stale cached sample");
+        require(!fixture.colorPickerController->copyColorToClipboard(
+                    fixture.services->colorPickerContext()),
+                "a retired session, tool or owner must not expose its previous sample to Copy");
         fixture.flushFrame();
         require(fixture.coordinator.colorPicker()->workCounters().samples == 0,
                 "a later frame must not revive discarded picker work");
@@ -2635,6 +3250,9 @@ int main(int argc, char* argv[]) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--picker-drag-only"))) {
+        runPickerPolicyTests();
+        restrictedToolsPreserveSessionGuides();
+        canvasEyedropperOwnsSamplingUntilItEnds();
         selectionDragsKeepTheColorPickerOpaque();
         return 0;
     }
@@ -2676,6 +3294,9 @@ int main(int argc, char* argv[]) {
     anEpochChangeReleasesShapedSelectionSnapshots();
     resetReleasesPendingAndCommittedShapedSelections();
     resetRetainsTheIdleSchedulerAndAllowsTheNextCapture();
+    runPickerPolicyTests();
+    restrictedToolsPreserveSessionGuides();
+    canvasEyedropperOwnsSamplingUntilItEnds();
     resetDiscardsQueuedPickerInputUntilTheNextCapture();
     semanticNotificationCanResetPresentationAndStartTheNextCapture();
     theFrameSchedulerRetainsItsBackendWithoutIdleWakeupsAndStopsAtEpochExit();

@@ -717,8 +717,8 @@ constexpr SchemaAllowedValues kSchemaAllowed38 = {kSchemaStrings106, std::size(k
 constexpr ConfigurationIntegerRange kSchemaRange13{0, 72, 1};
 constexpr SchemaString kSchemaStrings107[] = {u"physical_pixels", u"logical_pixels"};
 constexpr SchemaAllowedValues kSchemaAllowed39 = {kSchemaStrings107, std::size(kSchemaStrings107)};
-constexpr SchemaString kSchemaStrings108[] = {u"hide_outside_selection", u"always_show",
-                                              u"always_hide"};
+constexpr SchemaString kSchemaStrings108[] = {u"hide_outside_selection", u"follow_guide_visibility",
+                                              u"always_show", u"always_hide"};
 constexpr SchemaAllowedValues kSchemaAllowed40 = {kSchemaStrings108, std::size(kSchemaStrings108)};
 constexpr SchemaString kSchemaStrings109[] = {u"global", u"relative"};
 constexpr SchemaAllowedValues kSchemaAllowed41 = {kSchemaStrings109, std::size(kSchemaStrings109)};

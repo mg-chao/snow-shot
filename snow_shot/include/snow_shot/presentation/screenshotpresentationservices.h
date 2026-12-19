@@ -22,6 +22,9 @@
 struct ScreenshotCaptureState;
 struct CapturedDisplayModel;
 struct ScreenshotColorPickerContext;
+struct ScreenshotColorPickerSamplePoint;
+struct ScreenshotPointerPolicy;
+class ScreenshotColorPickerController;
 class QScreen;
 class ScreenshotDisplaySession;
 class ScreenshotGeometryMapper;
@@ -38,6 +41,7 @@ struct ScreenshotPresentationServicesContext {
     ScreenshotCaptureState& captureState;
     ScreenshotOverlayCoordinator& overlayCoordinator;
     ScreenshotToolbarPresenter& toolbarPresenter;
+    ScreenshotColorPickerController& colorPicker;
     const ScreenshotGeometryMapper& geometry;
     ScreenshotDisplaySession& displaySession;
     ScreenshotInteractionState& interaction;
@@ -47,10 +51,8 @@ struct ScreenshotPresentationServicesContext {
     std::function<void()> stateChanged = [] {};
     // Optional monotonic clock for deterministic frame scheduling tests.
     std::function<qint64()> monotonicNanoseconds = {};
-    std::function<void(ScreenshotOverlayWindow*, const QPointF&)> presentColorPicker = {};
     ScreenshotPresentationFrameScheduler::Backend frameSchedulerBackend =
         ScreenshotPresentationFrameScheduler::Backend::Automatic;
-    std::function<void(const QPointF&)> presentSelectionDragColorPicker = {};
     std::function<void()> sampleExternalDrag = {};
     std::function<std::optional<QRect>()> activeScrollingViewport = {};
 };
@@ -71,6 +73,9 @@ class ScreenshotPresentationServices final {
     void setSelectionToolbarHovered(bool hovered);
     void setUiPreferences(const ScreenshotUiPreferences& preferences);
     void setGuideLinesVisible(bool visible);
+    [[nodiscard]] bool toggleGuideLines();
+    void setColorPickerSuppressed(bool suppressed);
+    void setCanvasColorSamplingActive(bool active);
     void setQuickSelectionDisabledTools(const QSet<SnowCanvasTool>& tools);
     void reloadConfiguredShortcuts();
 
@@ -83,11 +88,15 @@ class ScreenshotPresentationServices final {
     void requestExternalDragFrame(QScreen* screen);
     // Wheel edits retain every model delta; only their presentation is coalesced.
     void requestSelectionEffectPresentation();
+    // The canvas also forwards grabbed mouse and pen strokes that bypass hover handling.
+    void updateCanvasPointerPresentation(ScreenshotOverlayWindow* overlay,
+                                         const QPointF& localPosition);
     void updatePointerPresentation(ScreenshotOverlayWindow* overlay, const QPointF& localPosition);
     void requestColorPickerPresentation(ScreenshotOverlayWindow* overlay,
                                         const QPointF& localPosition);
     void requestSelectionDragColorPickerPresentation(const QPointF& canvasPosition);
     void flushColorPickerPresentation();
+    void refreshCursorPresentation(std::optional<QPoint> physicalPosition = std::nullopt);
     void discardColorPickerPresentation();
     void flushPendingFrame();
     void updateOverlayCursors() const;
@@ -105,6 +114,12 @@ class ScreenshotPresentationServices final {
     [[nodiscard]] qint64 nowNanoseconds() const;
     void presentOverlayState(const QRectF& selection, bool semanticChanged, bool geometryChanged);
     void presentSelectionGridGuide() const;
+    [[nodiscard]] bool pointerSessionCurrent() const;
+    [[nodiscard]] bool pointerInputSuspended() const;
+    [[nodiscard]] ScreenshotPointerPolicy pointerPolicy(bool hasSelection) const;
+    void applyPointerPolicy(bool coordinatesChanged);
+    ScreenshotColorPickerSamplePoint
+    resolveCurrentPointer(std::optional<QPoint> physicalPosition = std::nullopt);
     void presentGuideLines(ScreenshotOverlayWindow* owner, const CapturedDisplayModel* display,
                            const QPointF& localPosition, bool anchored) const;
     [[nodiscard]] ScreenshotToolbarPresentationState toolbarPresentationState() const;
@@ -115,7 +130,9 @@ class ScreenshotPresentationServices final {
     std::unique_ptr<State> m_state;
     ScreenshotSmartSelectionTransition m_smartSelectionTransition;
     ScreenshotUiPreferences m_uiPreferences;
-    bool m_guideLinesVisible = false;
+    bool m_guidesRequested = false;
+    bool m_pickerSuppressed = false;
+    bool m_canvasColorSamplingActive = false;
     std::optional<snow_shot::shortcuts::ShortcutBindingMap> m_configuredShortcuts;
     bool m_selectionToolbarHovered = false;
     bool m_selectionMovementActive = false;

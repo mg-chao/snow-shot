@@ -32,6 +32,21 @@ bool recognitionTool(ScreenshotActiveTool tool) {
     return isScreenshotRecognitionTool(tool);
 }
 
+// Recognition windows grab the mouse during a resize, bypassing overlay pointer events.
+std::pair<ScreenshotOverlayWindow*, QPointF>
+updateResizePointer(const ScreenshotOverlayInputHandlerContext& context,
+                    const QPointF& canvasPosition) {
+    const auto* display =
+        context.geometry.displayForCanvasPoint(context.displaySession, canvasPosition);
+    auto* overlay = display ? context.displaySession.overlayForDisplay(display) : nullptr;
+    if (!overlay)
+        return {};
+    const QPointF local = context.geometry.logicalPositionForCanvasPoint(*display, canvasPosition) -
+                          display->logicalRect.topLeft();
+    context.actions.updateGuideLinesForOverlay(overlay, local);
+    return {overlay, local};
+}
+
 } // namespace
 
 ScreenshotOverlayInputHandler::ScreenshotOverlayInputHandler(
@@ -244,10 +259,6 @@ bool ScreenshotOverlayInputHandler::beginSelectionResizeAtCanvasPosition(
         return false;
     }
 
-    const CapturedDisplayModel* display =
-        m_context.geometry.displayForCanvasPoint(m_context.displaySession, canvasPosition);
-    ScreenshotOverlayWindow* overlay =
-        display != nullptr ? m_context.displaySession.overlayForDisplay(display) : nullptr;
     if (m_toolBeforeSelectionResize.has_value()) {
         if (!m_context.actions.activateTool(ScreenshotActiveTool::Move,
                                             ScreenshotToolActivationReason::SelectionResize)) {
@@ -257,6 +268,7 @@ bool ScreenshotOverlayInputHandler::beginSelectionResizeAtCanvasPosition(
     } else {
         m_context.interaction.setMoveTool(m_context.selection.hasPixelSelection(), false);
     }
+    auto* overlay = updateResizePointer(m_context, canvasPosition).first;
     beginSelectionDrag(overlay, canvasPosition, dragMode);
     if (!m_context.interaction.dragging()) {
         restoreToolAfterSelectionResize();
@@ -267,6 +279,7 @@ bool ScreenshotOverlayInputHandler::beginSelectionResizeAtCanvasPosition(
 void ScreenshotOverlayInputHandler::updateSelectionResizeAtCanvasPosition(
     const QPointF& canvasPosition) {
     if (m_context.interaction.dragging()) {
+        updateResizePointer(m_context, canvasPosition);
         updateSelectionDrag(canvasPosition);
     }
 }
@@ -276,11 +289,8 @@ void ScreenshotOverlayInputHandler::finishSelectionResizeAtCanvasPosition(
     if (!m_context.interaction.dragging()) {
         return;
     }
-    const CapturedDisplayModel* display =
-        m_context.geometry.displayForCanvasPoint(m_context.displaySession, canvasPosition);
-    ScreenshotOverlayWindow* overlay =
-        display != nullptr ? m_context.displaySession.overlayForDisplay(display) : nullptr;
-    finishSelectionDrag(overlay, {}, canvasPosition);
+    const auto [overlay, local] = updateResizePointer(m_context, canvasPosition);
+    finishSelectionDrag(overlay, local, canvasPosition);
 }
 
 bool ScreenshotOverlayInputHandler::acceptInput(bool genuine) {

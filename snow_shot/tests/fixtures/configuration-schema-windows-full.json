@@ -4698,6 +4698,7 @@
     {
       "allowedStringValues": [
         "hide_outside_selection",
+        "follow_guide_visibility",
         "always_show",
         "always_hide"
       ],

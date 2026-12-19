@@ -3337,6 +3337,10 @@
             <translation>Активное окно и текущий дисплей</translation>
         </message>
         <message>
+            <source>Follow guide visibility</source>
+            <translation>Показывать вместе с направляющими</translation>
+        </message>
+        <message>
             <source>Follow mouse movement</source>
             <translation>Следовать за движением мыши</translation>
         </message>

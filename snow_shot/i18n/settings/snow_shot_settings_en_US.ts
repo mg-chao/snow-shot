@@ -3337,6 +3337,10 @@
             <translation>Focused window and current display</translation>
         </message>
         <message>
+            <source>Follow guide visibility</source>
+            <translation>Follow guide visibility</translation>
+        </message>
+        <message>
             <source>Follow mouse movement</source>
             <translation>Follow mouse movement</translation>
         </message>

@@ -323,7 +323,8 @@ struct ScreenshotOverlayShortcutController::Impl {
                     return inputHandler.canActivateSelectionAspectRatioSnapShortcut();
                 }
                 if (actionId == QStringLiteral("toggle_guides")) {
-                    return !interaction.inactive() && !inputHandler.selectionPointerActive() &&
+                    return interaction.guidesAvailable() &&
+                           !inputHandler.selectionPointerActive() &&
                            actions.localShortcutInputAllowed();
                 }
                 if (inputHandler.externalDragActive() &&

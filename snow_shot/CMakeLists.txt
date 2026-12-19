@@ -1932,6 +1932,7 @@ set(PROJECT_HEADERS
     include/snow_shot/presentation/screenshotrecognitionsessioncontroller.h
     include/snow_shot/presentation/screenshotpinnededitcontroller.h
     include/snow_shot/presentation/screenshotpinnedwindow.h
+    include/snow_shot/presentation/screenshotpointerpolicy.h
     include/snow_shot/presentation/screenshotpresentationservices.h
     include/snow_shot/presentation/screenshotshortcuthints.h
     include/snow_shot/presentation/screenshotsmartselectiontransition.h
@@ -2749,6 +2750,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     add_test(NAME snow-shot-selection-aspect-ratio-settings-tests
         COMMAND snow-shot-application-storage-tests --selection-aspect-ratio-only)
     set_tests_properties(snow-shot-selection-aspect-ratio-settings-tests PROPERTIES LABELS "unit"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    add_test(NAME snow-shot-color-picker-display-mode-storage-tests
+        COMMAND snow-shot-application-storage-tests --color-picker-display-mode-only)
+    set_tests_properties(snow-shot-color-picker-display-mode-storage-tests PROPERTIES LABELS "unit"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-selection-transition-animation-storage-tests
         COMMAND snow-shot-application-storage-tests --selection-transition-animation-only)
@@ -10634,7 +10639,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     snow_shot_import_offscreen_platform(snow-shot-cloud-settings-sync-tests)
     add_test(NAME snow-shot-cloud-settings-sync-tests
         COMMAND snow-shot-cloud-settings-sync-tests -platform offscreen)
-    set_tests_properties(snow-shot-cloud-settings-sync-tests PROPERTIES LABELS unit TIMEOUT 45
+    add_test(NAME snow-shot-color-picker-display-mode-sync-tests
+        COMMAND snow-shot-cloud-settings-sync-tests --color-picker-display-mode-only -platform offscreen)
+    set_tests_properties(snow-shot-cloud-settings-sync-tests snow-shot-color-picker-display-mode-sync-tests
+        PROPERTIES LABELS unit TIMEOUT 45
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     if(WIN32)
         add_test(NAME snow-shot-cloud-settings-sync-explorer-upgrade-tests

@@ -194,7 +194,7 @@ void selectionEffectsPersistAcrossRestarts() {
     ScreenshotGeometryMapper geometry;
     geometry.rebuild(displays);
     ScreenshotInteractionState interaction;
-    interaction.applySelectionParams();
+    interaction.confirmSelection();
     ScreenshotSelectionModel selection;
     selection.setSelectionRect(QRectF(20, 30, 640, 360));
     ScreenshotApplySelectionCallback applyResize;
@@ -378,7 +378,7 @@ void selectionAspectRatioWorkflowPersistsOnlyUserPreferences() {
     ScreenshotGeometryMapper geometry;
     geometry.rebuild(displays);
     ScreenshotInteractionState interaction;
-    interaction.applySelectionParams();
+    interaction.confirmSelection();
     ScreenshotSelectionModel selection;
     selection.setSelectionRect(QRectF(20, 30, 640, 360));
     int overlayUpdates = 0;
@@ -527,7 +527,7 @@ void selectionAspectRatioWorkflowPersistsOnlyUserPreferences() {
     require(selection.normalizedSelection() == QRectF(replacement.selection) &&
                 !selection.aspectRatioLocked(),
             "inactive aspect controls must not modify a retained selection");
-    interaction.applySelectionParams();
+    interaction.confirmSelection();
     const ScreenshotRegionGeometry compound(
         QRegion(QRect(20, 30, 100, 80)).united(QRect(200, 30, 100, 80)));
     selection.setSelectionRegion(compound);

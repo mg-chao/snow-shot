@@ -982,6 +982,39 @@ void defaultsAndTypedRoundTrip() {
         "typed values did not normalize and round-trip");
 }
 
+void colorPickerDisplayModesRoundTrip() {
+    QTemporaryDir temporary;
+    require(temporary.isValid(), "picker settings require isolated storage");
+    const QString key = QStringLiteral("screenshot_ui/color_picker_display_mode");
+    const QString group = QStringLiteral("screenshot_ui");
+    const QString field = QStringLiteral("color_picker_display_mode");
+    require(storage::ConfigurationSchema::defaultValue(key) ==
+                QStringLiteral("hide_outside_selection"),
+            "fresh profiles must retain the original selection-based default");
+    for (const auto& mode :
+         {QStringLiteral("hide_outside_selection"), QStringLiteral("always_show"),
+          QStringLiteral("always_hide"), QStringLiteral("follow_guide_visibility")}) {
+        const auto path = temporary.filePath(mode + QStringLiteral(".json"));
+        auto root = storage::ConfigurationSchema::completeDefaultDocument();
+        auto ui = root.value(group).toObject();
+        ui.insert(field, mode);
+        root.insert(group, ui);
+        writeBytes(path, QJsonDocument(root).toJson());
+        storage::ConfigurationStore store(path, true, true, 60000);
+        require(store.value(key) == mode && !store.isDirty(),
+                "loading a valid picker choice must preserve it without rewriting the profile");
+        const auto archive = path + QStringLiteral(".zip");
+        require(storage::ConfigurationArchive::write(archive, {{key, mode}},
+                                                     storage::ConfigurationSchema::currentVersion())
+                    .isEmpty(),
+                "write a picker configuration archive");
+        const auto imported = storage::ConfigurationArchive::read(archive);
+        require(imported.isValid() && imported.values.value(key) == mode &&
+                    imported.explicitlyImported.contains(key),
+                "archives must preserve each picker choice");
+    }
+}
+
 void selectionTransitionAnimationMigratesAndPersists() {
     QTemporaryDir temporary;
     require(temporary.isValid(), "selection animation requires isolated storage");
@@ -5282,6 +5315,10 @@ int main(int argc, char** argv) {
         distributionStoragePaths();
         return 0;
     }
+    if (application.arguments().contains(QStringLiteral("--color-picker-display-mode-only"))) {
+        colorPickerDisplayModesRoundTrip();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--selection-transition-animation-only"))) {
         defaultsAndTypedRoundTrip();
         selectionTransitionAnimationMigratesAndPersists();
@@ -5423,6 +5460,7 @@ int main(int argc, char** argv) {
     legacyUpdateSettingsMigrateOnce();
     markerResolutionAndStatus();
     defaultsAndTypedRoundTrip();
+    colorPickerDisplayModesRoundTrip();
     selectionTransitionAnimationMigratesAndPersists();
     autoSaveAfterExecutionSettingsMigrateAndPersist();
     selectionAspectRatioSettingsValidateAndPreserveLegacyLock();
