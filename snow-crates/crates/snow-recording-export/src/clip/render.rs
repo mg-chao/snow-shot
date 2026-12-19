@@ -777,14 +777,19 @@ impl ClipExportPlan {
         encoder: &mut StreamingEncoder,
     ) -> Result<VideoReader> {
         let (_, hardware) = encoder.opened_video_encoder();
-        let workers = crate::frame_converter::offline_conversion_threads(config, cores, hardware);
+        let workers = crate::frame_converter::offline_conversion_threads(
+            config,
+            self.source.canvas(),
+            cores,
+            hardware,
+        );
         if workers.from_rgba > 1 {
             encoder.configure_conversion_threads(workers.from_rgba)?;
         }
         VideoReader::open_with_decoder(
             self.source.as_ref().clone(),
-            workers.to_rgba,
-            |source, codec| offline_decoder_settings(codec, source.canvas()),
+            workers.source_scaler,
+            |source, codec| offline_decoder_settings(codec, source.canvas(), workers.source_scaler),
         )
     }
 
@@ -867,15 +872,25 @@ fn encode_sdr_yuv_frame(
     encoder.push_prepared_video_frame_ref_at_pts(pts, output)
 }
 
-fn offline_decoder_settings(codec: ffmpeg::codec::Id, (width, height): (u32, u32)) -> (bool, u8) {
+fn offline_decoder_settings(
+    codec: ffmpeg::codec::Id,
+    (width, height): (u32, u32),
+    source_workers: u8,
+) -> (bool, u8) {
     let pixels = u64::from(width) * u64::from(height);
     // CPU export must read back hardware-decoded pictures. Use the actual
     // input codec and keep the source layouts where software decode won.
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        match codec {
-            ffmpeg::codec::Id::H264 if pixels <= 4096 * 2160 => return (false, 2),
-            ffmpeg::codec::Id::HEVC if pixels <= 1920 * 1080 => return (false, 2),
-            _ => {}
+    let software = match codec {
+        ffmpeg::codec::Id::H264 => pixels <= 4096 * 2160,
+        ffmpeg::codec::Id::HEVC => pixels <= 1920 * 1080,
+        _ => false,
+    };
+    if software {
+        if cfg!(windows) && source_workers > 1 {
+            return (false, source_workers);
+        }
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            return (false, 2);
         }
     }
     (true, 2)
@@ -1012,6 +1027,26 @@ mod tests {
     use ffmpeg_next::codec::Id;
 
     #[test]
+    #[cfg(windows)]
+    fn parallel_mp4_export_uses_the_source_codec_to_avoid_readback() {
+        for workers in [2, 4] {
+            for (codec, size) in [(Id::H264, (3840, 2160)), (Id::HEVC, (1920, 1080))] {
+                assert_eq!(
+                    offline_decoder_settings(codec, size, workers),
+                    (false, workers)
+                );
+            }
+            for (codec, size) in [
+                (Id::H264, (5120, 2880)),
+                (Id::HEVC, (3840, 2160)),
+                (Id::VP9, (1920, 1080)),
+            ] {
+                assert_eq!(offline_decoder_settings(codec, size, workers), (true, 2));
+            }
+        }
+    }
+
+    #[test]
     fn offline_decoder_selection_preserves_large_hevc_policy() {
         let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
         for (codec, size, expected) in [
@@ -1021,7 +1056,7 @@ mod tests {
             (Id::VP9, (1920, 1080), (true, 2)),
         ] {
             assert_eq!(
-                offline_decoder_settings(codec, size),
+                offline_decoder_settings(codec, size, 1),
                 if apple_silicon { expected } else { (true, 2) }
             );
         }

@@ -77,6 +77,9 @@ pub(crate) mod capture;
 #[cfg(windows)]
 #[path = "direct_gpu.rs"]
 pub(crate) mod gpu;
+#[cfg(any(windows, test))]
+#[path = "direct_timer.rs"]
+mod timer;
 use capture::{DirectCapture, DirectCaptureEvent, DirectFrame};
 
 #[path = "direct_audio_only.rs"]
@@ -513,8 +516,19 @@ impl DirectRecordingConfig {
         }
     }
 
+    // Above this input rate the CPU path spends more time moving pixels than
+    // waiting for the next capture. Use the source area even when scaling down.
+    fn high_readback_rate(&self) -> bool {
+        const PIXELS_PER_SECOND: u64 = 2560 * 1440 * 60;
+        let pixels = u64::from(self.region.width) * u64::from(self.region.height);
+        pixels.saturating_mul(u64::from(self.capture_fps)) > PIXELS_PER_SECOND
+    }
+
     fn restoration_policy_domain(&self, opened_encoder: (&str, bool)) -> bool {
-        if self.webcam.is_some()
+        let large_native = cfg!(windows)
+            && self.high_readback_rate()
+            && self.output_dimensions() == (self.region.width, self.region.height);
+        if (self.webcam.is_some() || large_native)
             && opened_encoder == ("libx264", false)
             && self.format == ExportFormat::Mp4
             && self.codec == VideoCodec::H264
@@ -543,6 +557,13 @@ impl DirectRecordingConfig {
                 self.capture_backend,
                 CaptureBackendKind::Auto | CaptureBackendKind::DxgiDuplication
             )
+    }
+
+    #[cfg(any(windows, test))]
+    fn needs_precise_timer(&self, gpu_capture: bool) -> bool {
+        self.format == ExportFormat::Mp4
+            && self.capture_fps >= 24
+            && (gpu_capture || !self.high_readback_rate())
     }
 
     fn wgc_software_60fps_downscale_domain(&self) -> bool {
@@ -1773,6 +1794,8 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
     #[cfg(windows)]
     let mut capture_stream = capture_stream;
     #[cfg(windows)]
+    let mut timer = timer::RecordingTimer::new(timer::WindowsTimer);
+    #[cfg(windows)]
     let mut gpu_metrics = gpu::Metrics::default();
     #[cfg(feature = "bench-pipeline-timing")]
     let pixel_start = snow_capture::pixel_counters::snapshot();
@@ -1999,6 +2022,13 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
             }
             break;
         }
+        // Control commands and GPU fallback can change the next wait's requirements.
+        #[cfg(windows)]
+        timer.before_wait(
+            &config,
+            paused,
+            matches!(capture_stream, DirectCapture::Gpu(_)),
+        );
         let elapsed = clock.active_elapsed_duration(Instant::now());
         let wait = if paused {
             Duration::from_millis(10)
@@ -2325,6 +2355,8 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
     }
 
     // Stop observation before potentially expensive encoder draining/finalization.
+    #[cfg(windows)]
+    drop(timer);
     if let Some(mouse) = &mut mouse_positions {
         mouse.stop();
     }
@@ -3416,7 +3448,9 @@ impl VisualCompositor {
             }
             return Ok(std::mem::take(&mut self.rgba));
         }
-        self.background.resize(bytes, 0);
+        // At native size the immutable capture is already a clean background.
+        // Keep a separate copy only when the canvas needs fitting or filtering.
+        let native = source_size == self.output_size && !letterboxed;
         let background_changed = geometry_changed
             || self.background_sequence.is_none()
             || self.background_sequence != Some(sequence);
@@ -3425,6 +3459,9 @@ impl VisualCompositor {
                 .background_generation
                 .checked_add(1)
                 .expect("background generation overflow");
+        }
+        if background_changed && !native {
+            self.background.resize(bytes, 0);
             let plan = self.resize_plan.as_ref().expect("resize plan");
             #[cfg(any(test, feature = "bench-synthetic-input"))]
             let partial_updated = if self.partial
@@ -3502,6 +3539,11 @@ impl VisualCompositor {
             });
         #[cfg(any(test, feature = "bench-synthetic-input"))]
         let partial_overlays = partial_overlays || self.partial;
+        let background = if native {
+            frame.as_rgba_bytes()
+        } else {
+            &self.background[..]
+        };
         self.rgba.resize(bytes, 0);
         if partial_overlays
             && self
@@ -3513,9 +3555,9 @@ impl VisualCompositor {
                 .as_ref()
                 .unwrap()
                 .overlays
-                .restore(&self.background, &mut self.rgba);
+                .restore(background, &mut self.rgba);
         } else {
-            self.rgba.copy_from_slice(&self.background);
+            self.rgba.copy_from_slice(background);
         }
         {
             self.buffer_history = None;
@@ -4831,6 +4873,12 @@ mod tests {
     }
 
     fn check_recycled_overlay_restoration(restoration_only: bool) {
+        for source in [(320, 180), (160, 90)] {
+            check_recycled_overlay_at_size(restoration_only, source);
+        }
+    }
+
+    fn check_recycled_overlay_at_size(restoration_only: bool, initial_source: (u32, u32)) {
         let output = (160, 90);
         let mut config = config();
         config.mouse_highlight_rgba = [255, 255, 0, 128];
@@ -4871,7 +4919,11 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            let source = if index < 9 { (320, 180) } else { (181, 321) };
+            let source = if index < 9 {
+                initial_source
+            } else {
+                (181, 321)
+            };
             let pixels: Vec<_> = (0..source.0 * source.1 * 4)
                 .map(|value| (value % 251) as u8)
                 .collect();
@@ -4925,6 +4977,16 @@ mod tests {
                 .compose_with_cursor(&config, &frame, timestamp, cursor)
                 .unwrap();
             assert_eq!(actual, expected, "frame {index}, timestamp {timestamp}");
+            if source == output {
+                assert!(partial.background.is_empty());
+                assert!(
+                    frame
+                        .as_rgba_bytes()
+                        .iter()
+                        .enumerate()
+                        .all(|(i, &v)| v == (i % 251) as u8)
+                );
+            }
             if restoration_only {
                 assert_eq!(
                     partial.output_history.is_none(),
@@ -5303,6 +5365,44 @@ mod tests {
             open_resize_pool,
         );
         assert_eq!(pool.current_num_threads(), 2);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn native_overlay_restoration_only_extends_to_large_software_frames() {
+        let mut value = config();
+        let encoder = ("libx264", false);
+        value.capture_fps = 60;
+        value.output_fps = 60;
+        value.region = RecordingRegion::new(0, 0, 3840, 2160);
+        assert!(value.restoration_policy_domain(encoder));
+        assert!(!value.restoration_policy_domain(("h264_amf", true)));
+        value.animation_source = true;
+        assert!(!value.restoration_policy_domain(encoder));
+        value.animation_source = false;
+        value.region = RecordingRegion::new(0, 0, 1920, 1080);
+        assert!(!value.restoration_policy_domain(encoder));
+    }
+
+    #[test]
+    fn precise_timer_depends_on_capture_work_and_format() {
+        let mut value = config();
+        value.region = RecordingRegion::new(0, 0, 2560, 1440);
+        value.capture_fps = 60;
+        assert!(value.needs_precise_timer(false));
+        value.region = RecordingRegion::new(0, 0, 3840, 2160);
+        value.maximum_width = Some(1920);
+        value.maximum_height = Some(1080);
+        assert!(!value.needs_precise_timer(false));
+        assert!(value.needs_precise_timer(true));
+        value.capture_fps = 15;
+        assert!(!value.needs_precise_timer(true));
+        value.capture_fps = 30;
+        value.region = RecordingRegion::new(0, 0, 1920, 1080);
+        assert!(value.needs_precise_timer(false));
+        value.format = ExportFormat::Gif;
+        assert!(!value.needs_precise_timer(false));
+        assert!(!value.needs_precise_timer(true));
     }
 
     #[test]

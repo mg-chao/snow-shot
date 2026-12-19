@@ -37,8 +37,8 @@ pub(crate) fn srgb_pixel_format(
         })
 }
 
-fn parallel_conversion(config: &StreamingEncoderConfig, cores: usize) -> bool {
-    let pixels = u64::from(config.width) * u64::from(config.height);
+fn parallel_conversion((width, height): (u32, u32), cores: usize) -> bool {
+    let pixels = u64::from(width) * u64::from(height);
     cores >= 6 && (1280 * 720..=4096 * 2160).contains(&pixels)
 }
 
@@ -49,7 +49,7 @@ pub(crate) fn live_srgb_conversion_threads(config: &StreamingEncoderConfig, core
     if cfg!(all(target_os = "macos", target_arch = "aarch64"))
         && config.format == ExportFormat::Mp4
         && config.codec == VideoCodec::H264
-        && parallel_conversion(config, cores)
+        && parallel_conversion((config.width, config.height), cores)
         && u64::from(config.width) * u64::from(config.height) * u64::from(config.fps)
             >= MIN_PIXELS_PER_SECOND
     {
@@ -61,22 +61,36 @@ pub(crate) fn live_srgb_conversion_threads(config: &StreamingEncoderConfig, core
 }
 
 pub(crate) struct OfflineConversionThreads {
-    pub to_rgba: u8,
+    pub source_scaler: u8,
     pub from_rgba: u8,
 }
 
 pub(crate) fn offline_conversion_threads(
     config: &StreamingEncoderConfig,
+    source: (u32, u32),
     cores: usize,
     hardware: bool,
 ) -> OfflineConversionThreads {
     // Zero selects the encoder's default converter. The dynamic decoder
     // scaler needs an explicit one to avoid automatic thread selection.
     let mut threads = OfflineConversionThreads {
-        to_rgba: 1,
+        source_scaler: 1,
         from_rgba: 0,
     };
-    if !parallel_conversion(config, cores) {
+    let output = (config.width, config.height);
+    if cfg!(windows) && config.format == ExportFormat::Mp4 {
+        // The reader scales YUV planes for bars and reconstructs RGBA for timers.
+        // Its input can be large even when the encoder gets a small image.
+        let workers = if cores >= 12 { 4 } else { 2 };
+        if parallel_conversion(source, cores) {
+            threads.source_scaler = workers;
+        }
+        if parallel_conversion(output, cores) {
+            threads.from_rgba = workers;
+        }
+        return threads;
+    }
+    if !parallel_conversion(output, cores) {
         return threads;
     }
     if config.format != ExportFormat::Mp4 {
@@ -86,17 +100,15 @@ pub(crate) fn offline_conversion_threads(
             && cores >= 8
             && config.format.is_animated_image()
         {
-            threads.to_rgba = 4;
+            threads.source_scaler = 4;
         }
         return threads;
     }
-    if cfg!(windows) {
-        threads.from_rgba = if cores >= 12 { 4 } else { 2 };
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         if !hardware && cores >= 8 {
             // The two conversions run sequentially. More workers on the
             // VideoToolbox path increase CPU use without speeding up export.
-            threads.to_rgba = 4;
+            threads.source_scaler = 4;
             threads.from_rgba = 4;
         } else if config.codec == VideoCodec::H264 {
             threads.from_rgba = 2;
@@ -406,6 +418,24 @@ fn correct_border(input: &ffmpeg::frame::Video, output: &mut ffmpeg::frame::Vide
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn mp4_source_and_output_workers_follow_their_own_pixel_counts() {
+        let mut config = StreamingEncoderConfig::mp4("test.mp4".into(), 960, 540, 60);
+        for (cores, expected) in [(5, 1), (6, 2), (11, 2), (12, 4)] {
+            for hardware in [false, true] {
+                let workers = offline_conversion_threads(&config, (3840, 2160), cores, hardware);
+                assert_eq!((workers.source_scaler, workers.from_rgba), (expected, 0));
+            }
+        }
+        config.width = 1920;
+        config.height = 1080;
+        for size in [(640, 360), (5120, 2880)] {
+            let workers = offline_conversion_threads(&config, size, 12, false);
+            assert_eq!((workers.source_scaler, workers.from_rgba), (1, 4));
+        }
+    }
+
     #[test]
     fn animation_replay_workers_only_apply_to_large_decoded_frames() {
         let mut config = StreamingEncoderConfig::mp4("test.mp4".into(), 1920, 1080, 60);
@@ -413,13 +443,19 @@ mod tests {
             config.format = format;
             config.width = 1920;
             assert_eq!(live_srgb_conversion_threads(&config, 8), 0);
-            let workers = offline_conversion_threads(&config, 8, false);
+            let workers = offline_conversion_threads(&config, (1920, 1080), 8, false);
             let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-            assert_eq!(workers.to_rgba, if apple_silicon { 4 } else { 1 });
+            assert_eq!(workers.source_scaler, if apple_silicon { 4 } else { 1 });
             assert_eq!(workers.from_rgba, 0);
-            assert_eq!(offline_conversion_threads(&config, 6, false).to_rgba, 1);
+            assert_eq!(
+                offline_conversion_threads(&config, (1920, 1080), 6, false).source_scaler,
+                1
+            );
             config.width = 640;
-            assert_eq!(offline_conversion_threads(&config, 8, false).to_rgba, 1);
+            assert_eq!(
+                offline_conversion_threads(&config, (1920, 1080), 8, false).source_scaler,
+                1
+            );
         }
     }
 
@@ -429,8 +465,9 @@ mod tests {
         let mut config = StreamingEncoderConfig::mp4("test.mp4".into(), 1920, 1080, 60);
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
         let offline = |config: &StreamingEncoderConfig, cores, hardware| {
-            let workers = offline_conversion_threads(config, cores, hardware);
-            (workers.to_rgba, workers.from_rgba)
+            let workers =
+                offline_conversion_threads(config, (config.width, config.height), cores, hardware);
+            (workers.source_scaler, workers.from_rgba)
         };
         assert_eq!(offline(&config, 8, true), (1, 2));
         assert_eq!(offline(&config, 8, false), (4, 4));
