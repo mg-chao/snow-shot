@@ -7,9 +7,11 @@
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION
 #include "snow_shot/presentation/screenshotimageconversioncontroller.h"
 #endif
+#include "widgets/message.h"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QEvent>
 #include <QTimer>
 
 using ActionOutcome = ScreenshotActionResult::Outcome;
@@ -210,7 +212,69 @@ void ScreenshotRecognitionSessionController::CopyJob::renderSource(SourceImage i
 void ScreenshotRecognitionSessionController::prepareBackgroundCopy(CopyPrepared prepared) {
     Q_ASSERT(detachedForCopy() && !m_copyJob->prepared && prepared);
     m_copyJob->prepared = std::move(prepared);
+    // Measure from capture dismissal, even when the provider was already running.
+    QTimer::singleShot(200, Qt::PreciseTimer, m_copyJob.get(), &CopyJob::showBackgroundMessage);
     QTimer::singleShot(0, m_copyJob.get(), &CopyJob::start);
+}
+
+bool ScreenshotRecognitionSessionController::CopyJob::processingResult() const {
+    if (stage == Stage::Recognition || stage == Stage::ToolResult)
+        return session.hasPendingWork(session.m_mode, WorkScope::Recognition);
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    if (stage == Stage::Translation) {
+        const auto entry = session.m_textCache.constFind(session.m_target.key);
+        return entry != session.m_textCache.cend() && entry->translationJob &&
+               entry->translationJob->state() ==
+                   snow_shot::translation::TranslationJob::State::Streaming;
+    }
+#endif
+    return false;
+}
+
+void ScreenshotRecognitionSessionController::CopyJob::showBackgroundMessage() {
+    if (backgroundMessage || !current())
+        return;
+    if (!processingResult()) {
+        // A slow source render or model lookup can postpone the first real request.
+        // Recheck the settled state on the next transition, keeping the original deadline.
+        if (stage == Stage::SourceImage || stage == Stage::Recognition ||
+            stage == Stage::Translation || stage == Stage::ToolResult) {
+            connect(&session, &Session::workflowStateChanged, this, &CopyJob::showBackgroundMessage,
+                    Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+        }
+        return;
+    }
+    adqt::widgets::AdMessage::Request message;
+    message.type = adqt::widgets::AdMessage::Type::Loading;
+    message.durationMs = 0;
+    message.content = session.recognitionMessage(request.translation() != nullptr);
+    const QPointer<CopyJob> guard(this);
+    auto* handle = adqt::widgets::AdMessageService::openOnCursorScreen(std::move(message));
+    // Opening a desktop message can synchronously supersede or destroy the job.
+    if (guard && current() && processingResult() && handle && handle->isOpen()) {
+        backgroundMessage = handle;
+        handle->noticeWidget()->installEventFilter(this);
+    } else if (handle) {
+        handle->close();
+    }
+}
+
+bool ScreenshotRecognitionSessionController::CopyJob::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() != QEvent::LanguageChange || !backgroundMessage ||
+        watched != backgroundMessage->noticeWidget() || !current())
+        return false;
+    const QPointer<QObject> notice(watched);
+    backgroundMessage->setContent(session.recognitionMessage(request.translation() != nullptr));
+    return notice.isNull();
+}
+
+bool ScreenshotRecognitionSessionController::CopyJob::closeBackgroundMessage() {
+    if (!backgroundMessage)
+        return true;
+    const QPointer<CopyJob> guard(this);
+    const auto previous = stage;
+    std::exchange(backgroundMessage, {})->close();
+    return guard && stage == previous;
 }
 
 void ScreenshotRecognitionSessionController::copyFullTextToClipboard(
@@ -292,7 +356,7 @@ void ScreenshotRecognitionSessionController::CopyJob::start() {
     }
     prepareText();
     if (guard && stage != Stage::Finished && session.m_actions.setFullTextCopyMessage) {
-        loading = true;
+        fullTextCopyMessageShown = true;
         session.notifyCallback(session.m_actions.setFullTextCopyMessage,
                                QCoreApplication::translate("ScreenshotRecognitionSessionController",
                                                            "Preparing text to copy…"));
@@ -353,6 +417,8 @@ void ScreenshotRecognitionSessionController::CopyJob::prepareText() {
         session.prepareFullTextTranslation();
     } else {
         stage = Stage::Formatting;
+        if (!closeBackgroundMessage())
+            return;
         if (!session.prepareSourceText([guard = QPointer<CopyJob>(this)](QString text) {
                 if (guard)
                     guard->textReady(std::move(text));
@@ -369,6 +435,8 @@ void ScreenshotRecognitionSessionController::CopyJob::prepareToolResult() {
         return;
     }
     if (session.busy(session.m_mode))
+        return;
+    if (!closeBackgroundMessage())
         return;
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION
     if (session.conversionModeActive() &&
@@ -413,6 +481,8 @@ void ScreenshotRecognitionSessionController::CopyJob::prepareToolResult() {
 }
 
 void ScreenshotRecognitionSessionController::CopyJob::textReady(QString text) {
+    if (!closeBackgroundMessage())
+        return;
     if (!current()) {
         finish({ActionOutcome::Superseded});
         return;
@@ -457,7 +527,7 @@ void ScreenshotRecognitionSessionController::CopyJob::textReady(QString text) {
         return;
     }
     if (const auto* style = std::get_if<ScreenshotTranslationDocumentStyle>(&request.output)) {
-        const qint64 textBytes = text.size() * sizeof(QChar);
+        const qint64 textBytes = text.size() * static_cast<qint64>(sizeof(QChar));
         renderImage(
             [style = *style, text = std::move(text),
              textBytes](const ScreenshotExportCancellation& cancellation) {
@@ -545,6 +615,8 @@ bool ScreenshotRecognitionSessionController::CopyJob::finish(ScreenshotActionRes
     stage = Stage::Finished;
     std::exchange(imageJob, {}).cancel();
     std::exchange(commit, {}).cancel();
+    if (!closeBackgroundMessage())
+        return false;
     if (session.m_destroying)
         return true;
     const QPointer<Session> owner(&session);
@@ -566,7 +638,7 @@ bool ScreenshotRecognitionSessionController::CopyJob::finish(ScreenshotActionRes
 
     // Retire before UI callbacks. They can synchronously start a new copy.
     auto retired = std::move(session.m_copyJob);
-    if (loading && session.m_actions.setFullTextCopyMessage &&
+    if (fullTextCopyMessageShown && session.m_actions.setFullTextCopyMessage &&
         !session.notifyCallback(session.m_actions.setFullTextCopyMessage, QString{}))
         return false;
     if (result.outcome == ActionOutcome::Failed && !result.detail.isEmpty() &&

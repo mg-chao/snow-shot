@@ -7,6 +7,10 @@
 #include <QMimeData>
 #include <variant>
 
+namespace adqt::widgets {
+class AdMessageHandle;
+}
+
 // One operation owns the reservation and all asynchronous copy work. The session keeps
 // the recognition providers and their caches, including requests already in flight.
 struct ScreenshotRecognitionSessionController::CopyJob final : QObject {
@@ -73,6 +77,10 @@ struct ScreenshotRecognitionSessionController::CopyJob final : QObject {
     static Request snapshot(Session& session, ScreenshotRecognitionCopy intent, bool translate,
                             QImage filteredImage, QRectF filteredCanvasRect);
     void start();
+    [[nodiscard]] bool processingResult() const;
+    void showBackgroundMessage();
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    [[nodiscard]] bool closeBackgroundMessage();
     void invalidateProvider(QString error);
     void prepareToolResult();
     void renderSource(SourceImage image);
@@ -96,7 +104,8 @@ struct ScreenshotRecognitionSessionController::CopyJob final : QObject {
     QString invalidationError;
     CopyPrepared prepared;
     std::function<void(bool)> published;
-    bool loading = false;
+    bool fullTextCopyMessageShown = false;
+    QPointer<adqt::widgets::AdMessageHandle> backgroundMessage;
     ScreenshotExportJobHandle imageJob;
     ScreenshotClipboardCommitHandle commit;
 };

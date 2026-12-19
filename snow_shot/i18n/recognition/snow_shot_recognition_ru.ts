@@ -284,6 +284,10 @@
             <translation>Выбранная модель распознавания недоступна. Выберите другую модель или повторите попытку</translation>
         </message>
         <message>
+            <source>Translating text</source>
+            <translation>Перевод текста</translation>
+        </message>
+        <message>
             <source>Translation failed</source>
             <translation>Не удалось выполнить перевод</translation>
         </message>

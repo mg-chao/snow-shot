@@ -284,6 +284,10 @@
             <translation>所选识别模型不可用。请选择其他模型或重试</translation>
         </message>
         <message>
+            <source>Translating text</source>
+            <translation>正在翻译文本</translation>
+        </message>
+        <message>
             <source>Translation failed</source>
             <translation>翻译失败</translation>
         </message>

@@ -1746,6 +1746,11 @@ void ScreenshotRecognitionWindow::registerWindowShortcuts() {
             const auto* event = context.event;
             if (!event || m_textEditor->isReadOnly())
                 return true;
+#if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
+            // Preview Copy preserves the exact LaTeX source, including selected line endings.
+            if (m_latexDocument && event->matches(QKeySequence::Copy))
+                return true;
+#endif
 #ifdef Q_OS_WIN
             if (snow_shot::shortcuts::commandKey(*event) == Qt::Key_0)
                 return true; // Consume the reserved keypad Insert below.
