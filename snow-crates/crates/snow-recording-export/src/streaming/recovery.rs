@@ -711,7 +711,7 @@ fn normalize(
             .decoder()
             .video()
             .map_err(error)?;
-        let mut scaler = crate::decoder::SdrToRgba::new()?;
+        let mut scaler = crate::decoder::SdrToRgba::new(1)?;
         let mut rgba = ffmpeg::frame::Video::empty();
         let mut offset = None;
         let mut receive = |decoder: &mut ffmpeg::decoder::Video| -> Result<()> {

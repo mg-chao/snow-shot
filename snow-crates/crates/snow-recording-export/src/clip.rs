@@ -501,15 +501,18 @@ pub struct VideoReader {
     scaler: SdrToRgba,
     converted: ffmpeg::frame::Video,
     hardware: bool,
+    decode_threads: u8,
+    rgba_threads: u8,
 }
 
 impl VideoReader {
     pub fn open(source: ClipSource, hardware: bool) -> Result<Self> {
-        Self::open_with_decoder(source, |_, _| (hardware, 2))
+        Self::open_with_decoder(source, 1, |_, _| (hardware, 2))
     }
 
     fn open_with_decoder(
         source: ClipSource,
+        rgba_threads: u8,
         decode: impl FnOnce(&ClipSource, ffmpeg::codec::Id) -> (bool, u8),
     ) -> Result<Self> {
         let input = open_input(&source.path)?;
@@ -537,7 +540,7 @@ impl VideoReader {
             time_base: stream.time_base(),
             first_picture_us: source_start_us(stream.start_time().max(0), stream.time_base()).max(0)
                 as u64,
-            scaler: SdrToRgba::new()?,
+            scaler: SdrToRgba::new(rgba_threads)?,
             source,
             input,
             decoder,
@@ -547,7 +550,17 @@ impl VideoReader {
             next: None,
             converted: ffmpeg::frame::Video::empty(),
             hardware,
+            decode_threads,
+            rgba_threads,
         })
+    }
+
+    fn reopen(&mut self, hardware: bool) -> Result<()> {
+        // Seeking and decoder fallback keep the worker counts chosen for this export or preview.
+        *self = Self::open_with_decoder(self.source.clone(), self.rgba_threads, |_, _| {
+            (hardware, self.decode_threads)
+        })?;
+        Ok(())
     }
 
     fn decode_next(
@@ -596,7 +609,7 @@ impl VideoReader {
     pub fn read(&mut self, at: u64, token: &CancellationToken) -> Result<()> {
         let result = self.read_inner(at, token);
         if result.is_err() && self.hardware && !token.is_canceled() {
-            *self = Self::open(self.source.clone(), false)?;
+            self.reopen(false)?;
             return self.read_inner(at, token);
         }
         result
@@ -606,7 +619,7 @@ impl VideoReader {
         let previous = self.current.as_ref().map(|(at, _)| *at);
         let result = self.read_next_inner(token);
         if result.is_err() && self.hardware && !token.is_canceled() {
-            *self = Self::open(self.source.clone(), false)?;
+            self.reopen(false)?;
             if let Some(at) = previous {
                 self.read_inner(at, token)?;
                 if self.current.as_ref().map(|(pts, _)| *pts) != Some(at) {
@@ -654,7 +667,7 @@ impl VideoReader {
         if self.needs_seek(at) {
             // Animation frames depend on previous disposal/composition state.
             if self.source.config.format.is_animated_image() {
-                *self = Self::open(self.source.clone(), self.hardware)?;
+                self.reopen(self.hardware)?;
             } else {
                 self.input
                     .seek(at as i64, ..at as i64)
@@ -741,6 +754,21 @@ impl VideoReader {
             (frame.width(), frame.height()),
             ffmpeg::software::scaling::Flags::BILINEAR,
         )
+    }
+
+    /// Borrow tightly packed decoded rows, copying only when the coded stride
+    /// includes padding. The caller may paint a timer before resizing.
+    fn packed_rgba<'a>(&'a mut self, scratch: &'a mut RasterBuffer) -> &'a mut [u8] {
+        let (width, height) = self.source.canvas();
+        let row = width as usize * 4;
+        let len = row * height as usize;
+        if self.converted.stride(0) == row {
+            &mut self.converted.data_mut(0)[..len]
+        } else {
+            scratch.resize_for_overwrite(len);
+            self.copy_prepared_rgba(scratch);
+            scratch
+        }
     }
 
     fn copy_prepared_rgba(&self, pixels: &mut [u8]) {
@@ -1915,12 +1943,38 @@ mod tests {
         let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
         let output = export_full_clip_as_apng(&source, directory.path());
         assert_eq!(output.frame_count(), 12);
-        let size = std::fs::metadata(&output.path).unwrap().len();
-        // Twelve sparse frames should fit within two uncompressed RGBA frames.
-        assert!(
-            size < (pixels.len() * 2) as u64,
-            "sparse APNG: {size} bytes"
-        );
+
+        // The first update spans both corners. Check that it blends over the retained
+        // background. Later H.264 frames can also change pixels outside the two patches.
+        let mut input = open_input(&output.path).unwrap();
+        let mut packets = input.packets();
+        let (_, first) = packets.next().unwrap();
+        let (_, update) = packets.next().unwrap();
+        // The demuxer starts each packet with fcTL. Its last two fields are dispose_op
+        // and blend_op, following the 8-byte chunk header and 24 bytes of frame data.
+        let control = |packet: &ffmpeg::Packet| {
+            let data = packet.data().unwrap();
+            assert_eq!(&data[4..8], b"fcTL");
+            (data[32], data[33])
+        };
+        assert_eq!(control(&first).0, 0, "APNG_DISPOSE_OP_NONE");
+        assert_eq!(control(&update).1, 1, "APNG_BLEND_OP_OVER");
+
+        let token = CancellationToken::default();
+        let mut original = VideoReader::open(source, false).unwrap();
+        let mut exported = VideoReader::open(output, false).unwrap();
+        let (mut expected, mut actual) = (Vec::new(), Vec::new());
+        for index in 0..12 {
+            let at = index * 100_000;
+            original.read(at, &token).unwrap();
+            exported.read(at, &token).unwrap();
+            original.copy_rgba(&mut expected).unwrap();
+            exported.copy_rgba(&mut actual).unwrap();
+            assert!(
+                actual == expected,
+                "APNG differs from decoded MP4 at frame {index}"
+            );
+        }
     }
 
     #[test]
@@ -2652,6 +2706,70 @@ mod tests {
     }
 
     #[test]
+    fn playback_bar_reuses_only_the_clean_background_of_each_held_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = fixture(dir.path(), ExportFormat::Mp4);
+        // Padded decode rows use the same scratch buffer as the held resized image.
+        (config.width, config.height) = (318, 190);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        for (pts, gray) in [(0, 64), (5, 192)] {
+            encoder
+                .push_rgba_frame_at_pts(pts, &[gray, gray, gray, 255].repeat(318 * 190))
+                .unwrap();
+        }
+        encoder.finish_at_pts(10).unwrap();
+        let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
+        let token = CancellationToken::default();
+        for maximum_size in [(318, 190), (160, 96)] {
+            let output = dir.path().join(format!("bar-{}.mp4", maximum_size.0));
+            let options = ClipExportOptions {
+                speed: PlaybackSpeed::from_percent(50).unwrap(),
+                playback_overlay: PlaybackOverlay::ProgressBar {
+                    rgba: [255, 0, 0, 128],
+                    height: 8,
+                },
+                target: Some(ClipExportTarget {
+                    format: ExportFormat::Mp4,
+                    maximum_size,
+                    fps: config.fps,
+                    codec: config.codec,
+                    video: config.video,
+                    hardware: false,
+                    loop_images: false,
+                    audio_bitrate_kbps: 160,
+                }),
+                ..Default::default()
+            };
+            source
+                .export_with_options(
+                    source.range(0, 10).unwrap(),
+                    &options,
+                    &output,
+                    &token,
+                    |_| {},
+                )
+                .unwrap();
+            let clip = ClipSource::open(&output, config.clone()).unwrap();
+            let (width, height) = clip.canvas();
+            assert_eq!(clip.frame_count(), 20);
+            let mut reader = VideoReader::open(clip, false).unwrap();
+            let mut pixels = vec![];
+            for index in 0..20 {
+                reader.read(index * 100_000, &token).unwrap();
+                reader.copy_rgba(&mut pixels).unwrap();
+                let gray: u8 = if index < 10 { 64 } else { 192 };
+                assert!(pixels[0].abs_diff(gray) < 12, "stale background at {index}");
+                if index >= 2 {
+                    // Translucent paint must be applied once, even late in a hold.
+                    let at = (((height - 4) * width + 4) * 4) as usize;
+                    assert!(pixels[at].abs_diff(128 + gray / 2) < 16, "red at {index}");
+                    assert!(pixels[at + 1].abs_diff(gray / 2) < 16, "green at {index}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn playback_bar_advances_over_a_held_picture_on_the_final_output_grid() {
         let dir = tempfile::tempdir().unwrap();
         let source = still_recording(dir.path(), 128, 96);
@@ -3300,6 +3418,30 @@ mod tests {
     }
 
     #[test]
+    fn animation_seeks_keep_export_workers_and_restore_the_selected_picture() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = fixture(directory.path(), ExportFormat::Gif);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        for (pts, color) in [(0, [220, 20, 20, 255]), (12, [20, 220, 20, 255])] {
+            encoder
+                .push_rgba_frame_at_pts(pts, &color.repeat(32 * 24))
+                .unwrap();
+        }
+        encoder.finish_at_pts(18).unwrap();
+        let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
+        let mut reader = VideoReader::open_with_decoder(source, 4, |_, _| (false, 1)).unwrap();
+        let token = CancellationToken::default();
+        let mut pixels = Vec::new();
+        for (at, channel) in [(1_200_000, 1), (0, 0)] {
+            assert!(reader.needs_seek(at));
+            reader.read(at, &token).unwrap();
+            reader.copy_rgba(&mut pixels).unwrap();
+            assert_eq!((reader.decode_threads, reader.rgba_threads), (1, 4));
+            assert!(pixels[channel] > 180);
+        }
+    }
+
+    #[test]
     fn decoder_failure_reopens_software_without_reusing_stale_frames() {
         let directory = tempfile::tempdir().unwrap();
         let config = fixture(directory.path(), ExportFormat::Mp4);
@@ -3307,18 +3449,35 @@ mod tests {
         encoder
             .push_rgba_frame_at_pts(0, &[20, 220, 20, 255].repeat(32 * 24))
             .unwrap();
+        encoder
+            .push_rgba_frame_at_pts(2, &[220, 20, 20, 255].repeat(32 * 24))
+            .unwrap();
         encoder.finish_at_duration_ms(500).unwrap();
         let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
-        let mut reader = VideoReader::open(source, false).unwrap();
+        let mut reader = VideoReader::open_with_decoder(source, 4, |_, _| (false, 1)).unwrap();
         // Inject a decoder failure before its first frame, through the same recovery
         // path used when a native decoder rejects a surface or device disappears.
         reader.hardware = true;
         reader.stream = usize::MAX;
-        reader.read(0, &CancellationToken::default()).unwrap();
+        let token = CancellationToken::default();
+        reader.read(0, &token).unwrap();
         assert!(!reader.hardware);
+        assert_eq!((reader.decode_threads, reader.rgba_threads), (1, 4));
         let mut pixels = Vec::new();
         reader.copy_rgba(&mut pixels).unwrap();
         assert!(pixels[1] > 180);
+
+        // The original-video export reads sequentially. A missing timestamp in its
+        // lookahead must also reopen in software and resume after the first picture.
+        reader.hardware = true;
+        let (_, next) = reader.next.as_mut().unwrap();
+        let expected_pts = next.timestamp().unwrap();
+        *next = ffmpeg::frame::Video::empty();
+        assert_eq!(reader.read_next(&token).unwrap(), Some(expected_pts));
+        assert!(!reader.hardware);
+        assert_eq!((reader.decode_threads, reader.rgba_threads), (1, 4));
+        reader.copy_rgba(&mut pixels).unwrap();
+        assert!(pixels[0] > 180);
     }
 
     #[test]

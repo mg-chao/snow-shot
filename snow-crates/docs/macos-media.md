@@ -127,9 +127,9 @@ replicating the left edge. It averages the two rows vertically. Software and
 offline MP4 conversion of sRGB recordings use the same filter and color tags.
 
 Native `StreamingEncoder` input uses `.native_input(PixelFormat::Nv12)` with
-the result of `Nv12Writer::convert`. The live pool holds four surfaces.
+the result of `Nv12Writer::convert`. The live pool holds up to five surfaces.
 For native input, live output uses VideoToolbox's speed versus quality hint.
-Buffered compression presets can hold all four surfaces while waiting for
+Buffered compression presets can hold all five surfaces while waiting for
 future frames. CPU input and offline exports retain full preset selection.
 On `MacError::Timeout`, poll the encoder and retry the latest image without
 committing a frame. Buffered offline encoding can retain more surfaces than the

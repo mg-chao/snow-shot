@@ -26,6 +26,10 @@ pub struct Nv12Writer {
 unsafe impl Send for Nv12Writer {}
 
 impl Nv12Writer {
+    /// One pending picture, in-flight VideoToolbox inputs and room to convert
+    /// the next frame during short encoder stalls at high capture rates.
+    pub const MAX_LEASES: u32 = 5;
+
     /// Convert a logical BGRA canvas into an even NV12 picture. The kernel
     /// extends the right and bottom edges before filtering chroma.
     pub fn new(source: PixelSize, coded: PixelSize) -> MacResult<Self> {
@@ -61,9 +65,11 @@ impl Nv12Writer {
             let pipeline = device
                 .newComputePipelineStateWithFunction_error(&function)
                 .map_err(|e| MacError::from_native(&e))?;
-            // One pending frame plus in-flight VideoToolbox submissions. The
-            // caller can retry the latest observation when this pool is full.
-            let pool = OutputPool::new(coded, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, 4)?;
+            let pool = OutputPool::new(
+                coded,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                Self::MAX_LEASES,
+            )?;
             Ok(Self {
                 source,
                 coded,
@@ -211,7 +217,9 @@ mod tests {
         assert_eq!(frame.size(), size);
         assert!(writer.convert(&frame).is_err());
         let black = producer.compose(&[], true).unwrap();
-        let mut held: Vec<_> = (0..3).map(|_| writer.convert(&black).unwrap()).collect();
+        let mut held: Vec<_> = (1..Nv12Writer::MAX_LEASES)
+            .map(|_| writer.convert(&black).unwrap())
+            .collect();
         assert!(matches!(writer.convert(&black), Err(MacError::Timeout)));
         held.pop();
         for _ in 0..8 {
