@@ -2979,6 +2979,16 @@
       "allowedStringValues": [],
       "defaultJsonType": 4,
       "defaultStringIsNull": false,
+      "defaultValue": [],
+      "integerRange": null,
+      "key": "screenshot_shortcuts/toggle_color_picker",
+      "maximumListItems": 2,
+      "valueKind": "ShortcutList"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 4,
+      "defaultStringIsNull": false,
       "defaultValue": [
         {
           "portable": "C"
@@ -4322,7 +4332,8 @@
       "allowedStringValues": [
         "hide_outside_selection",
         "always_show",
-        "always_hide"
+        "always_hide",
+        "on_demand"
       ],
       "defaultJsonType": 3,
       "defaultStringIsNull": false,

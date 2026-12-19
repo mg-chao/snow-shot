@@ -1829,6 +1829,7 @@ void builtInCatalogIsCompleteAndValid() {
         {31, "screenshot-shortcut.image_editing", "screenshot_shortcuts/image_editing"},
         {32, "screenshot-shortcut.cancel_screenshot", "screenshot_shortcuts/cancel_screenshot"},
         {33, "screenshot-shortcut.copy_to_clipboard", "screenshot_shortcuts/copy_to_clipboard"},
+        {34, "screenshot-shortcut.toggle_color_picker", "screenshot_shortcuts/toggle_color_picker"},
     };
     bool newScreenshotShortcutContractsMatch = screenshotShortcuts != nullptr;
     for (const ScreenshotShortcutContract& contract : newScreenshotShortcutContracts) {
@@ -1869,7 +1870,7 @@ void builtInCatalogIsCompleteAndValid() {
                 5 &&
 #endif
             everyShortcutSectionUsesTwoColumns && screenshotShortcuts != nullptr &&
-            screenshotShortcuts->items.size() == 34 &&
+            screenshotShortcuts->items.size() == 35 &&
             screenshotShortcuts->itemLayout == settings::SettingsSectionItemLayout::TwoColumnGrid &&
             screenshotShortcuts->items.constFirst().id ==
                 QStringLiteral("screenshot-shortcut.move_tool") &&
@@ -1929,6 +1930,8 @@ void builtInCatalogIsCompleteAndValid() {
                 QStringLiteral("Cancel screenshot") &&
             screenshotShortcuts->items.at(33).title.translated() ==
                 QStringLiteral("Copy to clipboard") &&
+            screenshotShortcuts->items.at(34).title.translated() ==
+                QStringLiteral("Toggle color picker") &&
             newScreenshotShortcutContractsMatch &&
             std::get<settings::SettingsLocalShortcutDefinition>(
                 screenshotShortcuts->items.constFirst().payload)

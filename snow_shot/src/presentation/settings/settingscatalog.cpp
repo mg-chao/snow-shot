@@ -611,6 +611,8 @@ SettingsItemDefinition colorPickerDisplayModeItem() {
          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Always show"))},
         {QStringLiteral("always_hide"),
          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Always hide"))},
+        {QStringLiteral("on_demand"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Show on demand"))},
     };
     return {QStringLiteral("interface.screenshot.color-picker-display-mode"),
             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Color picker display mode")),
@@ -3028,6 +3030,10 @@ QVector<SettingsItemDefinition> screenshotShortcutItems() {
                           QStringLiteral("copy_to_clipboard"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Copy to clipboard"),
                           []() { return outlined_icons::Copy(); }),
+        localShortcutItem(SettingsLocalShortcutScope::Screenshot,
+                          QStringLiteral("toggle_color_picker"),
+                          QT_TRANSLATE_NOOP("SettingsCatalog", "Toggle color picker"),
+                          []() { return outlined_icons::Eye(); }),
     };
 }
 

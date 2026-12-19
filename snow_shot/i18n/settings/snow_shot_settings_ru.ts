@@ -5249,6 +5249,10 @@
             <translation>Показывать главное окно</translation>
         </message>
         <message>
+            <source>Show on demand</source>
+            <translation>Показывать по запросу</translation>
+        </message>
+        <message>
             <source>Show original image preview</source>
             <translation>Показывать предпросмотр исходного изображения</translation>
         </message>
@@ -5651,6 +5655,10 @@
         <message>
             <source>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</source>
             <translation>Переключать автоматическое отключение выбранных функций ввода в полноэкранных окнах. Это сочетание клавиш действует и при включённом автоотключении</translation>
+        </message>
+        <message>
+            <source>Toggle color picker</source>
+            <translation>Переключать палитру цветов</translation>
         </message>
         <message>
             <source>Toggle cursor visibility</source>

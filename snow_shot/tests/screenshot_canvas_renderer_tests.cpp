@@ -2104,6 +2104,8 @@ void screenshotUiPreferencesNormalizeAndApplyPickerVisibilityPolicies() {
                     ScreenshotColorPickerDisplayMode::AlwaysShow &&
                 screenshotColorPickerDisplayModeFromString(QStringLiteral("always_hide")) ==
                     ScreenshotColorPickerDisplayMode::AlwaysHide &&
+                screenshotColorPickerDisplayModeFromString(QStringLiteral("on_demand")) ==
+                    ScreenshotColorPickerDisplayMode::OnDemand &&
                 screenshotColorPickerDisplayModeFromString(QStringLiteral("unknown")) ==
                     ScreenshotColorPickerDisplayMode::HideOutsideSelection,
             "color picker display-mode strings must use the documented values and fallback");
@@ -2142,6 +2144,24 @@ void screenshotUiPreferencesNormalizeAndApplyPickerVisibilityPolicies() {
     require(!screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::AlwaysHide, state),
             "always-hide mode must override selection-drag picker visibility without changing "
             "the underlying color-sampling feature");
+    require(!screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::OnDemand, state),
+            "on-demand mode must stay hidden during normal mouse selection and drags");
+
+    ScreenshotColorPickerVisibilityState onDemandState = state;
+    onDemandState.keyboardNudgeActive = true;
+    require(screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::OnDemand, onDemandState),
+            "on-demand mode must reveal the magnifier during keyboard pixel nudging");
+    onDemandState.keyboardNudgeActive = false;
+    onDemandState.sessionOverride = true;
+    require(
+        screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::OnDemand, onDemandState) &&
+            screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::AlwaysHide,
+                                         onDemandState),
+        "an explicit session toggle must reveal the magnifier in on-demand and always-hide modes");
+    onDemandState.sessionOverride = false;
+    require(
+        !screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::AlwaysShow, onDemandState),
+        "an explicit session toggle must also allow hiding the magnifier in always-show mode");
 }
 
 void guideVisibilityResetsAtEachCaptureSession() {

@@ -1907,6 +1907,105 @@ void hiddenPickerSamplesWithoutPreparingPresentation() {
     storage.shutdown();
 }
 
+void onDemandColorPickerTogglesAndFollowsKeyboardNudge() {
+    QTemporaryDir temporary;
+    require(temporary.isValid(), "temporary directory unavailable");
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    storage.shutdown();
+    require(storage
+                .initialize({QDir(temporary.path()).filePath(QStringLiteral("bin")),
+                             temporary.path(), 60000})
+                .success,
+            "on-demand picker fixture must initialize isolated storage");
+    NoopOverlayEventSink sink;
+    SnowCanvasRuntime canvas;
+    snow_shot::presentation::WindowShortcutManager shortcuts;
+    SnowCanvasRuntime overlayRuntime;
+    ScreenshotOverlayWindow overlay(sink, new SnowCanvasWidget(overlayRuntime));
+    overlay.setGeometry(0, 0, 120, 80);
+    overlay.show();
+    CapturedDisplayModel display;
+    display.stableId = QStringLiteral("primary");
+    display.logicalRect = overlay.geometry();
+    display.physicalRect = display.logicalRect;
+    display.active = true;
+    display.geometryResolved = true;
+    display.image = QImage(120, 80, QImage::Format_RGBA8888);
+    display.image.fill(Qt::blue);
+    ScreenshotDisplaySession displays;
+    displays.appendDisplay(display, &overlay);
+    ScreenshotGeometryMapper geometry;
+    geometry.rebuild(displays);
+    QPoint currentCursor(40, 30);
+    snow_shot::platform::PhysicalCursor cursor(
+        {true, [&currentCursor] { return std::optional<QPoint>{currentCursor}; },
+         [&currentCursor](const QPoint& target) {
+             currentCursor = target;
+             return true;
+         }});
+    ScreenshotOverlayCoordinator coordinator(sink, canvas, shortcuts);
+    coordinator.createColorPicker(QPoint(40, 30));
+    coordinator.prepareColorPickerSurface(displays);
+    auto* picker = coordinator.colorPicker();
+    ScreenshotColorPickerController controller(coordinator, geometry, displays, cursor);
+    ScreenshotColorPickerContext context;
+    context.active = true;
+    context.moveToolActive = true;
+    context.manualSelecting = true;
+
+    controller.setDisplayMode(ScreenshotColorPickerDisplayMode::OnDemand);
+    controller.updateForOverlay(&overlay, QPointF(40.0, 30.0), context);
+    require(picker->isHidden() && controller.copyColorToClipboard(context) &&
+                QApplication::clipboard()->text() == QStringLiteral("#0000FF"),
+            "on-demand mode must stay hidden on mouse motion while keeping color copy live");
+
+    currentCursor = QPoint(41, 30);
+    controller.updateAfterCursorMove(currentCursor, context);
+    require(picker->isVisible(),
+            "keyboard pixel nudging must reveal the magnifier in on-demand mode");
+
+    controller.updateForOverlay(&overlay, QPointF(41.0, 30.0), context);
+    require(picker->isVisible(),
+            "a synthetic pointer echo at the warped pixel must not dismiss an on-demand nudge");
+
+    currentCursor = QPoint(42, 30);
+    controller.updateForOverlay(&overlay, QPointF(42.0, 30.0), context);
+    require(picker->isHidden(),
+            "resuming mouse movement must hide an auto-shown on-demand magnifier");
+
+    require(controller.toggleVisibility(context) && picker->isVisible(),
+            "toggling the color picker shortcut must reveal the magnifier on demand");
+    currentCursor = QPoint(45, 30);
+    controller.updateForOverlay(&overlay, QPointF(45.0, 30.0), context);
+    require(picker->isVisible(),
+            "a manually toggled magnifier must stay visible during mouse movement");
+    require(controller.toggleVisibility(context) && picker->isHidden(),
+            "toggling the color picker shortcut again must hide the magnifier");
+
+    currentCursor = QPoint(46, 30);
+    controller.updateAfterCursorMove(currentCursor, context);
+    require(picker->isVisible() && controller.toggleVisibility(context) && picker->isHidden(),
+            "toggling while visible from a keyboard nudge must hide the magnifier");
+
+    controller.setDisplayMode(ScreenshotColorPickerDisplayMode::AlwaysHide);
+    require(controller.toggleVisibility(context) && picker->isVisible() &&
+                controller.toggleVisibility(context) && picker->isHidden(),
+            "toggling must also work as a per-session override in always-hide mode");
+
+    controller.setDisplayMode(ScreenshotColorPickerDisplayMode::AlwaysShow);
+    controller.updateForOverlay(&overlay, QPointF(40.0, 30.0), context);
+    require(picker->isVisible() && controller.toggleVisibility(context) && picker->isHidden(),
+            "toggling must allow temporarily hiding the magnifier in always-show mode");
+
+    controller.reset();
+    controller.updateForOverlay(&overlay, QPointF(40.0, 30.0), context);
+    require(picker->isVisible(),
+            "resetting the controller for a new session must clear per-session visibility toggles");
+
+    coordinator.releaseColorPicker();
+    storage.shutdown();
+}
+
 void startupPickerUsesResolvedOwnerWithoutSamplingNativeCursor() {
     QTemporaryDir temporary;
     require(temporary.isValid(), "temporary directory unavailable");
@@ -2495,6 +2594,7 @@ int main(int argc, char** argv) {
     visibleRecaptureWindowsIncludePicker();
     invocationMonitorOwnsThePreparedSurface();
     hiddenPickerSamplesWithoutPreparingPresentation();
+    onDemandColorPickerTogglesAndFollowsKeyboardNudge();
     startupPickerUsesResolvedOwnerWithoutSamplingNativeCursor();
     return 0;
 }

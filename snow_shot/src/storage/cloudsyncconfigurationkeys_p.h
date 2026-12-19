@@ -242,6 +242,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "screenshot_shortcuts/recapture",
     "screenshot_shortcuts/toggle_coordinate_mode",
     "screenshot_shortcuts/toggle_guides",
+    "screenshot_shortcuts/toggle_color_picker",
     "screenshot_shortcuts/copy_color",
     "screenshot_shortcuts/table_recognition",
     "screenshot_shortcuts/qr_code_recognition",

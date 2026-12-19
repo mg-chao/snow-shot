@@ -145,6 +145,7 @@ struct ScreenshotOverlayInputActions {
     std::function<bool()> canNavigateHistoryPrevious = [] { return true; };
     std::function<bool()> regionOperationAvailable = [] { return true; };
     std::function<bool(const QKeyEvent&)> recognitionCopyInputAllowed = {};
+    std::function<bool()> toggleColorPickerVisibility = []() { return false; };
 };
 
 struct ScreenshotOverlayInputHandlerContext {

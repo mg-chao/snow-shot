@@ -5249,6 +5249,10 @@
             <translation>Show main window</translation>
         </message>
         <message>
+            <source>Show on demand</source>
+            <translation>Show on demand</translation>
+        </message>
+        <message>
             <source>Show original image preview</source>
             <translation>Show original image preview</translation>
         </message>
@@ -5651,6 +5655,10 @@
         <message>
             <source>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</source>
             <translation>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</translation>
+        </message>
+        <message>
+            <source>Toggle color picker</source>
+            <translation>Toggle color picker</translation>
         </message>
         <message>
             <source>Toggle cursor visibility</source>
