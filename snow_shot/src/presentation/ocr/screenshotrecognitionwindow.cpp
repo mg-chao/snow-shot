@@ -1101,9 +1101,8 @@ std::unique_ptr<QMimeData> ScreenshotRecognitionWindow::textSelectionClipboardMi
     return mime;
 }
 
-void ScreenshotRecognitionWindow::updateOcrText(int lineIndex, const QString& text,
-                                                bool streaming) {
-    updateOcrTexts({{lineIndex, text, streaming}});
+void ScreenshotRecognitionWindow::updateOcrText(int lineIndex, const QString& text) {
+    updateOcrTexts({{lineIndex, text, ScreenshotOcrTextState::Source}});
 }
 
 void ScreenshotRecognitionWindow::updateOcrTexts(const QVector<ScreenshotOcrTextUpdate>& updates) {
@@ -1111,7 +1110,7 @@ void ScreenshotRecognitionWindow::updateOcrTexts(const QVector<ScreenshotOcrText
         QVector<int> indices;
         indices.reserve(updates.size());
         for (const auto& update : updates) {
-            m_ocrPresentation->setLineText(update.index, update.text, update.streaming);
+            m_ocrPresentation->setLineText(update.index, update.text, update.state);
             indices.push_back(update.index);
         }
         m_textLayer->updateLineTexts(indices);
@@ -2721,9 +2720,26 @@ bool ScreenshotRecognitionWindow::isOcrBackgroundAt(const QPointF& localPosition
     return !textSelectionActive() && textHitAt(localPosition) == TextHit::Background;
 }
 
-bool ScreenshotRecognitionWindow::boxSelectionEnabled() const {
+bool ScreenshotRecognitionWindow::ocrTextVisible() const {
     return isVisible() && !m_showOriginalImage && !m_selectionOnly &&
            m_ocrPresentation != nullptr && m_stack->currentWidget() == m_textLayer;
+}
+
+void ScreenshotRecognitionWindow::setBoxSelectionAllowed(bool allowed) {
+    if (m_boxSelectionAllowed == allowed)
+        return;
+    m_boxSelectionAllowed = allowed;
+    if (!allowed)
+        cancelLineBoxSelection();
+}
+
+bool ScreenshotRecognitionWindow::boxSelectionEnabled() const {
+    return m_boxSelectionAllowed && ocrTextVisible();
+}
+
+bool ScreenshotRecognitionWindow::hasBoxSelectableText(bool translatedOnly) const {
+    return boxSelectionEnabled() &&
+           m_ocrPresentation->hasBoxSelectableText(m_canvasSelection, translatedOnly);
 }
 
 bool ScreenshotRecognitionWindow::lineBoxSelectionActive() const {

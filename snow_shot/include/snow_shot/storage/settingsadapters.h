@@ -824,6 +824,10 @@ class PinToScreenSettings final {
     bool setDuplicateContentAction(const QString& value) const;
     [[nodiscard]] QString textSelectionOnRecognitionResults() const;
     [[nodiscard]] bool setTextSelectionOnRecognitionResults(const QString& mode) const;
+    [[nodiscard]] bool rectangularTextSelectionWhenDisplayed() const;
+    bool setRectangularTextSelectionWhenDisplayed(bool enabled) const;
+    [[nodiscard]] bool rectangularTextSelectionPromptShown() const;
+    bool markRectangularTextSelectionPromptShown() const;
     [[nodiscard]] bool quickAnnotationForSelectedText() const;
     bool setQuickAnnotationForSelectedText(bool enabled) const;
     [[nodiscard]] bool automaticTextRecognition() const;

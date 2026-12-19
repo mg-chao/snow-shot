@@ -4,6 +4,11 @@
 #include "snow_shot/presentation/screenshotrecognitionresults.h"
 #include <QFont>
 
+namespace snow_shot::presentation {
+inline constexpr quint32 kTextTranslationPayloadMarker = 0x53535452;
+inline constexpr quint8 kTextTranslationPayloadVersion = 5;
+} // namespace snow_shot::presentation
+
 [[nodiscard]] ScreenshotRecognitionResults
 decodeScreenshotPinnedRecognition(const QByteArray& bytes, const QFont& font);
 [[nodiscard]] std::shared_ptr<ScreenshotOcrPresentation> transformScreenshotPinnedOcrPresentation(

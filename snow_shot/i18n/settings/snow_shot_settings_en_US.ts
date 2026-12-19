@@ -3101,6 +3101,10 @@
             <translation>Drag annotation tools to reorder them or stack them in the same toolbar position</translation>
         </message>
         <message>
+            <source>Drag from a blank area to select text in a rectangle</source>
+            <translation>Drag from a blank area to select text in a rectangle</translation>
+        </message>
+        <message>
             <source>Drag pinned tools to reorder them or stack them in the same toolbar position</source>
             <translation>Drag pinned tools to reorder them or stack them in the same toolbar position</translation>
         </message>
@@ -4523,6 +4527,10 @@
         <message>
             <source>Rectangle mosaic</source>
             <translation>Rectangle mosaic</translation>
+        </message>
+        <message>
+            <source>Rectangular text selection when text is displayed</source>
+            <translation>Rectangular text selection when text is displayed</translation>
         </message>
         <message>
             <source>Redo</source>

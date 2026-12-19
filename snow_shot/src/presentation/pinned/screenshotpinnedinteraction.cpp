@@ -157,7 +157,8 @@ bool ScreenshotPinnedWindow::exportDragEnabledAt(const QPointF& position,
             ScreenshotRecognitionWindow::TextHit::Text)
         return false;
     return m_presented && !m_closing && !m_clickThroughActive && !m_geometryAnimating &&
-           !m_interactionPlacement && !m_windowDragActive && !m_ocrMode && m_canvas &&
+           !m_interactionPlacement && !m_windowDragActive &&
+           backgroundMouseOperationsAllowed(position) && m_canvas &&
            containsContentPosition(position) && !isControlsPanelPosition(position.toPoint()) &&
            (!interactiveResizingEnabled() || !resizeHandleAt(position));
 }
@@ -1021,8 +1022,8 @@ bool ScreenshotPinnedWindow::beginMouseOperation(QObject* receiver, QMouseEvent&
         (geometry && !stroke.resizeHandle &&
          !windowMoveEligibleForPointer(local.toPoint(), semanticKeys)) ||
         (stroke.press.drag == Action::Export && !exportDragEnabledAt(local, event.button())) ||
-        (stroke.press.drag == Action::Crop && !cropSelectionAllowed()) ||
-        (stroke.press.drag == Action::PanCrop && (!m_cropRect || !cropSelectionAllowed())))
+        (stroke.press.drag == Action::Crop && !cropSelectionAllowed(local)) ||
+        (stroke.press.drag == Action::PanCrop && (!m_cropRect || !cropSelectionAllowed(local))))
         stroke.press.drag.reset();
     if (!topHandle && !stroke.resizeHandle) {
         if (!toolFallback && m_canvas && m_canvas->interactionEnabled() && !m_ocrMode &&

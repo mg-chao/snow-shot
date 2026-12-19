@@ -3101,6 +3101,10 @@
             <translation>Перетаскивайте инструменты разметки, чтобы изменить порядок или сложить их в одну позицию панели</translation>
         </message>
         <message>
+            <source>Drag from a blank area to select text in a rectangle</source>
+            <translation>Начните перетаскивание из пустой области, чтобы выделить текст рамкой</translation>
+        </message>
+        <message>
             <source>Drag pinned tools to reorder them or stack them in the same toolbar position</source>
             <translation>Перетаскивайте инструменты закреплённого окна, чтобы изменить порядок или сложить их в одну позицию панели</translation>
         </message>
@@ -4523,6 +4527,10 @@
         <message>
             <source>Rectangle mosaic</source>
             <translation>Прямоугольная мозаика</translation>
+        </message>
+        <message>
+            <source>Rectangular text selection when text is displayed</source>
+            <translation>Прямоугольное выделение при отображении текста</translation>
         </message>
         <message>
             <source>Redo</source>

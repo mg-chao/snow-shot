@@ -421,6 +421,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void contextMenuEvent(QContextMenuEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void setWindowSelected(bool selected);
+    void setSelectionResizeBlocked(bool blocked);
     void updateSelectionIndicator();
     void resizeEvent(QResizeEvent* event) override;
     void moveEvent(QMoveEvent* event) override;
@@ -437,7 +438,7 @@ class ScreenshotPinnedWindow final : public QWidget {
 
     [[nodiscard]] QRectF visibleCanvasRect() const;
     [[nodiscard]] QSizeF scaleReferenceSize() const;
-    [[nodiscard]] bool cropSelectionAllowed() const;
+    [[nodiscard]] bool cropSelectionAllowed(std::optional<QPointF> press = {}) const;
     [[nodiscard]] bool cropActionsAllowed() const;
     bool beginCropSelection(const QPointF& nativePosition);
     void updateCropSelection(const QPointF& nativePosition);
@@ -641,6 +642,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     void configureRecognitionSession();
     ScreenshotRecognitionWindow* ensureRecognitionContent();
     void synchronizeHiddenTextSelection();
+    void synchronizeRectangularTextSelection();
+    [[nodiscard]] bool backgroundMouseOperationsAllowed(std::optional<QPointF> press) const;
     void synchronizeTextAnnotations(bool bindEmptySource = false);
     void synchronizeQuickTextAnnotationToolbar();
     void destroyQuickTextAnnotationToolbar();
@@ -661,7 +664,11 @@ class ScreenshotPinnedWindow final : public QWidget {
     void initializeTextType(const Config& config);
     void updateTextType(snow_shot::storage::PinnedTextType type);
     void setTextType(snow_shot::storage::PinnedTextType type);
-    void activateSelectedTextResults(bool restoreTranslationOverlay = false);
+    enum class TextDisplaySource { User, Capture, Restore, Crop };
+    void activateSelectedTextResults(TextDisplaySource source = TextDisplaySource::User);
+    void scheduleRectangularSelectionPrompt();
+    void showRectangularSelectionPrompt();
+    void refreshRectangularSelectionPrompt();
     void completePendingTextTranslation();
     void ensureRecognitionProviders();
     void deactivateRecognition();
@@ -909,6 +916,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void clearWindowDragCursor(std::optional<QPointF> hover = {});
     [[nodiscard]] QPointF localCursorPosition() const;
     bool nativeTrackSizeConstraintsEnabled() const;
+    [[nodiscard]] bool recognitionBlocksResizing() const;
     bool interactiveResizingEnabled() const;
     QPointF windowPositionForEvent(QObject* watched, const QPointF& position) const;
     QPointF nativePositionForWindowPosition(const QPointF& position) const;
@@ -1161,6 +1169,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     QPointer<snow_shot::presentation::PinnedWindowSelectionController> m_selectionController;
     adqt::widgets::AdButton* m_selectionIndicator = nullptr;
     bool m_windowSelected = false;
+    bool m_selectionResizeBlocked = false;
     bool m_selectionGeometryActive = false;
     bool m_selectionPersistenceDirty = false;
     std::unique_ptr<ScreenshotRecognitionSessionController> m_recognitionSession;
@@ -1182,8 +1191,9 @@ class ScreenshotPinnedWindow final : public QWidget {
     bool m_formattedTextAvailable = false;
     bool m_ocrMode = false;
     bool m_hiddenTextSelection = false;
-    bool m_initialRecognitionVisible = false;
-    bool m_initialTranslationVisible = false;
+    std::optional<TextDisplaySource> m_initialTextDisplay;
+    bool m_selectionPromptPending = false;
+    QPointer<adqt::widgets::AdModal> m_selectionPrompt;
     snow_shot::storage::PinnedTextType m_textType =
         snow_shot::storage::PinnedTextType::RecognitionResults;
     bool m_translateAfterRecognition = false;

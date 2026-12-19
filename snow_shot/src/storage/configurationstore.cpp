@@ -605,6 +605,11 @@ bool ConfigurationStore::isWritable() const {
     return m_writeAvailable && m_compatibility != ConfigurationCompatibility::FutureVersion;
 }
 
+bool ConfigurationStore::writesSuspended() const {
+    QMutexLocker locker(&m_mutex);
+    return m_suspended;
+}
+
 void ConfigurationStore::setCloudSyncJournal(CloudSyncJournal journal,
                                              std::function<QJsonObject()> snapshot) {
     QMutexLocker lock(&m_mutationMutex);

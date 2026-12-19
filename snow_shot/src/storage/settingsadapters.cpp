@@ -3347,6 +3347,28 @@ bool PinToScreenSettings::setTextSelectionOnRecognitionResults(const QString& mo
                             mode);
 }
 
+bool PinToScreenSettings::rectangularTextSelectionWhenDisplayed() const {
+    return cache()
+        .value(QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"))
+        .toBool();
+}
+
+bool PinToScreenSettings::setRectangularTextSelectionWhenDisplayed(bool enabled) const {
+    return cache().setValue(
+        QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"), enabled);
+}
+
+bool PinToScreenSettings::rectangularTextSelectionPromptShown() const {
+    return cache()
+        .value(QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"))
+        .toBool();
+}
+
+bool PinToScreenSettings::markRectangularTextSelectionPromptShown() const {
+    return cache().setValue(QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"),
+                            true);
+}
+
 bool PinToScreenSettings::automaticTextRecognition() const {
     return cache().value(QStringLiteral("pin_to_screen/automatic_text_recognition")).toBool();
 }

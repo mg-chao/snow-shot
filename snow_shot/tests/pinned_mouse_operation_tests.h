@@ -984,6 +984,193 @@ void recognitionBindings() {
     }
 }
 
+void displayedTextDragBindings() {
+    IsolatedPinnedStorage storage;
+    const snow_shot::storage::PinToScreenSettings settings;
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    auto config = cachedOcrPinConfig(nullptr);
+    config.recognitionResults.translatedText =
+        std::make_shared<ScreenshotOcrPresentation>(*config.recognitionResults.text->presentation);
+    config.recognitionResults.translatedText->setLineText(0, QStringLiteral("Translation"));
+    for (const bool translated : {false, true}) {
+        ScreenshotPinnedWindow window;
+        auto* session = Access::hiddenSelectionOffscreen(window, config);
+        session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+        if (translated)
+            require(session->activateCachedTextTranslation(), "activate translated text");
+        Access::installFailingPlatform(window);
+        auto* content = window.findChild<ScreenshotRecognitionWindow*>();
+        require(content && content->boxSelectionEnabled(), "start with default box selection");
+        const auto point = [&](int x, int y) {
+            return Access::recognitionPoint(window, *content, x, y);
+        };
+        const auto gesture = [&](QPoint start, QPoint delta, Qt::KeyboardModifiers keys = {}) {
+            const QPointF origin = content->mapToGlobal(start);
+            pointer(*content, QEvent::MouseButtonPress, origin, Qt::LeftButton, Qt::LeftButton,
+                    keys);
+            pointer(*content, QEvent::MouseMove, origin + delta, Qt::NoButton, Qt::LeftButton,
+                    keys);
+            pointer(*content, QEvent::MouseButtonRelease, origin + delta, Qt::LeftButton, {}, keys);
+        };
+        const auto blank = point(24, 28);
+        const auto text = point(100, 60);
+        const auto block = content->mapTo(&window, text);
+        const auto background = content->mapTo(&window, blank);
+        require(!Access::cropAllowed(window) && !Access::exportEligible(window, background) &&
+                    !content->isOcrBackgroundAt(text),
+                "visible box selection reserves blank drags");
+        pointer(*content, QEvent::MouseButtonPress, content->mapToGlobal(blank), Qt::LeftButton,
+                Qt::LeftButton, {});
+        require(content->lineBoxSelectionActive() &&
+                    settings.setRectangularTextSelectionWhenDisplayed(false) &&
+                    !content->lineBoxSelectionActive() && !content->boxSelectionEnabled(),
+                "a live switch change releases an in-progress rectangle");
+        pointer(*content, QEvent::MouseButtonRelease, content->mapToGlobal(blank), Qt::LeftButton,
+                {}, {});
+        require(Access::cropAllowed(window) && Access::exportEligible(window, background) &&
+                    !Access::exportEligible(window, block),
+                "blank space accepts crop and drag image while text stays selectable");
+        Access::setLock(window, true);
+        const auto locked = window.currentNativeGeometry();
+        gesture(blank, {26, 14});
+        require(window.currentNativeGeometry() == locked && !Access::cropAllowed(window),
+                "disabled rectangles still respect the independent lock");
+        Access::setLock(window, false);
+        gesture(content->rect().topLeft(), {26, 14});
+        const auto moved = window.currentNativeGeometry();
+        require(moved.topLeft() != locked.topLeft() && moved.size() == locked.size(),
+                "an ordinary corner drag moves the pin without resizing");
+        gesture(text, {24, 13}, Qt::AltModifier);
+        require(window.currentNativeGeometry().topLeft() != moved.topLeft(),
+                "force move still works over text with rectangles disabled");
+        const auto move = definition(Action::Move).key();
+        const auto crop = definition(Action::Crop).key();
+        const auto image = definition(Action::Export).key();
+        require(
+            store.setValues({{move, QJsonObject{}}, {image, encode({Kind::Drag, Qt::LeftButton})}}),
+            "assign the primary drag to image export");
+        pointer(*content, QEvent::MouseButtonPress, content->mapToGlobal(blank), Qt::LeftButton,
+                Qt::LeftButton, {});
+        require(Access::exportGesture(window),
+                "the configured export gesture starts on blank space");
+        pointer(*content, QEvent::MouseButtonRelease, content->mapToGlobal(blank), Qt::LeftButton,
+                {}, {});
+        gesture(text, {52, 0});
+        require(content->textSelectionClipboardMimeData() && !Access::exportGesture(window),
+                "an image drag binding does not steal character selection");
+        content->clearOcrSelection();
+        require(store.setValues({{image, encode(definition(Action::Export).factory)},
+                                 {crop, encode({Kind::Drag, Qt::LeftButton})}}),
+                "bind plain left dragging to crop");
+        const auto full = Access::visibleCrop(window);
+        gesture(text, {52, 0});
+        require(content->textSelectionClipboardMimeData() && Access::visibleCrop(window) == full,
+                "an unmodified drag over text still selects characters with a custom binding");
+        gesture(blank, point(260, 145) - blank);
+        const auto cropped = Access::visibleCrop(window);
+        require(cropped.width() < full.width() && cropped.height() < full.height() &&
+                    session->active(),
+                "the configured left drag crops from a blank area");
+        gesture(point(44, 116), {16, 0}, Qt::ShiftModifier);
+        require(Access::visibleCrop(window).topLeft() != cropped.topLeft(),
+                "the configured pan gesture can reposition a crop over displayed text");
+        session->deactivate();
+        require(Access::hiddenSelection(window) && !content->boxSelectionEnabled() &&
+                    settings.setTextSelectionOnRecognitionResults(
+                        QStringLiteral("only_when_displayed")) &&
+                    !Access::hiddenSelection(window) &&
+                    settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")) &&
+                    Access::hiddenSelection(window),
+                "hidden text selection follows its own policy while rectangles are disabled");
+        require(store.setValues({{move, encode(definition(Action::Move).factory)},
+                                 {crop, encode(definition(Action::Crop).factory)}}) &&
+                    settings.setRectangularTextSelectionWhenDisplayed(true),
+                "restore mouse defaults");
+    }
+
+    ScreenshotPinnedWindow editing;
+    auto* session = Access::hiddenSelectionOffscreen(editing, config);
+    require(settings.setRectangularTextSelectionWhenDisplayed(false),
+            "disable rectangular selection");
+    Access::editSelectionOffscreen(editing, true);
+    session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+    auto* content = editing.findChild<ScreenshotRecognitionWindow*>();
+    require(
+        content && content->boxSelectionEnabled() &&
+            !Access::decorationResizeHandle(editing, Access::contentViewport(editing).topLeft()),
+        "annotation retains rectangular selection and blocks edge resizing");
+}
+
+void recognitionResizeEdges() {
+    using Mode = ScreenshotRecognitionSessionController::Mode;
+    IsolatedPinnedStorage storage;
+    snow_shot::presentation::PinnedWindowSelectionController selection;
+    ScreenshotPinnedWindow window;
+    ScreenshotPinnedWindow peer;
+    auto config = cachedOcrPinConfig(nullptr);
+    config.recognitionResults.qr = ScreenshotQrRecognitionResult{{QStringLiteral("QR")}, {}, {}};
+    config.recognitionResults.translatedText =
+        std::make_shared<ScreenshotOcrPresentation>(*config.recognitionResults.text->presentation);
+    config.recognitionResults.translatedText->setLineText(0, QStringLiteral("Translation"));
+    SnowShotTableResult table;
+    table.html = QStringLiteral("<table><tr><td>Cell</td></tr></table>");
+    config.recognitionResults.table = table;
+    auto* session = Access::hiddenSelectionOffscreen(window, config);
+    Access::hiddenSelectionOffscreen(peer, cachedOcrPinConfig(nullptr));
+    Access::attachSelection(window, selection);
+    Access::attachSelection(peer, selection);
+    const auto corner = [](const ScreenshotPinnedWindow& pin) {
+        return Access::decorationResizeHandle(pin, Access::contentViewport(pin).topLeft());
+    };
+    const auto checkEdges = [](ScreenshotPinnedWindow& pin) {
+        const auto bounds = Access::contentViewport(pin).toAlignedRect();
+        for (const QPoint p : {bounds.topLeft(), bounds.topRight(), bounds.bottomLeft(),
+                               bounds.bottomRight(), QPoint(bounds.left(), bounds.center().y()),
+                               QPoint(bounds.right(), bounds.center().y()),
+                               QPoint(bounds.center().x(), bounds.top()),
+                               QPoint(bounds.center().x(), bounds.bottom())}) {
+            pointer(pin, QEvent::MouseMove, pin.mapToGlobal(p), Qt::NoButton, {}, {});
+            const auto shape = pin.cursor().shape();
+            require(!Access::decorationResizeHandle(pin, p) && shape != Qt::SizeHorCursor &&
+                        shape != Qt::SizeVerCursor && shape != Qt::SizeFDiagCursor &&
+                        shape != Qt::SizeBDiagCursor,
+                    "recognition suppresses edge and corner resize cursors");
+        }
+    };
+    selection.selectAll({&window, &peer});
+    for (auto mode : {Mode::Text, Mode::Qr, Mode::Table}) {
+        const auto handle = corner(peer);
+        require(handle && corner(window), "hidden OCR retains normal resize handles");
+        session->activate(mode);
+        require(session->active() && session->mode() == mode,
+                "the selected recognition tool is active");
+        checkEdges(window);
+        checkEdges(peer);
+        require(!selection.beginGeometry(&peer, peer.mapToGlobal(QPoint()), handle) &&
+                    !selection.beginGeometry(&window, window.mapToGlobal(QPoint()), handle),
+                "a selected peer cannot start a shared edge resize");
+        require(selection.beginGeometry(&peer, peer.mapToGlobal(peer.rect().center())),
+                "the selection can still move");
+        selection.endGeometry(true);
+        require(!selection.scaleBy(&peer, 110.0), "plain recognition keeps its zoom restriction");
+        if (mode == Mode::Text) {
+            require(session->activateCachedTextTranslation(),
+                    "show translated text for wheel zoom");
+            checkEdges(window);
+            checkEdges(peer);
+            require(selection.scaleBy(&peer, 110.0) && selection.scaleBy(&peer, 100.0),
+                    "shared wheel scaling still works during original-image translation");
+        }
+        selection.clearSelection();
+        require(corner(peer) && !corner(window), "the unselected peer regains its resize handles");
+        selection.selectAll({&window, &peer});
+        require(!corner(peer), "joining an active recognition pin disables resizing");
+        session->deactivate();
+        require(corner(window) && corner(peer), "closing recognition restores group resizing");
+    }
+    selection.clearSelection();
+}
+
 void failedCopyKeepsSource() {
     const snow_shot::storage::ScreenshotSettings settings;
     require(settings.setCopyImageFileToClipboard(true) &&

@@ -453,8 +453,9 @@ void expansionKeepsMosaicCoverageInExport(bool solid) {
             style.solidFill = true;
             style.solidFillColor = Qt::white;
             require(
-                editor.select(id.value(QStringLiteral("index")).toInt(),
-                              id.value(QStringLiteral("generation")).toInt()) &&
+                editor.select(
+                    static_cast<quint32>(id.value(QStringLiteral("index")).toInteger()),
+                    static_cast<quint32>(id.value(QStringLiteral("generation")).toInteger())) &&
                     editor.setFilterStyleFromToolbar(style, SnowCanvasFilterStylePropertyType |
                                                                 SnowCanvasFilterStylePropertyColor),
                 "apply an opaque solid mask");
