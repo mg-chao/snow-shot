@@ -105,6 +105,9 @@ struct PinnedWindowSelectionController::GeometryState {
         if (!owner || targets.size() < 2 || !controller.isSelected(owner) ||
             (handle && owner->m_thumbnailMode))
             return {};
+        // Wheel scaling also passes a corner handle, without a pointer drag.
+        if (pointerDriven && handle && owner->recognitionBlocksResizing())
+            return {};
         if (handle)
             targets.removeIf([](const auto& window) { return window && window->m_thumbnailMode; });
         for (const auto& window : targets) {

@@ -3101,6 +3101,10 @@
             <translation>拖曳標註工具可重新排序，或將它們堆疊在同一個工具列位置</translation>
         </message>
         <message>
+            <source>Drag from a blank area to select text in a rectangle</source>
+            <translation>從空白區域拖曳可框選文字</translation>
+        </message>
+        <message>
             <source>Drag pinned tools to reorder them or stack them in the same toolbar position</source>
             <translation>拖曳固定到螢幕工具列中的工具以調整順序，或將其堆疊在同一工具列位置</translation>
         </message>
@@ -4523,6 +4527,10 @@
         <message>
             <source>Rectangle mosaic</source>
             <translation>矩形馬賽克</translation>
+        </message>
+        <message>
+            <source>Rectangular text selection when text is displayed</source>
+            <translation>顯示文字時允許框選文字</translation>
         </message>
         <message>
             <source>Redo</source>

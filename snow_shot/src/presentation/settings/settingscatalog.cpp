@@ -2246,6 +2246,16 @@ SettingsItemDefinition pinImageScalingEffectItem() {
          {QStringLiteral("sharp"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Sharp"))}});
 }
 
+SettingsItemDefinition pinRectangularTextSelectionItem() {
+    return switchItem(
+        QStringLiteral("pin-to-screen.rectangular-text-selection-when-displayed"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Rectangular text selection when text is displayed"),
+        QT_TRANSLATE_NOOP("SettingsCatalog",
+                          "Drag from a blank area to select text in a rectangle"),
+        QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"),
+        SettingsSwitchBinding::PinRectangularTextSelectionWhenDisplayed);
+}
+
 SettingsItemDefinition pinQuickTextAnnotationItem() {
     return switchItem(
         QStringLiteral("pin-to-screen.quick-annotation-for-selected-text"),
@@ -4756,6 +4766,7 @@ constexpr CatalogItemFactory catalogPagePinnedWindowsSectionPinToScreenSettingsI
     {pinZoomModeItem},
     {pinAutomaticOcrItem},
     {pinTextSelectionItem},
+    {pinRectangularTextSelectionItem},
     {pinQuickTextAnnotationItem},
     {pinAutoResizeItem},
     {pinIgnoredExportImageProcessingItem},
@@ -6961,6 +6972,10 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSwitchBinding::PinAutomaticTextRecognition:
                         expectedKey = QStringLiteral("pin_to_screen/automatic_text_recognition");
+                        break;
+                    case SettingsSwitchBinding::PinRectangularTextSelectionWhenDisplayed:
+                        expectedKey = QStringLiteral(
+                            "pin_to_screen/rectangular_text_selection_when_displayed");
                         break;
                     case SettingsSwitchBinding::PinQuickAnnotationForSelectedText:
                         expectedKey =

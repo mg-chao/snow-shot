@@ -600,6 +600,32 @@ void restorePausedAccount(const QString& path) {
             "restoring a paused account does not contact the sync endpoint");
 }
 
+void rectangularSelectionSync(const QString& firstPath, const QString& secondPath) {
+    const auto enabled = u"pin_to_screen/rectangular_text_selection_when_displayed"_s;
+    const auto shown = u"pin_to_screen/rectangular_text_selection_prompt_shown"_s;
+    Service service;
+    Device first(firstPath, service);
+    first.signInAndSync(u"A"_s);
+    require(first.store.value(enabled) == true && first.store.value(shown) == false &&
+                first.store.setValue(shown, true),
+            "dismissing the first prompt changes only its history");
+    first.check();
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(second.store.value(shown) == true && second.store.value(enabled) == true &&
+                second.store.setValue(enabled, false),
+            "a second device sees the dismissal");
+    second.check();
+    first.check();
+    require(first.store.value(enabled) == false && first.store.value(shown) == true &&
+                first.store.setValue(enabled, true, ConfigurationWriteOrigin::Reset),
+            "the preference syncs separately from history");
+    first.check();
+    second.check();
+    require(second.store.value(enabled) == true && second.store.value(shown) == true,
+            "resetting the preference keeps the prompt suppressed");
+}
+
 void radialMenuSync(const QString& firstPath, const QString& secondPath) {
     using namespace snow_shot::storage;
     const auto layout = radialMenuLayoutKey();
@@ -1473,6 +1499,8 @@ int main(int argc, char* argv[]) {
     workerCheckpointSurvivesRestart(temp.filePath(u"worker-checkpoint.json"_s));
     ocrModelDownloadOrigin(temp.filePath(u"ocr-origin.json"_s));
     restorePausedAccount(temp.filePath(u"paused-account.json"_s));
+    rectangularSelectionSync(temp.filePath(u"rectangle-a.json"_s),
+                             temp.filePath(u"rectangle-b.json"_s));
     radialMenuSync(temp.filePath(u"wheel-a.json"_s), temp.filePath(u"wheel-b.json"_s));
     competingEdits(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
     pauseSurvivesWriteFailure(temp.filePath(u"suspended-pause"_s), true);

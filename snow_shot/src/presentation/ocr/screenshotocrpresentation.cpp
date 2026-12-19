@@ -351,12 +351,13 @@ bool ScreenshotOcrPresentation::applyPreparedColors(const ScreenshotOcrPresentat
     return changed;
 }
 
-void ScreenshotOcrPresentation::setLineText(int lineIndex, const QString& text, bool streaming) {
+void ScreenshotOcrPresentation::setLineText(int lineIndex, const QString& text,
+                                            ScreenshotOcrTextState state) {
     if (lineIndex < 0 || lineIndex >= lines.size() ||
-        (lines.at(lineIndex).text == text && lines.at(lineIndex).translationStreaming == streaming))
+        (lines.at(lineIndex).text == text && lines.at(lineIndex).textState == state))
         return;
     const bool changedText = lines.at(lineIndex).text != text;
-    lines[lineIndex].translationStreaming = streaming;
+    lines[lineIndex].textState = state;
     if (!changedText)
         return;
     lines[lineIndex].text = text;
@@ -786,6 +787,18 @@ void ScreenshotOcrPresentation::materializeSparseSelection() {
 
 bool ScreenshotOcrPresentation::lineBoxSelectionActive() const {
     return m_lineBoxDragging;
+}
+
+bool ScreenshotOcrPresentation::hasBoxSelectableText(const QRectF& visibleRect,
+                                                     bool translatedOnly) {
+    prepareForRendering();
+    findLinesIntersectingRectangle(visibleRect);
+    return std::any_of(m_boxCandidateScratch.cbegin(), m_boxCandidateScratch.cend(),
+                       [this, translatedOnly](int index) {
+                           const auto& line = lines.at(index);
+                           return (!translatedOnly || line.hasTranslationOutput()) &&
+                                  !line.text.trimmed().isEmpty();
+                       });
 }
 
 QRectF ScreenshotOcrPresentation::lineBoxSelectionRect() const {

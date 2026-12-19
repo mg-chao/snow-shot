@@ -39,6 +39,9 @@ struct ScreenshotOcrLuminanceRange {
     [[nodiscard]] QColor contrastingTextColor(const QColor& ink) const;
 };
 
+// An overlay starts with source text. Translated output can be identical to its source.
+enum class ScreenshotOcrTextState { Source, StreamingTranslation, Translated };
+
 struct ScreenshotOcrLine {
     QString text;
     qreal confidence = 0.0;
@@ -50,7 +53,7 @@ struct ScreenshotOcrLine {
     // Derived translation-only limit: effective font size / quad cross-axis size.
     // Kept independent of translated text and reconstructed from source OCR on restore.
     std::optional<qreal> fontSizeCapRatio{};
-    bool translationStreaming = false;
+    ScreenshotOcrTextState textState = ScreenshotOcrTextState::Source;
     std::optional<ScreenshotOcrSourceTextMetrics> sourceTextMetrics{};
     // Derived from original pixels. Invalid means insufficient evidence; never a render default.
     QColor sourceTextColor{};
@@ -60,12 +63,19 @@ struct ScreenshotOcrLine {
     QVector<int> sourceLineIndices{};
     bool smartMergeTranslation = false;
     ScreenshotOcrLuminanceRange blurredBackground{};
+
+    [[nodiscard]] bool hasTranslationOutput() const {
+        return textState != ScreenshotOcrTextState::Source;
+    }
+    [[nodiscard]] bool translationStreaming() const {
+        return textState == ScreenshotOcrTextState::StreamingTranslation;
+    }
 };
 
 struct ScreenshotOcrTextUpdate {
-    int index;
+    int index = -1;
     QString text;
-    bool streaming;
+    ScreenshotOcrTextState state = ScreenshotOcrTextState::Source;
 };
 
 struct ScreenshotOcrTextPosition {
@@ -137,7 +147,8 @@ class ScreenshotOcrPresentation final {
     // Publish worker-prepared colors without replacing live text or selection state.
     bool applyPreparedColors(const ScreenshotOcrPresentation& source,
                              QVector<int>* changedLines = nullptr);
-    void setLineText(int lineIndex, const QString& text, bool streaming = false);
+    void setLineText(int lineIndex, const QString& text,
+                     ScreenshotOcrTextState state = ScreenshotOcrTextState::Source);
     [[nodiscard]] bool empty() const;
     [[nodiscard]] int lineAt(const QPointF& canvasPosition) const;
     [[nodiscard]] ScreenshotOcrTextPosition textPositionAt(const QPointF& canvasPosition,
@@ -154,6 +165,7 @@ class ScreenshotOcrPresentation final {
     [[nodiscard]] bool lineSelected(int lineIndex) const;
     [[nodiscard]] ScreenshotOcrTextRange textSelectionForLine(int lineIndex) const;
     [[nodiscard]] bool lineBoxSelectionActive() const;
+    [[nodiscard]] bool hasBoxSelectableText(const QRectF& visibleRect, bool translatedOnly);
     [[nodiscard]] QRectF lineBoxSelectionRect() const;
     [[nodiscard]] ScreenshotOcrLineSelectionPreview lineSelectionPreview(int lineIndex) const;
 

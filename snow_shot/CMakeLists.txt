@@ -6721,7 +6721,10 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-pinned-ocr-box-selection-tests
         COMMAND snow-shot-pinned-window-tests --ocr-box-selection-only -platform offscreen)
-    set_tests_properties(snow-shot-pinned-ocr-box-selection-tests PROPERTIES
+    add_test(NAME snow-shot-pinned-show-text-prompt-tests
+        COMMAND snow-shot-pinned-window-tests --show-text-prompt-only -platform offscreen)
+    set_tests_properties(snow-shot-pinned-ocr-box-selection-tests
+        snow-shot-pinned-show-text-prompt-tests PROPERTIES
         LABELS "unit" RUN_SERIAL TRUE TIMEOUT 90
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     if(WIN32)

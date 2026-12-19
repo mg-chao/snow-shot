@@ -135,9 +135,20 @@ void PinnedWindowSelectionController::notifySelectionChanged() {
     m_selectionClearTimer.stop();
     m_pendingClickWindow.clear();
     ++m_selectionRevision;
+    refreshResizeAvailability();
     if (m_contextMenu)
         m_contextMenu->hide();
     emit selectionChanged();
+}
+
+void PinnedWindowSelectionController::refreshResizeAvailability() {
+    // Recompute on mode and membership changes, not on every hover event.
+    const bool blocked =
+        m_selected.size() > 1 && std::any_of(m_selected.cbegin(), m_selected.cend(),
+                                             [](const auto& pin) { return pin && pin->m_ocrMode; });
+    for (const auto& pin : std::as_const(m_selected))
+        if (pin)
+            pin->setSelectionResizeBlocked(blocked);
 }
 
 void PinnedWindowSelectionController::toggleSelection(ScreenshotPinnedWindow* window) {

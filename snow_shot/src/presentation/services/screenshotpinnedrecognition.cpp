@@ -10,8 +10,6 @@
 #include <QIODevice>
 
 namespace {
-constexpr quint32 kTextTranslationPayloadMarker = 0x53535452;
-constexpr quint8 kTextTranslationPayloadVersion = 4;
 QTransform imagePixelsToCanvasTransform(const QTransform& imageTransform,
                                         const QSize& transformedPixels, const QRectF& contentRect) {
     QTransform pixelsToCanvas;
@@ -20,6 +18,60 @@ QTransform imagePixelsToCanvasTransform(const QTransform& imageTransform,
         transformedPixels.width() > 0 ? contentRect.width() / transformedPixels.width() : 1,
         transformedPixels.height() > 0 ? contentRect.height() / transformedPixels.height() : 1);
     return imageTransform * pixelsToCanvas;
+}
+
+// Mini reads the same fields to reach later payloads without retaining an overlay.
+bool readTextTranslation(QDataStream& stream, quint8 version,
+                         ScreenshotRecognitionResults& results) {
+    const auto& source = results.text->presentation;
+    auto& overlay = results.translatedText;
+    if constexpr (snow_shot::app::edition::textTranslation)
+        overlay = std::make_shared<ScreenshotOcrPresentation>();
+    if (version == 1) {
+        QStringList lines;
+        stream >> lines;
+        if (stream.status() != QDataStream::Ok || lines.size() != source->lines.size())
+            return false;
+        if (overlay) {
+            overlay->selection = source->selection;
+            overlay->lines = source->lines;
+            for (int index = 0; index < lines.size(); ++index)
+                overlay->lines[index].text = lines.at(index);
+        }
+        return true;
+    }
+
+    if (version >= 4)
+        stream >> results.translatedTextComplete;
+    QRect selection;
+    qint64 lineCount = 0;
+    stream >> selection >> lineCount;
+    if (stream.status() != QDataStream::Ok || lineCount < 0 || lineCount > 10000)
+        return false;
+    if (overlay)
+        overlay->selection = selection;
+    for (int index = 0; index < lineCount; ++index) {
+        ScreenshotOcrLine line;
+        quint8 direction = 0;
+        stream >> line.text >> line.confidence >> line.quad >> direction >> line.paragraph >>
+            line.sourceLineQuads;
+        if (version >= 3)
+            stream >> line.sourceLineIndices;
+        // Earlier partial snapshots cannot distinguish output from source placeholders.
+        bool translated = results.translatedTextComplete;
+        if (version >= 5)
+            stream >> translated;
+        if (stream.status() != QDataStream::Ok)
+            return false;
+        if (overlay) {
+            if (translated)
+                line.textState = ScreenshotOcrTextState::Translated;
+            line.direction = direction != 0 ? ScreenshotOcrTextDirection::Vertical
+                                            : ScreenshotOcrTextDirection::Horizontal;
+            overlay->lines.push_back(std::move(line));
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -183,45 +235,15 @@ ScreenshotRecognitionResults decodeScreenshotPinnedRecognition(const QByteArray&
 #endif
             continue;
         }
-        if (marker != kTextTranslationPayloadMarker || version < 1 ||
-            version > kTextTranslationPayloadVersion || !results.text.has_value() ||
-            !results.text->error.isEmpty() || results.text->presentation == nullptr) {
+        if (marker != snow_shot::presentation::kTextTranslationPayloadMarker || version < 1 ||
+            version > snow_shot::presentation::kTextTranslationPayloadVersion ||
+            !results.text.has_value() || !results.text->error.isEmpty() ||
+            results.text->presentation == nullptr) {
             return {};
         }
-        if (version >= 4)
-            stream >> results.translatedTextComplete;
+        if (!readTextTranslation(stream, version, results))
+            return {};
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-        results.translatedText = std::make_shared<ScreenshotOcrPresentation>();
-        if (version == 1) {
-            QStringList translatedLines;
-            stream >> translatedLines;
-            const auto& source = results.text->presentation;
-            if (translatedLines.size() != source->lines.size()) {
-                return {};
-            }
-            results.translatedText->selection = source->selection;
-            results.translatedText->lines = source->lines;
-            for (int index = 0; index < translatedLines.size(); ++index) {
-                results.translatedText->lines[index].text = translatedLines[index];
-            }
-        } else {
-            qint64 lineCount = 0;
-            stream >> results.translatedText->selection >> lineCount;
-            if (lineCount < 0 || lineCount > 10000) {
-                return {};
-            }
-            for (int index = 0; index < lineCount; ++index) {
-                ScreenshotOcrLine line;
-                quint8 direction = 0;
-                stream >> line.text >> line.confidence >> line.quad >> direction >>
-                    line.paragraph >> line.sourceLineQuads;
-                if (version >= 3)
-                    stream >> line.sourceLineIndices;
-                line.direction = direction != 0 ? ScreenshotOcrTextDirection::Vertical
-                                                : ScreenshotOcrTextDirection::Horizontal;
-                results.translatedText->lines.push_back(std::move(line));
-            }
-        }
         // Older payloads can contain closed rectangle polygons and match by geometry alone.
         if (version < 3)
             results.translatedText->prepareForRendering();
@@ -233,30 +255,6 @@ ScreenshotRecognitionResults decodeScreenshotPinnedRecognition(const QByteArray&
             prepareScreenshotOcrTranslationLayout(results.translatedText->lines,
                                                   results.text->presentation->lines, *indices, font,
                                                   smartMerge);
-        }
-#else
-        // Consume the legacy extension without constructing a translated presentation.
-        if (version == 1) {
-            QStringList ignoredLines;
-            stream >> ignoredLines;
-            if (ignoredLines.size() != results.text->presentation->lines.size()) {
-                return {};
-            }
-        } else {
-            QRect ignoredSelection;
-            qint64 lineCount = 0;
-            stream >> ignoredSelection >> lineCount;
-            if (lineCount < 0 || lineCount > 10000) {
-                return {};
-            }
-            for (int index = 0; index < lineCount; ++index) {
-                ScreenshotOcrLine ignoredLine;
-                quint8 ignoredDirection = 0;
-                stream >> ignoredLine.text >> ignoredLine.confidence >> ignoredLine.quad >>
-                    ignoredDirection >> ignoredLine.paragraph >> ignoredLine.sourceLineQuads;
-                if (version >= 3)
-                    stream >> ignoredLine.sourceLineIndices;
-            }
         }
 #endif
     }

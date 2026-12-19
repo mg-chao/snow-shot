@@ -83,6 +83,8 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "pin_to_screen/show_window_buttons",
     "pin_to_screen/automatic_text_recognition",
     "pin_to_screen/text_selection_on_recognition_results",
+    "pin_to_screen/rectangular_text_selection_when_displayed",
+    "pin_to_screen/rectangular_text_selection_prompt_shown",
     "pin_to_screen/quick_annotation_for_selected_text",
     "pin_to_screen/exit_annotation_mode_before_closing",
     "pin_to_screen/confirm_before_closing_window",
