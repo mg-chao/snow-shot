@@ -57,6 +57,7 @@ class ScreenshotCanvasColorSamplingSession final {
     void hidePreview();
     void updatePreview(const QImage& preview, const QPoint& globalPosition);
     [[nodiscard]] bool active() const;
+    [[nodiscard]] bool previewHasFocus() const;
     [[nodiscard]] bool commit(const QImage& preview, const std::function<void()>& cleanup);
 
   private:

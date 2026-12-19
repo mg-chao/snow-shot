@@ -896,6 +896,10 @@
             <translation>Percentage of the widest image after sizing</translation>
         </message>
         <message>
+            <source>Pick color from preview</source>
+            <translation>Pick color from preview</translation>
+        </message>
+        <message>
             <source>Pixels</source>
             <translation>Pixels</translation>
         </message>

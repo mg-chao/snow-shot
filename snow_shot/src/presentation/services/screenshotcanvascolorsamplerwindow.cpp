@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/screenshotcanvascolorsamplerwindow.h"
+#include "snow_shot/presentation/screenshotcanvascolorsampler.h"
 #include "snow_shot/presentation/crosshaircursor.h"
 #include "widgets/color_picker.h"
 
@@ -25,7 +26,7 @@ constexpr int kShadowMargin = 10;
 constexpr int kShadowBlurRadius = 8;
 constexpr int kPanelRadius = 6;
 constexpr int kPanelPadding = 11;
-constexpr int kPreviewPickerSize = 7;
+constexpr int kPreviewPickerSize = ScreenshotCanvasColorSampler::PreviewSize;
 constexpr int kPreviewScale = 6;
 constexpr int kPreviewCanvasSize = kPreviewPickerSize * kPreviewScale;
 constexpr int kPreviewRadius = 4;
@@ -306,6 +307,11 @@ void ScreenshotCanvasColorSamplingSession::end() {
 
 bool ScreenshotCanvasColorSamplingSession::active() const {
     return !m_target.isNull();
+}
+
+bool ScreenshotCanvasColorSamplingSession::previewHasFocus() const {
+    return active() && m_window->windowHandle() &&
+           QGuiApplication::focusWindow() == m_window->windowHandle();
 }
 
 void ScreenshotCanvasColorSamplingSession::hidePreview() {

@@ -1535,6 +1535,294 @@ void invalidLayoutKeepsSelectionAndTransformsUsable() {
                 toolbar->isVisible(),
             "correcting resource-limited settings must restore the selected image preview");
 }
+bool samplerVisible() {
+    for (const auto* window : QApplication::topLevelWidgets()) {
+        if (window->objectName() == QStringLiteral("screenshotCanvasColorSamplerWindow") &&
+            window->isVisible())
+            return true;
+    }
+    return false;
+}
+
+adqt::widgets::AdColorPicker* startBackgroundSampling(ImageStitchingEditorWidget& editor) {
+    auto* picker =
+        editor.findChild<adqt::widgets::AdColorPicker*>(QStringLiteral("collageBackgroundColor"));
+    require(picker, "the editor exposes a background picker");
+    picker->setPopupVisible(true);
+    pump();
+    auto* sampler = picker->previewContent();
+    require(sampler && sampler->isVisible() && sampler->isEnabled(), "the preview can be sampled");
+    click(sampler);
+    require(!picker->popupVisible() && !button(&editor, "collageFitToCanvas")->isVisible(),
+            "the eyedropper takes over the canvas");
+    return picker;
+}
+
+QColor pickPreviewPixel(ImageStitchingEditorWidget& editor, QPointF point) {
+    const auto* picker = startBackgroundSampling(editor);
+    mouse(editor.canvas(), QEvent::MouseButtonPress, point, Qt::LeftButton, Qt::LeftButton);
+    mouse(editor.canvas(), QEvent::MouseButtonRelease, point, Qt::LeftButton, Qt::NoButton);
+    require(button(&editor, "collageFitToCanvas")->isVisible(), "picking ends sampling");
+    return picker->value().solidColor;
+}
+
+void samplingMatchesCenteredPixels(bool useDetailTile) {
+    ImageStitchingDocument document;
+    // A child widget's origin can fall between backing-store pixels at fractional DPI.
+    QWidget window;
+    window.resize(1150, 770);
+    ImageStitchingEditorWidget editor(&document, &window);
+    editor.move(11, 11);
+    editor.resize(1100, 720);
+    window.show();
+    pump();
+    auto* canvas = editor.canvas();
+    // Center an image with opposite parity to the viewport on both axes. At 1:1
+    // the first pixel is then half a pixel from an integer in each direction.
+    auto source = image({201, 201});
+    for (int y = 0; y < source.height(); ++y)
+        for (int x = 0; x < source.width(); ++x)
+            source.setPixelColor(x, y, QColor(255 * (x % 2), 255 * (y % 2), 0));
+    const auto preview = useDetailTile ? image({32, 32}, Qt::magenta) : QImage{};
+    const auto id = document.append(source, QStringLiteral("one-pixel stripes"), preview);
+    pump();
+    editor.resize(editor.width() + canvas->width() % 2, editor.height() + canvas->height() % 2);
+    pump();
+    canvas->fitToCanvas();
+    if (useDetailTile) {
+        QElapsedTimer timer;
+        timer.start();
+        while (canvas->property("detailTileCount").toInt() == 0 && timer.elapsed() < 10000) {
+            pump();
+            QThread::msleep(2);
+        }
+        require(canvas->property("detailTileCount").toInt() == 1,
+                "a full-resolution tile replaces the low-resolution preview");
+    }
+    const auto bounds = canvas->imageViewportRect(id);
+    require(canvas->zoom() == 1 && bounds.left() == std::floor(bounds.left()) + .5 &&
+                bounds.top() == std::floor(bounds.top()) + .5,
+            "centered image must exercise both half-pixel origins");
+    const auto scale = canvas->devicePixelRatioF();
+    const auto center = (canvas->mapTo(&window, bounds.center()) * scale).toPoint();
+    const auto frame = window.grab().toImage();
+    const int tolerance = scale == 1 ? 0 : 1;
+    for (const auto pixel : {center, center + QPoint(1, 0), center + QPoint(0, 1)}) {
+        const auto point = canvas->mapFrom(&window, (QPointF(pixel) + QPointF(.5, .5)) / scale);
+        const auto actual = pickPreviewPixel(editor, point);
+        const auto expected = frame.pixelColor(pixel);
+        require(expected.blue() == 0, "the canvas shows the stripes instead of the placeholder");
+        if (scale == 1)
+            require(expected == source.pixelColor(source.rect().center() + pixel - center),
+                    "the centered canvas preserves the source pixel grid at 1:1");
+        require(std::abs(actual.red() - expected.red()) <= tolerance &&
+                    std::abs(actual.green() - expected.green()) <= tolerance &&
+                    actual.blue() == expected.blue() && actual.alpha() == expected.alpha(),
+                "the eyedropper must pick the displayed column and row at half-pixel origins");
+    }
+}
+
+void destroyingEditorDuringSampling() {
+    ImageStitchingDocument document;
+    const auto id = document.append(image({180, 120}), QStringLiteral("red"));
+    const auto settings = document.settings();
+    {
+        ImageStitchingEditorWidget editor(&document);
+        editor.resize(1100, 720);
+        editor.show();
+        pump();
+        startBackgroundSampling(editor);
+        auto* canvas = editor.canvas();
+        mouse(canvas, QEvent::MouseMove, canvas->imageViewportRect(id).center(), Qt::NoButton,
+              Qt::NoButton);
+        pump();
+        require(samplerVisible(), "the magnifier is visible when the editor is destroyed");
+    }
+    pump();
+    require(!samplerVisible() && settings == document.settings(),
+            "editor destruction retires the sampler without committing a color");
+}
+
+void backgroundColorSampling() {
+    ImageStitchingDocument document;
+    ImageStitchingEditorWidget editor(&document);
+    editor.resize(1100, 720);
+    editor.show();
+    pump();
+    auto* canvas = editor.canvas();
+    auto* picker =
+        editor.findChild<adqt::widgets::AdColorPicker*>(QStringLiteral("collageBackgroundColor"));
+    require(picker && !picker->previewContent(), "the sampler is created on first popup open");
+    picker->setPopupVisible(true);
+    pump();
+    auto* sampler = qobject_cast<AdButton*>(picker->previewContent());
+    require(sampler && !sampler->isEnabled() && !sampler->toolTip().isEmpty() &&
+                sampler->accessibleName() == sampler->toolTip(),
+            "the empty editor exposes a labeled but disabled eyedropper");
+    picker->setPopupVisible(false);
+    const auto originalLabel = sampler->toolTip();
+    QTranslator translator;
+    require(translator.load(QStringLiteral(":/i18n/snow_shot_zh_CN.qm")),
+            "sampler translations are available");
+    QApplication::installTranslator(&translator);
+    pump();
+    require(sampler->toolTip() != originalLabel && sampler->accessibleName() == sampler->toolTip(),
+            "the existing eyedropper retranslates its tooltip and accessible name");
+    QApplication::removeTranslator(&translator);
+    pump();
+    const auto id =
+        document.append(image({180, 120}, QColor(255, 0, 0, 128)), QStringLiteral("half red"));
+    auto settings = document.settings();
+    settings.border = 48;
+    document.setSettings(settings);
+    document.setStaticPlacement(id, {{}, 1.5});
+    canvas->fitToCanvas();
+    pump();
+    auto* actions = editor.findChild<QWidget*>(QStringLiteral("collageCanvasToolbar"));
+    auto* tools = canvas->findChild<QWidget*>(QStringLiteral("collageImageToolbar"));
+    require(actions && tools, "both preview toolbars are present");
+    const auto begin = [&] {
+        startBackgroundSampling(editor);
+        require(picker->previewContent() == sampler && !tools->isVisible(),
+                "sampling reuses the preview sampler and uncovers the selected image");
+    };
+    const auto hover = [&](QPointF point) {
+        mouse(canvas, QEvent::MouseMove, point, Qt::NoButton, Qt::NoButton);
+        pump();
+    };
+    const auto pick = [&](QPointF point, Qt::MouseButton which = Qt::LeftButton) {
+        mouse(canvas, QEvent::MouseButtonPress, point, which, which);
+        mouse(canvas, QEvent::MouseButtonRelease, point, which, Qt::NoButton);
+        pump();
+    };
+    int edits = 0;
+    bool restoredBeforeEdit = false;
+    QObject::connect(&editor, &ImageStitchingEditorWidget::settingsEdited, &editor,
+                     [&](const QString& key) {
+                         if (key == QStringLiteral("background_color")) {
+                             restoredBeforeEdit = !samplerVisible() && actions->isVisible();
+                             ++edits;
+                         }
+                     });
+    const auto cell = canvas->cellViewportRect(id);
+    const auto zoom = canvas->zoom();
+    const auto offset = canvas->offset();
+    const auto revision = document.contentRevision();
+    begin();
+    hover(cell.center());
+    require(samplerVisible() && !edits && document.contentRevision() == revision,
+            "hover shows the magnifier without changing the background");
+    wheel(canvas, cell.center(), 120);
+    PhysicalKeyEvent remove(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+    QApplication::sendEvent(canvas, &remove);
+    hover({1, 1});
+    pick({1, 1});
+    require(!samplerVisible() && !edits && canvas->zoom() == zoom && document.selectedId() == id,
+            "sampling suppresses gestures and rejects the area outside the output");
+    hover(cell.center());
+    pick(cell.center(), Qt::RightButton);
+    require(!samplerVisible() && actions->isVisible() && tools->isVisible() &&
+                document.contentRevision() == revision && !edits,
+            "right click restores editing without applying a color");
+
+    begin();
+    pick(cell.center());
+    const QColor pink(255, 127, 127);
+    require(document.settings().background == pink && picker->value().solidColor == pink &&
+                restoredBeforeEdit && edits == 1 && document.selectedId() == id &&
+                canvas->offset() == offset && canvas->zoom() == zoom,
+            "a half-red image over white applies pink exactly once and preserves the view");
+    begin();
+    pick({cell.left() - 10, cell.center().y()});
+    require(document.settings().background == pink && actions->isVisible(),
+            "the cropped image's ghost in the margin is excluded");
+    wheel(canvas, cell.center(), 120);
+    require(canvas->zoom() > zoom, "the canvas resumes normal editing after a pick");
+    canvas->fitToCanvas();
+
+    settings.background = Qt::transparent;
+    document.setSettings(settings);
+    begin();
+    pick(cell.center());
+    require(document.settings().background == QColor(255, 0, 0, 128),
+            "the checkerboard never flattens a translucent result");
+    begin();
+    hover(cell.center());
+    editor.setExportBusy(true);
+    require(!samplerVisible() && actions->isVisible(), "export cancels the sampling session");
+    editor.setExportBusy(false);
+    begin();
+    hover(cell.center());
+    document.setOutputType(ImageStitchingOutputType::PdfDocument);
+    require(!samplerVisible() && !actions->isVisible(), "switching to PDF ends sampling");
+    document.setOutputType(ImageStitchingOutputType::StaticImage);
+    begin();
+    hover(cell.center());
+    editor.hide();
+    require(!samplerVisible(), "hiding the editor retires the magnifier");
+}
+
+void samplingFollowsTransformedLayers() {
+    ImageStitchingDocument document;
+    const auto base = document.append(image({240, 180}, Qt::blue), QStringLiteral("blue"));
+    auto overlay = image({120, 80}, Qt::transparent);
+    {
+        QPainter painter(&overlay);
+        painter.fillRect(0, 0, 60, 40, QColor(255, 0, 0, 128));
+    }
+    const auto top = document.append(overlay, QStringLiteral("red corner"));
+    auto settings = document.settings();
+    settings.layoutType = ImageStitchingLayoutType::Free;
+    document.setSettings(settings);
+    document.rotate(top, true);
+    document.flip(top, true);
+    document.setFreePlacement(base, {{-60, -70}, 1.0});
+    document.setFreePlacement(top, {{-60, -70}, 1.0});
+    document.select(base);
+    ImageStitchingEditorWidget editor(&document);
+    editor.resize(1100, 720);
+    editor.show();
+    pump();
+    auto* canvas = editor.canvas();
+    canvas->fitToCanvas();
+    wheel(canvas, canvas->imageViewportRect(top).center() + QPointF(35, 25), 240);
+    const auto bounds = canvas->imageViewportRect(top);
+    const auto pick = [&](QPointF point) {
+        const auto color = pickPreviewPixel(editor, point);
+        require(color == document.settings().background, "the picker updates the background");
+        require(document.selectedId() == base, "sampling an overlay preserves the selection");
+        return document.settings().background;
+    };
+    require(pick(bounds.center() - QPointF(16, 18)) == QColor(128, 0, 127) &&
+                pick(bounds.center() + QPointF(16, 18)) == Qt::blue,
+            "sampling respects stacking, rotation, flip, zoom and negative layout origins");
+
+    // Qt rounds bilinear interpolation differently when a scanline starts at a clip edge.
+    // Allow one level only at this transition, well below the difference between neighbors.
+    const auto frame = canvas->grab().toImage();
+    const auto scale = canvas->devicePixelRatioF();
+    const QPoint edge = ((bounds.center() - QPointF(0, 18)) * scale).toPoint();
+    const QPoint left = edge - QPoint(1, 0);
+    require(frame.pixelColor(left).red() - frame.pixelColor(edge).red() > 2,
+            "the seam crosses two distinct pixels");
+    for (const auto pixel : {left, edge}) {
+        const QColor actual = pick((QPointF(pixel) + QPointF(0.5, 0.5)) / scale);
+        const QColor expected = frame.pixelColor(pixel);
+        require(std::abs(actual.red() - expected.red()) <= 1 &&
+                    actual.green() == expected.green() &&
+                    std::abs(actual.blue() - expected.blue()) <= 1 && actual.alpha() == 255,
+                "neighboring physical pixels match the displayed transition at fractional scale");
+    }
+}
+
+void colorSamplingScenarios() {
+    backgroundColorSampling();
+    samplingFollowsTransformedLayers();
+    samplingMatchesCenteredPixels(false);
+    samplingMatchesCenteredPixels(true);
+    destroyingEditorDuringSampling();
+}
+
 void backgroundColorsShareRowAndCenteredSwatches() {
     auto& themes = adqt::theme::ThemeManager::instance();
     const auto originalConfig = themes.config();
@@ -2919,6 +3207,10 @@ int main(int argc, char** argv) {
                                  arguments.contains(QStringLiteral("--dark")),
                                  arguments.contains(QStringLiteral("--percentage")),
                                  arguments.contains(QStringLiteral("--empty")));
+        if (arguments.contains(QStringLiteral("--color-sampling-only"))) {
+            colorSamplingScenarios();
+            return 0;
+        }
         if (arguments.contains(QStringLiteral("--drag-drop-only"))) {
             externalImageDrops();
             releaseOnlySwapAndCrossWindowIsolation();
@@ -3023,6 +3315,7 @@ int main(int argc, char** argv) {
         releaseOnlySwapAndCrossWindowIsolation();
         releaseOnlySwapAndCrossWindowIsolation(true);
         invalidLayoutKeepsSelectionAndTransformsUsable();
+        colorSamplingScenarios();
         backgroundColorsShareRowAndCenteredSwatches();
         controlsEmptyBusyAndPresets();
         spacingUnitsPreservePixelsAndConvertEdits();

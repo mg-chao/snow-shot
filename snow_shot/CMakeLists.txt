@@ -716,6 +716,28 @@ snow_shot_source_requires(wheel_cursor SOURCES
     src/presentation/selection/screenshotselectiontoolbarwidget.cpp
     src/presentation/tools/screenshottoolpalettebuttons.cpp)
 
+# Shared by the drawing tools and the stitching editor. Each host supplies its
+# own preview pixels, theme and screen geometry.
+add_library(snow_shot_canvas_color_sampling STATIC
+    include/snow_shot/presentation/components/colorswatchbutton.h
+    src/presentation/components/colorswatchbutton.cpp
+    include/snow_shot/presentation/screenshotcanvascolorsamplerwindow.h
+    src/presentation/services/screenshotcanvascolorsamplerwindow.cpp)
+target_include_directories(snow_shot_canvas_color_sampling PUBLIC include)
+target_link_libraries(snow_shot_canvas_color_sampling PUBLIC ant_design_qt Qt6::Widgets
+    PRIVATE snow_shot_icons snow_shot_crosshair_cursor)
+snow_shot_register_source_capability(canvas_color_sampling
+    FULL_TARGET snow_shot_canvas_color_sampling MINI_TARGET snow_shot_canvas_color_sampling)
+snow_shot_source_requires(canvas_color_sampling SOURCES
+    src/presentation/collage/collageeditorwidget.cpp
+    src/presentation/globalcanvas/globalcanvascontroller.cpp
+    src/presentation/imageediting/imageeditingwindow.cpp
+    src/presentation/pinned/screenshotpinnededitcontroller.cpp
+    src/presentation/recording/recordingcolorsampler.cpp
+    src/presentation/services/screenshotcontroller.cpp
+    src/presentation/tools/screenshottoolpalettebuttons.cpp
+    tests/screenshot_color_picker_lifecycle_tests.cpp)
+
 set(SNOW_SHOT_STORAGE_SOURCES
     include/snow_shot/storage/preparedpngimage.h
     include/snow_shot/storage/applicationstorage.h
@@ -1486,7 +1508,17 @@ if(SNOW_SHOT_BUILD_TESTS)
         set_tests_properties(snow-shot-collage-${_collage_test}-tests PROPERTIES LABELS unit
             ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+        add_test(NAME snow-shot-collage-${_collage_test}-color-sampling-tests
+            COMMAND snow-shot-collage-${_collage_test}-tests --color-sampling-only -platform offscreen)
+        set_tests_properties(snow-shot-collage-${_collage_test}-color-sampling-tests PROPERTIES
+            LABELS unit ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endforeach()
+    add_test(NAME snow-shot-collage-color-sampling-scaled-tests
+        COMMAND snow-shot-collage-editor-tests --color-sampling-only -platform offscreen)
+    set_tests_properties(snow-shot-collage-color-sampling-scaled-tests PROPERTIES
+        LABELS unit ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT};QT_SCALE_FACTOR=1.5"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     foreach(_collage_pdf_test IN ITEMS grid settings window template)
         add_executable(snow-shot-collage-pdf-${_collage_pdf_test}-tests
             tests/collage_pdf_${_collage_pdf_test}_tests.cpp ${SNOW_SHOT_COLLAGE_EXPORT_TEST_SOURCES})
@@ -2128,7 +2160,6 @@ set(PROJECT_CXX_SOURCES
     src/presentation/capture/screenshotscrollingthumbnailwidget.cpp
     src/presentation/capture/scrollinghoverpreview.h
     src/presentation/services/screenshotcanvascolorsampler.cpp
-    src/presentation/services/screenshotcanvascolorsamplerwindow.cpp
     src/presentation/services/screenshotcolorpickercontroller.cpp
     src/presentation/services/screenshotclipboardservice.cpp
     src/presentation/services/screenshotcolorpickerwindow.cpp
@@ -5766,7 +5797,6 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/overlay/screenshotcanvasrenderer.cpp
         src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/services/screenshotcanvascolorsampler.cpp
-        src/presentation/services/screenshotcanvascolorsamplerwindow.cpp
         src/presentation/services/screenshotclipboardcontent.cpp
         src/presentation/services/pinnedcolorswatch.cpp
         src/presentation/services/screenshotclipboarddibdecoder_avx2.cpp
@@ -7822,7 +7852,6 @@ if(SNOW_SHOT_BUILD_TESTS)
         tests/global_canvas_tests.cpp
         tests/global_canvas_laser_tests.cpp
         src/presentation/services/screenshotcanvascolorsampler.cpp
-        src/presentation/services/screenshotcanvascolorsamplerwindow.cpp
         include/snow_shot/presentation/globalcanvascontroller.h
         src/presentation/globalcanvas/globalcanvascontroller.cpp
         src/presentation/globalcanvas/globalcanvasplatform.cpp
@@ -8326,7 +8355,6 @@ if(SNOW_SHOT_BUILD_TESTS)
         tests/screenshot_color_picker_lifecycle_tests.cpp
         src/presentation/services/screenshotshortcutexitconfirmation.cpp
         src/presentation/services/screenshotcanvascolorsampler.cpp
-        src/presentation/services/screenshotcanvascolorsamplerwindow.cpp
         src/presentation/services/screenshotcolorpickercontroller.cpp
         src/platform/physicalcursor.cpp
         ${_color_picker_lifecycle_sources}
@@ -9409,7 +9437,6 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/recording/recordingcolorsampler.cpp
         src/presentation/recording/recordingcolorsampler.h
         src/presentation/services/screenshotcanvascolorsampler.cpp
-        src/presentation/services/screenshotcanvascolorsamplerwindow.cpp
         src/presentation/services/screenshotclipboardservice.cpp
         src/presentation/recording/screenrecordingfolder.cpp
         src/presentation/recording/recordingeffectpreview.cpp
@@ -11458,7 +11485,6 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
         src/presentation/overlay/screenshotcanvasrenderer.cpp
         src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/services/screenshotcanvascolorsampler.cpp
-        src/presentation/services/screenshotcanvascolorsamplerwindow.cpp
         src/presentation/services/screenshotclipboardcontent.cpp
         src/presentation/services/pinnedcolorswatch.cpp
         src/presentation/services/screenshotclipboarddibdecoder_avx2.cpp
@@ -14708,7 +14734,7 @@ foreach(_snow_target IN LISTS _snow_readout_consumers)
     if("${_snow_sources}" MATCHES "(screenshot(pinnedwindow|savepreviewcanvas|overlaywindow|originalimagepreviewwindow|recognitionwindow)|recordingeffectpreview|imageeditingcanvas)\\.cpp")
         target_link_libraries(${_snow_target} PRIVATE snow_shot_canvas_status_readout)
     endif()
-    if("${_snow_sources}" MATCHES "(screenshot(pinnedwindow|overlaywindow|recognitionwindow|canvascolorsamplerwindow)|globalcanvascontroller|screenrecordingareawindow)\\.cpp")
+    if("${_snow_sources}" MATCHES "(screenshot(pinnedwindow|overlaywindow|recognitionwindow)|globalcanvascontroller|screenrecordingareawindow)\\.cpp")
         target_link_libraries(${_snow_target} PRIVATE snow_shot_crosshair_cursor)
     endif()
     if("${_snow_sources}" MATCHES "(globalcanvascontroller|recordingeffectpreview)\\.cpp")
