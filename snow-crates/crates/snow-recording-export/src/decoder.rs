@@ -520,6 +520,39 @@ mod tests {
     }
 
     #[test]
+    fn parallel_yuv_resize_preserves_visible_samples_across_worker_boundaries() {
+        let mut serial = SdrScaler::new(1).unwrap();
+        for threads in [2, 4] {
+            let mut parallel = SdrScaler::new(threads).unwrap();
+            for format in [Pixel::YUV420P, Pixel::NV12] {
+                let mut input = Video::new(format, 1280, 722);
+                crate::color::frame(&mut input, ffmpeg::color::TransferCharacteristic::BT709);
+                for plane in 0..input.planes() {
+                    for (i, byte) in input.data_mut(plane).iter_mut().enumerate() {
+                        *byte = (i * 137 + i / 29 + plane * 47) as u8;
+                    }
+                }
+                for target in [Pixel::YUV420P, Pixel::NV12] {
+                    let size = (854, 482);
+                    let mut expected = Video::empty();
+                    let mut actual = Video::empty();
+                    serial
+                        .resize_yuv(&input, &mut expected, target, size)
+                        .unwrap();
+                    parallel
+                        .resize_yuv(&input, &mut actual, target, size)
+                        .unwrap();
+                    let pixels = crate::ffmpeg_util::validate_cpu_video_frame(&expected).unwrap();
+                    assert!(
+                        pixels.matches(&actual),
+                        "{format:?} to {target:?}, threads {threads}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn parallel_sdr_conversion_preserves_every_visible_pixel() {
         // Include unaligned row widths, partial worker slices and high chroma contrast.
         let size = (1278, 722);
