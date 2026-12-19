@@ -24,6 +24,8 @@ namespace brand {
 namespace cursor {
 [[nodiscard]] adqt::icons::IconRef
 SelectionShadowCursor(const adqt::icons::IconColors& colors = {});
+[[nodiscard]] adqt::icons::IconRef
+WheelAdjustmentCursor(const adqt::icons::IconColors& colors = {});
 } // namespace cursor
 
 namespace outlined {

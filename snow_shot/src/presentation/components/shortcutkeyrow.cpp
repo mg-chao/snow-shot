@@ -2,6 +2,7 @@
 #include "snow_shot/presentation/components/formfields.h"
 #include "widgets/detail/pointer_region.h"
 #include "snow_shot/presentation/shortcutdisplaytext.h"
+#include "snow_shot/presentation/wheeladjustmentcursor.h"
 
 #include "snow_shot/shortcuts/shortcutrecorder.h"
 #include "snow_shot/presentation/components/infotooltipicon.h"
@@ -1045,7 +1046,7 @@ ShortcutKeyRow::ShortcutKeyRow(
                                                   : QStringLiteral("shortcutTitleLabel"));
     m_titleLabel->setAttribute(Qt::WA_TransparentForMouseEvents, !m_adjustableDelay);
     if (m_adjustableDelay) {
-        m_titleLabel->setCursor(Qt::SplitVCursor);
+        snow_shot::presentation::installWheelAdjustmentCursor(m_titleLabel);
         m_titleLabel->installEventFilter(this);
         m_delayUnderline = new QWidget(m_titleLabel);
         m_delayUnderline->setObjectName(QStringLiteral("delaySecondsHoverUnderline"));
@@ -1134,7 +1135,7 @@ bool ShortcutKeyRow::event(QEvent* event) {
 bool ShortcutKeyRow::eventFilter(QObject* watched, QEvent* event) {
     if (watched == m_titleLabel && m_adjustableDelay) {
         const QEvent::Type type = event->type();
-        if (type == QEvent::Wheel && adjustDelayFromWheel(event)) {
+        if (type == QEvent::Wheel && m_titleLabel->isEnabled() && adjustDelayFromWheel(event)) {
             return true;
         }
         adqt::widgets::detail::resetWidgetHoverOnLifecycle(m_titleLabel, event);

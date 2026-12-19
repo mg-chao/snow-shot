@@ -99,8 +99,7 @@ void borderWidthWheelUsesActiveValuesAndWording() {
     f.select(p.selection.normalizedSelection());
     QLabel* target = nullptr;
     for (auto* label : p.coordinator.selectionToolbar()->findChildren<QLabel*>())
-        if (label->toolTip() == QStringLiteral("Border width") &&
-            label->property("selectionToolbarField").isValid())
+        if (label->accessibleName() == QStringLiteral("Border width"))
             target = label;
     require(target, "border toolbar must describe the active effect");
     QWheelEvent event(target->rect().center(), target->mapToGlobal(target->rect().center()), {},
@@ -121,9 +120,7 @@ void effectWheelBurstsPreserveDeltasAndCoalesceFrames() {
     const auto wheel = [&](const char* source, int direction) {
         QLabel* target = nullptr;
         for (auto* label : toolbar->findChildren<QLabel*>()) {
-            if (label->property("selectionToolbarTranslationSource").toString() ==
-                    QLatin1String(source) &&
-                label->property("selectionToolbarField").isValid())
+            if (label->accessibleName() == QLatin1String(source))
                 target = label;
         }
         require(target != nullptr, "effect wheel label must exist");

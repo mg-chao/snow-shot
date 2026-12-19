@@ -3,6 +3,7 @@
 #include "snow_shot/presentation/components/shortcutkeyrow.h"
 #include "snow_shot/presentation/components/formfields.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
+#include "snow_shot/presentation/wheeladjustmentcursor.h"
 #include "snow_shot/shortcuts/shortcutdisplayservice.h"
 #include "snow_shot/shortcuts/menuaccesskey.h"
 
@@ -2340,8 +2341,9 @@ void adjustableDelayUsesWheelAndClampsRange() {
                 delayUnderline != nullptr && row.delaySeconds() == 3 && titleShowsDefaultDelay &&
                 row.toolTip() == QStringLiteral("Delay: 3 seconds") &&
                 row.cursor().shape() == Qt::PointingHandCursor &&
-                delayTitleLabel->cursor().shape() == Qt::SplitVCursor &&
-                shortcutButton->cursor().shape() != Qt::SplitVCursor &&
+                delayTitleLabel->cursor() ==
+                    snow_shot::presentation::wheelAdjustmentCursor(row.devicePixelRatioF()) &&
+                shortcutButton->cursor() != delayTitleLabel->cursor() &&
                 !delayUnderline->isVisible(),
             "only the delay title must advertise vertical scrolling before hover");
 
@@ -2369,6 +2371,15 @@ void adjustableDelayUsesWheelAndClampsRange() {
                 changeSignals == 0,
             "scrolling over the shortcut button must not change the configured delay");
 
+    const auto wheelCursor = delayTitleLabel->cursor();
+    row.setEnabled(false);
+    sendWheel(delayTitleLabel, 120);
+    require(delayTitleLabel->cursor() != wheelCursor && row.delaySeconds() == 3 &&
+                persistedDelay == 3 && setterCalls == 0 && changeSignals == 0,
+            "a disabled delay title must neither advertise nor process wheel adjustments");
+    row.setEnabled(true);
+    require(delayTitleLabel->cursor() == wheelCursor,
+            "enabling the row must restore the delay title's wheel cursor");
     require(sendWheel(delayTitleLabel, 120), "the delay title must consume handled wheel events");
     require(row.delaySeconds() == 4 && persistedDelay == 4 && setterCalls == 1 &&
                 changeSignals == 1,
