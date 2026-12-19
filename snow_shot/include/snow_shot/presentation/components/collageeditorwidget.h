@@ -8,6 +8,10 @@
 #include <QStringList>
 #include <memory>
 
+namespace adqt::widgets {
+class AdColorPicker;
+}
+
 namespace snow_shot::presentation::components {
 class ImageStitchingPdfPageGrid;
 class ImageStitchingPdfTemplateWidget;
@@ -34,8 +38,10 @@ class ImageStitchingPreviewCanvas final : public QWidget {
     void replaceImageRequested(quint64 id);
     void previewOriginalRequested(quint64 id);
     void previewSizeChanged(QSize size);
+    void colorSamplingChanged();
 
   protected:
+    bool event(QEvent*) override;
     void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     void hideEvent(QHideEvent*) override;
@@ -56,6 +62,8 @@ class ImageStitchingPreviewCanvas final : public QWidget {
   private:
     friend class ImageStitchingEditorWidget;
     bool swapImages(quint64 source, quint64 target);
+    void beginColorSampling(adqt::widgets::AdColorPicker* picker);
+    [[nodiscard]] bool colorSamplingActive() const;
 
     struct Impl;
     std::unique_ptr<Impl> m_impl;

@@ -444,34 +444,13 @@ adqt::widgets::AdColorPicker* createScreenshotToolPaletteColorPicker(
     if (services.canvasColorSamplingRequested) {
         QObject::connect(
             picker, &adqt::widgets::AdColorPicker::popupOpening, callbackContext,
-            [services, picker, callbackContext]() {
-                if (picker->previewContent() != nullptr) {
+            [request = services.canvasColorSamplingRequested, picker, callbackContext]() {
+                if (picker->previewContent())
                     return;
-                }
-                const auto value = picker->value();
-                const QColor color = value.isSolid() && value.solidColor.isValid()
-                                         ? value.solidColor
-                                         : QColor(Qt::transparent);
-                auto* sampler = createScreenshotToolPaletteColorPickerSamplerButton(picker, color);
+                auto* sampler = ColorPickerSamplerButton::install(picker, callbackContext, request);
                 sampler->setObjectName(QStringLiteral("screenshot-color-picker-sampler"));
                 configureScreenshotToolPaletteTooltip(
                     sampler, ScreenshotToolPaletteTranslationText("Pick color from canvas"));
-                picker->setPreviewContent(sampler);
-                QObject::connect(picker, &adqt::widgets::AdColorPicker::valueChanged, sampler,
-                                 [sampler](const adqt::widgets::AdColorValue& next) {
-                                     if (next.isSolid() && next.solidColor.isValid()) {
-                                         sampler->setSwatchColor(next.solidColor);
-                                     }
-                                 });
-                QObject::connect(sampler, &QAbstractButton::clicked, callbackContext,
-                                 [services, picker = QPointer<adqt::widgets::AdColorPicker>(picker),
-                                  context = QPointer<QObject>(callbackContext)]() {
-                                     picker->setPopupVisible(false);
-                                     if (picker != nullptr && context != nullptr &&
-                                         services.canvasColorSamplingRequested) {
-                                         services.canvasColorSamplingRequested(picker);
-                                     }
-                                 });
             });
     }
     return picker;

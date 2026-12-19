@@ -896,6 +896,10 @@
             <translation>调整尺寸后最宽图像宽度的百分比</translation>
         </message>
         <message>
+            <source>Pick color from preview</source>
+            <translation>从预览中拾取颜色</translation>
+        </message>
+        <message>
             <source>Pixels</source>
             <translation>像素</translation>
         </message>

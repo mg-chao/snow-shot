@@ -30,6 +30,7 @@
 #include "pinned_animation_fixtures.h"
 #include "bmp_import_fixtures.h"
 #include "image_form_scroll_test_support.h"
+#include "physical_key_test_support.h"
 
 #include <QApplication>
 #include <QColorSpace>
@@ -58,6 +59,7 @@
 #include <QTranslator>
 #include <QUuid>
 #include <QUrl>
+#include <QWindow>
 
 #include <cstdlib>
 #include <array>
@@ -890,6 +892,65 @@ void singletonWindowScenarios() {
     timed("Singleton queued import cancellation",
           singletonCancellationDiscardsQueuedAndStaleImports);
     timed("Singleton busy export rejection", singletonExportsIgnoreNewOperationsWithoutPresenting);
+}
+
+void samplingEscapeAndPersistence() {
+    resetSettings();
+    ImageStitchingWindow window;
+    window.present();
+    const QColor color(38, 91, 177);
+    const auto id = window.document()->append(image({160, 120}, color), QStringLiteral("blue"));
+    flushEvents();
+    auto* editor = window.editor();
+    auto* canvas = editor->canvas();
+    auto* picker =
+        editor->findChild<adqt::widgets::AdColorPicker*>(QStringLiteral("collageBackgroundColor"));
+    const auto start = [&] {
+        picker->setPopupVisible(true);
+        flushEvents();
+        auto* sampler = qobject_cast<AdButton*>(picker->previewContent());
+        require(sampler && sampler->isEnabled(), "window offers preview sampling");
+        sampler->click();
+        flushEvents();
+        require(canvas->hasFocus(), "sampling transfers keyboard focus to the canvas");
+    };
+    const ImageStitchingSettingsStore settings(
+        storage::ApplicationStorage::instance().configuration());
+    const auto point = canvas->imageViewportRect(id).center();
+    start();
+    QMouseEvent hover(QEvent::MouseMove, point, canvas->mapToGlobal(point), Qt::NoButton,
+                      Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(canvas, &hover);
+    flushEvents();
+    QPointer<QWidget> magnifier;
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        if (widget->objectName() == QStringLiteral("screenshotCanvasColorSamplerWindow") &&
+            widget->isVisible()) {
+            magnifier = widget;
+            break;
+        }
+    }
+    require(magnifier, "hover shows the sampling magnifier");
+    waitUntil([&] { return canvas->hasFocus() && QApplication::focusWindow(); },
+              "the canvas retains keyboard focus while the magnifier is visible");
+    PhysicalKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(QApplication::focusWindow(), &escape);
+    flushEvents();
+    require((!magnifier || !magnifier->isVisible()) && window.isOpen() &&
+                window.document()->selectedId() == id &&
+                button(window, "collageFitToCanvas")->isVisible() &&
+                settings.read().background == Qt::white,
+            "Escape cancels sampling before the modal can close or clear the selection");
+    start();
+    QMouseEvent press(QEvent::MouseButtonPress, point, canvas->mapToGlobal(point), Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(canvas, &press);
+    flushEvents();
+    require(window.document()->settings().background == color &&
+                settings.read().background == color,
+            "a sampled color follows the same persistence path as a manual edit");
+    window.requestClose();
+    resetSettings();
 }
 
 void windowPinStartsEnabledAndPreservesEdits() {
@@ -2914,6 +2975,12 @@ int main(int argc, char* argv[]) {
     timed("Theme initialization",
           [&] { styles::ThemeManager::instance().initialize(application); });
     const auto arguments = QApplication::arguments();
+    if (arguments.contains(QStringLiteral("--color-sampling-only"))) {
+        timed("Background color sampling", samplingEscapeAndPersistence);
+        ScreenshotExportCoordinator::shared().shutdown();
+        storage.shutdown();
+        return 0;
+    }
     if (arguments.contains(QStringLiteral("--file-dialog-only"))) {
         timed("Localized file-dialog listings", localizedFileDialogsListAllSupportedImages);
         ScreenshotExportCoordinator::shared().shutdown();
@@ -3034,6 +3101,7 @@ int main(int argc, char* argv[]) {
         std::cout << "Collage import feedback tests passed\n";
         return 0;
     }
+    timed("Background color sampling", samplingEscapeAndPersistence);
     timed("Window pin", windowPinStartsEnabledAndPreservesEdits);
     timed("Centered window placement", windowOpensCenteredOnCurrentScreen);
     singletonWindowScenarios();

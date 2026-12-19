@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLPALETTEBUTTONS_H
 
 #include "icon_core.h"
+#include "snow_shot/presentation/components/colorswatchbutton.h"
 #include "snow_draw_qt/snow_canvas_types.h"
 #include "widgets/button.h"
 
@@ -256,36 +257,6 @@ class NumericValuePreviewButton final : public StylePreviewButton {
     bool m_strokeWidthPreviewEnabled = false;
 };
 
-class ColorSwatchButton : public adqt::widgets::AdButton {
-  public:
-    explicit ColorSwatchButton(QWidget* parent = nullptr);
-
-    void setSwatchColor(const QColor& color);
-    void setSwatchBorderVisible(bool visible);
-    void setPhysicalScale(qreal scale);
-    void commitControlScale(const adqt::widgets::AdControlScaleContext& context) override;
-    [[nodiscard]] QColor swatchColor() const;
-
-  protected:
-    void paintEvent(QPaintEvent* event) override;
-
-    void paintSwatch(QPaintEvent* event, bool showSlash);
-    [[nodiscard]] qreal swatchPhysicalScale() const;
-
-  private:
-    QColor m_color;
-    qreal m_physicalScale = 1.0;
-    bool m_swatchBorderVisible = true;
-};
-
-class ColorPickerSamplerButton final : public ColorSwatchButton {
-  public:
-    explicit ColorPickerSamplerButton(QWidget* parent = nullptr);
-
-  protected:
-    void paintEvent(QPaintEvent* event) override;
-};
-
 class IconValuePreviewTrigger final : public StylePreviewButton {
   public:
     explicit IconValuePreviewTrigger(QWidget* parent = nullptr);
@@ -488,9 +459,6 @@ ColorSwatchButton*
 createScreenshotToolPaletteColorButton(QWidget* parent, const char* tooltip, const QColor& color,
                                        bool summary, bool swatchBorderVisible,
                                        const ScreenshotToolPaletteButtonMetrics& metrics);
-
-ColorPickerSamplerButton* createScreenshotToolPaletteColorPickerSamplerButton(QWidget* parent,
-                                                                              const QColor& color);
 
 adqt::widgets::AdButton*
 createScreenshotToolPaletteStyleActionButton(QWidget* parent, const char* tooltip,

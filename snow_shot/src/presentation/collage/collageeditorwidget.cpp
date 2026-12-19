@@ -11,7 +11,10 @@
 #include "snow_shot/presentation/components/collagepdfpagegrid.h"
 #include "snow_shot/presentation/components/collagepdfsettingswidget.h"
 #include "snow_shot/presentation/components/collagepdftemplatewidget.h"
+#include "snow_shot/presentation/components/colorswatchbutton.h"
 
+#include "snow_shot/presentation/screenshotcanvascolorsampler.h"
+#include "snow_shot/presentation/screenshotcanvascolorsamplerwindow.h"
 #include "snow_shot/presentation/screenshotwheelinput.h"
 #include "snow_shot/shortcuts/shortcutdisplayservice.h"
 #include "snow_shot/presentation/screenshotexportcoordinator.h"
@@ -152,6 +155,7 @@ constexpr std::array<const char*, 8> kColorValues{"#FFFFFF", "#000000", "#8C8C8C
     QT_TRANSLATE_NOOP("ImageStitchingEditorWidget", "Outer border"),
     QT_TRANSLATE_NOOP("ImageStitchingEditorWidget", "Image spacing"),
     QT_TRANSLATE_NOOP("ImageStitchingEditorWidget", "Background color"),
+    QT_TRANSLATE_NOOP("ImageStitchingEditorWidget", "Pick color from preview"),
     QT_TRANSLATE_NOOP("ImageStitchingEditorWidget", "Outer border in output pixels"),
     QT_TRANSLATE_NOOP("ImageStitchingEditorWidget", "Image spacing in output pixels"),
     QT_TRANSLATE_NOOP("ImageStitchingEditorWidget", "Outer border unit"),
@@ -319,13 +323,25 @@ QStringList droppedImageFiles(const QMimeData* mime) {
     return paths;
 }
 
+QRectF alignedPreviewBounds(const QPainter& painter, const QRectF& bounds, QSizeF imagePixels) {
+    // Qt rounds the origin of an unscaled image away from zero at half pixels.
+    // Translating into the sampling raster can change the sign. Round ties in the
+    // same direction on both surfaces and preserve subpixel filtering at other scales.
+    const auto device = painter.deviceTransform();
+    const auto pixels = device.mapRect(bounds);
+    if (pixels.size() != imagePixels)
+        return bounds;
+    const QPointF origin(std::floor(pixels.x() + .5), std::floor(pixels.y() + .5));
+    return device.inverted().mapRect(QRectF(origin, imagePixels));
+}
+
 void drawTransformedPreview(QPainter& painter, const QRectF& target, const QImage& image,
                             const QTransform& transform) {
     if (image.isNull() || target.isEmpty())
         return;
     const auto transformed = transform.mapRect(QRectF(QPointF{}, image.size()));
     painter.save();
-    painter.translate(target.topLeft());
+    painter.translate(alignedPreviewBounds(painter, target, transformed.size()).topLeft());
     painter.scale(target.width() / transformed.width(), target.height() / transformed.height());
     painter.translate(-transformed.topLeft());
     painter.setTransform(transform, true);
@@ -551,6 +567,8 @@ class ImageStitchingThumbnail final : public QWidget {
 } // namespace
 
 struct ImageStitchingPreviewCanvas::Impl {
+    explicit Impl(ImageStitchingPreviewCanvas* canvas) : owner(canvas), sampling(*canvas) {}
+
     struct Detail {
         QImage image;
         QRectF transformedPixels;
@@ -561,6 +579,8 @@ struct ImageStitchingPreviewCanvas::Impl {
         std::shared_ptr<void> reservation;
     };
     ImageStitchingPreviewCanvas* owner;
+    ScreenshotCanvasColorSamplingSession sampling;
+    std::optional<QPointF> samplePosition;
     QPointer<ImageStitchingDocument> document;
     ImageStitchingLayout layout;
     ImageStitchingSettings cachedSettings;
@@ -887,6 +907,8 @@ struct ImageStitchingPreviewCanvas::Impl {
                         detailCacheBytes += prepared->image.sizeInBytes();
                         details.insert(id, std::move(*prepared));
                         owner->update();
+                        if (samplePosition)
+                            updateSample(*samplePosition);
                     }
                     previewStatisticsChanged();
                     if (!accepted || result.succeeded())
@@ -902,6 +924,8 @@ struct ImageStitchingPreviewCanvas::Impl {
     }
 
     void cancelGesture() {
+        if (sampling.active())
+            cancelSampling();
         pressedId = 0;
         targetId = 0;
         dragging = false;
@@ -987,7 +1011,8 @@ struct ImageStitchingPreviewCanvas::Impl {
             return;
         const auto detail = details.constFind(id);
         if (detail != details.cend() && detail->revision == item->revision) {
-            const auto tileBounds = detailViewport(*detail, bounds);
+            const auto tileBounds = alignedPreviewBounds(painter, detailViewport(*detail, bounds),
+                                                         detail->image.size());
             QPainterPath imageArea;
             imageArea.addRect(bounds);
             QPainterPath tileArea;
@@ -1001,15 +1026,97 @@ struct ImageStitchingPreviewCanvas::Impl {
             drawTransformedPreview(painter, bounds, item->preview, item->transform);
         }
     }
-    void geometryChanged(bool showZoomReadout = false) {
-        const QSize size = canvasBounds().size().toSize();
-        if (displayedSize != size) {
-            displayedSize = size;
-            emit owner->previewSizeChanged(size);
+    void paintContent(QPainter& painter, const QRectF& region, bool showOverflow) const {
+        painter.fillRect(mapped(canvasBounds()), document->settings().background);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        if (showOverflow && !freeMode()) {
+            for (const auto id : order)
+                image_stitching_detail::paintImageOverflow(
+                    painter, owner->rect(), viewportRect(id), clipViewportRect(id),
+                    id == document->selectedId(), [&] { paintImage(painter, id); });
         }
-        owner->setProperty("zoom", zoom);
-        owner->setProperty("viewportOffset", offset);
-        previewStatisticsChanged();
+        for (const auto id : order) {
+            const auto clip = clipViewportRect(id);
+            if (!clip.intersects(region))
+                continue;
+            painter.save();
+            painter.setClipRect(clip);
+            paintImage(painter, id);
+            painter.restore();
+        }
+    }
+
+    QImage sampleAt(QPointF position) const {
+        // Match the preview's physical pixel grid, including fractional display scales.
+        // Use the same clipped layers and detail tiles without painting any editor chrome.
+        const qreal scale = owner->devicePixelRatioF();
+        const QPointF windowOffset = owner->mapTo(owner->window(), QPointF{});
+        auto toPixels = QTransform::fromScale(scale, scale);
+        toPixels.translate(windowOffset.x(), windowOffset.y());
+        const QRectF output = mapped(canvasBounds()).intersected(owner->rect());
+        const QRect pixels(toPixels.map(output.topLeft()).toPoint(),
+                           toPixels.map(output.bottomRight()).toPoint() - QPoint(1, 1));
+        const auto cursor = toPixels.map(position);
+        const QPoint center(qFloor(cursor.x()), qFloor(cursor.y()));
+        if (!document || pixels.isEmpty() || !pixels.contains(center))
+            return {};
+
+        constexpr int side = ScreenshotCanvasColorSampler::PreviewSize;
+        const QPoint origin = center - QPoint(side / 2, side / 2);
+        QImage preview(side, side, QImage::Format_ARGB32_Premultiplied);
+        if (preview.isNull())
+            return {};
+        preview.fill(Qt::transparent);
+        {
+            QPainter painter(&preview);
+            painter.setTransform(toPixels * QTransform::fromTranslate(-origin.x(), -origin.y()));
+            const auto region = painter.transform().inverted().mapRect(QRectF(preview.rect()));
+            paintContent(painter, region, false);
+        }
+        // Repeat the nearest output pixel at the edges, just like the pinned magnifier.
+        const QRect valid = pixels.translated(-origin);
+        if (!valid.contains(preview.rect())) {
+            for (int y = 0; y < side; ++y) {
+                for (int x = 0; x < side; ++x) {
+                    const int sx = std::clamp(x, valid.left(), valid.right());
+                    const int sy = std::clamp(y, valid.top(), valid.bottom());
+                    preview.setPixel(x, y, preview.pixel(sx, sy));
+                }
+            }
+        }
+        return preview;
+    }
+
+    void hideSample() {
+        samplePosition.reset();
+        sampling.hidePreview();
+    }
+
+    void updateSample(QPointF position) {
+        const QImage preview = sampleAt(position);
+        if (preview.isNull()) {
+            hideSample();
+        } else {
+            samplePosition = position;
+            sampling.updatePreview(preview, owner->mapToGlobal(position).toPoint());
+        }
+    }
+
+    void restoreAfterSampling() {
+        samplePosition.reset();
+        owner->unsetCursor();
+        if (document)
+            updateToolbar();
+        owner->update();
+        emit owner->colorSamplingChanged();
+    }
+
+    void cancelSampling() {
+        sampling.end();
+        restoreAfterSampling();
+    }
+
+    void updateToolbar() {
         const auto selected = viewportRect(document->selectedId());
         const bool layoutRecovery = !layout.isValid() && indexById.contains(document->selectedId());
         const bool hasSelection = indexById.contains(document->selectedId());
@@ -1018,6 +1125,7 @@ struct ImageStitchingPreviewCanvas::Impl {
         actions[5]->setEnabled(hasSelection && editing && replacementAllowed);
         actions[6]->setEnabled(hasSelection);
         const bool showToolbar =
+            !sampling.active() &&
             (layoutRecovery || (!selected.isEmpty() && selected.intersects(owner->rect())));
         toolbar->setVisible(showToolbar);
         if (showToolbar) {
@@ -1043,6 +1151,17 @@ struct ImageStitchingPreviewCanvas::Impl {
             toolbar->move(x, y);
             toolbar->raise();
         }
+    }
+    void geometryChanged(bool showZoomReadout = false) {
+        const QSize size = canvasBounds().size().toSize();
+        if (displayedSize != size) {
+            displayedSize = size;
+            emit owner->previewSizeChanged(size);
+        }
+        owner->setProperty("zoom", zoom);
+        owner->setProperty("viewportOffset", offset);
+        previewStatisticsChanged();
+        updateToolbar();
         zoomReadout->setScale(zoom, showZoomReadout);
         owner->update();
         scheduleDetails();
@@ -1139,9 +1258,8 @@ struct ImageStitchingPreviewCanvas::Impl {
 
 ImageStitchingPreviewCanvas::ImageStitchingPreviewCanvas(ImageStitchingDocument* document,
                                                          QWidget* parent)
-    : QWidget(parent), m_impl(std::make_unique<Impl>()) {
+    : QWidget(parent), m_impl(std::make_unique<Impl>(this)) {
     auto& d = *m_impl;
-    d.owner = this;
     d.document = document;
     setObjectName(QStringLiteral("collagePreviewCanvas"));
     setMinimumSize(280, 220);
@@ -1309,6 +1427,84 @@ void ImageStitchingPreviewCanvas::retranslateUi() {
     }
     update();
 }
+bool ImageStitchingPreviewCanvas::colorSamplingActive() const {
+    return m_impl->sampling.active();
+}
+
+void ImageStitchingPreviewCanvas::beginColorSampling(AdColorPicker* picker) {
+    auto& d = *m_impl;
+    if (!isVisible() || !d.editing || !d.rendering || !d.layout.isValid())
+        return;
+    d.cancelGesture();
+    setFocus(Qt::OtherFocusReason);
+    d.sampling.begin(picker, [this] { m_impl->cancelSampling(); });
+    setCursor(ScreenshotCanvasColorSamplerWindow::samplingCursor());
+    d.toolbar->hide();
+    d.zoomReadout->dismiss();
+    update();
+    emit colorSamplingChanged();
+    d.updateSample(mapFromGlobal(QCursor::pos()));
+}
+
+bool ImageStitchingPreviewCanvas::event(QEvent* event) {
+    auto& d = *m_impl;
+    if (d.sampling.active()) {
+        switch (event->type()) {
+        case QEvent::MouseMove:
+            d.updateSample(static_cast<QMouseEvent*>(event)->position());
+            event->accept();
+            return true;
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick: {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            mouse->accept();
+            if (mouse->button() == Qt::RightButton) {
+                d.cancelSampling();
+            } else if (mouse->button() == Qt::LeftButton) {
+                const QImage sample = d.sampleAt(mouse->position());
+                if (sample.isNull())
+                    d.hideSample();
+                else
+                    static_cast<void>(
+                        d.sampling.commit(sample, [&d] { d.restoreAfterSampling(); }));
+            }
+            return true;
+        }
+        case QEvent::KeyPress:
+            event->accept();
+            if (shortcuts::commandKey(*static_cast<QKeyEvent*>(event)) == Qt::Key_Escape)
+                d.cancelSampling();
+            return true;
+        case QEvent::ShortcutOverride: // Escape belongs to the sampler before the modal.
+        case QEvent::KeyRelease:
+        case QEvent::MouseButtonRelease:
+        case QEvent::Wheel:
+        case QEvent::ContextMenu:
+            event->accept();
+            return true;
+        case QEvent::Leave:
+            d.hideSample();
+            break;
+        case QEvent::WindowDeactivate:
+        case QEvent::FocusOut:
+            if (d.sampling.previewHasFocus()) {
+                // Some backends activate even a non-interactive tool. Let Qt finish
+                // the transfer and only reclaim focus from our own magnifier.
+                QTimer::singleShot(0, this, [this] {
+                    if (m_impl->sampling.previewHasFocus())
+                        window()->activateWindow();
+                });
+            } else {
+                d.cancelSampling();
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return QWidget::event(event);
+}
+
 void ImageStitchingPreviewCanvas::paintEvent(QPaintEvent* event) {
     const auto& d = *m_impl;
     const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(this);
@@ -1323,22 +1519,11 @@ void ImageStitchingPreviewCanvas::paintEvent(QPaintEvent* event) {
                          d.layout.error);
         return;
     }
+    d.paintContent(painter, rect(), !d.sampling.active());
+    if (d.sampling.active())
+        return;
     const auto output = d.mapped(d.canvasBounds());
-    painter.fillRect(output, d.document->settings().background);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);
     const auto selectedId = d.document->selectedId();
-    if (!d.freeMode())
-        for (const auto id : d.order) {
-            image_stitching_detail::paintImageOverflow(painter, rect(), d.viewportRect(id),
-                                                       d.clipViewportRect(id), id == selectedId,
-                                                       [&] { d.paintImage(painter, id); });
-        }
-    for (const auto id : d.order) {
-        painter.save();
-        painter.setClipRect(d.clipViewportRect(id));
-        d.paintImage(painter, id);
-        painter.restore();
-    }
     image_stitching_detail::paintPreviewBorder(painter, output, theme.colorBorder);
     if (d.freeDrag && !d.freeDrag->guides.isEmpty()) {
         const qreal halfSpacing = d.cachedSettings.spacing / 2.0;
@@ -1675,10 +1860,19 @@ struct ImageStitchingEditorWidget::Impl {
         dropHint->raise();
         positionCanvasToolbar();
     }
+    void updateSamplerButton() {
+        if (auto* sampler = color->previewContent()) {
+            const auto label = text("Pick color from preview");
+            sampler->setToolTip(label);
+            sampler->setAccessibleName(label);
+            sampler->setEnabled(canvas->isVisible() && canvas->canFitToCanvas() && !exporting);
+        }
+    }
     void positionCanvasToolbar() {
         const bool pdf = document->outputType() == ImageStitchingOutputType::PdfDocument;
-        canvasToolbar->setVisible(!pdf);
-        if (pdf)
+        const bool visible = !pdf && !canvas->colorSamplingActive();
+        canvasToolbar->setVisible(visible);
+        if (!visible)
             return;
         const auto* target = document->items().isEmpty() ? static_cast<QWidget*>(emptyState)
                                                          : static_cast<QWidget*>(canvas);
@@ -1797,6 +1991,7 @@ struct ImageStitchingEditorWidget::Impl {
         for (auto* thumbnail : thumbnailById)
             thumbnail->setEditingEnabled(!exporting, !loading);
         canvas->setEditingEnabled(!exporting, !loading);
+        updateSamplerButton();
         emptyAdd->setEnabled(!loading && !exporting);
         emptyAdd->setBusy(loading);
         pdfGrid->setLoading(loading);
@@ -2356,6 +2551,19 @@ ImageStitchingEditorWidget::ImageStitchingEditorWidget(ImageStitchingDocument* d
         m_impl->commitLength(m_impl->spacing, value, QStringLiteral("spacing_px"),
                              &ImageStitchingSettings::spacing);
     });
+    connect(d.canvas, &ImageStitchingPreviewCanvas::colorSamplingChanged, this,
+            [this] { m_impl->positionCanvasToolbar(); });
+    connect(d.color, &AdColorPicker::popupOpening, this, [this] {
+        auto& state = *m_impl;
+        if (!state.color->previewContent()) {
+            auto* sampler = ColorPickerSamplerButton::install(
+                state.color, state.canvas, [canvas = state.canvas](AdColorPicker* picker) {
+                    canvas->beginColorSampling(picker);
+                });
+            sampler->setObjectName(QStringLiteral("collageBackgroundColorSampler"));
+        }
+        state.updateSamplerButton();
+    });
     connect(d.color, &AdColorPicker::valueChanged, this, [this](const AdColorValue& value) {
         if (value.isGradient())
             return;
@@ -2395,7 +2603,11 @@ ImageStitchingEditorWidget::ImageStitchingEditorWidget(ImageStitchingDocument* d
     d.refresh(true);
     d.theme();
 }
-ImageStitchingEditorWidget::~ImageStitchingEditorWidget() = default;
+ImageStitchingEditorWidget::~ImageStitchingEditorWidget() {
+    // QWidget hides the canvas after m_impl is gone. Cancelling an active sample
+    // then still emits colorSamplingChanged, before QObject disconnects our slots.
+    disconnect(m_impl->canvas, nullptr, this, nullptr);
+}
 void ImageStitchingEditorWidget::setLoading(bool loading) {
     m_impl->loading = loading;
     m_impl->enabled();
@@ -2454,6 +2666,7 @@ void ImageStitchingEditorWidget::retranslateUi() {
         unit->setOptionLabel(1, text("Percentage"));
     }
     d.color->setAccessibleName(text("Background color"));
+    d.updateSamplerButton();
     d.color->setToolTip(text("Choose a background color, including transparency"));
     constexpr std::array<const char*, 8> names{"White", "Black", "Gray",   "Red",
                                                "Green", "Blue",  "Yellow", "Purple"};

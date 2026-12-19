@@ -896,6 +896,10 @@
             <translation>調整尺寸後最寬影像寬度的百分比</translation>
         </message>
         <message>
+            <source>Pick color from preview</source>
+            <translation>從預覽中擷取顏色</translation>
+        </message>
+        <message>
             <source>Pixels</source>
             <translation>像素</translation>
         </message>

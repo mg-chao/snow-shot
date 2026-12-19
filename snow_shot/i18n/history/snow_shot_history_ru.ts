@@ -896,6 +896,10 @@
             <translation>Процент ширины самого широкого изображения после изменения размера</translation>
         </message>
         <message>
+            <source>Pick color from preview</source>
+            <translation>Взять цвет с предпросмотра</translation>
+        </message>
+        <message>
             <source>Pixels</source>
             <translation>Пиксели</translation>
         </message>
