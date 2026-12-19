@@ -5,7 +5,7 @@
 /// # Panics
 /// Both rows must contain complete pixels through column `x + 1`.
 pub fn left_sited_chroma(rows: [&[u8]; 2], x: usize) -> [f32; 2] {
-    let [r, g, b] = [0, 1, 2].map(|c| {
+    let rgb = [0, 1, 2].map(|c| {
         let sum: u32 = rows
             .iter()
             .map(|row| {
@@ -15,8 +15,15 @@ pub fn left_sited_chroma(rows: [&[u8]; 2], x: usize) -> [f32; 2] {
             .sum();
         sum as f32 / (8.0 * 255.0)
     });
+    let [_, cb, cr] = limited_bt709(rgb);
+    [cb, cr]
+}
+
+/// Convert nonlinear RGB in 0..=1 to limited-range BT.709 Y, Cb and Cr code values.
+pub fn limited_bt709([r, g, b]: [f32; 3]) -> [f32; 3] {
     let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     [
+        16.0 + 219.0 * y,
         128.0 + 112.0 * (b - y) / (1.0 - 0.0722),
         128.0 + 112.0 * (r - y) / (1.0 - 0.2126),
     ]
@@ -25,6 +32,19 @@ pub fn left_sited_chroma(rows: [&[u8]; 2], x: usize) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limited_bt709_maps_black_white_and_primaries_to_video_levels() {
+        for (rgb, yuv) in [
+            ([0.0, 0.0, 0.0], [16, 128, 128]),
+            ([1.0, 1.0, 1.0], [235, 128, 128]),
+            ([1.0, 0.0, 0.0], [63, 102, 240]),
+            ([0.0, 1.0, 0.0], [173, 42, 26]),
+            ([0.0, 0.0, 1.0], [32, 240, 118]),
+        ] {
+            assert_eq!(limited_bt709(rgb).map(|c| c.round() as u8), yuv);
+        }
+    }
 
     #[test]
     fn left_sited_chroma_replicates_the_border_and_shares_odd_strokes() {

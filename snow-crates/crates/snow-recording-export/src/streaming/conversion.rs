@@ -1,7 +1,9 @@
 //! Select one conversion backend for the negotiated encoder layout. Changing
 //! worker count must preserve the input color policy, including the default of zero.
-use super::{ExportFormat, RecordingExportError, Result, VideoInput};
-use crate::frame_converter::{FrameConverter, configure_bt709_scaler, swscale_thread_count};
+use super::{ExportFormat, RecordingExportError, Result};
+use crate::frame_converter::{
+    FrameConverter, configure_bt709_scaler, is_supported_yuv420, swscale_thread_count,
+};
 use crate::output_scaler::OutputScaler;
 use ffmpeg_next::{format::Pixel, frame::Video, software::scaling::Flags};
 use snow_memory::RasterBuffer;
@@ -14,15 +16,17 @@ pub(super) enum Conversion {
 
 impl Conversion {
     pub(super) fn cpu(
-        input: VideoInput,
         format: ExportFormat,
         width: u32,
         height: u32,
         pixel: Pixel,
         threads: u8,
     ) -> Result<Self> {
-        if input == VideoInput::SrgbRgba {
-            return FrameConverter::srgb(width, height, pixel, threads.max(1)).map(Self::Frames);
+        // The matrix and sample grid are identical for sRGB and BT.709
+        // transfer tags. Match both native writers even with zero workers.
+        if format == ExportFormat::Mp4 && is_supported_yuv420(pixel) {
+            return FrameConverter::bt709_420(width, height, pixel, threads.max(1))
+                .map(Self::Frames);
         }
         if threads > 0 {
             let mut converter = FrameConverter::new(width, height, pixel, threads)?;

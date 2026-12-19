@@ -6,6 +6,9 @@ use snow_recording_model::{FinalizedTimeline, PlaybackOverlay, RenderFrame};
 use crate::keyboard_overlay::{Keycap, KeycapRasterizer, blend_keycap_to};
 use crate::surface::Surface;
 
+/// The unfilled track is translucent black on every output surface.
+pub const PROGRESS_TRACK_RGBA: [u8; 4] = [0, 0, 0, 64];
+
 const TIMER_FONT_SIZE: f32 = 24.0;
 const TIMER_MARGIN: u32 = 20;
 
@@ -62,7 +65,7 @@ fn draw_progress_bar_with_height(
     // Only the uncovered track is blended: translucent fill retains its chosen opacity.
     for y in top..height {
         fill_span(surface, 0, y, filled, rgba);
-        fill_span(surface, filled, y, width - filled, [0, 0, 0, 64]);
+        fill_span(surface, filled, y, width - filled, PROGRESS_TRACK_RGBA);
     }
 }
 

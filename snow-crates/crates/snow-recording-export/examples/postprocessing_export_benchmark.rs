@@ -1,7 +1,9 @@
 //! Measure playback export from a synthetic fixed-rate MP4 with no desktop permissions.
 //! Prepare the recording outside the timed process. Use a performance preset.
-use anyhow::{Context, Result, bail};
-use ffmpeg_next as ffmpeg;
+#[path = "support/mp4.rs"]
+mod mp4;
+
+use anyhow::{Result, bail};
 use snow_recording_export::{
     ExportFormat, StreamingEncoder, StreamingEncoderConfig,
     clip::{ClipExportOptions, ClipExportPlan, ClipExportTarget, ClipSource},
@@ -68,16 +70,6 @@ fn prepare(root: &Path, width: u32, height: u32, scene: &str) -> Result<()> {
     Ok(())
 }
 
-fn video_parameters(path: &Path) -> Result<ffmpeg::codec::Parameters> {
-    snow_recording_export::ffmpeg_util::ensure_ffmpeg_initialized()?;
-    let input = ffmpeg::format::input(&path)?;
-    let video = input
-        .streams()
-        .best(ffmpeg::media::Type::Video)
-        .context("MP4 has no video track")?;
-    Ok(video.parameters())
-}
-
 fn export_options(
     source: &ClipSource,
     case: &str,
@@ -105,7 +97,7 @@ fn export_options(
                 quality: QUALITY,
                 ..source.config.video
             },
-            hardware,
+            execution_mode: ExportFormat::Mp4.encoder_mode(hardware),
             loop_images: false,
             audio_bitrate_kbps: 160,
         }),
@@ -133,13 +125,7 @@ fn render(
     let input = root.join("source.mp4");
     let mut config = capture_profile(&input, 0, 0);
     config.encode_threads = threads;
-    // ClipSource needs the recorded codec to recognize the original color metadata.
-    config.codec = match video_parameters(&input)?.id() {
-        ffmpeg::codec::Id::H264 => VideoCodec::H264,
-        ffmpeg::codec::Id::HEVC => VideoCodec::H265,
-        other => bail!("unsupported source codec {other:?}"),
-    };
-    let source = ClipSource::open(&input, config)?;
+    let source = mp4::open_source(config)?;
     let mut options = export_options(&source, case, hardware, speed, codec)?;
     let target = options.target.as_mut().expect("MP4 benchmark target");
     if let Some(size) = extra.get(2) {
@@ -218,6 +204,7 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ffmpeg_next as ffmpeg;
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -245,7 +232,7 @@ mod tests {
                 1,
                 &["100".into(), requested.into()],
             )?;
-            let video = video_parameters(&output)?;
+            let video = mp4::video_parameters(&output)?;
             assert_eq!(video.id(), expected);
             let decoder = codec::Context::from_parameters(video)?.decoder().video()?;
             assert_eq!(
@@ -271,7 +258,7 @@ mod tests {
             1,
             &["100".into(), "h265".into(), "160x160".into()],
         )?;
-        let video = video_parameters(&output)?;
+        let video = mp4::video_parameters(&output)?;
         assert_eq!(video.id(), ffmpeg::codec::Id::HEVC);
         let decoder = ffmpeg::codec::Context::from_parameters(video)?
             .decoder()
@@ -286,7 +273,7 @@ mod tests {
         let root = directory.path().join("fixture");
         prepare(&root, 256, 256, "static")?;
         let input = root.join("source.mp4");
-        let source = ClipSource::open(&input, capture_profile(&input, 0, 0))?;
+        let source = mp4::open_source(capture_profile(&input, 0, 0))?;
         let range = source.range(0, source.frame_count())?;
         assert_eq!(
             source.config.video.quality,
@@ -303,7 +290,10 @@ mod tests {
                 )?;
                 let target = options.target.as_ref().unwrap();
                 assert_eq!(target.video.quality, QUALITY);
-                assert_eq!(target.hardware, hardware);
+                assert_eq!(
+                    target.execution_mode,
+                    ExportFormat::Mp4.encoder_mode(hardware)
+                );
                 let plan = ClipExportPlan::new(Arc::new(source.clone()), range, &options)?;
                 assert!(!plan.reuses_source(), "{case} should encode");
             }

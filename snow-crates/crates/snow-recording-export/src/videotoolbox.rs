@@ -5,7 +5,7 @@ use ffmpeg_next as ffmpeg;
 use snow_media::macos::PixelBuffer;
 
 pub(crate) fn configure(encoder: &mut ffmpeg::codec::encoder::video::Video) {
-    crate::color::srgb_video_context(encoder);
+    crate::color::context(encoder, ffmpeg::color::TransferCharacteristic::IEC61966_2_1);
     unsafe { (*encoder.as_mut_ptr()).sw_pix_fmt = ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_NV12 };
 }
 
@@ -45,7 +45,10 @@ pub(crate) fn frame(image: PixelBuffer) -> Result<ffmpeg::frame::Video> {
         (*raw).height = size.height as i32;
         (*raw).data[3] = native;
         (*raw).buf[0] = buffer;
-        crate::color::srgb_video_frame(&mut frame);
+        crate::color::frame(
+            &mut frame,
+            ffmpeg::color::TransferCharacteristic::IEC61966_2_1,
+        );
         Ok(frame)
     }
 }
