@@ -114,32 +114,12 @@
     <context>
         <name>ScreenshotClipboardService</name>
         <message>
-            <source>The clipboard could not be cleared</source>
-            <translation>The clipboard could not be cleared</translation>
-        </message>
-        <message>
-            <source>The clipboard did not accept the image</source>
-            <translation>The clipboard did not accept the image</translation>
-        </message>
-        <message>
-            <source>The clipboard is busy</source>
-            <translation>The clipboard is busy</translation>
-        </message>
-        <message>
-            <source>The clipboard is unavailable</source>
-            <translation>The clipboard is unavailable</translation>
-        </message>
-        <message>
-            <source>The clipboard operation failed</source>
-            <translation>The clipboard operation failed</translation>
+            <source>Failed to write to the clipboard</source>
+            <translation>Failed to write to the clipboard</translation>
         </message>
         <message>
             <source>The clipboard operation was cancelled</source>
             <translation>The clipboard operation was cancelled</translation>
-        </message>
-        <message>
-            <source>The prepared clipboard image is invalid</source>
-            <translation>The prepared clipboard image is invalid</translation>
         </message>
     </context>
     <context>

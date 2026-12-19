@@ -64,13 +64,8 @@ struct ScreenshotOcrControllerContext {
     std::function<void(const QPointF&)> updateSelectionResize = [](const QPointF&) {};
     std::function<void(const QPointF&)> finishSelectionResize = [](const QPointF&) {};
     snow_shot::presentation::WindowShortcutManager* shortcutManager = nullptr;
-    // Empty keeps interactive OCR text and background display enabled.
-    std::function<bool()> shouldPresentText{};
     std::function<bool()> requestCancelViaShortcut{};
-    // Accept the prepared payload and finish the capture before publishing it.
-    std::function<bool(std::unique_ptr<QMimeData>, ScreenshotClipboardService::PublicationId, bool)>
-        commitCaptureCopy{};
-    std::function<void()> endCaptureAfterTextCopy{};
+    std::function<bool()> copyResultAndEndCapture{};
 };
 
 class ScreenshotOcrController final : public QObject {
@@ -84,14 +79,10 @@ class ScreenshotOcrController final : public QObject {
     ~ScreenshotOcrController() override;
 
     void activate(ScreenshotActiveTool tool = ScreenshotActiveTool::Ocr);
-    void activateAndCopy(bool translationAwaitingOcr = false);
-    // Reuse matching recognition work or admit a fresh render before retiring the capture.
-    std::unique_ptr<ScreenshotRecognitionSessionController> takeTextCopySession(QString& error);
-    using CopyPrepared = std::function<void(ScreenshotRecognitionSessionController*,
-                                            std::unique_ptr<QMimeData>, QString)>;
+    // Transfer matching work and UI-dependent output choices before releasing the capture.
     std::unique_ptr<ScreenshotRecognitionSessionController>
-    takeResultCopySession(ScreenshotClipboardService::PublicationId publication,
-                          CopyPrepared prepared, QString& error);
+    takeCopySession(ScreenshotRecognitionCopy intent, bool translate,
+                    ScreenshotClipboardService::PublicationId publication, QString& error);
     void setRecognitionModel(const QString& selection);
     // Retires the recognition input surface while retaining completed results in the cache.
     void deactivate();
@@ -107,9 +98,6 @@ class ScreenshotOcrController final : public QObject {
     [[nodiscard]] bool qrModeActive() const;
     [[nodiscard]] bool latexModeActive() const;
     [[nodiscard]] bool copyRecognitionToClipboard(ScreenshotRecognitionCopy intent);
-    [[nodiscard]] bool copyRecognitionAndEndCapture(ScreenshotRecognitionCopy intent,
-                                                    bool userInitiated = true);
-    void scheduleCopyRecognitionAndEndCapture();
     void mergeTableSelection();
     void splitTableSelection();
     void resetTable();
@@ -135,6 +123,7 @@ class ScreenshotOcrController final : public QObject {
     void applyTextTranslationService(const QString& service);
     [[nodiscard]] bool editing() const;
     [[nodiscard]] bool translating() const;
+    [[nodiscard]] bool translationRequested() const;
     [[nodiscard]] bool hasTextResult() const;
     [[nodiscard]] QString sourceTextDraft() const;
     [[nodiscard]] std::optional<ScreenshotRecognitionFileSnapshot> fileExportSnapshot();
@@ -162,11 +151,6 @@ class ScreenshotOcrController final : public QObject {
     void createSession();
     [[nodiscard]] ScreenshotRecognitionTarget selectionTarget(const QString& key,
                                                               QImage image) const;
-    std::unique_ptr<ScreenshotRecognitionSessionController> releaseSession();
-    void activateImpl(ScreenshotActiveTool tool,
-                      ScreenshotClipboardService::PublicationId copyPublication);
-    void finishExplicitCopy(quint64 publication);
-    void restoreHiddenTextPreview();
     void handleQrLinkActivated(const QUrl& url);
     void updateOverlays() const;
     void
@@ -195,7 +179,6 @@ class ScreenshotOcrController final : public QObject {
     std::shared_ptr<ScreenshotOcrPresentation> m_backgroundPresentation;
     Mode m_mode = Mode::Text;
     bool m_active = false;
-    quint64 m_explicitCopyPublication = 0;
     quint64 m_activationId = 0;
 };
 

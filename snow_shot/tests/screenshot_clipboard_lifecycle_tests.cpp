@@ -242,6 +242,13 @@ void clipboardFilesSurviveReplacementAndApplicationExit() {
 }
 
 void failedCommitsFinishHandles() {
+    using Failure = ScreenshotClipboardCommitFailure;
+    for (auto failure : {Failure::InvalidPayload, Failure::ClipboardUnavailable, Failure::Busy,
+                         Failure::ClearFailed, Failure::PublishFailed}) {
+        const ScreenshotClipboardCommitResult result{failure};
+        require(result.errorString() == u"Failed to write to the clipboard",
+                "clipboard errors share one user message regardless of the native failure");
+    }
     QObject receiver;
     QEventLoop loop;
     ScreenshotClipboardCommitHandle handle;

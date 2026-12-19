@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTRECOGNITIONWINDOW_H
 
 #include "snow_shot/presentation/screenshotrecognitioncopy.h"
+#include "snow_shot/presentation/screenshottranslationdocument.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
 #include "snow_shot/presentation/screenshotselectiongeometry.h"
 #include "snow_shot/presentation/screenshotocrtextlayer.h"
@@ -168,7 +169,9 @@ class ScreenshotRecognitionWindow final : public QWidget {
     [[nodiscard]] AttachmentToken attachSession(QObject* owner, SessionCallbacks callbacks);
     [[nodiscard]] bool ownsAttachment(const QObject* owner, AttachmentToken token) const;
     void detachSession(const QObject* owner, AttachmentToken token);
+    [[nodiscard]] ScreenshotRecognitionImageSnapshot ocrImageSnapshot() const;
     [[nodiscard]] QImage translationDocumentImage() const;
+    [[nodiscard]] ScreenshotTranslationDocumentStyle translationDocumentStyle() const;
     void setTextHighlighting(bool enabled, const QColor& maskColor);
     void setOcrPresentation(
         std::shared_ptr<ScreenshotOcrPresentation> presentation,
@@ -281,7 +284,6 @@ class ScreenshotRecognitionWindow final : public QWidget {
     ScreenshotClipboardCommitHandle m_previewCommit;
     [[nodiscard]] bool commandAttachmentMatches(const QObject* owner, AttachmentToken token) const;
     [[nodiscard]] bool translationCopyActive() const;
-    [[nodiscard]] ScreenshotRecognitionImageSnapshot ocrImageSnapshot() const;
     void showTextEditorWithOwner(QTextDocument* document,
                                  std::shared_ptr<QTextDocument> documentOwner, bool readOnly,
                                  bool streaming, bool preserveLatexPreview = false);

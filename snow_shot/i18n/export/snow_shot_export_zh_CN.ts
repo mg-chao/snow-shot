@@ -114,32 +114,12 @@
     <context>
         <name>ScreenshotClipboardService</name>
         <message>
-            <source>The clipboard could not be cleared</source>
-            <translation>无法清空剪贴板</translation>
-        </message>
-        <message>
-            <source>The clipboard did not accept the image</source>
-            <translation>剪贴板未接受该图像</translation>
-        </message>
-        <message>
-            <source>The clipboard is busy</source>
-            <translation>剪贴板正忙</translation>
-        </message>
-        <message>
-            <source>The clipboard is unavailable</source>
-            <translation>剪贴板不可用</translation>
-        </message>
-        <message>
-            <source>The clipboard operation failed</source>
-            <translation>剪贴板操作失败</translation>
+            <source>Failed to write to the clipboard</source>
+            <translation>写入剪贴板失败</translation>
         </message>
         <message>
             <source>The clipboard operation was cancelled</source>
             <translation>剪贴板操作已取消</translation>
-        </message>
-        <message>
-            <source>The prepared clipboard image is invalid</source>
-            <translation>已准备的剪贴板图像无效</translation>
         </message>
     </context>
     <context>

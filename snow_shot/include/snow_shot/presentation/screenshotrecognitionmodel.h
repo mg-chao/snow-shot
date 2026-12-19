@@ -19,6 +19,13 @@ struct ScreenshotRecognitionModelState {
     QString error;
     QString effectiveModel;
 
+    // The catalog and the user's selection survive a change of capture.
+    void clearSession() {
+        loading = false;
+        error.clear();
+        effectiveModel.clear();
+    }
+
     [[nodiscard]] bool operator==(const ScreenshotRecognitionModelState&) const = default;
 };
 

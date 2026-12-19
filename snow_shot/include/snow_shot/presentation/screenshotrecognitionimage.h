@@ -10,6 +10,11 @@
 
 // Value snapshot: images and line containers use Qt copy-on-write; no session or widget references.
 struct ScreenshotRecognitionImageSnapshot final {
+    struct TranslationBackground {
+        bool solidFill = false;
+        QColor tint;
+    };
+
     QImage image;
     QRectF canvasRect;
     QImage filteredImage;
@@ -23,6 +28,7 @@ struct ScreenshotRecognitionImageSnapshot final {
     bool displayedBackgroundOnly = false;
     QTransform filteredToCanvas = {};
     ScreenshotOcrColorCache colorCache{};
+    std::optional<TranslationBackground> translationBackground = std::nullopt;
 };
 
 // Paints filtered pixels, recognized text and persistent marks, in that order, over an

@@ -81,6 +81,7 @@
 #include "snow_shot/presentation/screenshotpinnedrenderpreparation.h"
 #include "snow_shot/presentation/screenshotpinnedrecognition.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
+#include "../ocr/screenshotrecognitiontoolbaractions.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
 #include "snow_shot/presentation/screenshotoriginalimagepreviewwindow.h"
 #include "snow_shot/presentation/screenshotimageconversionpersistence.h"
@@ -5985,21 +5986,11 @@ void ScreenshotPinnedWindow::updateRecognitionToolbarState() {
             static_cast<int>(ScreenshotRecognitionSessionController::Mode::Table)));
         toolbar->setQrEnabled(recognitionModeAvailable(
             static_cast<int>(ScreenshotRecognitionSessionController::Mode::Qr)));
-        toolbar->setLatexState(
-            recognitionModeAvailable(
-                static_cast<int>(ScreenshotRecognitionSessionController::Mode::Latex)),
-            m_recognitionSession->busy(ScreenshotRecognitionSessionController::Mode::Latex));
+        toolbar->setLatexEnabled(recognitionModeAvailable(
+            static_cast<int>(ScreenshotRecognitionSessionController::Mode::Latex)));
         toolbar->setImageConversionEnabled(recognitionModeAvailable(
             static_cast<int>(ScreenshotRecognitionSessionController::Mode::Markdown)));
-        toolbar->setImageConversionBusy(
-            m_recognitionSession->busy(ScreenshotRecognitionSessionController::Mode::Markdown),
-            m_recognitionSession->busy(ScreenshotRecognitionSessionController::Mode::Html));
-        toolbar->setOcrBusy(
-            m_recognitionSession->busy(ScreenshotRecognitionSessionController::Mode::Text));
-        toolbar->setTableBusy(
-            m_recognitionSession->busy(ScreenshotRecognitionSessionController::Mode::Table));
-        toolbar->setQrBusy(
-            m_recognitionSession->busy(ScreenshotRecognitionSessionController::Mode::Qr));
+        toolbar->setRecognitionProgress(m_recognitionSession->recognitionProgress());
         m_recognitionSession->synchronizeUiState();
     }
 }
@@ -6091,341 +6082,229 @@ void ScreenshotPinnedWindow::configureRecognitionSession() {
     }
     if (isLiveWindow() || animatedImage())
         return;
-    m_recognitionSession = std::make_unique<ScreenshotRecognitionSessionController>(
-        m_recognition,
+    const auto toolbarPalette = [this]() -> ScreenshotToolPalette* {
+        auto* toolbar = m_editController ? m_editController->toolbarWindow() : nullptr;
+        return toolbar ? toolbar->palette() : nullptr;
+    };
+    auto actions = makeScreenshotRecognitionToolbarActions(toolbarPalette);
+    actions.ensureContent = [this]() { return ensureRecognitionContent(); };
+    actions.applyOcrPresentation = [this](std::shared_ptr<ScreenshotOcrPresentation> presentation) {
+        m_ocrReady = presentation != nullptr;
+        m_originalOcrPresentation = std::move(presentation);
+        updateOcrPresentation();
+    };
+    actions.applyFormattedText = [this](std::shared_ptr<QTextDocument> document) {
+        if (m_recognitionContent != nullptr) {
+            m_recognitionContent->showFormattedText(std::move(document));
+        }
+    };
+    actions.clearOcrBackground = [this]() {
+        if (m_screenshotRenderer != nullptr) {
+            m_screenshotRenderer->clearOcrPresentation();
+        }
+        m_originalOcrPresentation.reset();
+    };
+    actions.setRecognitionVisualState = [this](bool active) {
+        const bool wasHiddenSelection = m_hiddenTextSelection;
+        m_ocrMode = active;
+        if (active) {
+            m_hiddenTextSelection = false;
+            if (m_recognitionSession->mode() !=
+                    ScreenshotRecognitionSessionController::Mode::Text &&
+                m_displayOcrPresentation != nullptr) {
+                m_displayOcrPresentation->clearTextSelection();
+            }
+        }
+        if (m_canvas != nullptr) {
+            m_canvas->setCanvasContentVisible(!active);
+            if (m_editController != nullptr) {
+                m_editController->syncCanvasInteractionState();
+            } else {
+                m_canvas->setInteractionEnabled(false);
+            }
+            if (active && !wasHiddenSelection) {
+                m_canvas->setFocus(Qt::OtherFocusReason);
+            } else {
+                m_canvas->clearCursorForLayer(SnowCanvasCursorLayer::Host);
+            }
+        }
+        if (m_recognitionContent != nullptr) {
+            if (active) {
+                m_recognitionContent->show();
+                updateRecognitionContentGeometry();
+                m_recognitionContent->setFocus(Qt::OtherFocusReason);
+            }
+        }
+        updateBorderOutline();
+        synchronizeHiddenTextSelection();
+        updateControlsGeometry();
+        schedulePersistence();
+    };
+    actions.setActiveMode = [this](int mode) {
+        if (ScreenshotPinnedEditController* controller = m_editController) {
+            if (ScreenshotToolPaletteHost* host = controller->toolbarHost()) {
+                if (mode == static_cast<int>(ScreenshotRecognitionSessionController::Mode::Text)) {
+                    host->setActiveTool(m_translateAfterRecognition ||
+                                                m_recognitionSession->translating()
+                                            ? ScreenshotToolPalette::Tool::TextTranslation
+                                            : ScreenshotToolPalette::Tool::Ocr);
+                } else if (mode == 6) {
+                    host->setActiveTool(ScreenshotToolPalette::Tool::Document);
+                } else if (mode ==
+                           static_cast<int>(ScreenshotRecognitionSessionController::Mode::Table)) {
+                    host->setActiveTool(ScreenshotToolPalette::Tool::Table);
+                } else if (mode ==
+                           static_cast<int>(ScreenshotRecognitionSessionController::Mode::Qr)) {
+                    host->setActiveTool(ScreenshotToolPalette::Tool::Qr);
+                } else if (mode == static_cast<int>(
+                                       ScreenshotRecognitionSessionController::Mode::Markdown)) {
+                    host->setActiveTool(ScreenshotToolPalette::Tool::Markdown);
+                } else if (mode ==
+                           static_cast<int>(ScreenshotRecognitionSessionController::Mode::Html)) {
+                    host->setActiveTool(ScreenshotToolPalette::Tool::Html);
+                } else if (mode ==
+                           static_cast<int>(ScreenshotRecognitionSessionController::Mode::Latex)) {
+                    host->setActiveTool(ScreenshotToolPalette::Tool::Latex);
+                } else if (controller->editMode()) {
+                    controller->recognitionDeactivated();
+                } else {
+                    host->clearActiveTool();
+                }
+            }
+        }
+    };
+    actions.setRecognitionTextState = [this, toolbarPalette](const auto& text) {
+        if (text.available && text.translating() &&
+            m_textType != snow_shot::storage::PinnedTextType::TranslationResults) {
+            updateTextType(snow_shot::storage::PinnedTextType::TranslationResults);
+            refreshContextMenu();
+            schedulePersistence();
+        }
+        if (auto* palette = toolbarPalette())
+            palette->setRecognitionTextState(text);
+    };
+    actions.setRecognitionProgress =
+        [this, toolbarPalette](const ScreenshotRecognitionProgress& progress) {
+            if (auto* palette = toolbarPalette())
+                palette->setRecognitionProgress(progress);
+            refreshContextMenu();
+        };
+    actions.hideLoading = [this]() {
+        ScreenshotMessageService::destroyFor(this, QString::fromLatin1(kRecognitionMessageKey));
+    };
+    actions.showStatus = [this](const QString& message, bool error) {
+        showPinnedRecognitionMessage(this, message, error);
+    };
+    actions.translationSettingsOwner = [this]() -> QWidget* { return this; };
+    actions.showModelDownload = [this](const QString& message) {
+        ScreenshotMessageService::loadingFor(this, QString::fromLatin1(kModelDownloadMessageKey),
+                                             message);
+    };
+    actions.showRecognition = [this](const QString& message) {
+        ScreenshotMessageService::loadingFor(this, QString::fromLatin1(kRecognitionMessageKey),
+                                             message);
+    };
+    actions.hideModelDownload = [this]() {
+        ScreenshotMessageService::destroyFor(this, QString::fromLatin1(kModelDownloadMessageKey));
+    };
+    actions.ocrBackgroundColor = [this]() {
+        const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(this);
+        return theme.colorBgContainer.isValid() ? theme.colorBgContainer : QColor(Qt::white);
+    };
+    actions.prepareOcrRenderRequest = [this](ScreenshotOcrRequest& request) {
+        if (!m_transformedImage.isNull() && !m_backgroundCanvasRect.isEmpty()) {
+            request.image = m_transformedImage;
+            request.canvasRect = m_backgroundCanvasRect;
+        }
+        if (m_displayOcrPresentation != nullptr) {
+            request.presentation = m_displayOcrPresentation;
+        }
+    };
+    actions.renderRecognitionInWorker = []() { return false; };
+    actions.applyOcrBackgroundImage =
+        [this](std::shared_ptr<ScreenshotOcrPresentation> presentation, QImage filteredImage,
+               QRectF filteredImageCanvasRect) {
+            Q_UNUSED(presentation);
+            if (m_screenshotRenderer != nullptr && !filteredImage.isNull()) {
+                const QRectF canvasRect =
+                    filteredImageCanvasRect.isValid() && !filteredImageCanvasRect.isEmpty()
+                        ? filteredImageCanvasRect.normalized()
+                        : m_backgroundCanvasRect;
+                m_screenshotRenderer->setOcrFilteredImage(std::move(filteredImage), canvasRect);
+            }
+        };
+    actions.updateOcrTexts = [this](const QVector<ScreenshotOcrTextUpdate>& updates) {
+        const bool changed =
+            m_displayOcrPresentation &&
+            std::any_of(updates.cbegin(), updates.cend(), [this](const auto& update) {
+                return update.index >= 0 && update.index < m_displayOcrPresentation->lines.size() &&
+                       m_displayOcrPresentation->lines.at(update.index).text != update.text;
+            });
+        if (m_recognitionContent != nullptr) {
+            m_recognitionContent->updateOcrTexts(updates);
+        } else if (m_displayOcrPresentation != nullptr) {
+            for (const auto& update : updates) {
+                m_displayOcrPresentation->setLineText(update.index, update.text, update.streaming);
+            }
+        }
+        if (changed)
+            clearTextAnnotations();
+        schedulePersistence();
+    };
+    actions.setShowOriginalImage = [this, toolbarPalette](bool show) {
+        if (m_screenshotRenderer != nullptr) {
+            m_screenshotRenderer->setOcrVisible(!show);
+        }
+        if (auto* palette = toolbarPalette())
+            palette->setShowOriginalImage(show);
+    };
+    actions.renderTranslationImage = [this]() -> QImage {
+        if (!m_recognitionContent || !m_screenshotRenderer || m_transformedImage.isNull() ||
+            m_backgroundCanvasRect.isEmpty())
+            return {};
+        const auto options = snow_shot::storage::pinnedImageExportOptions();
+        const auto background = exportBackground(options.ignoreTransform);
+        auto snapshot = m_recognitionContent->imageSnapshot(
+            background.image, background.canvasRect, m_screenshotRenderer->ocrFilteredImage(),
+            m_screenshotRenderer->ocrFilteredCanvasRect(), true);
+        if (!snapshot)
+            return {};
+        reprojectPinnedRecognitionImage(*snapshot, background.displayedToExportCanvas);
+        snapshot->outputOpacity = options.ignoreOpacity ? 1.0 : m_opacityPercent / 100.0;
+        snapshot->textAnnotations = textAnnotationSnapshot(background.displayedToExportCanvas);
+        snapshot->visibleCanvasRect = background.crop;
+        return renderScreenshotRecognitionImage(*snapshot);
+    };
+    actions.applyOcrColors = [this](const ScreenshotOcrPresentation& presentation) {
+        QVector<int> changedLines;
+        if (m_displayOcrPresentation &&
+            m_displayOcrPresentation->applyPreparedColors(presentation, &changedLines) &&
+            m_recognitionContent)
+            m_recognitionContent->updateOcrColors(changedLines);
+    };
+    actions.translationSettingsModality = Qt::WindowModal;
+    actions.requestCopy = [this](ScreenshotRecognitionCopy intent) {
+        return copyEditToolbarContent(false, intent);
+    };
+    actions.setFullTextCopyMessage = [this](const QString& message) {
+        const auto key = QString::fromLatin1(kFullTextCopyMessageKey);
+        if (message.isEmpty())
+            ScreenshotMessageService::destroyFor(this, key);
+        else
+            ScreenshotMessageService::loadingFor(this, key, message);
+    };
+
+    ScreenshotQrRecognitionPort* qrRecognition = nullptr;
+    SnowShotApiClient* tableRecognition = nullptr;
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
-        m_qrRecognition,
-#else
-        nullptr,
+    qrRecognition = m_qrRecognition;
 #endif
 #if SNOW_SHOT_ENABLE_TABLE_RECOGNITION || SNOW_SHOT_ENABLE_LATEX_RECOGNITION ||                    \
     SNOW_SHOT_ENABLE_IMAGE_CONVERSION || SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-        m_tableRecognition,
-#else
-        nullptr,
+    tableRecognition = m_tableRecognition;
 #endif
-        ScreenshotRecognitionSessionActions{
-            [this]() { return ensureRecognitionContent(); },
-            [this](std::shared_ptr<ScreenshotOcrPresentation> presentation) {
-                m_ocrReady = presentation != nullptr;
-                m_originalOcrPresentation = std::move(presentation);
-                updateOcrPresentation();
-            },
-            [](std::shared_ptr<ScreenshotOcrPresentation> presentation) { Q_UNUSED(presentation); },
-            [this](std::shared_ptr<QTextDocument> document) {
-                if (m_recognitionContent != nullptr) {
-                    m_recognitionContent->showFormattedText(std::move(document));
-                }
-            },
-            [this]() {
-                if (m_screenshotRenderer != nullptr) {
-                    m_screenshotRenderer->clearOcrPresentation();
-                }
-                m_originalOcrPresentation.reset();
-            },
-            [this](bool active) {
-                const bool wasHiddenSelection = m_hiddenTextSelection;
-                m_ocrMode = active;
-                if (active) {
-                    m_hiddenTextSelection = false;
-                    if (m_recognitionSession->mode() !=
-                            ScreenshotRecognitionSessionController::Mode::Text &&
-                        m_displayOcrPresentation != nullptr) {
-                        m_displayOcrPresentation->clearTextSelection();
-                    }
-                }
-                if (m_canvas != nullptr) {
-                    m_canvas->setCanvasContentVisible(!active);
-                    if (m_editController != nullptr) {
-                        m_editController->syncCanvasInteractionState();
-                    } else {
-                        m_canvas->setInteractionEnabled(false);
-                    }
-                    if (active && !wasHiddenSelection) {
-                        m_canvas->setFocus(Qt::OtherFocusReason);
-                    } else {
-                        m_canvas->clearCursorForLayer(SnowCanvasCursorLayer::Host);
-                    }
-                }
-                if (m_recognitionContent != nullptr) {
-                    if (active) {
-                        m_recognitionContent->show();
-                        updateRecognitionContentGeometry();
-                        m_recognitionContent->setFocus(Qt::OtherFocusReason);
-                    }
-                }
-                updateBorderOutline();
-                synchronizeHiddenTextSelection();
-                updateControlsGeometry();
-                schedulePersistence();
-            },
-            [this](int mode) {
-                if (ScreenshotPinnedEditController* controller = m_editController) {
-                    if (ScreenshotToolPaletteHost* host = controller->toolbarHost()) {
-                        if (mode ==
-                            static_cast<int>(ScreenshotRecognitionSessionController::Mode::Text)) {
-                            host->setActiveTool(m_translateAfterRecognition ||
-                                                        m_recognitionSession->translating()
-                                                    ? ScreenshotToolPalette::Tool::TextTranslation
-                                                    : ScreenshotToolPalette::Tool::Ocr);
-                        } else if (mode == 6) {
-                            host->setActiveTool(ScreenshotToolPalette::Tool::Document);
-                        } else if (mode ==
-                                   static_cast<int>(
-                                       ScreenshotRecognitionSessionController::Mode::Table)) {
-                            host->setActiveTool(ScreenshotToolPalette::Tool::Table);
-                        } else if (mode == static_cast<int>(
-                                               ScreenshotRecognitionSessionController::Mode::Qr)) {
-                            host->setActiveTool(ScreenshotToolPalette::Tool::Qr);
-                        } else if (mode ==
-                                   static_cast<int>(
-                                       ScreenshotRecognitionSessionController::Mode::Markdown)) {
-                            host->setActiveTool(ScreenshotToolPalette::Tool::Markdown);
-                        } else if (mode ==
-                                   static_cast<int>(
-                                       ScreenshotRecognitionSessionController::Mode::Html)) {
-                            host->setActiveTool(ScreenshotToolPalette::Tool::Html);
-                        } else if (mode ==
-                                   static_cast<int>(
-                                       ScreenshotRecognitionSessionController::Mode::Latex)) {
-                            host->setActiveTool(ScreenshotToolPalette::Tool::Latex);
-                        } else if (controller->editMode()) {
-                            controller->recognitionDeactivated();
-                        } else {
-                            host->clearActiveTool();
-                        }
-                    }
-                }
-            },
-            [this](bool available, bool editing, bool canUndo, bool canRedo) {
-                if (m_editController != nullptr && m_editController->toolbarWindow() != nullptr) {
-                    if (ScreenshotToolPalette* toolbar =
-                            m_editController->toolbarWindow()->palette()) {
-                        toolbar->setTextEditingState(available, editing, canUndo, canRedo);
-                    }
-                }
-            },
-            [this](bool available, bool translating, bool streaming, bool canUndo, bool canRedo,
-                   bool canReset, bool originalImage) {
-                if (available && translating &&
-                    m_textType != snow_shot::storage::PinnedTextType::TranslationResults) {
-                    updateTextType(snow_shot::storage::PinnedTextType::TranslationResults);
-                    refreshContextMenu();
-                    schedulePersistence();
-                }
-                if (m_editController != nullptr && m_editController->toolbarWindow() != nullptr) {
-                    if (ScreenshotToolPalette* toolbar =
-                            m_editController->toolbarWindow()->palette()) {
-                        toolbar->setTextTranslationState(available, translating, streaming, canUndo,
-                                                         canRedo, canReset, originalImage);
-                    }
-                }
-            },
-            [this](bool available, bool canUndo, bool canRedo, bool canMerge, bool canSplit,
-                   bool canReset) {
-                if (m_editController != nullptr && m_editController->toolbarWindow() != nullptr) {
-                    if (ScreenshotToolPalette* toolbar =
-                            m_editController->toolbarWindow()->palette()) {
-                        toolbar->setTableEditingState(available, canUndo, canRedo, canMerge,
-                                                      canSplit, canReset);
-                    }
-                }
-            },
-            [this](bool textBusy, bool tableBusy, bool qrBusy) {
-                if (m_editController != nullptr && m_editController->toolbarWindow() != nullptr) {
-                    if (ScreenshotToolPalette* toolbar =
-                            m_editController->toolbarWindow()->palette()) {
-                        toolbar->setOcrBusy(textBusy);
-                        toolbar->setTableBusy(tableBusy);
-                        toolbar->setQrBusy(qrBusy);
-                        toolbar->setLatexState(
-                            recognitionModeAvailable(static_cast<int>(
-                                ScreenshotRecognitionSessionController::Mode::Latex)),
-                            m_recognitionSession &&
-                                m_recognitionSession->busy(
-                                    ScreenshotRecognitionSessionController::Mode::Latex));
-                    }
-                }
-                refreshContextMenu();
-            },
-            [this]() {
-                ScreenshotMessageService::destroyFor(this,
-                                                     QString::fromLatin1(kRecognitionMessageKey));
-            },
-            [this](const QString& message, bool error) {
-                if (error) {
-                    showPinnedRecognitionMessage(this, message, true);
-                } else {
-                    showPinnedRecognitionMessage(this, message, false);
-                }
-            },
-            [this]() -> QWidget* { return this; },
-            [this](const QString& formatting, const QString& punctuation) {
-                if (m_editController != nullptr && m_editController->toolbarWindow() != nullptr) {
-                    if (ScreenshotToolPalette* toolbar =
-                            m_editController->toolbarWindow()->palette()) {
-                        toolbar->setTextTransformSelections(formatting, punctuation);
-                    }
-                }
-            },
-            [this](const QString& message) {
-                ScreenshotMessageService::loadingFor(
-                    this, QString::fromLatin1(kModelDownloadMessageKey), message);
-            },
-            [this](const QString& message) {
-                ScreenshotMessageService::loadingFor(
-                    this, QString::fromLatin1(kRecognitionMessageKey), message);
-            },
-            [this]() {
-                ScreenshotMessageService::destroyFor(this,
-                                                     QString::fromLatin1(kModelDownloadMessageKey));
-            },
-            [this]() {
-                const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(this);
-                return theme.colorBgContainer.isValid() ? theme.colorBgContainer
-                                                        : QColor(Qt::white);
-            },
-            [this](ScreenshotOcrRequest& request) {
-                if (!m_transformedImage.isNull() && !m_backgroundCanvasRect.isEmpty()) {
-                    request.image = m_transformedImage;
-                    request.canvasRect = m_backgroundCanvasRect;
-                }
-                if (m_displayOcrPresentation != nullptr) {
-                    request.presentation = m_displayOcrPresentation;
-                }
-            },
-            []() { return false; },
-            [this](std::shared_ptr<ScreenshotOcrPresentation> presentation, QImage filteredImage,
-                   QRectF filteredImageCanvasRect) {
-                Q_UNUSED(presentation);
-                if (m_screenshotRenderer != nullptr && !filteredImage.isNull()) {
-                    const QRectF canvasRect =
-                        filteredImageCanvasRect.isValid() && !filteredImageCanvasRect.isEmpty()
-                            ? filteredImageCanvasRect.normalized()
-                            : m_backgroundCanvasRect;
-                    m_screenshotRenderer->setOcrFilteredImage(std::move(filteredImage), canvasRect);
-                }
-            },
-            [this](const QVector<ScreenshotOcrTextUpdate>& updates) {
-                const bool changed =
-                    m_displayOcrPresentation &&
-                    std::any_of(updates.cbegin(), updates.cend(), [this](const auto& update) {
-                        return update.index >= 0 &&
-                               update.index < m_displayOcrPresentation->lines.size() &&
-                               m_displayOcrPresentation->lines.at(update.index).text != update.text;
-                    });
-                if (m_recognitionContent != nullptr) {
-                    m_recognitionContent->updateOcrTexts(updates);
-                } else if (m_displayOcrPresentation != nullptr) {
-                    for (const auto& update : updates) {
-                        m_displayOcrPresentation->setLineText(update.index, update.text,
-                                                              update.streaming);
-                    }
-                }
-                if (changed)
-                    clearTextAnnotations();
-                schedulePersistence();
-            },
-            [this](bool, bool busy, SnowShotImageConversionFormat format) {
-                if (m_editController != nullptr && m_editController->toolbarWindow() != nullptr) {
-                    if (auto* palette = m_editController->toolbarWindow()->palette()) {
-                        palette->setImageConversionBusy(
-                            busy && format == SnowShotImageConversionFormat::Markdown,
-                            busy && format == SnowShotImageConversionFormat::Html);
-                    }
-                }
-            },
-            [this](bool show) {
-                if (m_screenshotRenderer != nullptr) {
-                    m_screenshotRenderer->setOcrVisible(!show);
-                }
-                if (m_editController != nullptr && m_editController->toolbarWindow() != nullptr) {
-                    if (auto* palette = m_editController->toolbarWindow()->palette()) {
-                        palette->setShowOriginalImage(show);
-                    }
-                }
-            },
-            [this](const QString& language) {
-                if (m_editController != nullptr && m_editController->toolbarWindow() != nullptr) {
-                    if (auto* palette = m_editController->toolbarWindow()->palette())
-                        palette->setTextTargetLanguage(language);
-                }
-            },
-            [this](bool available, bool canUndo, bool canRedo) {
-                if (m_editController != nullptr && m_editController->toolbarWindow() != nullptr) {
-                    if (auto* palette = m_editController->toolbarWindow()->palette())
-                        palette->setLatexEditingState(available, canUndo, canRedo);
-                }
-            },
-            [this](int mode, const ScreenshotRecognitionModelState& state) {
-                if (m_editController != nullptr && m_editController->toolbarWindow() != nullptr) {
-                    if (auto* palette = m_editController->toolbarWindow()->palette()) {
-                        using Mode = ScreenshotRecognitionSessionController::Mode;
-                        using Tool = ScreenshotToolPalette::Tool;
-                        const auto tool = mode == int(Mode::Document) ? Tool::Document
-                                          : mode == int(Mode::Table)  ? Tool::Table
-                                          : mode == int(Mode::Latex)  ? Tool::Latex
-                                          : mode == int(Mode::Html)   ? Tool::Html
-                                                                      : Tool::Markdown;
-                        palette->setRecognitionModelState(tool, state);
-                    }
-                }
-            },
-            [this]() -> QImage {
-                if (!m_recognitionContent || !m_screenshotRenderer || m_transformedImage.isNull() ||
-                    m_backgroundCanvasRect.isEmpty())
-                    return {};
-                const auto options = snow_shot::storage::pinnedImageExportOptions();
-                const auto background = exportBackground(options.ignoreTransform);
-                auto snapshot = m_recognitionContent->imageSnapshot(
-                    background.image, background.canvasRect,
-                    m_screenshotRenderer->ocrFilteredImage(),
-                    m_screenshotRenderer->ocrFilteredCanvasRect(), true);
-                if (!snapshot)
-                    return {};
-                reprojectPinnedRecognitionImage(*snapshot, background.displayedToExportCanvas);
-                snapshot->outputOpacity = options.ignoreOpacity ? 1.0 : m_opacityPercent / 100.0;
-                snapshot->textAnnotations =
-                    textAnnotationSnapshot(background.displayedToExportCanvas);
-                snapshot->visibleCanvasRect = background.crop;
-                return renderScreenshotRecognitionImage(*snapshot);
-            },
-            {},
-            [this](const QVector<SnowShotChatModel>& models, const QString& selection,
-                   bool loading) {
-                if (m_editController != nullptr && m_editController->toolbarWindow() != nullptr) {
-                    if (auto* palette = m_editController->toolbarWindow()->palette())
-                        palette->setTextTranslationServices(models, selection, loading);
-                }
-            },
-            {},
-            {},
-            [this](const ScreenshotOcrPresentation& presentation) {
-                QVector<int> changedLines;
-                if (m_displayOcrPresentation &&
-                    m_displayOcrPresentation->applyPreparedColors(presentation, &changedLines) &&
-                    m_recognitionContent)
-                    m_recognitionContent->updateOcrColors(changedLines);
-            },
-            Qt::WindowModal,
-            [this](ScreenshotRecognitionCopy intent) {
-                return copyEditToolbarContent(false, intent);
-            },
-            [this](const QString& message) {
-                const auto key = QString::fromLatin1(kFullTextCopyMessageKey);
-                if (message.isEmpty())
-                    ScreenshotMessageService::destroyFor(this, key);
-                else
-                    ScreenshotMessageService::loadingFor(this, key, message);
-            },
-            [this](bool available) {
-                if (m_editController && m_editController->toolbarWindow()) {
-                    if (auto* palette = m_editController->toolbarWindow()->palette())
-                        palette->setTextRecognitionModelAvailable(available);
-                }
-            },
-        },
-        this);
+    m_recognitionSession = std::make_unique<ScreenshotRecognitionSessionController>(
+        m_recognition, qrRecognition, tableRecognition, std::move(actions), this);
     connect(m_recognitionSession.get(),
             &ScreenshotRecognitionSessionController::workflowStateChanged, this,
             &ScreenshotPinnedWindow::automationWorkflowStateChanged);

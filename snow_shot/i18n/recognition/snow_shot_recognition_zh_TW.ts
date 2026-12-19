@@ -156,6 +156,10 @@
             <translation>正在轉換為 Markdown</translation>
         </message>
         <message>
+            <source>Could not render the translation image</source>
+            <translation>無法算繪翻譯圖片</translation>
+        </message>
+        <message>
             <source>Could not save the text recognition model</source>
             <translation>無法儲存文字辨識模型</translation>
         </message>

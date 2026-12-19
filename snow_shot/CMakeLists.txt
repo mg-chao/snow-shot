@@ -10218,6 +10218,11 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
     )
+    if(WIN32)
+        # Offscreen Qt needs real font metrics for both overlay and editor image copies.
+        set_property(TEST snow-shot-original-image-translation-tests snow-shot-recognition-defaults-tests
+            APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
+    endif()
     add_test(NAME snow-shot-recognition-notification-lifetime-tests
         COMMAND snow-shot-recognition-session-controller-tests --notification-lifetime-only -platform offscreen)
     set_tests_properties(snow-shot-recognition-notification-lifetime-tests PROPERTIES
@@ -12735,7 +12740,9 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow_shot --clipboard-pin-tests --silent-execution-only -platform offscreen)
     add_test(NAME snow-shot-recognition-copy-workflow-tests
         COMMAND snow_shot --clipboard-pin-tests --ocr-copy-workflows-only -platform offscreen)
-    set_tests_properties(snow-shot-recognition-copy-workflow-tests snow-shot-silent-execution-tests PROPERTIES
+    set_tests_properties(snow-shot-screenshot-ocr-copy-shortcut-tests
+        snow-shot-recognition-result-copy-entry-points-tests
+        snow-shot-recognition-copy-workflow-tests snow-shot-silent-execution-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 120 RUN_SERIAL TRUE
         ENVIRONMENT "${_snow_controller_clipboard_qpa_environment}")
     add_test(NAME snow-shot-screenshot-controller-clipboard-tests
@@ -12777,9 +12784,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow_shot --clipboard-pin-tests --mcp-scrolling-admission-tests -platform offscreen)
     add_test(NAME snow-shot-mcp-selection-admission-tests
         COMMAND snow_shot --clipboard-pin-tests --mcp-selection-admission-tests -platform offscreen)
-    set_tests_properties(snow-shot-screenshot-ocr-copy-shortcut-tests
-        snow-shot-recognition-result-copy-entry-points-tests
-        snow-shot-screenshot-controller-clipboard-tests snow-shot-screenshot-export-tasks-tests
+    set_tests_properties(snow-shot-screenshot-controller-clipboard-tests snow-shot-screenshot-export-tasks-tests
         snow-shot-selection-background-preferences-tests
         snow-shot-clipboard-pin-selection-priority-tests
         snow-shot-clipboard-formula-pin-tests snow-shot-history-pin-admission-tests
@@ -13956,9 +13961,14 @@ endif()
 get_property(_snow_preview_consumers DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_snow_target IN LISTS _snow_preview_consumers)
     get_target_property(_snow_sources ${_snow_target} SOURCES)
+    if("src/presentation/ocr/screenshotrecognitionsessioncontroller.cpp" IN_LIST _snow_sources)
+        target_sources(${_snow_target} PRIVATE src/presentation/ocr/screenshotrecognitioncopyjob.cpp)
+    endif()
     if("src/presentation/ocr/screenshotrecognitionwindow.cpp" IN_LIST _snow_sources)
         # Compile with the host's edition flags, including builds without LaTeX recognition.
-        target_sources(${_snow_target} PRIVATE src/presentation/ocr/recognitioncompanioncontroller.cpp)
+        target_sources(${_snow_target} PRIVATE
+            src/presentation/ocr/recognitioncompanioncontroller.cpp
+            src/presentation/ocr/screenshottranslationdocument.cpp)
         target_link_libraries(${_snow_target} PRIVATE snow_shot_original_image_preview)
     endif()
 endforeach()
@@ -15496,6 +15506,7 @@ if(SNOW_SHOT_BUILD_TESTS)
 endif()
 
 if(SNOW_SHOT_BUILD_TESTS)
+    target_sources(snow-shot-recognition-session-controller-tests PRIVATE tests/spreadsheet_open_test_support.h)
     add_test(NAME snow-shot-document-session-tests COMMAND snow-shot-recognition-session-controller-tests --document-only -platform offscreen)
     set_tests_properties(snow-shot-document-session-tests PROPERTIES LABELS "unit" TIMEOUT 90)
 endif()

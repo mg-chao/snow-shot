@@ -368,12 +368,12 @@ struct SessionProbe {
                 errors.push_back(text);
             }
         };
-        actions.setTextTranslationState = [this](bool, bool, bool busy, bool undo, bool redo,
-                                                 bool reset, bool overlay) {
-            streaming = busy;
-            overlayState = overlay;
-            if (overlay) {
-                require(!undo && !redo && !reset, "overlay translation has no editing history");
+        actions.setRecognitionTextState = [this](const ScreenshotRecognitionTextState& text) {
+            streaming = text.streaming;
+            overlayState = text.mode == ScreenshotRecognitionTextState::Mode::OverlayTranslation;
+            if (overlayState) {
+                require(!text.canUndo && !text.canRedo && !text.canReset,
+                        "overlay translation has no editing history");
             }
         };
         controller = std::make_unique<ScreenshotRecognitionSessionController>(
@@ -576,6 +576,48 @@ void customModelPageAndScreenshotParity(bool originalImage) {
                 server.streams.size() == 4,
             "invalidating the job clears progress and unlocks the open translation editor");
     require(apiSettings.setCustomModels(previousModels), "restore cross-view custom models");
+}
+
+void imageCopyReusesOnlyTheMatchingBackground(bool groupedBeforeCopy) {
+    configureTranslation();
+    const snow_shot::storage::ScreenshotTranslationSettings settings;
+    const auto restore = qScopeGuard([&] { settings.setCopyTranslationResultsAsImage(false); });
+    require(settings.setLayoutProcessing(QStringLiteral("smart_merge")) &&
+                settings.setCopyTranslationResultsAsImage(true),
+            "copy a merged translation as an image");
+    TranslationServer server;
+    SnowShotApiClient api(server.url());
+    SessionProbe session(&api, 2);
+    session.controller->beginTextTranslation();
+    require(session.paragraphFixture.requests == 1 && session.displayed == session.source,
+            "the source rows are still displayed while grouping is queued");
+    if (groupedBeforeCopy) {
+        server.waitForStreams(1);
+        require(session.displayed != session.source && session.displayed->lines.size() == 1,
+                "the translated paragraph layout is visible before copying");
+    }
+
+    // Mark a gap between the source rows that belongs inside the merged paragraph.
+    QImage preview(session.source->selection.size(), QImage::Format_ARGB32_Premultiplied);
+    preview.fill(Qt::white);
+    const QPoint gap(135, 22);
+    preview.setPixelColor(gap, Qt::magenta);
+    const auto publication =
+        ScreenshotClipboardService::reservePublication(QApplication::clipboard());
+    session.controller->detachForCopy(ScreenshotRecognitionCopy::Result, true, publication,
+                                      std::move(preview), session.source->selection);
+    QImage copied;
+    session.controller->prepareBackgroundCopy([&](auto mime, const QString& error) {
+        require(mime && mime->hasImage() && error.isEmpty(), "copy the translated image");
+        copied = qvariant_cast<QImage>(mime->imageData());
+    });
+    server.waitForStreams(1);
+    server.delta(0, QStringLiteral("Merged"));
+    server.finish(0);
+    waitUntil([&] { return !copied.isNull(); }, "render the merged paragraph");
+    require(copied.size() == session.source->selection.size() &&
+                (copied.pixelColor(gap) == Qt::magenta) == groupedBeforeCopy,
+            "reuse the preview filter only when it belongs to the merged layout");
 }
 
 void smartLayoutStreamsParagraphsAndSwitchesModes() {
@@ -1735,6 +1777,8 @@ void denseOverlayPreparationUsesTheLatestConfiguration() {
 
 void runOriginalImageTranslationTests() {
     translationImageCopyHonorsSelectionAndSnapshots();
+    imageCopyReusesOnlyTheMatchingBackground(false);
+    imageCopyReusesOnlyTheMatchingBackground(true);
     mixedOriginalBoxesShareOneDetectedTarget();
     quickPrimaryTargetRestartsOriginalBlocks();
     quickServiceRestartsOriginalBlocks();

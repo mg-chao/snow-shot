@@ -2587,6 +2587,18 @@ void globalShortcutActionsHaveStableContracts() {
                 scenarios->placeholder.translated() == u"Select scenarios" && exclusions &&
                 exclusions->options.size() == 4,
             "scenario and exclusion selectors support independent choices");
+    const QJsonArray scenarioIds{QStringLiteral("auto_execute_after_text_recognition"),
+                                 QStringLiteral("global_mouse")};
+    const QJsonArray actionIds{QStringLiteral("quick_save"),
+                               QStringLiteral("text_recognition_copy")};
+    const auto savedScenarios = storage::ConfigurationSchema::normalize(
+        QStringLiteral("silent_execution/applies_to"), scenarioIds);
+    const auto savedActions = storage::ConfigurationSchema::normalize(
+        QStringLiteral("silent_execution/excluded_actions"), actionIds);
+    require(savedScenarios.valid && !savedScenarios.changed &&
+                savedScenarios.value.toArray() == scenarioIds && savedActions.valid &&
+                !savedActions.changed && savedActions.value.toArray() == actionIds,
+            "retain saved OCR choices alongside other silent execution settings");
     require(minimalMode &&
                 minimalMode->binding ==
                     settings::SettingsSwitchBinding::SilentExecutionMinimalMode &&

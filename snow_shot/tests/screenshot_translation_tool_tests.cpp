@@ -152,177 +152,107 @@ void copyAfterRecognitionOwnsCompletion() {
     require(configuration.setValue(QStringLiteral("text_recognition/fill_style"),
                                    QStringLiteral("blur")),
             "use Blur to verify worker rendering in ordinary activations");
-    enum class Scenario {
-        Fresh,
-        Cached,
-        InFlight,
-        Cancelled,
-        Failed,
-        Empty,
-        Superseded,
-        CancelAfterPublication
-    };
-    for (const QString& followUp :
-         {QStringLiteral("no_action"), QStringLiteral("enable_edit_mode"),
-          QStringLiteral("copy_text"), QStringLiteral("copy_text_and_end_screenshot"),
-          QStringLiteral("quick_copy_text_and_end_screenshot")}) {
-        require(
-            snow_shot::storage::ScreenshotSettings().setAutoExecuteAfterTextRecognition(followUp),
-            "configure the general recognition follow-up");
-        for (const auto scenario : {Scenario::Fresh, Scenario::Cached, Scenario::InFlight,
-                                    Scenario::Cancelled, Scenario::Failed, Scenario::Empty,
-                                    Scenario::Superseded, Scenario::CancelAfterPublication}) {
-            ScreenshotCaptureState capture;
-            capture.presentationSuppressed = true;
-            ScreenshotInteractionState interaction;
-            interaction.beginCapture();
-            interaction.confirmSelection();
-            ScreenshotSelectionModel selection;
-            selection.setSelectionRect(QRectF(10, 10, 80, 60));
-            ScreenshotDisplaySession displays;
-            CapturedDisplayModel display;
-            display.stableId = QStringLiteral("copy-recognition");
-            display.logicalRect = QRect(0, 0, 200, 160);
-            display.physicalRect = display.logicalRect;
-            display.active = true;
-            display.geometryResolved = true;
-            display.image = QImage(display.physicalRect.size(), QImage::Format_RGB32);
-            display.image.fill(Qt::white);
-            displays.appendDisplay(display);
-            ScreenshotGeometryMapper geometry;
-            geometry.rebuild(displays);
-            OverlayEvents events;
-            SnowCanvasRuntime runtime;
-            snow_shot::presentation::WindowShortcutManager shortcuts;
-            ScreenshotOverlayCoordinator coordinator(events, runtime, shortcuts);
-            Recognition recognition;
-            recognition.deferRenders = true;
-            int ended = 0;
-            int automaticActions = 0;
-            ScreenshotOcrController* activeController = nullptr;
-            ScreenshotOcrControllerContext context{
-                capture,     interaction,
-                selection,   displays,
-                geometry,    coordinator,
-                recognition, [&](ScreenshotActiveTool tool) { interaction.setCanvasTool(tool); }};
-            context.commitCaptureCopy = [](std::unique_ptr<QMimeData>, auto, bool) {
-                require(false, "the explicit shortcut owns its clipboard write");
-                return false;
-            };
-            context.endCaptureAfterTextCopy = [&] {
-                require(QApplication::clipboard()->text() ==
-                            (scenario == Scenario::Empty ? QString{}
-                                                         : QStringLiteral("Recognized text")),
-                        "the clipboard write succeeds before the capture ends");
-                ++ended;
-                activeController->invalidateSession();
-            };
-            ScreenshotOcrController controller(std::move(context));
-            activeController = &controller;
-            QObject::connect(&controller, &ScreenshotOcrController::textResultChanged, &controller,
-                             [&](bool available) {
-                                 if (available)
-                                     ++automaticActions;
-                             });
-            if (scenario == Scenario::Cached || scenario == Scenario::InFlight) {
-                controller.activate();
-                require(recognition.requests[0].rendersBackground(),
-                        "ordinary recognition enables worker background rendering for Blur");
-                if (scenario == Scenario::Cached)
-                    recognition.complete(0);
-                automaticActions = 0;
-            }
-            const auto previousRenders = recognition.renders.size();
-            QApplication::clipboard()->setText(QStringLiteral("Previous clipboard"));
-            int publications = 0;
-            const auto countPublications =
-                QObject::connect(QApplication::clipboard(), &QClipboard::dataChanged, &controller,
-                                 [&] { ++publications; });
-            const auto disconnectPublications =
-                qScopeGuard([&] { QObject::disconnect(countPublications); });
-            controller.activateAndCopy();
-            if (scenario == Scenario::InFlight)
-                controller.activateAndCopy();
-            require(recognition.requests.size() == 1,
-                    "copy recognition must start OCR or reuse the existing result");
-            require(recognition.renders.size() == previousRenders &&
-                        (scenario == Scenario::Cached ||
-                         recognition.requests[0].rendering == ScreenshotOcrRendering::None),
-                    "explicit copy-and-end suppresses new and in-flight background work");
-            if (scenario == Scenario::Cached)
-                require(recognition.cancelled.contains(101),
-                        "copying cached text cancels its outstanding background render");
-            if (scenario != Scenario::Cached) {
-                require(ended == 0 && QApplication::clipboard()->text() ==
-                                          QStringLiteral("Previous clipboard"),
-                        "copy recognition must wait for text before copying or ending capture");
-                if (scenario == Scenario::Cancelled)
-                    controller.invalidateSession();
-                else if (scenario == Scenario::Superseded)
-                    controller.activate();
-                recognition.complete(0, scenario == Scenario::Failed, scenario == Scenario::Empty);
-                if (scenario == Scenario::CancelAfterPublication)
-                    controller.invalidateSession();
-            }
-            QCoreApplication::processEvents();
-            QCoreApplication::processEvents();
-            const bool endedByCopy = scenario == Scenario::Fresh || scenario == Scenario::Cached ||
-                                     scenario == Scenario::InFlight || scenario == Scenario::Empty;
-            const bool copied = endedByCopy || scenario == Scenario::CancelAfterPublication;
-            require(ended == (endedByCopy ? 1 : 0) && publications == (copied ? 1 : 0) &&
-                        QApplication::clipboard()->text() ==
-                            (scenario == Scenario::Empty ? QString()
-                             : copied                    ? QStringLiteral("Recognized text")
-                                                         : QStringLiteral("Previous clipboard")),
-                    "only the requested recognition may publish and end the active capture");
-            require(scenario == Scenario::Superseded ? automaticActions > 0 : automaticActions == 0,
-                    "explicit copy recognition must supersede the configurable follow-up");
-            controller.invalidateSession();
-            QApplication::clipboard()->setText(QStringLiteral("Next capture"));
-            controller.activate();
-            require(recognition.requests.constLast().rendersBackground(),
-                    "a later ordinary activation restores worker background rendering");
-            recognition.complete(recognition.requests.size() - 1);
-            require(ended == (endedByCopy ? 1 : 0) &&
-                        QApplication::clipboard()->text() == QStringLiteral("Next capture"),
-                    "copy recognition must not leak into later screenshot activations");
-            if (scenario == Scenario::Cached && followUp == QStringLiteral("no_action")) {
-                auto* session = controller.findChild<ScreenshotRecognitionSessionController*>();
-                require(session, "screenshot controller owns a recognition session");
-                auto results = controller.recognitionResultsSnapshot();
-                results.key += QStringLiteral("-image-copy-failure");
-                results.translatedText =
-                    std::make_shared<ScreenshotOcrPresentation>(*results.text->presentation);
-                results.translatedText->lines[0].text = QStringLiteral("Translated result");
-                QImage image(80, 60, QImage::Format_ARGB32_Premultiplied);
-                image.fill(Qt::white);
-                session->setTarget({results.key, image, QRectF(10, 10, 80, 60)});
-                session->seedRecognitionResults(std::move(results));
-                session->activate(ScreenshotRecognitionSessionController::Mode::Text);
-                require(session->activateCachedTextTranslation(), "restore screenshot translation");
-                controller.toggleTextEditing();
-                require(session->translating() && session->editing() &&
-                            session->textDraft() == QStringLiteral("Translated result"),
-                        "screenshot Edit opens the current translation");
-                session->setTextDraft(QStringLiteral("Edited result"));
-                controller.toggleTextEditing();
-                require(session->originalImageTranslationActive() &&
-                            session->textDraft() == QStringLiteral("Translated result"),
-                        "screenshot Edit restores the translated overlay");
-                controller.toggleTextEditing();
-                require(session->textDraft() == QStringLiteral("Edited result"),
-                        "screenshot Edit reopens its translation draft");
-                controller.toggleTextEditing();
-                const snow_shot::storage::ScreenshotTranslationSettings settings;
-                require(settings.setCopyTranslationResultsAsImage(true), "enable image copying");
-                const int previousEnded = ended;
-                require(
-                    !controller.copyRecognitionAndEndCapture(ScreenshotRecognitionCopy::Result) &&
-                        ended == previousEnded &&
-                        QApplication::clipboard()->text() == QStringLiteral("Next capture"),
-                    "failed translation image generation retains the clipboard and capture");
-                require(settings.setCopyTranslationResultsAsImage(false), "restore copy default");
-            }
+    enum class Scenario { Cached, InFlight, Failed, Empty, Superseded };
+    for (const auto scenario : {Scenario::Cached, Scenario::InFlight, Scenario::Failed,
+                                Scenario::Empty, Scenario::Superseded}) {
+        ScreenshotCaptureState capture;
+        capture.presentationSuppressed = true;
+        ScreenshotInteractionState interaction;
+        interaction.beginCapture();
+        interaction.confirmSelection();
+        ScreenshotSelectionModel selection;
+        selection.setSelectionRect(QRectF(10, 10, 80, 60));
+        ScreenshotDisplaySession displays;
+        CapturedDisplayModel display;
+        display.stableId = QStringLiteral("copy-recognition");
+        display.logicalRect = QRect(0, 0, 200, 160);
+        display.physicalRect = display.logicalRect;
+        display.active = true;
+        display.geometryResolved = true;
+        display.image = QImage(display.physicalRect.size(), QImage::Format_RGB32);
+        display.image.fill(Qt::white);
+        displays.appendDisplay(display);
+        ScreenshotGeometryMapper geometry;
+        geometry.rebuild(displays);
+        OverlayEvents events;
+        SnowCanvasRuntime runtime;
+        snow_shot::presentation::WindowShortcutManager shortcuts;
+        ScreenshotOverlayCoordinator coordinator(events, runtime, shortcuts);
+        Recognition recognition;
+        recognition.deferRenders = true;
+        ScreenshotOcrControllerContext context{
+            capture,     interaction,
+            selection,   displays,
+            geometry,    coordinator,
+            recognition, [&](ScreenshotActiveTool tool) { interaction.setCanvasTool(tool); }};
+        ScreenshotOcrController controller(std::move(context));
+        controller.activate();
+        require(recognition.requests[0].rendersBackground(), "ordinary OCR renders the background");
+        if (scenario == Scenario::Cached)
+            recognition.complete(0);
+        auto* clipboard = QApplication::clipboard();
+        clipboard->setText(QStringLiteral("Previous clipboard"));
+        const auto publication = ScreenshotClipboardService::reservePublication(clipboard);
+        QString reason;
+        auto copy = controller.takeCopySession(ScreenshotRecognitionCopy::SourceText, false,
+                                               publication, reason);
+        require(copy && !copy->active() && reason.isEmpty(), "transfer the active OCR request");
+        controller.invalidateSession();
+        bool ready = false;
+        QString result;
+        copy->prepareBackgroundCopy([&](auto mime, QString error) {
+            require(!ready, "only one completion");
+            ready = true;
+            result = mime ? mime->text() : QString{};
+            reason = std::move(error);
+        });
+        QCoreApplication::processEvents();
+        if (scenario != Scenario::Cached) {
+            require(!ready && recognition.requests[0].rendering == ScreenshotOcrRendering::None,
+                    "do not render or publish a pending request");
+            if (scenario == Scenario::Superseded)
+                clipboard->setText(QStringLiteral("Newer clipboard"));
+            recognition.complete(0, scenario == Scenario::Failed, scenario == Scenario::Empty);
+        }
+        QCoreApplication::processEvents();
+        const bool success = scenario == Scenario::Cached || scenario == Scenario::InFlight;
+        require(ready && recognition.requests.size() == 1 &&
+                    (success ? result == u"Recognized text" : result.isEmpty()) &&
+                    (scenario == Scenario::Failed) == !reason.isEmpty(),
+                "only the final current recognition result reaches the host");
+        if (scenario == Scenario::Cached)
+            require(recognition.cancelled.contains(101), "retire the pending preview render");
+        controller.activate();
+        require(recognition.requests.constLast().rendersBackground(),
+                "the next session has its own preview");
+        recognition.complete(recognition.requests.size() - 1);
+        if (scenario == Scenario::Cached) {
+            auto* session = controller.findChild<ScreenshotRecognitionSessionController*>();
+            require(session, "screenshot controller owns a recognition session");
+            auto results = controller.recognitionResultsSnapshot();
+            results.key += QStringLiteral("-image-copy-failure");
+            results.translatedText =
+                std::make_shared<ScreenshotOcrPresentation>(*results.text->presentation);
+            results.translatedText->lines[0].text = QStringLiteral("Translated result");
+            QImage image(80, 60, QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::white);
+            session->setTarget({results.key, image, QRectF(10, 10, 80, 60)});
+            session->seedRecognitionResults(std::move(results));
+            session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+            require(session->activateCachedTextTranslation(), "restore screenshot translation");
+            controller.toggleTextEditing();
+            require(session->translating() && session->editing() &&
+                        session->textDraft() == QStringLiteral("Translated result"),
+                    "screenshot Edit opens the current translation");
+            session->setTextDraft(QStringLiteral("Edited result"));
+            controller.toggleTextEditing();
+            require(session->originalImageTranslationActive() &&
+                        session->textDraft() == QStringLiteral("Translated result"),
+                    "screenshot Edit restores the translated overlay");
+            controller.toggleTextEditing();
+            require(session->textDraft() == QStringLiteral("Edited result"),
+                    "screenshot Edit reopens its translation draft");
+            controller.toggleTextEditing();
         }
     }
 }

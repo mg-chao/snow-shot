@@ -1447,8 +1447,7 @@ SettingsItemDefinition hideShowAllWindowsItem() {
         QStringLiteral("quick.hide-show-all-windows"),
         QT_TRANSLATE_NOOP("SettingsCatalog", "Hide/show all windows"),
         QT_TRANSLATE_NOOP("SettingsCatalog", "Hide or show all windows in the current group"), {},
-        GlobalShortcutAction::HideShowAllWindows,
-        []() { return outlined_icons::Eye(); });
+        GlobalShortcutAction::HideShowAllWindows, []() { return outlined_icons::Eye(); });
 }
 
 SettingsItemDefinition pinSelectedFilesItem() {
@@ -2666,15 +2665,16 @@ SettingsItemDefinition silentExecutionScenariosItem() {
         {QStringLiteral("auto_execute_after_text_recognition"),
          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Auto execute after text recognition"))},
     };
-    return {
-        QStringLiteral("silent-execution.applies-to"),
-        settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Applies to")),
-        settingsText(QT_TRANSLATE_NOOP(
-            "SettingsCatalog",
-            "Choose when to close the screenshot interface and run the action in the background")),
-        {},
-        QStringLiteral("silent_execution/applies_to"),
-        std::move(options)};
+    return {QStringLiteral("silent-execution.applies-to"),
+            settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Applies to")),
+            settingsText(QT_TRANSLATE_NOOP(
+                "SettingsCatalog",
+                "Choose when to close the screenshot interface and run actions in the background. "
+                "For Copy after text recognition, this only controls when capture starts in "
+                "Minimal mode")),
+            {},
+            QStringLiteral("silent_execution/applies_to"),
+            std::move(options)};
 }
 
 SettingsItemDefinition silentExecutionMinimalModeItem() {
@@ -2705,7 +2705,9 @@ SettingsItemDefinition silentExecutionExclusionsItem() {
     return {QStringLiteral("silent-execution.excluded-actions"),
             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Excluded actions")),
             settingsText(QT_TRANSLATE_NOOP(
-                "SettingsCatalog", "Choose actions that use their usual screenshot workflow")),
+                "SettingsCatalog",
+                "Choose actions that use the usual screenshot workflow. Excluding Copy after text "
+                "recognition skips Minimal mode and still copies the text in the background")),
             {},
             QStringLiteral("silent_execution/excluded_actions"),
             std::move(options)};
@@ -6022,9 +6024,6 @@ void validateIndexKeyComponent(QStringList* errors, const QString& value, const 
     }
 }
 
-
-
-
 } // namespace
 
 bool TranslatableText::isValid() const {
@@ -7191,7 +7190,8 @@ QStringList SettingsCatalog::validationErrors() const {
                 }
                 if (const auto* shortcut =
                         std::get_if<SettingsShortcutActionDefinition>(&itemDefinition.payload)) {
-                    const QString expectedKey = globalShortcutConfigurationKey(shortcut->shortcutAction);
+                    const QString expectedKey =
+                        globalShortcutConfigurationKey(shortcut->shortcutAction);
                     if (schemaEntry == nullptr ||
                         schemaEntry->valueKind != storage::ConfigurationValueKind::ShortcutList ||
                         schemaEntry->maximumListItems != 2 || !shortcut->iconFactory ||

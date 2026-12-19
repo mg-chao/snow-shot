@@ -34,6 +34,10 @@
             <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 自动化”中允许 Snow Shot 访问访达，然后重试</translation>
         </message>
         <message>
+            <source>Barcode content copied to clipboard</source>
+            <translation>条形码内容已复制到剪贴板</translation>
+        </message>
+        <message>
             <source>Cancel</source>
             <translation>取消</translation>
         </message>
@@ -54,6 +58,10 @@
             <translation>无法重新截取屏幕</translation>
         </message>
         <message>
+            <source>Document copied to clipboard</source>
+            <translation>文档已复制到剪贴板</translation>
+        </message>
+        <message>
             <source>Exit</source>
             <translation>退出</translation>
         </message>
@@ -70,6 +78,10 @@
             <translation>读取访达中选中文件的请求超时，请重试</translation>
         </message>
         <message>
+            <source>HTML copied to clipboard</source>
+            <translation>HTML 已复制到剪贴板</translation>
+        </message>
+        <message>
             <source>Hide interface</source>
             <translation>隐藏界面</translation>
         </message>
@@ -82,16 +94,52 @@
             <translation>我正在使用远程桌面</translation>
         </message>
         <message>
+            <source>LaTeX formula copied to clipboard</source>
+            <translation>LaTeX 公式已复制到剪贴板</translation>
+        </message>
+        <message>
             <source>Live window display could not be initialized</source>
             <translation>无法初始化窗口实时显示</translation>
+        </message>
+        <message>
+            <source>Markdown copied to clipboard</source>
+            <translation>Markdown 已复制到剪贴板</translation>
+        </message>
+        <message>
+            <source>No HTML content recognized</source>
+            <translation>未识别到 HTML 内容</translation>
+        </message>
+        <message>
+            <source>No LaTeX formula recognized</source>
+            <translation>未识别到 LaTeX 公式</translation>
+        </message>
+        <message>
+            <source>No Markdown content recognized</source>
+            <translation>未识别到 Markdown 内容</translation>
+        </message>
+        <message>
+            <source>No barcode recognized</source>
+            <translation>未识别到条形码</translation>
         </message>
         <message>
             <source>No capturable window was found in the selection</source>
             <translation>选区内未找到可捕获的窗口</translation>
         </message>
         <message>
+            <source>No document recognized</source>
+            <translation>未识别到文档</translation>
+        </message>
+        <message>
             <source>No recognition result is available to copy</source>
             <translation>没有可复制的识别结果</translation>
+        </message>
+        <message>
+            <source>No table recognized</source>
+            <translation>未识别到表格</translation>
+        </message>
+        <message>
+            <source>No text recognized</source>
+            <translation>未识别到文字</translation>
         </message>
         <message>
             <source>Preparing cloud upload...</source>
@@ -128,6 +176,10 @@
         <message>
             <source>Smart selection is using window mode. Enable Accessibility access in screenshot settings to select window elements</source>
             <translation>智能选择正在使用窗口模式。请在截图设置中启用辅助功能权限，以选择窗口元素</translation>
+        </message>
+        <message>
+            <source>Table copied to clipboard</source>
+            <translation>表格已复制到剪贴板</translation>
         </message>
         <message>
             <source>Text copied to clipboard</source>
@@ -202,10 +254,6 @@
             <translation>无法将截图复制到剪贴板</translation>
         </message>
         <message>
-            <source>The screenshot could not be copied: %1</source>
-            <translation>无法复制截图：%1</translation>
-        </message>
-        <message>
             <source>The screenshot could not be opened in Image editing</source>
             <translation>无法在图像编辑中打开截图</translation>
         </message>
@@ -244,6 +292,10 @@
         <message>
             <source>This screenshot cannot be pinned</source>
             <translation>此截图无法固定到屏幕</translation>
+        </message>
+        <message>
+            <source>Translation results copied to clipboard</source>
+            <translation>翻译结果已复制到剪贴板</translation>
         </message>
         <message>
             <source>Unable to save scrolling screenshot settings</source>

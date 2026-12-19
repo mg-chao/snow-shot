@@ -89,7 +89,8 @@ QImage renderScreenshotRecognitionImage(const ScreenshotRecognitionImageSnapshot
     std::optional<ScreenshotRecognitionImageSnapshot> prepared;
     if (!snapshot.displayedBackgroundOnly &&
         (snapshot.filteredImage.isNull() || !snapshot.filteredCanvasRect.isValid()) &&
-        std::ranges::any_of(snapshot.lines, &ScreenshotOcrLine::smartMergeTranslation)) {
+        (snapshot.translationBackground ||
+         std::ranges::any_of(snapshot.lines, &ScreenshotOcrLine::smartMergeTranslation))) {
         // Translation image copies can prepare their background before the live filter arrives.
         prepared = snapshot;
         ScreenshotOcrPresentation presentation;
@@ -98,8 +99,10 @@ QImage renderScreenshotRecognitionImage(const ScreenshotRecognitionImageSnapshot
         prepareScreenshotOcrTextColors(presentation, image, rect);
         if (stopped())
             return {};
-        prepareScreenshotOcrFillColors(presentation, image, rect, false);
-        auto rendered = renderScreenshotOcrBackground(image, rect, presentation, {});
+        const auto background = snapshot.translationBackground.value_or(
+            ScreenshotRecognitionImageSnapshot::TranslationBackground{});
+        prepareScreenshotOcrFillColors(presentation, image, rect, background.solidFill);
+        auto rendered = renderScreenshotOcrBackground(image, rect, presentation, background.tint);
         if (!rendered.applyContrast(presentation))
             return {};
         prepared->filteredImage = std::move(rendered.image);

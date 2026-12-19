@@ -109,11 +109,7 @@ class ConversionServer final : public QTcpServer {
                         heldModels = socket;
                         return;
                     }
-                    respond(socket,
-                            QJsonDocument(QJsonObject{{QStringLiteral("code"), 0},
-                                                      {QStringLiteral("data"), models}})
-                                .toJson(QJsonDocument::Compact),
-                            "application/json");
+                    respondWithModels(socket);
                 } else {
                     requests.push_back(QJsonDocument::fromJson(buffer->mid(end + 4)).object());
                     if (hold) {
@@ -138,6 +134,13 @@ class ConversionServer final : public QTcpServer {
     }
     QString url() const {
         return QStringLiteral("http://127.0.0.1:%1").arg(serverPort());
+    }
+    void respondWithModels(QTcpSocket* socket) const {
+        respond(socket,
+                QJsonDocument(
+                    QJsonObject{{QStringLiteral("code"), 0}, {QStringLiteral("data"), models}})
+                    .toJson(QJsonDocument::Compact),
+                "application/json");
     }
     static QByteArray frame(const QString& source) {
         const QJsonObject delta{{QStringLiteral("content"), source}};
@@ -458,6 +461,104 @@ void conversionProviderReplacementKeepsOnlyCurrentBindings() {
             "cached-result publication safely permits bound-provider destruction");
 }
 
+void sourceCopyCancelsConversion() {
+    using Session = ScreenshotRecognitionSessionController;
+    const snow_shot::storage::ScreenshotImageConversionSettings settings;
+    const auto previous = settings.visionModel();
+    const auto restore = qScopeGuard([&] { settings.setVisionModel(previous); });
+    require(settings.setVisionModel(QStringLiteral("vision-a")), "choose the fixture model");
+    for (const bool streaming : {false, true}) {
+        ConversionServer server;
+        server.hold = streaming;
+        server.holdModels = !streaming;
+        SnowShotApiClient api(server.url());
+        Session session(nullptr, nullptr, &api, {});
+        session.setTarget({QStringLiteral("switch-to-ocr"), sampleImage(), QRectF(0, 0, 240, 120)});
+        const auto mode = streaming ? Session::Mode::Markdown : Session::Mode::Html;
+        session.activate(mode);
+        until([&] { return streaming ? !server.held.isNull() : !server.heldModels.isNull(); });
+        require(session.busy(mode), "conversion is waiting for models or streaming content");
+        session.detachForCopy(
+            ScreenshotRecognitionCopy::SourceText, false,
+            ScreenshotClipboardService::reservePublication(QApplication::clipboard()));
+        require(!session.busy(), "switching to OCR retires the outgoing conversion");
+    }
+}
+
+void detachedConversionKeepsRequestedModel() {
+    using Session = ScreenshotRecognitionSessionController;
+    const snow_shot::storage::ScreenshotImageConversionSettings settings;
+    const snow_shot::storage::ApiConfigurationSettings apiSettings;
+    const auto previous = settings.visionModel();
+    const auto previousModels = apiSettings.customModels();
+    const auto restore = qScopeGuard([&] {
+        apiSettings.setCustomModels(previousModels);
+        settings.setVisionModel(previous);
+    });
+    ConversionServer other;
+    const snow_shot::CustomAiModelConfiguration custom{
+        QUuid::createUuid().toString(QUuid::WithoutBraces),
+        QStringLiteral("Other provider"),
+        other.url() + QStringLiteral("/v1"),
+        {},
+        QStringLiteral("other-vision"),
+        true};
+    require(apiSettings.setCustomModels({custom}), "configure a second vision provider");
+
+    enum class Scenario { Explicit, Default, Removed, OtherProviderEdited };
+    for (const auto scenario : {Scenario::Explicit, Scenario::Default, Scenario::Removed,
+                                Scenario::OtherProviderEdited}) {
+        const bool useDefault = scenario == Scenario::Default;
+        const QString requested = useDefault ? QString{} : QStringLiteral("vision-b");
+        require(settings.setVisionModel(requested), "choose the original conversion model");
+        ConversionServer server;
+        if (useDefault)
+            server.source = QStringLiteral("<p>Original image</p>");
+        server.holdModels = true;
+        SnowShotApiClient api(server.url());
+        Session session(nullptr, nullptr, &api, {});
+        session.setTarget({QStringLiteral("pending-copy"), sampleImage(), QRectF(0, 0, 240, 120)});
+        session.activate(useDefault ? Session::Mode::Html : Session::Mode::Markdown);
+        until([&] { return !server.heldModels.isNull(); });
+        session.detachForCopy(
+            ScreenshotRecognitionCopy::Result, false,
+            ScreenshotClipboardService::reservePublication(QApplication::clipboard()));
+        bool finished = false;
+        session.prepareBackgroundCopy([&](auto mime, const QString& error) {
+            require(!finished, "complete the detached conversion once");
+            if (scenario == Scenario::Removed)
+                require(!mime && !error.isEmpty(), "report an unavailable provider");
+            else
+                require(mime && error.isEmpty(), "deliver the original conversion");
+            finished = true;
+        });
+        require(settings.setVisionModel(custom.selectionId()) &&
+                    api.isCustomModel(custom.selectionId()),
+                "a later capture selects the other provider");
+        if (scenario == Scenario::Removed) {
+            // The returned catalog will also include the configured custom model.
+            server.models = QJsonArray{server.models.first()};
+        } else if (scenario == Scenario::OtherProviderEdited) {
+            auto updated = custom;
+            updated.model = QStringLiteral("updated-vision");
+            api.setCustomModels({updated});
+        }
+        server.respondWithModels(server.heldModels);
+        until([&] { return finished; });
+        require(
+            other.requests.isEmpty() && settings.visionModel() == custom.selectionId(),
+            "the old image stays with its provider and the newer preference survives discovery");
+        if (scenario == Scenario::Removed) {
+            require(server.requests.isEmpty(), "a removed vision provider receives no upload");
+        } else {
+            const QString expected = useDefault ? QStringLiteral("vision-a") : requested;
+            require(server.requests.size() == 1 &&
+                        server.requests.first().value(QStringLiteral("model")) == expected,
+                    "the detached conversion resolves its original model");
+        }
+    }
+}
+
 void sessionNotificationsAllowOwnerDeletion() {
     using Session = ScreenshotRecognitionSessionController;
     for (int scenario = 0; scenario < 9; ++scenario) {
@@ -535,7 +636,7 @@ void recognitionCallbacksRetainOwnedStateDuringRetirement() {
                 return nullptr;
             };
         } else {
-            actions.setBusyState = [&, capture](bool, bool, bool) {
+            actions.setRecognitionProgress = [&, capture](const auto&) {
                 if (armed) {
                     delete session;
                     resumed = *capture == 42;
@@ -1206,11 +1307,7 @@ void conversionDiscoveryJoinsPendingRefresh() {
                 server.modelRequests == 2,
             "normal conversion discovery joins a pending refresh despite a warm catalog");
     server.models = QJsonArray{server.models.first(), server.models.last()};
-    ConversionServer::respond(server.heldModels,
-                              QJsonDocument(QJsonObject{{QStringLiteral("code"), 0},
-                                                        {QStringLiteral("data"), server.models}})
-                                  .toJson(QJsonDocument::Compact),
-                              "application/json");
+    server.respondWithModels(server.heldModels);
     until([&]() { return refreshed && controller.state() == Controller::State::Completed; });
     require(server.modelRequests == 2 && server.requests.size() == 1 &&
                 server.requests.first().value(QStringLiteral("model")) ==
@@ -2114,6 +2211,8 @@ void initializeRecognitionTestFonts() {
 
 void runImageConversionNetworkTests() {
     initializeRecognitionTestFonts();
+    sourceCopyCancelsConversion();
+    detachedConversionKeepsRequestedModel();
     for (const auto& legacy : {QStringLiteral("qwen3.8-flash"), QStringLiteral("qwen-mt-flash")})
         conversionAiModelMigrationPreservesHistoricalOutput(legacy);
     expertConversionRequiresAnExplicitSelection();
@@ -2302,9 +2401,9 @@ void latexVisionPublishesProvisionalSourceBeforeCompletion() {
     actions.ensureContent = [&] { return &window; };
     bool editingAvailable = false;
     bool canUndo = false;
-    actions.setLatexEditingState = [&](bool available, bool undo, bool) {
-        editingAvailable = available;
-        canUndo = undo;
+    actions.setLatexEditingState = [&](const ScreenshotRecognitionLatexState& latex) {
+        editingAvailable = latex.available;
+        canUndo = latex.canUndo;
     };
     ScreenshotRecognitionSessionController session(nullptr, nullptr, &api, actions);
     session.setTarget({QStringLiteral("streaming-formula"), sampleImage(), QRectF(0, 0, 240, 120)});
@@ -2667,6 +2766,21 @@ void latexSourcePreservesWhitespace() {
     require(session.editWorkflow({{QStringLiteral("action"), QStringLiteral("reset_text")}}) &&
                 sourceIs(source) && !session.cachedRecognitionResults().latexDraft,
             "reset restores the exact recognized baseline and clears the persisted draft");
+
+    QTextCursor lineBreak(editor->document());
+    lineBreak.setPosition(paragraphPosition);
+    lineBreak.setPosition(paragraphPosition + 1, QTextCursor::KeepAnchor);
+    editor->setTextCursor(lineBreak);
+    session.detachForCopy(
+        ScreenshotRecognitionCopy::Result, false,
+        ScreenshotClipboardService::reservePublication(QApplication::clipboard()));
+    bool copied = false;
+    session.prepareBackgroundCopy([&](auto mime, const QString& error) {
+        require(mime && mime->text() == u"\r\n" && error.isEmpty(),
+                "a detached result preserves an explicitly selected LaTeX line break");
+        copied = true;
+    });
+    until([&] { return copied; });
 
     ScreenshotOcrTextEditingSession detached(source, true);
     QTextCursor detachedCursor(detached.document());

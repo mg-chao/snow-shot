@@ -34,6 +34,10 @@
             <translation>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</translation>
         </message>
         <message>
+            <source>Barcode content copied to clipboard</source>
+            <translation>Barcode content copied to clipboard</translation>
+        </message>
+        <message>
             <source>Cancel</source>
             <translation>Cancel</translation>
         </message>
@@ -54,6 +58,10 @@
             <translation>Could not recapture the screen</translation>
         </message>
         <message>
+            <source>Document copied to clipboard</source>
+            <translation>Document copied to clipboard</translation>
+        </message>
+        <message>
             <source>Exit</source>
             <translation>Exit</translation>
         </message>
@@ -70,6 +78,10 @@
             <translation>Finder took too long to return the selected files. Please try again</translation>
         </message>
         <message>
+            <source>HTML copied to clipboard</source>
+            <translation>HTML copied to clipboard</translation>
+        </message>
+        <message>
             <source>Hide interface</source>
             <translation>Hide interface</translation>
         </message>
@@ -82,16 +94,52 @@
             <translation>I’m using Remote Desktop</translation>
         </message>
         <message>
+            <source>LaTeX formula copied to clipboard</source>
+            <translation>LaTeX formula copied to clipboard</translation>
+        </message>
+        <message>
             <source>Live window display could not be initialized</source>
             <translation>Live window display could not be initialized</translation>
+        </message>
+        <message>
+            <source>Markdown copied to clipboard</source>
+            <translation>Markdown copied to clipboard</translation>
+        </message>
+        <message>
+            <source>No HTML content recognized</source>
+            <translation>No HTML content recognized</translation>
+        </message>
+        <message>
+            <source>No LaTeX formula recognized</source>
+            <translation>No LaTeX formula recognized</translation>
+        </message>
+        <message>
+            <source>No Markdown content recognized</source>
+            <translation>No Markdown content recognized</translation>
+        </message>
+        <message>
+            <source>No barcode recognized</source>
+            <translation>No barcode recognized</translation>
         </message>
         <message>
             <source>No capturable window was found in the selection</source>
             <translation>No capturable window was found in the selection</translation>
         </message>
         <message>
+            <source>No document recognized</source>
+            <translation>No document recognized</translation>
+        </message>
+        <message>
             <source>No recognition result is available to copy</source>
             <translation>No recognition result is available to copy</translation>
+        </message>
+        <message>
+            <source>No table recognized</source>
+            <translation>No table recognized</translation>
+        </message>
+        <message>
+            <source>No text recognized</source>
+            <translation>No text recognized</translation>
         </message>
         <message>
             <source>Preparing cloud upload...</source>
@@ -128,6 +176,10 @@
         <message>
             <source>Smart selection is using window mode. Enable Accessibility access in screenshot settings to select window elements</source>
             <translation>Smart selection is using window mode. Enable Accessibility access in screenshot settings to select window elements</translation>
+        </message>
+        <message>
+            <source>Table copied to clipboard</source>
+            <translation>Table copied to clipboard</translation>
         </message>
         <message>
             <source>Text copied to clipboard</source>
@@ -202,10 +254,6 @@
             <translation>The screenshot could not be copied to the clipboard</translation>
         </message>
         <message>
-            <source>The screenshot could not be copied: %1</source>
-            <translation>The screenshot could not be copied: %1</translation>
-        </message>
-        <message>
             <source>The screenshot could not be opened in Image editing</source>
             <translation>The screenshot could not be opened in Image editing</translation>
         </message>
@@ -244,6 +292,10 @@
         <message>
             <source>This screenshot cannot be pinned</source>
             <translation>This screenshot cannot be pinned</translation>
+        </message>
+        <message>
+            <source>Translation results copied to clipboard</source>
+            <translation>Translation results copied to clipboard</translation>
         </message>
         <message>
             <source>Unable to save scrolling screenshot settings</source>

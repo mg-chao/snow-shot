@@ -2373,8 +2373,8 @@
             <translation>子元素</translation>
         </message>
         <message>
-            <source>Choose actions that use their usual screenshot workflow</source>
-            <translation>选择仍按常规截图流程执行的操作</translation>
+            <source>Choose actions that use the usual screenshot workflow. Excluding Copy after text recognition skips Minimal mode and still copies the text in the background</source>
+            <translation>选择仍按常规截图流程执行的操作。排除“文本识别后复制”只会跳过简洁模式，文本仍会在后台复制</translation>
         </message>
         <message>
             <source>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</source>
@@ -2549,8 +2549,8 @@
             <translation>选择何时可以在固定到屏幕的截图上选择识别出的文本</translation>
         </message>
         <message>
-            <source>Choose when to close the screenshot interface and run the action in the background</source>
-            <translation>选择在哪些场景下关闭截图界面并在后台执行操作</translation>
+            <source>Choose when to close the screenshot interface and run actions in the background. For Copy after text recognition, this only controls when capture starts in Minimal mode</source>
+            <translation>选择何时关闭截图界面并在后台执行操作。对于“文本识别后复制”，此设置仅决定何时以简洁模式开始截图</translation>
         </message>
         <message>
             <source>Choose when to play the shutter sound</source>

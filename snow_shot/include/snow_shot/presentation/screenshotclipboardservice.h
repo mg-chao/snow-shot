@@ -96,6 +96,7 @@ struct ScreenshotClipboardCommitResult final {
         return succeeded() && !superseded;
     }
     [[nodiscard]] QString errorString() const;
+    [[nodiscard]] static QString writeFailureMessage();
 };
 
 class ScreenshotClipboardCommitHandle final {
@@ -129,6 +130,10 @@ class ScreenshotClipboardService final {
     // On the GUI thread, also protect delayed work against writes by other clipboard users.
     [[nodiscard]] static PublicationId reservePublication(QClipboard* clipboard);
     [[nodiscard]] static bool publicationCurrent(PublicationId id);
+    // Queued on the receiver's thread when a newer reservation or a clipboard write
+    // retires this request. The receiver must also check before each irreversible step.
+    static void observePublication(PublicationId id, QObject* receiver,
+                                   std::function<void()> invalidated);
     // On the GUI thread, retire a reservation made with reservePublication(clipboard).
     static void cancelPublication(PublicationId id);
     // Order a clipboard follow-up at action time. It takes precedence over older requests
@@ -196,14 +201,7 @@ class ScreenshotClipboardService final {
     startMimeCommit(QClipboard* clipboard, QObject* receiver, std::unique_ptr<QMimeData> mime,
                     PublicationId id, CommitCompletion completion, bool immediate,
                     std::function<void()> filesTransferred = {});
-    static bool claimPublication(PublicationId id) {
-        auto latest = s_latestPublicationId.load(std::memory_order_acquire);
-        while (id > latest) {
-            if (s_latestPublicationId.compare_exchange_weak(latest, id, std::memory_order_acq_rel))
-                return true;
-        }
-        return id != 0 && id == latest;
-    }
+    static bool claimPublication(PublicationId id);
 
     inline static std::atomic<PublicationId> s_publicationSequence{0};
     inline static std::atomic<PublicationId> s_latestPublicationId{0};
