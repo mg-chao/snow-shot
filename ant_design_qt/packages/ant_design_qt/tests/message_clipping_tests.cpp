@@ -1,8 +1,11 @@
+#include <QAccessible>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QEvent>
+#include <QLabel>
 #include <QScreen>
 #include <QCursor>
+#include <QSignalSpy>
 #include <QTest>
 #include <QWidget>
 
@@ -151,6 +154,38 @@ class MessageClippingTest final : public QObject {
     QTRY_VERIFY(!host);
   }
 
+  void updateDesktopContentInPlace() {
+    auto* handle = adqt::widgets::AdMessageService::openOnCursorScreen(
+        persistentRequest(QStringLiteral("OCR"), AdMessage::Type::Loading));
+    QVERIFY(handle);
+    QSignalSpy changed(handle, &adqt::widgets::AdMessageHandle::contentChanged);
+    auto* notice = handle->noticeWidget();
+    auto* label = notice->findChild<QLabel*>(QStringLiteral("ad-message-content"));
+    QVERIFY(label);
+    QPointer<QWidget> host = notice->window();
+    const int originalWidth = host->width();
+    const auto text = QStringLiteral("Recognizing text in the selected screenshot");
+    handle->setContent(text);
+    handle->setContent(text);
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(changed.first().first().toString(), text);
+    QCOMPARE(handle->content(), text);
+    QCOMPARE(handle->type(), AdMessage::Type::Loading);
+    QCOMPARE(handle->noticeWidget(), notice);
+    QCOMPARE(notice->window(), host.data());
+    QVERIFY(host->width() > originalWidth);
+    QCOMPARE(label->text(), text);
+    auto* accessible = QAccessible::queryAccessibleInterface(notice);
+    QVERIFY(accessible);
+    QCOMPARE(accessible->text(QAccessible::Name), text);
+
+    handle->close();
+    handle->setContent(QStringLiteral("Late update"));
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(!handle->isOpen());
+    QTRY_VERIFY(!host);
+  }
+
   void desktopNoticesAddTopInsetWithoutChangingWindowPlacement() {
     QWidget owner;
     showOwner(&owner);
@@ -184,6 +219,7 @@ class MessageClippingTest final : public QObject {
     auto* first =
         AdMessageService::openOnCursorScreen(persistentRequest(QStringLiteral("First screen")));
     QCursor::setPos(screens[1]->geometry().center());
+    if (first) first->setContent(QStringLiteral("Still on the first screen"));
     auto* second =
         AdMessageService::openOnCursorScreen(persistentRequest(QStringLiteral("Second screen")));
     QCursor::setPos(previous);

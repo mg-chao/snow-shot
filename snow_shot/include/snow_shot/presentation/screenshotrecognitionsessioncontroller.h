@@ -292,6 +292,8 @@ class ScreenshotRecognitionSessionController final : public QObject {
     void workflowStateChanged() const;
 
   private:
+    friend struct ScreenshotRecognitionCopyTestAccess;
+
     struct ParagraphPreparation {
         std::shared_ptr<ScreenshotOcrPresentation> source;
         QImage image;
@@ -497,8 +499,9 @@ class ScreenshotRecognitionSessionController final : public QObject {
                           ScreenshotOcrRecognitionResult output);
     void handleTableOutput(quint64 generation, const QString& key, SnowShotTableResult result,
                            std::shared_ptr<ScreenshotTableDocument> prepared = {});
+    enum class ResultPreparation { Recognition, CachedResult, Clipboard };
     void materializeTableEntry(quint64 generation, const QString& key,
-                               ScreenshotTableRecognitionEntry entry, bool allowSynchronous,
+                               ScreenshotTableRecognitionEntry entry, ResultPreparation preparation,
                                std::shared_ptr<ScreenshotTableDocument> prepared = {});
     void handleQrOutput(quint64 generation, const QString& key,
                         ScreenshotQrRecognitionResult result);
@@ -536,6 +539,8 @@ class ScreenshotRecognitionSessionController final : public QObject {
     void handleTranslationFinished(quint64 generation, const QString& key,
                                    SnowShotTranslationResult result);
     void invalidateCurrentTranslation(bool restartIfVisible);
+    enum class WorkScope { Recognition, All };
+    [[nodiscard]] bool hasPendingWork(Mode mode, WorkScope scope) const;
     bool publishRecognitionProgress() const;
     bool updateBusyState() const;
     bool updateConversionState() const;
@@ -551,6 +556,7 @@ class ScreenshotRecognitionSessionController final : public QObject {
     [[nodiscard]] bool textModelDownloading() const;
     void showModelDownloadMessage();
     void hideModelDownloadMessage();
+    [[nodiscard]] QString recognitionMessage(bool translate) const;
     bool showRecognitionMessage() const;
     bool hideRecognitionMessage() const;
     bool notifyStatusMessage(const QString& message, bool error) const;
@@ -591,7 +597,7 @@ class ScreenshotRecognitionSessionController final : public QObject {
     QHash<QString, ScreenshotTableRecognitionEntry> m_tableEntries;
     QHash<QString, QString> m_tableEntryTargets;
     QString m_tableModelSelection;
-    bool m_tableParsing = false;
+    std::optional<ResultPreparation> m_tableParsing;
     ScreenshotTableConversionController* m_tableConversion = nullptr;
     std::shared_ptr<std::atomic_bool> m_tableParsingCancellation;
 #endif
@@ -690,7 +696,7 @@ class ScreenshotRecognitionSessionController final : public QObject {
     std::shared_ptr<std::atomic_bool> m_documentCancellation;
     quint64 m_documentRequestToken = 0;
     quint64 m_documentGeneration = 0;
-    bool m_documentParsing = false;
+    std::optional<ResultPreparation> m_documentProcessing;
     bool m_openingDocument = false;
     QPointer<QObject> m_documentPreparation;
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION

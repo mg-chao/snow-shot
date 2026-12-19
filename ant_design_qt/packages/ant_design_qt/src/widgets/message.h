@@ -196,7 +196,7 @@ class AdMessageHandle final : public QObject {
 
   Q_PROPERTY(QString key READ key CONSTANT)
   Q_PROPERTY(adqt::widgets::AdMessage::Type type READ type NOTIFY typeChanged)
-  Q_PROPERTY(QString content READ content NOTIFY contentChanged)
+  Q_PROPERTY(QString content READ content WRITE setContent NOTIFY contentChanged)
   Q_PROPERTY(bool open READ isOpen NOTIFY openChanged)
 
  public:
@@ -206,6 +206,8 @@ class AdMessageHandle final : public QObject {
   QString key() const;
   AdMessage::Type type() const;
   QString content() const;
+  // Update an open notice in place, preserving its screen, animation and expiry.
+  void setContent(const QString& content);
   bool isOpen() const;
   QWidget* contentWidget() const;
   QWidget* noticeWidget() const;

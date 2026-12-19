@@ -1,6 +1,7 @@
 #include "message.h"
 #include "detail/feedback_owner.h"
 #include "detail/native_window_chrome.h"
+#include "detail/overlay_accessibility.h"
 #ifdef Q_OS_MACOS
 #include "detail/window_surface_mac_p.h"
 #endif
@@ -348,6 +349,18 @@ class MessageNoticeWidget final : public QWidget {
   ~MessageNoticeWidget() override {
     cancelExpiry();
     detail::cancelTimingTask(this, QString::fromLatin1(kFinalizeTaskKey));
+  }
+
+  const AdMessage::Request& request() const { return request_; }
+
+  void setContent(const QString& content) {
+    request_.content = content;
+    if (!customContent_) contentLabel_->setText(content);
+    refreshLayoutMetrics();
+    // The desktop host reads our size hint synchronously, before Qt's next layout pass.
+    contentHost_->updateGeometry();
+    updateGeometry();
+    if (layoutCallback_) layoutCallback_();
   }
 
   void setRequest(AdMessage::Request request, const AdMessage::Config& config,
@@ -976,7 +989,7 @@ class AdMessagePrivate {
       if (!entry.handle || !entry.notice) {
         continue;
       }
-      entry.notice->refreshAppearance(config, styleFor(requests.value(entry.handle)),
+      entry.notice->refreshAppearance(config, styleFor(entry.notice->request()),
                                       maximumFrameWidth());
     }
     relayout();
@@ -1012,7 +1025,6 @@ class AdMessagePrivate {
       if (existing->open_) {
         Entry* entry = entryForHandle(existing);
         if (entry && entry->notice) {
-          requests[existing] = request;
           updateHandleFromRequest(existing, request);
           entry->notice->setRequest(request, config, styleFor(request), maximumFrameWidth(), true);
           existing->contentWidget_ = entry->notice->hostedContentWidget();
@@ -1024,7 +1036,6 @@ class AdMessagePrivate {
     }
 
     auto* handle = new AdMessageHandle(q, request.key);
-    requests.insert(handle, request);
     updateHandleFromRequest(handle, request);
 
     auto* notice = new MessageNoticeWidget(
@@ -1139,7 +1150,6 @@ class AdMessagePrivate {
       notice->hide();
     }
     entries.removeAt(index);
-    requests.remove(handle);
     handle->noticeWidget_.clear();
     handle->contentWidget_.clear();
 
@@ -1226,7 +1236,7 @@ class AdMessagePrivate {
       const QRect settledFrame(
           frameX, qRound(visualY + padding - detail::antPopupShadowSecondaryMargins().top()),
           frameSize.width(), frameSize.height());
-      const bool clipped = requests.value(entry.handle).hideWhenClipped &&
+      const bool clipped = entry.notice->request().hideWhenClipped &&
                            (entry.notice->sizeHint().width() > frameSize.width() ||
                             !host->rect().contains(settledFrame));
       const int frameY = qRound(currentVisualY - detail::antPopupShadowSecondaryMargins().top());
@@ -1332,7 +1342,6 @@ class AdMessagePrivate {
   QPointer<QScreen> desktopScreen;
   QVector<Entry> entries;
   QHash<QString, QPointer<AdMessageHandle>> byKey;
-  QHash<AdMessageHandle*, AdMessage::Request> requests;
   QMetaObject::Connection ownerDestroyedConnection;
   QMetaObject::Connection themeChangedConnection;
   quint64 nextKey = 0;
@@ -1349,6 +1358,20 @@ QString AdMessageHandle::key() const { return key_; }
 AdMessage::Type AdMessageHandle::type() const { return static_cast<AdMessage::Type>(typeValue_); }
 
 QString AdMessageHandle::content() const { return content_; }
+
+void AdMessageHandle::setContent(const QString& content) {
+  if (!open_ || !owner_ || content_ == content) return;
+  const auto* entry = owner_->d_func()->entryForHandle(this);
+  if (!entry || !entry->notice) return;
+
+  // Relayout and accessibility notifications can synchronously retire or update the notice.
+  const QPointer<AdMessageHandle> guard(this);
+  content_ = content;
+  entry->notice->setContent(content);
+  if (!guard || !open_ || content_ != content) return;
+  detail::notifyAccessibilityEvent(noticeWidget_, QAccessible::NameChanged);
+  if (guard && open_ && content_ == content) emit contentChanged(content);
+}
 
 bool AdMessageHandle::isOpen() const { return open_; }
 

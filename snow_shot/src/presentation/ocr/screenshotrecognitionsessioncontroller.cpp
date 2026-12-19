@@ -446,7 +446,7 @@ void ScreenshotRecognitionSessionController::setProviders(
 
         connect(tableRecognition, &QObject::destroyed, this, [this]() {
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
-            const bool documentRequestPending = m_documentRequestToken != 0 || m_documentParsing;
+            const bool documentRequestPending = m_documentRequestToken != 0 || m_documentProcessing;
             if (documentRequestPending)
                 cancelModelRecognition(Mode::Document);
 #endif
@@ -485,7 +485,7 @@ void ScreenshotRecognitionSessionController::setProviders(
         });
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
         const auto documentProviderChanged = [this] {
-            if (!m_documentRequestToken && !m_documentParsing)
+            if (!m_documentRequestToken && !m_documentProcessing)
                 return;
             cancelModelRecognition(Mode::Document);
             failModelRecognition(
@@ -1322,7 +1322,7 @@ void ScreenshotRecognitionSessionController::cancelModelRecognition(Mode mode) {
         if (m_documentRequestToken && m_tableRecognition)
             m_tableRecognition->cancel(m_documentRequestToken);
         m_documentRequestToken = 0;
-        m_documentParsing = false;
+        m_documentProcessing.reset();
         m_openingDocument = false;
         delete m_documentPreparation.data();
     }
@@ -1342,7 +1342,7 @@ void ScreenshotRecognitionSessionController::cancelModelRecognition(Mode mode) {
         if (m_tableRecognition && m_tableRequestToken)
             m_tableRecognition->cancel(m_tableRequestToken);
         m_tableRequestToken = 0;
-        m_tableParsing = false;
+        m_tableParsing.reset();
         if (m_mode == Mode::Table)
             if (auto* view = content())
                 view->setModelThinking(false);
@@ -1544,7 +1544,8 @@ void ScreenshotRecognitionSessionController::activateModelResult() {
     }
     if (m_mode == Mode::Table && m_tableEntries.contains(key)) {
         m_recognitionAwaitingModel = false;
-        materializeTableEntry(++m_tableGeneration, key, m_tableEntries.value(key), true);
+        materializeTableEntry(++m_tableGeneration, key, m_tableEntries.value(key),
+                              ResultPreparation::CachedResult);
         return;
     }
 #endif
@@ -2261,25 +2262,37 @@ bool ScreenshotRecognitionSessionController::busy() const {
 }
 
 bool ScreenshotRecognitionSessionController::busy(Mode mode) const {
+    return hasPendingWork(mode, WorkScope::All);
+}
+
+// Foreground controls must also wait for discovery, cached previews and output preparation.
+// A detached copy reports only work that produces a new result.
+bool ScreenshotRecognitionSessionController::hasPendingWork(Mode mode, WorkScope scope) const {
+    const bool all = scope == WorkScope::All;
+    const auto preparing = [all](std::optional<ResultPreparation> work) {
+        return work && (all || *work == ResultPreparation::Recognition);
+    };
+#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION || SNOW_SHOT_ENABLE_LATEX_RECOGNITION
+    const bool awaitingModel = all && m_active && m_mode == mode && m_recognitionAwaitingModel &&
+                               m_recognitionModelsLoading;
+#endif
     switch (mode) {
     case Mode::Document:
-        return m_documentRequestToken != 0 || m_documentParsing || m_openingDocument;
+        return m_documentRequestToken != 0 || preparing(m_documentProcessing) ||
+               (all && m_openingDocument);
     case Mode::Text:
-        return m_textRequestToken != 0 || m_textRenderRequestToken != 0;
+        return (m_textRequestToken != 0 && (all || !m_textModelDownloadInProgress)) ||
+               (all && m_textRenderRequestToken != 0);
     case Mode::Table:
 #if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
-        return m_tableRequestToken != 0 || m_tableParsing ||
-               (m_tableConversion && m_tableConversion->busy()) ||
-               (m_active && m_mode == mode && m_recognitionAwaitingModel &&
-                m_recognitionModelsLoading);
+        return m_tableRequestToken != 0 || preparing(m_tableParsing) ||
+               (m_tableConversion && m_tableConversion->busy()) || awaitingModel;
 #else
         return false;
 #endif
     case Mode::Latex:
 #if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
-        return m_latexRequestToken != 0 ||
-               (m_active && m_mode == mode && m_recognitionAwaitingModel &&
-                m_recognitionModelsLoading);
+        return m_latexRequestToken != 0 || awaitingModel;
 #else
         return false;
 #endif
@@ -2292,7 +2305,9 @@ bool ScreenshotRecognitionSessionController::busy(Mode mode) const {
     case Mode::Markdown:
     case Mode::Html:
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION
-        return m_mode == mode && m_conversion->busy();
+        return m_mode == mode && (all ? m_conversion->busy()
+                                      : m_conversion->state() ==
+                                            ScreenshotImageConversionController::State::Converting);
 #else
         return false;
 #endif
@@ -3958,7 +3973,7 @@ ScreenshotRecognitionSessionController::fileExportSnapshot() {
     switch (m_mode) {
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
     case Mode::Document: {
-        if (m_documentRequestToken != 0 || m_documentParsing)
+        if (m_documentRequestToken != 0 || m_documentProcessing)
             return std::nullopt;
         ScreenshotRecognitionFileSnapshot snapshot;
         snapshot.kind = ScreenshotRecognitionFileKind::DocumentWord;
@@ -4416,7 +4431,7 @@ void ScreenshotRecognitionSessionController::startDocumentRecognition() {
                 static_cast<void>(showStatus(result.error, true));
                 return;
             }
-            m_documentParsing = true;
+            m_documentProcessing = ResultPreparation::Recognition;
             const QPointer<ScreenshotRecognitionSessionController> lifetime(this);
             auto* application = QCoreApplication::instance();
             auto* uiThread = thread();
@@ -4445,7 +4460,7 @@ void ScreenshotRecognitionSessionController::startDocumentRecognition() {
                                     return;
                                 if (!document) {
                                     lifetime->m_documentCancellation.reset();
-                                    lifetime->m_documentParsing = false;
+                                    lifetime->m_documentProcessing.reset();
                                     lifetime->m_workflowError = error;
                                     if (!lifetime->hideRecognitionMessage() || !lifetime ||
                                         !lifetime->updateBusyState() || !lifetime)
@@ -4535,6 +4550,9 @@ void ScreenshotRecognitionSessionController::finishDocumentPreparation(
     quint64 generation, const QString& key, std::shared_ptr<ScreenshotRecognizedDocument> document,
     std::shared_ptr<QTextDocument> preview) {
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
+    m_documentProcessing = ResultPreparation::Clipboard;
+    if (detachedForCopy() && !m_copyJob->closeBackgroundMessage())
+        return;
     const QPointer<ScreenshotRecognitionSessionController> guard(this);
     const auto cancellation = m_documentCancellation;
     auto* application = QCoreApplication::instance();
@@ -4554,7 +4572,7 @@ void ScreenshotRecognitionSessionController::finishDocumentPreparation(
                         key != guard->m_target.key)
                         return;
                     guard->m_documentCancellation.reset();
-                    guard->m_documentParsing = false;
+                    guard->m_documentProcessing.reset();
                     if (preview && !document->formulas.isEmpty()) {
                         // Keep the same preview document and selection while adding the images.
                         preview->setLayoutEnabled(false);
@@ -4643,9 +4661,9 @@ void ScreenshotRecognitionSessionController::showDocumentPreview(
         content()->showDocument(std::move(document), m_documentPreview);
         return;
     }
-    if (m_documentParsing)
+    if (m_documentProcessing)
         return;
-    m_documentParsing = true;
+    m_documentProcessing = ResultPreparation::CachedResult;
     const auto cancellation = std::make_shared<std::atomic_bool>(false);
     m_documentCancellation = cancellation;
     const auto key = m_target.key;
@@ -4667,7 +4685,7 @@ void ScreenshotRecognitionSessionController::showDocumentPreview(
                     if (!guard || generation != guard->m_documentGeneration ||
                         guard->m_target.key != key)
                         return;
-                    guard->m_documentParsing = false;
+                    guard->m_documentProcessing.reset();
                     guard->m_documentCancellation.reset();
                     if (guard->cachedDocument(key) != document) {
                         static_cast<void>(guard->updateBusyState());
@@ -5153,7 +5171,8 @@ void ScreenshotRecognitionSessionController::handleTableOutput(
     entry.model = resolvedRecognitionModel(Mode::Table);
     entry.modelFingerprint = m_tableRecognition->modelFingerprint(entry.model);
     entry.result = std::move(result);
-    materializeTableEntry(generation, key, std::move(entry), false, std::move(prepared));
+    materializeTableEntry(generation, key, std::move(entry), ResultPreparation::Recognition,
+                          std::move(prepared));
 #else
     Q_UNUSED(generation)
     Q_UNUSED(key)
@@ -5164,11 +5183,11 @@ void ScreenshotRecognitionSessionController::handleTableOutput(
 
 void ScreenshotRecognitionSessionController::materializeTableEntry(
     quint64 generation, const QString& key, ScreenshotTableRecognitionEntry entry,
-    bool allowSynchronous, std::shared_ptr<ScreenshotTableDocument> prepared) {
+    ResultPreparation preparation, std::shared_ptr<ScreenshotTableDocument> prepared) {
 #if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
     if (m_tableParsing || generation != m_tableGeneration)
         return;
-    m_tableParsing = true;
+    m_tableParsing = preparation;
     const auto cancelled = std::make_shared<std::atomic_bool>(false);
     m_tableParsingCancellation = cancelled;
     const QString target = m_target.key;
@@ -5194,7 +5213,7 @@ void ScreenshotRecognitionSessionController::materializeTableEntry(
         if (!guard || cancelled->load(std::memory_order_relaxed) ||
             generation != guard->m_tableGeneration || target != guard->m_target.key)
             return;
-        guard->m_tableParsing = false;
+        guard->m_tableParsing.reset();
         guard->m_tableParsingCancellation.reset();
         if (key != guard->recognitionCacheKey(Mode::Table) ||
             !guard->recognitionEntryValid(entry.model, entry.modelFingerprint)) {
@@ -5245,7 +5264,7 @@ void ScreenshotRecognitionSessionController::materializeTableEntry(
     const qsizetype sourceBytes =
         (entry.result.html.size() + (entry.draftHtml ? entry.draftHtml->size() : 0)) *
         static_cast<qsizetype>(sizeof(QChar));
-    if (allowSynchronous && sourceBytes <= synchronousSourceBytes) {
+    if (preparation == ResultPreparation::CachedResult && sourceBytes <= synchronousSourceBytes) {
         complete(parse());
         return;
     }
@@ -5271,7 +5290,7 @@ void ScreenshotRecognitionSessionController::materializeTableEntry(
     Q_UNUSED(generation)
     Q_UNUSED(key)
     Q_UNUSED(entry)
-    Q_UNUSED(allowSynchronous)
+    Q_UNUSED(preparation)
     Q_UNUSED(prepared)
 #endif
 }
@@ -5669,6 +5688,8 @@ void ScreenshotRecognitionSessionController::pollTextModelDownload(quint64 gener
     }
     if (m_recognition->modelFilesReady()) {
         m_textModelDownloadInProgress = false;
+        if (detachedForCopy() && !updateBusyState())
+            return;
         if (m_textModelDownloadShown) {
             if (!notify(&ScreenshotRecognitionSessionController::hideModelDownloadMessage))
                 return;
@@ -5946,16 +5967,30 @@ void ScreenshotRecognitionSessionController::hideModelDownloadMessage() {
     }
 }
 
+QString ScreenshotRecognitionSessionController::recognitionMessage(bool translate) const {
+    switch (m_mode) {
+    case Mode::Text:
+        return translate ? tr("Translating text") : tr("Recognizing text");
+    case Mode::Document:
+        return tr("Recognizing document");
+    case Mode::Table:
+        return tr("Recognizing table");
+    case Mode::Latex:
+        return tr("Recognizing LaTeX formula");
+    case Mode::Qr:
+        return tr("Recognizing barcode");
+    case Mode::Markdown:
+        return tr("Converting to Markdown");
+    case Mode::Html:
+        return tr("Converting to HTML");
+    }
+    Q_UNREACHABLE();
+}
+
 bool ScreenshotRecognitionSessionController::showRecognitionMessage() const {
     if (m_destroying || (m_mode == Mode::Text && waitingForFullTextRecognition()))
         return true;
-    const QString message = m_mode == Mode::Document   ? tr("Recognizing document")
-                            : m_mode == Mode::Table    ? tr("Recognizing table")
-                            : m_mode == Mode::Latex    ? tr("Recognizing LaTeX formula")
-                            : m_mode == Mode::Qr       ? tr("Recognizing barcode")
-                            : m_mode == Mode::Markdown ? tr("Converting to Markdown")
-                            : m_mode == Mode::Html     ? tr("Converting to HTML")
-                                                       : tr("Recognizing text");
+    const QString message = recognitionMessage(false);
     if (m_actions.showRecognition) {
         return notifyUiCallback(m_actions.showRecognition, message);
     } else if (m_actions.showStatus) {
@@ -6082,7 +6117,7 @@ void ScreenshotRecognitionSessionController::handleRecognitionProviderDestroyed(
         if (m_tableParsingCancellation)
             m_tableParsingCancellation->store(true, std::memory_order_relaxed);
         m_tableParsingCancellation.reset();
-        m_tableParsing = false;
+        m_tableParsing.reset();
         ++m_tableGeneration;
         if (m_mode == Mode::Table)
             if (auto* view = content())

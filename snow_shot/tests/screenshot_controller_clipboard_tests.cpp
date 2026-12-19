@@ -49,6 +49,7 @@
 #include "snow_shot/presentation/imageeditingwindow.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
 #include "snow_shot/presentation/screenshottoolbarcommands.h"
+#include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
 #include "snow_shot/presentation/screenshottoolbarwindow.h"
 #include "snow_shot/presentation/screenshotoverlayinputhandler.h"
 #include "snow_shot/presentation/screenshotselectionmodel.h"
@@ -71,6 +72,7 @@
 #include "snow_shot/storage/pinnedwindowrepository.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "../src/presentation/pinned/screenshotclipboardplacementgeometry.h"
+#include "../src/presentation/ocr/screenshotrecognitioncopyjob_p.h"
 #include "snowimageqtcodec.h"
 
 #include "widgets/platform_compatibility.h"
@@ -102,6 +104,7 @@
 #include <QTextEdit>
 #include <QThread>
 #include <QTimer>
+#include <QTranslator>
 #include <QUrl>
 #include <QUuid>
 #include <QWheelEvent>
@@ -126,6 +129,27 @@
 #include <thread>
 #endif
 #include <vector>
+
+struct ScreenshotRecognitionCopyTestAccess {
+    // Dispatch the queued start and the deadline independently of provider and worker callbacks.
+    static void start(ScreenshotRecognitionSessionController& session) {
+        QCoreApplication::sendPostedEvents(session.m_copyJob.get(), QEvent::MetaCall);
+    }
+    static void expireDelay(ScreenshotRecognitionSessionController& session) {
+        session.m_copyJob->showBackgroundMessage();
+    }
+    static void pollModelReadiness(ScreenshotRecognitionSessionController& session) {
+        session.pollTextModelDownload(session.m_textGeneration);
+        // Deliver only the queued state change. The real deadline must not mask a missed wakeup.
+        QCoreApplication::sendPostedEvents(session.m_copyJob.get(), QEvent::MetaCall);
+    }
+    static auto backgroundMessage(const ScreenshotRecognitionSessionController& session) {
+        return session.m_copyJob->backgroundMessage;
+    }
+    static QString targetKey(const ScreenshotRecognitionSessionController& session) {
+        return session.m_target.key;
+    }
+};
 
 namespace {
 using snow_shot::storage::ExportTask;
@@ -676,6 +700,13 @@ void ocrCopyReportsStartupFailure() {
 
 class PendingRecognition final : public ScreenshotOcrRecognitionPort {
   public:
+    bool modelFilesReady() const override {
+        return modelsReady;
+    }
+    ScreenshotOcrAssetStatus assetStatus() const override {
+        return {modelsReady ? ScreenshotOcrAssetPhase::ReadyCached
+                            : ScreenshotOcrAssetPhase::Downloading};
+    }
     RequestToken recognize(ScreenshotOcrRequest request, QObject* receiver,
                            Completion done) override {
         ++requests;
@@ -723,6 +754,7 @@ class PendingRecognition final : public ScreenshotOcrRecognitionPort {
         complete({result});
     }
 
+    bool modelsReady = true;
     RequestToken requests = 0;
     ScreenshotOcrRendering rendering = ScreenshotOcrRendering::Text;
     QImage image;
@@ -734,6 +766,152 @@ class PendingRecognition final : public ScreenshotOcrRecognitionPort {
     RequestToken nextToken = 0;
     RequestToken recognitionToken = 0;
 };
+
+void checkBackgroundMessageLanguage(const ScreenshotRecognitionSessionController& session) {
+    using Type = adqt::widgets::AdMessage::Type;
+    const auto handle = ScreenshotRecognitionCopyTestAccess::backgroundMessage(session);
+    require(handle && handle->noticeWidget(), "the job owns a visible desktop message");
+    const QPointer<QWidget> notice = handle->noticeWidget();
+    const auto original = handle->content();
+    QTranslator translator;
+    require(translator.load(QStringLiteral(":/i18n/snow_shot_zh_CN.qm")) &&
+                QCoreApplication::installTranslator(&translator),
+            "install a different language during background OCR");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LanguageChange);
+    const auto translated = ScreenshotRecognitionSessionController::tr("Recognizing text");
+    require(translated != original && handle && handle->isOpen() && notice &&
+                handle->noticeWidget() == notice &&
+                desktopMessages(Type::Loading) == QStringList{translated},
+            "retranslate the existing notice without replacing or duplicating it");
+    require(QCoreApplication::removeTranslator(&translator), "restore the original language");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LanguageChange);
+    require(handle && handle->isOpen() && desktopMessages(Type::Loading) == QStringList{original},
+            "the same loading message follows subsequent language changes");
+}
+
+void backgroundRecognitionMessages() {
+    using Session = ScreenshotRecognitionSessionController;
+    using Access = ScreenshotRecognitionCopyTestAccess;
+    using Type = adqt::widgets::AdMessage::Type;
+    const snow_shot::storage::TextRecognitionSettings settings;
+    const auto formatting = settings.defaultFormatting();
+    const auto restore = qScopeGuard([&] { settings.setDefaultFormatting(formatting); });
+    require(settings.setDefaultFormatting(QStringLiteral("smart")), "hold paragraph formatting");
+    enum class Case { Fast, Slow, DelayedModel, Cached, Failure, Cancelled, Superseded, Shutdown };
+    for (const auto test : {Case::Fast, Case::Slow, Case::DelayedModel, Case::Cached, Case::Failure,
+                            Case::Cancelled, Case::Superseded, Case::Shutdown}) {
+        PendingRecognition provider;
+        provider.modelsReady = test != Case::DelayedModel;
+        auto session = std::make_unique<Session>(&provider, nullptr, nullptr,
+                                                 ScreenshotRecognitionSessionActions{});
+        const auto image = fixture();
+        session->setTarget({QStringLiteral("loading"), image, image.rect()});
+        session->activate(Session::Mode::Text);
+        require(provider.requests == 1, "start foreground text recognition");
+        if (test == Case::Cached)
+            provider.completeSplitWord(image.rect());
+        const auto publication =
+            ScreenshotClipboardService::reservePublication(QApplication::clipboard());
+        session->detachForCopy(ScreenshotRecognitionCopy::SourceText, false, publication);
+        bool finished = false;
+        session->prepareBackgroundCopy([&](auto, const QString&) {
+            require(desktopMessages(Type::Loading).isEmpty(), "dismiss Loading before delivery");
+            finished = true;
+        });
+        Access::start(*session);
+        require(desktopMessages(Type::Loading).isEmpty(), "no Loading before the deadline");
+        if (test == Case::Fast)
+            provider.completeSplitWord(image.rect());
+        Access::expireDelay(*session);
+        if (test == Case::DelayedModel) {
+            require(desktopMessages(Type::Loading).isEmpty(),
+                    "model preparation alone stays quiet after the deadline");
+            provider.modelsReady = true;
+            Access::pollModelReadiness(*session);
+            require(provider.requests == 1 && session->busy(Session::Mode::Text) && !finished,
+                    "model readiness resumes the original pending OCR request");
+        }
+        if (test == Case::Cached || test == Case::Fast) {
+            require(provider.paragraphs && !finished && desktopMessages(Type::Loading).isEmpty(),
+                    "slow formatting cannot trigger Loading for cached or fast recognition");
+            session->cancelFullTextCopy();
+            continue;
+        }
+        require(desktopMessages(Type::Loading) == QStringList{QStringLiteral("Recognizing text")},
+                "show one desktop Loading message once both the deadline and model are ready");
+        if (test == Case::Slow)
+            checkBackgroundMessageLanguage(*session);
+        if (test == Case::Slow || test == Case::DelayedModel) {
+            provider.completeSplitWord(image.rect());
+            require(provider.paragraphs && !finished && desktopMessages(Type::Loading).isEmpty(),
+                    "dismiss Loading as soon as OCR hands off to formatting");
+            session->cancelFullTextCopy();
+        } else if (test == Case::Failure) {
+            provider.complete({nullptr, QStringLiteral("Failed")});
+        } else if (test == Case::Cancelled) {
+            session->cancelFullTextCopy();
+        } else if (test == Case::Superseded) {
+            static_cast<void>(
+                ScreenshotClipboardService::reservePublication(QApplication::clipboard()));
+            waitUntil([&] { return finished; }, "retire superseded OCR without a provider reply");
+        } else {
+            session.reset();
+        }
+        require(finished == (test != Case::Shutdown) && desktopMessages(Type::Loading).isEmpty(),
+                "all terminal paths retire the message, including silent teardown");
+    }
+}
+
+#if !SNOW_SHOT_EDITION_MINI
+void backgroundToolMessages() {
+    using Session = ScreenshotRecognitionSessionController;
+    using Mode = Session::Mode;
+    using Access = ScreenshotRecognitionCopyTestAccess;
+    using Type = adqt::widgets::AdMessage::Type;
+    class PendingBarcode final : public ScreenshotQrRecognitionPort {
+      public:
+        RequestToken recognize(QImage, QObject*, Completion, ScreenshotQrRecognitionMode) override {
+            return 1;
+        }
+        void cancel(RequestToken) override {}
+    } barcode;
+    const snow_shot::storage::ScreenshotRecognitionModelSettings models;
+    const auto table = models.tableModel();
+    const auto latex = models.latexModel();
+    const auto restore = qScopeGuard([&] {
+        models.setTableModel(table);
+        models.setLatexModel(latex);
+    });
+    require(models.setTableModel(screenshotDedicatedRecognitionModelId()) &&
+                models.setLatexModel(screenshotDedicatedRecognitionModelId()),
+            "use dedicated providers without waiting for model discovery");
+    QTcpServer server;
+    require(server.listen(QHostAddress::LocalHost), "hold recognition requests locally");
+    SnowShotApiClient api(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+    const QList<QPair<Mode, QString>> cases{
+        {Mode::Table, QStringLiteral("Recognizing table")},
+        {Mode::Document, QStringLiteral("Recognizing document")},
+        {Mode::Latex, QStringLiteral("Recognizing LaTeX formula")},
+        {Mode::Qr, QStringLiteral("Recognizing barcode")}};
+    for (const auto& [mode, label] : cases) {
+        Session session(nullptr, &barcode, &api, {});
+        const auto image = fixture();
+        session.setTarget({QStringLiteral("pending-tool"), image, image.rect()});
+        session.activate(mode);
+        require(session.busy(mode), "hold the active tool request");
+        const auto publication =
+            ScreenshotClipboardService::reservePublication(QApplication::clipboard());
+        session.detachForCopy(ScreenshotRecognitionCopy::Result, false, publication);
+        session.prepareBackgroundCopy([](auto, const QString&) {});
+        Access::start(session);
+        Access::expireDelay(session);
+        require(desktopMessages(Type::Loading) == QStringList{label},
+                "the desktop message names the background tool");
+        session.cancelFullTextCopy();
+        require(desktopMessages(Type::Loading).isEmpty(), "cancel only the current tool message");
+    }
+}
+#endif
 
 void silentOcrPreservesOversizedSelection() {
     using Access = ScreenshotControllerTestAccess;
@@ -1142,8 +1320,10 @@ void failedRecognitionRestoresToolbar() {
         {Tool::Markdown, Mode::Markdown, edition::imageConversion},
         {Tool::Html, Mode::Html, edition::imageConversion},
     };
+#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION || SNOW_SHOT_ENABLE_QR_RECOGNITION
     const snow_shot::storage::ScreenshotToolbarSettings settings;
     const auto previousTableQrTool = settings.tableQrTool();
+#endif
     for (const auto& [tool, mode, enabled] : requests) {
         if (!enabled)
             continue;
@@ -1166,9 +1346,12 @@ void failedRecognitionRestoresToolbar() {
                     "the requested recognition mode must reach the controller and fail");
             require(!visibleRecognitionWindow() && provider.requests == 0 &&
                         Access::interaction(controller).activeTool() == previousInteraction &&
-                        palette->activeTool() == previous &&
-                        settings.tableQrTool() == previousTableQrTool,
-                    "failed recognition must preserve the current tool and remembered group entry");
+                        palette->activeTool() == previous,
+                    "failed recognition must preserve the current tool");
+#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION || SNOW_SHOT_ENABLE_QR_RECOGNITION
+            require(settings.tableQrTool() == previousTableQrTool,
+                    "failed recognition must preserve the remembered group entry");
+#endif
         }
         if (tool == Tool::Ocr || tool == Tool::TextTranslation) {
             Access::presentSelection(controller);
@@ -1264,12 +1447,14 @@ void silentRecognition() {
         Access::prepareSelection(controller, fixture(), params);
         const QPointer<ScreenshotOverlayWindow> overlay = Access::presentSelection(controller);
         require(overlay && overlay->isVisible(), "region selection is visible before silent OCR");
+        QElapsedTimer backgroundTime;
         if (test == Case::Automatic || test == Case::InFlight) {
             Access::confirmCaptureSelection(controller, Action::None);
             Access::commands(controller).setOcrTool();
             if (test == Case::InFlight) {
                 require(visibleRecognitionWindow() && provider.requests == 1,
                         "interactive OCR owns a pending job");
+                backgroundTime.start();
                 require(controller.handleActiveScreenshotShortcut(
                             snow_shot::presentation::GlobalShortcutAction::ScreenshotOcrCopy),
                         "a global copy-after-OCR shortcut claims the in-flight selection");
@@ -1305,6 +1490,14 @@ void silentRecognition() {
                 "detached OCR skips text and background rendering even for a reused request");
         require(provider.image == fixture().copy(params.selection),
                 "detached OCR reads the full rectangle from the original capture");
+        if (test == Case::InFlight) {
+            waitUntil([] { return !desktopMessages(Type::Loading).isEmpty(); },
+                      "the background deadline fires while the request is held");
+            require(backgroundTime.elapsed() >= 200 &&
+                        desktopMessages(Type::Loading) ==
+                            QStringList{QStringLiteral("Recognizing text")},
+                    "a transferred OCR request gets a full 200 ms background delay");
+        }
         const bool superseded = test == Case::Superseded || test == Case::SupersededFailure;
         if (superseded)
             clipboard->setText(QStringLiteral("Newer clipboard"));
@@ -1322,6 +1515,7 @@ void silentRecognition() {
                 ? ScreenshotOcrRecognitionResult{nullptr,
                                                  QStringLiteral("Recognition provider failed")}
                 : ScreenshotOcrRecognitionResult{presentation});
+        require(desktopMessages(Type::Loading).isEmpty(), "OCR completion retires Loading");
         if (test == Case::Empty) {
             waitUntil(
                 [] {
@@ -2181,6 +2375,8 @@ void copyAndEndWorkflowsSkipTextDisplay(const QString& directory) {
                 "select the workflow fixture follow-up");
         for (const auto workflow :
              {Workflow::Ordinary, Workflow::Quick, Workflow::Translation, Workflow::ExplicitCopy}) {
+            if (workflow == Workflow::Translation && !snow_shot::app::edition::textTranslation)
+                continue;
             const bool endCapture =
                 workflow == Workflow::ExplicitCopy ||
                 (workflow != Workflow::Translation &&
@@ -2220,7 +2416,9 @@ void copyAndEndWorkflowsSkipTextDisplay(const QString& directory) {
             QPointer<ScreenshotRecognitionSessionController> session =
                 controller.findChild<ScreenshotRecognitionSessionController*>();
             require(session && session->active(), "workflow activates its recognition session");
-            auto results = session->cachedRecognitionResults();
+            // An empty cache has no key when the edition has no model selections to retain.
+            ScreenshotRecognitionResults results;
+            results.key = ScreenshotRecognitionCopyTestAccess::targetKey(*session);
             auto presentation = std::make_shared<ScreenshotOcrPresentation>();
             presentation->selection = selection.selection;
             presentation->lines.push_back(
@@ -2663,6 +2861,35 @@ void captureResultCopyEntryPoints() {
 }
 
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION
+void delayedMarkdownConversionMessage() {
+    using Type = adqt::widgets::AdMessage::Type;
+    using Access = ScreenshotRecognitionCopyTestAccess;
+    using Session = ScreenshotRecognitionSessionController;
+    translation_tests::Server server;
+    server.holdModels = true;
+    SnowShotApiClient api(server.url());
+    Session session(nullptr, nullptr, &api, {});
+    const auto image = fixture();
+    session.setTarget({QStringLiteral("delayed-markdown"), image, image.rect()});
+    session.activate(Session::Mode::Markdown);
+    const auto publication =
+        ScreenshotClipboardService::reservePublication(QApplication::clipboard());
+    session.detachForCopy(ScreenshotRecognitionCopy::Result, false, publication);
+    session.prepareBackgroundCopy([](auto, const QString&) {});
+    Access::start(session);
+    Access::expireDelay(session);
+    waitUntil([&] { return !server.pendingModels.isEmpty(); }, "hold model discovery");
+    require(desktopMessages(Type::Loading).isEmpty(), "model lookup alone stays quiet");
+    server.respondModels();
+    waitUntil(
+        [&] { return !server.streams.isEmpty() && !desktopMessages(Type::Loading).isEmpty(); },
+        "display Loading when conversion starts after the deadline");
+    require(desktopMessages(Type::Loading) == QStringList{QStringLiteral("Converting to Markdown")},
+            "name the late conversion once");
+    session.cancelFullTextCopy();
+    require(desktopMessages(Type::Loading).isEmpty(), "cancel a late conversion message");
+}
+
 void streamingConversionCopies() {
     using Access = ScreenshotControllerTestAccess;
     using Type = adqt::widgets::AdMessage::Type;
@@ -2698,6 +2925,12 @@ void streamingConversionCopies() {
         require(Access::interaction(controller).inactive() && !visibleRecognitionWindow() &&
                     clipboard->text() == u"Previous" && desktopMessages(Type::Success).isEmpty(),
                 "a partial conversion closes the capture without publishing its preview");
+        auto* session = controller.findChild<ScreenshotRecognitionSessionController*>(
+            QString(), Qt::FindDirectChildrenOnly);
+        require(session, "the controller owns the detached conversion");
+        ScreenshotRecognitionCopyTestAccess::expireDelay(*session);
+        require(desktopMessages(Type::Loading) == QStringList{QStringLiteral("Converting to HTML")},
+                "a partial conversion still needs a Loading message");
         if (fail)
             server.fail(0);
         else {
@@ -2705,6 +2938,7 @@ void streamingConversionCopies() {
             server.finish(0);
         }
         waitUntil([&] { return !controller.blocksMemoryTrimming(); }, "finish the conversion");
+        require(desktopMessages(Type::Loading).isEmpty(), "success and failure close Loading");
         require(server.streams.size() == 1, "never repeat a conversion on copy");
         if (fail) {
             require(clipboard->text() == u"Previous" && desktopMessages(Type::Success).isEmpty() &&
@@ -2721,6 +2955,7 @@ void streamingConversionCopies() {
 }
 #endif
 
+#if !SNOW_SHOT_EDITION_MINI
 void cachedRecognitionCopies() {
     using Access = ScreenshotControllerTestAccess;
     using Mode = ScreenshotRecognitionSessionController::Mode;
@@ -2772,8 +3007,10 @@ void cachedRecognitionCopies() {
         auto results = session->cachedRecognitionResults();
         results.tableModelSelection.clear();
         results.latexModelSelection.clear();
+        // Exceed the synchronous import limit so the cached table is still being parsed.
         results.table.emplace().html =
-            QStringLiteral("<table><tr><td>Name</td><td>Value</td></tr></table>");
+            QStringLiteral("<table><tr><td>Name</td><td>Value</td></tr></table>") +
+            QString(20000, u' ');
         results.latex.emplace().latex = QStringLiteral("x^2");
         results.latexDraft = QStringLiteral("x^3");
         results.qr.emplace().contents = {QStringLiteral("First"), QStringLiteral("Second")};
@@ -2821,6 +3058,9 @@ void cachedRecognitionCopies() {
         commands.copySelectionToClipboard();
         require(Access::interaction(controller).inactive() && clipboard->text() == u"Previous",
                 "close immediately even if the cached result still needs parsing");
+        ScreenshotRecognitionCopyTestAccess::start(*session);
+        ScreenshotRecognitionCopyTestAccess::expireDelay(*session);
+        require(desktopMessages(Type::Loading).isEmpty(), "copying cached results stays quiet");
         waitUntil([&] { return !controller.blocksMemoryTrimming(); },
                   "complete cached result copy");
         const auto* mime = clipboard->mimeData();
@@ -2840,6 +3080,7 @@ void cachedRecognitionCopies() {
             require(!mime->hasHtml(), "Markdown remains source text");
     }
 }
+#endif
 
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
 void captureDocumentCopyDetaches() {
@@ -2869,7 +3110,7 @@ void captureDocumentCopyDetaches() {
         auto results = session->cachedRecognitionResults();
         auto document = std::make_shared<ScreenshotRecognizedDocument>();
         if (output != Output::EmptyFile)
-            document->html = QStringLiteral("<p>Detached document copy</p>");
+            document->html = QStringLiteral("<p>Detached document copy</p>") + QString(34000, u' ');
         results.document = std::move(document);
         session->seedRecognitionResults(std::move(results));
         session->activate(ScreenshotRecognitionSessionController::Mode::Document);
@@ -2885,6 +3126,10 @@ void captureDocumentCopyDetaches() {
         require(!session->active() && !visibleRecognitionWindow() &&
                     clipboard->text() == QStringLiteral("Before document copy"),
                 "document copy closes before asynchronous preparation");
+        ScreenshotRecognitionCopyTestAccess::start(*session);
+        ScreenshotRecognitionCopyTestAccess::expireDelay(*session);
+        require(desktopMessages(adqt::widgets::AdMessage::Type::Loading).isEmpty(),
+                "cached document previews and file exports stay quiet");
         if (output == Output::EmptyFile) {
             waitUntil(
                 [] {
@@ -3711,7 +3956,7 @@ void globalReleaseUsesModifiersPressedSinceTheLastMovement() {
 }
 
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-void copyOriginalLayoutBeforeOcrCompletes() {
+void copyOriginalLayoutBeforeOcrCompletes(bool deadlineDuringOcr) {
     using Access = ScreenshotControllerTestAccess;
     const snow_shot::storage::ScreenshotTranslationSettings settings;
     const auto previous = settings.configuration();
@@ -3743,21 +3988,42 @@ void copyOriginalLayoutBeforeOcrCompletes() {
     commands.setTextTranslationTool();
     require(recognition.complete && recognition.image.pixelColor(31, 10) == Qt::black,
             "OCR receives the original lettering");
+    auto* session = controller.findChild<ScreenshotRecognitionSessionController*>();
+    require(session, "the translation has an OCR session");
     commands.copySelectionToClipboard();
     require(Access::interaction(controller).inactive() &&
                 recognition.rendering == ScreenshotOcrRendering::None,
             "Copy detaches before a live background can be rendered");
+    using Type = adqt::widgets::AdMessage::Type;
+    ScreenshotRecognitionCopyTestAccess::start(*session);
+    const QStringList translating{QStringLiteral("Translating text")};
+    if (deadlineDuringOcr) {
+        ScreenshotRecognitionCopyTestAccess::expireDelay(*session);
+        require(desktopMessages(Type::Loading) == translating,
+                "name the requested translation during initial OCR");
+    }
     recognition.completeText(params.selection, QStringLiteral("Source"));
     waitUntil([&] { return server.streams.size() == 1; }, "translate the detached OCR result");
+    if (!deadlineDuringOcr)
+        ScreenshotRecognitionCopyTestAccess::expireDelay(*session);
+    require(desktopMessages(Type::Loading) == translating,
+            "show one translation message during streaming regardless of when OCR finished");
     server.delta(0, QStringLiteral("I"));
     server.finish(0);
     waitUntil([&] { return !controller.blocksMemoryTrimming(); }, "publish the translation image");
+    require(desktopMessages(Type::Loading).isEmpty(), "translation completion dismisses Loading");
     const auto copied = readScreenshotClipboardOutput().image;
     require(copied.size() == params.selection.size() && copied.pixelColor(31, 10) == Qt::white,
             "original-layout copies remove the source lettering before painting the translation");
 }
 
 void captureTranslationImageCopyDetaches(bool clipboardBusy = false) {
+#ifdef Q_OS_MACOS
+    // Give the UI and export worker the same installed font in the offscreen platform.
+    const QFont previousFont = QApplication::font();
+    const auto restoreFont = qScopeGuard([&] { QApplication::setFont(previousFont); });
+    QApplication::setFont(QFont(QStringLiteral("Menlo"), 12));
+#endif
     using Access = ScreenshotControllerTestAccess;
     const auto shutter = enableExportShutterSound();
     const snow_shot::storage::ScreenshotTranslationSettings settings;
@@ -3862,6 +4128,10 @@ void captureTranslationImageCopyDetaches(bool clipboardBusy = false) {
     require(!session->active() && !visibleRecognitionWindow() &&
                 readScreenshotClipboardOutput() == previous,
             "translation image copy closes capture before publishing the image");
+    ScreenshotRecognitionCopyTestAccess::start(*session);
+    ScreenshotRecognitionCopyTestAccess::expireDelay(*session);
+    require(desktopMessages(adqt::widgets::AdMessage::Type::Loading).isEmpty(),
+            "rendering an existing translation image stays quiet");
     waitUntil([&] { return sounds == 1; }, "a translated image export plays the shutter once");
     waitUntil([&] { return samePixels(readScreenshotClipboardOutput().image, expected); },
               "the prepared translation image survives capture teardown");
@@ -7168,15 +7438,21 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         if (resultCopy) {
             failedWriteAfterClipboardClearReportsError();
             captureResultCopyEntryPoints();
+            backgroundRecognitionMessages();
+#if !SNOW_SHOT_EDITION_MINI
+            backgroundToolMessages();
             cachedRecognitionCopies();
+#endif
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION
+            delayedMarkdownConversionMessage();
             streamingConversionCopies();
 #endif
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
             captureDocumentCopyDetaches();
 #endif
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-            copyOriginalLayoutBeforeOcrCompletes();
+            copyOriginalLayoutBeforeOcrCompletes(/*deadlineDuringOcr=*/true);
+            copyOriginalLayoutBeforeOcrCompletes(/*deadlineDuringOcr=*/false);
             captureTranslationImageCopyDetaches();
 #ifdef Q_OS_WIN
             captureTranslationImageCopyDetaches(/*clipboardBusy=*/true);
@@ -7208,6 +7484,13 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         silentOcrCapturePresentation();
         ocrCopyReportsStartupFailure();
         silentOcrPreservesOversizedSelection();
+        if constexpr (snow_shot::app::edition::isMini) {
+            const snow_shot::storage::ScreenshotToolbarSettings toolbar;
+            constexpr auto kind = snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
+            const auto layout = snow_shot::presentation::toolbar_layout::moveItemToPosition(
+                toolbar.layout(kind), kind, QStringLiteral("text-recognition"), 0);
+            require(toolbar.setLayout(kind, layout), "enable Mini's optional OCR toolbar button");
+        }
         silentOcrToolbarAcrossCaptures();
         rejectedOcrClosesCapture();
         silentRecognition();

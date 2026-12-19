@@ -284,6 +284,10 @@
             <translation>The selected recognition model is unavailable. Choose another model or retry</translation>
         </message>
         <message>
+            <source>Translating text</source>
+            <translation>Translating text</translation>
+        </message>
+        <message>
             <source>Translation failed</source>
             <translation>Translation failed</translation>
         </message>
