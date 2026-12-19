@@ -152,8 +152,8 @@ copyTextPresentation(const std::shared_ptr<ScreenshotOcrPresentation>& presentat
     copy->solidBackgroundFill = presentation->solidBackgroundFill;
     // A captured result has no live request to finish its preview layout.
     for (int index = 0; index < copy->lines.size(); ++index) {
-        if (copy->lines.at(index).translationStreaming)
-            copy->lines[index].translationStreaming = false;
+        if (copy->lines.at(index).translationStreaming())
+            copy->lines[index].textState = ScreenshotOcrTextState::Translated;
     }
     copy->prepareForRendering();
     return copy;
@@ -986,7 +986,8 @@ ScreenshotRecognitionSessionController::recognitionResultsSnapshot() const {
             for (const int index : m_pendingTranslationUnits) {
                 const auto& text = entry->translationJob->units().at(index).text;
                 if (!text.isEmpty())
-                    results.translatedText->setLineText(index, text);
+                    results.translatedText->setLineText(index, text,
+                                                        ScreenshotOcrTextState::Translated);
             }
         }
     }
@@ -3471,7 +3472,7 @@ bool ScreenshotRecognitionSessionController::publishOverlayUpdates(
     if (updates.isEmpty())
         return true;
     for (const auto& update : updates)
-        presentation.setLineText(update.index, update.text, update.streaming);
+        presentation.setLineText(update.index, update.text, update.state);
     // A copy can defer a new overlay, but the one already on screen still needs its updates.
     if (m_active && m_mode == Mode::Text && originalImageTranslationActive() &&
         key == m_editingKey && displayedTextPresentation().get() == &presentation) {
@@ -3528,13 +3529,19 @@ bool ScreenshotRecognitionSessionController::flushTranslationUpdates() {
     for (const int index : std::as_const(pending)) {
         const auto& unit = units.at(index);
         const auto& line = presentation->lines.at(index);
+        // Invalidation clears the job payload. Only settle output already on screen.
+        if (unit.text.isEmpty()) {
+            if (line.translationStreaming())
+                updates.push_back({index, line.text, ScreenshotOcrTextState::Translated});
+            continue;
+        }
         const bool streaming = unit.state == TranslationJob::State::Streaming;
         if (streaming)
             entry->overlayTranslation.streamingLines.insert(index);
-        if (line.text != unit.text || line.translationStreaming != streaming) {
-            // An invalidated job clears its payload. Retain any text already presented.
-            updates.push_back({index, unit.text.isEmpty() ? line.text : unit.text, streaming});
-        }
+        const auto state = streaming ? ScreenshotOcrTextState::StreamingTranslation
+                                     : ScreenshotOcrTextState::Translated;
+        if (line.text != unit.text || line.textState != state)
+            updates.push_back({index, unit.text, state});
     }
     return publishOverlayUpdates(key, *presentation, updates) &&
            generation == m_translationGeneration &&

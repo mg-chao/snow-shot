@@ -337,6 +337,8 @@ class AdInputNumber final : public QAbstractSpinBox {
   void exactMaximumChanged(const QString& value);
   void exactSingleStepChanged(const QString& value);
   void textChanged(const QString& text);
+  // User input only, including edits that leave the numeric value unchanged.
+  void textEdited(const QString& text);
   void placeholderTextChanged(const QString& value);
   void prefixTextChanged(const QString& value);
   void suffixTextChanged(const QString& value);

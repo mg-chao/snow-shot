@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -100,6 +101,29 @@ const QStringList& historyViewModeKeys() {
     return keys;
 }
 
+void customLayoutSettingsAreValidated() {
+    const auto style = QStringLiteral("collage/custom_style");
+    const auto direction = QStringLiteral("collage/custom_direction");
+    const auto count = QStringLiteral("collage/custom_count");
+    require(ConfigurationSchema::defaultValue(style) == QStringLiteral("grid") &&
+                ConfigurationSchema::defaultValue(direction) == QStringLiteral("vertical") &&
+                ConfigurationSchema::defaultValue(count).toInt(-1) == 0,
+            "Custom defaults to a vertical grid with a pending count");
+    require(ConfigurationSchema::normalize(style, QStringLiteral("masonry")).valid &&
+                ConfigurationSchema::normalize(direction, QStringLiteral("horizontal")).valid &&
+                !ConfigurationSchema::normalize(style, QStringLiteral("horizontal")).valid &&
+                !ConfigurationSchema::normalize(direction, QStringLiteral("free")).valid &&
+                ConfigurationSchema::normalize(count, 1).valid &&
+                ConfigurationSchema::normalize(count, std::numeric_limits<int>::max()).valid &&
+                !ConfigurationSchema::normalize(count, -1).valid &&
+                !ConfigurationSchema::normalize(count, 1.5).valid,
+            "Custom layout has separate style, direction and integral count domains");
+    for (const auto* field : {"rows", "columns", "custom_grid_initialized"})
+        require(
+            !ConfigurationSchema::contains(QStringLiteral("collage/") + QString::fromLatin1(field)),
+            "obsolete independent grid dimensions are no longer stored");
+}
+
 void publicMetadataMatchesOriginal(const QJsonArray& metadata,
                                    [[maybe_unused]] bool exportTasksOnly = false) {
 #ifdef Q_OS_MACOS
@@ -113,6 +137,12 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
 
 #ifdef Q_OS_WIN
     const auto includeEntry = [exportTasksOnly](QStringView key) {
+        // The frozen schema has two grid dimensions and a flag. Their replacements
+        // are covered by customLayoutSettingsAreValidated in both editions.
+        if (key == u"collage/rows" || key == u"collage/columns" ||
+            key == u"collage/custom_grid_initialized" || key == u"collage/custom_style" ||
+            key == u"collage/custom_direction" || key == u"collage/custom_count")
+            return false;
         return !exportTasksOnly || key.startsWith(u"export_tasks/");
     };
     QJsonArray actual;
@@ -326,7 +356,7 @@ void cloudSyncConfiguration() {
         QStringLiteral("pin_to_screen/ignore_image_processing_on_export");
     const auto mouseRateKey = QStringLiteral("screen_recording/mouse_effects_frame_rate");
     const auto exportPresetKey = QStringLiteral("screen_recording/export_encoding_preset");
-    require(keys.size() == 370 &&
+    require(keys.size() == 372 &&
                 unique.contains(QStringLiteral("screen_recording/audio_quality")) &&
                 unique.contains(QStringLiteral("system/context_menu_merge")) &&
                 unique.contains(QStringLiteral("pin_to_screen/border_width")) &&
@@ -334,7 +364,14 @@ void cloudSyncConfiguration() {
                 unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
                 unique.size() == keys.size() &&
                 std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 204,
-            "cloud allowlist requires all 370 unique schema keys and 204 platform records");
+            "cloud allowlist requires all 372 unique schema keys and 204 platform records");
+    for (const auto& key :
+         {QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"),
+          QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown")})
+        require(
+            unique.contains(key) && !cloudSettingPlatformSpecific(key) &&
+                cloudSettingSupported(key) == !snow_shot::app::edition::isMini,
+            "rectangular selection preference and prompt history sync across platforms in Full");
     for (const auto& key : {radialMenuLayoutKey(), radialMenuButtonSizeKey(),
                             QStringLiteral("image_editing/action_tools_layout")}) {
         require(
@@ -730,6 +767,7 @@ int main(int argc, char** argv) {
 #endif
     publicMetadataMatchesOriginal(before);
     historyViewModesAreValidatedAndPersisted();
+    customLayoutSettingsAreValidated();
     selectionOffsetsAreSignedIntegers();
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     translationTextSizeIsValidatedAndPersisted();

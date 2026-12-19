@@ -1,8 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTCOLORPICKERCONTROLLER_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTCOLORPICKERCONTROLLER_H
 
-#include "snow_shot/presentation/screenshotselectiongeometry.h"
-#include "snow_shot/presentation/screenshotuipreferences.h"
+#include "snow_shot/presentation/screenshotpointerpolicy.h"
 
 #include <QPoint>
 #include <optional>
@@ -20,6 +19,8 @@ struct CapturedDisplayModel;
 struct ScreenshotColorPickerSamplePoint {
     const CapturedDisplayModel* display = nullptr;
     QPoint physical;
+    // Cursor input may carry finer logical precision than the rounded capture pixel.
+    std::optional<QPointF> logicalCursor = std::nullopt;
 };
 
 [[nodiscard]] ScreenshotColorPickerSamplePoint
@@ -33,15 +34,15 @@ class PhysicalCursor;
 
 struct ScreenshotColorPickerContext {
     ScreenshotSelectionDisplayUnit selectionDisplayUnit = kDefaultScreenshotSelectionDisplayUnit;
-    bool active = false;
-    bool moveToolActive = false;
-    bool intelligentSelecting = false;
-    bool manualSelecting = false;
-    bool movingSelection = false;
-    bool dragging = false;
+    ScreenshotColorPickerPolicy policy = ScreenshotColorPickerPolicy::Disabled;
     QRect selectionPixels;
     QRectF selectionCanvas;
     ScreenshotSelectionDragMode dragMode = ScreenshotSelectionDragMode::None;
+
+    [[nodiscard]] bool enabled() const {
+        return policy != ScreenshotColorPickerPolicy::Disabled;
+    }
+    [[nodiscard]] bool showsPreview(const QPointF& canvasPoint) const;
 };
 
 class ScreenshotColorPickerController final {
@@ -52,9 +53,9 @@ class ScreenshotColorPickerController final {
                                     const snow_shot::platform::PhysicalCursor& physicalCursor);
 
     void reset();
-    void hide() const;
-    void setSuppressed(bool suppressed);
-    void setDisplayMode(ScreenshotColorPickerDisplayMode mode);
+    void hide();
+    [[nodiscard]] ScreenshotColorPickerSamplePoint
+    currentCursorSample(std::optional<QPoint> physicalPosition = std::nullopt) const;
     void updateForOverlay(ScreenshotOverlayWindow* overlay, const QPointF& localPosition,
                           const ScreenshotColorPickerContext& context);
     void updateAtPhysicalPoint(const QPoint& physicalPoint,
@@ -64,32 +65,32 @@ class ScreenshotColorPickerController final {
     void updateAtCurrentCursor(const ScreenshotColorPickerContext& context);
     void updateForSelectionDrag(const QPointF& virtualPosition,
                                 const ScreenshotColorPickerContext& context);
-    void updateAfterCursorMove(const QPoint& physicalPosition,
-                               const ScreenshotColorPickerContext& context);
+    void refreshSelection(const ScreenshotColorPickerContext& context);
 
     [[nodiscard]] bool copyColorToClipboard(const ScreenshotColorPickerContext& context);
     [[nodiscard]] bool cycleFormat(const ScreenshotColorPickerContext& context);
     [[nodiscard]] bool toggleCoordinateMode(const ScreenshotColorPickerContext& context);
-    [[nodiscard]] bool enabled(const ScreenshotColorPickerContext& context) const;
 
   private:
+    [[nodiscard]] ScreenshotCoordinateDisplayValues
+    displayValues(const CapturedDisplayModel& display, const QPoint& physicalPoint,
+                  const ScreenshotColorPickerContext& context) const;
     void updateAtCanvasPoint(const QPointF& point, const ScreenshotColorPickerContext& context,
                              std::optional<QPoint> cursorLogicalPosition = std::nullopt);
     [[nodiscard]] const CapturedDisplayModel* displayForPhysicalPoint(const QPointF& point) const;
     [[nodiscard]] QPoint logicalPositionForPhysicalPoint(const QPointF& point,
                                                          const CapturedDisplayModel& display) const;
-    [[nodiscard]] QPointF canvasPositionForPhysicalPoint(const QPointF& point) const;
-    [[nodiscard]] bool visibleForPoint(const QPointF& canvasPoint,
-                                       const ScreenshotColorPickerContext& context) const;
 
     ScreenshotOverlayCoordinator& m_overlayCoordinator;
     const ScreenshotGeometryMapper& m_geometry;
     const ScreenshotDisplaySession& m_displaySession;
     const snow_shot::platform::PhysicalCursor& m_physicalCursor;
-    QPointer<ScreenshotOverlayWindow> m_overlay;
-    bool m_suppressed = false;
-    ScreenshotColorPickerDisplayMode m_displayMode =
-        ScreenshotColorPickerDisplayMode::HideOutsideSelection;
+    // The capture image may be scaled or cropped. Keep the original desktop pixel and
+    // resolve its display through the live overlay when the selection changes.
+    struct Sample {
+        QPointer<ScreenshotOverlayWindow> owner;
+        QPoint physical;
+    } m_sample;
 };
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTCOLORPICKERCONTROLLER_H

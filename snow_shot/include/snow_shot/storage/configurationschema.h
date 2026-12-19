@@ -48,8 +48,11 @@ class ConfigurationSchema final {
     [[nodiscard]] static bool contains(const QString& key);
     [[nodiscard]] static bool allowsModifierOnlyShift(const QString& key);
     [[nodiscard]] static QJsonValue defaultValue(const QString& key);
-    [[nodiscard]] static ConfigurationNormalization normalize(const QString& key,
-                                                              const QJsonValue& value);
+    // File and archive restores reconcile legacy shortcut names after all assignments are known.
+    enum class UnmappedShortcuts { Reject, PreserveForMigration };
+    [[nodiscard]] static ConfigurationNormalization
+    normalize(const QString& key, const QJsonValue& value,
+              UnmappedShortcuts unmapped = UnmappedShortcuts::Reject);
     [[nodiscard]] static QMap<QString, QJsonValue>
     migrateLegacyValues(QMap<QString, QJsonValue> values, int version = 0,
                         const QString& defaultScope = QStringLiteral("image_files"));

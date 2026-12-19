@@ -44,7 +44,7 @@ void modeStateAndEditing() {
             "shared transforms can be edited");
     const auto transform = document.items().first().transform;
     ImageStitchingSettings raster;
-    raster.direction = ImageStitchingDirection::Horizontal;
+    raster.layoutType = ImageStitchingLayoutType::Horizontal;
     raster.border = 7;
     raster.spacing = 5;
     document.setSettings(raster);

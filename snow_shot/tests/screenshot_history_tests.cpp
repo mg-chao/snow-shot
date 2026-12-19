@@ -4276,6 +4276,18 @@ void guideToggleShortcutFollowsSessionInputAndRemapping() {
         dispatchShortcut(window, Qt::Key_G, Qt::ControlModifier);
         dispatchShortcutRelease(window, Qt::Key_G, Qt::ControlModifier);
     };
+    for (const auto tool : {ScreenshotActiveTool::Ocr, ScreenshotActiveTool::TextTranslation,
+                            ScreenshotActiveTool::Table, ScreenshotActiveTool::Document,
+                            ScreenshotActiveTool::Qr, ScreenshotActiveTool::Latex,
+                            ScreenshotActiveTool::Markdown, ScreenshotActiveTool::Html}) {
+        interaction.setCanvasTool(tool);
+        tapRemappedGuides();
+        require(toggles == 1, "recognition must ignore the remapped guide shortcut");
+    }
+    interaction.enterScrollingCapture();
+    tapRemappedGuides();
+    require(toggles == 1, "scrolling capture must ignore the guide shortcut despite using Move");
+    interaction.enterOverlayVisible(true);
     handler.handleMousePress(nullptr, {20, 20});
     tapRemappedGuides();
     require(intelligent.pressActive() && toggles == 1,
@@ -4298,14 +4310,18 @@ void guideToggleShortcutFollowsSessionInputAndRemapping() {
             "the remapped guide shortcut must work between polygon clicks");
     require(handler.cancelRegionOperation(), "discard the unfinished polygon");
 
+    interaction.setCanvasTool(ScreenshotActiveTool::Brush);
+    tapRemappedGuides();
+    require(toggles == 3, "an idle annotation tool must accept the guide shortcut");
+    interaction.enterOverlayVisible(true);
     configured.insert(QStringLiteral("toggle_guides"), {});
     require(settings.setAllShortcutsAtomic(configured), "failed to clear the guide shortcut");
     controller.reloadConfiguredShortcuts();
     tapRemappedGuides();
-    require(toggles == 2, "an unset guide shortcut must remain inactive");
+    require(toggles == 3, "an unset guide shortcut must remain inactive");
     dispatchShortcut(window, Qt::Key_QuoteLeft);
     dispatchShortcutRelease(window, Qt::Key_QuoteLeft);
-    require(toggles == 2 && cursorToggles == 2,
+    require(toggles == 3 && cursorToggles == 2,
             "remapping and clearing the guide shortcut must preserve the cursor shortcut");
     require(settings.setAllShortcutsAtomic(original),
             "failed to restore screenshot shortcuts after guide test");
@@ -4825,7 +4841,8 @@ void shortcutExitConfirmationGatesCancellation() {
     int unrelatedActivations = 0;
     snow_shot::presentation::WindowShortcutManager::Binding unrelated;
     unrelated.id = QStringLiteral("confirmation-test.unrelated");
-    unrelated.keyCombinations = {QKeyCombination(Qt::NoModifier, Qt::Key_F11)};
+    unrelated.shortcuts = {
+        snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::NoModifier, Qt::Key_F11))};
     unrelated.activate = [&unrelatedActivations](const auto&) {
         ++unrelatedActivations;
         return true;

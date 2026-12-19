@@ -44,6 +44,7 @@
 #include "snow_shot/presentation/globalshortcutmanager.h"
 #include "snow_shot/presentation/globalcanvascontroller.h"
 #include "snow_shot/presentation/globalmousemanager.h"
+#include "snow_shot/presentation/globalmousedragkeys.h"
 #include "snow_shot/presentation/mainwindow.h"
 #include "snow_shot/presentation/pinnedwindowgroupmanager.h"
 #include "snow_shot/presentation/pinnedwindowstackingcoordinator.h"
@@ -1545,8 +1546,10 @@ class ApplicationController::Impl {
             screenshotController = std::make_unique<ScreenshotController>(
                 &q, &groupManager, ocrRecognition.get(), apiClient());
             screenshotController->setCaptureSuspended(applicationSuspended());
-            screenshotController->setGlobalMouseActivationModifiersQuery(
-                [this] { return globalMouseManager.heldActivationModifiers(); });
+            screenshotController->setGlobalMouseDragKeys({
+                [this] { return globalMouseManager.heldActivationModifiers(); },
+                [this](auto key) { return globalMouseManager.shortcutKeyDown(key); },
+            });
             QObject::connect(
                 &globalMouseManager, &presentation::GlobalMouseManager::dragUpdatePending,
                 screenshotController.get(), &ScreenshotController::requestGlobalMouseFrame);

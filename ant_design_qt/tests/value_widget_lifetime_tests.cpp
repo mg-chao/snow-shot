@@ -562,6 +562,9 @@ void tagInputCanRetireItsOwner() {
 void survivingWidgetsKeepTheirNotificationContract() {
   AdInputNumber number;
   QStringList notifications;
+  QStringList edits;
+  QObject::connect(&number, &AdInputNumber::textEdited, &number,
+                   [&](const QString& text) { edits.append(text); });
   QObject::connect(&number, &AdInputNumber::textChanged, &number,
                    [&] { notifications.append(QStringLiteral("text")); });
   QObject::connect(&number, &AdInputNumber::hasValueChanged, &number,
@@ -582,6 +585,15 @@ void survivingWidgetsKeepTheirNotificationContract() {
               notifications == QStringList{QStringLiteral("text"), QStringLiteral("value"),
                                            QStringLiteral("exact"), QStringLiteral("step")},
           "a live number still completes one step and its ordered notifications");
+  require(edits.isEmpty(), "assignment and stepping do not publish user text edits");
+  number.setKeyboardTracking(false);
+  auto* editor = number.findChild<QLineEdit*>();
+  require(editor != nullptr, "the numeric input has a line editor");
+  editor->selectAll();
+  QKeyEvent retype(QEvent::KeyPress, Qt::Key_5, Qt::NoModifier, QStringLiteral("5"));
+  QCoreApplication::sendEvent(editor, &retype);
+  require(edits == QStringList{QStringLiteral("5")} && number.value() == 5,
+          "retyping the same number still signals an explicit user edit");
 
   AdTagGroup group;
   group.setOptions(tagOptions());

@@ -38,18 +38,31 @@ pub(crate) fn compression_level(
     })
 }
 
-fn png_chunk(output: &mut impl Write, kind: &[u8; 4], data: &[u8]) -> std::io::Result<()> {
+pub(super) fn png_chunk(
+    output: &mut impl Write,
+    kind: &[u8; 4],
+    data: &[u8],
+) -> std::io::Result<()> {
     output.write_all(&(data.len() as u32).to_be_bytes())?;
     output.write_all(kind)?;
     output.write_all(data)?;
-    let mut crc = !0u32;
-    for byte in kind.iter().chain(data) {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1));
-        }
+    let crc = zlib_rs::crc32::crc32(0, kind);
+    output.write_all(&zlib_rs::crc32::crc32(crc, data).to_be_bytes())
+}
+
+// Narrow long mostly static rows in blocks. Exact pixel checks below also
+// handle disjoint updates, partial blocks and comparisons inside the bounds.
+pub(super) fn changed_span<const PIXEL: usize>(row: &[u8], prior: &[u8]) -> std::ops::Range<usize> {
+    let block = 32 * PIXEL;
+    let mut start = 0;
+    let mut end = row.len();
+    while end - start >= block && row[start..start + block] == prior[start..start + block] {
+        start += block;
     }
-    output.write_all(&(!crc).to_be_bytes())
+    while end - start >= block && row[end - block..end] == prior[end - block..end] {
+        end -= block;
+    }
+    start / PIXEL..end / PIXEL
 }
 
 pub fn preserve_timing(
@@ -63,7 +76,9 @@ pub fn preserve_timing(
         return Ok(());
     }
     let mut input = File::open(path)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    let create_staging =
+        || tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")));
+    let mut temporary;
     match format {
         ExportFormat::Apng => {
             let mut header = [0; 33]; // signature + IHDR
@@ -86,6 +101,7 @@ pub fn preserve_timing(
                     i64::from(u32::from_be_bytes(chunk[..4].try_into().unwrap())) + 4,
                 ))?;
             }
+            temporary = create_staging()?;
             temporary.write_all(&header)?;
             let mut control = [0; 8];
             control[..4].copy_from_slice(&1u32.to_be_bytes());
@@ -125,34 +141,40 @@ pub fn preserve_timing(
             let mut last_duration_ms = 0u32;
             let mut payload = Vec::new();
             let mut payload_len = 0u32;
-            loop {
+            // Read only chunk headers and frame durations, skipping compressed
+            // data in one seek. Keep the position without querying the OS.
+            let mut position = 12u64;
+            let end = 8 + u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
+            while position < end {
                 let mut chunk = [0; 8];
-                if input.read(&mut chunk)? == 0 {
-                    break;
-                }
+                input.read_exact(&mut chunk)?;
                 let length = u32::from_le_bytes(chunk[4..].try_into().unwrap());
-                if &chunk[..4] == b"ANIM" {
-                    animated = true;
-                }
-                if &chunk[..4] == b"ANMF" {
-                    let position = input.stream_position()?;
-                    let mut frame = [0; 16];
-                    input.read_exact(&mut frame)?;
-                    previous_duration_ms += u64::from(last_duration_ms);
-                    last_duration_ms = u32::from_le_bytes([frame[12], frame[13], frame[14], 0]);
-                    last_frame = Some(position + 12);
-                    input.seek(SeekFrom::Start(position))?;
-                }
                 let padded = length
                     .checked_add(length & 1)
-                    .ok_or_else(|| RecordingExportError::Encode("WebP chunk overflow".into()))?;
-                if matches!(&chunk[..4], b"VP8 " | b"VP8L" | b"ALPH") {
-                    payload.push((input.stream_position()? - 8, padded + 8));
-                    payload_len = payload_len
-                        .checked_add(padded + 8)
-                        .ok_or_else(|| RecordingExportError::Encode("WebP size overflow".into()))?;
+                    .and_then(|n| n.checked_add(8))
+                    .filter(|&n| position + u64::from(n) <= end)
+                    .ok_or_else(|| {
+                        RecordingExportError::Encode("invalid WebP chunk size".into())
+                    })?;
+                match &chunk[..4] {
+                    b"ANIM" => animated = true,
+                    b"ANMF" if length >= 16 => {
+                        let mut frame = [0; 16];
+                        input.read_exact(&mut frame)?;
+                        previous_duration_ms += u64::from(last_duration_ms);
+                        last_duration_ms = u32::from_le_bytes([frame[12], frame[13], frame[14], 0]);
+                        last_frame = Some(position + 8 + 12);
+                    }
+                    b"VP8 " | b"VP8L" | b"ALPH" => {
+                        payload.push((position, padded));
+                        payload_len = payload_len.checked_add(padded).ok_or_else(|| {
+                            RecordingExportError::Encode("WebP size overflow".into())
+                        })?;
+                    }
+                    _ => {}
                 }
-                input.seek(SeekFrom::Current(i64::from(padded)))?;
+                position += u64::from(padded);
+                input.seek(SeekFrom::Start(position))?;
             }
             if animated {
                 if let Some(offset) = last_frame {
@@ -170,6 +192,7 @@ pub fn preserve_timing(
             if payload.is_empty() {
                 return Err(RecordingExportError::Encode("WebP image is missing".into()));
             }
+            temporary = create_staging()?;
             let mut extended = [0; 10];
             extended[0] = 0x12; // animation + alpha
             extended[4..7].copy_from_slice(&(size.0 - 1).to_le_bytes()[..3]);

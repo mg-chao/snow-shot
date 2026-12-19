@@ -1564,7 +1564,7 @@ void runImageEditingOcrCopyShortcutTests() {
         settings.setDefaultFormatting(formatting);
         settings.setDefaultPunctuation(punctuation);
     });
-    const auto copyBinding = snow_shot::shortcuts::bindingFromKeyEvent(
+    const auto copyBinding = snow_shot::shortcuts::recordApplicationShortcut(
         PhysicalKeyEvent(QEvent::KeyPress, Qt::Key_D, Qt::ShiftModifier, QStringLiteral("D")));
     require(shortcuts.setShortcuts(id, {copyBinding}) &&
                 settings.setDefaultFormatting(QStringLiteral("remove")) &&
@@ -1811,8 +1811,30 @@ void verifyExpansionToolbarAndHistory() {
                         original.image.pixel(pointAt(anchor)),
                 "expansion starts at the mouse-down boundary and preserves the sampled alpha");
         const auto edited = document->image();
-        QKeyEvent undo(QEvent::KeyPress, Qt::Key_Z, Qt::ControlModifier);
-        QApplication::sendEvent(canvas, &undo);
+        const snow_shot::storage::ScreenshotShortcutSettings settings;
+        const auto previous = settings.shortcuts(QStringLiteral("undo"));
+        const auto restore =
+            qScopeGuard([&] { settings.setShortcuts(QStringLiteral("undo"), previous); });
+        require(settings.setShortcuts(QStringLiteral("undo"), {}), "disable image Undo");
+        const auto history = canvas->historyRequested;
+        int unexpected = 0;
+        canvas->historyRequested = [&](bool) {
+            ++unexpected;
+            return true;
+        };
+        for (auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+            QKeyEvent oldUndo(type, Qt::Key_Y, Qt::ControlModifier, 0x2c, 6, 0);
+            QApplication::sendEvent(canvas, &oldUndo);
+        }
+        canvas->historyRequested = history;
+        require(!unexpected && document->image() == edited,
+                "clearing Undo must disable its physical shortcut on the canvas");
+        require(settings.setShortcuts(QStringLiteral("undo"), {QStringLiteral("Ctrl+F10")}),
+                "remap image Undo");
+        for (auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+            PhysicalKeyEvent undo(type, Qt::Key_F10, Qt::ControlModifier);
+            QApplication::sendEvent(canvas, &undo);
+        }
         awaitCondition([&] { return document->image() == original.image; },
                        "one keyboard undo restores the original raster");
         SnowCanvasWidget& sharedCanvas = *canvas;
@@ -2484,7 +2506,7 @@ void runImageEditingTests() {
     require(window.canvas()->center() == center && window.canvas()->zoom() == zoom,
             "resize preserves camera");
     require(window.document()->crop(Axis::Rows, 2, 5), "window crop");
-    QKeyEvent undo(QEvent::KeyPress, Qt::Key_Z, Qt::ControlModifier);
+    QKeyEvent undo(QEvent::KeyPress, Qt::Key_Y, Qt::ControlModifier, 0x2c, 6, 0);
     QApplication::sendEvent(window.canvas(), &undo);
     awaitCondition([&] { return window.document()->image() == original.image; },
                    "keyboard undo uses document crop history");

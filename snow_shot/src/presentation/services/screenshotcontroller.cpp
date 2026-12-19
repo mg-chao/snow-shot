@@ -15,6 +15,7 @@
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
 #include "snow_shot/presentation/screenshotsourceimagecomposer.h"
 #include "snow_shot/presentation/screenshotcontroller.h"
+#include "snow_shot/presentation/globalmousedragkeys.h"
 #include "snow_shot/presentation/imagesplitwindow.h"
 #include "snow_shot/presentation/screenshotexporttasks.h"
 #ifdef SNOW_SHOT_CONTROLLER_LIFETIME_TESTS
@@ -440,9 +441,6 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void reloadUiPreferences();
     snow_shot::SmartSelectionMode smartSelectionModeForCurrentRequest() const;
     void updateSmartSelectionSettingForCurrentSession(snow_shot::SmartSelectionMode mode);
-    void applyUiPreferences(const ScreenshotUiPreferences& preferences);
-    void resetGuideVisibilityForSession();
-    [[nodiscard]] bool toggleGuidesForCurrentSession();
     void shutdown();
     void startHistoryEdit(const QString& recordId);
     void handleCapturePresented();
@@ -559,7 +557,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
                                           const QPointF& localPosition);
     void updateCanvasColorSamplingPreviewAtPhysicalPoint(ScreenshotOverlayWindow* overlay,
                                                          const QPoint& physicalPosition);
-    void setCanvasColorSamplingCursor(bool enabled);
+    void setCanvasColorSamplingActive(bool enabled);
     void setCanvasColorSamplingShortcutScope(bool enabled);
     void clearCanvasColorSampling();
     [[nodiscard]] bool moveCursorOnePixel(const QPoint& direction);
@@ -834,7 +832,6 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void openSelectionResizeModalFromToolbar() override;
     void hideColorPickersForScreenshotUi() override;
     void hideColorPicker();
-    void updateColorPickerAtCurrentCursor();
     void updateGuideLinesForScreenshotUi(const QPoint& globalPosition) override;
     void beginCanvasColorSampling(adqt::widgets::AdColorPicker* picker) override;
     void adjustSelectionFromToolbar(int minDx, int minDy, int maxDx, int maxDy) override;
@@ -986,7 +983,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     PendingCaptureCommand m_pendingCaptureCommand;
     QSet<QObject*> m_backgroundCopies;
     ScreenshotGlobalMouseDrag m_globalMouseDrag;
-    std::function<Qt::KeyboardModifiers()> m_globalMouseActivationModifiers;
+    snow_shot::presentation::GlobalMouseDragKeys m_globalMouseDragKeys;
     bool m_ocrFromQuickOcrAction = false;
     bool m_ocrTranslateAfterRecognition = false;
     quint64 m_ocrActivationId = 0;
@@ -1007,8 +1004,6 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     QRectF m_mcpFocusedBounds;
     ScreenshotIntelligentSelectionModel m_intelligentSelection;
     QSet<SnowCanvasTool> m_quickSelectionDisabledTools;
-    ScreenshotUiPreferences m_uiPreferences;
-    ScreenshotGuideVisibilityState m_guideVisibility;
     std::function<bool(bool, bool, bool, bool)> m_recordingPermissionCheck;
 #ifdef Q_OS_MACOS
     std::optional<snow_shot::presentation::AppPermissionSnapshot> m_recordingPreviewPermissions;
@@ -1177,59 +1172,14 @@ void ScreenshotController::Impl::reloadUiPreferences() {
         preferences.monitorCenterGuideLineColor = settings.monitorCenterGuideLineColor();
         preferences.colorPickerCenterGuideLineColor = settings.colorPickerCenterGuideLineColor();
     }
-    applyUiPreferences(preferences);
+    if (m_presentationServices)
+        m_presentationServices->setUiPreferences(preferences);
 }
 
 void ScreenshotController::Impl::hideColorPicker() {
     if (m_presentationServices)
         m_presentationServices->discardColorPickerPresentation();
     m_colorPickerController->hide();
-}
-
-void ScreenshotController::Impl::updateColorPickerAtCurrentCursor() {
-    m_presentationServices->discardColorPickerPresentation();
-    m_colorPickerController->updateAtCurrentCursor(m_presentationServices->colorPickerContext());
-}
-
-void ScreenshotController::Impl::applyUiPreferences(const ScreenshotUiPreferences& preferences) {
-    m_uiPreferences = preferences.normalized();
-    if (m_colorPickerController != nullptr) {
-        m_colorPickerController->setDisplayMode(m_uiPreferences.colorPickerDisplayMode);
-    }
-    if (m_overlayCoordinator != nullptr) {
-        m_overlayCoordinator->setColorPickerCenterGuideLineColor(
-            m_uiPreferences.colorPickerCenterGuideLineColor, m_uiPreferences.adaptiveGuideColors);
-    }
-    if (m_presentationServices != nullptr) {
-        m_presentationServices->setUiPreferences(m_uiPreferences);
-        if (!m_interaction.inactive() && m_colorPickerController != nullptr) {
-            updateColorPickerAtCurrentCursor();
-        }
-    }
-}
-
-void ScreenshotController::Impl::resetGuideVisibilityForSession() {
-    m_guideVisibility.beginSession(m_uiPreferences);
-    if (m_presentationServices != nullptr) {
-        m_presentationServices->setGuideLinesVisible(m_guideVisibility.visible());
-    }
-    if (!m_guideVisibility.visible() && m_overlayCoordinator != nullptr) {
-        m_overlayCoordinator->clearGuideLines(m_displaySession);
-    }
-}
-
-bool ScreenshotController::Impl::toggleGuidesForCurrentSession() {
-    if (m_interaction.inactive()) {
-        return false;
-    }
-    m_guideVisibility.toggle();
-    if (m_presentationServices != nullptr) {
-        m_presentationServices->setGuideLinesVisible(m_guideVisibility.visible());
-    }
-    if (!m_guideVisibility.visible() && m_overlayCoordinator != nullptr) {
-        m_overlayCoordinator->clearGuideLines(m_displaySession);
-    }
-    return true;
 }
 
 void ScreenshotController::Impl::createHistoryService() {
@@ -1271,7 +1221,7 @@ void ScreenshotController::Impl::createHistoryService() {
                         m_presentationServices->showToolbar();
                     }
                 }
-                updateColorPickerAtCurrentCursor();
+                m_presentationServices->refreshCursorPresentation();
             },
             [this](bool loading) {
                 setHistoryLoadingMessageVisible(loading);
@@ -1597,9 +1547,7 @@ void ScreenshotController::Impl::createPresentationInfrastructure() {
         rememberKeyboardOwner(focused);
         if (m_globalMouseDrag.ready() && !m_globalMouseDrag.released() && m_keyboardOwnerOverlay &&
             focused == m_keyboardOwnerOverlay->canvas() && m_keyboardOwnerOverlay->isVisible()) {
-            m_overlayShortcutController->reconcileExternalDragHolds(
-                focused, m_globalMouseActivationModifiers ? m_globalMouseActivationModifiers()
-                                                          : Qt::NoModifier);
+            m_overlayShortcutController->reconcileExternalDragHolds(focused, m_globalMouseDragKeys);
         }
     });
     m_messages = std::make_unique<ScreenshotMessageService>(
@@ -1620,6 +1568,7 @@ void ScreenshotController::Impl::createPresentationInfrastructure() {
             m_captureState,
             *m_overlayCoordinator,
             *m_toolbarPresenter,
+            *m_colorPickerController,
             m_geometry,
             m_displaySession,
             m_interaction,
@@ -1632,15 +1581,7 @@ void ScreenshotController::Impl::createPresentationInfrastructure() {
                     emit owner.mcpCanvasChanged();
             },
             {},
-            [this](ScreenshotOverlayWindow* overlay, const QPointF& localPosition) {
-                m_colorPickerController->updateForOverlay(
-                    overlay, localPosition, m_presentationServices->colorPickerContext());
-            },
             ScreenshotPresentationFrameScheduler::Backend::Automatic,
-            [this](const QPointF& canvasPosition) {
-                m_colorPickerController->updateForSelectionDrag(
-                    canvasPosition, m_presentationServices->colorPickerContext());
-            },
             [this] {
                 if (m_globalMouseDrag.ready())
                     emit owner.globalMouseSampleRequested(m_globalMouseDrag.id(), false);
@@ -1960,9 +1901,7 @@ void ScreenshotController::Impl::createSelectionWorkflows() {
                 },
                 [this]() { hideColorPicker(); },
                 [this](bool suppressed) {
-                    if (suppressed)
-                        m_presentationServices->discardColorPickerPresentation();
-                    m_colorPickerController->setSuppressed(suppressed);
+                    m_presentationServices->setColorPickerSuppressed(suppressed);
                 },
                 [this]() { m_presentationServices->requestSelectionEffectPresentation(); },
             },
@@ -2081,7 +2020,7 @@ void ScreenshotController::Impl::createSelectorWorkflow() {
             m_intelligentSelection,
             ScreenshotSelectorPresentationCallbacks{
                 [this]() { m_presentationServices->updateOverlayState(); },
-                [this]() { updateColorPickerAtCurrentCursor(); },
+                [this]() { m_presentationServices->refreshCursorPresentation(); },
                 [this]() { m_presentationServices->hideToolbar(); },
                 [this]() { m_presentationServices->updateOverlayCursors(); },
                 [this](quint64 sessionId) {
@@ -2184,7 +2123,7 @@ void ScreenshotController::Impl::createCaptureWorkflow() {
             ScreenshotCapturePresentationCallbacks{
                 [this]() { m_presentationServices->hideToolbar(); },
                 [this]() { m_presentationServices->updateOverlayState(); },
-                [this]() { updateColorPickerAtCurrentCursor(); },
+                [this]() { m_presentationServices->refreshCursorPresentation(); },
                 [this]() { handleCapturePresented(); },
                 [this]() { prepareGlobalMouseSelection(); },
                 [this]() { m_presentationServices->resetPresentation(); },
@@ -2319,7 +2258,6 @@ void ScreenshotController::Impl::startHistoryEdit(const QString& recordId) {
     m_pendingHistoryEditRecordId = recordId;
     invalidateRecognitionSession();
     m_historyService->resetCaptureNavigation();
-    resetGuideVisibilityForSession();
     const QPointer<ScreenshotController> lifetime(&owner);
     auto beforeAcquisition = beginSelectionCaptureActivity();
     if (!lifetime)
@@ -2576,16 +2514,14 @@ void ScreenshotController::Impl::createOverlayInputPipeline() {
             if (m_canvasColorSampling)
                 m_canvasColorSampling->end();
             m_canvasColorSampler.reset();
-            setCanvasColorSamplingShortcutScope(false);
-            setCanvasColorSamplingCursor(false);
+            setCanvasColorSamplingActive(false);
         },
         [this](ScreenshotOverlayWindow* overlay, const QPointF& localPosition) {
             const QImage preview = canvasColorPreviewAtPhysicalPoint(
                 overlay, canvasColorPhysicalPositionAt(overlay, localPosition));
             return m_canvasColorSampling && m_canvasColorSampling->commit(preview, [this]() {
                 m_canvasColorSampler.reset();
-                setCanvasColorSamplingShortcutScope(false);
-                setCanvasColorSamplingCursor(false);
+                setCanvasColorSamplingActive(false);
             });
         },
         [this]() {
@@ -2626,7 +2562,9 @@ void ScreenshotController::Impl::createOverlayInputPipeline() {
     actions.currentLogicalCursorPosition = [this] {
         return m_displaySession.logicalCursorPosition();
     };
-    actions.toggleGuidesForCurrentSession = [this] { return toggleGuidesForCurrentSession(); };
+    actions.toggleGuidesForCurrentSession = [this] {
+        return m_presentationServices->toggleGuideLines();
+    };
     actions.cursorVisibilityAvailable = [this] { return screenshotCursorAvailable(); };
     actions.toggleCursorVisibility = [this] {
         return setScreenshotCursorVisible(!m_displaySession.cursorVisible);
@@ -2675,7 +2613,7 @@ void ScreenshotController::Impl::createOverlayInputPipeline() {
         [this]() { m_presentationServices->raiseToolbarForCanvasInteraction(); },
         [this](ScreenshotOverlayWindow* overlay, const QPointF& position) {
             if (!m_globalMouseDrag.active())
-                m_presentationServices->updatePointerPresentation(overlay, position);
+                m_presentationServices->updateCanvasPointerPresentation(overlay, position);
         });
 }
 
@@ -2688,8 +2626,9 @@ bool ScreenshotController::Impl::moveCursorOnePixel(const QPoint& direction) {
         return false;
     }
 
-    const ScreenshotColorPickerContext context = m_presentationServices->colorPickerContext();
-    if (!context.active) {
+    // Cursor movement also serves recognition and the dedicated canvas eyedropper.
+    if (m_captureState.presentationSuppressed || m_captureState.captureInProgress ||
+        m_interaction.inactive() || m_interaction.scrollingCapture()) {
         return false;
     }
 
@@ -2724,8 +2663,7 @@ bool ScreenshotController::Impl::moveCursorOnePixel(const QPoint& direction) {
         return true;
     }
     // A silent native warp dispatches input synchronously and may change the selection.
-    m_colorPickerController->updateAfterCursorMove(result.position.value(),
-                                                   m_presentationServices->colorPickerContext());
+    m_presentationServices->refreshCursorPresentation(result.position);
     return true;
 }
 
@@ -3048,9 +2986,8 @@ bool ScreenshotController::Impl::setScreenshotCursorVisible(bool visible) {
         m_autoFilterController->resetSession();
     if (auto* toolbar = m_overlayCoordinator->toolbar())
         toolbar->synchronizeCursorState();
-    if (m_uiPreferences.adaptiveGuideColors && m_guideVisibility.visible())
-        m_presentationServices->updateOverlayState();
-    updateColorPickerAtCurrentCursor();
+    m_presentationServices->updateOverlayState();
+    m_presentationServices->refreshCursorPresentation();
     emit owner.mcpCanvasChanged();
     return true;
 }
@@ -6822,12 +6759,10 @@ void ScreenshotController::Impl::openSelectionResizeModalFromToolbar() {
 }
 
 void ScreenshotController::Impl::hideColorPickersForScreenshotUi() {
-    m_presentationServices->discardColorPickerPresentation();
     m_selectionEditWorkflow->hideColorPickersForScreenshotUi();
 }
 
 void ScreenshotController::Impl::updateGuideLinesForScreenshotUi(const QPoint& globalPosition) {
-    m_presentationServices->discardColorPickerPresentation();
     if (m_interaction.inactive()) {
         return;
     }
@@ -6882,7 +6817,10 @@ void ScreenshotController::Impl::updateCanvasColorSamplingPreviewAtPhysicalPoint
     m_canvasColorSampling->updatePreview(preview, globalLogicalPosition);
 }
 
-void ScreenshotController::Impl::setCanvasColorSamplingCursor(bool enabled) {
+void ScreenshotController::Impl::setCanvasColorSamplingActive(bool enabled) {
+    if (m_presentationServices)
+        m_presentationServices->setCanvasColorSamplingActive(enabled);
+    setCanvasColorSamplingShortcutScope(enabled);
     if (enabled && !m_canvasColorSamplingCursorOverridden) {
         QApplication::setOverrideCursor(ScreenshotCanvasColorSamplerWindow::samplingCursor());
         m_canvasColorSamplingCursorOverridden = true;
@@ -6920,8 +6858,7 @@ void ScreenshotController::Impl::clearCanvasColorSampling() {
     if (m_canvasColorSampling != nullptr) {
         m_canvasColorSampling->end();
     }
-    setCanvasColorSamplingShortcutScope(false);
-    setCanvasColorSamplingCursor(false);
+    setCanvasColorSamplingActive(false);
 }
 
 void ScreenshotController::Impl::beginCanvasColorSampling(adqt::widgets::AdColorPicker* picker) {
@@ -6933,10 +6870,8 @@ void ScreenshotController::Impl::beginCanvasColorSampling(adqt::widgets::AdColor
     }
 
     clearCanvasColorSampling();
+    setCanvasColorSamplingActive(true);
     m_canvasColorSampling->begin(picker, [this]() { clearCanvasColorSampling(); });
-    m_canvasColorSampler.reset();
-    setCanvasColorSamplingShortcutScope(true);
-    setCanvasColorSamplingCursor(true);
     m_overlayInputHandler->armCanvasColorSampling();
     const std::optional<QPoint> physicalPosition =
         m_physicalCursor != nullptr ? m_physicalCursor->position() : std::nullopt;
@@ -7297,7 +7232,6 @@ bool ScreenshotController::Impl::beginCapture(PendingSelectionAction action,
     if (m_historyService != nullptr) {
         m_historyService->resetCaptureNavigation();
     }
-    resetGuideVisibilityForSession();
     auto beforeAcquisition = beginSelectionCaptureActivity();
     if (!lifetime)
         return false;
@@ -7352,7 +7286,7 @@ bool ScreenshotController::Impl::selectPreviousSelection(bool previous) {
         return false;
     }
     if (m_colorPickerController != nullptr && m_presentationServices != nullptr) {
-        updateColorPickerAtCurrentCursor();
+        m_presentationServices->refreshCursorPresentation();
     }
     return true;
 }
@@ -7779,9 +7713,9 @@ bool ScreenshotController::beginGlobalMouseCapture(
     return true;
 }
 
-void ScreenshotController::setGlobalMouseActivationModifiersQuery(
-    std::function<Qt::KeyboardModifiers()> query) {
-    m_impl->m_globalMouseActivationModifiers = std::move(query);
+void ScreenshotController::setGlobalMouseDragKeys(
+    snow_shot::presentation::GlobalMouseDragKeys keys) {
+    m_impl->m_globalMouseDragKeys = std::move(keys);
 }
 
 void ScreenshotController::requestGlobalMouseFrame(quint64 gestureId, const QPointF& position) {

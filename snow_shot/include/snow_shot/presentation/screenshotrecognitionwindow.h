@@ -186,7 +186,7 @@ class ScreenshotRecognitionWindow final : public QWidget {
     void setTextSelectionFocusPreserver(std::function<bool(QWidget*)> predicate);
     // Only the active result page contributes a selection; no selection returns null.
     [[nodiscard]] std::unique_ptr<QMimeData> textSelectionClipboardMimeData() const;
-    void updateOcrText(int lineIndex, const QString& text, bool streaming = false);
+    void updateOcrText(int lineIndex, const QString& text);
     void updateOcrTexts(const QVector<ScreenshotOcrTextUpdate>& updates);
     void updateOcrColors(const QVector<int>& lineIndices);
     void clearOcrPresentation();
@@ -251,7 +251,10 @@ class ScreenshotRecognitionWindow final : public QWidget {
     [[nodiscard]] bool isOcrBackgroundAt(const QPointF& localPosition) const;
     enum class TextHit { None, Background, Text };
     [[nodiscard]] TextHit textHitAt(const QPointF& localPosition) const;
+    [[nodiscard]] bool ocrTextVisible() const;
+    void setBoxSelectionAllowed(bool allowed);
     [[nodiscard]] bool boxSelectionEnabled() const;
+    [[nodiscard]] bool hasBoxSelectableText(bool translatedOnly) const;
     [[nodiscard]] bool lineBoxSelectionActive() const;
     void cancelLineBoxSelection();
 
@@ -377,6 +380,7 @@ class ScreenshotRecognitionWindow final : public QWidget {
     std::function<bool(QObject*, QEvent*)> m_embeddedPointerEventHandler;
     bool m_selectionResizeActive = false;
     bool m_selectionOnly = false;
+    bool m_boxSelectionAllowed = true;
     bool m_textSelectionPointerActive = false;
     std::function<bool(QWidget*)> m_textSelectionFocusPreserver;
     mutable ScreenshotTextSelectionSnapshot m_cachedTextSelectionSnapshot;

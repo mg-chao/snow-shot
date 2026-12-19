@@ -1801,7 +1801,7 @@ void conversionClipboardPreservesFormats() {
     browser->setFocus();
     QCoreApplication::processEvents();
     QApplication::clipboard()->setText(QStringLiteral("keyboard sentinel"));
-    QKeyEvent copy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+    QKeyEvent copy(QEvent::KeyPress, Qt::Key_Q, Qt::ControlModifier, 0x2e, 8, 0);
     QApplication::sendEvent(browser, &copy);
     require(copy.isAccepted() && captureCopies == 0,
             "HTML preview keyboard Copy stays local to recognition");

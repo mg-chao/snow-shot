@@ -1,7 +1,7 @@
 #include "snow_shot/presentation/recordinginputs.h"
 #include "snow_shot/presentation/screenshotcapturecommands.h"
 #include "snow_shot/presentation/screenshotcanvastools.h"
-#include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/components/windowconfirmation.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
@@ -4988,9 +4988,8 @@ bool ScreenshotToolPalette::eventFilter(QObject* watched, QEvent* event) {
             }
         } else if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
             const auto* key = static_cast<QKeyEvent*>(event);
-            if (snow_shot::shortcuts::commandKey(*key) == Qt::Key_Space ||
-                snow_shot::shortcuts::commandKey(*key) == Qt::Key_Return ||
-                snow_shot::shortcuts::commandKey(*key) == Qt::Key_Enter) {
+            const auto command = snow_shot::shortcuts::commandKey(*key);
+            if (command == Qt::Key_Space || command == Qt::Key_Return) {
                 if (!key->isAutoRepeat()) {
                     const bool pressed = event->type() == QEvent::KeyPress;
                     const bool activate = !pressed && watchedButton->isDown();

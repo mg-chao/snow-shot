@@ -24,6 +24,7 @@
 #include "snow_shot/storage/recordingareahistory.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/shortcuts/menuaccesskey.h"
 #include "snow_shot/shortcuts/screenshotregiontypeshortcut.h"
@@ -716,8 +717,8 @@ constexpr SchemaAllowedValues kSchemaAllowed38 = {kSchemaStrings106, std::size(k
 constexpr ConfigurationIntegerRange kSchemaRange13{0, 72, 1};
 constexpr SchemaString kSchemaStrings107[] = {u"physical_pixels", u"logical_pixels"};
 constexpr SchemaAllowedValues kSchemaAllowed39 = {kSchemaStrings107, std::size(kSchemaStrings107)};
-constexpr SchemaString kSchemaStrings108[] = {u"hide_outside_selection", u"always_show",
-                                              u"always_hide"};
+constexpr SchemaString kSchemaStrings108[] = {u"hide_outside_selection", u"follow_guide_visibility",
+                                              u"always_show", u"always_hide"};
 constexpr SchemaAllowedValues kSchemaAllowed40 = {kSchemaStrings108, std::size(kSchemaStrings108)};
 constexpr SchemaString kSchemaStrings109[] = {u"global", u"relative"};
 constexpr SchemaAllowedValues kSchemaAllowed41 = {kSchemaStrings109, std::size(kSchemaStrings109)};
@@ -890,7 +891,11 @@ constexpr SchemaString kSchemaStrings130[] = {u"system", u"snow_shot"};
 constexpr SchemaAllowedValues kSchemaAllowed61 = {kSchemaStrings130, std::size(kSchemaStrings130)};
 constexpr SchemaString kSchemaStrings131[] = {u"vertical", u"horizontal", u"free", u"custom"};
 constexpr SchemaAllowedValues kSchemaAllowed62 = {kSchemaStrings131, std::size(kSchemaStrings131)};
-constexpr ConfigurationIntegerRange kSchemaRange22{1, std::numeric_limits<int>::max(), 1};
+constexpr SchemaString kCollageStyles[] = {u"grid", u"masonry"};
+constexpr SchemaAllowedValues kCollageStyleValues{kCollageStyles, std::size(kCollageStyles)};
+constexpr SchemaString kCollageDirections[] = {u"vertical", u"horizontal"};
+constexpr SchemaAllowedValues kCollageDirectionValues{kCollageDirections,
+                                                      std::size(kCollageDirections)};
 constexpr SchemaString kSchemaStrings132[] = {u"original", u"uniform"};
 constexpr SchemaAllowedValues kSchemaAllowed63 = {kSchemaStrings132, std::size(kSchemaStrings132)};
 constexpr ConfigurationIntegerRange kSchemaRange23{0, std::numeric_limits<int>::max(), 1};
@@ -1753,6 +1758,10 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Boolean},
     {u"pin_to_screen/text_selection_on_recognition_results", stringDefault(u"always"),
      ConfigurationValueKind::String, nullptr, &kSchemaAllowed45},
+    {u"pin_to_screen/rectangular_text_selection_when_displayed", booleanDefault(true),
+     ConfigurationValueKind::Boolean},
+    {u"pin_to_screen/rectangular_text_selection_prompt_shown", booleanDefault(false),
+     ConfigurationValueKind::Boolean},
     {u"pin_to_screen/quick_annotation_for_selected_text", booleanDefault(true),
      ConfigurationValueKind::Boolean},
     {u"pin_to_screen/quick_text_annotation_styles", emptyObjectDefault(),
@@ -1865,9 +1874,12 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"screenshot/save_path_shortcuts", emptyArrayDefault(), ConfigurationValueKind::Structured},
     {u"collage/direction", stringDefault(u"vertical"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed62},
-    {u"collage/rows", integerDefault(1), ConfigurationValueKind::Integer, &kSchemaRange22},
-    {u"collage/columns", integerDefault(1), ConfigurationValueKind::Integer, &kSchemaRange22},
-    {u"collage/custom_grid_initialized", booleanDefault(false), ConfigurationValueKind::Boolean},
+    {u"collage/custom_style", stringDefault(u"grid"), ConfigurationValueKind::String, nullptr,
+     &kCollageStyleValues},
+    {u"collage/custom_direction", stringDefault(u"vertical"), ConfigurationValueKind::String,
+     nullptr, &kCollageDirectionValues},
+    // Zero represents a pending first import. The editor only accepts positive counts.
+    {u"collage/custom_count", integerDefault(0), ConfigurationValueKind::Integer, &kSchemaRange23},
     {u"collage/sizing_mode", stringDefault(u"uniform"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed63},
     {u"collage/border_px", integerDefault(0), ConfigurationValueKind::Integer, &kSchemaRange23},
@@ -2203,7 +2215,8 @@ ConfigurationNormalization normalizeLanguage(const QJsonValue& value) {
 }
 
 ConfigurationNormalization normalizeShortcuts(const QString& key, const QJsonValue& value,
-                                              int maximumItems) {
+                                              int maximumItems,
+                                              ConfigurationSchema::UnmappedShortcuts unmapped) {
     bool changed = false;
     bool valid = false;
     const auto policy = key.startsWith(QStringLiteral("global_shortcuts/"))
@@ -2212,6 +2225,10 @@ ConfigurationNormalization normalizeShortcuts(const QString& key, const QJsonVal
     const auto bindings = shortcuts::shortcutBindingsFromJson(
         value, ConfigurationSchema::allowsModifierOnlyShift(key), maximumItems, &valid, &changed,
         key == QStringLiteral("screenshot_shortcuts/toggle_guides"), policy);
+    if (policy == shortcuts::ShortcutPolicy::Application &&
+        unmapped == ConfigurationSchema::UnmappedShortcuts::Reject &&
+        std::ranges::any_of(bindings, shortcuts::isUnmappedPortableShortcut))
+        return {};
     if (key.startsWith(QStringLiteral("pin_to_screen_shortcuts/")) &&
         std::ranges::any_of(bindings, PinToScreenShortcutSettings::isReservedShortcut))
         return {};
@@ -2987,7 +3004,8 @@ ConfigurationNormalization normalizeManualSaveFormatOptions(const QJsonValue& va
 } // namespace
 
 ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
-                                                          const QJsonValue& value) {
+                                                          const QJsonValue& value,
+                                                          UnmappedShortcuts unmapped) {
     const ConfigurationSchemaEntry* schemaEntry = entry(key);
     if (schemaEntry == nullptr) {
         return {};
@@ -3277,7 +3295,7 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
     case ConfigurationValueKind::StringList:
         return normalizeAllowedStringList(*schemaEntry, value);
     case ConfigurationValueKind::ShortcutList:
-        return normalizeShortcuts(key, value, schemaEntry->maximumListItems);
+        return normalizeShortcuts(key, value, schemaEntry->maximumListItems, unmapped);
     case ConfigurationValueKind::Structured:
         return exactType(value, QJsonValue::Object);
     }
@@ -3310,11 +3328,12 @@ void migratePinnedOcrShortcut(QMap<QString, QJsonValue>& values) {
 
     const QString key = QStringLiteral("screenshot_shortcuts/text_recognition");
     const auto factory = ConfigurationSchema::defaultValue(key);
-    const auto configured = ConfigurationSchema::normalize(key, values.value(key));
+    constexpr auto restore = ConfigurationSchema::UnmappedShortcuts::PreserveForMigration;
+    const auto configured = ConfigurationSchema::normalize(key, values.value(key), restore);
     if (configured.valid && configured.value != factory)
         return;
 
-    const auto normalizedLegacy = ConfigurationSchema::normalize(key, legacy).value;
+    const auto normalizedLegacy = ConfigurationSchema::normalize(key, legacy, restore).value;
     if (normalizedLegacy == factory || normalizedLegacy.toArray().isEmpty())
         return;
 
@@ -3323,7 +3342,8 @@ void migratePinnedOcrShortcut(QMap<QString, QJsonValue>& values) {
         if (entry.valueKind != ConfigurationValueKind::ShortcutList || entry.key == key ||
             !shortcuts::localShortcutKeysMayConflict(key, entry.key))
             continue;
-        const auto stored = ConfigurationSchema::normalize(entry.key, values.value(entry.key));
+        const auto stored =
+            ConfigurationSchema::normalize(entry.key, values.value(entry.key), restore);
         otherShortcuts.insert(entry.key, stored.valid ? stored.value : entry.defaultValue);
     }
     QJsonArray migrated;
@@ -3339,7 +3359,9 @@ void migratePinnedOcrShortcut(QMap<QString, QJsonValue>& values) {
 
 void repairOcrCopyShortcut(QMap<QString, QJsonValue>& values) {
     const QString key = QStringLiteral("screenshot_shortcuts/text_recognition_copy");
-    auto bindings = shortcuts::shortcutBindingsFromJson(values.value(key), true);
+    auto bindings =
+        shortcuts::shortcutBindingsFromJson(values.value(key), true, -1, nullptr, nullptr, false,
+                                            shortcuts::ShortcutPolicy::Application);
     if (bindings.removeIf([](const auto& binding) {
             return ScreenshotShortcutSettings::isReservedShortcut(
                 binding, QStringLiteral("text_recognition_copy"));
@@ -3394,7 +3416,8 @@ QMap<QString, QJsonValue> ConfigurationSchema::migrateLegacyValues(QMap<QString,
          it != values.end() && it.key().startsWith(pinnedPrefix); ++it) {
         if (!contains(it.key()))
             continue;
-        auto bindings = shortcuts::shortcutBindingsFromJson(it.value(), false);
+        auto bindings = shortcuts::shortcutBindingsFromJson(
+            it.value(), false, -1, nullptr, nullptr, false, shortcuts::ShortcutPolicy::Application);
         if (bindings.removeIf(PinToScreenShortcutSettings::isReservedShortcut) > 0)
             it.value() = shortcuts::shortcutBindingsToJson(bindings);
     }

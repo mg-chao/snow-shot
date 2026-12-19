@@ -102,7 +102,7 @@ void streamingTextKeepsItsFirstGlyphInPlace() {
     };
     line.text = QStringLiteral("Hi");
     const auto finalFirst = firstCharacter();
-    line.translationStreaming = true;
+    line.textState = ScreenshotOcrTextState::StreamingTranslation;
     const auto first = firstCharacter();
     require(first == finalFirst, "identical Original text uses the same preview and final fit");
     line.text += QStringLiteral(" there");
@@ -123,7 +123,7 @@ void streamingVerticalTextGrowsDownTheColumn() {
                 "configure the vertical translation layout");
         return transform.mapRect(layout.boundingRect());
     };
-    line.translationStreaming = true;
+    line.textState = ScreenshotOcrTextState::StreamingTranslation;
     line.text = QString(QChar(0x7530));
     const auto first = bounds();
     line.text += line.text;
@@ -131,7 +131,7 @@ void streamingVerticalTextGrowsDownTheColumn() {
     require(std::abs(first.top()) < 0.01 && std::abs(second.top()) < 0.01 &&
                 std::abs(second.height() - 2 * first.height()) < 0.01,
             "vertical streaming adds a natural cell below the first one");
-    line.translationStreaming = false;
+    line.textState = ScreenshotOcrTextState::Translated;
     require(bounds() == second, "the completed Original box keeps the same vertical geometry");
 }
 
@@ -171,9 +171,9 @@ void streamingTypeMatchesTheRenderedOcr() {
         for (const qreal zoom : {1.0, 2.0}) {
             const auto source = measure(original, zoom);
             line.text = original.text.left(3);
-            line.translationStreaming = false;
+            line.textState = ScreenshotOcrTextState::Translated;
             const auto final = measure(line, zoom);
-            line.translationStreaming = true;
+            line.textState = ScreenshotOcrTextState::StreamingTranslation;
             const auto prefix = measure(line, zoom);
             require(std::abs(prefix.fontSize - source.fontSize) < zoom &&
                         std::abs(prefix.advance - final.advance) < 0.01,
@@ -185,7 +185,7 @@ void streamingTypeMatchesTheRenderedOcr() {
                         std::abs(more.fontSize - prefix.fontSize) < 0.01,
                     "another delta retains the source typography and starting edge");
             line.text = original.text.left(3);
-            line.translationStreaming = false;
+            line.textState = ScreenshotOcrTextState::Translated;
             const auto completed = measure(line, zoom);
             require(completed.start == final.start && completed.advance == final.advance &&
                         completed.fontSize == final.fontSize,
@@ -242,7 +242,7 @@ void smartMergeExportSamplesTheSourceBeforeTheLiveFillArrives() {
     };
     auto& line = snapshot.lines[0];
     line.smartMergeTranslation = true;
-    line.translationStreaming = true;
+    line.textState = ScreenshotOcrTextState::StreamingTranslation;
     line.text = QStringLiteral("MMMM\nMMMMMMMM");
     line.quad = canvasQuad(QRectF(20, 20, 260, 80));
     line.sourceLineQuads = {canvasQuad(QRectF(20, 20, 220, 18)),

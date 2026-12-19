@@ -198,7 +198,8 @@ void removedRecognitionViewsRemainUnavailable() {
 }
 
 void legacyPinPayloadsRetainOnlySupportedRecognition() {
-    for (const quint8 translationVersion : {quint8(1), quint8(2), quint8(3), quint8(4)}) {
+    for (const quint8 translationVersion :
+         {quint8(1), quint8(2), quint8(3), quint8(4), quint8(5)}) {
         QByteArray bytes;
         QDataStream stream(&bytes, QIODevice::WriteOnly);
         stream.setVersion(QDataStream::Qt_6_11);
@@ -227,7 +228,7 @@ void legacyPinPayloadsRetainOnlySupportedRecognition() {
                << quint32(models.size());
         stream.writeRawData(models.constData(), static_cast<int>(models.size()));
         stream << quint32(0x53535452) << translationVersion;
-        if (translationVersion == 4)
+        if (translationVersion >= 4)
             stream << true;
         if (translationVersion == 1) {
             stream << QStringList{QStringLiteral("Unavailable translation")};
@@ -237,6 +238,8 @@ void legacyPinPayloadsRetainOnlySupportedRecognition() {
                    << line.sourceLineQuads;
             if (translationVersion >= 3)
                 stream << line.sourceLineIndices;
+            if (translationVersion >= 5)
+                stream << true;
         }
         require(stream.status() == QDataStream::Ok, "prepare a legacy Full recognition payload");
         const auto results = ScreenshotPinnedWindow::decodeRecognitionSnapshot(bytes);

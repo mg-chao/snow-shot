@@ -1,4 +1,4 @@
-#include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/screenshottableeditor.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
 
@@ -334,36 +334,23 @@ class ScreenshotTableDelegate final : public QStyledItemDelegate {
         auto* editor = qobject_cast<QPlainTextEdit*>(watched);
         if (editor != nullptr && event != nullptr && event->type() == QEvent::KeyPress) {
             auto* keyEvent = static_cast<QKeyEvent*>(event);
-            if (snow_shot::shortcuts::commandKey(*keyEvent) == Qt::Key_Tab ||
-                snow_shot::shortcuts::commandKey(*keyEvent) == Qt::Key_Backtab) {
+            const auto key = snow_shot::shortcuts::commandKey(*keyEvent);
+            const bool tab = key == Qt::Key_Tab;
+            const bool enter =
+                key == Qt::Key_Return && !keyEvent->modifiers().testFlag(Qt::AltModifier);
+            if (tab || enter) {
                 const int row = editor->property("snowShotTableRow").toInt();
                 const int column = editor->property("snowShotTableColumn").toInt();
-                const int columnDelta =
-                    snow_shot::shortcuts::commandKey(*keyEvent) == Qt::Key_Backtab ||
-                            keyEvent->modifiers().testFlag(Qt::ShiftModifier)
-                        ? -1
-                        : 1;
+                const int delta = keyEvent->modifiers().testFlag(Qt::ShiftModifier) ? -1 : 1;
                 if (m_editor != nullptr) {
-                    m_editor->continueEditingAfter(editor, row, column, 0, columnDelta);
+                    m_editor->continueEditingAfter(editor, row, column, enter ? delta : 0,
+                                                   tab ? delta : 0);
                 }
                 emit commitData(editor);
                 emit closeEditor(editor, QAbstractItemDelegate::NoHint);
                 return true;
             }
-            if ((snow_shot::shortcuts::commandKey(*keyEvent) == Qt::Key_Return ||
-                 snow_shot::shortcuts::commandKey(*keyEvent) == Qt::Key_Enter) &&
-                !keyEvent->modifiers().testFlag(Qt::AltModifier)) {
-                const int row = editor->property("snowShotTableRow").toInt();
-                const int column = editor->property("snowShotTableColumn").toInt();
-                const int rowDelta = keyEvent->modifiers().testFlag(Qt::ShiftModifier) ? -1 : 1;
-                if (m_editor != nullptr) {
-                    m_editor->continueEditingAfter(editor, row, column, rowDelta, 0);
-                }
-                emit commitData(editor);
-                emit closeEditor(editor, QAbstractItemDelegate::NoHint);
-                return true;
-            }
-            if (snow_shot::shortcuts::commandKey(*keyEvent) == Qt::Key_Escape) {
+            if (key == Qt::Key_Escape) {
                 emit closeEditor(editor, QAbstractItemDelegate::RevertModelCache);
                 return true;
             }
@@ -744,49 +731,51 @@ void ScreenshotTableEditor::keyPressEvent(QKeyEvent* event) {
     if (event == nullptr) {
         return;
     }
-    if (snow_shot::shortcuts::matchesStandardShortcut(*event, QKeySequence::SelectAll)) {
+    using namespace snow_shot::shortcuts;
+    static const auto selectAllKeys = standardShortcuts(QKeySequence::SelectAll);
+    static const auto copyKeys = standardShortcuts(QKeySequence::Copy);
+    static const auto pasteKeys = standardShortcuts(QKeySequence::Paste);
+    static const auto redoKeys = standardShortcuts(QKeySequence::Redo);
+    static const auto undoKeys = standardShortcuts(QKeySequence::Undo);
+    const auto shortcut = resolveKeyEvent(*event);
+    if (selectAllKeys.contains(shortcut)) {
         selectAll();
         event->accept();
         return;
     }
-    if (snow_shot::shortcuts::matchesStandardShortcut(*event, QKeySequence::Copy)) {
+    if (copyKeys.contains(shortcut)) {
         event->accept();
         copySelection();
         return;
     }
-    if (snow_shot::shortcuts::matchesStandardShortcut(*event, QKeySequence::Paste)) {
+    if (pasteKeys.contains(shortcut)) {
         pasteSelection();
         event->accept();
         return;
     }
-    if (snow_shot::shortcuts::matchesStandardShortcut(*event, QKeySequence::Redo)) {
+    if (redoKeys.contains(shortcut)) {
         redoEdit();
         event->accept();
         return;
     }
-    if (snow_shot::shortcuts::matchesStandardShortcut(*event, QKeySequence::Undo)) {
+    if (undoKeys.contains(shortcut)) {
         undoEdit();
         event->accept();
         return;
     }
-    if (snow_shot::shortcuts::commandKey(*event) == Qt::Key_Delete ||
-        snow_shot::shortcuts::commandKey(*event) == Qt::Key_Backspace) {
+    auto key = commandKey(*event);
+    if (key == Qt::Key_Delete || key == Qt::Key_Backspace) {
         clearSelectionContents();
         event->accept();
         return;
     }
-    if ((snow_shot::shortcuts::commandKey(*event) == Qt::Key_F2 ||
-         snow_shot::shortcuts::commandKey(*event) == Qt::Key_Return ||
-         snow_shot::shortcuts::commandKey(*event) == Qt::Key_Enter) &&
-        currentIndex().isValid()) {
+    if ((key == Qt::Key_F2 || key == Qt::Key_Return) && currentIndex().isValid()) {
         edit(anchorIndex(currentIndex()));
         event->accept();
         return;
     }
-#ifdef Q_OS_MACOS
     // QAbstractItemView also implements commands (notably Select All). Feed
     // that fallback the same command identity, while retaining typed text.
-    Qt::Key key = snow_shot::shortcuts::commandKey(*event);
     if (key == Qt::Key_Tab && event->modifiers().testFlag(Qt::ShiftModifier)) {
         key = Qt::Key_Backtab;
     }
@@ -794,9 +783,6 @@ void ScreenshotTableEditor::keyPressEvent(QKeyEvent* event) {
                       static_cast<quint16>(event->count()));
     QTableView::keyPressEvent(&command);
     event->setAccepted(command.isAccepted());
-#else
-    QTableView::keyPressEvent(event);
-#endif
 }
 
 bool ScreenshotTableEditor::focusNextPrevChild(bool next) {

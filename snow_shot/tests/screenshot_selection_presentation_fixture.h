@@ -217,8 +217,10 @@ class PaintObserver final : public QObject {
 class Fixture final {
   public:
     explicit Fixture(QSize logicalSize = QSize(1200, 800), bool animation = true,
-                     bool virtualClock = true, FrameBackend frameBackend = FrameBackend::Automatic)
-        : overlay(events, new SnowCanvasWidget(canvasRuntime)),
+                     bool virtualClock = true, FrameBackend frameBackend = FrameBackend::Automatic,
+                     ScreenshotOverlayEventSink* eventSink = nullptr)
+        : events(eventSink ? *eventSink : noopEvents),
+          overlay(events, new SnowCanvasWidget(canvasRuntime)),
           coordinator(events, canvasRuntime, shortcuts), toolbar(coordinator, geometry, displays) {
         static_cast<void>(QCoreApplication::installTranslator(&hintTranslations));
         overlay.setWindowTitle(QStringLiteral("Snow Shot selection presentation benchmark"));
@@ -257,9 +259,14 @@ class Fixture final {
         intelligentSelection.beginCaptureSession(snow_shot::SmartSelectionMode::WindowSubElement);
         captureState.sessionId = 1;
         captureState.sessionState = ScreenshotSessionState::OverlayVisible;
+        colorPickerController = std::make_unique<ScreenshotColorPickerController>(
+            coordinator, geometry, displays, physicalCursor);
         ScreenshotPresentationServicesContext context{captureState,
                                                       coordinator,
                                                       toolbar,
+#if !defined(SNOW_SHOT_SELECTION_PRESENTATION_BASELINE)
+                                                      *colorPickerController,
+#endif
                                                       geometry,
                                                       displays,
                                                       interaction,
@@ -284,17 +291,6 @@ class Fixture final {
                 onSampleExternalDrag();
         };
         context.frameSchedulerBackend = frameBackend;
-        context.presentColorPicker = [this](ScreenshotOverlayWindow* owner,
-                                            const QPointF& position) {
-            if (colorPickerController)
-                colorPickerController->updateForOverlay(owner, position,
-                                                        services->colorPickerContext());
-        };
-        context.presentSelectionDragColorPicker = [this](const QPointF& position) {
-            if (colorPickerController)
-                colorPickerController->updateForSelectionDrag(position,
-                                                              services->colorPickerContext());
-        };
 #else
         if (frameBackend != FrameBackend::Automatic)
             throw std::runtime_error("archived presentation runtime cannot select a Qt backend");
@@ -355,16 +351,18 @@ class Fixture final {
             displays, &overlay, position, !interaction.inactive() && guidesEnabled,
             preferences.cursorGuideLineColor, preferences.monitorCenterGuideLineColor,
             preferences.selectionCenterGuideLineColor);
-#else
+#elif defined(SNOW_SHOT_SELECTION_PRESENTATION_BASELINE)
         services->updatePointerPresentation(&overlay, position);
+#else
+        services->updateCanvasPointerPresentation(&overlay, position);
 #endif
     }
     void enableColorPicker(ScreenshotColorPickerDisplayMode mode) {
         coordinator.createColorPicker(overlay.mapToGlobal(QPoint(30, 30)));
         coordinator.prepareColorPickerSurface(displays);
-        colorPickerController = std::make_unique<ScreenshotColorPickerController>(
-            coordinator, geometry, displays, physicalCursor);
+#if defined(SNOW_SHOT_SELECTION_PRESENTATION_BASELINE)
         colorPickerController->setDisplayMode(mode);
+#endif
         preferences.colorPickerDisplayMode = mode;
         services->setUiPreferences(preferences);
         paintObserver.colorPicker = coordinator.colorPicker();
@@ -420,7 +418,8 @@ class Fixture final {
         return overlay.screenshotRendererForTesting()->selection();
     }
 
-    NoopOverlayEvents events;
+    NoopOverlayEvents noopEvents;
+    ScreenshotOverlayEventSink& events;
     NoopToolbarCommands commands;
     SnowCanvasRuntime canvasRuntime;
     snow_shot::presentation::WindowShortcutManager shortcuts;

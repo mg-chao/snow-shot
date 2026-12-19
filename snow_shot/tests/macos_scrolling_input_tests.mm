@@ -105,7 +105,7 @@ void scrollingPreservesShortcutDispatch() {
     for (const auto combination : combinations) {
         WindowShortcutManager::Binding binding;
         binding.id = QString::number(combination.toCombined());
-        binding.keyCombinations = {combination};
+        binding.shortcuts = {snow_shot::shortcuts::resolveShortcut(combination)};
         if (combination.key() == Qt::Key_Escape)
             binding.activationTrigger = WindowShortcutManager::Binding::ActivationTrigger::Release;
         binding.activate = [&](const auto&) {

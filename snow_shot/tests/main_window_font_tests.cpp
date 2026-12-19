@@ -204,14 +204,15 @@ void customTitleBarUsesPlatformWindowControls() {
             QPainter painter(&expected);
             painter.drawPixmap(0, 0, wordmark);
         }
-        const QRect wordmarkRect(qRound(48 * scale),
+        const int wordmarkX = icon->x() + icon->width() + 10;
+        const QRect wordmarkRect(qRound(wordmarkX * scale),
                                  qRound((titleBar.height() * scale - wordmark.height()) / 2.0),
                                  wordmark.width(), wordmark.height());
         require(normal.copy(wordmarkRect).convertToFormat(expected.format()) == expected,
-                "the title must preserve the original SVG wordmark artwork exactly");
+                "the original SVG wordmark must start 10 DIP after the app icon");
         bool hasCaptionText = false;
         for (int y = 8; y < 24; ++y) {
-            for (int x = 48; x < 110; ++x) {
+            for (int x = wordmarkX; x < 110; ++x) {
                 hasCaptionText |=
                     normal.pixelColor(qRound(x * scale), qRound(y * scale)) != background;
             }

@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use ffmpeg_next as ffmpeg;
 use snow_recording_export::{
@@ -66,95 +65,8 @@ fn frame(width: u32, height: u32, index: usize, scene: Scene) -> Vec<u8> {
     rgba
 }
 
-fn encode(
-    path: &Path,
-    width: u32,
-    height: u32,
-    count: usize,
-    scene: Scene,
-    adaptive: bool,
-) -> (Duration, Duration) {
-    ffmpeg::init().unwrap();
-    let start = Instant::now();
-    if adaptive {
-        let mut encoder = StreamingEncoder::create(config(path, width, height)).unwrap();
-        for index in 0..count {
-            encoder
-                .push_rgba_frame_at_pts(index as u64, &frame(width, height, index, scene))
-                .unwrap();
-        }
-        let finish = Instant::now();
-        assert_eq!(
-            encoder.finish_at_pts(count as u64).unwrap().encoded_frames,
-            count as u64
-        );
-        (start.elapsed(), finish.elapsed())
-    } else {
-        // Previous production policy: libswscale RGBA -> fixed RGB8 -> GIF.
-        let codec = ffmpeg::encoder::find(ffmpeg::codec::Id::GIF).unwrap();
-        let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
-            .encoder()
-            .video()
-            .unwrap();
-        encoder.set_width(width);
-        encoder.set_height(height);
-        encoder.set_format(ffmpeg::format::Pixel::RGB8);
-        encoder.set_time_base((1, 20));
-        let mut encoder = encoder.open_as(codec).unwrap();
-        let mut output = ffmpeg::format::output(path).unwrap();
-        {
-            let mut stream = output.add_stream(codec).unwrap();
-            stream.set_parameters(&encoder);
-            stream.set_time_base((1, 20));
-        }
-        output.write_header().unwrap();
-        let time_base = output.stream(0).unwrap().time_base();
-        let mut rgba = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, width, height);
-        let mut indexed = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB8, width, height);
-        let mut scaler = ffmpeg::software::scaling::Context::get(
-            ffmpeg::format::Pixel::RGBA,
-            width,
-            height,
-            ffmpeg::format::Pixel::RGB8,
-            width,
-            height,
-            ffmpeg::software::scaling::Flags::BICUBIC,
-        )
-        .unwrap();
-        let mut drain = |encoder: &mut ffmpeg::encoder::video::Encoder| {
-            let mut packet = ffmpeg::Packet::empty();
-            while encoder.receive_packet(&mut packet).is_ok() {
-                packet.set_stream(0);
-                packet.set_duration(1);
-                packet.rescale_ts((1, 20), time_base);
-                packet.write_interleaved(&mut output).unwrap();
-            }
-        };
-        for index in 0..count {
-            let pixels = frame(width, height, index, scene);
-            let stride = rgba.stride(0);
-            for y in 0..height as usize {
-                rgba.data_mut(0)[y * stride..][..width as usize * 4]
-                    .copy_from_slice(&pixels[y * width as usize * 4..][..width as usize * 4]);
-            }
-            // The codec may retain the previous frame for transparent differences.
-            assert!(unsafe { ffmpeg::ffi::av_frame_make_writable(indexed.as_mut_ptr()) } >= 0);
-            scaler.run(&rgba, &mut indexed).unwrap();
-            indexed.set_pts(Some(index as i64));
-            encoder.send_frame(&indexed).unwrap();
-            drain(&mut encoder);
-        }
-        let finish = Instant::now();
-        encoder.send_eof().unwrap();
-        drain(&mut encoder);
-        output.write_trailer().unwrap();
-        (start.elapsed(), finish.elapsed())
-    }
-}
-
 fn decode(path: &Path) -> Vec<(i64, Vec<u8>)> {
     // Composite frame rectangles and transparency into the displayed canvas.
-    // The production FFmpeg profile omits the GIF packet parser.
     let mut options = gif::DecodeOptions::new();
     options.set_color_output(gif::ColorOutput::RGBA);
     let mut decoder = options
@@ -205,31 +117,33 @@ fn mse(path: &Path, width: u32, height: u32, count: usize, scene: Scene) -> f64 
 }
 
 #[test]
-fn gif_adaptive_palette_improves_screen_colors_and_compression() {
-    ffmpeg::init().unwrap();
-    let has_reference_encoder = ffmpeg::encoder::find(ffmpeg::codec::Id::GIF).is_some();
+fn gif_palette_preserves_screen_colors_and_compresses_gradients() {
     let directory = tempfile::tempdir().unwrap();
-    for scene in [Scene::Ui, Scene::Gradient, Scene::ScrollingGradient] {
-        let new = directory.path().join(format!("new-{scene:?}.gif"));
-        encode(&new, 192, 108, 12, scene, true);
-        let new_error = mse(&new, 192, 108, 12, scene);
-        assert!(new_error < 25.0, "{scene:?}: MSE={new_error}");
-        if !has_reference_encoder {
-            eprintln!(
-                "{scene:?}: decoded adaptive GIF; old encoder comparison requires compatibility profile"
-            );
-            continue;
+    // Bound the size of each 12-frame fixture without requiring a second encoder.
+    // Moving the whole gradient changes many more pixels than moving a single block.
+    for (scene, max_kib) in [
+        (Scene::Ui, 3),
+        (Scene::Gradient, 12),
+        (Scene::ScrollingGradient, 90),
+    ] {
+        let path = directory.path().join(format!("{scene:?}.gif"));
+        let (width, height, count) = (192, 108, 12);
+        let mut encoder = StreamingEncoder::create(config(&path, width, height)).unwrap();
+        for index in 0..count {
+            encoder
+                .push_rgba_frame_at_pts(index as u64, &frame(width, height, index, scene))
+                .unwrap();
         }
-        let old = directory.path().join(format!("old-{scene:?}.gif"));
-        encode(&old, 192, 108, 12, scene, false);
-        let old_error = mse(&old, 192, 108, 12, scene);
-        let old_size = std::fs::metadata(old).unwrap().len();
-        let new_size = std::fs::metadata(new).unwrap().len();
-        eprintln!(
-            "gradient={scene:?}, bytes={old_size}->{new_size}, MSE={old_error:.3}->{new_error:.3}"
-        );
-        assert!(new_error < old_error / 2.0);
-        assert!(new_size < old_size);
+        let report = encoder.finish_at_pts(count as u64).unwrap();
+        assert_eq!(report.encoded_frames, count as u64);
+        let error = mse(&path, width, height, count, scene);
+        if matches!(scene, Scene::Ui) {
+            assert_eq!(error, 0.0);
+        } else {
+            assert!(error < 25.0, "{scene:?}: MSE={error}");
+        }
+        let bytes = path.metadata().unwrap().len();
+        assert!(bytes <= max_kib * 1024, "{scene:?}: {bytes} bytes");
     }
 }
 
@@ -272,7 +186,6 @@ fn gif_preserves_screen_contrast_with_colorful_content() {
 
 #[test]
 fn gif_preserves_variable_delays_last_hold_and_single_frame() {
-    ffmpeg::init().unwrap();
     let directory = tempfile::tempdir().unwrap();
     for points in [&[0u64][..], &[0, 1, 9][..], &[0, 1, 9, 13][..]] {
         let path = directory.path().join(format!("{}.gif", points.len()));
@@ -464,33 +377,4 @@ fn gif_prepared_and_rgba_paths_share_quality_deltas_and_replacement_timing() {
         outputs.push(std::fs::read(path).unwrap());
     }
     assert_eq!(outputs[0], outputs[1]);
-}
-
-#[test]
-#[ignore = "Release GIF comparison; requires SNOW_GIF_BENCH_OUTPUT"]
-fn gif_encoding_release_comparison() {
-    if cfg!(debug_assertions) {
-        panic!("use windows-msvc-performance Release");
-    }
-    let base = std::path::PathBuf::from(std::env::var_os("SNOW_GIF_BENCH_OUTPUT").unwrap());
-    std::fs::create_dir_all(&base).unwrap();
-    let directory = tempfile::Builder::new()
-        .prefix("run-")
-        .tempdir_in(base)
-        .unwrap()
-        .keep();
-    eprintln!("output_dir={}", directory.display());
-    for scene in [Scene::Ui, Scene::Gradient, Scene::ScrollingGradient] {
-        for adaptive in [false, true] {
-            let path = directory.join(format!("gradient-{scene:?}-adaptive-{adaptive}.gif"));
-            let (elapsed, finish) = encode(&path, 960, 540, 60, scene, adaptive);
-            let error = mse(&path, 960, 540, 60, scene);
-            eprintln!(
-                "gradient={scene:?}, adaptive={adaptive}, bytes={}, MSE={error:.3}, total_ms={:.2}, finish_ms={:.2}",
-                std::fs::metadata(path).unwrap().len(),
-                elapsed.as_secs_f64() * 1000.0,
-                finish.as_secs_f64() * 1000.0
-            );
-        }
-    }
 }

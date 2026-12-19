@@ -48,16 +48,18 @@ void pinnedClipboardPasteTests() {
     for (const auto& sequence : QKeySequence::keyBindings(QKeySequence::Paste)) {
         if (sequence.count() != 1 || combinations.contains(sequence[0]))
             continue;
-#ifdef Q_OS_MACOS
-        // Qt also advertises a dedicated Paste key. PhysicalKeyEvent needs a Mac virtual key.
+        // Qt can advertise a dedicated Paste key with no physical position on this platform.
         if (sequence[0].key() == Qt::Key_Paste &&
-            !snow_shot::shortcuts::macVirtualKeyForBinding(
-                {sequence.toString(QKeySequence::PortableText)}))
+            !snow_shot::shortcuts::resolveShortcut(sequence[0]).valid())
             continue;
-#endif
         combinations.append(sequence[0]);
     }
-    require(!combinations.isEmpty(), "platform supplies standard Paste bindings");
+    require(combinations.contains(QKeyCombination(Qt::ControlModifier, Qt::Key_V)),
+            "standard Paste includes the primary V shortcut");
+#ifdef Q_OS_WIN
+    require(combinations.contains(QKeyCombination(Qt::ShiftModifier, Qt::Key_Insert)),
+            "Windows Paste also supports Shift+Insert");
+#endif
     const auto combination = combinations.first();
     QImage replacement = original;
     int variant = 0;

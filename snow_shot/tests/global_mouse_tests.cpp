@@ -280,6 +280,9 @@ class FakeBackend final : public GlobalMouseBackend {
         buttonAction = action;
         ++buttonDrags;
     }
+    bool shortcutKeyDown(quint32) const override {
+        return false;
+    }
     void setStateHandler(StateHandler value) override {
         stateHandler = std::move(value);
     }

@@ -39,6 +39,7 @@ class PinnedWindowSelectionController final : public QObject {
     void registerWindow(ScreenshotPinnedWindow* window);
     void unregisterWindow(ScreenshotPinnedWindow* window);
     void windowStateChanged(ScreenshotPinnedWindow* window);
+    void refreshResizeAvailability();
     [[nodiscard]] bool isSelectable(const ScreenshotPinnedWindow* window) const;
     [[nodiscard]] bool isSelected(const ScreenshotPinnedWindow* window) const;
     [[nodiscard]] int selectedCount() const;

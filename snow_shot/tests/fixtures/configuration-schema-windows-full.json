@@ -4698,6 +4698,7 @@
     {
       "allowedStringValues": [
         "hide_outside_selection",
+        "follow_guide_visibility",
         "always_show",
         "always_hide"
       ],
@@ -5179,6 +5180,26 @@
       "key": "pin_to_screen/text_selection_on_recognition_results",
       "maximumListItems": -1,
       "valueKind": "String"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 1,
+      "defaultStringIsNull": false,
+      "defaultValue": true,
+      "integerRange": null,
+      "key": "pin_to_screen/rectangular_text_selection_when_displayed",
+      "maximumListItems": -1,
+      "valueKind": "Boolean"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 1,
+      "defaultStringIsNull": false,
+      "defaultValue": false,
+      "integerRange": null,
+      "key": "pin_to_screen/rectangular_text_selection_prompt_shown",
+      "maximumListItems": -1,
+      "valueKind": "Boolean"
     },
     {
       "allowedStringValues": [],

@@ -439,7 +439,8 @@ struct ImageEditingWindow::Impl {
             });
         WindowShortcutManager::Binding cancelStrip;
         cancelStrip.id = QStringLiteral("image-editing.cancel-strip");
-        cancelStrip.keyCombinations = {QKeyCombination(Qt::Key_Escape)};
+        cancelStrip.shortcuts = {
+            snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::Key_Escape))};
         cancelStrip.priority = WindowShortcutManager::StandardPriority::WindowCommand;
         cancelStrip.canActivate = [this](const auto&) { return canvas->stripDragActive(); };
         cancelStrip.activate = [this](const auto&) { return canvas->cancelStripDrag(); };
@@ -491,10 +492,7 @@ struct ImageEditingWindow::Impl {
 #endif
         WindowShortcutManager::Binding paste;
         paste.id = QStringLiteral("imageEditingPaste");
-        for (const auto& sequence : QKeySequence::keyBindings(QKeySequence::Paste)) {
-            if (sequence.count() == 1)
-                paste.keyCombinations.append(sequence[0]);
-        }
+        paste.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Paste);
         paste.priority = WindowShortcutManager::StandardPriority::WindowCommand;
         paste.canActivate = [this](const auto& context) {
             const auto* receiver = qobject_cast<QWidget*>(context.receiver);
@@ -583,7 +581,7 @@ struct ImageEditingWindow::Impl {
                 binding.id = (drawing ? QStringLiteral("image-editing.drawing.")
                                       : QStringLiteral("image-editing.action.")) +
                              it.key();
-                binding.shortcutBindings = it.value();
+                binding.shortcuts = snow_shot::shortcuts::resolveShortcuts(it.value());
                 binding.priority =
                     drawing ? WindowShortcutManager::StandardPriority::DrawingShortcut
                             : WindowShortcutManager::StandardPriority::ScreenshotShortcut;

@@ -784,6 +784,10 @@
             <translation>Зелёный</translation>
         </message>
         <message>
+            <source>Grid</source>
+            <translation>Сетка</translation>
+        </message>
+        <message>
             <source>Horizontal</source>
             <translation>По горизонтали</translation>
         </message>
@@ -828,6 +832,18 @@
             <translation>Направление макета</translation>
         </message>
         <message>
+            <source>Layout style</source>
+            <translation>Стиль макета</translation>
+        </message>
+        <message>
+            <source>Layout type</source>
+            <translation>Тип макета</translation>
+        </message>
+        <message>
+            <source>Masonry</source>
+            <translation>Кладка</translation>
+        </message>
+        <message>
             <source>Original size</source>
             <translation>Исходный размер</translation>
         </message>
@@ -856,6 +872,10 @@
             <translation>Проценты</translation>
         </message>
         <message>
+            <source>Percentage of the column width</source>
+            <translation>Процент от ширины столбца</translation>
+        </message>
+        <message>
             <source>Percentage of the first image’s original height after rotation</source>
             <translation>Процент от исходной высоты первого изображения после поворота</translation>
         </message>
@@ -864,8 +884,8 @@
             <translation>Процент от наибольшей исходной высоты изображений после поворота</translation>
         </message>
         <message>
-            <source>Percentage of the grid cell width</source>
-            <translation>Процент ширины ячейки сетки</translation>
+            <source>Percentage of the row height</source>
+            <translation>Процент от высоты строки</translation>
         </message>
         <message>
             <source>Percentage of the tallest image after sizing</source>
@@ -2190,6 +2210,10 @@ Files:
             <translation>Уничтожить это закреплённое окно? Это действие нельзя отменить</translation>
         </message>
         <message>
+            <source>Disable dragging to select text in a rectangle</source>
+            <translation>Отключить выделение текста рамкой при перетаскивании</translation>
+        </message>
+        <message>
             <source>Disable hide at top</source>
             <translation>Отключить скрытие у верхнего края экрана</translation>
         </message>
@@ -2198,8 +2222,20 @@ Files:
             <translation>Отключить режим блокировки</translation>
         </message>
         <message>
+            <source>Disable rectangular text selection</source>
+            <translation>Отключить прямоугольное выделение текста</translation>
+        </message>
+        <message>
             <source>Disable thumbnail mode</source>
             <translation>Отключить режим миниатюр</translation>
+        </message>
+        <message>
+            <source>Drag to move the window</source>
+            <translation>Перемещать окно</translation>
+        </message>
+        <message>
+            <source>Drag to select text in a rectangle</source>
+            <translation>Выделять текст рамкой</translation>
         </message>
         <message>
             <source>Enable annotation mode</source>
@@ -2272,6 +2308,10 @@ Files:
         <message>
             <source>Increase speed</source>
             <translation>Увеличить скорость</translation>
+        </message>
+        <message>
+            <source>Keep rectangular text selection</source>
+            <translation>Сохранить прямоугольное выделение текста</translation>
         </message>
         <message>
             <source>Keep transparent</source>
@@ -2516,6 +2556,22 @@ Files:
         <message>
             <source>Window management</source>
             <translation>Управление окнами</translation>
+        </message>
+        <message>
+            <source>You can use %1 to force the window to move</source>
+            <translation>Чтобы принудительно переместить окно, используйте %1</translation>
+        </message>
+        <message>
+            <source>“Show text” is active. Turn off rectangular text selection to use your configured mouse actions in blank areas?</source>
+            <translation>Включён режим «Показать текст». Отключить прямоугольное выделение текста, чтобы в пустых областях действовали ваши настройки мыши?</translation>
+        </message>
+        <message>
+            <source>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. Would you prefer to move the window by dragging from a blank area instead?</source>
+            <translation>Включён режим «Показать текст». По умолчанию при перетаскивании из пустой области текст выделяется рамкой. Хотите вместо этого перемещать окно, перетаскивая его за пустую область?</translation>
+        </message>
+        <message>
+            <source>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. You can use %1 to force the window to move. Would you prefer to move the window by dragging from a blank area instead?</source>
+            <translation>Включён режим «Показать текст». По умолчанию при перетаскивании из пустой области текст выделяется рамкой. Чтобы принудительно переместить окно, используйте %1. Хотите вместо этого перемещать окно, перетаскивая его за пустую область?</translation>
         </message>
     </context>
     <context>

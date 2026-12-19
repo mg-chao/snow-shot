@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use ffmpeg_next as ffmpeg;
 
 use crate::error::{RecordingExportError, Result};
+use crate::ffmpeg_util::validate_cpu_video_frame;
 use crate::gif_palette::GifPalette;
 
 /// GIF's muxer consumes complete GIF packets and needs no opened FFmpeg encoder.
@@ -28,7 +29,7 @@ pub(crate) fn muxer_parameters(width: u32, height: u32) -> ffmpeg::codec::Parame
 pub(crate) struct GifEncoder {
     palette: GifPalette,
     previous_rgb: Vec<u8>,
-    indexed: ffmpeg::frame::Video,
+    indexed: Vec<u8>,
     writer: Option<gif::Encoder<Vec<u8>>>,
     global_palette: Vec<u8>,
 }
@@ -44,32 +45,24 @@ impl GifEncoder {
         Ok(Self {
             palette: GifPalette::new(quality),
             previous_rgb: Vec::new(),
-            indexed: ffmpeg::frame::Video::new(ffmpeg::format::Pixel::PAL8, width, height),
+            indexed: Vec::new(),
             writer: None,
             global_palette: Vec::new(),
         })
     }
 
     pub(crate) fn encode(&mut self, rgb: &ffmpeg::frame::Video) -> Result<ffmpeg::Packet> {
-        let width = rgb.width() as usize;
-        let height = rgb.height() as usize;
+        debug_assert_eq!(rgb.format(), ffmpeg::format::Pixel::RGB24);
+        let input = validate_cpu_video_frame(rgb)?;
+        let (width, height) = input.dimensions();
         // A repeated observation still needs its timing when callers preserve
         // every PTS. A transparent 1x1 image leaves the composed canvas intact.
         let (columns, rows) = self
             .palette
-            .convert(rgb, &mut self.indexed, &self.previous_rgb)
+            .convert(&input, &mut self.indexed, &self.previous_rgb)
             .unwrap_or((0..1, 0..1));
         let palette = self.palette.rgb_palette();
         let transparent = (palette.len() / 3 - 1) as u8;
-        let mut pixels = Vec::with_capacity(columns.len() * rows.len());
-        for y in rows.clone() {
-            let offset = y * self.indexed.stride(0);
-            pixels.extend(
-                self.indexed.data(0)[offset + columns.start..offset + columns.end]
-                    .iter()
-                    .map(|&index| if index == 255 { transparent } else { index }),
-            );
-        }
         if self.writer.is_none() {
             self.writer = Some(
                 gif::Encoder::new(Vec::new(), width as u16, height as u16, &palette)
@@ -85,7 +78,7 @@ impl GifEncoder {
             dispose: gif::DisposalMethod::Keep,
             transparent: Some(transparent),
             palette: (palette != self.global_palette).then_some(palette),
-            buffer: Cow::Owned(pixels),
+            buffer: Cow::Borrowed(&self.indexed),
             ..gif::Frame::default()
         };
         let writer = self.writer.as_mut().expect("initialized GIF writer");
@@ -95,9 +88,12 @@ impl GifEncoder {
         let packet = ffmpeg::Packet::copy(writer.get_ref());
         writer.get_mut().clear();
         self.previous_rgb.resize(width * height * 3, 0);
-        for y in 0..height {
-            self.previous_rgb[y * width * 3..][..width * 3]
-                .copy_from_slice(&rgb.data(0)[y * rgb.stride(0)..][..width * 3]);
+        // Pixels outside the update rectangle were already equal in RGB.
+        let bytes = columns.len() * 3;
+        for y in rows {
+            let target = (y * width + columns.start) * 3;
+            self.previous_rgb[target..][..bytes]
+                .copy_from_slice(&input.row(0, y)[columns.start * 3..][..bytes]);
         }
         Ok(packet)
     }

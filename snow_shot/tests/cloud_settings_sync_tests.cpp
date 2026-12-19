@@ -600,6 +600,72 @@ void restorePausedAccount(const QString& path) {
             "restoring a paused account does not contact the sync endpoint");
 }
 
+void colorPickerDisplayModeSync(const QString& firstPath, const QString& secondPath) {
+    const auto key = u"screenshot_ui/color_picker_display_mode"_s;
+    const auto hide = u"always_hide"_s;
+    const auto follow = u"follow_guide_visibility"_s;
+    Service service;
+    {
+        Device previous(firstPath, service);
+        previous.signInAndSync(u"A"_s);
+        const auto owner = previous.store.cloudSyncState().value(u"owner"_s).toString();
+        previous.account.signOut();
+        auto state = previous.store.cloudSyncState();
+        state[u"profiles"_s] = QJsonObject{
+            {owner, QJsonObject{{u"joined"_s, true}, {u"values"_s, QJsonObject{{key, hide}}}}}};
+        require(!owner.isEmpty() && previous.store.setCloudSyncState(state) &&
+                    previous.store.flushNow().success,
+                "save an account profile from before the picker upgrade");
+    }
+    service.set(u"A"_s, key, hide);
+    service.holdRead = true;
+    Device first(firstPath, service);
+    first.signIn(u"A"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold the initial picker settings read");
+    require(first.store.value(key) == hide, "preserve the cached Always hide choice offline");
+    service.holdRead = false;
+    service.release();
+    first.check();
+    require(first.store.value(key) == hide && first.store.setValue(key, follow),
+            "an existing Always hide choice must survive sync until explicitly changed");
+    first.check();
+    require(service.operation(u"A"_s, key).value(u"value"_s) == follow,
+            "Follow guide visibility must sync as its own choice");
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(second.store.value(key) == follow && second.store.setValue(key, hide),
+            "a second device can switch from Follow guide visibility to Always hide");
+    second.check();
+    first.check();
+    require(first.store.value(key) == hide, "Always hide must sync back unchanged");
+}
+
+void rectangularSelectionSync(const QString& firstPath, const QString& secondPath) {
+    const auto enabled = u"pin_to_screen/rectangular_text_selection_when_displayed"_s;
+    const auto shown = u"pin_to_screen/rectangular_text_selection_prompt_shown"_s;
+    Service service;
+    Device first(firstPath, service);
+    first.signInAndSync(u"A"_s);
+    require(first.store.value(enabled) == true && first.store.value(shown) == false &&
+                first.store.setValue(shown, true),
+            "dismissing the first prompt changes only its history");
+    first.check();
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(second.store.value(shown) == true && second.store.value(enabled) == true &&
+                second.store.setValue(enabled, false),
+            "a second device sees the dismissal");
+    second.check();
+    first.check();
+    require(first.store.value(enabled) == false && first.store.value(shown) == true &&
+                first.store.setValue(enabled, true, ConfigurationWriteOrigin::Reset),
+            "the preference syncs separately from history");
+    first.check();
+    second.check();
+    require(second.store.value(enabled) == true && second.store.value(shown) == true,
+            "resetting the preference keeps the prompt suppressed");
+}
+
 void radialMenuSync(const QString& firstPath, const QString& secondPath) {
     using namespace snow_shot::storage;
     const auto layout = radialMenuLayoutKey();
@@ -1454,6 +1520,10 @@ int main(int argc, char* argv[]) {
     QGuiApplication application(argc, argv);
     QTemporaryDir temp;
     require(temp.isValid(), "temporary settings directory");
+    if (application.arguments().contains(u"--color-picker-display-mode-only"_s)) {
+        colorPickerDisplayModeSync(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
+        return 0;
+    }
 #ifdef Q_OS_WIN
     if (application.arguments().contains(u"--explorer-upgrade"_s)) {
         explorerSettingsOnUpgrade(temp.filePath(u"explorer.json"_s));
@@ -1473,6 +1543,10 @@ int main(int argc, char* argv[]) {
     workerCheckpointSurvivesRestart(temp.filePath(u"worker-checkpoint.json"_s));
     ocrModelDownloadOrigin(temp.filePath(u"ocr-origin.json"_s));
     restorePausedAccount(temp.filePath(u"paused-account.json"_s));
+    colorPickerDisplayModeSync(temp.filePath(u"picker-a.json"_s),
+                               temp.filePath(u"picker-b.json"_s));
+    rectangularSelectionSync(temp.filePath(u"rectangle-a.json"_s),
+                             temp.filePath(u"rectangle-b.json"_s));
     radialMenuSync(temp.filePath(u"wheel-a.json"_s), temp.filePath(u"wheel-b.json"_s));
     competingEdits(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
     pauseSurvivesWriteFailure(temp.filePath(u"suspended-pause"_s), true);

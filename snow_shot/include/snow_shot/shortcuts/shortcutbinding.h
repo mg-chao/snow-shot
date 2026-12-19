@@ -19,12 +19,13 @@ class QKeyEvent;
 
 namespace snow_shot::shortcuts {
 
-// Application shortcuts treat the two Enter keys as one command. Native hotkeys retain
-// their platform-specific key identities.
+// Local commands follow physical keyboard positions. Native hotkeys retain
+// platform registration semantics. Neither policy governs text editing.
 enum class ShortcutPolicy { Native, Application };
 
 enum class ShortcutPlatform {
     MacOS,
+    Windows,
 };
 
 struct ShortcutBinding {
@@ -34,55 +35,28 @@ struct ShortcutBinding {
     ShortcutBinding() = default;
     ShortcutBinding(QString portableTextValue) : portableText(std::move(portableTextValue)) {}
 
-    friend bool operator==(const ShortcutBinding& first, const ShortcutBinding& second) {
-        return first.portableText == second.portableText &&
-               first.physicalKeys == second.physicalKeys;
-    }
-    friend bool operator!=(const ShortcutBinding& first, const ShortcutBinding& second) {
-        return !(first == second);
-    }
+    friend bool operator==(const ShortcutBinding&, const ShortcutBinding&) = default;
 };
 
 using ShortcutBindingList = QList<ShortcutBinding>;
 using ShortcutBindingMap = QMap<QString, ShortcutBindingList>;
 
-struct ShortcutIdentity {
-    Qt::KeyboardModifiers modifiers = Qt::NoModifier;
-    Qt::Key key = Qt::Key_unknown;
-    std::optional<quint32> physicalKey;
-
-    friend bool operator==(const ShortcutIdentity& first, const ShortcutIdentity& second) {
-        return first.modifiers == second.modifiers && first.key == second.key &&
-               first.physicalKey == second.physicalKey;
-    }
-    friend bool operator!=(const ShortcutIdentity& first, const ShortcutIdentity& second) {
-        return !(first == second);
-    }
-};
-
-// Command identity only; never use this to derive inserted text.
-[[nodiscard]] Qt::Key commandKey(const QKeyEvent& event);
-[[nodiscard]] Qt::Key commandKey(const ShortcutBinding& binding);
-[[nodiscard]] bool matchesStandardShortcut(const QKeyEvent& event, QKeySequence::StandardKey key);
-
 [[nodiscard]] QString canonicalPortableText(const QString& text,
                                             bool allowModifierOnlyShift = false,
                                             bool allowModifierOnlyAlt = false,
-                                            bool allowModifierOnlyControl = false,
                                             ShortcutPolicy policy = ShortcutPolicy::Native);
 [[nodiscard]] ShortcutBinding canonicalBinding(const ShortcutBinding& binding,
                                                bool allowModifierOnlyShift = false,
                                                bool allowModifierOnlyAlt = false,
-                                               bool allowModifierOnlyControl = false,
                                                ShortcutPolicy policy = ShortcutPolicy::Native);
 [[nodiscard]] ShortcutBinding
 bindingFromPortableText(const QString& text, bool allowModifierOnlyShift = false,
                         bool allowModifierOnlyAlt = false,
                         ShortcutPolicy policy = ShortcutPolicy::Native);
-[[nodiscard]] ShortcutBinding bindingFromKeyEvent(const QKeyEvent& event,
-                                                  bool allowModifierOnlyShift = false,
-                                                  bool allowModifierOnlyAlt = false,
-                                                  ShortcutPolicy policy = ShortcutPolicy::Native);
+[[nodiscard]] ShortcutBinding recordApplicationShortcut(const QKeyEvent& event,
+                                                        bool allowModifierOnlyShift = false,
+                                                        bool allowModifierOnlyAlt = false);
+[[nodiscard]] ShortcutBinding recordNativeShortcut(const QKeyEvent& event);
 [[nodiscard]] ShortcutBindingList
 bindingsFromPortableText(const QStringList& shortcuts, bool allowModifierOnlyShift = false,
                          int maximumItems = -1, bool allowModifierOnlyAlt = false,
@@ -99,21 +73,8 @@ shortcutBindingsFromJson(const QJsonValue& value, bool allowModifierOnlyShift,
                          int maximumItems = -1, bool* valid = nullptr, bool* changed = nullptr,
                          bool allowModifierOnlyAlt = false,
                          ShortcutPolicy policy = ShortcutPolicy::Native);
-[[nodiscard]] ShortcutIdentity effectiveIdentity(const ShortcutBinding& binding,
-                                                 ShortcutPolicy policy = ShortcutPolicy::Native);
 [[nodiscard]] bool bindingsConflict(const ShortcutBinding& first, const ShortcutBinding& second,
-                                    ShortcutPolicy policy = ShortcutPolicy::Native);
-[[nodiscard]] bool
-shortcutMatchesEvent(const ShortcutBinding& binding, const QKeyEvent& event,
-                     Qt::KeyboardModifiers allowedAdditionalModifiers = Qt::NoModifier,
-                     ShortcutPolicy policy = ShortcutPolicy::Native);
-[[nodiscard]] bool shortcutReleaseMatchesEvent(const ShortcutBinding& binding,
-                                               const QKeyEvent& event,
-                                               ShortcutPolicy policy = ShortcutPolicy::Native);
-[[nodiscard]] quint64 shortcutKeyToken(const ShortcutBinding& binding,
-                                       ShortcutPolicy policy = ShortcutPolicy::Native);
-[[nodiscard]] quint64 eventKeyToken(const QKeyEvent& event,
-                                    ShortcutPolicy policy = ShortcutPolicy::Native);
+                                    ShortcutPolicy policy);
 [[nodiscard]] std::optional<quint32> macVirtualKeyForBinding(const ShortcutBinding& binding);
 
 } // namespace snow_shot::shortcuts

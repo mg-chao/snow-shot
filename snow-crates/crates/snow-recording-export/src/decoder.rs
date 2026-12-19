@@ -7,19 +7,19 @@ use ffmpeg::software::scaling::Flags;
 use ffmpeg_next as ffmpeg;
 use std::{ffi::c_void, ptr};
 
-pub(crate) struct SdrToRgba {
+pub(crate) struct SdrScaler {
     context: *mut ffmpeg::ffi::SwsContext,
 }
 
-impl Drop for SdrToRgba {
+impl Drop for SdrScaler {
     fn drop(&mut self) {
         // SAFETY: this converter exclusively owns the context.
         unsafe { ffmpeg::ffi::sws_free_context(&mut self.context) };
     }
 }
 
-impl SdrToRgba {
-    pub(crate) fn new() -> Result<Self> {
+impl SdrScaler {
+    pub(crate) fn new(threads: u8) -> Result<Self> {
         // SAFETY: the dynamic frame API initializes and caches the scaler
         // from each frame's format, dimensions, range, matrix and chroma location.
         let context = unsafe { ffmpeg::ffi::sws_alloc_context() };
@@ -29,7 +29,7 @@ impl SdrToRgba {
             ));
         }
         // SAFETY: this new context is exclusively owned by the decoder.
-        unsafe { (*context).threads = 1 };
+        unsafe { (*context).threads = i32::from(threads) };
         Ok(Self { context })
     }
 
@@ -86,16 +86,68 @@ impl SdrToRgba {
             // two columns. Reconstruct odd columns between their even neighbors.
             flags |= Flags::FULL_CHR_H_INT | Flags::ACCURATE_RND;
         }
-        if (output.width(), output.height()) != size
-            || output.format() != ffmpeg::format::Pixel::RGBA
-        {
-            *output = Video::new(ffmpeg::format::Pixel::RGBA, size.0, size.1);
-        }
-        crate::codec::ensure_video_frame_writable(output)?;
+        Self::prepare_output(output, ffmpeg::format::Pixel::RGBA, size)?;
         output.set_color_space(Space::RGB);
         output.set_color_range(Range::JPEG);
         output.set_color_primaries(input.color_primaries());
         output.set_color_transfer_characteristic(input.color_transfer_characteristic());
+        self.scale(input, output, flags)
+    }
+
+    pub(crate) fn resize_yuv(
+        &mut self,
+        input: &Video,
+        output: &mut Video,
+        target: ffmpeg::format::Pixel,
+        size: (u32, u32),
+    ) -> Result<()> {
+        Self::prepare_output(output, target, size)?;
+        crate::color::frame(output, input.color_transfer_characteristic());
+        if (input.width(), input.height()) == size && input.format() == target {
+            // Copy just the planes into writable output. The source may be a
+            // clean resized picture reused across many progress updates.
+            let code = unsafe { ffmpeg::ffi::av_frame_copy(output.as_mut_ptr(), input.as_ptr()) };
+            if code < 0 {
+                return Err(ScreenRecorderError::Decode(
+                    ffmpeg::Error::from(code).to_string(),
+                ));
+            }
+            return Ok(());
+        }
+        self.scale(input, output, Flags::AREA)
+    }
+
+    // Every conversion overwrites all visible planes. If the encoder still holds the
+    // previous picture, release our reference without copying its pixels or properties.
+    fn prepare_output(
+        output: &mut Video,
+        target: ffmpeg::format::Pixel,
+        size: (u32, u32),
+    ) -> Result<()> {
+        // SAFETY: output owns a live frame. Only its shell is exclusively borrowed,
+        // so reuse its buffers only when FFmpeg confirms exclusive ownership.
+        if (output.width(), output.height()) == size
+            && output.format() == target
+            && unsafe { ffmpeg::ffi::av_frame_is_writable(output.as_mut_ptr()) } != 0
+        {
+            return Ok(());
+        }
+        // SAFETY: unref resets the shell and leaves any other references intact.
+        unsafe { ffmpeg::ffi::av_frame_unref(output.as_mut_ptr()) };
+        output.set_format(target);
+        output.set_width(size.0);
+        output.set_height(size.1);
+        // SAFETY: the empty frame has a specified pixel format and dimensions.
+        let code = unsafe { ffmpeg::ffi::av_frame_get_buffer(output.as_mut_ptr(), 0) };
+        if code < 0 {
+            return Err(ScreenRecorderError::Decode(
+                ffmpeg::Error::from(code).to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn scale(&mut self, input: &Video, output: &mut Video, flags: Flags) -> Result<()> {
         // SAFETY: both frames have live buffers and the destination and
         // dynamic context are exclusively borrowed for this synchronous call.
         let code = unsafe {
@@ -381,4 +433,126 @@ pub(crate) fn normalize_decoded_video_frame<'a>(
     }
 
     Ok(transferred)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ffmpeg::format::Pixel;
+
+    #[test]
+    fn yuv_output_reuses_exclusive_storage_and_discards_shared_contents() {
+        let mut scaler = SdrScaler::new(1).unwrap();
+        let size = (32, 16);
+        let mut input = Video::new(Pixel::YUV420P, size.0, size.1);
+        crate::color::frame(&mut input, ffmpeg::color::TransferCharacteristic::BT709);
+        input.data_mut(0).fill(42);
+        input.data_mut(1).fill(128);
+        input.data_mut(2).fill(128);
+        let mut output = Video::empty();
+        let mut convert = |input: &Video, output: &mut Video| {
+            scaler
+                .resize_yuv(input, output, Pixel::YUV420P, size)
+                .unwrap();
+        };
+        convert(&input, &mut output);
+        let original = output.data(0).as_ptr();
+        convert(&input, &mut output);
+        assert_eq!(output.data(0).as_ptr(), original);
+
+        output.set_pts(Some(17));
+        let mut retained = Video::empty();
+        // SAFETY: retain the allocated output in a separate, empty frame as the encoder does.
+        let status = unsafe { ffmpeg::ffi::av_frame_ref(retained.as_mut_ptr(), output.as_ptr()) };
+        assert_eq!(status, 0);
+        input.data_mut(0).fill(200);
+        convert(&input, &mut output);
+        assert_ne!(output.data(0).as_ptr(), original);
+        assert_eq!(output.pts(), None);
+        assert_eq!(output.data(0)[0], 200);
+        assert_eq!(retained.pts(), Some(17));
+        assert_eq!(retained.data(0)[0], 42);
+    }
+
+    #[test]
+    fn left_sited_yuv_resize_preserves_line_energy_and_chroma_phase() {
+        let mut scaler = SdrScaler::new(1).unwrap();
+        for format in [Pixel::YUV420P, Pixel::NV12] {
+            let mut source = Video::new(format, 128, 64);
+            crate::color::frame(&mut source, ffmpeg::color::TransferCharacteristic::BT709);
+            let stride = source.stride(0);
+            for row in source.data_mut(0).chunks_exact_mut(stride) {
+                row.fill(16);
+                row[21] = 216;
+            }
+            for plane in 1..source.planes() {
+                source.data_mut(plane).fill(128);
+            }
+            let stride = source.stride(1);
+            for row in source.data_mut(1).chunks_exact_mut(stride) {
+                row[if format == Pixel::NV12 { 34 } else { 17 }] = 208;
+            }
+            for target in [Pixel::YUV420P, Pixel::NV12] {
+                let mut output = Video::empty();
+                scaler
+                    .resize_yuv(&source, &mut output, target, (64, 32))
+                    .unwrap();
+                assert_eq!(output.chroma_location(), ffmpeg::chroma::Location::Left);
+                assert_eq!(output.color_range(), Range::MPEG);
+                assert_eq!(
+                    output.color_transfer_characteristic(),
+                    ffmpeg::color::TransferCharacteristic::BT709
+                );
+                assert_eq!(&output.data(0)[9..12], &[16, 116, 16]);
+                // At 2:1 the left-sited destination center is 1/4 of a
+                // source chroma step past the even sample. The impulse
+                // thus contributes 3/8 and 1/8 to neighboring samples.
+                let step = if target == Pixel::NV12 { 2 } else { 1 };
+                let uv = [7, 8, 9, 10].map(|x| output.data(1)[x * step]);
+                for (sample, expected) in uv.into_iter().zip([128, 158, 138, 128]) {
+                    assert!(
+                        sample.abs_diff(expected) <= 1,
+                        "{format:?} to {target:?} {uv:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_sdr_conversion_preserves_every_visible_pixel() {
+        // Include unaligned row widths, partial worker slices and high chroma contrast.
+        let size = (1278, 722);
+        let mut serial = SdrScaler::new(1).unwrap();
+        let mut parallel = SdrScaler::new(4).unwrap();
+        for format in [Pixel::YUV420P, Pixel::NV12] {
+            let mut input = Video::new(format, size.0, size.1);
+            crate::color::frame(
+                &mut input,
+                ffmpeg::color::TransferCharacteristic::IEC61966_2_1,
+            );
+            for plane in 0..input.planes() {
+                for (i, byte) in input.data_mut(plane).iter_mut().enumerate() {
+                    *byte = (i * 137 + i / 29 + plane * 47) as u8;
+                }
+            }
+            let mut expected = Video::empty();
+            let mut actual = Video::empty();
+            serial
+                .convert(&input, &mut expected, size, Flags::BILINEAR)
+                .unwrap();
+            parallel
+                .convert(&input, &mut actual, size, Flags::BILINEAR)
+                .unwrap();
+            let row_bytes = size.0 as usize * 4;
+            for (row, (a, b)) in expected
+                .data(0)
+                .chunks_exact(expected.stride(0))
+                .zip(actual.data(0).chunks_exact(actual.stride(0)))
+                .enumerate()
+            {
+                assert!(a[..row_bytes] == b[..row_bytes], "{format:?} row {row}");
+            }
+        }
+    }
 }

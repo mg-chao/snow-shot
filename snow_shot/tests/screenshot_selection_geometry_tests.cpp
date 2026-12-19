@@ -403,9 +403,11 @@ void interactionRevisionTracksSelectionReentryAndGestureBoundaries() {
             "entering initial smart selection must invalidate selection browsing");
     revision = interaction.selectionModeRevision();
     interaction.confirmSelection();
-    interaction.applySelectionParams();
     interaction.setMoveTool(true, false);
     interaction.setCanvasTool(ScreenshotActiveTool::Shape);
+    interaction.confirmSelection();
+    require(interaction.editing() && interaction.activeTool() == ScreenshotActiveTool::Shape,
+            "confirming new selection geometry must preserve the active editor");
     require(interaction.selectionModeRevision() == revision,
             "history confirmation and drawing-tool changes must preserve selection browsing");
     require(!interaction.enterSelectionDrag(ScreenshotSelectionDragMode::None) &&
@@ -420,8 +422,10 @@ void interactionRevisionTracksSelectionReentryAndGestureBoundaries() {
             "rebasing an active selection gesture must retain its revision");
     interaction.finishDrag();
     interaction.confirmSelection();
-    require(interaction.selectionModeRevision() == revision,
-            "finishing and confirming selection edits must preserve their revision");
+    require(interaction.selectionModeRevision() == revision && interaction.editing() &&
+                interaction.activeTool() == ScreenshotActiveTool::Shape,
+            "finishing and confirming selection edits must restore the editor and preserve its "
+            "revision");
     interaction.returnToSelectionMode(true);
     require(interaction.selectionModeRevision() > revision,
             "returning to smart framing must invalidate browsing without a geometry change");

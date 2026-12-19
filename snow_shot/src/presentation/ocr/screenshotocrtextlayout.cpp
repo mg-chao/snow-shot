@@ -160,7 +160,7 @@ NormalizedSourceRows normalizedOcrSourceRows(const ScreenshotOcrLine& line) {
     });
     NormalizedSourceRows result;
     auto& rows = result.bounds;
-    const bool useRowInks = !line.fontSizeCapRatio && !line.translationStreaming;
+    const bool useRowInks = !line.fontSizeCapRatio && !line.translationStreaming();
     if (useRowInks)
         result.words.reserve(boxes.size());
     for (const auto& entry : boxes) {
@@ -1711,7 +1711,7 @@ bool configureScreenshotOcrTextLayout(ScreenshotOcrTextLayout& layout,
         return false;
     const qreal crossAxisSize = crossAxis(box, line.direction);
     const qreal outputScale = crossAxis(outputBox, line.direction) / crossAxisSize;
-    const bool translated = line.fontSizeCapRatio.has_value() || line.translationStreaming;
+    const bool translated = line.fontSizeCapRatio.has_value() || line.translationStreaming();
     font.setPixelSize(line.smartMergeTranslation
                           ? kSmartMergeShapingPixelSize
                           : std::max(kOcrTextLayoutMinPixelSize, qCeil(crossAxisSize * 2.0)));
@@ -1876,7 +1876,7 @@ void prepareScreenshotOcrTranslationLayout(QVector<ScreenshotOcrLine>& translati
         if (!hasVisibleCharacters(original.text))
             continue;
         original.fontSizeCapRatio.reset();
-        original.translationStreaming = false;
+        original.textState = ScreenshotOcrTextState::Source;
         original.smartMergeTranslation = false;
         QTransform transform;
         if (configureScreenshotOcrTextLayout(layout, original, {}, font, Qt::black, {}, &transform,

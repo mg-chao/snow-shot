@@ -27,6 +27,7 @@ class ScreenshotColorPickerWindow final : public QWidget {
     void
     updatePicker(const QPoint& physicalPoint, const QPointF& overlayLocalPosition, bool visible,
                  std::optional<ScreenshotCoordinateDisplayValues> displayValues = std::nullopt);
+    void setDisplayValues(ScreenshotCoordinateDisplayValues values);
     void hidePicker();
     void setCenterGuideLineColor(const QColor& color, bool adaptive = true);
     void cycleColorFormat();
@@ -68,6 +69,7 @@ class ScreenshotColorPickerWindow final : public QWidget {
 
     [[nodiscard]] bool updatePreview(const QPoint& physicalPoint);
     [[nodiscard]] bool updatePosition(const QPointF& overlayLocalPosition);
+    [[nodiscard]] QPointF displayPosition() const;
     [[nodiscard]] QColor effectiveCenterGuideLineColor() const;
     QString formatColor(const QColor& color) const;
     QRectF panelRect() const;

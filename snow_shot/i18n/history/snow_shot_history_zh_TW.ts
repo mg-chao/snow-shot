@@ -784,6 +784,10 @@
             <translation>綠色</translation>
         </message>
         <message>
+            <source>Grid</source>
+            <translation>網格</translation>
+        </message>
+        <message>
             <source>Horizontal</source>
             <translation>水平</translation>
         </message>
@@ -828,6 +832,18 @@
             <translation>版面方向</translation>
         </message>
         <message>
+            <source>Layout style</source>
+            <translation>版面樣式</translation>
+        </message>
+        <message>
+            <source>Layout type</source>
+            <translation>版面類型</translation>
+        </message>
+        <message>
+            <source>Masonry</source>
+            <translation>瀑布流</translation>
+        </message>
+        <message>
             <source>Original size</source>
             <translation>原始尺寸</translation>
         </message>
@@ -856,6 +872,10 @@
             <translation>百分比</translation>
         </message>
         <message>
+            <source>Percentage of the column width</source>
+            <translation>欄寬的百分比</translation>
+        </message>
+        <message>
             <source>Percentage of the first image’s original height after rotation</source>
             <translation>第一張影像旋轉後原始高度的百分比</translation>
         </message>
@@ -864,8 +884,8 @@
             <translation>所有影像旋轉後最大原始高度的百分比</translation>
         </message>
         <message>
-            <source>Percentage of the grid cell width</source>
-            <translation>網格儲存格寬度的百分比</translation>
+            <source>Percentage of the row height</source>
+            <translation>列高的百分比</translation>
         </message>
         <message>
             <source>Percentage of the tallest image after sizing</source>
@@ -2170,6 +2190,10 @@ Files:
             <translation>確定要銷毀此固定到螢幕視窗嗎？此操作無法復原</translation>
         </message>
         <message>
+            <source>Disable dragging to select text in a rectangle</source>
+            <translation>停用拖曳以框選文字</translation>
+        </message>
+        <message>
             <source>Disable hide at top</source>
             <translation>停用頂部隱藏</translation>
         </message>
@@ -2178,8 +2202,20 @@ Files:
             <translation>停用鎖定模式</translation>
         </message>
         <message>
+            <source>Disable rectangular text selection</source>
+            <translation>停用矩形文字選取</translation>
+        </message>
+        <message>
             <source>Disable thumbnail mode</source>
             <translation>停用縮圖模式</translation>
+        </message>
+        <message>
+            <source>Drag to move the window</source>
+            <translation>拖曳以移動視窗</translation>
+        </message>
+        <message>
+            <source>Drag to select text in a rectangle</source>
+            <translation>拖曳以框選文字</translation>
         </message>
         <message>
             <source>Enable annotation mode</source>
@@ -2252,6 +2288,10 @@ Files:
         <message>
             <source>Increase speed</source>
             <translation>提高速度</translation>
+        </message>
+        <message>
+            <source>Keep rectangular text selection</source>
+            <translation>保留矩形文字選取</translation>
         </message>
         <message>
             <source>Keep transparent</source>
@@ -2494,6 +2534,22 @@ Files:
         <message>
             <source>Window management</source>
             <translation>視窗管理</translation>
+        </message>
+        <message>
+            <source>You can use %1 to force the window to move</source>
+            <translation>可使用 %1 強制移動視窗</translation>
+        </message>
+        <message>
+            <source>“Show text” is active. Turn off rectangular text selection to use your configured mouse actions in blank areas?</source>
+            <translation>已開啟「顯示文字」。是否停用矩形文字選取，以便在空白區域使用您設定的滑鼠操作？</translation>
+        </message>
+        <message>
+            <source>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. Would you prefer to move the window by dragging from a blank area instead?</source>
+            <translation>已開啟「顯示文字」。依預設，從空白區域拖曳可框選文字。是否改為從空白區域拖曳以移動視窗？</translation>
+        </message>
+        <message>
+            <source>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. You can use %1 to force the window to move. Would you prefer to move the window by dragging from a blank area instead?</source>
+            <translation>已開啟「顯示文字」。依預設，從空白區域拖曳可框選文字。使用 %1 可強制移動視窗。是否改為從空白區域拖曳以移動視窗？</translation>
         </message>
     </context>
     <context>

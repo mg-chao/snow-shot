@@ -103,10 +103,10 @@ struct NativeInput {
         return count;
     }
 
-    LRESULT key(DWORD code, bool up, DWORD flags = 0) {
+    LRESULT key(DWORD code, bool up, DWORD flags = 0, DWORD scan = 42) {
         KBDLLHOOKSTRUCT input{};
         input.vkCode = code;
-        input.scanCode = 42;
+        input.scanCode = scan;
         input.flags = flags | (up ? LLKHF_UP : 0);
         if (code == VK_LWIN || code == VK_RWIN || code == VK_RMENU) {
             input.flags |= LLKHF_EXTENDED;
@@ -159,6 +159,47 @@ struct NativeInput {
 } // namespace
 
 void globalMouseNativeActivationKeyTests() {
+    {
+        NativeInput input;
+        input.scenario = [&] {
+            const auto held = [&](quint32 scan) { return input.backend->shortcutKeyDown(scan); };
+            // A navigation VK alone cannot identify either cluster. A keypad VK can.
+            input.down[VK_UP] = true;
+            require(!held(0x48) && !held(0xe048),
+                    "a shared virtual key cannot safely arm a hold before observing its press");
+            input.down[VK_UP] = false;
+            input.down[VK_NUMPAD8] = true;
+            require(held(0x48) && !held(0xe048), "an already held keypad digit is unambiguous");
+            input.down[VK_NUMPAD8] = false;
+
+            struct Pair {
+                DWORD scan;
+                DWORD numeric;
+                DWORD navigation;
+            };
+            for (const Pair pair :
+                 {Pair{0x48, VK_NUMPAD8, VK_UP}, Pair{0x52, VK_NUMPAD0, VK_INSERT},
+                  Pair{0x53, VK_DECIMAL, VK_DELETE}}) {
+                const auto extended = pair.scan | 0xe000U;
+                for (const auto vk : {pair.numeric, pair.navigation}) {
+                    input.key(vk, false, 0, pair.scan);
+                    require(held(pair.scan) && !held(extended),
+                            "keypad positions stay distinct with Num Lock on or off");
+                    input.key(vk, true, 0, pair.scan);
+                    require(!held(pair.scan), "keypad release clears the observed position");
+                }
+                input.key(pair.navigation, false, LLKHF_EXTENDED, pair.scan);
+                require(held(extended) && !held(pair.scan),
+                        "a navigation press must never arm a keypad shortcut");
+                input.key(pair.navigation, true, LLKHF_EXTENDED, pair.scan);
+                require(!held(extended), "navigation release clears the extended position");
+            }
+            input.key(VK_UP, false, 0, 0x48);
+            input.down[VK_UP] = false;
+            require(!held(0x48), "a missed release must not leave an adoptable keypad hold");
+        };
+        input.run(2); // Restart with a missed release and ensure the old press is forgotten.
+    }
     {
         NativeInput input;
         input.configuration.bindings[0].modifiers = GlobalMouseModifier::Shift;

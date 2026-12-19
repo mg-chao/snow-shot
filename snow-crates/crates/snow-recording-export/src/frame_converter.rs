@@ -37,24 +37,72 @@ pub(crate) fn srgb_pixel_format(
         })
 }
 
-pub(crate) fn offline_conversion_threads(config: &StreamingEncoderConfig, cores: usize) -> u8 {
+fn parallel_conversion(config: &StreamingEncoderConfig, cores: usize) -> bool {
     let pixels = u64::from(config.width) * u64::from(config.height);
-    if cores < 6
-        || !(1280 * 720..=4096 * 2160).contains(&pixels)
-        || config.format != ExportFormat::Mp4
-    {
-        return 0;
-    }
-    if cfg!(windows) {
-        // Keep resources available for decode and encode on smaller hosts.
-        if cores >= 12 { 4 } else { 2 }
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+    cores >= 6 && (1280 * 720..=4096 * 2160).contains(&pixels)
+}
+
+pub(crate) fn live_srgb_conversion_threads(config: &StreamingEncoderConfig, cores: usize) -> u8 {
+    // Save CPU time on common 1080p24/30 recordings. At 1080p60 and
+    // equivalent pixel rates, prioritize shorter frame submission times.
+    const MIN_PIXELS_PER_SECOND: u64 = 1920 * 1080 * 60;
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && config.format == ExportFormat::Mp4
         && config.codec == VideoCodec::H264
+        && parallel_conversion(config, cores)
+        && u64::from(config.width) * u64::from(config.height) * u64::from(config.fps)
+            >= MIN_PIXELS_PER_SECOND
     {
-        2
+        // Leave CPU time for the software encoder and the capture worker.
+        3
     } else {
         0
     }
+}
+
+pub(crate) struct OfflineConversionThreads {
+    pub to_rgba: u8,
+    pub from_rgba: u8,
+}
+
+pub(crate) fn offline_conversion_threads(
+    config: &StreamingEncoderConfig,
+    cores: usize,
+    hardware: bool,
+) -> OfflineConversionThreads {
+    // Zero selects the encoder's default converter. The dynamic decoder
+    // scaler needs an explicit one to avoid automatic thread selection.
+    let mut threads = OfflineConversionThreads {
+        to_rgba: 1,
+        from_rgba: 0,
+    };
+    if !parallel_conversion(config, cores) {
+        return threads;
+    }
+    if config.format != ExportFormat::Mp4 {
+        // Parallelize decoded MP4 to RGBA for animated replay. The final
+        // encoder still gets the original packed pixels at the requested PTS.
+        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && cores >= 8
+            && config.format.is_animated_image()
+        {
+            threads.to_rgba = 4;
+        }
+        return threads;
+    }
+    if cfg!(windows) {
+        threads.from_rgba = if cores >= 12 { 4 } else { 2 };
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        if !hardware && cores >= 8 {
+            // The two conversions run sequentially. More workers on the
+            // VideoToolbox path increase CPU use without speeding up export.
+            threads.to_rgba = 4;
+            threads.from_rgba = 4;
+        } else if config.codec == VideoCodec::H264 {
+            threads.from_rgba = 2;
+        }
+    }
+    threads
 }
 
 /// Read the initialized context's worker setting. Zero/unknown automatic
@@ -139,7 +187,7 @@ impl FrameConverter {
         Self::create(width, height, pixel, threads, false)
     }
 
-    pub(crate) fn srgb(
+    pub(crate) fn bt709_420(
         width: u32,
         height: u32,
         pixel: ffmpeg::format::Pixel,
@@ -147,7 +195,7 @@ impl FrameConverter {
     ) -> Result<Self> {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) || !is_supported_yuv420(pixel) {
             return Err(RecordingExportError::InvalidConfig(
-                "sRGB recording conversion requires even-sized 8-bit 4:2:0 video".into(),
+                "BT.709 recording conversion requires even-sized 8-bit 4:2:0 video".into(),
             ));
         }
         let mut converter = Self::create(width, height, pixel, threads, true)?;
@@ -324,7 +372,6 @@ impl FrameConverter {
         }
         if self.left_sited {
             correct_border(input, output);
-            crate::color::srgb_video_frame(output);
         }
         Ok(())
     }
@@ -360,17 +407,81 @@ mod tests {
     use super::*;
 
     #[test]
-    fn srgb_recording_rejects_ten_bit_conversion() {
+    fn animation_replay_workers_only_apply_to_large_decoded_frames() {
+        let mut config = StreamingEncoderConfig::mp4("test.mp4".into(), 1920, 1080, 60);
+        for format in [ExportFormat::Gif, ExportFormat::Apng, ExportFormat::Webp] {
+            config.format = format;
+            config.width = 1920;
+            assert_eq!(live_srgb_conversion_threads(&config, 8), 0);
+            let workers = offline_conversion_threads(&config, 8, false);
+            let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+            assert_eq!(workers.to_rgba, if apple_silicon { 4 } else { 1 });
+            assert_eq!(workers.from_rgba, 0);
+            assert_eq!(offline_conversion_threads(&config, 6, false).to_rgba, 1);
+            config.width = 640;
+            assert_eq!(offline_conversion_threads(&config, 8, false).to_rgba, 1);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn mp4_workers_follow_the_opened_encoder_and_cpu_budget() {
+        let mut config = StreamingEncoderConfig::mp4("test.mp4".into(), 1920, 1080, 60);
+        config.execution_mode = ExportExecutionMode::HardwarePreferred;
+        let offline = |config: &StreamingEncoderConfig, cores, hardware| {
+            let workers = offline_conversion_threads(config, cores, hardware);
+            (workers.to_rgba, workers.from_rgba)
+        };
+        assert_eq!(offline(&config, 8, true), (1, 2));
+        assert_eq!(offline(&config, 8, false), (4, 4));
+        assert_eq!(offline(&config, 4, false), (1, 0));
+        assert_eq!(live_srgb_conversion_threads(&config, 8), 3);
+        assert_eq!(live_srgb_conversion_threads(&config, 4), 0);
+        config.codec = VideoCodec::H265;
+        assert_eq!(offline(&config, 8, true), (1, 0));
+        assert_eq!(offline(&config, 8, false), (4, 4));
+        assert_eq!(live_srgb_conversion_threads(&config, 8), 0);
+        (config.width, config.height) = (640, 360);
+        assert_eq!(offline(&config, 8, false), (1, 0));
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn live_srgb_workers_follow_the_coded_pixel_rate() {
+        for (width, height, fps, expected) in [
+            (1280, 720, 60, 0),
+            (1920, 1080, 24, 0),
+            (1920, 1080, 30, 0),
+            (2560, 1440, 30, 0),
+            (1920, 1080, 59, 0),
+            (1920, 1080, 60, 3),
+            (1080, 1920, 60, 3),
+            (3840, 2160, 15, 3),
+            (3840, 2160, 24, 3),
+            (4096, 2160, 60, 3),
+            (4096, 2162, 60, 0),
+        ] {
+            let config = StreamingEncoderConfig::mp4("test.mp4".into(), width, height, fps);
+            assert_eq!(
+                live_srgb_conversion_threads(&config, 6),
+                expected,
+                "{width}x{height} at {fps} fps"
+            );
+        }
+    }
+
+    #[test]
+    fn bt709_420_rejects_ten_bit_conversion() {
         for format in [Pixel::YUV420P10LE, Pixel::P010LE] {
             assert!(matches!(
-                FrameConverter::srgb(32, 24, format, 1),
+                FrameConverter::bt709_420(32, 24, format, 1),
                 Err(RecordingExportError::InvalidConfig(_))
             ));
         }
     }
 
     #[test]
-    fn srgb_matches_reference_chroma_across_odd_strokes_edges_and_strides() {
+    fn bt709_420_matches_reference_chroma_across_odd_strokes_edges_and_strides() {
         use ffmpeg::format::Pixel;
         for (w, h) in [
             (2, 2),
@@ -393,11 +504,10 @@ mod tests {
                 }
             }
             for format in YUV420_FORMATS {
-                for threads in [1, 2, 4] {
-                    let mut converter = FrameConverter::srgb(w, h, format, threads).unwrap();
+                for threads in [1, 2, 3, 4] {
+                    let mut converter = FrameConverter::bt709_420(w, h, format, threads).unwrap();
                     let mut output = ffmpeg::frame::Video::new(format, w, h);
                     converter.convert_frame(&input, &mut output).unwrap();
-                    assert_eq!(output.chroma_location(), ffmpeg::chroma::Location::Left);
                     let rows = input.data(0).chunks_exact(stride).collect::<Vec<_>>();
                     for y in (0..h as usize).step_by(2) {
                         for x in (0..w as usize).step_by(2) {

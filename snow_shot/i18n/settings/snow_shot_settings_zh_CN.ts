@@ -3101,6 +3101,10 @@
             <translation>拖动标注工具可重新排序，或将它们堆叠到同一工具栏位置</translation>
         </message>
         <message>
+            <source>Drag from a blank area to select text in a rectangle</source>
+            <translation>从空白区域拖动可框选文本</translation>
+        </message>
+        <message>
             <source>Drag pinned tools to reorder them or stack them in the same toolbar position</source>
             <translation>拖动固定到屏幕工具栏中的工具以调整顺序，或将其堆叠在同一工具栏位置</translation>
         </message>
@@ -3331,6 +3335,10 @@
         <message>
             <source>Focused window and current display</source>
             <translation>焦点窗口和当前显示器</translation>
+        </message>
+        <message>
+            <source>Follow guide visibility</source>
+            <translation>跟随辅助线显示状态</translation>
         </message>
         <message>
             <source>Follow mouse movement</source>
@@ -4523,6 +4531,10 @@
         <message>
             <source>Rectangle mosaic</source>
             <translation>矩形马赛克</translation>
+        </message>
+        <message>
+            <source>Rectangular text selection when text is displayed</source>
+            <translation>显示文本时允许框选文本</translation>
         </message>
         <message>
             <source>Redo</source>

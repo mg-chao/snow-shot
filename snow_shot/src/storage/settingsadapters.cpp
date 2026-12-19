@@ -1,3 +1,4 @@
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
@@ -88,8 +89,10 @@ QJsonArray stringArray(const QStringList& values) {
 shortcuts::ShortcutBindingList shortcutValue(const QString& key) {
     const bool allowModifierOnlyShift = ConfigurationSchema::allowsModifierOnlyShift(key);
     const bool allowModifierOnlyAlt = key == QStringLiteral("screenshot_shortcuts/toggle_guides");
-    return shortcuts::shortcutBindingsFromJson(cache().value(key), allowModifierOnlyShift, -1,
-                                               nullptr, nullptr, allowModifierOnlyAlt);
+    return shortcuts::shortcutBindingsFromJson(
+        cache().value(key), allowModifierOnlyShift, -1, nullptr, nullptr, allowModifierOnlyAlt,
+        key.startsWith(u"global_shortcuts/") ? shortcuts::ShortcutPolicy::Native
+                                             : shortcuts::ShortcutPolicy::Application);
 }
 
 bool setShortcutValue(const QString& key, const shortcuts::ShortcutBindingList& bindings) {
@@ -315,51 +318,32 @@ bool setAllLocalShortcutsAtomic(const QString& prefix, const QStringList& ids,
     return setLocalShortcutValuesAtomic(values);
 }
 
-bool shortcutUsesKey(const shortcuts::ShortcutBinding& shortcut, Qt::Key key) {
-#ifdef Q_OS_MACOS
-    const auto physical = shortcuts::macVirtualKeyForBinding(shortcut);
-    const auto expected = shortcuts::macVirtualKeyForBinding(
-        shortcuts::bindingFromPortableText(QKeySequence(key).toString(QKeySequence::PortableText)));
-    return physical && expected && physical == expected;
-#else
-    return shortcuts::commandKey(shortcut) == key;
-#endif
-}
+enum class ReservedShortcut { None, Cancel, History, Copy, Undo, Other };
 
-bool screenshotHistoryShortcutAllowed(const QString& actionId,
-                                      const shortcuts::ShortcutBinding& shortcut) {
-    const bool historyAction = actionId == QStringLiteral("previous_screenshot_history") ||
-                               actionId == QStringLiteral("next_screenshot_history");
-    const auto identity = shortcuts::effectiveIdentity(shortcut);
-    return historyAction && identity.modifiers == Qt::NoModifier &&
-           (shortcutUsesKey(shortcut, Qt::Key_Comma) || shortcutUsesKey(shortcut, Qt::Key_Period));
-}
+ReservedShortcut reservedShortcut(shortcuts::ResolvedShortcut shortcut,
+                                  LocalShortcutPolicy policy) {
+    if (!shortcut.valid())
+        return ReservedShortcut::None;
 
-bool isReservedLocalShortcut(const shortcuts::ShortcutBinding& shortcut,
-                             LocalShortcutPolicy policy) {
-    const QKeySequence sequence =
-        QKeySequence::fromString(shortcut.portableText, QKeySequence::PortableText);
-    if (sequence.count() != 1) {
-        return false;
+    const auto uses = [shortcut](Qt::Key key) {
+        return shortcut.key == shortcuts::resolveShortcut(QKeyCombination(key)).key;
+    };
+    const auto modifiers = shortcut.modifiers;
+    if (uses(Qt::Key_Escape))
+        return ReservedShortcut::Cancel;
+    if (uses(Qt::Key_Backspace) || uses(Qt::Key_Delete) || uses(Qt::Key_F4))
+        return ReservedShortcut::Other;
+    if (modifiers == Qt::NoModifier && (uses(Qt::Key_Comma) || uses(Qt::Key_Period)))
+        return ReservedShortcut::History;
+    if (modifiers.testFlag(Qt::ControlModifier)) {
+        if (uses(Qt::Key_C) && !(modifiers & (Qt::AltModifier | Qt::MetaModifier)))
+            return ReservedShortcut::Copy;
+        // In the drawing scope Ctrl+Shift+Z belongs to whichever tool currently binds it.
+        if (uses(Qt::Key_Z) && (policy != LocalShortcutPolicy::Drawing ||
+                                modifiers != (Qt::ControlModifier | Qt::ShiftModifier)))
+            return ReservedShortcut::Undo;
     }
-
-    const Qt::KeyboardModifiers modifiers = shortcuts::effectiveIdentity(shortcut).modifiers;
-    if (shortcutUsesKey(shortcut, Qt::Key_Escape) || shortcutUsesKey(shortcut, Qt::Key_Backspace) ||
-        shortcutUsesKey(shortcut, Qt::Key_Delete) || shortcutUsesKey(shortcut, Qt::Key_F4)) {
-        return true;
-    }
-    if ((shortcutUsesKey(shortcut, Qt::Key_Comma) || shortcutUsesKey(shortcut, Qt::Key_Period)) &&
-        modifiers == Qt::NoModifier) {
-        return true;
-    }
-    if (shortcutUsesKey(shortcut, Qt::Key_C) && modifiers.testFlag(Qt::ControlModifier) &&
-        !modifiers.testFlag(Qt::AltModifier) && !modifiers.testFlag(Qt::MetaModifier)) {
-        return true;
-    }
-    // In the drawing scope Ctrl+Shift+Z belongs to whichever tool currently binds it.
-    return shortcutUsesKey(shortcut, Qt::Key_Z) && modifiers.testFlag(Qt::ControlModifier) &&
-           (policy != LocalShortcutPolicy::Drawing ||
-            modifiers != (Qt::ControlModifier | Qt::ShiftModifier));
+    return ReservedShortcut::None;
 }
 
 QVector<QStringList> stringListArray(const QJsonValue& value) {
@@ -1781,47 +1765,35 @@ bool ScreenshotSettings::setWindowElementApi(const QString& api) const {
 
 bool ScreenshotShortcutSettings::isReservedShortcut(const shortcuts::ShortcutBinding& shortcut,
                                                     const QString& actionId) {
-    if (isReservedLocalShortcut(shortcut, LocalShortcutPolicy::Screenshot))
+    const auto resolved = shortcuts::resolveShortcut(shortcut);
+    if (reservedShortcut(resolved, LocalShortcutPolicy::Screenshot) != ReservedShortcut::None)
         return true;
     if (actionId != QStringLiteral("text_recognition_copy"))
         return false;
 
     // Select Current Screen uses Qt's Select All bindings even with a confirmed selection.
-    const auto selectAll = qobject_cast<QGuiApplication*>(QCoreApplication::instance())
-                               ? QKeySequence::keyBindings(QKeySequence::SelectAll)
-                               : QList<QKeySequence>{QKeySequence(Qt::CTRL | Qt::Key_A)};
-    return std::ranges::any_of(selectAll, [&shortcut](const QKeySequence& sequence) {
-        return shortcuts::bindingsConflict(
-            shortcut,
-            shortcuts::bindingFromPortableText(sequence.toString(QKeySequence::PortableText)),
-            shortcuts::ShortcutPolicy::Application);
-    });
+    if (!qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        return resolved ==
+               shortcuts::resolveShortcut(QKeyCombination(Qt::ControlModifier, Qt::Key_A));
+    return shortcuts::standardShortcuts(QKeySequence::SelectAll).contains(resolved);
 }
 
 bool ScreenshotShortcutSettings::isReservedShortcutAllowed(
     const QString& actionId, const shortcuts::ShortcutBinding& shortcut) {
-    if (screenshotHistoryShortcutAllowed(actionId, shortcut)) {
-        return true;
-    }
-
-    const QKeySequence sequence =
-        QKeySequence::fromString(shortcut.portableText, QKeySequence::PortableText);
-    if (sequence.count() != 1) {
+    switch (
+        reservedShortcut(shortcuts::resolveShortcut(shortcut), LocalShortcutPolicy::Screenshot)) {
+    case ReservedShortcut::History:
+        return actionId == QStringLiteral("previous_screenshot_history") ||
+               actionId == QStringLiteral("next_screenshot_history");
+    case ReservedShortcut::Cancel:
+        return actionId == QStringLiteral("cancel_screenshot");
+    case ReservedShortcut::Copy:
+        return actionId == QStringLiteral("copy_to_clipboard");
+    case ReservedShortcut::Undo:
+        return actionId == QStringLiteral("undo");
+    default:
         return false;
     }
-
-    const Qt::KeyboardModifiers modifiers = shortcuts::effectiveIdentity(shortcut).modifiers;
-    if (actionId == QStringLiteral("cancel_screenshot")) {
-        return shortcutUsesKey(shortcut, Qt::Key_Escape);
-    }
-    if (actionId == QStringLiteral("copy_to_clipboard")) {
-        return shortcutUsesKey(shortcut, Qt::Key_C) && modifiers.testFlag(Qt::ControlModifier) &&
-               !modifiers.testFlag(Qt::AltModifier) && !modifiers.testFlag(Qt::MetaModifier);
-    }
-    if (actionId == QStringLiteral("undo")) {
-        return shortcutUsesKey(shortcut, Qt::Key_Z) && modifiers.testFlag(Qt::ControlModifier);
-    }
-    return false;
 }
 
 QString localShortcutConflictKey(const QMap<QString, QJsonValue>& current, const QString& key,
@@ -1863,7 +1835,7 @@ bool localShortcutChangesValid(const QMap<QString, QJsonValue>& current,
 
     struct Assignment {
         QString key;
-        shortcuts::ShortcutBinding binding;
+        shortcuts::ResolvedShortcut shortcut;
         bool affected;
     };
     QList<Assignment> seen;
@@ -1899,21 +1871,28 @@ bool localShortcutChangesValid(const QMap<QString, QJsonValue>& current,
                     !ScreenshotShortcutSettings::isReservedShortcutAllowed(id, binding)) {
                     return false;
                 }
+                // Resolve each assignment once, even when a reset replaces the entire group.
+                // A saved position unavailable on this platform cannot conflict locally.
+                const auto shortcut = shortcuts::resolveShortcut(binding);
+                if (!shortcut.valid()) {
+                    if (changes.contains(key) && binding.physicalKeys.isEmpty() &&
+                        !key.startsWith(u"context_menu_shortcuts/"))
+                        return false;
+                    continue;
+                }
                 if (std::any_of(seen.cbegin(), seen.cend(), [&](const auto& existing) {
-                        if (!(affected || existing.affected))
+                        if (existing.shortcut != shortcut || !(affected || existing.affected))
                             return false;
                         // Old configurations could explicitly share a key across these scopes.
                         // Permit unrelated changes while the two assignments are untouched.
                         if (!existing.key.startsWith(group.prefix) && !changes.contains(key) &&
                             !changes.contains(existing.key))
                             return false;
-                        return shortcuts::localShortcutKeysMayConflict(existing.key, key) &&
-                               shortcuts::bindingsConflict(existing.binding, binding,
-                                                           shortcuts::ShortcutPolicy::Application);
+                        return shortcuts::localShortcutKeysMayConflict(existing.key, key);
                     })) {
                     return false;
                 }
-                seen.push_back({key, binding, affected});
+                seen.push_back({key, shortcut, affected});
             }
         }
     }
@@ -2010,7 +1989,8 @@ bool DrawingShortcutSettings::setWatermark(const shortcuts::ShortcutBindingList&
 }
 
 bool DrawingShortcutSettings::isReservedShortcut(const shortcuts::ShortcutBinding& shortcut) {
-    return isReservedLocalShortcut(shortcut, LocalShortcutPolicy::Drawing);
+    return reservedShortcut(shortcuts::resolveShortcut(shortcut), LocalShortcutPolicy::Drawing) !=
+           ReservedShortcut::None;
 }
 
 shortcuts::ShortcutBindingList DrawingShortcutSettings::shortcuts(const QString& toolId) const {
@@ -3365,6 +3345,28 @@ QString PinToScreenSettings::textSelectionOnRecognitionResults() const {
 bool PinToScreenSettings::setTextSelectionOnRecognitionResults(const QString& mode) const {
     return cache().setValue(QStringLiteral("pin_to_screen/text_selection_on_recognition_results"),
                             mode);
+}
+
+bool PinToScreenSettings::rectangularTextSelectionWhenDisplayed() const {
+    return cache()
+        .value(QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"))
+        .toBool();
+}
+
+bool PinToScreenSettings::setRectangularTextSelectionWhenDisplayed(bool enabled) const {
+    return cache().setValue(
+        QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"), enabled);
+}
+
+bool PinToScreenSettings::rectangularTextSelectionPromptShown() const {
+    return cache()
+        .value(QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"))
+        .toBool();
+}
+
+bool PinToScreenSettings::markRectangularTextSelectionPromptShown() const {
+    return cache().setValue(QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"),
+                            true);
 }
 
 bool PinToScreenSettings::automaticTextRecognition() const {

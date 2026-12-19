@@ -1,3 +1,4 @@
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
 
 #include "globalshortcutbackend_p.h"
@@ -76,7 +77,8 @@ shortcuts::ShortcutBindingList canonicalBindings(const shortcuts::ShortcutBindin
         const auto canonical = shortcuts::canonicalBinding(binding);
         const bool duplicate =
             std::any_of(result.cbegin(), result.cend(), [&canonical](const auto& existing) {
-                return shortcuts::bindingsConflict(existing, canonical);
+                return shortcuts::bindingsConflict(existing, canonical,
+                                                   shortcuts::ShortcutPolicy::Native);
             });
         if (canonical.portableText.isEmpty() || duplicate) {
             continue;
@@ -90,7 +92,8 @@ shortcuts::ShortcutBindingList canonicalBindings(const shortcuts::ShortcutBindin
 }
 
 QString runtimeIdentityKey(const shortcuts::ShortcutBinding& binding) {
-    const shortcuts::ShortcutIdentity identity = shortcuts::effectiveIdentity(binding);
+    const shortcuts::ShortcutIdentity identity =
+        shortcuts::effectiveIdentity(binding, shortcuts::ShortcutPolicy::Native);
     const QString key = identity.physicalKey.has_value()
                             ? QStringLiteral("p:%1").arg(*identity.physicalKey)
                             : QStringLiteral("q:%1").arg(static_cast<int>(identity.key));
@@ -471,7 +474,8 @@ class GlobalShortcutManager::Impl {
             const auto& desired = m_shortcuts[actionIndex(action)];
             for (const auto& existing : state.bindings) {
                 if (!existing.registered ||
-                    !shortcuts::bindingsConflict(existing.binding, binding)) {
+                    !shortcuts::bindingsConflict(existing.binding, binding,
+                                                 shortcuts::ShortcutPolicy::Native)) {
                     continue;
                 }
                 if (desired.contains(existing.binding)) {
@@ -691,8 +695,9 @@ class GlobalShortcutManager::Impl {
                     if (std::any_of(winningBindings.cbegin(), winningBindings.cend(),
                                     [&bindingValue](const auto& existing) {
                                         return existing.registered &&
-                                               shortcuts::bindingsConflict(existing.binding,
-                                                                           bindingValue);
+                                               shortcuts::bindingsConflict(
+                                                   existing.binding, bindingValue,
+                                                   shortcuts::ShortcutPolicy::Native);
                                     })) {
                         binding.conflictingAction = winner;
                     }

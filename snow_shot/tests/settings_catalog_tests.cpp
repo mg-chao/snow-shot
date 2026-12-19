@@ -389,6 +389,26 @@ void screenshotInteractionCatalog() {
     editablePinCatalog();
     const auto& catalog = settings::builtInSettingsRegistry().catalog();
     require(catalog.validationErrors().isEmpty(), "screenshot interaction settings must validate");
+    const auto* picker =
+        catalog.item({QStringLiteral("screenshots"), QStringLiteral("interface-screenshot"),
+                      QStringLiteral("interface.screenshot.color-picker-display-mode")});
+    require(picker && picker->configurationKey ==
+                          QStringLiteral("screenshot_ui/color_picker_display_mode"),
+            "the screenshot picker must use its existing configuration key");
+    const auto& pickerModes = std::get<settings::SettingsSelectDefinition>(picker->payload).options;
+    require(pickerModes.size() == 4 &&
+                pickerModes[0].value == QStringLiteral("hide_outside_selection") &&
+                pickerModes[0].label.translated() ==
+                    QStringLiteral("Hide when outside selection") &&
+                pickerModes[1].value == QStringLiteral("follow_guide_visibility") &&
+                pickerModes[1].label.translated() == QStringLiteral("Follow guide visibility") &&
+                pickerModes[2].value == QStringLiteral("always_show") &&
+                pickerModes[2].label.translated() == QStringLiteral("Always show") &&
+                pickerModes[3].value == QStringLiteral("always_hide") &&
+                pickerModes[3].label.translated() == QStringLiteral("Always hide") &&
+                storage::ConfigurationSchema::defaultValue(picker->configurationKey) ==
+                    pickerModes.front().value.toString(),
+            "picker choices must keep the original default and put Follow guide visibility second");
     const auto* functionPage = catalog.page(QStringLiteral("screenshots"));
     const auto* page = catalog.page(QStringLiteral("mouse-operations"));
     require(page && page->sections.size() == 2 &&
@@ -2318,10 +2338,12 @@ void builtInCatalogIsCompleteAndValid() {
     require(pinPage != nullptr && pinPage->sections.size() == 5 &&
                 pinPage->sections.at(0).id == QStringLiteral("pin-to-screen-settings") &&
                 pinPage->sections.at(0).title.translated() == QStringLiteral("Interaction") &&
-                pinPage->sections.at(0).items.size() == 14 &&
-                pinPage->sections.at(0).items.at(4).id ==
-                    QStringLiteral("pin-to-screen.auto-resize-window") &&
+                pinPage->sections.at(0).items.size() == 15 &&
+                pinPage->sections.at(0).items.at(3).id ==
+                    QStringLiteral("pin-to-screen.rectangular-text-selection-when-displayed") &&
                 pinPage->sections.at(0).items.at(5).id ==
+                    QStringLiteral("pin-to-screen.auto-resize-window") &&
+                pinPage->sections.at(0).items.at(6).id ==
                     QStringLiteral("pin-to-screen.ignore-image-processing-on-export") &&
                 pinPage->sections.at(1).id == pinSection.id &&
                 pinSection.title.translated() == QStringLiteral("Window interface") &&

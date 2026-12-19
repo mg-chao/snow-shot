@@ -8,12 +8,14 @@
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include "close_release_native_test_support.h"
 #include "screenshot_guide_targets_test_support.h"
+#include "shortcut_layout_test_support.h"
 #include "snow_shot/presentation/screenshotcanvasrenderer.h"
 #include "snow_shot/presentation/crosshaircursor.h"
 #include "snow_shot/presentation/screenshotcursorimagesource.h"
 #include "snow_shot/presentation/directcapturehistory.h"
 #include "snow_shot/presentation/screenshothistoryservice.h"
 #include "snow_shot/presentation/screenshotinteractionstate.h"
+#include "snow_shot/presentation/screenshotpointerpolicy.h"
 #include "snow_shot/presentation/screenshotdisplaysession.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotguidelinerendering.h"
@@ -2099,74 +2101,80 @@ void screenshotUiPreferencesNormalizeAndApplyPickerVisibilityPolicies() {
     preferences.shortcutHintOpacity = -0.25;
     require(preferences.normalized().shortcutHintOpacity == 0.0,
             "shortcut hint opacity must normalize to its minimum");
-    require(screenshotColorPickerDisplayModeFromString(QStringLiteral("always_show")) ==
-                    ScreenshotColorPickerDisplayMode::AlwaysShow &&
-                screenshotColorPickerDisplayModeFromString(QStringLiteral("always_hide")) ==
-                    ScreenshotColorPickerDisplayMode::AlwaysHide &&
-                screenshotColorPickerDisplayModeFromString(QStringLiteral("unknown")) ==
-                    ScreenshotColorPickerDisplayMode::HideOutsideSelection,
-            "color picker display-mode strings must use the documented values and fallback");
-
-    ScreenshotColorPickerVisibilityState state;
-    state.manualSelecting = true;
-    state.hasSelection = true;
-    state.pointInsideSelection = false;
-    require(!screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::HideOutsideSelection,
-                                          state),
-            "hide-outside-selection mode must hide the picker outside the selection");
-    require(screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::AlwaysShow, state),
-            "always-show mode must keep the picker visible outside the selection");
-
-    state.manualSelecting = false;
-    state.intelligentSelecting = true;
     require(
-        screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::HideOutsideSelection, state),
-        "intelligent box selection must keep the magnifier visible outside the live box");
-    require(!screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::AlwaysHide, state),
-            "always-hide mode must keep the magnifier hidden during intelligent selection");
-    state.intelligentSelecting = false;
-    require(!screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::HideOutsideSelection,
-                                          state),
-            "confirmed selections must still hide the magnifier outside their bounds");
+        screenshotColorPickerDisplayModeFromString(QStringLiteral("always_show")) ==
+                ScreenshotColorPickerDisplayMode::AlwaysShow &&
+            screenshotColorPickerDisplayModeFromString(QStringLiteral("follow_guide_visibility")) ==
+                ScreenshotColorPickerDisplayMode::FollowGuideVisibility &&
+            screenshotColorPickerDisplayModeFromString(QStringLiteral("always_hide")) ==
+                ScreenshotColorPickerDisplayMode::AlwaysHide &&
+            screenshotColorPickerDisplayModeFromString(QStringLiteral("unknown")) ==
+                ScreenshotColorPickerDisplayMode::HideOutsideSelection,
+        "color picker display-mode strings must use the documented values and fallback");
 
-    state.dragging = true;
-    state.manualSelecting = true;
+    using Mode = ScreenshotColorPickerDisplayMode;
+    using Picker = ScreenshotColorPickerPolicy;
+    ScreenshotInteractionState interaction;
+    const auto policy = [&](Mode mode, bool guides = false) {
+        return screenshotPointerPolicy(
+                   interaction,
+                   {.displayMode = mode, .guidesRequested = guides, .hasSelection = true})
+            .picker;
+    };
+    require(policy(Mode::AlwaysShow, true) == Picker::Disabled,
+            "inactive sessions must never sample");
+    interaction.enterOverlayVisible(true);
+    require(policy(Mode::HideOutsideSelection) == Picker::Preview &&
+                policy(Mode::AlwaysHide) == Picker::SampleOnly,
+            "smart selection shows the preview outside the live box unless hidden");
+    interaction.confirmSelection();
+    require(policy(Mode::HideOutsideSelection) == Picker::PreviewInsideSelection &&
+                policy(Mode::AlwaysShow) == Picker::Preview &&
+                policy(Mode::AlwaysHide) == Picker::SampleOnly &&
+                policy(Mode::FollowGuideVisibility) == Picker::SampleOnly,
+            "Move must keep Copy available in all four display modes");
+    for (const auto mode : {Mode::HideOutsideSelection, Mode::FollowGuideVisibility,
+                            Mode::AlwaysShow, Mode::AlwaysHide}) {
+        require(policy(mode, true) ==
+                    (mode == Mode::AlwaysHide ? Picker::SampleOnly : Picker::Preview),
+                "guides override selection boundaries except for Always hide");
+    }
+    require(interaction.enterSelectionDrag(ScreenshotSelectionDragMode::Marquee) &&
+                policy(Mode::HideOutsideSelection) == Picker::Preview &&
+                policy(Mode::AlwaysHide) == Picker::SampleOnly &&
+                policy(Mode::FollowGuideVisibility) == Picker::SampleOnly,
+            "a marquee overrides only the selection boundary");
+    interaction.finishDrag();
     require(
-        screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::HideOutsideSelection, state),
-        "active selection drags must keep the picker visible outside the current selection");
-    state.hasSelection = false;
-    require(
-        screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::HideOutsideSelection, state),
-        "starting a marquee must keep the picker visible before a selection exists");
-    require(!screenshotColorPickerVisible(ScreenshotColorPickerDisplayMode::AlwaysHide, state),
-            "always-hide mode must override selection-drag picker visibility without changing "
-            "the underlying color-sampling feature");
-}
-
-void guideVisibilityResetsAtEachCaptureSession() {
-    ScreenshotUiPreferences preferences;
-    ScreenshotGuideVisibilityState visibility;
-    visibility.beginSession(preferences);
-    require(!visibility.visible(),
-            "new screenshot sessions must start with guides hidden by default");
-
-    visibility.toggle();
-    require(visibility.visible(), "a session shortcut must make both screenshot guides visible");
-    preferences.showGuidesByDefault = true;
-    require(visibility.visible(), "changing the default must not change the active session");
-
-    visibility.beginSession(preferences);
-    require(visibility.visible(), "the next session must use the updated visible default");
-    visibility.toggle();
-    require(!visibility.visible(), "the session shortcut must also hide visible guides");
-    visibility.beginSession(preferences);
-    require(visibility.visible(), "a later session must clear the previous session's toggle");
+        screenshotPointerPolicy(interaction, {.displayMode = Mode::HideOutsideSelection}).picker ==
+            Picker::Preview,
+        "a new marquee can preview before a selection exists");
+    interaction.setCanvasTool(ScreenshotActiveTool::Brush);
+    require(policy(Mode::AlwaysShow) == Picker::Disabled &&
+                policy(Mode::FollowGuideVisibility, true) == Picker::Preview &&
+                policy(Mode::AlwaysHide, true) == Picker::Disabled,
+            "annotation tools only sample for a visible guide-linked preview");
+    require(screenshotPointerPolicy(interaction, {.displayMode = Mode::AlwaysShow,
+                                                  .guidesRequested = true,
+                                                  .pickerSuppressed = true}) ==
+                ScreenshotPointerPolicy{true, Picker::Disabled},
+            "exclusive sampling and modal UI suppress only the screenshot picker");
+    interaction.setOcrTool();
+    require(screenshotPointerPolicy(interaction,
+                                    {.displayMode = Mode::AlwaysShow, .guidesRequested = true}) ==
+                ScreenshotPointerPolicy{},
+            "recognition suspends both guides and sampling");
+    interaction.enterScrollingCapture();
+    require(screenshotPointerPolicy(interaction,
+                                    {.displayMode = Mode::AlwaysShow, .guidesRequested = true}) ==
+                ScreenshotPointerPolicy{},
+            "scrolling suspends both guides and sampling");
 }
 
 void shortcutHintStagesUseTheExactRequiredLines() {
     const auto keyLine = [](const QString& label, const QStringList& keys) {
         return label + QStringLiteral(": ") +
-               snow_shot::shortcuts::formatShortcutListDisplayText(
+               snow_shot::presentation::formatShortcutListDisplayText(
                    snow_shot::shortcuts::bindingsFromPortableText(keys, true));
     };
     const QStringList cursorLines{
@@ -2177,7 +2185,7 @@ void shortcutHintStagesUseTheExactRequiredLines() {
                 {QStringLiteral("D"), QStringLiteral("Right")}),
     };
     const QStringList commonLines{
-        QStringLiteral("Copy color: C"),
+        keyLine(QStringLiteral("Copy color"), {QStringLiteral("C")}),
         keyLine(QStringLiteral("Toggle global/relative coordinates"), {QStringLiteral("Shift+P")}),
         keyLine(QStringLiteral("Toggle cursor visibility"), {QStringLiteral("`")}),
         QStringLiteral("Switch color format: %1")
@@ -2191,14 +2199,14 @@ void shortcutHintStagesUseTheExactRequiredLines() {
         keyLine(QStringLiteral("Move entire selection"), {QStringLiteral("Space")}),
         keyLine(QStringLiteral("Keep selection width and height consistent"),
                 {QStringLiteral("Shift")}),
-        QStringLiteral("Selection aspect ratio snap: Q"),
+        keyLine(QStringLiteral("Selection aspect ratio snap"), {QStringLiteral("Q")}),
     });
     selectionLines.append(commonLines);
     QStringList smartLines = cursorLines;
     smartLines.append({
         QStringLiteral("Switch element level: Mouse wheel"),
         keyLine(QStringLiteral("Select window/window sub-element"), {QStringLiteral("Tab")}),
-        QStringLiteral("Selection aspect ratio snap: Q"),
+        keyLine(QStringLiteral("Selection aspect ratio snap"), {QStringLiteral("Q")}),
     });
     smartLines.append(commonLines);
 
@@ -8296,7 +8304,8 @@ void regionEventsRemainOwnedByOverlay() {
     const auto nextDefault = settings.shortcuts(nextId);
     const auto previousDefault = settings.shortcuts(previousId);
     const auto display = [](const auto& bindings) {
-        return snow_shot::shortcuts::formatShortcutListDisplayText(bindings);
+        return snow_shot::shortcuts::formatShortcutListDisplayText(
+            bindings, snow_shot::shortcuts::ShortcutPolicy::Application);
     };
     const auto nextHint = [&display](const auto& bindings) {
         return QStringLiteral("%1 to switch region type").arg(display(bindings));
@@ -8354,6 +8363,10 @@ void regionEventsRemainOwnedByOverlay() {
             "keyboard-layout display refresh must rebuild the cached next cycling hint");
     qApp->removeTranslator(&translator);
     QCoreApplication::sendEvent(control, &language);
+    require(settings.setShortcuts(nextId, {snow_shot::shortcuts::unavailableForeignShortcut()}) &&
+                !settings.shortcuts(nextId).isEmpty() && hintLabel->isHidden() &&
+                hintLabel->text().isEmpty(),
+            "an unavailable saved shortcut must hide the entire cycling hint");
     require(settings.setShortcuts(nextId, {}) && hintLabel->isHidden() &&
                 hintLabel->text().isEmpty(),
             "disabling next cycling must hide its hint even when previous cycling is enabled");
@@ -9680,7 +9693,8 @@ void overlayRightClickClosesOnRelease(bool native = false) {
         manager.addScopeWindow(&overlay);
         WindowShortcutManager::Binding cancel;
         cancel.id = QStringLiteral("overlay.cancel.native-test");
-        cancel.keyCombinations = {QKeyCombination(Qt::NoModifier, Qt::Key_Escape)};
+        cancel.shortcuts = {
+            snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::NoModifier, Qt::Key_Escape))};
         cancel.activationTrigger = WindowShortcutManager::Binding::ActivationTrigger::Release;
         cancel.activate = [&](const auto&) {
             overlay.hide();
@@ -11416,12 +11430,13 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--guide-rendering-only"))) {
-        guideVisibilityResetsAtEachCaptureSession();
         runGuideRenderingTests();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--shortcut-hints-only"))) {
-        shortcutHintStagesUseTheExactRequiredLines();
+        snow_shot::shortcuts::ShortcutDisplayServiceTestAccess::switchLayouts(
+            Qt::Key_Q, QStringLiteral("A"),
+            [](const QString&) { shortcutHintStagesUseTheExactRequiredLines(); });
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--eraser-source-only"))) {
@@ -11643,7 +11658,6 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--screenshot-ui-preferences"))) {
         screenshotUiPreferencesNormalizeAndApplyPickerVisibilityPolicies();
-        guideVisibilityResetsAtEachCaptureSession();
         shortcutHintStagesUseTheExactRequiredLines();
         runGuideRenderingTests();
         return 0;
@@ -11792,7 +11806,6 @@ int main(int argc, char** argv) {
     overlayPresenterRespectsSelectionHandleVisibility();
     resettingDisplaySessionEditingStateResetsEveryCanvas();
     screenshotUiPreferencesNormalizeAndApplyPickerVisibilityPolicies();
-    guideVisibilityResetsAtEachCaptureSession();
     shortcutHintStagesUseTheExactRequiredLines();
     runGuideRenderingTests();
     return 0;

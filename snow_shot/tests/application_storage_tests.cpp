@@ -189,6 +189,7 @@ void sharedRecognitionShortcutSurvivesUpgrade() {
         {defaultOcr, QJsonArray{}, defaultOcr},
         {defaultOcr, QJsonArray{QStringLiteral("Escape"), QStringLiteral("F7")}, defaultOcr},
         {defaultOcr, QJsonArray{QStringLiteral("F7"), QStringLiteral("F8")}, custom},
+        {defaultOcr, QJsonArray{QString(QChar(0x00d6)), QStringLiteral("F8")}, custom},
     };
     for (const auto& test : cases) {
         auto document = storage::ConfigurationSchema::completeDefaultDocument();
@@ -979,6 +980,39 @@ void defaultsAndTypedRoundTrip() {
             reloaded.value(QStringLiteral("screenshot_ui/shortcut_hint_opacity")).toInt() == 42 &&
             reloaded.value(QStringLiteral("tray/icon")).toString() == QStringLiteral("snow-dark"),
         "typed values did not normalize and round-trip");
+}
+
+void colorPickerDisplayModesRoundTrip() {
+    QTemporaryDir temporary;
+    require(temporary.isValid(), "picker settings require isolated storage");
+    const QString key = QStringLiteral("screenshot_ui/color_picker_display_mode");
+    const QString group = QStringLiteral("screenshot_ui");
+    const QString field = QStringLiteral("color_picker_display_mode");
+    require(storage::ConfigurationSchema::defaultValue(key) ==
+                QStringLiteral("hide_outside_selection"),
+            "fresh profiles must retain the original selection-based default");
+    for (const auto& mode :
+         {QStringLiteral("hide_outside_selection"), QStringLiteral("always_show"),
+          QStringLiteral("always_hide"), QStringLiteral("follow_guide_visibility")}) {
+        const auto path = temporary.filePath(mode + QStringLiteral(".json"));
+        auto root = storage::ConfigurationSchema::completeDefaultDocument();
+        auto ui = root.value(group).toObject();
+        ui.insert(field, mode);
+        root.insert(group, ui);
+        writeBytes(path, QJsonDocument(root).toJson());
+        storage::ConfigurationStore store(path, true, true, 60000);
+        require(store.value(key) == mode && !store.isDirty(),
+                "loading a valid picker choice must preserve it without rewriting the profile");
+        const auto archive = path + QStringLiteral(".zip");
+        require(storage::ConfigurationArchive::write(archive, {{key, mode}},
+                                                     storage::ConfigurationSchema::currentVersion())
+                    .isEmpty(),
+                "write a picker configuration archive");
+        const auto imported = storage::ConfigurationArchive::read(archive);
+        require(imported.isValid() && imported.values.value(key) == mode &&
+                    imported.explicitlyImported.contains(key),
+                "archives must preserve each picker choice");
+    }
 }
 
 void selectionTransitionAnimationMigratesAndPersists() {
@@ -2565,6 +2599,92 @@ void shortcutSchemaMigrationAndPhysicalMetadataRoundTrip() {
     storage::ConfigurationStore reloaded(config, true, true, 60000);
     require(reloaded.value(QStringLiteral("screenshot_shortcuts/copy_color")).toArray() == repaired,
             "structured shortcut bindings must round-trip without losing physical metadata");
+}
+
+void unmappableLocalShortcutsRecoverAvailableDefaults() {
+    QTemporaryDir temporary;
+    require(temporary.isValid(), "physical shortcut migration needs isolated storage");
+    const auto path = temporary.filePath(QStringLiteral("positions.json"));
+    const auto move = QStringLiteral("screenshot_shortcuts/move_tool");
+    const auto save = QStringLiteral("screenshot_shortcuts/quick_save");
+    const auto empty = QStringLiteral("drawing_shortcuts/angle");
+    const auto custom = QStringLiteral("screenshot_shortcuts/move_cursor_left");
+    const auto unmappable = QString(QChar(0x00d6));
+    shortcuts::ShortcutBinding recorded{unmappable};
+#ifdef Q_OS_WIN
+    recorded.physicalKeys.insert(shortcuts::ShortcutPlatform::Windows, 0x27);
+#else
+    recorded.physicalKeys.insert(shortcuts::ShortcutPlatform::MacOS, 41);
+#endif
+    const auto recordedList = shortcuts::shortcutBindingsToJson({recorded});
+    const QJsonArray expected{shortcutObject(QStringLiteral("Alt+F6")),
+                              shortcutObject(QStringLiteral("Ctrl+E"))};
+    {
+        storage::ConfigurationStore store(path, true, true, 60000);
+        const auto initial = store.snapshot();
+        const auto revision = store.revision();
+        const QJsonArray invalid{shortcutObject(unmappable)};
+        const QJsonArray mixed{QStringLiteral("Alt+F6"), unmappable};
+        require(!storage::localShortcutChangesValid(initial, {{move, invalid}}) &&
+                    !store.setValue(move, invalid) &&
+                    !store.setValues({{move, mixed}, {save, QJsonArray{QStringLiteral("M")}}}) &&
+                    store.snapshot() == initial && store.revision() == revision,
+                "a new unmappable shortcut must reject the entire write before publishing it");
+        require(store.setValue(move, recordedList) && store.value(move) == recordedList &&
+                    store.setValue(QStringLiteral("global_shortcuts/screenshot"), invalid),
+                "recorded positions and native hotkeys must not require a portable position");
+        const auto archive = temporary.filePath(QStringLiteral("positions.zip"));
+        const QMap<QString, QJsonValue> legacy{{move, mixed},
+                                               {save, QJsonArray{QStringLiteral("M")}},
+                                               {custom, recordedList},
+                                               {empty, QJsonArray{unmappable}}};
+        require(storage::ConfigurationArchive::write(archive, legacy,
+                                                     storage::ConfigurationSchema::currentVersion())
+                    .isEmpty(),
+                "create an archive containing legacy shortcut names");
+        const auto imported = storage::ConfigurationArchive::read(archive);
+        require(imported.isValid() &&
+                    store.applySnapshot(imported.values, imported.schemaVersion,
+                                        &imported.explicitlyImported) &&
+                    store.value(move) == expected && store.value(custom) == recordedList &&
+                    store.value(empty).toArray().isEmpty() &&
+                    store.value(save) == QJsonArray{shortcutObject(QStringLiteral("M"))} &&
+                    store.flushNow().success,
+                "unmappable keys must yield to free defaults without overwriting valid positions");
+    }
+    storage::ConfigurationStore reloaded(path, true, true, 60000);
+    require(reloaded.value(move) == expected && reloaded.value(custom) == recordedList &&
+                !reloaded.isDirty(),
+            "physical shortcut recovery must be stable across reloads");
+}
+
+void foreignPhysicalShortcutsSurviveWriteImportAndReload() {
+    QTemporaryDir temporary;
+    require(temporary.isValid(), "shortcut persistence needs isolated storage");
+    const auto path = temporary.filePath(QStringLiteral("foreign.json"));
+    const auto action = QStringLiteral("screenshot_shortcuts/move_tool");
+    shortcuts::ShortcutBinding recorded{QString(QChar(0x00d6))};
+    shortcuts::ShortcutBinding unavailable{QStringLiteral("W")};
+#ifdef Q_OS_WIN
+    recorded.physicalKeys.insert(shortcuts::ShortcutPlatform::MacOS, 41);
+    unavailable.physicalKeys.insert(shortcuts::ShortcutPlatform::MacOS, 127);
+#else
+    recorded.physicalKeys.insert(shortcuts::ShortcutPlatform::Windows, 0x27);
+    unavailable.physicalKeys.insert(shortcuts::ShortcutPlatform::Windows, 0x76);
+#endif
+    const auto saved = shortcuts::shortcutBindingsToJson({recorded, unavailable});
+    {
+        storage::ConfigurationStore store(path, true, true, 60000);
+        require(storage::localShortcutChangesValid(store.snapshot(), {{action, saved}}) &&
+                    store.setValue(action, saved) && store.value(action) == saved &&
+                    store.flushNow().success,
+                "a valid foreign position must survive an explicit write");
+    }
+    storage::ConfigurationStore reloaded(path, true, true, 60000);
+    require(reloaded.value(action) == saved && !reloaded.isDirty(),
+            "loading another platform's binding must not rewrite it as a default");
+    require(reloaded.applySnapshot({{action, saved}}) && reloaded.value(action) == saved,
+            "import must preserve the original legend and foreign position");
 }
 
 void applicationEnterBindingsMigrateAndPersist() {
@@ -5195,6 +5315,10 @@ int main(int argc, char** argv) {
         distributionStoragePaths();
         return 0;
     }
+    if (application.arguments().contains(QStringLiteral("--color-picker-display-mode-only"))) {
+        colorPickerDisplayModesRoundTrip();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--selection-transition-animation-only"))) {
         defaultsAndTypedRoundTrip();
         selectionTransitionAnimationMigratesAndPersists();
@@ -5274,6 +5398,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--local-shortcut-migration-only"))) {
+        unmappableLocalShortcutsRecoverAvailableDefaults();
+        foreignPhysicalShortcutsSurviveWriteImportAndReload();
         applicationEnterBindingsMigrateAndPersist();
         sharedRecognitionShortcutSurvivesUpgrade();
         shadowedOcrCopyShortcutIsRemovedOnLoad();
@@ -5334,6 +5460,7 @@ int main(int argc, char** argv) {
     legacyUpdateSettingsMigrateOnce();
     markerResolutionAndStatus();
     defaultsAndTypedRoundTrip();
+    colorPickerDisplayModesRoundTrip();
     selectionTransitionAnimationMigratesAndPersists();
     autoSaveAfterExecutionSettingsMigrateAndPersist();
     selectionAspectRatioSettingsValidateAndPreserveLegacyLock();

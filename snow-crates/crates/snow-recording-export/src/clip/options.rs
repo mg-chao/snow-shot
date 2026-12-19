@@ -2,7 +2,7 @@ use super::ClipSource;
 use crate::codec::VideoEncoderPurpose;
 use crate::error::{RecordingExportError, Result};
 use crate::presets::{AppliedPreset, PresetRequest};
-use crate::{ExportFormat, StreamingAudioConfig, StreamingEncoderConfig};
+use crate::{ExportExecutionMode, ExportFormat, StreamingAudioConfig, StreamingEncoderConfig};
 use snow_recording_model::{
     AudioSampleTiming, KeyboardOverlayFont, PlaybackOverlay, PlaybackSpeed, RetimedFrameTiming,
     TrimRange, VideoCodec, VideoEncodeConfig, VideoEncodingSpeed,
@@ -62,7 +62,7 @@ pub struct ClipExportTarget {
     pub fps: u32,
     pub codec: VideoCodec,
     pub video: VideoEncodeConfig,
-    pub hardware: bool,
+    pub execution_mode: ExportExecutionMode,
     pub loop_images: bool,
     pub audio_bitrate_kbps: u16,
 }
@@ -113,7 +113,7 @@ impl ClipExportTarget {
         };
         config.video = self.video;
         config.codec = self.codec;
-        config.execution_mode = self.format.encoder_mode(self.hardware);
+        config.execution_mode = self.execution_mode;
         config.loop_animated_images = self.loop_images;
         if self.format.is_animated_image() {
             config.audio.clear();
@@ -165,13 +165,29 @@ pub struct ClipExportPlan {
 /// Encoding information for a published clip. It travels with the file if the editor copies it.
 pub struct ClipExportArtifact {
     pub(super) plan: ClipExportPlan,
-    pub(super) applied_preset: Option<AppliedPreset>,
+    pub(super) video: Option<EncodedVideo>,
+}
+
+pub(super) struct EncodedVideo {
+    pub name: String,
+    pub hardware: bool,
+    pub applied_preset: Option<AppliedPreset>,
 }
 
 impl ClipExportArtifact {
+    /// The encoder and hardware mode actually used, even if preset readback was unavailable.
+    pub fn opened_video_encoder(&self) -> Option<(&str, bool)> {
+        self.video
+            .as_ref()
+            .map(|video| (video.name.as_str(), video.hardware))
+    }
+
     pub fn matches(&self, request: &ClipExportPlan) -> bool {
-        self.plan
-            .matches_output(request, self.applied_preset.as_ref())
+        let preset = self
+            .video
+            .as_ref()
+            .and_then(|video| video.applied_preset.as_ref());
+        self.plan.matches_output(request, preset)
     }
 }
 

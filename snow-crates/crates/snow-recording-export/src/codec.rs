@@ -25,18 +25,11 @@ pub(crate) fn choose_video_pixel_format(
 ) -> ffmpeg::format::Pixel {
     let preferred = match format {
         ExportFormat::M4a => return ffmpeg::format::Pixel::None,
-        // Standalone FFmpeg GIF encoding accepts palette indices; the streaming
-        // backend instead encodes RGB24 directly without an FFmpeg codec.
-        ExportFormat::Gif => return ffmpeg::format::Pixel::PAL8,
-        // Alpha preserves source transparency and lets APNG encode unchanged pixels
-        // within a frame's update rectangle as transparent.
-        ExportFormat::Apng => [
-            ffmpeg::format::Pixel::RGBA,
-            ffmpeg::format::Pixel::RGB24,
-            ffmpeg::format::Pixel::BGRA,
-        ]
-        .as_slice(),
+        ExportFormat::Gif | ExportFormat::Apng => unreachable!("direct image packets"),
+        // libwebp_anim compares packed ARGB canvases internally. Give it BGRA
+        // on little-endian hosts to avoid a lossy round trip through 4:2:0.
         ExportFormat::Webp => [
+            ffmpeg::format::Pixel::BGRA,
             ffmpeg::format::Pixel::YUVA420P,
             ffmpeg::format::Pixel::YUV420P,
             ffmpeg::format::Pixel::RGBA,
@@ -77,8 +70,7 @@ pub(crate) fn choose_video_pixel_format(
 
     source_hint.unwrap_or(match format {
         ExportFormat::M4a => ffmpeg::format::Pixel::None,
-        ExportFormat::Gif => ffmpeg::format::Pixel::PAL8,
-        ExportFormat::Apng => ffmpeg::format::Pixel::RGBA,
+        ExportFormat::Gif | ExportFormat::Apng => unreachable!("direct image packets"),
         ExportFormat::Webp => ffmpeg::format::Pixel::YUVA420P,
         ExportFormat::Mp4 => ffmpeg::format::Pixel::YUV420P,
     })
@@ -234,13 +226,8 @@ pub(crate) fn video_encoder_candidates(
                 candidates.extend(names.into_iter().filter_map(ffmpeg::encoder::find_by_name));
             }
         }
-        ExportFormat::Apng | ExportFormat::Webp if native.is_none() => {
-            let name = if format == ExportFormat::Apng {
-                "apng"
-            } else {
-                "libwebp_anim"
-            };
-            candidates.extend(ffmpeg::encoder::find_by_name(name));
+        ExportFormat::Webp if native.is_none() => {
+            candidates.extend(ffmpeg::encoder::find_by_name("libwebp_anim"));
         }
         _ => {}
     }

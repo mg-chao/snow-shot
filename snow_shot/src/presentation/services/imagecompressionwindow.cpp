@@ -199,10 +199,7 @@ class ImageCompressionWindow final : public ImageExportEditor {
         connect(m_choose, &AdButton::clicked, this, [this] { chooseFile(false); });
         WindowShortcutManager::Binding pasteBinding;
         pasteBinding.id = QStringLiteral("imageCompressionPaste");
-        for (const auto& sequence : QKeySequence::keyBindings(QKeySequence::Paste)) {
-            if (sequence.count() == 1)
-                pasteBinding.keyCombinations.append(sequence[0]);
-        }
+        pasteBinding.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Paste);
         pasteBinding.priority = WindowShortcutManager::StandardPriority::WindowCommand;
         pasteBinding.canActivate = [this](const auto& context) {
             const auto* receiver = qobject_cast<QWidget*>(context.receiver);

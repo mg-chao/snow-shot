@@ -356,8 +356,8 @@ ConfigurationArchiveReadResult ConfigurationArchive::read(const QString& archive
             !ConfigurationSchema::contains(it.key())) {
             continue;
         }
-        const ConfigurationNormalization normalized =
-            ConfigurationSchema::normalize(it.key(), it.value());
+        const auto normalized = ConfigurationSchema::normalize(
+            it.key(), it.value(), ConfigurationSchema::UnmappedShortcuts::PreserveForMigration);
         if (normalized.valid) {
             result.values.insert(it.key(), normalized.value);
             const auto raw = configuration.value(it.key());

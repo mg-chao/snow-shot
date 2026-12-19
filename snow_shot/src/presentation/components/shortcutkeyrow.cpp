@@ -2,6 +2,7 @@
 #include "snow_shot/presentation/components/formfields.h"
 #include "widgets/detail/pointer_region.h"
 #include "snow_shot/presentation/shortcutdisplaytext.h"
+#include "snow_shot/presentation/wheeladjustmentcursor.h"
 
 #include "snow_shot/shortcuts/shortcutrecorder.h"
 #include "snow_shot/presentation/components/infotooltipicon.h"
@@ -692,8 +693,10 @@ class ShortcutKeyConfigContent final : public QWidget {
                                   m_pendingShortcut, shortcutPolicy(m_validationScope)));
                 }
             } else {
-                keyButton->setText(snow_shot::shortcuts::formatShortcutDisplayText(
-                    keyConfig.binding, shortcutPolicy(m_validationScope)));
+                using Display = snow_shot::shortcuts::ShortcutDisplayService;
+                keyButton->setText(Display::instance().text(keyConfig.binding,
+                                                            shortcutPolicy(m_validationScope),
+                                                            Display::Purpose::Settings));
             }
 
             connect(keyButton, &QAbstractButton::clicked, this,
@@ -829,10 +832,11 @@ class ShortcutKeyConfigContent final : public QWidget {
         const bool allowModifierOnlyShift =
             m_validationScope == ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut ||
             m_validationScope == ShortcutKeyRowConfig::ValidationScope::RecordingShortcut;
-        const snow_shot::shortcuts::ShortcutBinding shortcut =
-            snow_shot::shortcuts::bindingFromKeyEvent(event, allowModifierOnlyShift,
-                                                      m_allowModifierOnlyAlt,
-                                                      shortcutPolicy(m_validationScope));
+        const auto shortcut =
+            shortcutPolicy(m_validationScope) == snow_shot::shortcuts::ShortcutPolicy::Native
+                ? snow_shot::shortcuts::recordNativeShortcut(event)
+                : snow_shot::shortcuts::recordApplicationShortcut(event, allowModifierOnlyShift,
+                                                                  m_allowModifierOnlyAlt);
         validateRecordedShortcut(shortcut);
         ensureKeyboardGrabbed();
     }
@@ -1045,7 +1049,7 @@ ShortcutKeyRow::ShortcutKeyRow(
                                                   : QStringLiteral("shortcutTitleLabel"));
     m_titleLabel->setAttribute(Qt::WA_TransparentForMouseEvents, !m_adjustableDelay);
     if (m_adjustableDelay) {
-        m_titleLabel->setCursor(Qt::SplitVCursor);
+        snow_shot::presentation::installWheelAdjustmentCursor(m_titleLabel);
         m_titleLabel->installEventFilter(this);
         m_delayUnderline = new QWidget(m_titleLabel);
         m_delayUnderline->setObjectName(QStringLiteral("delaySecondsHoverUnderline"));
@@ -1134,7 +1138,7 @@ bool ShortcutKeyRow::event(QEvent* event) {
 bool ShortcutKeyRow::eventFilter(QObject* watched, QEvent* event) {
     if (watched == m_titleLabel && m_adjustableDelay) {
         const QEvent::Type type = event->type();
-        if (type == QEvent::Wheel && adjustDelayFromWheel(event)) {
+        if (type == QEvent::Wheel && m_titleLabel->isEnabled() && adjustDelayFromWheel(event)) {
             return true;
         }
         adqt::widgets::detail::resetWidgetHoverOnLifecycle(m_titleLabel, event);
@@ -1351,8 +1355,10 @@ void ShortcutKeyRow::openShortcutConfigDialog() {
 }
 
 void ShortcutKeyRow::syncRegistrationStatus() {
-    const QString shortcutText = snow_shot::shortcuts::formatShortcutListDisplayText(
-        m_registrationState.shortcuts, shortcutPolicy(m_validationScope));
+    using Display = snow_shot::shortcuts::ShortcutDisplayService;
+    const QString shortcutText =
+        Display::instance().text(m_registrationState.shortcuts, shortcutPolicy(m_validationScope),
+                                 Display::Purpose::Settings);
     const auto status =
         m_showRegistrationStatus
             ? m_registrationState.status

@@ -9,7 +9,7 @@
 #include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
-#include "snow_shot/shortcuts/shortcutdisplayservice.h"
+#include "snow_shot/presentation/shortcutdisplaytext.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_draw_qt/snow_canvas_runtime.h"
 #include "../src/presentation/recording/screenrecordingselection.h"
@@ -546,7 +546,7 @@ void recordingControlShortcutsFollowButtonsAndSettings() {
         return static_cast<adqt::widgets::AdButton*>(nullptr);
     };
     auto* exportButton = findButton(QStringLiteral("Stop recording"));
-    const QString originalExportDisplay = snow_shot::shortcuts::formatShortcutDisplayText(
+    const QString originalExportDisplay = snow_shot::presentation::formatShortcutDisplayText(
         snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Ctrl+E")));
     require(exportButton != nullptr && exportButton->toolTip().contains(originalExportDisplay),
             "export tooltip must show its configured shortcut");

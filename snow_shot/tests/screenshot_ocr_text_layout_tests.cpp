@@ -88,7 +88,7 @@ void smartMergeReflowsMoreRowsAtTheAverageInkHeight() {
         require(layout.cursorPositionAt(last.rect.center()) >= last.range.start,
                 "clicking visible ink in the last row finds its text");
     }
-    line.translationStreaming = true;
+    line.textState = ScreenshotOcrTextState::StreamingTranslation;
     require(configureScreenshotOcrTextLayout(layout, line, {}, font, Qt::black, {}, &transform) &&
                 paint(layout, transform) == preview,
             "equal Smart Merge preview and final text paint identically");
@@ -212,8 +212,9 @@ void smartMergeMatchesPaintedSourceTypeAcrossScripts() {
                 std::abs(size - fittingSize) < 0.01,
             "a shorter translation starts on the same row and leaves empty space below");
     line.text = QStringLiteral("使用 8K 图像时，选择“压缩”即可。应用此设置后，仍可调整输出质量。");
-    for (const bool streaming : {false, true}) {
-        line.translationStreaming = streaming;
+    for (const auto state :
+         {ScreenshotOcrTextState::Translated, ScreenshotOcrTextState::StreamingTranslation}) {
+        line.textState = state;
         for (const qreal zoom : {1.0, 2.0}) {
             const auto output = QTransform::fromScale(zoom, zoom);
             require(
@@ -228,7 +229,7 @@ void smartMergeMatchesPaintedSourceTypeAcrossScripts() {
                     "mixed-script text wraps within the original paragraph");
         }
     }
-    line.translationStreaming = false;
+    line.textState = ScreenshotOcrTextState::Translated;
     line.text = (mixed + u'\n').repeated(7) + mixed;
     const auto overflow = render();
     require(overflow.size() == 8 && size < fittingSize && overflow.front().top() >= 17 &&
@@ -543,8 +544,9 @@ void originalBoxAllowsTheBaselineToMoveBeforeShrinking() {
     QTransform transform;
     qreal size = 0;
     const qreal sourceSize = line.fontSizeCapRatio.value_or(0) * 32;
-    for (const bool streaming : {false, true}) {
-        line.translationStreaming = streaming;
+    for (const auto state :
+         {ScreenshotOcrTextState::Translated, ScreenshotOcrTextState::StreamingTranslation}) {
+        line.textState = state;
         require(configureScreenshotOcrTextLayout(layout, line, {}, font, Qt::black, {}, &transform,
                                                  &size) &&
                     sourceSize > 0 && std::abs(size - sourceSize) < 0.01,
@@ -572,8 +574,9 @@ void longSingleLineTranslationWrapsAtEveryZoom() {
     line.text = QStringLiteral("Long translation ").repeated(6).trimmed();
     const auto length = static_cast<int>(line.text.size());
     ScreenshotOcrTextLayout layout;
-    for (const bool streaming : {false, true}) {
-        line.translationStreaming = streaming;
+    for (const auto state :
+         {ScreenshotOcrTextState::Translated, ScreenshotOcrTextState::StreamingTranslation}) {
+        line.textState = state;
         for (const qreal zoom : {0.5, 1.0, 2.0}) {
             QTransform transform;
             qreal size = 0;
@@ -610,8 +613,9 @@ void originalBoxUsesAvailableHeightBeforeShrinking(QFont font) {
     ScreenshotOcrTextLayout layout;
     QTransform transform;
     qreal size = 0;
-    for (const bool streaming : {true, false}) {
-        line.translationStreaming = streaming;
+    for (const auto state :
+         {ScreenshotOcrTextState::StreamingTranslation, ScreenshotOcrTextState::Translated}) {
+        line.textState = state;
         require(configureScreenshotOcrTextLayout(layout, line, {}, font, Qt::black, {}, &transform,
                                                  &size) &&
                     std::abs(size - line.fontSizeCapRatio.value_or(0) * height) < 0.01 &&
@@ -678,8 +682,9 @@ void originalVerticalBoxUsesAvailableWidthBeforeShrinking() {
     ScreenshotOcrTextLayout layout;
     QTransform transform;
     qreal size = 0;
-    for (const bool streaming : {true, false}) {
-        line.translationStreaming = streaming;
+    for (const auto state :
+         {ScreenshotOcrTextState::StreamingTranslation, ScreenshotOcrTextState::Translated}) {
+        line.textState = state;
         require(configureScreenshotOcrTextLayout(layout, line, {}, font, Qt::black, {}, &transform,
                                                  &size) &&
                     std::abs(size - *line.fontSizeCapRatio * 100) < 0.01,

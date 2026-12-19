@@ -1,5 +1,5 @@
 #pragma once
-#include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/components/pointerhoverevents.h"
 
 #include "theme/theme_manager.h"
@@ -184,11 +184,9 @@ class ActionPopupMenu final : public QObject {
             dismissMenu();
         if (event->type() == QEvent::KeyPress) {
             const auto* key = static_cast<QKeyEvent*>(event);
-            if (buttonEvent && (snow_shot::shortcuts::commandKey(*key) == Qt::Key_Return ||
-                                snow_shot::shortcuts::commandKey(*key) == Qt::Key_Enter ||
-                                snow_shot::shortcuts::commandKey(*key) == Qt::Key_Space ||
-                                snow_shot::shortcuts::commandKey(*key) == Qt::Key_Up ||
-                                snow_shot::shortcuts::commandKey(*key) == Qt::Key_Down)) {
+            const auto command = snow_shot::shortcuts::commandKey(*key);
+            if (buttonEvent && (command == Qt::Key_Return || command == Qt::Key_Space ||
+                                command == Qt::Key_Up || command == Qt::Key_Down)) {
                 open(true);
                 return true;
             }
@@ -196,7 +194,7 @@ class ActionPopupMenu final : public QObject {
                 m_keyboard = true;
                 m_closeTimer.stop();
             }
-            if (watched == m_menu && snow_shot::shortcuts::commandKey(*key) == Qt::Key_Escape) {
+            if (watched == m_menu && command == Qt::Key_Escape) {
                 dismissMenu();
                 m_trigger->setFocus(Qt::PopupFocusReason);
                 return true;

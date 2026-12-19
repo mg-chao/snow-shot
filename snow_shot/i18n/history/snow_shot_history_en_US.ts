@@ -784,6 +784,10 @@
             <translation>Green</translation>
         </message>
         <message>
+            <source>Grid</source>
+            <translation>Grid</translation>
+        </message>
+        <message>
             <source>Horizontal</source>
             <translation>Horizontal</translation>
         </message>
@@ -828,6 +832,18 @@
             <translation>Layout direction</translation>
         </message>
         <message>
+            <source>Layout style</source>
+            <translation>Layout style</translation>
+        </message>
+        <message>
+            <source>Layout type</source>
+            <translation>Layout type</translation>
+        </message>
+        <message>
+            <source>Masonry</source>
+            <translation>Masonry</translation>
+        </message>
+        <message>
             <source>Original size</source>
             <translation>Original size</translation>
         </message>
@@ -856,6 +872,10 @@
             <translation>Percentage</translation>
         </message>
         <message>
+            <source>Percentage of the column width</source>
+            <translation>Percentage of the column width</translation>
+        </message>
+        <message>
             <source>Percentage of the first image’s original height after rotation</source>
             <translation>Percentage of the first image’s original height after rotation</translation>
         </message>
@@ -864,8 +884,8 @@
             <translation>Percentage of the greatest original image height after rotation</translation>
         </message>
         <message>
-            <source>Percentage of the grid cell width</source>
-            <translation>Percentage of the grid cell width</translation>
+            <source>Percentage of the row height</source>
+            <translation>Percentage of the row height</translation>
         </message>
         <message>
             <source>Percentage of the tallest image after sizing</source>
@@ -2180,6 +2200,10 @@ Files:
             <translation>Destroy this pinned window? This action cannot be undone</translation>
         </message>
         <message>
+            <source>Disable dragging to select text in a rectangle</source>
+            <translation>Disable dragging to select text in a rectangle</translation>
+        </message>
+        <message>
             <source>Disable hide at top</source>
             <translation>Disable hide at top</translation>
         </message>
@@ -2188,8 +2212,20 @@ Files:
             <translation>Disable lock mode</translation>
         </message>
         <message>
+            <source>Disable rectangular text selection</source>
+            <translation>Disable rectangular text selection</translation>
+        </message>
+        <message>
             <source>Disable thumbnail mode</source>
             <translation>Disable thumbnail mode</translation>
+        </message>
+        <message>
+            <source>Drag to move the window</source>
+            <translation>Drag to move the window</translation>
+        </message>
+        <message>
+            <source>Drag to select text in a rectangle</source>
+            <translation>Drag to select text in a rectangle</translation>
         </message>
         <message>
             <source>Enable annotation mode</source>
@@ -2262,6 +2298,10 @@ Files:
         <message>
             <source>Increase speed</source>
             <translation>Increase speed</translation>
+        </message>
+        <message>
+            <source>Keep rectangular text selection</source>
+            <translation>Keep rectangular text selection</translation>
         </message>
         <message>
             <source>Keep transparent</source>
@@ -2505,6 +2545,22 @@ Files:
         <message>
             <source>Window management</source>
             <translation>Window management</translation>
+        </message>
+        <message>
+            <source>You can use %1 to force the window to move</source>
+            <translation>You can use %1 to force the window to move</translation>
+        </message>
+        <message>
+            <source>“Show text” is active. Turn off rectangular text selection to use your configured mouse actions in blank areas?</source>
+            <translation>“Show text” is active. Turn off rectangular text selection to use your configured mouse actions in blank areas?</translation>
+        </message>
+        <message>
+            <source>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. Would you prefer to move the window by dragging from a blank area instead?</source>
+            <translation>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. Would you prefer to move the window by dragging from a blank area instead?</translation>
+        </message>
+        <message>
+            <source>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. You can use %1 to force the window to move. Would you prefer to move the window by dragging from a blank area instead?</source>
+            <translation>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. You can use %1 to force the window to move. Would you prefer to move the window by dragging from a blank area instead?</translation>
         </message>
     </context>
     <context>

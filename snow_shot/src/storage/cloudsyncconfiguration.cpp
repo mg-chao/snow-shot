@@ -22,7 +22,7 @@
 namespace snow_shot::storage {
 namespace {
 
-static_assert(std::size(detail::kCloudSettingKeys) == 327);
+static_assert(std::size(detail::kCloudSettingKeys) == 329);
 
 const auto kTranslationModelKey = QStringLiteral("screenshot_translation/model");
 const auto kInterfaceLanguageKey = QStringLiteral("interface/language");
@@ -290,7 +290,8 @@ bool cloudSettingShortcutChangesValid(const QMap<QString, QJsonValue>& current,
             for (const auto& binding : bindings) {
                 if (std::any_of(otherBindings.cbegin(), otherBindings.cend(),
                                 [&binding](const auto& other) {
-                                    return shortcuts::bindingsConflict(binding, other);
+                                    return shortcuts::bindingsConflict(
+                                        binding, other, shortcuts::ShortcutPolicy::Native);
                                 }))
                     return false;
             }

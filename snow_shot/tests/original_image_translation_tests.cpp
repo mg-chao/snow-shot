@@ -360,7 +360,7 @@ struct SessionProbe {
                 recognitionWindow->updateOcrTexts(updates);
             } else {
                 for (const auto& update : updates)
-                    displayed->setLineText(update.index, update.text, update.streaming);
+                    displayed->setLineText(update.index, update.text, update.state);
             }
         };
         actions.showStatus = [this](const QString& text, bool error) {
@@ -899,7 +899,7 @@ void fontChangesRefitStreamingAndCompletedTranslations() {
     const auto newSize = renderedFontSize(session.source->lines.first());
     const auto& live = session.displayed->lines.first();
     require(newSize > oldSize * 1.2 && std::abs(renderedFontSize(live) - newSize) < 0.01 &&
-                live.translationStreaming && frozen &&
+                live.translationStreaming() && frozen &&
                 frozen->lines.first().fontSizeCapRatio != live.fontSizeCapRatio,
             "a font change must remeasure the live OCR source while preserving a frozen snapshot");
     server.finish(0);
@@ -937,9 +937,9 @@ void streamsIndividualBoxesAndKeepsOriginals() {
                 session.displayed->lines[1].text == QStringLiteral("source 1") &&
                 session.displayed->lines[5].text == QStringLiteral("source 5"),
             "streaming boxes should retain independent display content");
-    require(session.displayed->lines[0].translationStreaming &&
-                session.displayed->lines[2].translationStreaming &&
-                !session.displayed->lines[1].translationStreaming,
+    require(session.displayed->lines[0].translationStreaming() &&
+                session.displayed->lines[2].translationStreaming() &&
+                !session.displayed->lines[1].translationStreaming(),
             "only blocks that received a delta use the streaming layout");
     const auto snapshot = session.controller->recognitionResultsSnapshot();
     require(snapshot.text.has_value() &&
@@ -952,7 +952,7 @@ void streamsIndividualBoxesAndKeepsOriginals() {
                 snapshot.translatedText->lines[1].text == QStringLiteral("source 1"),
             "a pin snapshot must freeze partial translation and untouched source boxes");
     for (int index = 0; index < 6; ++index) {
-        require(!snapshot.translatedText->lines[index].translationStreaming &&
+        require(!snapshot.translatedText->lines[index].translationStreaming() &&
                     snapshot.translatedText->lines[index].fontSizeCapRatio ==
                         session.displayed->lines[index].fontSizeCapRatio,
                 "partial translation snapshots retain every source font cap");
@@ -987,9 +987,9 @@ void streamsIndividualBoxesAndKeepsOriginals() {
     server.finish(2);
     waitUntil([&] { return session.displayed->lines[2].text == QStringLiteral("third box"); },
               "the streamed delta reaches the selected translated box");
-    waitUntil([&] { return !session.displayed->lines[2].translationStreaming; },
+    waitUntil([&] { return !session.displayed->lines[2].translationStreaming(); },
               "a finished block returns to final layout while its neighbor is still streaming");
-    require(session.displayed->lines[0].translationStreaming &&
+    require(session.displayed->lines[0].translationStreaming() &&
                 snapshot.translatedText->lines[2].text == QStringLiteral("third"),
             "later translation deltas must not modify a previously captured pin snapshot");
     require(session.displayed->selectedText() == QStringLiteral("first\nthird box") &&
@@ -1089,7 +1089,7 @@ void partialFailuresRetryOnlyFailedBoxes() {
                 session.errors.first().contains(QStringLiteral("The model returned no content")),
             "overlay failure summary includes the underlying reason");
     require(session.displayed->lines[0].text == QStringLiteral("partial") &&
-                !session.displayed->lines[0].translationStreaming,
+                !session.displayed->lines[0].translationStreaming(),
             "a failed box keeps its partial output in the final layout");
     require(session.displayed->lines[1].text == QStringLiteral("source 1"),
             "failure before a delta should keep the second source box");
@@ -1667,7 +1667,7 @@ void renderSnapshotsAndLateCallbacksStayIsolated() {
             "streaming must not mutate a worker's snapshot");
     ocr.reset();
     waitUntil([&]() { return !session.streaming; }, "OCR provider loss should cancel translation");
-    require(!session.displayed->lines[0].translationStreaming,
+    require(!session.displayed->lines[0].translationStreaming(),
             "cancellation retires the preview layout for partial text");
     for (int index = 0; index < 4; ++index) {
         waitUntil([&]() { return server.disconnected(index); }, "OCR provider loss closes streams");
@@ -1734,7 +1734,7 @@ void streamingBurstsCoalesceByBoxAndFlushOnCompletion() {
               "receive the complete burst before flushing");
     require(session.textUpdates == 0 && session.controller->flushTranslationUpdates() &&
                 session.textUpdates == 1 && session.displayed->lines[0].text == QString(24, u'x') &&
-                session.displayed->lines[0].translationStreaming,
+                session.displayed->lines[0].translationStreaming(),
             "a burst only refits the affected overlay box once");
 
     server.send(0, token.repeated(24));
@@ -1743,7 +1743,7 @@ void streamingBurstsCoalesceByBoxAndFlushOnCompletion() {
     require(session.textUpdates == 1, "the final burst stays queued until completion");
     server.finish(0);
     waitUntil([&] { return !session.streaming; }, "the final burst completes");
-    require(session.textUpdates == 2 && !session.displayed->lines[0].translationStreaming &&
+    require(session.textUpdates == 2 && !session.displayed->lines[0].translationStreaming() &&
                 session.displayed->lines[0].text == QString(48, u'x'),
             "completion publishes the last text and retires the stream in one visual update");
 }
@@ -2007,6 +2007,25 @@ void runPinnedOriginalImageTranslationTests() {
         for (const auto& line : source.lines) {
             stream << line.text << line.confidence << line.quad
                    << quint8(line.direction == ScreenshotOcrTextDirection::Vertical ? 1 : 0);
+        }
+        // Version 4 only recorded completion for the whole overlay.
+        for (const bool complete : {false, true}) {
+            QByteArray payload = legacyPayload;
+            QDataStream extension(&payload, QIODevice::Append);
+            const auto& overlay = *partialResults.translatedText;
+            extension << quint32(0x53535452) << quint8(4) << complete << overlay.selection
+                      << qint64(overlay.lines.size());
+            for (const auto& line : overlay.lines) {
+                extension << line.text << line.confidence << line.quad
+                          << quint8(line.direction == ScreenshotOcrTextDirection::Vertical)
+                          << line.paragraph << line.sourceLineQuads << line.sourceLineIndices;
+            }
+            const auto decoded = ScreenshotPinnedWindow::decodeRecognitionSnapshot(payload);
+            require(decoded.translatedText &&
+                        decoded.translatedText->lines.size() == overlay.lines.size() &&
+                        decoded.translatedText->lines.first().text == overlay.lines.first().text &&
+                        decoded.translatedText->lines.last().hasTranslationOutput() == complete,
+                    "only complete legacy overlays guarantee output on every line");
         }
         stream << quint32(0x53535452) << quint8(1)
                << QStringList{QStringLiteral("translated"), QStringLiteral("source 1")};

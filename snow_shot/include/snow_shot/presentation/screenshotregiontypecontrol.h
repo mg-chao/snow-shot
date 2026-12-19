@@ -180,14 +180,14 @@ class ScreenshotRegionTypeControl final : public QWidget {
         }
         if (m_hint) {
             const snow_shot::storage::ScreenshotShortcutSettings settings;
-            const auto bindings = settings.shortcuts(QStringLiteral("next_selection_type"));
-            m_hint->setText(
-                bindings.isEmpty()
-                    ? QString()
-                    : QCoreApplication::translate("ScreenshotRegionTypeControl",
-                                                  "%1 to switch region type")
-                          .arg(snow_shot::presentation::formatShortcutListDisplayText(bindings)));
-            m_hint->setVisible(!bindings.isEmpty());
+            const QString hint = snow_shot::presentation::formatShortcutListDisplayText(
+                settings.shortcuts(QStringLiteral("next_selection_type")));
+            m_hint->setText(hint.isEmpty()
+                                ? QString()
+                                : QCoreApplication::translate("ScreenshotRegionTypeControl",
+                                                              "%1 to switch region type")
+                                      .arg(hint));
+            m_hint->setVisible(!hint.isEmpty());
         }
         adjustSize();
     }

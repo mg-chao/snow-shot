@@ -12,7 +12,7 @@
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/presentation/styles/sequencenumberbadgestyle.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
-#include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/form.h"
@@ -848,21 +848,18 @@ void ImageSplitPreviewCanvas::wheelEvent(QWheelEvent* event) {
 }
 void ImageSplitPreviewCanvas::keyPressEvent(QKeyEvent* event) {
     auto& d = *m_impl;
-    if (event->key() == Qt::Key_Escape && d.dragging) {
+    const auto key = snow_shot::shortcuts::commandKey(*event);
+    if (key == Qt::Key_Escape && d.dragging) {
         d.document->cancelLineDrag();
         d.dragging = false;
         unsetCursor();
-    } else if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) && d.editing) {
+    } else if ((key == Qt::Key_Delete || key == Qt::Key_Backspace) && d.editing) {
         if (d.selectedIndex >= 0)
             d.document->removeLine(d.selectedVertical, d.selectedIndex);
         d.selectedIndex = -1;
         d.hoveredIndex = -1;
-    } else if (event->key() == Qt::Key_F || event->key() == Qt::Key_Home) {
+    } else if (key == Qt::Key_F || key == Qt::Key_Home) {
         fitToCanvas();
-    } else if (d.editing && shortcuts::matchesStandardShortcut(*event, QKeySequence::Undo)) {
-        d.document->undo();
-    } else if (d.editing && shortcuts::matchesStandardShortcut(*event, QKeySequence::Redo)) {
-        d.document->redo();
     } else {
         QWidget::keyPressEvent(event);
         return;
@@ -1373,11 +1370,8 @@ ImageSplitEditorWidget::ImageSplitEditorWidget(ImageSplitDocument* document, QWi
     for (const bool undo : {true, false}) {
         WindowShortcutManager::Binding binding;
         binding.id = undo ? QStringLiteral("imageSplitUndo") : QStringLiteral("imageSplitRedo");
-        for (const auto& sequence :
-             QKeySequence::keyBindings(undo ? QKeySequence::Undo : QKeySequence::Redo)) {
-            if (sequence.count() == 1)
-                binding.keyCombinations.append(sequence[0]);
-        }
+        binding.shortcuts =
+            snow_shot::shortcuts::standardShortcuts(undo ? QKeySequence::Undo : QKeySequence::Redo);
         binding.priority = WindowShortcutManager::StandardPriority::WindowCommand;
         binding.canActivate = [this, undo](const auto& context) {
             return !m_impl->busy() && !m_impl->calculating &&

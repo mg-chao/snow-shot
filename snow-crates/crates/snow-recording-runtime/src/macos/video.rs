@@ -170,8 +170,10 @@ mod tests {
         let VideoOutput::Nv12(writer) = &mut output else {
             panic!("expected native NV12 output");
         };
-        // The pending first frame already holds one of the four leases.
-        let held: Vec<_> = (0..3).map(|_| writer.convert(&image).unwrap()).collect();
+        // The pending first frame already holds one of the leases.
+        let held: Vec<_> = (1..Nv12Writer::MAX_LEASES)
+            .map(|_| writer.convert(&image).unwrap())
+            .collect();
         assert!(!output.try_submit(&mut encoder, 1, image.clone()).unwrap());
         drop(held);
         assert!(output.try_submit(&mut encoder, 1, image).unwrap());

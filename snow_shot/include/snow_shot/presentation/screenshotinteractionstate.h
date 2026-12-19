@@ -153,7 +153,6 @@ class ScreenshotInteractionState final {
     void setTableTool();
     void setQrTool();
     void confirmSelection();
-    void applySelectionParams();
     void enterScrollingCapture();
     void returnToSelectionMode(bool selectorReady);
     [[nodiscard]] bool enterSelectionDrag(ScreenshotSelectionDragMode dragMode);
@@ -185,6 +184,7 @@ class ScreenshotInteractionState final {
     [[nodiscard]] bool selecting() const;
     [[nodiscard]] bool preselectionActive(const ScreenshotSelectionModel& selection) const;
     [[nodiscard]] bool cursorMovementEnabled() const;
+    [[nodiscard]] bool guidesAvailable() const;
     [[nodiscard]] bool canEditSelectionProperties() const;
     // A border drag may first switch from a recognition tool to Move.
     [[nodiscard]] bool canResizeSelectionFromBorder() const;

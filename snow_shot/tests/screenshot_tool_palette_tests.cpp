@@ -1,3 +1,4 @@
+#include "shortcut_layout_test_support.h"
 #include <QVBoxLayout>
 #include <QScrollArea>
 #include "snow_shot/app/editionfeatures.h"
@@ -11,6 +12,7 @@
 #include "snow_shot/presentation/recordinginputs.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
 #include "snow_shot/presentation/screenshottoolbarmainpanel.h"
+#include "snow_shot/presentation/wheeladjustmentcursor.h"
 #include "snow_shot/ocrtextoptions.h"
 #include "snow_shot/translation/translationlanguagecatalog.h"
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
@@ -26,7 +28,7 @@
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/settingsadapters.h"
-#include "snow_shot/shortcuts/shortcutdisplayservice.h"
+#include "snow_shot/presentation/shortcutdisplaytext.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_draw_qt/snow_canvas_runtime.h"
 #include "../src/presentation/tools/screenshottoolpalettebuttons.h"
@@ -125,6 +127,11 @@
 namespace {
 using snow_shot::tests::require;
 
+bool hasWheelAdjustmentCursor(const QWidget* widget) {
+    return widget->cursor() ==
+           snow_shot::presentation::wheelAdjustmentCursor(widget->devicePixelRatioF());
+}
+
 void canvasToolBindingsRespectCapabilitiesAndLifetime() {
     using namespace snow_shot::presentation;
     ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
@@ -167,9 +174,8 @@ void canvasToolBindingsRespectCapabilitiesAndLifetime() {
 }
 
 QString shortcutTooltip(const QString& label, const QStringList& portable) {
-    const QString display = snow_shot::shortcuts::formatShortcutListDisplayText(
-        snow_shot::shortcuts::bindingsFromPortableText(portable),
-        snow_shot::shortcuts::ShortcutPolicy::Application);
+    const QString display = snow_shot::presentation::formatShortcutListDisplayText(
+        snow_shot::shortcuts::bindingsFromPortableText(portable));
     return display.isEmpty() ? label : QStringLiteral("%1 (%2)").arg(label, display);
 }
 
@@ -4095,7 +4101,7 @@ void groupedDrawingOptionsShowShortcutTooltips() {
 
     const auto tooltip = [&settings](const QString& id, const QString& label) {
         const QString shortcut =
-            snow_shot::shortcuts::formatShortcutListDisplayText(settings.shortcuts(id));
+            snow_shot::presentation::formatShortcutListDisplayText(settings.shortcuts(id));
         return shortcut.isEmpty() ? label : QStringLiteral("%1 (%2)").arg(label, shortcut);
     };
     const auto checkGroup = [&palette](const QString& triggerName,
@@ -4273,26 +4279,25 @@ void screenshotActionTooltipsUseConfiguredShortcuts() {
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Cancel screenshot"));
     auto* copy =
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Copy to clipboard"));
-    const auto tooltip = [](const QString& label, const QStringList& portable) {
-        return QStringLiteral("%1 (%2)").arg(
-            label, snow_shot::shortcuts::formatShortcutListDisplayText(
-                       snow_shot::shortcuts::bindingsFromPortableText(portable)));
-    };
     require(pin != nullptr && cancel != nullptr && copy != nullptr && undo != nullptr &&
                 redo != nullptr &&
                 pin->toolTip() ==
-                    tooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}) &&
+                    shortcutTooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}) &&
                 cancel->toolTip() ==
-                    tooltip(QStringLiteral("Cancel screenshot"), {QStringLiteral("Esc")}) &&
-                copy->toolTip() == tooltip(QStringLiteral("Copy to clipboard"),
-                                           {QStringLiteral("Ctrl+C"), QStringLiteral("Return")}) &&
-                undo->toolTip() == tooltip(QStringLiteral("Undo"), {QStringLiteral("Ctrl+Z")}) &&
-                redo->toolTip() == tooltip(QStringLiteral("Redo"), {QStringLiteral("Ctrl+Y")}),
+                    shortcutTooltip(QStringLiteral("Cancel screenshot"), {QStringLiteral("Esc")}) &&
+                copy->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Copy to clipboard"),
+                                    {QStringLiteral("Ctrl+C"), QStringLiteral("Return")}) &&
+                undo->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Undo"), {QStringLiteral("Ctrl+Z")}) &&
+                redo->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Redo"), {QStringLiteral("Ctrl+Y")}),
             "screenshot toolbar actions must show their configured shortcuts");
 
     pin->setToolTip(QStringLiteral("stale shortcut legend"));
     snow_shot::shortcuts::ShortcutDisplayService::instance().refresh();
-    require(pin->toolTip() == tooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}),
+    require(pin->toolTip() ==
+                shortcutTooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}),
             "a keyboard-layout refresh must rebuild screenshot toolbar shortcut legends");
 
     const snow_shot::storage::ScreenshotShortcutSettings shortcutSettings;
@@ -4307,9 +4312,17 @@ void screenshotActionTooltipsUseConfiguredShortcuts() {
             "pin shortcut fixture must expose the updated mapping immediately");
     QEvent languageChange(QEvent::LanguageChange);
     QCoreApplication::sendEvent(&palette, &languageChange);
-    require(pin->toolTip() == tooltip(QStringLiteral("Pin to screen"),
-                                      {QStringLiteral("Ctrl++"), QStringLiteral("Num+1")}),
+    require(pin->toolTip() == shortcutTooltip(QStringLiteral("Pin to screen"),
+                                              {QStringLiteral("Ctrl++"), QStringLiteral("Num+1")}),
             "screenshot toolbar shortcuts must survive runtime retranslation");
+    require(shortcutSettings.setShortcuts(QStringLiteral("pin_to_screen"),
+                                          {QStringLiteral("Ctrl+Shift+W")}),
+            "configure the W position for toolbar layout refresh");
+    snow_shot::shortcuts::ShortcutDisplayServiceTestAccess::switchLayouts(
+        Qt::Key_W, QStringLiteral("Z"), [&](const QString& legend) {
+            require(pin->toolTip().endsWith(legend + u')'),
+                    "the toolbar must refresh its shortcut without reopening");
+        });
     require(shortcutSettings.setAllShortcutsAtomic(originalShortcuts),
             "pin shortcut fixture must restore the original mapping");
     QCoreApplication::sendEvent(&palette, &languageChange);
@@ -11718,9 +11731,9 @@ void watermarkToolExposesSharedStyleControls() {
             "Watermark templates should use a borderless small select");
     require(angle->toolTip().isEmpty() &&
                 angle->accessibleName() == QStringLiteral("Watermark angle") &&
-                angle->cursor().shape() == Qt::SplitVCursor && gap->toolTip().isEmpty() &&
+                hasWheelAdjustmentCursor(angle) && gap->toolTip().isEmpty() &&
                 gap->accessibleName() == QStringLiteral("Watermark spacing") &&
-                gap->cursor().shape() == Qt::SplitVCursor && angle->size() == gap->size(),
+                hasWheelAdjustmentCursor(gap) && angle->size() == gap->size(),
             "Watermark angle and gap should use shared numeric icon editors");
     require(!opacityIcon->pixmap().isNull() && opacityIcon->size() == QSize(28, 28) &&
                 opacityIcon->toolTip() == QStringLiteral("Opacity") &&
@@ -13364,7 +13377,7 @@ void spotlightCornerRadiusEditorReusesShapeBehavior() {
         auto* radius = dynamic_cast<CornerRadiusEditorButton*>(
             palette.findChild<QWidget*>(QStringLiteral("screenshotSelectionCornerRadiusButton")));
         require(radius == editor && radius->size() == referenceSize &&
-                    radius->cursor().shape() == Qt::SplitVCursor && radius->value() == 17,
+                    hasWheelAdjustmentCursor(radius) && radius->value() == 17,
                 "Spotlight must reuse Shape's radius editor with its independent value");
         SnowCanvasStyleToolbarState state;
         state.source = SnowCanvasStyleToolbarSource::SelectedSpotlight;
@@ -16057,7 +16070,7 @@ void arrowOutlineEditorMatchesTextStroke() {
     require(picker != nullptr && picker->alphaChannelEnabled(),
             "outline uses the alpha-enabled shared picker");
     require(picker->triggerContent()->accessibleDescription() == QStringLiteral("0px") &&
-                picker->triggerContent()->cursor().shape() == Qt::SplitVCursor,
+                hasWheelAdjustmentCursor(picker->triggerContent()),
             "outline starts at 0px and uses the text stroke adjustment cursor");
     const auto initial = palette.creationStyleDefaults().arrow;
     require(initial.arrowOutlineWidth == 0 && initial.arrowOutlineColor == QColor(0xff, 0xcc, 0xc7),
@@ -16196,7 +16209,7 @@ void arrowRatioEditorAdjustsAndResets() {
                     rootInRow(controlWithAccessibleName(palette, "Arrow outline width")) &&
                 rowWidgets.at(ratioIndex + 1) == rootInRow(start),
             "arrow type, separator, outline, ratio, and start arrowhead must be consecutive");
-    require(editor->cursor().shape() == Qt::SplitVCursor,
+    require(hasWheelAdjustmentCursor(editor),
             "ratio uses the same adjustment cursor as rounded corners");
     const auto wheel = [&palette, &editor](int delta) {
         const QPoint local = editor->rect().center();
@@ -16855,8 +16868,8 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
     require(fontSizeSummary != nullptr, "text font-size summary should be present");
     require(fontSizeSummary->accessibleDescription() == QStringLiteral("30px"),
             "text font-size summary should display the exact value and unit");
-    require(fontSizeSummary->cursor().shape() == Qt::SplitVCursor,
-            "text font-size summary should use the vertical split cursor");
+    require(hasWheelAdjustmentCursor(fontSizeSummary),
+            "text font-size summary should use the wheel cursor");
     const QStringList fontSizePresetTooltips{
         QStringLiteral("Text font size S (24px)"),
         QStringLiteral("Text font size M (30px)"),
@@ -16947,8 +16960,8 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
     require(strokePicker->triggerContent() != nullptr &&
                 strokePicker->triggerContent()->accessibleDescription() == QStringLiteral("0px"),
             "zero text outline width should remain accessible as 0px");
-    require(strokePicker->triggerContent()->cursor().shape() == Qt::SplitVCursor,
-            "text stroke-width trigger should use the vertical split cursor");
+    require(hasWheelAdjustmentCursor(strokePicker->triggerContent()),
+            "text stroke-width trigger should use the wheel cursor");
     strokePicker->setPopupVisible(true);
     strokePicker->setPopupVisible(false);
     fillPicker->setPopupVisible(true);
@@ -17812,14 +17825,14 @@ void stylePopoverTriggersProvideMouseFeedback() {
     auto* strokeWidthButton = qobject_cast<adqt::widgets::AdButton*>(strokeWidthSummary);
     require(strokeWidthButton != nullptr,
             "stroke width summary should use the shared preview button");
-    require(strokeWidthSummary->cursor().shape() == Qt::SplitVCursor,
-            "stroke width summary should use the vertical split cursor");
+    require(hasWheelAdjustmentCursor(strokeWidthSummary),
+            "stroke width summary should use the wheel cursor");
     QWidget* strokeWidthPreset = controlWithTooltip(palette, "Stroke width 2");
-    require(strokeWidthPreset != nullptr && strokeWidthPreset->cursor().shape() != Qt::SplitVCursor,
+    require(strokeWidthPreset != nullptr && !hasWheelAdjustmentCursor(strokeWidthPreset),
             "fixed stroke-width presets should not indicate wheel adjustment");
     QWidget* cornerRadius = numericControlWithLabel(palette, "Corner radius");
-    require(cornerRadius != nullptr && cornerRadius->cursor().shape() == Qt::SplitVCursor,
-            "corner-radius editor should use the vertical split cursor");
+    require(cornerRadius != nullptr && hasWheelAdjustmentCursor(cornerRadius),
+            "corner-radius editor should use the wheel cursor");
 
     QList<QWidget*> triggers;
     QList<adqt::widgets::AdColorPicker*> popupPickers;
@@ -18040,8 +18053,8 @@ void numericSettingsSlidersPreviewAndCommit() {
                                   double maximum, int& commits) {
         auto* trigger =
             dynamic_cast<IconNumericValuePreviewButton*>(numericControlWithLabel(owner, label));
-        require(trigger && trigger->toolTip().isEmpty(),
-                "setting has a numeric trigger without a tooltip");
+        require(trigger && trigger->toolTip().isEmpty() && hasWheelAdjustmentCursor(trigger),
+                "numeric settings should advertise wheel adjustment without a tooltip");
         auto* setting = hoverNumericTrigger(trigger);
         auto* handle = numericSlider(setting->contentWidget());
         require(handle && handle->minimum() == minimum && handle->maximum() == maximum,
@@ -18268,7 +18281,7 @@ void numericSlidersCoverToolbarControls() {
             content->findChild<QWidget*>(QStringLiteral("screenshotOutlineWidthSummary")));
         require(summary && !popoverForTrigger(summary) &&
                     summary->accessibleName() == QString::fromUtf8(label) &&
-                    summary->cursor().shape() == Qt::SplitVCursor &&
+                    hasWheelAdjustmentCursor(summary) &&
                     summary->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Outline &&
                     summary->accessibleDescription() == QStringLiteral("0px"),
                 "outline summary uses the arrow width button without a slider popup");
@@ -19971,7 +19984,7 @@ void eraserResetRemainsAvailableWithoutSelection() {
         require(reset->accentRole() == adqt::widgets::AdButton::AccentRole::Danger,
                 "canvas reset should use the danger accent");
         require(reset->toolTip() == QStringLiteral("Reset (%1)")
-                                        .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
+                                        .arg(snow_shot::presentation::formatShortcutListDisplayText(
                                             {QStringLiteral("Ctrl+Shift+Z")})) &&
                     reset->accessibleName() == QStringLiteral("Reset"),
                 "canvas reset should expose its default shortcut and accessible name");
@@ -20014,7 +20027,7 @@ void eraserResetRemainsAvailableWithoutSelection() {
         QApplication::sendEvent(&palette, &languageChange);
         for (auto* reset : palette.findChildren<adqt::widgets::AdButton*>(
                  QStringLiteral("screenshotResetCanvasButton"))) {
-            const QString hint = snow_shot::shortcuts::formatShortcutListDisplayText(bindings);
+            const QString hint = snow_shot::presentation::formatShortcutListDisplayText(bindings);
             require(reset->toolTip() == (hint.isEmpty() ? QStringLiteral("Reset")
                                                         : QStringLiteral("Reset (%1)").arg(hint)),
                     "every materialized eraser reset tooltip must follow live shortcut changes");
@@ -23362,7 +23375,7 @@ void regionSwitcherRetranslatesAndRenders() {
             require(hint && hint->text() ==
                                 QCoreApplication::translate("ScreenshotRegionTypeControl",
                                                             "%1 to switch region type")
-                                    .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
+                                    .arg(snow_shot::presentation::formatShortcutListDisplayText(
                                         snow_shot::storage::ScreenshotShortcutSettings().shortcuts(
                                             QStringLiteral("next_selection_type")))),
                     "region hint must show the configured next shortcut in every language");
@@ -23389,7 +23402,7 @@ void regionSwitcherRetranslatesAndRenders() {
             originalHint->setText(
                 QCoreApplication::translate("ScreenshotRegionTypeControl",
                                             "%1 to switch region type")
-                    .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
+                    .arg(snow_shot::presentation::formatShortcutListDisplayText(
                         snow_shot::storage::ScreenshotShortcutSettings().shortcuts(
                             QStringLiteral("next_selection_type")))));
             const QSize originalBase = original.QWidget::sizeHint();
@@ -23468,6 +23481,8 @@ void layoutCompactionToolbar() {
         palette.findChild<QWidget*>(QStringLiteral("screenshotSelectionBackgroundOpacityEditor")));
     require(opacity && !opacity->isEnabled() && opacity->valueText() == QStringLiteral("0%"),
             "opacity editor defaults to zero and waits for a selection");
+    require(!hasWheelAdjustmentCursor(editor) && !hasWheelAdjustmentCursor(opacity),
+            "disabled spacing and opacity editors must not advertise wheel adjustment");
     require(opacity->x() > editor->x() && separator->x() > opacity->x() &&
                 opacity->width() == editor->width(),
             "opacity editor must match spacing and appear immediately after it");
@@ -23504,9 +23519,11 @@ void layoutCompactionToolbar() {
     QCoreApplication::sendEvent(opacity, &opacityMove);
     opacity->setEnabled(false);
     require(!opacityPreview, "disabling the hovered opacity editor dismisses its preview");
+    require(!hasWheelAdjustmentCursor(opacity), "disabling opacity must remove its wheel cursor");
     QCoreApplication::sendEvent(opacity, &opacityMove);
     require(!opacityPreview, "a disabled opacity editor ignores hover movement");
     opacity->setEnabled(true);
+    require(hasWheelAdjustmentCursor(opacity), "enabling opacity must restore its wheel cursor");
     QEnterEvent opacityEnter(QPointF(5, 5), QPointF(5, 5),
                              QPointF(opacity->mapToGlobal(QPoint(5, 5))));
     QCoreApplication::sendEvent(opacity, &opacityEnter);

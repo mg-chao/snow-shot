@@ -17,10 +17,7 @@ template <typename Close> void installWindowCloseShortcut(QWidget* window, Close
     manager->addScopeWindow(window);
     WindowShortcutManager::Binding binding;
     binding.id = name;
-    for (const auto& sequence : QKeySequence::keyBindings(QKeySequence::Close)) {
-        if (sequence.count() == 1)
-            binding.keyCombinations.append(sequence[0]);
-    }
+    binding.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Close);
     binding.priority = WindowShortcutManager::StandardPriority::WindowCommand;
     binding.canActivate = [window](const auto& context) {
         // Session shortcuts also reach owned dialogs/tool windows. Closing is

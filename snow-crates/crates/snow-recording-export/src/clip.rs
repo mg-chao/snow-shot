@@ -3,8 +3,9 @@ mod compact;
 mod discard;
 mod options;
 mod render;
+mod yuv;
 use crate::decoder::{
-    SdrToRgba, SourceVideoDecoder, normalize_decoded_video_frame, open_source_video_decoder,
+    SdrScaler, SourceVideoDecoder, normalize_decoded_video_frame, open_source_video_decoder,
 };
 use crate::error::{RecordingExportError as Error, Result};
 use crate::{ExportPerformanceConfig, StreamingEncoderConfig};
@@ -476,7 +477,8 @@ impl ClipSource {
             destination,
             token,
             progress,
-        )
+        )?;
+        Ok(())
     }
 }
 
@@ -498,18 +500,21 @@ pub struct VideoReader {
     decoder_drained: bool,
     current: Option<(u64, ffmpeg::frame::Video)>,
     next: Option<(u64, ffmpeg::frame::Video)>,
-    scaler: SdrToRgba,
+    scaler: SdrScaler,
     converted: ffmpeg::frame::Video,
     hardware: bool,
+    decode_threads: u8,
+    rgba_threads: u8,
 }
 
 impl VideoReader {
     pub fn open(source: ClipSource, hardware: bool) -> Result<Self> {
-        Self::open_with_decoder(source, |_, _| (hardware, 2))
+        Self::open_with_decoder(source, 1, |_, _| (hardware, 2))
     }
 
     fn open_with_decoder(
         source: ClipSource,
+        rgba_threads: u8,
         decode: impl FnOnce(&ClipSource, ffmpeg::codec::Id) -> (bool, u8),
     ) -> Result<Self> {
         let input = open_input(&source.path)?;
@@ -537,7 +542,7 @@ impl VideoReader {
             time_base: stream.time_base(),
             first_picture_us: source_start_us(stream.start_time().max(0), stream.time_base()).max(0)
                 as u64,
-            scaler: SdrToRgba::new()?,
+            scaler: SdrScaler::new(rgba_threads)?,
             source,
             input,
             decoder,
@@ -547,7 +552,17 @@ impl VideoReader {
             next: None,
             converted: ffmpeg::frame::Video::empty(),
             hardware,
+            decode_threads,
+            rgba_threads,
         })
+    }
+
+    fn reopen(&mut self, hardware: bool) -> Result<()> {
+        // Seeking and decoder fallback keep the worker counts chosen for this export or preview.
+        *self = Self::open_with_decoder(self.source.clone(), self.rgba_threads, |_, _| {
+            (hardware, self.decode_threads)
+        })?;
+        Ok(())
     }
 
     fn decode_next(
@@ -596,7 +611,7 @@ impl VideoReader {
     pub fn read(&mut self, at: u64, token: &CancellationToken) -> Result<()> {
         let result = self.read_inner(at, token);
         if result.is_err() && self.hardware && !token.is_canceled() {
-            *self = Self::open(self.source.clone(), false)?;
+            self.reopen(false)?;
             return self.read_inner(at, token);
         }
         result
@@ -606,7 +621,7 @@ impl VideoReader {
         let previous = self.current.as_ref().map(|(at, _)| *at);
         let result = self.read_next_inner(token);
         if result.is_err() && self.hardware && !token.is_canceled() {
-            *self = Self::open(self.source.clone(), false)?;
+            self.reopen(false)?;
             if let Some(at) = previous {
                 self.read_inner(at, token)?;
                 if self.current.as_ref().map(|(pts, _)| *pts) != Some(at) {
@@ -654,7 +669,7 @@ impl VideoReader {
         if self.needs_seek(at) {
             // Animation frames depend on previous disposal/composition state.
             if self.source.config.format.is_animated_image() {
-                *self = Self::open(self.source.clone(), self.hardware)?;
+                self.reopen(self.hardware)?;
             } else {
                 self.input
                     .seek(at as i64, ..at as i64)
@@ -743,6 +758,21 @@ impl VideoReader {
         )
     }
 
+    /// Borrow tightly packed decoded rows, copying only when the coded stride
+    /// includes padding. The caller may paint a timer before resizing.
+    fn packed_rgba<'a>(&'a mut self, scratch: &'a mut RasterBuffer) -> &'a mut [u8] {
+        let (width, height) = self.source.canvas();
+        let row = width as usize * 4;
+        let len = row * height as usize;
+        if self.converted.stride(0) == row {
+            &mut self.converted.data_mut(0)[..len]
+        } else {
+            scratch.resize_for_overwrite(len);
+            self.copy_prepared_rgba(scratch);
+            scratch
+        }
+    }
+
     fn copy_prepared_rgba(&self, pixels: &mut [u8]) {
         let (width, height) = self.source.canvas();
         for y in 0..height as usize {
@@ -793,6 +823,21 @@ mod tests {
             .encoder
             .as_ref()
             .unwrap()
+    }
+
+    fn artifact_with_preset(
+        plan: ClipExportPlan,
+        preset: &crate::presets::AppliedPreset,
+    ) -> ClipExportArtifact {
+        let name = preset.encoder_name();
+        ClipExportArtifact {
+            plan,
+            video: Some(options::EncodedVideo {
+                name: name.to_owned(),
+                hardware: !matches!(name, "libx264" | "libx265"),
+                applied_preset: Some(preset.clone()),
+            }),
+        }
     }
 
     // A capture can contain frequent intra pictures (e.g. around recovery boundaries).
@@ -886,10 +931,7 @@ mod tests {
         let disabled_cut = plan(None, cut_range);
         let compact_cut = plan(Some(VideoEncodingSpeed::VeryFast), cut_range);
         assert!(!compact_cut.same_output(&disabled_cut));
-        let disabled_artifact = ClipExportArtifact {
-            plan: disabled_cut,
-            applied_preset: Some(base.clone()),
-        };
+        let disabled_artifact = artifact_with_preset(disabled_cut, base);
         assert!(!disabled_artifact.matches(&compact_cut));
         let upgrade = plan(Some(VideoEncodingSpeed::Medium), full);
         assert!(upgrade.is_preset_upgrade());
@@ -1183,6 +1225,71 @@ mod tests {
         assert_eq!(std::fs::read(&saved).unwrap(), bytes);
     }
 
+    fn chroma_stripe(config: &StreamingEncoderConfig) -> ffmpeg::frame::Video {
+        use ffmpeg::format::Pixel;
+        // A single Cb column exposes any horizontal shift from a YUV -> RGB -> YUV round trip.
+        let mut frame = ffmpeg::frame::Video::new(Pixel::YUV420P, config.width, config.height);
+        frame.data_mut(0).fill(126);
+        frame.data_mut(1).fill(128);
+        frame.data_mut(2).fill(128);
+        let stride = frame.stride(1);
+        for row in frame.data_mut(1).chunks_exact_mut(stride) {
+            row[32] = 176;
+        }
+        frame
+    }
+
+    #[test]
+    fn progress_export_preserves_chroma_strokes_above_the_track() {
+        use ffmpeg::color::TransferCharacteristic;
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = fixture(dir.path(), ExportFormat::Mp4);
+        (config.width, config.height) = (320, 192);
+        config.video.speed = VideoEncodingSpeed::VeryFast;
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        let frame = chroma_stripe(&config);
+        encoder.push_prepared_video_frame_at_pts(0, frame).unwrap();
+        encoder.finish_at_pts(5).unwrap();
+        let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
+        let token = CancellationToken::default();
+        let output = dir.path().join("progress.mp4");
+        let options = ClipExportOptions {
+            playback_overlay: PlaybackOverlay::ProgressBar {
+                height: 7,
+                rgba: [22, 119, 255, 255],
+            },
+            ..Default::default()
+        };
+        source
+            .export_with_options(
+                source.range(0, 5).unwrap(),
+                &options,
+                &output,
+                &token,
+                |_| {},
+            )
+            .unwrap();
+        let clip = ClipSource::open(&output, config).unwrap();
+        assert_eq!(clip.frame_count(), 5);
+        let mut reader = VideoReader::open(clip, false).unwrap();
+        for at in [0, 200_000, 400_000] {
+            reader.read(at, &token).unwrap();
+            let decoded = reader.current_frame().unwrap();
+            assert_eq!(
+                decoded.color_transfer_characteristic(),
+                TransferCharacteristic::BT709
+            );
+            assert_eq!(decoded.chroma_location(), ffmpeg::chroma::Location::Left);
+            let stripe = &decoded.data(1)[31..34];
+            for (&sample, expected) in stripe.iter().zip([128, 176, 128]) {
+                assert!(
+                    sample.abs_diff(expected) <= 3,
+                    "progress at {at} changed Cb samples {stripe:?}"
+                );
+            }
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn ordinary_srgb_trim_preserves_left_sited_chroma() {
@@ -1196,15 +1303,7 @@ mod tests {
             .create()
             .unwrap();
         assert_eq!(encoder.input_pixel_format(), Pixel::YUV420P);
-        // A single Cb column exposes any horizontal shift from a YUV -> RGB -> YUV round trip.
-        let mut frame = ffmpeg::frame::Video::new(Pixel::YUV420P, config.width, config.height);
-        frame.data_mut(0).fill(126);
-        frame.data_mut(1).fill(128);
-        frame.data_mut(2).fill(128);
-        let stride = frame.stride(1);
-        for row in frame.data_mut(1).chunks_exact_mut(stride) {
-            row[32] = 176;
-        }
+        let frame = chroma_stripe(&config);
         for pts in 0..4 {
             encoder
                 .push_prepared_video_frame_ref_at_pts(pts, &frame)
@@ -1318,10 +1417,10 @@ mod tests {
             ("h264_mf:1", true),
             ("h264_nvenc:6", false),
         ] {
-            let previous = ClipExportArtifact {
-                plan: high(VideoEncodingSpeed::VerySlow),
-                applied_preset: crate::presets::AppliedPreset::parse(encoder),
-            };
+            let previous = artifact_with_preset(
+                high(VideoEncodingSpeed::VerySlow),
+                &crate::presets::AppliedPreset::parse(encoder).unwrap(),
+            );
             assert!(previous.matches(&high(VideoEncodingSpeed::VerySlow)));
             assert_eq!(
                 previous.matches(&high(VideoEncodingSpeed::Placebo)),
@@ -1499,25 +1598,25 @@ mod tests {
         };
         let compact = ClipExportPreset::HigherEffort(Medium);
         for encoder in ["libx264:5", "h264_nvenc:4", "h264_amf:1"] {
-            let artifact = ClipExportArtifact {
-                plan: plan(VeryFast, compact),
-                applied_preset: crate::presets::AppliedPreset::parse(encoder),
-            };
+            let artifact = artifact_with_preset(
+                plan(VeryFast, compact),
+                &crate::presets::AppliedPreset::parse(encoder).unwrap(),
+            );
             assert!(artifact.matches(&plan(UltraFast, compact)));
             assert!(!artifact.matches(&plan(VerySlow, compact)));
         }
         let disabled = ClipExportPreset::Disabled;
-        let artifact = ClipExportArtifact {
-            plan: plan(VerySlow, disabled),
-            applied_preset: crate::presets::AppliedPreset::parse("h264_mf:2"),
-        };
+        let artifact = artifact_with_preset(
+            plan(VerySlow, disabled),
+            &crate::presets::AppliedPreset::parse("h264_mf:2").unwrap(),
+        );
         assert!(artifact.matches(&plan(Placebo, disabled)));
         assert!(!artifact.matches(&plan(Medium, disabled)));
         assert!(!artifact.matches(&plan(Placebo, compact)));
-        let capped = ClipExportArtifact {
-            plan: plan(VerySlow, compact),
-            applied_preset: crate::presets::AppliedPreset::parse("h264_mf:1"),
-        };
+        let capped = artifact_with_preset(
+            plan(VerySlow, compact),
+            &crate::presets::AppliedPreset::parse("h264_mf:1").unwrap(),
+        );
         assert!(capped.matches(&plan(VerySlow, ClipExportPreset::HigherEffort(Placebo))));
         assert!(!capped.matches(&plan(VerySlow, disabled)));
     }
@@ -1646,6 +1745,35 @@ mod tests {
     }
 
     #[test]
+    fn mp4_clip_targets_preserve_the_requested_execution_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Arc::new(still_recording(dir.path(), 128, 128));
+        let range = source.range(0, source.frame_count()).unwrap();
+        for mode in [
+            ExportExecutionMode::HardwareOnly,
+            ExportExecutionMode::HardwarePreferred,
+            ExportExecutionMode::SoftwareOnly,
+        ] {
+            let options = ClipExportOptions {
+                target: Some(ClipExportTarget {
+                    format: ExportFormat::Mp4,
+                    maximum_size: (64, 64),
+                    fps: source.config.fps,
+                    codec: source.config.codec,
+                    video: source.config.video,
+                    execution_mode: mode,
+                    loop_images: false,
+                    audio_bitrate_kbps: 160,
+                }),
+                ..Default::default()
+            };
+            let plan = ClipExportPlan::new(source.clone(), range, &options).unwrap();
+            assert!(!plan.reuses_source());
+            assert_eq!(plan.config.execution_mode, mode);
+        }
+    }
+
+    #[test]
     fn whole_mp4_export_honors_an_explicit_base_preset() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = fixture(dir.path(), ExportFormat::Mp4);
@@ -1663,7 +1791,7 @@ mod tests {
             fps: config.fps,
             codec: config.codec,
             video: config.video,
-            hardware: config.execution_mode != ExportExecutionMode::SoftwareOnly,
+            execution_mode: config.execution_mode,
             loop_images: config.loop_animated_images,
             audio_bitrate_kbps: 160,
         };
@@ -1713,6 +1841,7 @@ mod tests {
             panic!("the selected base preset requires a render");
         };
         assert!(result.matches(&render));
+        assert_eq!(result.opened_video_encoder(), Some(("libx264", false)));
         let competing = dir.path().join("competing.mp4");
         let mut started = false;
         let result = render.deliver(&competing, false, &Default::default(), |_| {
@@ -1804,7 +1933,7 @@ mod tests {
                 fps: 10,
                 codec: config.codec,
                 video: config.video,
-                hardware: false,
+                execution_mode: ExportExecutionMode::SoftwareOnly,
                 loop_images: false,
                 audio_bitrate_kbps: 128,
             }),
@@ -1836,7 +1965,7 @@ mod tests {
                 fps: output.fps,
                 codec: source.config.codec,
                 video: source.config.video,
-                hardware: false,
+                execution_mode: ExportExecutionMode::SoftwareOnly,
                 loop_images: true,
                 audio_bitrate_kbps: 0,
             }),
@@ -1885,6 +2014,53 @@ mod tests {
     }
 
     #[test]
+    fn apng_preserves_partial_alpha_erasures_and_unchanged_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture(directory.path(), ExportFormat::Apng);
+        (config.width, config.height) = (103, 53);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        let mut pixels = [17, 41, 77, 255].repeat(103 * 53);
+        let mut expected = Vec::new();
+        // Cover the last partial block, two far corners with transparent
+        // gaps, identical frames, and an erasure followed by a repaint.
+        for (i, color) in [
+            [0, 0, 0, 0],
+            [88, 66, 44, 128],
+            [88, 66, 44, 128],
+            [0, 0, 0, 0],
+            [11, 44, 99, 255],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let center = (25 * 103 + 32) * 4;
+            pixels[center..][..4].copy_from_slice(&color);
+            if i == 3 {
+                let last = pixels.len() - 4;
+                pixels[last..].copy_from_slice(&[33, 44, 55, 128]);
+            }
+            if i == 4 {
+                pixels[..4].fill(255);
+                let last = pixels.len() - 4;
+                pixels[last..].fill(255);
+            }
+            encoder.push_rgba_frame_at_pts(i as u64, &pixels).unwrap();
+            expected.push(pixels.clone());
+        }
+        encoder.finish_at_pts(expected.len() as u64).unwrap();
+        let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
+        let mut reader = VideoReader::open(source, false).unwrap();
+        let mut actual = Vec::new();
+        for (index, rgba) in expected.iter().enumerate() {
+            reader
+                .read(index as u64 * 100_000, &CancellationToken::default())
+                .unwrap();
+            reader.copy_rgba(&mut actual).unwrap();
+            assert!(actual == *rgba, "APNG composition changed at frame {index}");
+        }
+    }
+
+    #[test]
     fn sparse_mp4_to_apng_reuses_unchanged_pixels_between_distant_updates() {
         let directory = tempfile::tempdir().unwrap();
         let mut config = fixture(directory.path(), ExportFormat::Mp4);
@@ -1915,12 +2091,38 @@ mod tests {
         let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
         let output = export_full_clip_as_apng(&source, directory.path());
         assert_eq!(output.frame_count(), 12);
-        let size = std::fs::metadata(&output.path).unwrap().len();
-        // Twelve sparse frames should fit within two uncompressed RGBA frames.
-        assert!(
-            size < (pixels.len() * 2) as u64,
-            "sparse APNG: {size} bytes"
-        );
+
+        // The first update spans both corners. Check that it blends over the retained
+        // background. Later H.264 frames can also change pixels outside the two patches.
+        let mut input = open_input(&output.path).unwrap();
+        let mut packets = input.packets();
+        let (_, first) = packets.next().unwrap();
+        let (_, update) = packets.next().unwrap();
+        // The demuxer starts each packet with fcTL. Its last two fields are dispose_op
+        // and blend_op, following the 8-byte chunk header and 24 bytes of frame data.
+        let control = |packet: &ffmpeg::Packet| {
+            let data = packet.data().unwrap();
+            assert_eq!(&data[4..8], b"fcTL");
+            (data[32], data[33])
+        };
+        assert_eq!(control(&first).0, 0, "APNG_DISPOSE_OP_NONE");
+        assert_eq!(control(&update).1, 1, "APNG_BLEND_OP_OVER");
+
+        let token = CancellationToken::default();
+        let mut original = VideoReader::open(source, false).unwrap();
+        let mut exported = VideoReader::open(output, false).unwrap();
+        let (mut expected, mut actual) = (Vec::new(), Vec::new());
+        for index in 0..12 {
+            let at = index * 100_000;
+            original.read(at, &token).unwrap();
+            exported.read(at, &token).unwrap();
+            original.copy_rgba(&mut expected).unwrap();
+            exported.copy_rgba(&mut actual).unwrap();
+            assert!(
+                actual == expected,
+                "APNG differs from decoded MP4 at frame {index}"
+            );
+        }
     }
 
     #[test]
@@ -1948,7 +2150,7 @@ mod tests {
                         fps: output.fps,
                         codec: config.codec,
                         video: config.video,
-                        hardware: false,
+                        execution_mode: ExportExecutionMode::SoftwareOnly,
                         loop_images: true,
                         audio_bitrate_kbps: 0,
                     }),
@@ -2549,7 +2751,7 @@ mod tests {
                         fps: 10,
                         codec,
                         video: config.video,
-                        hardware: true,
+                        execution_mode: format.encoder_mode(true),
                         loop_images: false,
                         audio_bitrate_kbps: 160,
                     }),
@@ -2618,7 +2820,7 @@ mod tests {
                 fps: 10,
                 codec: VideoCodec::H264,
                 video: config.video,
-                hardware: false,
+                execution_mode: ExportExecutionMode::SoftwareOnly,
                 loop_images: false,
                 audio_bitrate_kbps: 160,
             }),
@@ -2652,6 +2854,70 @@ mod tests {
     }
 
     #[test]
+    fn playback_bar_reuses_only_the_clean_background_of_each_held_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = fixture(dir.path(), ExportFormat::Mp4);
+        // Padded decode rows use the same scratch buffer as the held resized image.
+        (config.width, config.height) = (318, 190);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        for (pts, gray) in [(0, 64), (5, 192)] {
+            encoder
+                .push_rgba_frame_at_pts(pts, &[gray, gray, gray, 255].repeat(318 * 190))
+                .unwrap();
+        }
+        encoder.finish_at_pts(10).unwrap();
+        let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
+        let token = CancellationToken::default();
+        for maximum_size in [(318, 190), (160, 96)] {
+            let output = dir.path().join(format!("bar-{}.mp4", maximum_size.0));
+            let options = ClipExportOptions {
+                speed: PlaybackSpeed::from_percent(50).unwrap(),
+                playback_overlay: PlaybackOverlay::ProgressBar {
+                    rgba: [255, 0, 0, 128],
+                    height: 8,
+                },
+                target: Some(ClipExportTarget {
+                    format: ExportFormat::Mp4,
+                    maximum_size,
+                    fps: config.fps,
+                    codec: config.codec,
+                    video: config.video,
+                    execution_mode: ExportExecutionMode::SoftwareOnly,
+                    loop_images: false,
+                    audio_bitrate_kbps: 160,
+                }),
+                ..Default::default()
+            };
+            source
+                .export_with_options(
+                    source.range(0, 10).unwrap(),
+                    &options,
+                    &output,
+                    &token,
+                    |_| {},
+                )
+                .unwrap();
+            let clip = ClipSource::open(&output, config.clone()).unwrap();
+            let (width, height) = clip.canvas();
+            assert_eq!(clip.frame_count(), 20);
+            let mut reader = VideoReader::open(clip, false).unwrap();
+            let mut pixels = vec![];
+            for index in 0..20 {
+                reader.read(index * 100_000, &token).unwrap();
+                reader.copy_rgba(&mut pixels).unwrap();
+                let gray: u8 = if index < 10 { 64 } else { 192 };
+                assert!(pixels[0].abs_diff(gray) < 12, "stale background at {index}");
+                if index >= 2 {
+                    // Translucent paint must be applied once, even late in a hold.
+                    let at = (((height - 4) * width + 4) * 4) as usize;
+                    assert!(pixels[at].abs_diff(128 + gray / 2) < 16, "red at {index}");
+                    assert!(pixels[at + 1].abs_diff(gray / 2) < 16, "green at {index}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn playback_bar_advances_over_a_held_picture_on_the_final_output_grid() {
         let dir = tempfile::tempdir().unwrap();
         let source = still_recording(dir.path(), 128, 96);
@@ -2675,7 +2941,7 @@ mod tests {
                     fps: 5,
                     codec: VideoCodec::H264,
                     video: source.config.video,
-                    hardware: false,
+                    execution_mode: ExportExecutionMode::SoftwareOnly,
                     loop_images: false,
                     audio_bitrate_kbps: 160,
                 }),
@@ -3300,6 +3566,30 @@ mod tests {
     }
 
     #[test]
+    fn animation_seeks_keep_export_workers_and_restore_the_selected_picture() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = fixture(directory.path(), ExportFormat::Gif);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        for (pts, color) in [(0, [220, 20, 20, 255]), (12, [20, 220, 20, 255])] {
+            encoder
+                .push_rgba_frame_at_pts(pts, &color.repeat(32 * 24))
+                .unwrap();
+        }
+        encoder.finish_at_pts(18).unwrap();
+        let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
+        let mut reader = VideoReader::open_with_decoder(source, 4, |_, _| (false, 1)).unwrap();
+        let token = CancellationToken::default();
+        let mut pixels = Vec::new();
+        for (at, channel) in [(1_200_000, 1), (0, 0)] {
+            assert!(reader.needs_seek(at));
+            reader.read(at, &token).unwrap();
+            reader.copy_rgba(&mut pixels).unwrap();
+            assert_eq!((reader.decode_threads, reader.rgba_threads), (1, 4));
+            assert!(pixels[channel] > 180);
+        }
+    }
+
+    #[test]
     fn decoder_failure_reopens_software_without_reusing_stale_frames() {
         let directory = tempfile::tempdir().unwrap();
         let config = fixture(directory.path(), ExportFormat::Mp4);
@@ -3307,18 +3597,35 @@ mod tests {
         encoder
             .push_rgba_frame_at_pts(0, &[20, 220, 20, 255].repeat(32 * 24))
             .unwrap();
+        encoder
+            .push_rgba_frame_at_pts(2, &[220, 20, 20, 255].repeat(32 * 24))
+            .unwrap();
         encoder.finish_at_duration_ms(500).unwrap();
         let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
-        let mut reader = VideoReader::open(source, false).unwrap();
+        let mut reader = VideoReader::open_with_decoder(source, 4, |_, _| (false, 1)).unwrap();
         // Inject a decoder failure before its first frame, through the same recovery
         // path used when a native decoder rejects a surface or device disappears.
         reader.hardware = true;
         reader.stream = usize::MAX;
-        reader.read(0, &CancellationToken::default()).unwrap();
+        let token = CancellationToken::default();
+        reader.read(0, &token).unwrap();
         assert!(!reader.hardware);
+        assert_eq!((reader.decode_threads, reader.rgba_threads), (1, 4));
         let mut pixels = Vec::new();
         reader.copy_rgba(&mut pixels).unwrap();
         assert!(pixels[1] > 180);
+
+        // The original-video export reads sequentially. A missing timestamp in its
+        // lookahead must also reopen in software and resume after the first picture.
+        reader.hardware = true;
+        let (_, next) = reader.next.as_mut().unwrap();
+        let expected_pts = next.timestamp().unwrap();
+        *next = ffmpeg::frame::Video::empty();
+        assert_eq!(reader.read_next(&token).unwrap(), Some(expected_pts));
+        assert!(!reader.hardware);
+        assert_eq!((reader.decode_threads, reader.rgba_threads), (1, 4));
+        reader.copy_rgba(&mut pixels).unwrap();
+        assert!(pixels[0] > 180);
     }
 
     #[test]
