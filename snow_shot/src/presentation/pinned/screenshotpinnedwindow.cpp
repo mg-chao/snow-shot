@@ -1579,7 +1579,6 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 }
 
 void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
-    using ShortcutManager = snow_shot::presentation::WindowShortcutManager;
     const snow_shot::storage::PinToScreenShortcutSettings settings;
     snow_shot::shortcuts::ShortcutBindingList movementBindings;
     const struct {
