@@ -2014,6 +2014,53 @@ mod tests {
     }
 
     #[test]
+    fn apng_preserves_partial_alpha_erasures_and_unchanged_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture(directory.path(), ExportFormat::Apng);
+        (config.width, config.height) = (103, 53);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        let mut pixels = [17, 41, 77, 255].repeat(103 * 53);
+        let mut expected = Vec::new();
+        // Cover the last partial block, two far corners with transparent
+        // gaps, identical frames, and an erasure followed by a repaint.
+        for (i, color) in [
+            [0, 0, 0, 0],
+            [88, 66, 44, 128],
+            [88, 66, 44, 128],
+            [0, 0, 0, 0],
+            [11, 44, 99, 255],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let center = (25 * 103 + 32) * 4;
+            pixels[center..][..4].copy_from_slice(&color);
+            if i == 3 {
+                let last = pixels.len() - 4;
+                pixels[last..].copy_from_slice(&[33, 44, 55, 128]);
+            }
+            if i == 4 {
+                pixels[..4].fill(255);
+                let last = pixels.len() - 4;
+                pixels[last..].fill(255);
+            }
+            encoder.push_rgba_frame_at_pts(i as u64, &pixels).unwrap();
+            expected.push(pixels.clone());
+        }
+        encoder.finish_at_pts(expected.len() as u64).unwrap();
+        let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
+        let mut reader = VideoReader::open(source, false).unwrap();
+        let mut actual = Vec::new();
+        for (index, rgba) in expected.iter().enumerate() {
+            reader
+                .read(index as u64 * 100_000, &CancellationToken::default())
+                .unwrap();
+            reader.copy_rgba(&mut actual).unwrap();
+            assert!(actual == *rgba, "APNG composition changed at frame {index}");
+        }
+    }
+
+    #[test]
     fn sparse_mp4_to_apng_reuses_unchanged_pixels_between_distant_updates() {
         let directory = tempfile::tempdir().unwrap();
         let mut config = fixture(directory.path(), ExportFormat::Mp4);

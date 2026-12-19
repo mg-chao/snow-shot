@@ -654,7 +654,7 @@ if("snow-shot-minimal" IN_LIST FEATURES)
     if(NOT VCPKG_TARGET_IS_WINDOWS OR VCPKG_TARGET_IS_UWP)
         message(FATAL_ERROR "ffmpeg[snow-shot-minimal] currently supports desktop Windows only")
     endif()
-    set(SNOW_SHOT_ENCODERS "libx264,libx265,h264_mf,hevc_mf,apng,libwebp_anim,aac")
+    set(SNOW_SHOT_ENCODERS "libx264,libx265,h264_mf,hevc_mf,libwebp_anim,aac")
     foreach(SNOW_HARDWARE_FEATURE IN ITEMS nvcodec amf qsv)
         if(SNOW_HARDWARE_FEATURE IN_LIST FEATURES)
             if(SNOW_HARDWARE_FEATURE STREQUAL "nvcodec")
@@ -685,7 +685,7 @@ if("snow-shot-macos-minimal" IN_LIST FEATURES)
     string(APPEND OPTIONS
         " --disable-network"
         " --enable-decoder=h264,hevc,gif,png,apng,webp,webp_anim,aac,pcm_s16le,pcm_f32le"
-        " --enable-encoder=libx264,libx265,h264_videotoolbox,hevc_videotoolbox,apng,libwebp_anim,aac"
+        " --enable-encoder=libx264,libx265,h264_videotoolbox,hevc_videotoolbox,libwebp_anim,aac"
         " --enable-muxer=mp4,gif,apng,webp"
         " --enable-demuxer=mov,gif,apng,webp,webp_anim"
         " --enable-parser=h264,hevc,aac,gif"

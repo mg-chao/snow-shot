@@ -556,7 +556,7 @@ message(STATUS "OPTIONS=${{OPTIONS}}")
         self.assertEqual(enabled['demuxer'], {'mov', 'gif', 'apng', 'webp', 'webp_anim'})
         self.assertIn('h264', enabled['decoder'])
         self.assertEqual(enabled['encoder'], {'libx264', 'libx265', 'h264_mf', 'hevc_mf',
-                                              'apng', 'libwebp_anim', 'aac'})
+                                              'libwebp_anim', 'aac'})
         self.assertNotIn('mp3', enabled['decoder'])
         self.assertNotIn('mpegaudio', enabled['parser'])
 
@@ -569,13 +569,16 @@ message(STATUS "OPTIONS=${{OPTIONS}}")
             for kind, values in re.findall(r'^\s+([A-Z]+) = @\(([^)]*)\)', fragment, re.M)
         }
         self.assertNotIn('GIF', components['ENCODER'])
+        self.assertNotIn('APNG', components['ENCODER'])
+        for kind in ['DECODER', 'DEMUXER', 'MUXER']:
+            self.assertIn('APNG', components[kind])
         self.assertNotIn('MATROSKA', components['DEMUXER'])
         for kind in ['DECODER', 'PARSER', 'DEMUXER', 'MUXER']:
             self.assertIn('GIF', components[kind])
         vendor = {'H264_AMF', 'H264_NVENC', 'H264_QSV',
                   'HEVC_AMF', 'HEVC_NVENC', 'HEVC_QSV'}
         self.assertEqual(components['ENCODER'],
-                         vendor | {'AAC', 'APNG', 'H264_MF', 'HEVC_MF',
+                         vendor | {'AAC', 'H264_MF', 'HEVC_MF',
                                    'LIBWEBP_ANIM', 'LIBX264', 'LIBX265'})
         arm = fragment[fragment.index("if ($Architecture -eq 'arm64')"):]
         excluded = re.search(r'Where-Object \{ \$_ -notin @\(([^)]*)\)', arm)
@@ -597,7 +600,7 @@ message(STATUS "OPTIONS=${{OPTIONS}}")
         self.assertEqual(enabled['parser'], {'h264', 'hevc', 'aac', 'gif'})
         self.assertEqual(enabled['muxer'], {'mp4', 'gif', 'apng', 'webp'})
         self.assertEqual(enabled['encoder'], {'libx264', 'libx265', 'h264_videotoolbox',
-                                              'hevc_videotoolbox', 'apng', 'libwebp_anim', 'aac'})
+                                              'hevc_videotoolbox', 'libwebp_anim', 'aac'})
 
     def test_crashpad_uses_runnable_host_compilers_and_selected_toolset(self):
         overlay = (ROOT / 'cmake/vcpkg-overlay-ports/crashpad/portfile.cmake').read_text(

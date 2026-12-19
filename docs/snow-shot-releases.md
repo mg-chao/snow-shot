@@ -197,8 +197,9 @@ The source and target policies are centralized in
 `cmake/SnowShotReleaseOptimization.cmake` for both editions.
 
 Application FFmpeg profiles retain legacy recording inputs while limiting outputs
-to MP4, GIF, APNG and WebP. GIF packets use the Rust encoder directly, without
-opening or bundling a second FFmpeg GIF encoder. The standalone compatibility
+to MP4, GIF, APNG and WebP. Rust encodes GIF and APNG packets directly.
+The application FFmpeg profiles retain the decoders, demuxers and muxers for
+both formats and omit their encoders. The standalone compatibility
 profiles retain their additional encoders and Matroska, AVI and WAV outputs.
 
 ### Snow Shot Mini paired releases

@@ -39,7 +39,7 @@ pub(crate) fn srgb_pixel_format(
 
 fn parallel_conversion(config: &StreamingEncoderConfig, cores: usize) -> bool {
     let pixels = u64::from(config.width) * u64::from(config.height);
-    cores >= 6 && (1280 * 720..=4096 * 2160).contains(&pixels) && config.format == ExportFormat::Mp4
+    cores >= 6 && (1280 * 720..=4096 * 2160).contains(&pixels)
 }
 
 pub(crate) fn live_srgb_conversion_threads(config: &StreamingEncoderConfig, cores: usize) -> u8 {
@@ -47,6 +47,7 @@ pub(crate) fn live_srgb_conversion_threads(config: &StreamingEncoderConfig, core
     // equivalent pixel rates, prioritize shorter frame submission times.
     const MIN_PIXELS_PER_SECOND: u64 = 1920 * 1080 * 60;
     if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && config.format == ExportFormat::Mp4
         && config.codec == VideoCodec::H264
         && parallel_conversion(config, cores)
         && u64::from(config.width) * u64::from(config.height) * u64::from(config.fps)
@@ -76,6 +77,17 @@ pub(crate) fn offline_conversion_threads(
         from_rgba: 0,
     };
     if !parallel_conversion(config, cores) {
+        return threads;
+    }
+    if config.format != ExportFormat::Mp4 {
+        // Parallelize decoded MP4 to RGBA for animated replay. The final
+        // encoder still gets the original packed pixels at the requested PTS.
+        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && cores >= 8
+            && config.format.is_animated_image()
+        {
+            threads.to_rgba = 4;
+        }
         return threads;
     }
     if cfg!(windows) {
@@ -393,6 +405,23 @@ fn correct_border(input: &ffmpeg::frame::Video, output: &mut ffmpeg::frame::Vide
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animation_replay_workers_only_apply_to_large_decoded_frames() {
+        let mut config = StreamingEncoderConfig::mp4("test.mp4".into(), 1920, 1080, 60);
+        for format in [ExportFormat::Gif, ExportFormat::Apng, ExportFormat::Webp] {
+            config.format = format;
+            config.width = 1920;
+            assert_eq!(live_srgb_conversion_threads(&config, 8), 0);
+            let workers = offline_conversion_threads(&config, 8, false);
+            let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+            assert_eq!(workers.to_rgba, if apple_silicon { 4 } else { 1 });
+            assert_eq!(workers.from_rgba, 0);
+            assert_eq!(offline_conversion_threads(&config, 6, false).to_rgba, 1);
+            config.width = 640;
+            assert_eq!(offline_conversion_threads(&config, 8, false).to_rgba, 1);
+        }
+    }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]

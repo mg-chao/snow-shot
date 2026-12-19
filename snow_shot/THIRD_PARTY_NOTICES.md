@@ -62,6 +62,7 @@ Recording crop speed control uses FFmpeg's libavfilter audio buffer and tempo
 filters for streaming pitch-preserving audio. These components are covered by
 the existing FFmpeg license notices in the generated vcpkg dependency bundle.
 
+Recording APNG exports use zlib-rs (Zlib) for DEFLATE and PNG checksums.
 Recording GIF exports use the Rust `gif` and `weezl` crates (MIT OR Apache-2.0)
 for palette-indexed frame encoding and LZW compression. Their license texts are
 included in the generated Rust dependency notice bundle.
@@ -209,11 +210,6 @@ x264 (GPL-2.0-or-later), x265 (GPL-2.0-or-later), WebP (BSD-3-Clause), and zlib-
 (Zlib). The resulting FFmpeg binaries are GPL builds. Capture-only C libraries
 do not link FFmpeg. Each architecture's resolved license bundle is generated
 with `scripts/collect-third-party-licenses.ps1 -StandaloneMedia`.
-
-Recording GIF regression tests use the `gif` crate 0.14.2 (MIT OR Apache-2.0)
-as an independent decoder. It is a development dependency; the adaptive palette
-encoder adds no production dependencies. The crate's original notices are in
-the Cargo registry source used by the test build.
 
 The generated bundle is authoritative for a particular binary because its
 contents are produced from that build environment. Dependency licenses and
