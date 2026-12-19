@@ -293,12 +293,78 @@ Qt::KeyboardModifiers normalizedEventModifiers(const QKeyEvent& event,
             expected.modifiers.testFlag(Qt::ShiftModifier));
 }
 
+#ifdef Q_OS_WIN
+std::optional<Qt::Key> windowsVirtualKeyFallback(const QKeyEvent& event) {
+    const int rawKey = event.key();
+    // Only fall back to the Windows virtual key when Qt reported a non-ASCII Unicode
+    // character (e.g. Cyrillic, Greek, Hebrew, Arabic) or Qt::Key_unknown, so Latin
+    // layouts (QWERTY, QWERTZ, AZERTY, Dvorak) and Qt special keys keep their logical
+    // key identity.
+    const bool nonLatinOrUnknown =
+        rawKey == Qt::Key_unknown || (rawKey > 0x7F && rawKey < 0x01000000);
+    if (!nonLatinOrUnknown) {
+        return std::nullopt;
+    }
+    const quint32 vk = event.nativeVirtualKey();
+    if (vk >= 'A' && vk <= 'Z') {
+        return static_cast<Qt::Key>(vk);
+    }
+    if (vk >= '0' && vk <= '9') {
+        return static_cast<Qt::Key>(vk);
+    }
+    switch (vk) {
+    case 0xBA: // VK_OEM_1 (;)
+        return Qt::Key_Semicolon;
+    case 0xBB: // VK_OEM_PLUS (=)
+        return Qt::Key_Equal;
+    case 0xBC: // VK_OEM_COMMA (,)
+        return Qt::Key_Comma;
+    case 0xBD: // VK_OEM_MINUS (-)
+        return Qt::Key_Minus;
+    case 0xBE: // VK_OEM_PERIOD (.)
+        return Qt::Key_Period;
+    case 0xBF: // VK_OEM_2 (/)
+        return Qt::Key_Slash;
+    case 0xC0: // VK_OEM_3 (`)
+        return Qt::Key_QuoteLeft;
+    case 0xDB: // VK_OEM_4 ([)
+        return Qt::Key_BracketLeft;
+    case 0xDC: // VK_OEM_5 (\)
+        return Qt::Key_Backslash;
+    case 0xDD: // VK_OEM_6 (])
+        return Qt::Key_BracketRight;
+    case 0xDE: // VK_OEM_7 (')
+        return Qt::Key_Apostrophe;
+    default:
+        return std::nullopt;
+    }
+}
+#endif
+
+[[maybe_unused]] bool matchesNonMacKey(const ShortcutIdentity& expected, const QKeyEvent& event,
+                                       ShortcutPolicy policy) {
+    if (matchesLogicalKey(expected, policyKey(static_cast<Qt::Key>(event.key()), policy))) {
+        return true;
+    }
+#ifdef Q_OS_WIN
+    if (const auto fallback = windowsVirtualKeyFallback(event)) {
+        return matchesLogicalKey(expected, policyKey(*fallback, policy));
+    }
+#endif
+    return false;
+}
+
 } // namespace
 
 Qt::Key commandKey(const QKeyEvent& event) {
 #ifdef Q_OS_MACOS
     const auto physical = eventPhysicalKey(event);
     return physical ? keyForMacVirtualKey(*physical) : Qt::Key_unknown;
+#elif defined(Q_OS_WIN)
+    if (const auto fallback = windowsVirtualKeyFallback(event)) {
+        return *fallback;
+    }
+    return static_cast<Qt::Key>(event.key());
 #else
     return static_cast<Qt::Key>(event.key());
 #endif
@@ -327,7 +393,22 @@ bool matchesStandardShortcut(const QKeyEvent& event, QKeySequence::StandardKey k
     }
     return false;
 #else
-    return event.matches(key);
+    if (event.matches(key)) {
+        return true;
+    }
+#ifdef Q_OS_WIN
+    if (windowsVirtualKeyFallback(event).has_value()) {
+        for (const auto& sequence : QKeySequence::keyBindings(key)) {
+            if (sequence.count() == 1 &&
+                shortcutMatchesEvent(
+                    bindingFromPortableText(sequence.toString(QKeySequence::PortableText)),
+                    event)) {
+                return true;
+            }
+        }
+    }
+#endif
+    return false;
 #endif
 }
 
@@ -730,8 +811,9 @@ bool shortcutMatchesEvent(const ShortcutBinding& binding, const QKeyEvent& event
         return false;
     }
 #else
-    if (!matchesLogicalKey(expected, policyKey(static_cast<Qt::Key>(event.key()), policy)))
+    if (!matchesNonMacKey(expected, event, policy)) {
         return false;
+    }
 #endif
 
     const Qt::KeyboardModifiers actual = normalizedEventModifiers(event, expected, policy);
@@ -750,7 +832,7 @@ bool shortcutReleaseMatchesEvent(const ShortcutBinding& binding, const QKeyEvent
         return commandKey(event) == expected.key;
     return expected.physicalKey && eventPhysicalKey(event, policy) == expected.physicalKey;
 #else
-    return matchesLogicalKey(expected, policyKey(static_cast<Qt::Key>(event.key()), policy));
+    return matchesNonMacKey(expected, event, policy);
 #endif
 }
 
