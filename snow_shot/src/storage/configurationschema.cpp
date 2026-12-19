@@ -555,8 +555,7 @@ constexpr SchemaString kMenuActions[] = {u"pin_to_screen", u"pin_to_screen_and_a
                                          u"stitch_images", u"split_images",
                                          u"edit_images",   u"compress_images"};
 constexpr SchemaAllowedValues kAllowedMenuActions{kMenuActions, std::size(kMenuActions)};
-constexpr SchemaString kSilentScenarioValues[] = {u"global_shortcuts", u"global_mouse",
-                                                  u"auto_execute_after_text_recognition"};
+constexpr SchemaString kSilentScenarioValues[] = {u"global_shortcuts", u"global_mouse"};
 constexpr SchemaAllowedValues kSilentScenarios = {kSilentScenarioValues,
                                                   std::size(kSilentScenarioValues)};
 constexpr SchemaString kSilentActionValues[] = {u"copy_to_clipboard", u"pin_to_screen",

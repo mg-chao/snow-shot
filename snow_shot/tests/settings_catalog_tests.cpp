@@ -2605,22 +2605,33 @@ void globalShortcutActionsHaveStableContracts() {
         std::get_if<settings::SettingsSwitchDefinition>(&silent.items[1].payload);
     const auto* exclusions =
         std::get_if<settings::SettingsMultiSelectDefinition>(&silent.items[2].payload);
-    require(scenarios && scenarios->options.size() == 3 &&
+    require(scenarios && scenarios->options.size() == 2 &&
+                scenarios->options[0].value.toString() == u"global_shortcuts" &&
+                scenarios->options[1].value.toString() == u"global_mouse" &&
                 scenarios->placeholder.translated() == u"Select scenarios" && exclusions &&
                 exclusions->options.size() == 4,
             "scenario and exclusion selectors support independent choices");
-    const QJsonArray scenarioIds{QStringLiteral("auto_execute_after_text_recognition"),
+    const QJsonArray scenarioIds{QStringLiteral("global_shortcuts"),
                                  QStringLiteral("global_mouse")};
     const QJsonArray actionIds{QStringLiteral("quick_save"),
                                QStringLiteral("text_recognition_copy")};
-    const auto savedScenarios = storage::ConfigurationSchema::normalize(
-        QStringLiteral("silent_execution/applies_to"), scenarioIds);
+    const auto scenarioKey = QStringLiteral("silent_execution/applies_to");
+    const auto savedScenarios = storage::ConfigurationSchema::normalize(scenarioKey, scenarioIds);
     const auto savedActions = storage::ConfigurationSchema::normalize(
         QStringLiteral("silent_execution/excluded_actions"), actionIds);
     require(savedScenarios.valid && !savedScenarios.changed &&
                 savedScenarios.value.toArray() == scenarioIds && savedActions.valid &&
                 !savedActions.changed && savedActions.value.toArray() == actionIds,
-            "retain saved OCR choices alongside other silent execution settings");
+            "retain both global inputs and the OCR copy exclusion");
+    const auto obsolete = QStringLiteral("auto_execute_after_text_recognition");
+    const auto mixed = storage::ConfigurationSchema::normalize(
+        scenarioKey, QJsonArray{obsolete, QStringLiteral("global_mouse")});
+    const auto onlyObsolete =
+        storage::ConfigurationSchema::normalize(scenarioKey, QJsonArray{obsolete});
+    require(mixed.valid && mixed.changed &&
+                mixed.value.toArray() == QJsonArray{QStringLiteral("global_mouse")} &&
+                onlyObsolete.valid && onlyObsolete.changed && onlyObsolete.value == QJsonArray{},
+            "drop the retired OCR scenario without enabling other inputs or losing saved inputs");
     require(minimalMode &&
                 minimalMode->binding ==
                     settings::SettingsSwitchBinding::SilentExecutionMinimalMode &&
