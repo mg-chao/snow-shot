@@ -1,7 +1,7 @@
 #include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/platform/applicationqos.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
-#include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/screenshotqrcontroller.h"
 
 #include "snow_draw_qt/snow_canvas_widget.h"
@@ -62,8 +62,7 @@ class ScreenshotQrMarker final : public QAbstractButton {
         painter.drawPixmap(QPoint(5, 5), glyph);
     }
     void keyPressEvent(QKeyEvent* event) override {
-        if (snow_shot::shortcuts::commandKey(*event) == Qt::Key_Return ||
-            snow_shot::shortcuts::commandKey(*event) == Qt::Key_Enter) {
+        if (snow_shot::shortcuts::commandKey(*event) == Qt::Key_Return) {
             click();
             event->accept();
             return;

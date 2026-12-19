@@ -20,7 +20,8 @@
 #include "snow_shot/presentation/translationpagecontroller.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
-#include "snow_shot/shortcuts/shortcutdisplayservice.h"
+#include "snow_shot/presentation/shortcutdisplaytext.h"
+#include "shortcut_layout_test_support.h"
 #include "snow_shot/translation/fasttranslation.h"
 #include "snow_shot/translation/translationlanguages.h"
 #include "widgets/button.h"
@@ -1051,18 +1052,26 @@ void editorAndShortcutBehavior() {
     key(&owner, Qt::Key_C, Qt::ControlModifier);
     require(QApplication::clipboard()->text() == result->toPlainText(),
             "active page shortcuts also work with focus outside its editors");
-#ifdef Q_OS_MACOS
     QApplication::clipboard()->setText(QStringLiteral("physical copy sentinel"));
-    QKeyEvent wrongCopy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier, 1, 9, 0);
+    QKeyEvent wrongCopy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier, 0x2f, 9, 0);
     QApplication::sendEvent(&owner, &wrongCopy);
     require(QApplication::clipboard()->text() == QStringLiteral("physical copy sentinel"),
             "a C legend at physical V must not trigger result copy");
-    QKeyEvent physicalCopy(QEvent::KeyPress, Qt::Key_Q, Qt::ControlModifier, 1, 8, 0);
+    QKeyEvent physicalCopy(QEvent::KeyPress, Qt::Key_Q, Qt::ControlModifier, 0x2e, 8, 0);
     QApplication::sendEvent(&owner, &physicalCopy);
     require(QApplication::clipboard()->text() == result->toPlainText(),
             "physical C must copy the result across layout changes");
-#endif
-    result->selectAll();
+    QApplication::clipboard()->setText(QStringLiteral("before selection"));
+    for (auto* editor : {source, result}) {
+        editor->setFocus();
+        editor->moveCursor(QTextCursor::End);
+        QKeyEvent nativeSelectAll(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier, 0x10, 12, 0);
+        QApplication::sendEvent(editor, &nativeSelectAll);
+        require(editor->textCursor().hasSelection() && owner.closeCount == 0 &&
+                    QApplication::clipboard()->text() == QStringLiteral("before selection"),
+                "native Select All in either editor must win over physical Copy and Close");
+    }
+    source->moveCursor(QTextCursor::End);
     const QString selected = result->textCursor().selectedText();
     server.delta(0, QStringLiteral("世界！\n\nSecond paragraph."));
     waitUntil([&]() { return result->toPlainText().contains(QStringLiteral("Second")); },
@@ -1338,8 +1347,10 @@ void navigationThemesLanguagesAndGeometry() {
                         "load complete translation catalog");
                 QCoreApplication::installTranslator(&translator);
                 flushEvents();
-                const QString copyCloseShortcut = snow_shot::shortcuts::formatShortcutDisplayText(
-                    snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Ctrl+Q")));
+                const auto copyCloseShortcut = [] {
+                    return snow_shot::presentation::formatShortcutDisplayText(
+                        {QStringLiteral("Ctrl+Q")});
+                };
                 child<AdButton>(*page, "translationActions")->click();
                 auto* copyAction = child<QAction>(*page, "translationCopy");
                 auto* copyCloseAction = child<QAction>(*page, "translationCopyAndClose");
@@ -1354,17 +1365,22 @@ void navigationThemesLanguagesAndGeometry() {
                     return translated;
                 };
                 require(copyCloseAction->text() ==
-                            expectedMenuText("Copy and close (%1)").arg(copyCloseShortcut),
+                            expectedMenuText("Copy and close (%1)").arg(copyCloseShortcut()),
                         "floating actions retranslate immediately");
                 copyAction->setText(QStringLiteral("stale copy legend"));
                 copyCloseAction->setText(QStringLiteral("stale copy-and-close legend"));
-                snow_shot::shortcuts::ShortcutDisplayService::instance().refresh();
-                const QString copyShortcut = snow_shot::shortcuts::formatShortcutDisplayText(
-                    snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Ctrl+C")));
-                require(copyAction->text() == expectedMenuText("Copy (%1)").arg(copyShortcut) &&
-                            copyCloseAction->text() ==
-                                expectedMenuText("Copy and close (%1)").arg(copyCloseShortcut),
-                        "a keyboard-layout refresh must update fixed translation shortcuts");
+                const QString copyShortcut =
+                    snow_shot::presentation::formatShortcutDisplayText({QStringLiteral("Ctrl+C")});
+                snow_shot::shortcuts::ShortcutDisplayServiceTestAccess::switchLayouts(
+                    Qt::Key_Q, QStringLiteral("A"), [&](const QString& legend) {
+                        const auto close = copyCloseShortcut();
+                        require(close.endsWith(legend) &&
+                                    copyAction->text() ==
+                                        expectedMenuText("Copy (%1)").arg(copyShortcut) &&
+                                    copyCloseAction->text() ==
+                                        expectedMenuText("Copy and close (%1)").arg(close),
+                                "translation actions must follow the physical Q position");
+                    });
                 for (const bool collapsed : {false, true}) {
                     sidebar->setCollapsed(collapsed);
                     for (const QSize size : {QSize(900, 640), QSize(512, 316), QSize(1200, 900)}) {

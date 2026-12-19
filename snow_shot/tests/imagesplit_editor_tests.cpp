@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "physical_key_test_support.h"
 #include "snow_shot/presentation/components/imagespliteditorwidget.h"
 
 #include "image_form_scroll_test_support.h"
@@ -908,6 +909,14 @@ void transformedRulersAndManualGestures() {
     const auto source = document.image();
     const QPointF anchor{250, 220};
     const auto anchoredPixel = canvas->viewportToImage(anchor);
+    const auto initialZoom = canvas->zoom();
+    wheel(canvas, anchor, 240);
+    QKeyEvent wrongFit(QEvent::KeyPress, Qt::Key_F, Qt::NoModifier, 0x10, 12, 0);
+    QApplication::sendEvent(canvas, &wrongFit);
+    require(!qFuzzyCompare(canvas->zoom(), initialZoom), "logical F must not trigger Fit");
+    QKeyEvent physicalFit(QEvent::KeyPress, Qt::Key_Q, Qt::NoModifier, 0x21, 3, 0);
+    QApplication::sendEvent(canvas, &physicalFit);
+    require(qFuzzyCompare(canvas->zoom(), initialZoom), "the physical F position must fit");
     wheel(canvas, anchor, 240);
     require((canvas->viewportToImage(anchor) - anchoredPixel).manhattanLength() < .001,
             "wheel zoom must preserve the image coordinate under the pointer");
@@ -939,14 +948,14 @@ void transformedRulersAndManualGestures() {
           Qt::LeftButton);
     mouse(canvas, QEvent::MouseMove, canvas->imageToViewport({380, 400}), Qt::NoButton,
           Qt::LeftButton);
-    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    PhysicalKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
     QApplication::sendEvent(canvas, &escape);
     mouse(canvas, QEvent::MouseButtonRelease, canvas->imageToViewport({380, 400}), Qt::LeftButton,
           Qt::NoButton);
     require(document.state() == beforeCancel,
             "Escape must restore a provisional drag without history");
     click(canvas, canvas->imageToViewport({350, 400}));
-    QKeyEvent deletion(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+    PhysicalKeyEvent deletion(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
     QApplication::sendEvent(canvas, &deletion);
     require(!document.layout().verticalLines.contains(350), "Delete must remove the selected line");
     document.undo();
@@ -1004,7 +1013,7 @@ void splitLineSelectionFollowsCrossing() {
         require(lines() == QVector<int>{200, 300, 350},
                 "zoomed and panned canvas drags can cross several lines in both directions");
         const auto moved = document.state();
-        QKeyEvent deletion(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+        PhysicalKeyEvent deletion(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
         QApplication::sendEvent(&canvas, &deletion);
         require(lines() == QVector<int>{200, 300},
                 "Delete follows the dragged line after it crosses other lines");
@@ -1015,7 +1024,7 @@ void splitLineSelectionFollowsCrossing() {
         document.redo();
         mouse(&canvas, QEvent::MouseButtonPress, point(350), Qt::LeftButton, Qt::LeftButton);
         mouse(&canvas, QEvent::MouseMove, point(50), Qt::NoButton, Qt::LeftButton);
-        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        PhysicalKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
         QApplication::sendEvent(&canvas, &escape);
         mouse(&canvas, QEvent::MouseButtonRelease, point(50), Qt::LeftButton, Qt::NoButton);
         require(document.state() == moved,
@@ -1559,7 +1568,7 @@ void elongatedImagesKeepViewportAndLineInteractionsUsable() {
     require(document.state() == original,
             "painting, zooming and panning a million-section image must preserve split geometry");
     click(canvas, canvas->imageToViewport({count / 2.0, .5}));
-    QKeyEvent deletion(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+    PhysicalKeyEvent deletion(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
     QApplication::sendEvent(canvas, &deletion);
     require(document.layout().outputCount() == count - 1,
             "hit testing must allow selecting and deleting a guide in a dense elongated image");
@@ -1852,7 +1861,7 @@ void splitPositionBadgesFollowRulers() {
                         canvas.imageToViewport(vertical ? QPointF(moved, 80) : QPointF(80, moved));
                     mouse(&canvas, QEvent::MouseMove, destination, Qt::NoButton, Qt::LeftButton);
                     verifyBadge(moved);
-                    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                    PhysicalKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
                     QApplication::sendEvent(&canvas, &escape);
                     mouse(&canvas, QEvent::MouseButtonRelease, line, Qt::LeftButton, Qt::NoButton);
                     require(document.state() == before && document.canUndo() == couldUndo &&

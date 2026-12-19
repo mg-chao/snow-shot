@@ -224,30 +224,20 @@ screenshotShortcutHintRowsForMode(ScreenshotShortcutHintMode mode,
          {}});
 
     if (!regionInputActive) {
-        const snow_shot::shortcuts::ShortcutBindingList previousHistoryShortcuts =
-            screenshotConfiguredShortcutHintKeys(configuredShortcuts,
-                                                 QStringLiteral("previous_screenshot_history"));
-        const snow_shot::shortcuts::ShortcutBindingList nextHistoryShortcuts =
-            screenshotConfiguredShortcutHintKeys(configuredShortcuts,
-                                                 QStringLiteral("next_screenshot_history"));
-        snow_shot::shortcuts::ShortcutBindingList historyShortcuts = previousHistoryShortcuts;
-        historyShortcuts.append(nextHistoryShortcuts);
-        if (!historyShortcuts.isEmpty()) {
-            QStringList historyShortcutChips;
-            if (!previousHistoryShortcuts.isEmpty()) {
-                historyShortcutChips.push_back(
-                    snow_shot::presentation::formatShortcutListDisplayText(
-                        previousHistoryShortcuts));
-            }
-            if (!nextHistoryShortcuts.isEmpty()) {
-                historyShortcutChips.push_back(
-                    snow_shot::presentation::formatShortcutListDisplayText(nextHistoryShortcuts));
-            }
-            rows.push_back(
-                {QCoreApplication::translate("ScreenshotShortcutHintsWidget",
-                                             "Switch screenshot history"),
-                 snow_shot::presentation::formatShortcutListDisplayText(historyShortcuts),
-                 ScreenshotShortcutHintInput::Keyboard, std::move(historyShortcutChips)});
+        QStringList historyShortcutChips;
+        for (const auto& action : {QStringLiteral("previous_screenshot_history"),
+                                   QStringLiteral("next_screenshot_history")}) {
+            const QString chip = snow_shot::presentation::formatShortcutListDisplayText(
+                screenshotConfiguredShortcutHintKeys(configuredShortcuts, action));
+            if (!chip.isEmpty())
+                historyShortcutChips.push_back(chip);
+        }
+        if (!historyShortcutChips.isEmpty()) {
+            rows.push_back({QCoreApplication::translate("ScreenshotShortcutHintsWidget",
+                                                        "Switch screenshot history"),
+                            historyShortcutChips.join(QStringLiteral(" / ")),
+                            ScreenshotShortcutHintInput::Keyboard,
+                            std::move(historyShortcutChips)});
         }
     }
     if (context.multiRegionEditing && !context.regionConstructionActive &&

@@ -1,10 +1,11 @@
 #include "snow_shot/presentation/canvashistoryshortcuts.h"
 #include "snow_shot/presentation/cursormovementshortcuts.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
-#include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/screenshotoverlayshortcutcontroller.h"
 
 #include "snow_shot/presentation/globalshortcuttypes.h"
+#include "snow_shot/presentation/globalmousedragkeys.h"
 #include "snow_shot/presentation/screenshotinteractionstate.h"
 #include "snow_shot/presentation/screenshotintelligentselectionmodel.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
@@ -39,32 +40,13 @@ bool recognitionTool(ScreenshotActiveTool tool) {
     return isScreenshotRecognitionTool(tool);
 }
 
-QList<QKeyCombination> anyModifierCombinations(Qt::Key key) {
-    QList<QKeyCombination> combinations;
-    constexpr Qt::KeyboardModifier modifiers[] = {
-        Qt::ShiftModifier, Qt::ControlModifier, Qt::AltModifier,
-        Qt::MetaModifier,  Qt::KeypadModifier,
-    };
-    constexpr int combinationCount = 1 << 5;
-    combinations.reserve(combinationCount);
-    for (int mask = 0; mask < combinationCount; ++mask) {
-        Qt::KeyboardModifiers combination;
-        for (int index = 0; index < 5; ++index) {
-            if ((mask & (1 << index)) != 0) {
-                combination |= modifiers[index];
-            }
-        }
-        combinations.push_back(QKeyCombination(combination, key));
-    }
-    return combinations;
-}
-
-ShortcutManager::Binding fixedBinding(QString id, QList<QKeyCombination> combinations, int priority,
-                                      std::function<bool()> canActivate,
+ShortcutManager::Binding fixedBinding(QString id,
+                                      snow_shot::shortcuts::ResolvedShortcutList shortcuts,
+                                      int priority, std::function<bool()> canActivate,
                                       std::function<bool()> activate) {
     ShortcutManager::Binding binding;
     binding.id = std::move(id);
-    binding.keyCombinations = std::move(combinations);
+    binding.shortcuts = std::move(shortcuts);
     binding.priority = priority;
     binding.canActivate = [canActivate = std::move(canActivate)](const auto&) {
         return !canActivate || canActivate();
@@ -193,20 +175,16 @@ struct ScreenshotOverlayShortcutController::Impl {
     }
 
     void registerFixedBindings() {
-        QList<QKeyCombination> selectAllKeys;
-        for (const auto& sequence : QKeySequence::keyBindings(QKeySequence::SelectAll))
-            selectAllKeys.append(sequence[0]);
         static_cast<void>(shortcutManager.addBinding(
             &q, fixedBinding(
-                    QStringLiteral("screenshot.select_current_screen"), std::move(selectAllKeys),
+                    QStringLiteral("screenshot.select_current_screen"),
+                    snow_shot::shortcuts::standardShortcuts(QKeySequence::SelectAll),
                     ShortcutManager::StandardPriority::WindowCommand,
                     [this] { return inputHandler.canSelectCurrentScreen(); },
                     [this] { return inputHandler.selectCurrentScreen(); })));
 #ifdef Q_OS_MACOS
-        QList<QKeyCombination> closeKeys;
-        for (const auto& sequence : QKeySequence::keyBindings(QKeySequence::Close))
-            closeKeys.append(sequence[0]);
-        auto close = fixedBinding(QStringLiteral("screenshot.close"), std::move(closeKeys),
+        auto close = fixedBinding(QStringLiteral("screenshot.close"),
+                                  snow_shot::shortcuts::standardShortcuts(QKeySequence::Close),
                                   ShortcutManager::StandardPriority::WindowCommand, {},
                                   [this] { return actions.cancelCaptureViaShortcut(); });
         // Retire the complete capture, including every display and the toolbar, after
@@ -217,36 +195,37 @@ struct ScreenshotOverlayShortcutController::Impl {
         static_cast<void>(shortcutManager.addBinding(
             &q, fixedBinding(
                     QStringLiteral("screenshot.region_remove_vertex"),
-                    {QKeyCombination(Qt::Key_Backspace)},
+                    {snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::Key_Backspace))},
                     ShortcutManager::StandardPriority::WindowCommand,
                     [this] {
                         return actions.localShortcutInputAllowed() &&
                                inputHandler.customRegionInputActive();
                     },
                     [this] { return inputHandler.removeRegionVertex(); })));
-        QList<QKeyCombination> confirmationKeys = anyModifierCombinations(Qt::Key_Return);
-        confirmationKeys.append(anyModifierCombinations(Qt::Key_Enter));
-        static_cast<void>(shortcutManager.addBinding(
-            &q, fixedBinding(
-                    QStringLiteral("screenshot.confirm_selection"), std::move(confirmationKeys),
-                    ShortcutManager::StandardPriority::WindowCommand,
-                    [this]() {
-                        return !inputHandler.externalDragActive() &&
-                               !recognitionTool(interaction.activeTool()) &&
-                               interaction.selecting() && !interaction.dragging() &&
-                               actions.localShortcutInputAllowed();
-                    },
-                    [this]() {
-                        if (!inputHandler.acceptInput())
-                            return false;
-                        inputHandler.confirmSelection();
-                        return true;
-                    })));
+        auto confirm = fixedBinding(
+            QStringLiteral("screenshot.confirm_selection"),
+            {snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::Key_Return))},
+            ShortcutManager::StandardPriority::WindowCommand,
+            [this]() {
+                return !inputHandler.externalDragActive() &&
+                       !recognitionTool(interaction.activeTool()) && interaction.selecting() &&
+                       !interaction.dragging() && actions.localShortcutInputAllowed();
+            },
+            [this]() {
+                if (!inputHandler.acceptInput())
+                    return false;
+                inputHandler.confirmSelection();
+                return true;
+            });
+        confirm.allowedAdditionalModifiers =
+            Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier;
+        static_cast<void>(shortcutManager.addBinding(&q, std::move(confirm)));
 
         static_cast<void>(shortcutManager.addBinding(
             &q, fixedBinding(
                     QStringLiteral("screenshot.cycle_color_format"),
-                    {QKeyCombination(Qt::ShiftModifier, Qt::Key_Shift)},
+                    {snow_shot::shortcuts::resolveShortcut(
+                        QKeyCombination(Qt::ShiftModifier, Qt::Key_Shift))},
                     ShortcutManager::StandardPriority::ContextualFallback,
                     [this]() {
                         return !inputHandler.externalDragActive() && interaction.moveToolActive() &&
@@ -607,13 +586,15 @@ ScreenshotOverlayShortcutController::ScreenshotOverlayShortcutController(
 ScreenshotOverlayShortcutController::~ScreenshotOverlayShortcutController() = default;
 
 void ScreenshotOverlayShortcutController::reconcileExternalDragHolds(
-    QWidget* canvas, Qt::KeyboardModifiers activationModifiers) {
+    QWidget* canvas, const snow_shot::presentation::GlobalMouseDragKeys& keys) {
     if (!m_impl->inputHandler.externalDragActive())
         return;
     const auto modifiers = QGuiApplication::queryKeyboardModifiers();
+    const auto activationModifiers =
+        keys.activationModifiers ? keys.activationModifiers() : Qt::NoModifier;
     for (auto handle : std::as_const(m_impl->externalBindings))
-        m_impl->shortcutManager.reconcileHeldBinding(handle, canvas, modifiers,
-                                                     activationModifiers);
+        m_impl->shortcutManager.reconcileHeldBinding(handle, canvas, modifiers, activationModifiers,
+                                                     keys.keyDown);
 }
 
 void ScreenshotOverlayShortcutController::reloadConfiguredShortcuts() {

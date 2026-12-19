@@ -4,21 +4,79 @@
 #include <QThread>
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <optional>
 #include <utility>
 
 #ifdef Q_OS_WIN
 #include "globalmousebackend_p.h"
+#include "../../shortcuts/physicalkeyboard_p.h"
 #endif
 
 namespace snow_shot::presentation {
 namespace {
 constexpr unsigned long kStopTimeoutMilliseconds = 2000;
 
+#ifdef Q_OS_WIN
+// With Num Lock off, the keypad and navigation cluster share virtual keys.
+// Remember the virtual key reported for each physical press so the GUI thread
+// can verify that it is still down without guessing from the current lock state.
+class NavigationKeyState {
+  public:
+    void observe(const KBDLLHOOKSTRUCT& key) {
+        const auto scan = key.scanCode | ((key.flags & LLKHF_EXTENDED) ? 0xe000U : 0U);
+        if (const auto index = indexForScan(scan))
+            m_keys[*index].store((key.flags & LLKHF_UP) ? 0 : key.vkCode,
+                                 std::memory_order_relaxed);
+    }
+
+    void reset() {
+        for (auto& key : m_keys)
+            key.store(0, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] UINT virtualKey(quint32 scan) const {
+        const auto index = indexForScan(scan);
+        if (!index)
+            return MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, GetKeyboardLayout(0));
+        if (const auto observed = m_keys[*index].load(std::memory_order_relaxed))
+            return observed;
+
+        // A key may already be down when the hook starts. Only the dedicated
+        // keypad virtual keys identify their position without a witnessed press.
+        if (!shortcuts::keyboard::isKeypad(scan))
+            return 0;
+        const auto key = shortcuts::keyboard::keyForCode(scan);
+        if (key >= Qt::Key_0 && key <= Qt::Key_9)
+            return VK_NUMPAD0 + static_cast<UINT>(key - Qt::Key_0);
+        return key == Qt::Key_Period ? VK_DECIMAL : 0;
+    }
+
+  private:
+    static constexpr UINT first = 0x47; // Home / keypad 7
+    static constexpr UINT last = 0x53;  // Delete / keypad decimal
+    static constexpr UINT count = last - first + 1;
+    std::array<std::atomic<DWORD>, 2 * count> m_keys{};
+
+    static std::optional<std::size_t> indexForScan(quint32 scan) {
+        const auto code = scan & 0xffU;
+        if (code < first || code > last || code == 0x4a || code == 0x4e) // Exclude - and +.
+            return std::nullopt;
+        return code - first + ((scan & 0xe000U) ? count : 0);
+    }
+};
+#endif
+
 class NativeGlobalMouseBackend final : public GlobalMouseBackend {
   public:
 #ifdef Q_OS_WIN
     explicit NativeGlobalMouseBackend(detail::GlobalMouseNativeApi nativeApi = {})
         : api(std::move(nativeApi)) {}
+
+    bool shortcutKeyDown(quint32 position) const override {
+        const auto vk = navigationKeys.virtualKey(position);
+        return vk != 0 && (api.keyState(static_cast<int>(vk)) & 0x8000) != 0;
+    }
 #endif
     ~NativeGlobalMouseBackend() override {
         stop();
@@ -223,6 +281,7 @@ class NativeGlobalMouseBackend final : public GlobalMouseBackend {
         current = nullptr;
         consumedActivationKeys.fill(false);
         modifierDown.fill(false);
+        navigationKeys.reset();
         mouseHookAttempted = false;
         escapeConsumed = false;
         gesture.reset();
@@ -361,6 +420,7 @@ class NativeGlobalMouseBackend final : public GlobalMouseBackend {
     static LRESULT CALLBACK keyboardCallback(int code, WPARAM message, LPARAM data) {
         if (code == HC_ACTION && current != nullptr) {
             const auto& key = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
+            current->navigationKeys.observe(key);
             if (std::find(modifierKeys.cbegin(), modifierKeys.cend(),
                           static_cast<int>(key.vkCode)) != modifierKeys.cend()) {
                 // Low-level callbacks precede the asynchronous key-state update.
@@ -405,6 +465,7 @@ class NativeGlobalMouseBackend final : public GlobalMouseBackend {
 
     static thread_local NativeGlobalMouseBackend* current;
     detail::GlobalMouseNativeApi api;
+    NavigationKeyState navigationKeys;
     std::array<bool, 256> consumedActivationKeys{};
     std::array<bool, 256> modifierDown{};
     HHOOK mouseHook = nullptr;

@@ -3,7 +3,7 @@
 
 #include "pinnedplacementgeometry.h"
 #include <QObject>
-#include <QKeyCombination>
+#include "snow_shot/shortcuts/shortcutbinding.h"
 #include <QPointer>
 #include <QRectF>
 #include <QScreen>
@@ -62,7 +62,7 @@ class PinnedWindowPlatform : public QObject {
     }
     [[nodiscard]] virtual bool activate() = 0;
     virtual void setResizeInteractionState(const bool*) {}
-    virtual void setMoveKeyCombinations(const QList<QKeyCombination>&) {}
+    virtual void setMoveShortcuts(const snow_shot::shortcuts::ShortcutBindingList&) {}
     virtual void setSystemMoveActive(bool) {}
     [[nodiscard]] virtual bool startSystemMove() {
         return false;

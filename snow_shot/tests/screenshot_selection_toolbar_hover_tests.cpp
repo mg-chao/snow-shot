@@ -1,4 +1,5 @@
 #include "antd_icons.h"
+#include "physical_key_test_support.h"
 #include "screenshotselectiontoolbarwidgets.h"
 #include "snow_draw_qt/snow_canvas_cursor.h"
 #include "snow_shot/presentation/components/overlayslider.h"
@@ -1905,7 +1906,8 @@ void aspectRatioPopupSuspendsScreenshotShortcutsThroughDismissal() {
     int cancellationCount = 0;
     WindowShortcutManager::Binding cancel;
     cancel.id = QStringLiteral("cancel_screenshot");
-    cancel.keyCombinations = {QKeyCombination(Qt::NoModifier, Qt::Key_Escape)};
+    cancel.shortcuts = {
+        snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::NoModifier, Qt::Key_Escape))};
     cancel.priority = WindowShortcutManager::StandardPriority::WindowCommand;
     cancel.activationTrigger = WindowShortcutManager::Binding::ActivationTrigger::Release;
     cancel.activate = [&cancellationCount](const auto&) {
@@ -1926,18 +1928,18 @@ void aspectRatioPopupSuspendsScreenshotShortcutsThroughDismissal() {
     select->showPopup();
     QCoreApplication::processEvents();
     require(suspension != 0, "opening the ratio menu must suspend screenshot shortcuts");
-    QKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    PhysicalKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
     QApplication::sendEvent(select->view(), &press);
     require(!select->popupVisible() && cancellationCount == 0,
             "the opening Escape press must dismiss only the dropdown");
     QCoreApplication::processEvents();
-    QKeyEvent release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+    PhysicalKeyEvent release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
     QApplication::sendEvent(&host, &release);
     require(cancellationCount == 0 && commands.popupVisibility == std::vector<bool>({true, false}),
             "the dropdown dismissal release must not cancel the screenshot");
-    QKeyEvent nextPress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    PhysicalKeyEvent nextPress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
     QApplication::sendEvent(&host, &nextPress);
-    QKeyEvent nextRelease(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+    PhysicalKeyEvent nextRelease(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
     QApplication::sendEvent(&host, &nextRelease);
     require(cancellationCount == 1,
             "after dropdown dismissal the next screenshot shortcut must work normally");

@@ -13,86 +13,86 @@
 #include <QSet>
 #include <QSinglePointEvent>
 #include <QTextEdit>
+#include <QVarLengthArray>
 #include <QWidget>
 #include <QWindow>
 #include <QtGui/private/qguiapplication_p.h>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 #ifdef Q_OS_WIN
-#include "../../platform/windows/shortcutvirtualkey.h"
+#include "../../platform/windows/windowshortcutinput_p.h"
 #elif defined(Q_OS_MACOS)
 #include "../../platform/macos/windowshortcutinput_p.h"
-#include <CoreGraphics/CGEventSource.h>
 #endif
 
 namespace snow_shot::presentation {
-namespace {
-
-// Qt keeps its Windows pressed-key bookkeeping for the application lifetime.
-// Preserve lost-release evidence for the same lifetime, including when the
-// last pin is closed and a later pin creates a new shortcut manager.
-struct UnreleasedKeyState final : QObject {
-    explicit UnreleasedKeyState(QObject* parent) : QObject(parent) {}
-    QSet<quint64> keys;
-    QHash<quint64, quint64> revisions;
-    QHash<quint64, QPointer<WindowShortcutManager>> releaseOwners;
-};
-
-UnreleasedKeyState& applicationKeyState() {
-    static QPointer<UnreleasedKeyState> state;
-    if (state == nullptr) {
-        state = new UnreleasedKeyState(QCoreApplication::instance());
-    }
-    return *state;
-}
-
-QList<QKeyCombination> normalizedCombinations(const QList<QKeyCombination>& combinations) {
-    QList<QKeyCombination> result;
-    QSet<int> seen;
-    result.reserve(combinations.size());
-    for (const QKeyCombination combination : combinations) {
-        if (combination.key() == Qt::Key_unknown) {
-            continue;
-        }
-        const int combined = combination.toCombined();
-        if (!seen.contains(combined)) {
-            seen.insert(combined);
-            result.push_back(combination);
-        }
-    }
-    return result;
-}
-
-shortcuts::ShortcutBindingList normalizedBindings(const shortcuts::ShortcutBindingList& bindings,
-                                                  bool allowModifierOnlyControl = false) {
-    shortcuts::ShortcutBindingList result;
-    for (const shortcuts::ShortcutBinding& candidate : bindings) {
-        const bool modifierOnlyShift =
-            candidate.portableText.compare(QStringLiteral("Shift"), Qt::CaseInsensitive) == 0;
-        const bool modifierOnlyAlt =
-            candidate.portableText.compare(QStringLiteral("Alt"), Qt::CaseInsensitive) == 0;
-        const shortcuts::ShortcutBinding binding = shortcuts::canonicalBinding(
-            candidate, modifierOnlyShift, modifierOnlyAlt, allowModifierOnlyControl,
-            shortcuts::ShortcutPolicy::Application);
-        if (binding.portableText.isEmpty()) {
-            continue;
-        }
-        const bool duplicate = std::any_of(
-            result.cbegin(), result.cend(), [&binding](const shortcuts::ShortcutBinding& existing) {
-                return shortcuts::bindingsConflict(existing, binding,
-                                                   shortcuts::ShortcutPolicy::Application);
-            });
-        if (!duplicate) {
-            result.push_back(binding);
-        }
-    }
-    return result;
-}
-
-} // namespace
+using shortcuts::PhysicalKey;
 
 struct WindowShortcutManager::Impl {
+    // Qt's pressed-key bookkeeping outlives individual windows. Keep missed
+    // releases and their owners for exactly the same application lifetime.
+    struct ApplicationKeyState final : QObject {
+        explicit ApplicationKeyState(QObject* parent) : QObject(parent) {}
+        QSet<PhysicalKey> keys;
+        QHash<PhysicalKey, quint64> revisions;
+        QHash<PhysicalKey, QPointer<WindowShortcutManager>> releaseOwners;
+#ifdef Q_OS_WIN
+        struct PendingRelease {
+            QPointer<WindowShortcutManager> owner;
+            QPointer<QWidget> receiver;
+            quint32 scan;
+            quint64 revision;
+        };
+        QHash<PhysicalKey, PendingRelease> pending;
+        platform::windows::WindowShortcutInput observer{
+            [this](quint32 scan) { observeRelease(scan); }};
+
+        void observeRelease(quint32 scan) {
+            // A layout switch can change the virtual key while a key is held.
+            // Qt can then omit the release. Let normal Qt delivery win first.
+            const QKeyEvent event(QEvent::KeyRelease, Qt::Key_unknown, Qt::NoModifier, scan, 0, 0);
+            const auto key = shortcuts::resolveKeyEvent(event).key;
+            const auto owner = releaseOwners.value(key);
+            if (!owner)
+                return;
+            QWidget* receiver = QWidget::keyboardGrabber();
+            if (!receiver)
+                receiver = QApplication::focusWidget();
+            if (!receiver)
+                receiver = QApplication::activeWindow();
+            const auto revision = revisions.value(key);
+            pending.insert(key, {owner, receiver, scan, revision});
+            QMetaObject::invokeMethod(
+                this,
+                [this, key, revision] {
+                    const auto it = pending.constFind(key);
+                    if (it != pending.cend() && it->revision == revision)
+                        finishRelease(key);
+                },
+                Qt::QueuedConnection);
+        }
+
+        void finishRelease(PhysicalKey key) {
+            const auto release = pending.take(key);
+            if (!release.owner || !release.receiver || release.revision != revisions.value(key) ||
+                releaseOwners.value(key) != release.owner)
+                return;
+            QKeyEvent missed(QEvent::KeyRelease, Qt::Key_unknown, Qt::NoModifier, release.scan, 0,
+                             0);
+            release.owner->eventFilter(release.receiver, &missed);
+        }
+#endif
+    };
+
+    static ApplicationKeyState& applicationKeyState() {
+        static QPointer<ApplicationKeyState> state;
+        if (!state)
+            state = new ApplicationKeyState(QCoreApplication::instance());
+        return *state;
+    }
+
     struct RegisteredScope {
         QPointer<QWidget> window;
         QMetaObject::Connection destroyedConnection;
@@ -106,19 +106,14 @@ struct WindowShortcutManager::Impl {
 
     struct RegisteredBinding {
         BindingHandle handle = 0;
-        quint64 order = 0;
         QPointer<QObject> owner;
         Binding binding;
-        shortcuts::ShortcutBindingList activeReleaseBindings;
+        QSet<PhysicalKey> held;
         QMetaObject::Connection destroyedConnection;
     };
 
-    struct Candidate {
-        BindingHandle handle = 0;
-        int priority = 0;
-        quint64 order = 0;
-        shortcuts::ShortcutBinding binding;
-    };
+    // Snapshot handles only. A callback can unregister any binding, including itself.
+    using Candidates = QVarLengthArray<BindingHandle, 4>;
 
     explicit Impl(WindowShortcutManager& manager)
         : q(manager), m_unreleasedKeys(applicationKeyState().keys),
@@ -140,39 +135,20 @@ struct WindowShortcutManager::Impl {
     // the NEXT physical press of it as an auto-repeat. Tracking the observed
     // press state lets the manager recognize such mislabeled presses and
     // dispatch them as the fresh presses they physically are.
-    [[nodiscard]] bool isStaleAutoRepeat(const QKeyEvent& event) const {
-        const quint64 token =
-            shortcuts::eventKeyToken(event, shortcuts::ShortcutPolicy::Application);
-        return event.isAutoRepeat() &&
-               shortcuts::eventKeyToken(event, shortcuts::ShortcutPolicy::Application) !=
-                   static_cast<quint64>(Qt::Key_unknown) &&
-               !m_heldKeys.contains(token) && m_unreleasedKeys.contains(token);
+    [[nodiscard]] bool isStaleAutoRepeat(PhysicalKey key, bool repeat) const {
+        return repeat && !m_heldKeys.contains(key) && m_unreleasedKeys.contains(key);
     }
 
-    void noteKeyPress(const QKeyEvent& event) {
-        if (shortcuts::eventKeyToken(event, shortcuts::ShortcutPolicy::Application) ==
-            static_cast<quint64>(Qt::Key_unknown)) {
-            return;
-        }
-        const quint64 token =
-            shortcuts::eventKeyToken(event, shortcuts::ShortcutPolicy::Application);
-        ++m_keyStateRevisions[token];
-        m_heldKeys.insert(token);
-        m_unreleasedKeys.remove(token);
+    void noteKeyPress(PhysicalKey key) {
+        ++m_keyStateRevisions[key];
+        m_heldKeys.insert(key);
+        m_unreleasedKeys.remove(key);
     }
 
-    void noteKeyRelease(const QKeyEvent& event) {
-        // Auto-repeat sequences include synthetic repeat releases that must not
-        // end the held state; only a real release clears the records.
-        if (!event.isAutoRepeat() &&
-            shortcuts::eventKeyToken(event, shortcuts::ShortcutPolicy::Application) !=
-                static_cast<quint64>(Qt::Key_unknown)) {
-            const quint64 token =
-                shortcuts::eventKeyToken(event, shortcuts::ShortcutPolicy::Application);
-            ++m_keyStateRevisions[token];
-            m_heldKeys.remove(token);
-            m_unreleasedKeys.remove(token);
-        }
+    void noteKeyRelease(PhysicalKey key) {
+        ++m_keyStateRevisions[key];
+        m_heldKeys.remove(key);
+        m_unreleasedKeys.remove(key);
     }
 
     // While no scope window can receive keyboard input, releases of keys the
@@ -315,16 +291,16 @@ struct WindowShortcutManager::Impl {
     }
 
     void invalidateHeldKeys() {
-        for (const quint64 key : m_heldKeys) {
+        for (const auto key : m_heldKeys) {
             ++m_keyStateRevisions[key];
         }
         m_unreleasedKeys.unite(m_heldKeys);
         m_heldKeys.clear();
     }
 
-    bool activatePress(const Candidate& candidate, const ActivationContext& context,
-                       quint64 keyToken, bool recovered = false) {
-        auto* registered = findBinding(candidate.handle);
+    bool activatePress(BindingHandle handle, const ActivationContext& context, PhysicalKey keyToken,
+                       bool recovered = false) {
+        auto* registered = findBinding(handle);
         if (!registered || !registered->owner)
             return false;
         const auto activate = registered->binding.activate;
@@ -332,10 +308,9 @@ struct WindowShortcutManager::Impl {
         const quint64 pressRevision = m_keyStateRevisions.value(keyToken);
         // Arm before entering client code so a synchronous modal dialog,
         // deactivation, or physical release can end this hold immediately.
-        const bool armed = registered->binding.release &&
-                           !registered->activeReleaseBindings.contains(candidate.binding);
+        const bool armed = registered->binding.release && !registered->held.contains(keyToken);
         if (armed) {
-            registered->activeReleaseBindings.push_back(candidate.binding);
+            registered->held.insert(keyToken);
             releaseOwners.insert(keyToken, &q);
         }
         const QPointer<WindowShortcutManager> guard(&q);
@@ -343,9 +318,9 @@ struct WindowShortcutManager::Impl {
         if (!guard)
             return true;
         if (!activated) {
-            registered = findBinding(candidate.handle);
+            registered = findBinding(handle);
             if (armed && registered != nullptr) {
-                registered->activeReleaseBindings.removeAll(candidate.binding);
+                registered->held.remove(keyToken);
                 releaseOwners.remove(keyToken);
             }
             // A declining handler must not consume another manager's recovery
@@ -370,13 +345,11 @@ struct WindowShortcutManager::Impl {
         };
         QVector<PendingCancellation> pending;
         for (RegisteredBinding& registered : m_bindings) {
-            if (!registered.activeReleaseBindings.isEmpty()) {
-                for (const auto& binding : registered.activeReleaseBindings) {
-                    applicationKeyState().releaseOwners.remove(shortcuts::shortcutKeyToken(
-                        binding, shortcuts::ShortcutPolicy::Application));
-                }
+            if (!registered.held.isEmpty()) {
+                for (const auto key : std::as_const(registered.held))
+                    applicationKeyState().releaseOwners.remove(key);
                 pending.push_back({registered.owner, registered.binding.cancel});
-                registered.activeReleaseBindings.clear();
+                registered.held.clear();
             }
         }
         // Detach every hold before calling clients: cancellation can suspend
@@ -399,9 +372,9 @@ struct WindowShortcutManager::Impl {
         }
     }
 
-    void cancelPendingTaps(quint64 continuingKey = 0) {
+    void cancelPendingTaps(PhysicalKey continuingKey = PhysicalKey::Unknown) {
         for (auto it = m_releaseActivations.begin(); it != m_releaseActivations.end(); ++it) {
-            if (it->handle == 0 || (continuingKey != 0 && it.key() == continuingKey)) {
+            if (it->handle == 0 || it.key() == continuingKey) {
                 continue;
             }
             if (it->trigger == Binding::ActivationTrigger::Tap) {
@@ -427,82 +400,42 @@ struct WindowShortcutManager::Impl {
         return grabber != nullptr && scopeForReceiver(grabber) != nullptr;
     }
 
-    [[nodiscard]] QVector<Candidate> candidates(const QKeyEvent& event) {
-        QVector<Candidate> result;
-        const bool staleAutoRepeat = isStaleAutoRepeat(event);
-        for (RegisteredBinding& registered : m_bindings) {
-            if (registered.owner == nullptr ||
-                (event.isAutoRepeat() && !staleAutoRepeat && !registered.binding.autoRepeat)) {
-                continue;
-            }
-            const auto match =
-                std::find_if(registered.binding.shortcutBindings.cbegin(),
-                             registered.binding.shortcutBindings.cend(),
-                             [&event, &registered](const auto& binding) {
-                                 return shortcuts::shortcutMatchesEvent(
-                                     binding, event, registered.binding.allowedAdditionalModifiers,
-                                     shortcuts::ShortcutPolicy::Application);
-                             });
-            if (match == registered.binding.shortcutBindings.cend()) {
-                continue;
-            }
-            if (registered.binding.activationTrigger == Binding::ActivationTrigger::Tap &&
-                pointerBlocksTap()) {
-                continue;
-            }
-            result.push_back(Candidate{registered.handle, registered.binding.priority,
-                                       registered.order, *match});
-        }
-        sortCandidates(&result);
-        return result;
-    }
-
-    [[nodiscard]] QVector<Candidate> releaseCandidates(const QKeyEvent& event) {
-        QVector<Candidate> result;
-        if (event.isAutoRepeat()) {
+    [[nodiscard]] Candidates candidates(const shortcuts::ResolvedShortcut& input, bool repeat,
+                                        bool release) {
+        Candidates result;
+        if (release && repeat)
             return result;
-        }
-        for (RegisteredBinding& registered : m_bindings) {
-            if (registered.owner == nullptr || registered.activeReleaseBindings.isEmpty()) {
+        for (const RegisteredBinding& registered : std::as_const(m_bindings)) {
+            if (!registered.owner)
                 continue;
+            const auto& binding = registered.binding;
+            if (release) {
+                if (!registered.held.contains(input.key))
+                    continue;
+            } else {
+                if (repeat && !binding.autoRepeat)
+                    continue;
+                if (!std::ranges::any_of(binding.shortcuts, [&](const auto& shortcut) {
+                        return shortcut.matches(input, binding.allowedAdditionalModifiers);
+                    }))
+                    continue;
+                if (binding.activationTrigger == Binding::ActivationTrigger::Tap &&
+                    pointerBlocksTap())
+                    continue;
             }
-            const auto match = std::find_if(
-                registered.activeReleaseBindings.cbegin(), registered.activeReleaseBindings.cend(),
-                [&event](const auto& binding) {
-                    return shortcuts::shortcutReleaseMatchesEvent(
-                        binding, event, shortcuts::ShortcutPolicy::Application);
-                });
-            if (match != registered.activeReleaseBindings.cend()) {
-                result.push_back(Candidate{registered.handle, registered.binding.priority,
-                                           registered.order, *match});
-            }
+            result.append(registered.handle);
         }
-        sortCandidates(&result);
         return result;
-    }
-
-    static void sortCandidates(QVector<Candidate>* candidates) {
-        if (candidates == nullptr) {
-            return;
-        }
-        std::stable_sort(candidates->begin(), candidates->end(),
-                         [](const Candidate& left, const Candidate& right) {
-                             if (left.priority != right.priority) {
-                                 return left.priority > right.priority;
-                             }
-                             return left.order < right.order;
-                         });
     }
 
     WindowShortcutManager& q;
     QList<RegisteredScope> m_scopeWindows;
     QVector<RegisteredBinding> m_bindings;
-    QHash<quint64, PendingActivation> m_releaseActivations;
-    QSet<quint64> m_heldKeys;
-    QSet<quint64>& m_unreleasedKeys;
-    QHash<quint64, quint64>& m_keyStateRevisions;
+    QHash<PhysicalKey, PendingActivation> m_releaseActivations;
+    QSet<PhysicalKey> m_heldKeys;
+    QSet<PhysicalKey>& m_unreleasedKeys;
+    QHash<PhysicalKey, quint64>& m_keyStateRevisions;
     BindingHandle m_nextHandle = 1;
-    quint64 m_nextOrder = 1;
     InputSuspensionHandle m_nextSuspensionHandle = 1;
     QSet<InputSuspensionHandle> m_inputSuspensions;
 #ifdef Q_OS_MACOS
@@ -524,7 +457,7 @@ WindowShortcutManager::~WindowShortcutManager() {
     for (const auto& binding : m_impl->m_bindings) {
         disconnect(binding.destroyedConnection);
     }
-    auto& owners = applicationKeyState().releaseOwners;
+    auto& owners = Impl::applicationKeyState().releaseOwners;
     for (auto it = owners.begin(); it != owners.end();) {
         it = it.value() == this ? owners.erase(it) : std::next(it);
     }
@@ -591,52 +524,35 @@ WindowShortcutManager::BindingHandle WindowShortcutManager::addBinding(QObject* 
         static_cast<bool>(binding.release) != static_cast<bool>(binding.cancel)) {
         return 0;
     }
-    if (binding.shortcutBindings.isEmpty()) {
-        binding.shortcutBindings = shortcutBindingsFromKeyCombinations(
-            binding.keyCombinations, binding.allowModifierOnlyControl);
-    } else {
-        binding.shortcutBindings =
-            normalizedBindings(binding.shortcutBindings, binding.allowModifierOnlyControl);
-    }
-    binding.keyCombinations.clear();
-
     const BindingHandle handle = m_impl->m_nextHandle++;
     const auto connection = connect(owner, &QObject::destroyed, this,
                                     [this, handle]() { static_cast<void>(removeBinding(handle)); });
-    m_impl->m_bindings.push_back(Impl::RegisteredBinding{
-        handle, m_impl->m_nextOrder++, owner, std::move(binding), {}, connection});
+    // Keep dispatch order stable for ties without sorting on every key event.
+    auto& bindings = m_impl->m_bindings;
+    const auto position = std::upper_bound(bindings.cbegin(), bindings.cend(), binding.priority,
+                                           [](int priority, const Impl::RegisteredBinding& item) {
+                                               return priority > item.binding.priority;
+                                           });
+    bindings.insert(position,
+                    Impl::RegisteredBinding{handle, owner, std::move(binding), {}, connection});
     return handle;
 }
 
 bool WindowShortcutManager::setShortcuts(BindingHandle handle,
-                                         const shortcuts::ShortcutBindingList& shortcuts) {
-    const auto binding = std::find_if(
-        m_impl->m_bindings.begin(), m_impl->m_bindings.end(),
-        [handle](const Impl::RegisteredBinding& item) { return item.handle == handle; });
-    if (binding == m_impl->m_bindings.end()) {
+                                         const shortcuts::ShortcutBindingList& bindings) {
+    auto* binding = m_impl->findBinding(handle);
+    if (!binding)
         return false;
-    }
-    binding->binding.shortcutBindings =
-        normalizedBindings(shortcuts, binding->binding.allowModifierOnlyControl);
+    binding->binding.shortcuts = shortcuts::resolveShortcuts(bindings);
     m_impl->cancelReleaseActivations(handle);
     return true;
-}
-
-bool WindowShortcutManager::setKeyCombinations(BindingHandle handle,
-                                               const QList<QKeyCombination>& keyCombinations) {
-    const auto* binding = m_impl->findBinding(handle);
-    return binding != nullptr &&
-           setShortcuts(handle, shortcutBindingsFromKeyCombinations(
-                                    keyCombinations, binding->binding.allowModifierOnlyControl));
 }
 
 bool WindowShortcutManager::removeBinding(BindingHandle handle) {
     m_impl->cancelReleaseActivations(handle);
     if (const auto* registered = m_impl->findBinding(handle)) {
-        for (const auto& binding : registered->activeReleaseBindings) {
-            applicationKeyState().releaseOwners.remove(
-                shortcuts::shortcutKeyToken(binding, shortcuts::ShortcutPolicy::Application));
-        }
+        for (const auto key : registered->held)
+            Impl::applicationKeyState().releaseOwners.remove(key);
         disconnect(registered->destroyedConnection);
     }
     const auto previousSize = m_impl->m_bindings.size();
@@ -646,56 +562,6 @@ bool WindowShortcutManager::removeBinding(BindingHandle handle) {
                                             }),
                              m_impl->m_bindings.end());
     return m_impl->m_bindings.size() != previousSize;
-}
-
-shortcuts::ShortcutBindingList WindowShortcutManager::shortcutBindingsFromKeyCombinations(
-    const QList<QKeyCombination>& keyCombinations, bool allowModifierOnlyControl) {
-    shortcuts::ShortcutBindingList bindings;
-    for (const QKeyCombination combination : normalizedCombinations(keyCombinations)) {
-        if (combination.key() == Qt::Key_Shift &&
-            combination.keyboardModifiers() == Qt::ShiftModifier) {
-            bindings.push_back(shortcuts::ShortcutBinding{QStringLiteral("Shift")});
-            continue;
-        }
-        if (combination.key() == Qt::Key_Alt &&
-            combination.keyboardModifiers() == Qt::AltModifier) {
-            bindings.push_back(shortcuts::ShortcutBinding{QStringLiteral("Alt")});
-            continue;
-        }
-        if (allowModifierOnlyControl && combination.key() == Qt::Key_Control &&
-            combination.keyboardModifiers() == Qt::ControlModifier) {
-            bindings.push_back(shortcuts::ShortcutBinding{QStringLiteral("Ctrl")});
-            continue;
-        }
-        const QString portable = QKeySequence(combination).toString(QKeySequence::PortableText);
-        const shortcuts::ShortcutBinding binding = shortcuts::bindingFromPortableText(portable);
-        if (!binding.portableText.isEmpty()) {
-            bindings.push_back(binding);
-        }
-    }
-    return normalizedBindings(bindings, allowModifierOnlyControl);
-}
-
-QList<QKeyCombination> WindowShortcutManager::keyCombinationsFromBindings(
-    const shortcuts::ShortcutBindingList& shortcuts) {
-    QList<QKeyCombination> combinations;
-    combinations.reserve(shortcuts.size());
-    for (const shortcuts::ShortcutBinding& binding : shortcuts) {
-        if (binding.portableText.compare(QStringLiteral("Shift"), Qt::CaseInsensitive) == 0) {
-            combinations.push_back(QKeyCombination(Qt::ShiftModifier, Qt::Key_Shift));
-            continue;
-        }
-        if (binding.portableText.compare(QStringLiteral("Alt"), Qt::CaseInsensitive) == 0) {
-            combinations.push_back(QKeyCombination(Qt::AltModifier, Qt::Key_Alt));
-            continue;
-        }
-        const QKeySequence sequence =
-            QKeySequence::fromString(binding.portableText, QKeySequence::PortableText);
-        if (sequence.count() == 1) {
-            combinations.push_back(sequence[0]);
-        }
-    }
-    return normalizedCombinations(combinations);
 }
 
 bool WindowShortcutManager::focusAcceptsTextInput(QWidget* focusWidget) {
@@ -778,13 +644,7 @@ bool WindowShortcutManager::shortcutPreservesTextEditing(const QKeyEvent& event)
         SelectStartOfDocument,
         SelectEndOfDocument,
     };
-    return std::ranges::none_of(editingKeys, [&event](auto key) {
-#ifdef Q_OS_MACOS
-        if (event.matches(key))
-            return true;
-#endif
-        return shortcuts::matchesStandardShortcut(event, key);
-    });
+    return std::ranges::none_of(editingKeys, [&event](auto key) { return event.matches(key); });
 }
 
 bool WindowShortcutManager::inputTargetsPopup(const ActivationContext& context) {
@@ -811,8 +671,7 @@ void WindowShortcutManager::reconcileHeldBinding(BindingHandle handle, QWidget* 
     const auto* registered = m_impl->findBinding(handle);
     QWidget* scope = m_impl->scopeForReceiver(receiver);
     if (!scope || !registered || !registered->owner || !registered->binding.release ||
-        !registered->activeReleaseBindings.isEmpty() || m_impl->inputSuspended() ||
-        m_impl->scopeInputBlocked(scope))
+        !registered->held.isEmpty() || m_impl->inputSuspended() || m_impl->scopeInputBlocked(scope))
         return;
     const ActivationContext context{receiver, receiver, nullptr, scope};
     const QPointer<WindowShortcutManager> lifetime(this);
@@ -822,40 +681,21 @@ void WindowShortcutManager::reconcileHeldBinding(BindingHandle handle, QWidget* 
     registered = m_impl->findBinding(handle);
     if (!registered || !registered->owner)
         return;
-    const auto bindings = registered->binding.shortcutBindings;
+    const auto bindings = registered->binding.shortcuts;
     const auto allowed = registered->binding.allowedAdditionalModifiers;
     for (const auto& binding : bindings) {
-        const auto identity =
-            shortcuts::effectiveIdentity(binding, shortcuts::ShortcutPolicy::Application);
-        const auto required = identity.modifiers & ~Qt::KeypadModifier;
-        if ((modifiers & required) != required ||
-            (modifiers & ~(required | allowed)) != Qt::NoModifier)
+        const auto required = binding.modifiers;
+        if (!binding.matches({binding.key, modifiers & ~Qt::KeypadModifier}, allowed))
             continue;
-        const auto token =
-            shortcuts::shortcutKeyToken(binding, shortcuts::ShortcutPolicy::Application);
-        if (applicationKeyState().releaseOwners.value(token))
+        const auto token = binding.key;
+        if (Impl::applicationKeyState().releaseOwners.value(token))
             continue;
-        const bool modifierKey = identity.key == Qt::Key_Shift || identity.key == Qt::Key_Alt ||
-                                 identity.key == Qt::Key_Control;
+        const bool modifierKey = token == PhysicalKey::Shift || token == PhysicalKey::Alt ||
+                                 token == PhysicalKey::Control;
         if (modifierKey && (required & activationModifiers) != Qt::NoModifier)
             continue;
-        bool down = false;
-        if (held) {
-            down = held(binding);
-        } else if (modifierKey) {
-            down = required != Qt::NoModifier;
-        } else {
-#ifdef Q_OS_WIN
-            platform::windows::NativeShortcut native;
-            down = platform::windows::parseNativeShortcut(binding, &native) &&
-                   (GetAsyncKeyState(static_cast<int>(native.virtualKey)) & 0x8000) != 0;
-#elif defined(Q_OS_MACOS)
-            if (const auto key = shortcuts::macVirtualKeyForBinding(binding))
-                down = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState,
-                                             static_cast<CGKeyCode>(*key));
-#endif
-        }
-        if (down && m_impl->activatePress({handle, 0, 0, binding}, context, token))
+        const bool down = modifierKey ? required != Qt::NoModifier : held && held(token);
+        if (down && m_impl->activatePress(handle, context, token))
             return;
     }
 }
@@ -911,17 +751,39 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
     }
 
     auto* keyEvent = static_cast<QKeyEvent*>(event);
-    QWidget* scopeWindow = m_impl->scopeForReceiver(watched);
-    const quint64 keyToken =
-        shortcuts::eventKeyToken(*keyEvent, shortcuts::ShortcutPolicy::Application);
+    const auto input = shortcuts::resolveKeyEvent(*keyEvent);
+    const auto keyToken = input.key;
     const bool keyRelease = event->type() == QEvent::KeyRelease;
+    if (!input.valid()) {
+        if (event->type() == QEvent::KeyPress)
+            m_impl->cancelPendingTaps();
+        return false;
+    }
+    std::optional<bool> nativeRepeat;
+#ifdef Q_OS_WIN
+    auto& state = Impl::applicationKeyState();
+    nativeRepeat = state.observer.pressRepeat(*keyEvent);
+    if (keyRelease && !keyEvent->isAutoRepeat()) {
+        state.pending.remove(keyToken);
+    } else if (!keyRelease && state.pending.contains(keyToken)) {
+        // A new press may precede the queued recovery. Complete the old sequence
+        // before it can swallow this press or invalidate the release revision.
+        const QPointer<WindowShortcutManager> lifetime(this);
+        const QPointer<QObject> receiver(watched);
+        state.finishRelease(keyToken);
+        if (!lifetime || !receiver)
+            return true;
+    }
+#endif
+    const bool repeat = nativeRepeat.value_or(keyEvent->isAutoRepeat());
+    QWidget* scopeWindow = m_impl->scopeForReceiver(watched);
     if (event->type() == QEvent::KeyPress) {
         m_impl->cancelPendingTaps(keyToken);
     }
-    auto& releaseOwners = applicationKeyState().releaseOwners;
+    auto& releaseOwners = Impl::applicationKeyState().releaseOwners;
     if (const auto owner = releaseOwners.value(keyToken); owner && owner != this) {
         const auto pending = owner->m_impl->m_releaseActivations.constFind(keyToken);
-        if (event->type() == QEvent::KeyPress && !keyEvent->isAutoRepeat() &&
+        if (event->type() == QEvent::KeyPress && !repeat &&
             pending != owner->m_impl->m_releaseActivations.cend() && pending->handle == 0) {
             owner->m_impl->m_releaseActivations.remove(keyToken);
             releaseOwners.remove(keyToken);
@@ -931,19 +793,18 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
     }
     auto pending = m_impl->m_releaseActivations.find(keyToken);
     if (pending != m_impl->m_releaseActivations.end()) {
-        if (pending->handle == 0 && event->type() == QEvent::KeyPress &&
-            !keyEvent->isAutoRepeat()) {
+        if (pending->handle == 0 && event->type() == QEvent::KeyPress && !repeat) {
             m_impl->m_releaseActivations.erase(pending);
             releaseOwners.remove(keyToken);
         } else {
             event->accept();
-            if (!keyRelease || keyEvent->isAutoRepeat()) {
+            if (!keyRelease || repeat) {
                 return true;
             }
             const auto activation = *pending;
             m_impl->m_releaseActivations.erase(pending);
             releaseOwners.remove(keyToken);
-            m_impl->noteKeyRelease(*keyEvent);
+            m_impl->noteKeyRelease(keyToken);
             if (activation.handle == 0) {
                 return true;
             }
@@ -968,29 +829,22 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
             return true;
         }
     }
-    if (keyRelease) {
-        m_impl->noteKeyRelease(*keyEvent);
-    } else if (event->type() == QEvent::KeyPress && !keyEvent->isAutoRepeat()) {
-        m_impl->noteKeyPress(*keyEvent);
+    if (keyRelease && !repeat) {
+        m_impl->noteKeyRelease(keyToken);
+    } else if (event->type() == QEvent::KeyPress && !repeat) {
+        m_impl->noteKeyPress(keyToken);
     }
-    QVector<Impl::Candidate> candidates =
-        keyRelease ? m_impl->releaseCandidates(*keyEvent) : m_impl->candidates(*keyEvent);
+    const bool recovered =
+        !keyRelease && !nativeRepeat && m_impl->isStaleAutoRepeat(keyToken, repeat);
+    auto candidates = m_impl->candidates(input, repeat && !recovered, keyRelease);
     bool heldRepeat = false;
-    if (!keyRelease || keyEvent->isAutoRepeat()) {
-        for (const auto& registered : m_impl->m_bindings) {
-            if (std::any_of(registered.activeReleaseBindings.cbegin(),
-                            registered.activeReleaseBindings.cend(),
-                            [keyEvent](const auto& binding) {
-                                return shortcuts::shortcutReleaseMatchesEvent(
-                                    binding, *keyEvent, shortcuts::ShortcutPolicy::Application);
-                            })) {
-                const auto repeat = std::find_if(
-                    candidates.cbegin(), candidates.cend(),
-                    [&](const auto& candidate) { return candidate.handle == registered.handle; });
-                if (registered.binding.autoRepeat && repeat != candidates.cend()) {
-                    // A repeating held action keeps ownership of the sequence. Only
-                    // its original binding may receive repeats, until physical release.
-                    candidates = {*repeat};
+    if ((!keyRelease || repeat) && releaseOwners.value(keyToken) == this) {
+        for (const auto& registered : std::as_const(m_impl->m_bindings)) {
+            if (registered.held.contains(keyToken)) {
+                if (registered.binding.autoRepeat && candidates.contains(registered.handle)) {
+                    // Only the binding that owns this hold may receive its repeats.
+                    candidates.clear();
+                    candidates.append(registered.handle);
                     heldRepeat = true;
                     break;
                 }
@@ -1003,70 +857,23 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
         return QObject::eventFilter(watched, event);
     }
 
-    const bool receiverInScope = scopeWindow != nullptr;
     const ActivationContext context{watched, QApplication::focusWidget(), keyEvent, scopeWindow};
-    const auto candidateAllowedForReceiver = [this, receiverInScope,
-                                              &context](BindingHandle handle) {
-        if (receiverInScope) {
-            return true;
-        }
-        Impl::RegisteredBinding* registered = m_impl->findBinding(handle);
-        if (registered == nullptr || registered->owner == nullptr) {
-            return false;
-        }
-        const auto canActivateOutsideScope = registered->binding.canActivateOutsideScope;
-        return canActivateOutsideScope && canActivateOutsideScope(context) &&
-               m_impl->findBinding(handle) != nullptr;
-    };
-    if (event->type() == QEvent::ShortcutOverride) {
-        for (const Impl::Candidate& candidate : candidates) {
-            if (!candidateAllowedForReceiver(candidate.handle)) {
-                continue;
-            }
-            Impl::RegisteredBinding* registered = m_impl->findBinding(candidate.handle);
-            if (registered == nullptr || registered->owner == nullptr) {
-                continue;
-            }
-            const auto canActivate = registered->binding.canActivate;
-            if ((!canActivate || canActivate(context)) &&
-                m_impl->findBinding(candidate.handle) != nullptr) {
-                event->accept();
-                return true;
-            }
-        }
-        if (heldRepeat) {
-            event->accept();
-            return true;
-        }
-        return QObject::eventFilter(watched, event);
-    }
-
     if (keyRelease) {
-        if (!keyEvent->isAutoRepeat()) {
+        if (!repeat) {
             releaseOwners.remove(keyToken);
         }
         // Once a held binding is armed, accept its physical release even if
         // focus moved to another top-level widget in the same process.
         bool handled = false;
-        for (const Impl::Candidate& candidate : candidates) {
-            Impl::RegisteredBinding* registered = m_impl->findBinding(candidate.handle);
+        for (const auto handle : candidates) {
+            Impl::RegisteredBinding* registered = m_impl->findBinding(handle);
             if (registered == nullptr || registered->owner == nullptr) {
                 continue;
             }
 
-            const auto previousSize = registered->activeReleaseBindings.size();
-            registered->activeReleaseBindings.erase(
-                std::remove_if(registered->activeReleaseBindings.begin(),
-                               registered->activeReleaseBindings.end(),
-                               [keyEvent](const auto& binding) {
-                                   return shortcuts::shortcutReleaseMatchesEvent(
-                                       binding, *keyEvent, shortcuts::ShortcutPolicy::Application);
-                               }),
-                registered->activeReleaseBindings.end());
-            if (registered->activeReleaseBindings.size() == previousSize) {
+            if (!registered->held.remove(keyToken))
                 continue;
-            }
-            if (!registered->activeReleaseBindings.isEmpty()) {
+            if (!registered->held.isEmpty()) {
                 handled = true;
                 continue;
             }
@@ -1088,36 +895,45 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
         return QObject::eventFilter(watched, event);
     }
 
-    for (const Impl::Candidate& candidate : candidates) {
-        if (!candidateAllowedForReceiver(candidate.handle)) {
+    // ShortcutOverride and KeyPress must ask the same eligibility questions.
+    // Each callback can remove a binding or destroy the window and its manager.
+    for (const auto handle : candidates) {
+        auto* registered = m_impl->findBinding(handle);
+        if (!registered || !registered->owner)
             continue;
-        }
-        Impl::RegisteredBinding* registered = m_impl->findBinding(candidate.handle);
-        if (registered == nullptr || registered->owner == nullptr) {
-            continue;
+        const QPointer<WindowShortcutManager> lifetime(this);
+        const QPointer<QObject> receiver(watched);
+        if (!scopeWindow) {
+            const auto outside = registered->binding.canActivateOutsideScope;
+            const bool allowed = outside && outside(context);
+            if (!lifetime || !receiver)
+                return true;
+            registered = m_impl->findBinding(handle);
+            if (!allowed || !registered || !registered->owner)
+                continue;
         }
         const auto canActivate = registered->binding.canActivate;
-        if (canActivate && !canActivate(context)) {
+        const bool allowed = !canActivate || canActivate(context);
+        if (!lifetime || !receiver)
+            return true;
+        registered = m_impl->findBinding(handle);
+        if (!allowed || !registered || !registered->owner)
             continue;
+        if (event->type() == QEvent::ShortcutOverride) {
+            event->accept();
+            return true;
         }
-        registered = m_impl->findBinding(candidate.handle);
-        if (registered == nullptr || registered->owner == nullptr) {
-            continue;
-        }
-        const auto activate = registered->binding.activate;
-        const bool recovered = m_impl->isStaleAutoRepeat(*keyEvent);
-        if (activate && keyEvent->isAutoRepeat()) {
-            m_impl->noteKeyPress(*keyEvent);
-        }
+        if (repeat)
+            m_impl->noteKeyPress(keyToken);
         const auto trigger = registered->binding.activationTrigger;
         if (trigger != Binding::ActivationTrigger::Press) {
-            m_impl->m_releaseActivations.insert(keyToken, {candidate.handle, scopeWindow, trigger});
+            m_impl->m_releaseActivations.insert(keyToken, {handle, scopeWindow, trigger});
             releaseOwners.insert(keyToken, this);
             event->accept();
             return true;
         }
-        const bool activated = m_impl->activatePress(candidate, context, keyToken, recovered);
-        if (activated) {
+        const bool activated = m_impl->activatePress(handle, context, keyToken, recovered);
+        if (activated || !receiver) {
             event->accept();
             return true;
         }

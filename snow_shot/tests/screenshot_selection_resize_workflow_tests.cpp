@@ -94,7 +94,7 @@ void selectionResizeModalBlocksOwnerShortcuts(ScreenshotSelectionResizeWorkflow&
     int commands = 0;
     snow_shot::presentation::WindowShortcutManager::Binding command;
     command.id = QStringLiteral("screenshot-command");
-    command.keyCombinations = {QKeyCombination(Qt::Key_F8)};
+    command.shortcuts = {snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::Key_F8))};
     command.activate = [&](const auto&) {
         ++commands;
         return true;

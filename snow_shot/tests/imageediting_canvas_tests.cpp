@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingcanvas.h"
 #include "canvas_text_editing_preferences_test_support.h"
+#include "physical_key_test_support.h"
 
 #include <QApplication>
 #include <QEnterEvent>
@@ -778,7 +779,7 @@ void cropPreviewsRepaintOnlyTheirDamageAndCancelCleanly() {
         const auto dragging = renderWidget(fixture.canvas, 1);
         requireBlueStripGuide(dragging, guideAt(20));
         requireBlueStripGuide(dragging, guideAt(26));
-        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        PhysicalKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
         QApplication::sendEvent(&fixture.canvas, &escape);
         QApplication::processEvents();
         require(fixture.canvas.grab().toImage() == before && !fixture.document.dirty(),
@@ -887,7 +888,7 @@ void expansionPreviewFollowsTheDrag() {
             }
         }
         require(white > 10, "a thin expansion preview keeps the pixel distance visible");
-        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        PhysicalKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
         QApplication::sendEvent(&fixture.canvas, &escape);
         mouse(fixture.canvas, QEvent::MouseButtonRelease, thinLast, Qt::LeftButton);
         require(releases == 1 && !fixture.canvas.stripDragActive() && !fixture.document.dirty(),

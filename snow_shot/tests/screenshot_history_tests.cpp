@@ -4825,7 +4825,8 @@ void shortcutExitConfirmationGatesCancellation() {
     int unrelatedActivations = 0;
     snow_shot::presentation::WindowShortcutManager::Binding unrelated;
     unrelated.id = QStringLiteral("confirmation-test.unrelated");
-    unrelated.keyCombinations = {QKeyCombination(Qt::NoModifier, Qt::Key_F11)};
+    unrelated.shortcuts = {
+        snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::NoModifier, Qt::Key_F11))};
     unrelated.activate = [&unrelatedActivations](const auto&) {
         ++unrelatedActivations;
         return true;

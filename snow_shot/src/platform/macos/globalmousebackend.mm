@@ -185,6 +185,12 @@ class MacOSGlobalMouseBackend final : public QObject, public GlobalMouseBackend 
         commands.clear();
         onEvent = {};
     }
+    bool shortcutKeyDown(quint32 position) const override {
+        const auto key = static_cast<CGKeyCode>(position);
+        return CGEventSourceKeyState(sessionInputState, key) ||
+               (key == 36 && CGEventSourceKeyState(sessionInputState, 76)); // Both Enter keys.
+    }
+
     void configure(const GlobalMouseConfiguration& value) override {
         QMutexLocker lock(&mutex);
         desired = value;

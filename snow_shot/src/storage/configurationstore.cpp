@@ -10,7 +10,7 @@
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/storagelogging.h"
-#include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -113,46 +113,62 @@ QMap<QString, QJsonValue> overlayFromDocument(const QJsonObject& document) {
 void reconcileLocalShortcutDefaults(MaterializedConfiguration& result,
                                     const QSet<QString>& defaultedKeys, bool mutateDocument,
                                     bool replaceAll) {
-    if (defaultedKeys.isEmpty())
-        return;
-
-    QList<std::pair<QString, shortcuts::ShortcutBinding>> assigned;
-    QStringList defaultedLocalKeys;
-    const auto bindingsForKey = [&result](const QString& key) {
-        return shortcuts::shortcutBindingsFromJson(
-            result.values.value(key), ConfigurationSchema::allowsModifierOnlyShift(key), -1,
-            nullptr, nullptr, key == QStringLiteral("screenshot_shortcuts/toggle_guides"));
+    constexpr auto policy = shortcuts::ShortcutPolicy::Application;
+    using Bindings = shortcuts::ShortcutBindingList;
+    struct Repair {
+        QString key;
+        Bindings retained;
+        Bindings defaults;
+        qsizetype missing;
     };
-    // Reserve every explicit binding first, including entries later in the schema.
-    // Only missing or invalid local settings may yield their default alternatives.
+    QList<std::pair<QString, shortcuts::ResolvedShortcut>> assigned;
+    QList<Repair> repairs;
     for (const auto& entry : ConfigurationSchema::entries()) {
+        const auto& key = entry.key;
         if (entry.valueKind != ConfigurationValueKind::ShortcutList ||
-            entry.key.startsWith(QStringLiteral("global_shortcuts/")))
+            key.startsWith(u"global_shortcuts/") || key.startsWith(u"context_menu_shortcuts/"))
             continue;
-        if (defaultedKeys.contains(entry.key)) {
-            defaultedLocalKeys.push_back(entry.key);
-        } else {
-            for (const auto& binding : bindingsForKey(entry.key))
-                assigned.append({entry.key, binding});
+        const auto parse = [&key](const QJsonValue& value) {
+            return shortcuts::shortcutBindingsFromJson(
+                value, ConfigurationSchema::allowsModifierOnlyShift(key), -1, nullptr, nullptr,
+                key == u"screenshot_shortcuts/toggle_guides", policy);
+        };
+        auto bindings = parse(result.values.value(key));
+        if (defaultedKeys.contains(key)) {
+            const auto count = bindings.size();
+            repairs.append({key, {}, std::move(bindings), count});
+            continue;
         }
+        // Only legacy names without position metadata need repair. Keep unknown
+        // foreign positions in storage even when they cannot run on this device.
+        const auto missing = bindings.removeIf(shortcuts::isUnmappedPortableShortcut);
+        for (const auto& binding : bindings)
+            assigned.append({key, shortcuts::resolveShortcut(binding)});
+        if (missing)
+            repairs.append({key, std::move(bindings), parse(entry.defaultValue), missing});
     }
-    for (const QString& key : defaultedLocalKeys) {
-        const auto defaults = bindingsForKey(key);
-        shortcuts::ShortcutBindingList retained;
-        for (const auto& binding : defaults) {
-            if (std::any_of(
-                    assigned.cbegin(), assigned.cend(), [&binding, &key](const auto& existing) {
-                        return shortcuts::localShortcutKeysMayConflict(key, existing.first) &&
-                               shortcuts::bindingsConflict(existing.second, binding,
-                                                           shortcuts::ShortcutPolicy::Application);
-                    }))
+
+    // Explicit shortcuts always win, including those later in the schema.
+    for (auto& repair : repairs) {
+        const auto& key = repair.key;
+        for (const auto& binding : repair.defaults) {
+            if (!repair.missing)
+                break;
+            const auto resolved = shortcuts::resolveShortcut(binding);
+            if (!resolved.valid() ||
+                std::ranges::any_of(assigned, [&resolved, &key](const auto& existing) {
+                    return existing.second == resolved &&
+                           (key == existing.first ||
+                            shortcuts::localShortcutKeysMayConflict(key, existing.first));
+                }))
                 continue;
-            retained.push_back(binding);
-            assigned.push_back({key, binding});
+            repair.retained.push_back(binding);
+            assigned.append({key, resolved});
+            --repair.missing;
         }
-        if (retained.size() == defaults.size())
+        const auto value = shortcuts::shortcutBindingsToJson(repair.retained);
+        if (value == result.values.value(key))
             continue;
-        const QJsonArray value = shortcuts::shortcutBindingsToJson(retained);
         result.values.insert(key, value);
         if (mutateDocument) {
             insertPath(&result.document, key, value);
@@ -372,8 +388,8 @@ MaterializedConfiguration materializeConfiguration(const QMap<QString, QJsonValu
         }
 
 #endif
-        const ConfigurationNormalization normalized =
-            ConfigurationSchema::normalize(entry.key, raw);
+        const auto normalized = ConfigurationSchema::normalize(
+            entry.key, raw, ConfigurationSchema::UnmappedShortcuts::PreserveForMigration);
         if (!normalized.valid) {
             result.values.insert(entry.key, defaultValue);
             if (entry.valueKind == ConfigurationValueKind::ShortcutList)

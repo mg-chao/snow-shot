@@ -2,7 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTPINNEDWINDOWNATIVE_H
 
 #include <QRect>
-#include <QKeyCombination>
+#include "snow_shot/shortcuts/shortcutbinding.h"
 #include <QList>
 #include <QWidget>
 #include <Qt>
@@ -14,7 +14,7 @@ class SystemMoveKeyboard final {
   public:
     explicit SystemMoveKeyboard(QWidget* window);
     ~SystemMoveKeyboard();
-    void setKeyCombinations(const QList<QKeyCombination>& combinations);
+    void setShortcuts(const snow_shot::shortcuts::ShortcutBindingList& combinations);
     [[nodiscard]] bool start();
     void stop();
 

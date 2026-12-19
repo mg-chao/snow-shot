@@ -21,6 +21,7 @@
 #include "snow_shot/presentation/screenshotrecognitionresults.h"
 #include "snow_shot/presentation/screenshotrecognitionfileexport.h"
 #include "snow_shot/presentation/screenshotresultcompositor.h"
+#include "snow_shot/shortcuts/shortcutbinding.h"
 #include "snow_shot/storage/pinnedwindowtypes.h"
 #include "snow_shot/storage/pinnedimageexportoptions.h"
 #include "snow_shot/storage/pinnedwindowplacement.h"
@@ -502,6 +503,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void createUi();
     void registerWindowShortcuts();
     void reloadPinnedWindowShortcuts();
+    void refreshPinnedShortcutDisplays();
     void refreshMenuShortcutDisplays();
     void refreshSelectionMenuShortcutDisplays(adqt::widgets::AdContextMenu* menu) const;
     void createContextMenu();
@@ -957,7 +959,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     std::unique_ptr<snow_shot::presentation::WindowShortcutManager> m_shortcutManager;
     std::unique_ptr<snow_shot::platform::PhysicalCursor> m_physicalCursor;
     QMap<QString, quint64> m_pinnedShortcutBindings;
-    QHash<QString, QString> m_pinnedShortcutDisplays;
+    snow_shot::shortcuts::ShortcutBindingMap m_menuShortcuts;
     std::shared_ptr<ScreenshotExportArtifact> m_exportArtifact;
     ScreenshotClipboardService::PublicationId m_closeAfterPublication = 0;
     ScreenshotClipboardService::PublicationId m_copyPublicationId = 0;

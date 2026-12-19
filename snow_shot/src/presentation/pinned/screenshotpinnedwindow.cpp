@@ -209,16 +209,6 @@ constexpr quint32 kTextTranslationPayloadMarker = 0x53535452;
 constexpr quint8 kTextTranslationPayloadVersion = 4;
 #endif
 
-QList<QKeyCombination> standardKeyCombinations(QKeySequence::StandardKey standardKey) {
-    QList<QKeyCombination> combinations;
-    for (const QKeySequence& sequence : QKeySequence::keyBindings(standardKey)) {
-        if (sequence.count() == 1 && !combinations.contains(sequence[0])) {
-            combinations.push_back(sequence[0]);
-        }
-    }
-    return combinations;
-}
-
 QByteArray serializeRecognitionResults(const ScreenshotRecognitionResults& source) {
     auto results = source;
     sanitizeEditionRecognitionResults(results);
@@ -846,12 +836,7 @@ class ScreenshotPinnedCanvasWidget final : public SnowCanvasWidget {
                                  std::function<void()> afterResize,
                                  std::function<bool(QPaintEvent*)> animationPaint)
         : SnowCanvasWidget(runtime, parent), m_afterPaint(std::move(afterPaint)),
-          m_afterResize(std::move(afterResize)), m_animationPaint(std::move(animationPaint)) {
-#ifdef Q_OS_MACOS
-        setCommandKeyResolver(
-            [](const QKeyEvent& event) { return snow_shot::shortcuts::commandKey(event); });
-#endif
-    }
+          m_afterResize(std::move(afterResize)), m_animationPaint(std::move(animationPaint)) {}
 
   protected:
     void resizeEvent(QResizeEvent* event) override {
@@ -1104,7 +1089,7 @@ ScreenshotPinnedWindow::ScreenshotPinnedWindow(QWidget* parent)
     reloadPinnedWindowShortcuts();
     connect(&snow_shot::shortcuts::ShortcutDisplayService::instance(),
             &snow_shot::shortcuts::ShortcutDisplayService::displayChanged, this,
-            &ScreenshotPinnedWindow::reloadPinnedWindowShortcuts);
+            &ScreenshotPinnedWindow::refreshPinnedShortcutDisplays);
     if (applicationStorage.isInitialized()) {
         connect(&applicationStorage.configuration(),
                 &snow_shot::storage::ConfigurationStore::valueChanged, this,
@@ -1209,9 +1194,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         binding.id = QStringLiteral("pinned.") + id;
         binding.priority = ShortcutManager::StandardPriority::WindowCommand;
         binding.canActivate = [this, localCommandsAllowed](const auto& context) {
-            return animatedImage() && m_firstContentFramePublished &&
-                   (context.event == nullptr || !context.event->isAutoRepeat()) &&
-                   localCommandsAllowed(context);
+            return animatedImage() && m_firstContentFramePublished && localCommandsAllowed(context);
         };
         binding.activate = [this, id](const auto&) {
             executeAnimationCommand(id);
@@ -1245,11 +1228,10 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding paste;
     paste.id = QStringLiteral("pinned.paste");
-    paste.keyCombinations = standardKeyCombinations(QKeySequence::Paste);
+    paste.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Paste);
     paste.priority = ShortcutManager::StandardPriority::WindowCommand;
     paste.canActivate = [this, localCommandsAllowed](const auto& context) {
         return !isLiveWindow() && m_firstContentFramePublished && !m_originalImage.isNull() &&
-               (context.event == nullptr || !context.event->isAutoRepeat()) &&
                localCommandsAllowed(context);
     };
     paste.activate = [this](const auto&) {
@@ -1302,7 +1284,6 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         binding.priority = ShortcutManager::StandardPriority::WindowCommand;
         binding.canActivate = [this, action, localCommandsAllowed](const auto& context) {
             return localCommandsAllowed(context) &&
-                   (context.event == nullptr || !context.event->isAutoRepeat()) &&
                    displayedActionAvailable(action, displayedPinnedWindows());
         };
         binding.activate = [this, action](const auto&) { return runDisplayedAction(action); };
@@ -1468,7 +1449,6 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
             const bool useToolbar = command == MenuCommand::ImageEditing && m_editController &&
                                     m_editController->editMode();
             return localCommandsAllowed(context) &&
-                   (context.event == nullptr || !context.event->isAutoRepeat()) &&
                    (useToolbar ? imageEditingOutputAvailable() : menuCommandAvailable(command));
         };
         binding.activate = [this, command](const auto&) {
@@ -1532,7 +1512,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding selectAll;
     selectAll.id = QStringLiteral("pinned.ocr.select_all");
-    selectAll.keyCombinations = standardKeyCombinations(QKeySequence::SelectAll);
+    selectAll.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::SelectAll);
     selectAll.priority = ShortcutManager::StandardPriority::WindowCommand;
     selectAll.canActivate = ocrCommandsAllowed;
     selectAll.activate = [this](const auto& context) {
@@ -1557,7 +1537,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding copy;
     copy.id = QStringLiteral("pinned.ocr.copy");
-    copy.keyCombinations = standardKeyCombinations(QKeySequence::Copy);
+    copy.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Copy);
     copy.priority = ShortcutManager::StandardPriority::WindowCommand;
 #if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
     copy.canActivate = [this, ocrCommandsAllowed](const auto& context) {
@@ -1585,7 +1565,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
     using ShortcutManager = snow_shot::presentation::WindowShortcutManager;
     const snow_shot::storage::PinToScreenShortcutSettings settings;
-    QList<QKeyCombination> movementCombinations;
+    snow_shot::shortcuts::ShortcutBindingList movementBindings;
     const struct {
         const char* id;
         const char* actionObjectName;
@@ -1649,35 +1629,35 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
             cropCommand || liveCommandAllowed(actionId)
                 ? settings.shortcuts(actionId)
                 : snow_shot::shortcuts::ShortcutBindingList{};
-        const auto combinations = ShortcutManager::keyCombinationsFromBindings(shortcuts);
         if (actionId.startsWith(QStringLiteral("move_cursor_"))) {
-            movementCombinations.append(combinations);
+            movementBindings.append(shortcuts);
         }
         const auto binding = m_pinnedShortcutBindings.constFind(actionId);
         if (binding != m_pinnedShortcutBindings.cend()) {
             static_cast<void>(m_shortcutManager->setShortcuts(binding.value(), shortcuts));
         }
         if (action.actionObjectName != nullptr) {
-            const QString legend =
-                snow_shot::presentation::formatShortcutListDisplayText(shortcuts);
-            m_pinnedShortcutDisplays.insert(QString::fromLatin1(action.actionObjectName), legend);
+            m_menuShortcuts.insert(QString::fromLatin1(action.actionObjectName), shortcuts);
             if (action.selectionActionObjectName)
-                m_pinnedShortcutDisplays.insert(
-                    QString::fromLatin1(action.selectionActionObjectName), legend);
+                m_menuShortcuts.insert(QString::fromLatin1(action.selectionActionObjectName),
+                                       shortcuts);
         }
     }
     const QString recognitionId = QStringLiteral("text_recognition");
     const auto recognition = settings.screenshotShortcuts(recognitionId);
     static_cast<void>(m_shortcutManager->setShortcuts(m_pinnedShortcutBindings.value(recognitionId),
                                                       recognition));
-    m_pinnedShortcutDisplays.insert(
-        QStringLiteral("screenshotPinnedOcrAction"),
-        snow_shot::presentation::formatShortcutListDisplayText(recognition));
+    m_menuShortcuts.insert(QStringLiteral("screenshotPinnedOcrAction"), recognition);
     const auto copyRecognitionId = QStringLiteral("text_recognition_copy");
     static_cast<void>(
         m_shortcutManager->setShortcuts(m_pinnedShortcutBindings.value(copyRecognitionId),
                                         settings.screenshotShortcuts(copyRecognitionId)));
-    m_surface.platform()->setMoveKeyCombinations(movementCombinations);
+    m_surface.platform()->setMoveShortcuts(movementBindings);
+    refreshPinnedShortcutDisplays();
+}
+
+void ScreenshotPinnedWindow::refreshPinnedShortcutDisplays() {
+    // A layout change only affects legends. Rebinding would cancel keys awaiting release.
     refreshMenuShortcutDisplays();
     emit menuShortcutDisplaysChanged();
 }
@@ -1686,9 +1666,10 @@ void ScreenshotPinnedWindow::refreshMenuShortcutDisplays() {
     if (!m_contextMenu || m_contextMenu->isRetiring())
         return;
     for (auto* action : m_contextMenu->findChildren<QAction*>()) {
-        const auto legend = m_pinnedShortcutDisplays.constFind(action->objectName());
-        if (legend != m_pinnedShortcutDisplays.cend())
-            setActionShortcutDisplay(action, legend.value());
+        const auto bindings = m_menuShortcuts.constFind(action->objectName());
+        if (bindings != m_menuShortcuts.cend())
+            setActionShortcutDisplay(
+                action, snow_shot::presentation::formatShortcutListDisplayText(bindings.value()));
     }
 }
 
@@ -1696,9 +1677,10 @@ void ScreenshotPinnedWindow::refreshSelectionMenuShortcutDisplays(
     adqt::widgets::AdContextMenu* menu) const {
     // Cocoa interprets a tab suffix as one native key equivalent. A badge can show every binding.
     for (auto* action : menu->actions()) {
-        const auto legend = m_pinnedShortcutDisplays.constFind(action->objectName());
-        if (legend != m_pinnedShortcutDisplays.cend())
-            menu->setActionBadge(action, legend.value());
+        const auto bindings = m_menuShortcuts.constFind(action->objectName());
+        if (bindings != m_menuShortcuts.cend())
+            menu->setActionBadge(
+                action, snow_shot::presentation::formatShortcutListDisplayText(bindings.value()));
     }
 }
 

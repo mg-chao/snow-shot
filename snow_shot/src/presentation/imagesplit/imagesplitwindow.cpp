@@ -357,10 +357,7 @@ struct ImageSplitWindow::Impl final {
         pasteShortcuts = new WindowShortcutManager(&q);
         WindowShortcutManager::Binding binding;
         binding.id = QStringLiteral("imageSplitPaste");
-        for (const auto& sequence : QKeySequence::keyBindings(QKeySequence::Paste)) {
-            if (sequence.count() == 1)
-                binding.keyCombinations.append(sequence[0]);
-        }
+        binding.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Paste);
         binding.priority = WindowShortcutManager::StandardPriority::WindowCommand;
         binding.canActivate = [this](const auto& context) {
             const auto* receiver = qobject_cast<QWidget*>(context.receiver);

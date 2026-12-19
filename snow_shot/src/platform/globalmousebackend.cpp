@@ -21,6 +21,9 @@ class UnsupportedGlobalMouseBackend final : public GlobalMouseBackend {
     void configure(const GlobalMouseConfiguration&) override {}
     void cancel(quint64) override {}
     void beginButtonDrag(settings::SettingsGlobalMouseAction) override {}
+    bool shortcutKeyDown(quint32) const override {
+        return false;
+    }
     GlobalMousePermissionState permissionState() const override {
         return {GlobalMousePermissionState::Status::Unavailable};
     }

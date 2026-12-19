@@ -1,3 +1,4 @@
+#include "shortcut_layout_test_support.h"
 #include <QVBoxLayout>
 #include <QScrollArea>
 #include "snow_shot/app/editionfeatures.h"
@@ -27,7 +28,7 @@
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/settingsadapters.h"
-#include "snow_shot/shortcuts/shortcutdisplayservice.h"
+#include "snow_shot/presentation/shortcutdisplaytext.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_draw_qt/snow_canvas_runtime.h"
 #include "../src/presentation/tools/screenshottoolpalettebuttons.h"
@@ -173,9 +174,8 @@ void canvasToolBindingsRespectCapabilitiesAndLifetime() {
 }
 
 QString shortcutTooltip(const QString& label, const QStringList& portable) {
-    const QString display = snow_shot::shortcuts::formatShortcutListDisplayText(
-        snow_shot::shortcuts::bindingsFromPortableText(portable),
-        snow_shot::shortcuts::ShortcutPolicy::Application);
+    const QString display = snow_shot::presentation::formatShortcutListDisplayText(
+        snow_shot::shortcuts::bindingsFromPortableText(portable));
     return display.isEmpty() ? label : QStringLiteral("%1 (%2)").arg(label, display);
 }
 
@@ -4101,7 +4101,7 @@ void groupedDrawingOptionsShowShortcutTooltips() {
 
     const auto tooltip = [&settings](const QString& id, const QString& label) {
         const QString shortcut =
-            snow_shot::shortcuts::formatShortcutListDisplayText(settings.shortcuts(id));
+            snow_shot::presentation::formatShortcutListDisplayText(settings.shortcuts(id));
         return shortcut.isEmpty() ? label : QStringLiteral("%1 (%2)").arg(label, shortcut);
     };
     const auto checkGroup = [&palette](const QString& triggerName,
@@ -4279,26 +4279,25 @@ void screenshotActionTooltipsUseConfiguredShortcuts() {
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Cancel screenshot"));
     auto* copy =
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Copy to clipboard"));
-    const auto tooltip = [](const QString& label, const QStringList& portable) {
-        return QStringLiteral("%1 (%2)").arg(
-            label, snow_shot::shortcuts::formatShortcutListDisplayText(
-                       snow_shot::shortcuts::bindingsFromPortableText(portable)));
-    };
     require(pin != nullptr && cancel != nullptr && copy != nullptr && undo != nullptr &&
                 redo != nullptr &&
                 pin->toolTip() ==
-                    tooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}) &&
+                    shortcutTooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}) &&
                 cancel->toolTip() ==
-                    tooltip(QStringLiteral("Cancel screenshot"), {QStringLiteral("Esc")}) &&
-                copy->toolTip() == tooltip(QStringLiteral("Copy to clipboard"),
-                                           {QStringLiteral("Ctrl+C"), QStringLiteral("Return")}) &&
-                undo->toolTip() == tooltip(QStringLiteral("Undo"), {QStringLiteral("Ctrl+Z")}) &&
-                redo->toolTip() == tooltip(QStringLiteral("Redo"), {QStringLiteral("Ctrl+Y")}),
+                    shortcutTooltip(QStringLiteral("Cancel screenshot"), {QStringLiteral("Esc")}) &&
+                copy->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Copy to clipboard"),
+                                    {QStringLiteral("Ctrl+C"), QStringLiteral("Return")}) &&
+                undo->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Undo"), {QStringLiteral("Ctrl+Z")}) &&
+                redo->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Redo"), {QStringLiteral("Ctrl+Y")}),
             "screenshot toolbar actions must show their configured shortcuts");
 
     pin->setToolTip(QStringLiteral("stale shortcut legend"));
     snow_shot::shortcuts::ShortcutDisplayService::instance().refresh();
-    require(pin->toolTip() == tooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}),
+    require(pin->toolTip() ==
+                shortcutTooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}),
             "a keyboard-layout refresh must rebuild screenshot toolbar shortcut legends");
 
     const snow_shot::storage::ScreenshotShortcutSettings shortcutSettings;
@@ -4313,9 +4312,17 @@ void screenshotActionTooltipsUseConfiguredShortcuts() {
             "pin shortcut fixture must expose the updated mapping immediately");
     QEvent languageChange(QEvent::LanguageChange);
     QCoreApplication::sendEvent(&palette, &languageChange);
-    require(pin->toolTip() == tooltip(QStringLiteral("Pin to screen"),
-                                      {QStringLiteral("Ctrl++"), QStringLiteral("Num+1")}),
+    require(pin->toolTip() == shortcutTooltip(QStringLiteral("Pin to screen"),
+                                              {QStringLiteral("Ctrl++"), QStringLiteral("Num+1")}),
             "screenshot toolbar shortcuts must survive runtime retranslation");
+    require(shortcutSettings.setShortcuts(QStringLiteral("pin_to_screen"),
+                                          {QStringLiteral("Ctrl+Shift+W")}),
+            "configure the W position for toolbar layout refresh");
+    snow_shot::shortcuts::ShortcutDisplayServiceTestAccess::switchLayouts(
+        Qt::Key_W, QStringLiteral("Z"), [&](const QString& legend) {
+            require(pin->toolTip().endsWith(legend + u')'),
+                    "the toolbar must refresh its shortcut without reopening");
+        });
     require(shortcutSettings.setAllShortcutsAtomic(originalShortcuts),
             "pin shortcut fixture must restore the original mapping");
     QCoreApplication::sendEvent(&palette, &languageChange);
@@ -19937,7 +19944,7 @@ void eraserResetRemainsAvailableWithoutSelection() {
         require(reset->accentRole() == adqt::widgets::AdButton::AccentRole::Danger,
                 "canvas reset should use the danger accent");
         require(reset->toolTip() == QStringLiteral("Reset (%1)")
-                                        .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
+                                        .arg(snow_shot::presentation::formatShortcutListDisplayText(
                                             {QStringLiteral("Ctrl+Shift+Z")})) &&
                     reset->accessibleName() == QStringLiteral("Reset"),
                 "canvas reset should expose its default shortcut and accessible name");
@@ -19980,7 +19987,7 @@ void eraserResetRemainsAvailableWithoutSelection() {
         QApplication::sendEvent(&palette, &languageChange);
         for (auto* reset : palette.findChildren<adqt::widgets::AdButton*>(
                  QStringLiteral("screenshotResetCanvasButton"))) {
-            const QString hint = snow_shot::shortcuts::formatShortcutListDisplayText(bindings);
+            const QString hint = snow_shot::presentation::formatShortcutListDisplayText(bindings);
             require(reset->toolTip() == (hint.isEmpty() ? QStringLiteral("Reset")
                                                         : QStringLiteral("Reset (%1)").arg(hint)),
                     "every materialized eraser reset tooltip must follow live shortcut changes");
@@ -23328,7 +23335,7 @@ void regionSwitcherRetranslatesAndRenders() {
             require(hint && hint->text() ==
                                 QCoreApplication::translate("ScreenshotRegionTypeControl",
                                                             "%1 to switch region type")
-                                    .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
+                                    .arg(snow_shot::presentation::formatShortcutListDisplayText(
                                         snow_shot::storage::ScreenshotShortcutSettings().shortcuts(
                                             QStringLiteral("next_selection_type")))),
                     "region hint must show the configured next shortcut in every language");
@@ -23355,7 +23362,7 @@ void regionSwitcherRetranslatesAndRenders() {
             originalHint->setText(
                 QCoreApplication::translate("ScreenshotRegionTypeControl",
                                             "%1 to switch region type")
-                    .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
+                    .arg(snow_shot::presentation::formatShortcutListDisplayText(
                         snow_shot::storage::ScreenshotShortcutSettings().shortcuts(
                             QStringLiteral("next_selection_type")))));
             const QSize originalBase = original.QWidget::sizeHint();

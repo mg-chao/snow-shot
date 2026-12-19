@@ -723,6 +723,12 @@ void textEscapePreservesAnnotations(QApplication& app) {
     require(canvas->hasActiveTextEditing(), "begin global canvas text draft");
     QKeyEvent text(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
     QApplication::sendEvent(canvas, &text);
+    QKeyEvent select(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier, 0x10, 12, 0);
+    QApplication::sendEvent(canvas, &select);
+    QInputMethodQueryEvent query(Qt::ImCurrentSelection);
+    QApplication::sendEvent(canvas, &query);
+    require(query.value(Qt::ImCurrentSelection).toString() == QStringLiteral("a"),
+            "native Select All must work from the physical Q position during annotation editing");
     PhysicalKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
     QApplication::sendEvent(canvas, &escape);
     app.processEvents();
@@ -1062,14 +1068,20 @@ void canvasHistoryShortcuts(QApplication& app) {
         auto edited = initial;
         edited.text = QStringLiteral("GLOBAL HISTORY");
         require(canvas->setCanvasWatermarkConfig(edited), "commit history edit");
-        press(canvas, Qt::Key_Z, Qt::ControlModifier);
-        require(canvas->canvasWatermarkConfig().text == initial.text, "canvas keyboard undo");
+        for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+            QKeyEvent undo(type, Qt::Key_Y, Qt::ControlModifier, 0x2c, 6, 0);
+            QApplication::sendEvent(canvas, &undo);
+        }
+        require(canvas->canvasWatermarkConfig().text == initial.text,
+                "canvas undo uses the physical Z position on QWERTZ");
         press(toolbar, Qt::Key_Y, Qt::ControlModifier);
         require(canvas->canvasWatermarkConfig().text == edited.text, "toolbar keyboard redo");
         require(settings.setShortcuts(QStringLiteral("undo"), {QStringLiteral("Ctrl+F10")}),
                 "remap undo while the canvas is open");
         press(toolbar, Qt::Key_Z, Qt::ControlModifier);
-        require(canvas->canvasWatermarkConfig().text == edited.text, "old binding removed");
+        press(canvas, Qt::Key_Z, Qt::ControlModifier);
+        require(canvas->canvasWatermarkConfig().text == edited.text,
+                "neither the toolbar nor the drawing engine may run a remapped history key");
         {
             QLineEdit input(controller.window());
             input.show();
@@ -1097,7 +1109,9 @@ void canvasHistoryShortcuts(QApplication& app) {
         require(canvas->canvasWatermarkConfig().text == initial.text, "remapped undo works");
         require(settings.setShortcuts(QStringLiteral("redo"), {}), "disable redo");
         press(toolbar, Qt::Key_Y, Qt::ControlModifier);
-        require(canvas->canvasWatermarkConfig().text == initial.text, "disabled redo ignored");
+        press(canvas, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        require(canvas->canvasWatermarkConfig().text == initial.text,
+                "disabled redo must also suppress the drawing engine's default");
         require(settings.setShortcuts(QStringLiteral("redo"), {QStringLiteral("Ctrl+F11")}),
                 "remap redo");
         press(canvas, Qt::Key_F11, Qt::ControlModifier);

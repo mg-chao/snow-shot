@@ -18,6 +18,7 @@ namespace snow_shot::platform {
 struct SelectedFileTarget;
 }
 namespace snow_shot::presentation {
+struct GlobalMouseDragKeys;
 class PinnedWindowGroupManager;
 enum class GlobalShortcutAction;
 struct AppPermissionSnapshot;
@@ -98,7 +99,7 @@ class ScreenshotController : public QObject {
         const QPointF& position,
         snow_shot::presentation::GlobalMouseCoordinateSpace space =
             snow_shot::presentation::GlobalMouseCoordinateSpace::PhysicalPixels);
-    void setGlobalMouseActivationModifiersQuery(std::function<Qt::KeyboardModifiers()> query);
+    void setGlobalMouseDragKeys(snow_shot::presentation::GlobalMouseDragKeys keys);
     void requestGlobalMouseFrame(quint64 gestureId, const QPointF& position);
     void updateGlobalMouseCapture(quint64 gestureId, const QPointF& position);
     void finishGlobalMouseCapture(quint64 gestureId, const QPointF& position);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "snow_shot/presentation/components/collageeditorwidget.h"
 #include "collagepreviewrows_p.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "collageimageediting_p.h"
 #include "collagefreelayout_p.h"
 #include "snow_draw_qt/snow_canvas_snapping.h"
@@ -1512,22 +1513,23 @@ void ImageStitchingPreviewCanvas::wheelEvent(QWheelEvent* event) {
 }
 void ImageStitchingPreviewCanvas::keyPressEvent(QKeyEvent* event) {
     auto& d = *m_impl;
-    if (event->key() == kFreeSnapKey.key() && d.freeDrag && d.dragging && !event->isAutoRepeat()) {
+    const auto key = snow_shot::shortcuts::commandKey(*event);
+    if (key == kFreeSnapKey.key() && d.freeDrag && d.dragging && !event->isAutoRepeat()) {
         d.updateFreeDrag(d.freeDrag->pointer, true);
-    } else if (event->key() == Qt::Key_F || event->key() == Qt::Key_Home) {
+    } else if (key == Qt::Key_F || key == Qt::Key_Home) {
         fitToCanvas(true);
-    } else if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) && d.editing) {
+    } else if ((key == Qt::Key_Delete || key == Qt::Key_Backspace) && d.editing) {
         d.document->remove(d.document->selectedId());
-    } else if (event->key() == Qt::Key_Escape) {
+    } else if (key == Qt::Key_Escape) {
         const bool active = d.pressedId != 0;
         d.cancelGesture();
         if (!active)
             d.document->select(0);
         d.geometryChanged();
-    } else if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Up ||
-               event->key() == Qt::Key_Right || event->key() == Qt::Key_Down) {
+    } else if (key == Qt::Key_Left || key == Qt::Key_Up || key == Qt::Key_Right ||
+               key == Qt::Key_Down) {
         const auto index = d.indexById.value(d.document->selectedId(), -1);
-        const int delta = event->key() == Qt::Key_Left || event->key() == Qt::Key_Up ? -1 : 1;
+        const int delta = key == Qt::Key_Left || key == Qt::Key_Up ? -1 : 1;
         if (!d.order.isEmpty())
             centerImage(d.order[qBound(qsizetype{0}, index + delta, d.order.size() - 1)]);
     } else {
@@ -1538,7 +1540,8 @@ void ImageStitchingPreviewCanvas::keyPressEvent(QKeyEvent* event) {
 }
 void ImageStitchingPreviewCanvas::keyReleaseEvent(QKeyEvent* event) {
     auto& d = *m_impl;
-    if (event->key() == kFreeSnapKey.key() && d.freeDrag && d.dragging && !event->isAutoRepeat()) {
+    if (snow_shot::shortcuts::commandKey(*event) == kFreeSnapKey.key() && d.freeDrag &&
+        d.dragging && !event->isAutoRepeat()) {
         d.updateFreeDrag(d.freeDrag->pointer, false);
         event->accept();
     } else {

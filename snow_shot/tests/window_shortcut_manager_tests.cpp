@@ -1,11 +1,16 @@
 #include "snow_shot/presentation/windowcloseshortcut.h"
 #include "snow_shot/presentation/cursormovementshortcuts.h"
 #include "physical_key_test_support.h"
+#include "shortcut_layout_test_support.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
-#include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/shortcuts/shortcutdisplayservice.h"
 
 #include <QApplication>
+#ifdef Q_OS_WIN
+#include <QAbstractEventDispatcher>
+#include <qt_windows.h>
+#endif
 #include <QDialog>
 #include <QKeyEvent>
 #include <QLineEdit>
@@ -24,6 +29,12 @@
 
 namespace {
 using snow_shot::presentation::WindowShortcutManager;
+using snow_shot::shortcuts::resolveKeyEvent;
+using snow_shot::shortcuts::resolveShortcut;
+
+bool matches(const snow_shot::shortcuts::ShortcutBinding& binding, const QKeyEvent& event) {
+    return resolveShortcut(binding).matches(resolveKeyEvent(event));
+}
 
 void require(bool condition, const char* message) {
     if (!condition) {
@@ -73,23 +84,26 @@ void sharedShortcutDomainCanonicalizesIdentityAndDisplay() {
                 shortcut_domain::canonicalPortableText(QStringLiteral("Alt"), true, true) ==
                     QStringLiteral("Alt") &&
                 shortcut_domain::effectiveIdentity(
-                    shortcut_domain::bindingFromPortableText(QStringLiteral("Alt"), true, true))
+                    shortcut_domain::bindingFromPortableText(QStringLiteral("Alt"), true, true),
+                    shortcut_domain::ShortcutPolicy::Application)
                         .key == Qt::Key_Alt &&
                 !shortcut_domain::formatShortcutDisplayText(
                      shortcut_domain::bindingFromPortableText(QStringLiteral("Alt"), true, true))
                      .isEmpty(),
             "modifier-only Alt must be accepted and displayed only under an explicit policy");
-    require(shortcut_domain::canonicalPortableText(QStringLiteral("Ctrl")).isEmpty() &&
-                shortcut_domain::canonicalPortableText(QStringLiteral("Ctrl"), false, false,
-                                                       true) == QStringLiteral("Ctrl"),
-            "standalone Ctrl must require an explicit fixed-binding policy");
+    require(
+        shortcut_domain::canonicalPortableText(QStringLiteral("Ctrl")).isEmpty() &&
+            !resolveShortcut(shortcut_domain::ShortcutBinding{QStringLiteral("Ctrl")}).valid() &&
+            resolveShortcut(QKeyCombination(Qt::ControlModifier, Qt::Key_Control)).valid(),
+        "standalone Ctrl is a fixed command only");
 
 #ifdef Q_OS_MACOS
     shortcut_domain::ShortcutBinding physical{QStringLiteral("Ctrl+A")};
     physical.physicalKeys.insert(shortcut_domain::ShortcutPlatform::MacOS, 8);
     const shortcut_domain::ShortcutBinding legacyC =
         shortcut_domain::bindingFromPortableText(QStringLiteral("Ctrl+C"));
-    require(shortcut_domain::bindingsConflict(physical, legacyC),
+    require(shortcut_domain::bindingsConflict(physical, legacyC,
+                                              shortcut_domain::ShortcutPolicy::Native),
             "saved macOS physical metadata must override the portable character identity");
     require(shortcut_domain::ShortcutDisplayService::instance().modifierText(
                 Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier) ==
@@ -153,7 +167,7 @@ WindowShortcutManager::Binding binding(const QString& id, Qt::Key key, int prior
                                        std::function<bool()> action) {
     WindowShortcutManager::Binding result;
     result.id = id;
-    result.keyCombinations = {QKeyCombination(Qt::NoModifier, key)};
+    result.shortcuts = {resolveShortcut(QKeyCombination(Qt::NoModifier, key))};
     result.priority = priority;
     result.activate = [action = std::move(action)](const auto&) { return action(); };
     return result;
@@ -170,7 +184,7 @@ void applicationEnterIdentityAndDispatchAreUnified() {
         for (const QString& alias : {QStringLiteral("Return"), QStringLiteral("Enter"),
                                      QStringLiteral("Num+Return"), QStringLiteral("Num+Enter")}) {
             const domain::ShortcutBinding legacy{prefix + alias};
-            require(domain::canonicalBinding(legacy, false, false, false, policy) == canonical &&
+            require(domain::canonicalBinding(legacy, false, false, policy) == canonical &&
                         domain::bindingsConflict(legacy, canonical, policy),
                     "application Enter aliases must canonicalize and conflict identically");
             for (const bool keypad : {false, true}) {
@@ -179,13 +193,12 @@ void applicationEnterIdentityAndDispatchAreUnified() {
                     modifiers | (keypad ? Qt::KeypadModifier : Qt::NoModifier);
                 PhysicalKeyEvent press(QEvent::KeyPress, key, eventModifiers);
                 PhysicalKeyEvent release(QEvent::KeyRelease, key, eventModifiers);
-                const auto recorded = domain::bindingFromKeyEvent(press, false, false, policy);
+                const auto recorded = domain::recordApplicationShortcut(press);
                 require(recorded.portableText == canonical.portableText &&
                             domain::bindingsConflict(recorded, canonical, policy) &&
-                            domain::shortcutMatchesEvent(legacy, press, Qt::NoModifier, policy) &&
-                            domain::shortcutReleaseMatchesEvent(legacy, release, policy) &&
-                            domain::eventKeyToken(press, policy) ==
-                                domain::shortcutKeyToken(legacy, policy),
+                            matches(legacy, press) && domain::commandKey(press) == Qt::Key_Return &&
+                            resolveShortcut(legacy).key == resolveKeyEvent(release).key &&
+                            resolveKeyEvent(press).key == resolveShortcut(legacy).key,
                         "both physical Enter keys must record, match and release one identity");
             }
         }
@@ -207,28 +220,27 @@ void applicationEnterIdentityAndDispatchAreUnified() {
     }
     PhysicalKeyEvent modified(QEvent::KeyPress, Qt::Key_Enter,
                               Qt::ControlModifier | Qt::KeypadModifier);
-    require(!domain::shortcutMatchesEvent(enter, modified, Qt::NoModifier, policy),
-            "unifying Enter must not discard command modifiers");
-    require(
-        !domain::bindingsConflict({QStringLiteral("1")}, {QStringLiteral("Num+1")}, policy) &&
-            !domain::bindingsConflict({QStringLiteral("Return")}, {QStringLiteral("Num+Enter")}),
-        "other keypad identities and native hotkey distinctions must remain intact");
+    require(!matches(enter, modified), "unifying Enter must not discard command modifiers");
+    require(!domain::bindingsConflict({QStringLiteral("1")}, {QStringLiteral("Num+1")}, policy) &&
+                !domain::bindingsConflict({QStringLiteral("Return")}, {QStringLiteral("Num+Enter")},
+                                          domain::ShortcutPolicy::Native),
+            "other keypad identities and native hotkey distinctions must remain intact");
     require(domain::canonicalPortableText(QStringLiteral("Num+Return")) ==
                 QStringLiteral("Num+Return"),
             "native canonicalization must preserve the original Enter spelling and keypad flag");
 #ifdef Q_OS_MACOS
     domain::ShortcutBinding savedKeypad{QStringLiteral("Num+Enter")};
     savedKeypad.physicalKeys.insert(domain::ShortcutPlatform::MacOS, 76);
-    require(domain::canonicalBinding(savedKeypad, false, false, false, policy)
+    require(domain::canonicalBinding(savedKeypad, false, false, policy)
                     .physicalKeys.value(domain::ShortcutPlatform::MacOS) == 36,
             "saved macOS keypad Enter metadata must normalize to the shared physical identity");
     for (quint32 code : {36U, 76U}) {
         QKeyEvent native(QEvent::KeyPress, Qt::Key_unknown, Qt::NoModifier, 1, code, 0);
-        require(domain::shortcutMatchesEvent(savedKeypad, native, Qt::NoModifier, policy),
+        require(matches(savedKeypad, native),
                 "Enter must match both native codes even without a logical Qt key");
     }
     QKeyEvent synthetic(QEvent::KeyPress, Qt::Key_Enter, Qt::NoModifier);
-    require(!domain::shortcutMatchesEvent(enter, synthetic, Qt::NoModifier, policy),
+    require(!matches(enter, synthetic),
             "macOS Enter commands must still require physical identity");
 #endif
 
@@ -242,9 +254,9 @@ void applicationEnterIdentityAndDispatchAreUnified() {
             ++presses;
             return true;
         });
-        command.keyCombinations = {
-            QKeyCombination(keypadBinding ? Qt::KeypadModifier : Qt::NoModifier,
-                            keypadBinding ? Qt::Key_Enter : Qt::Key_Return)};
+        command.shortcuts = {
+            resolveShortcut(QKeyCombination(keypadBinding ? Qt::KeypadModifier : Qt::NoModifier,
+                                            keypadBinding ? Qt::Key_Enter : Qt::Key_Return))};
         command.cancel = [] {};
         command.release = [&](const auto&) {
             ++releases;
@@ -430,11 +442,9 @@ void shiftedTabMatchesBacktabEvents() {
     PhysicalKeyEvent release(QEvent::KeyRelease, Qt::Key_Backtab,
                              Qt::AltModifier | Qt::ShiftModifier);
     PhysicalKeyEvent plainTab(QEvent::KeyPress, Qt::Key_Tab, Qt::AltModifier);
-    require(snow_shot::shortcuts::shortcutMatchesEvent(binding, press) &&
-                snow_shot::shortcuts::shortcutReleaseMatchesEvent(binding, release),
+    require(matches(binding, press) && resolveShortcut(binding).key == resolveKeyEvent(release).key,
             "Shift+Tab bindings must recognize Qt Backtab press and release events");
-    require(!snow_shot::shortcuts::shortcutMatchesEvent(binding, plainTab),
-            "an unshifted Tab must not match a Shift+Tab binding");
+    require(!matches(binding, plainTab), "an unshifted Tab must not match a Shift+Tab binding");
 }
 
 void scopeRepeatUpdatesAndLifetimeAreEnforced() {
@@ -467,8 +477,7 @@ void scopeRepeatUpdatesAndLifetimeAreEnforced() {
     require(sendKey(&scopedChild, QEvent::KeyPress, Qt::Key_U, Qt::NoModifier, true) && count == 1,
             "binding with auto-repeat enabled must handle repeated key presses");
 
-    require(manager.setKeyCombinations(handle, {QKeyCombination(Qt::NoModifier, Qt::Key_T)}),
-            "binding update failed");
+    require(manager.setShortcuts(handle, {QStringLiteral("T")}), "binding update failed");
     sendKey(&scopedChild, QEvent::KeyPress, Qt::Key_R);
     require(count == 1, "replaced shortcut must stop matching its old key");
     require(sendKey(&scopedChild, QEvent::KeyPress, Qt::Key_T) && count == 2,
@@ -642,6 +651,27 @@ void dispatchSurvivesBindingRemovalFromCallbacks() {
             "removed binding must stay unregistered on later dispatches");
 }
 
+void shortcutEligibilityCanDestroyTheManager() {
+    for (const auto type : {QEvent::ShortcutOverride, QEvent::KeyPress}) {
+        QWidget window;
+        auto manager = std::make_unique<WindowShortcutManager>();
+        manager->addScopeWindow(&window);
+        auto item = binding(QStringLiteral("self-closing"), Qt::Key_X, 100, [] {
+            require(false, "a destroyed manager must not dispatch the command");
+            return true;
+        });
+        item.canActivate = [&](const auto& context) {
+            if (context.event->type() == type)
+                manager.reset();
+            return true;
+        };
+        require(manager->addBinding(&window, std::move(item)) != 0,
+                "register self-closing command");
+        sendKey(&window, type, Qt::Key_X);
+        require(!manager, "eligibility may close a window during override or press");
+    }
+}
+
 void canvasFocusAdoptsOnlyConfiguredHeldKeys() {
     QWidget window;
     QWidget outside;
@@ -654,7 +684,7 @@ void canvasFocusAdoptsOnlyConfiguredHeldKeys() {
         ++presses;
         return true;
     });
-    hold.keyCombinations = {QKeyCombination(Qt::ControlModifier, Qt::Key_K)};
+    hold.shortcuts = {resolveShortcut(QKeyCombination(Qt::ControlModifier, Qt::Key_K))};
     hold.allowedAdditionalModifiers = Qt::AltModifier;
     hold.cancel = [&] { ++cancellations; };
     hold.release = [&](const auto&) {
@@ -662,7 +692,9 @@ void canvasFocusAdoptsOnlyConfiguredHeldKeys() {
         return true;
     };
     const auto handle = manager.addBinding(&window, std::move(hold));
-    const auto down = [](const auto& shortcut) { return shortcut.portableText == u"Ctrl+K"; };
+    const auto down = [](auto key) {
+        return key == resolveShortcut(QKeyCombination(Qt::Key_K)).key;
+    };
     manager.reconcileHeldBinding(handle, &outside, Qt::ControlModifier, Qt::NoModifier, down);
     manager.reconcileHeldBinding(handle, &window, Qt::NoModifier, Qt::NoModifier, down);
     manager.reconcileHeldBinding(handle, &window, Qt::ControlModifier, Qt::NoModifier,
@@ -684,7 +716,7 @@ void canvasFocusAdoptsOnlyConfiguredHeldKeys() {
         ++presses;
         return true;
     });
-    ratio.keyCombinations = {QKeyCombination(Qt::ShiftModifier, Qt::Key_Shift)};
+    ratio.shortcuts = {resolveShortcut(QKeyCombination(Qt::ShiftModifier, Qt::Key_Shift))};
     ratio.cancel = [] {};
     ratio.release = [&](const auto&) {
         ++releases;
@@ -699,6 +731,39 @@ void canvasFocusAdoptsOnlyConfiguredHeldKeys() {
             "a separately held Shift must constrain until its physical release");
 }
 
+void adoptedKeypadHoldReleasesOnlyAtItsPosition() {
+    QWidget window;
+    WindowShortcutManager manager;
+    manager.addScopeWindow(&window);
+    int presses = 0;
+    int releases = 0;
+    auto hold = binding(QStringLiteral("keypad-hold"), Qt::Key_8, 100, [&] {
+        ++presses;
+        return true;
+    });
+    const auto keypad = resolveShortcut(QKeyCombination(Qt::KeypadModifier, Qt::Key_8));
+    hold.shortcuts = {keypad};
+    hold.cancel = [] {};
+    hold.release = [&](const auto&) {
+        ++releases;
+        return true;
+    };
+    const auto handle = manager.addBinding(&window, std::move(hold));
+    const auto reconcile = [&](auto heldKey) {
+        manager.reconcileHeldBinding(handle, &window, Qt::NoModifier, Qt::NoModifier,
+                                     [heldKey](auto key) { return key == heldKey; });
+    };
+    reconcile(resolveShortcut(QKeyCombination(Qt::Key_Up)).key);
+    require(presses == 0, "Up cannot activate a keypad 8 hold at focus handoff");
+    reconcile(keypad.key);
+    sendKey(&window, QEvent::KeyRelease, Qt::Key_Up);
+    require(presses == 1 && releases == 0, "Up cannot end an adopted keypad 8 hold");
+    require(sendNativeKey(&window, QEvent::KeyRelease, Qt::Key_Up, Qt::KeypadModifier,
+                          static_cast<quint32>(keypad.key)) &&
+                releases == 1,
+            "the original position ends the hold even if Num Lock changed");
+}
+
 void heldBindingsReleaseByTriggerKey() {
     QWidget window;
     QWidget otherWindow;
@@ -709,8 +774,8 @@ void heldBindingsReleaseByTriggerKey() {
     int releaseCount = 0;
     WindowShortcutManager::Binding held;
     held.id = QStringLiteral("held-chord");
-    held.keyCombinations = {
-        QKeyCombination(Qt::ControlModifier, Qt::Key_Space),
+    held.shortcuts = {
+        resolveShortcut(QKeyCombination(Qt::ControlModifier, Qt::Key_Space)),
     };
     held.activate = [&activationCount](const auto&) {
         ++activationCount;
@@ -772,12 +837,6 @@ void heldBindingsReleaseByTriggerKey() {
 }
 
 void heldModifierParsingAndAdditionalModifiersAreScoped() {
-    const QList<QKeyCombination> shift = WindowShortcutManager::keyCombinationsFromBindings(
-        snow_shot::shortcuts::bindingsFromPortableText({QStringLiteral("Shift")}, true));
-    require(shift.size() == 1 && shift.constFirst().key() == Qt::Key_Shift &&
-                shift.constFirst().keyboardModifiers() == Qt::ShiftModifier,
-            "portable bare Shift did not normalize to a modifier-key binding");
-
     QWidget window;
     WindowShortcutManager manager;
     manager.addScopeWindow(&window);
@@ -786,7 +845,8 @@ void heldModifierParsingAndAdditionalModifiersAreScoped() {
     int shiftReleaseCount = 0;
     WindowShortcutManager::Binding shiftBinding;
     shiftBinding.id = QStringLiteral("bare-shift");
-    shiftBinding.keyCombinations = shift;
+    shiftBinding.shortcuts = snow_shot::shortcuts::resolveShortcuts(
+        snow_shot::shortcuts::bindingsFromPortableText({QStringLiteral("Shift")}, true));
     shiftBinding.activate = [&shiftPressCount](const auto&) {
         ++shiftPressCount;
         return true;
@@ -874,33 +934,248 @@ void windowCloseShortcutStaysWithinItsOwnSurface() {
 #endif
 }
 
+#ifdef Q_OS_WIN
+void windowsRepeatFollowsThePhysicalPress() {
+    QWidget window;
+    WindowShortcutManager manager;
+    manager.addScopeWindow(&window);
+    window.show();
+    window.activateWindow();
+    QApplication::processEvents();
+    int commands = 0;
+    int repeats = 0;
+    auto command = binding(QStringLiteral("command"), Qt::Key_Z, 10, [&] {
+        ++commands;
+        return true;
+    });
+    auto repeating = binding(QStringLiteral("repeat"), Qt::Key_W, 10, [&] {
+        ++repeats;
+        return true;
+    });
+    repeating.autoRepeat = true;
+    require(manager.addBinding(&window, std::move(command)) &&
+                manager.addBinding(&window, std::move(repeating)),
+            "register physical Z and W");
+
+    constexpr quint32 z = 0x2c;
+    constexpr quint32 w = 0x11;
+    // Windows can deliver a batch of messages in a single clock tick, before Qt
+    // translates any of them. Simulate the dispatcher without changing the host layout.
+    const auto native = [](UINT type, quint32 scan, Qt::Key key, bool wasDown) {
+        MSG message{};
+        message.message = type;
+        message.wParam = key;
+        message.time = 42;
+        message.lParam = MAKELPARAM(1, scan | (wasDown ? KF_REPEAT : 0));
+        qintptr result = 0;
+        QAbstractEventDispatcher::instance()->filterNativeEvent(
+            QByteArrayLiteral("windows_generic_MSG"), &message, &result);
+    };
+    const auto deliver = [&](QEvent::Type type, quint32 scan, Qt::Key key, bool qtRepeat) {
+        QKeyEvent event(type, key, Qt::NoModifier, scan, key, 0, {}, qtRepeat);
+        event.setTimestamp(42);
+        event.ignore();
+        QCoreApplication::sendEvent(window.windowHandle(), &event);
+        return event.isAccepted();
+    };
+    native(WM_KEYDOWN, z, Qt::Key_Z, false);
+    native(WM_KEYDOWN, z, Qt::Key_W, true);
+    native(WM_KEYUP, z, Qt::Key_W, true);
+    deliver(QEvent::KeyPress, z, Qt::Key_Z, false);
+    require(!deliver(QEvent::ShortcutOverride, z, Qt::Key_W, false),
+            "a changed virtual key must not reserve another one-shot press");
+    deliver(QEvent::KeyPress, z, Qt::Key_W, false);
+    deliver(QEvent::KeyRelease, z, Qt::Key_W, false);
+    require(commands == 1, "a layout switch during a hold must not repeat a one-shot command");
+
+    native(WM_SYSKEYDOWN, w, Qt::Key_W, false);
+    native(WM_SYSKEYDOWN, w, Qt::Key_Z, true);
+    native(WM_SYSKEYUP, w, Qt::Key_Z, true);
+    deliver(QEvent::KeyPress, w, Qt::Key_W, false);
+    deliver(QEvent::KeyPress, w, Qt::Key_Z, false);
+    require(repeats == 2, "a repeat-enabled binding must keep receiving physical repeats");
+
+    // Qt drops the release or leaves the old W virtual key marked down. It then sends
+    // a synthetic release and a repeat for a fresh W press at physical Z.
+    native(WM_KEYDOWN, z, Qt::Key_W, false);
+    native(WM_KEYDOWN, z, Qt::Key_W, true);
+    deliver(QEvent::KeyRelease, z, Qt::Key_W, true);
+    require(deliver(QEvent::ShortcutOverride, z, Qt::Key_W, true),
+            "a fresh physical press must reserve its shortcut despite a stale Qt repeat");
+    deliver(QEvent::KeyPress, z, Qt::Key_W, true);
+    deliver(QEvent::KeyPress, z, Qt::Key_W, true);
+    require(commands == 2, "only the first physical press after the switch must activate");
+    native(WM_KEYUP, z, Qt::Key_W, true);
+    deliver(QEvent::KeyRelease, z, Qt::Key_W, false);
+
+    // Synchronously forwarded window messages have no dispatcher record.
+    deliver(QEvent::KeyPress, z, Qt::Key_Z, false);
+    deliver(QEvent::KeyPress, z, Qt::Key_W, false);
+    deliver(QEvent::KeyRelease, z, Qt::Key_W, false);
+    require(commands == 3, "forwarded commands must suppress repeats with a new virtual key");
+    deliver(QEvent::KeyPress, w, Qt::Key_W, false);
+    deliver(QEvent::KeyRelease, w, Qt::Key_Z, false);
+    deliver(QEvent::KeyRelease, z, Qt::Key_W, true);
+    deliver(QEvent::KeyPress, z, Qt::Key_W, true);
+    deliver(QEvent::KeyPress, z, Qt::Key_W, true);
+    deliver(QEvent::KeyRelease, z, Qt::Key_W, false);
+    require(commands == 4, "a virtual key reused at a new position must activate once");
+}
+#endif
+
+void physicalShortcutsIgnoreLayoutCharacters() {
+    namespace domain = snow_shot::shortcuts;
+    constexpr auto policy = domain::ShortcutPolicy::Application;
+#ifdef Q_OS_WIN
+    constexpr auto platform = domain::ShortcutPlatform::Windows;
+    constexpr quint32 w = 0x11;
+    constexpr quint32 z = 0x2c;
+    constexpr quint32 a = 0x1e;
+    constexpr quint32 q = 0x10;
+#else
+    constexpr auto platform = domain::ShortcutPlatform::MacOS;
+    constexpr quint32 w = 13;
+    constexpr quint32 z = 6;
+    constexpr quint32 a = 0;
+    constexpr quint32 q = 12;
+#endif
+    const QKeyEvent press(QEvent::KeyPress, Qt::Key_Z, Qt::NoModifier, w, w, 0);
+    const QKeyEvent release(QEvent::KeyRelease, Qt::Key_unknown, Qt::NoModifier, w, w, 0);
+    const QKeyEvent other(QEvent::KeyPress, Qt::Key_Z, Qt::NoModifier, z, z, 0);
+    const auto recorded = domain::recordApplicationShortcut(press);
+    const auto saved = domain::shortcutBindingFromJson(domain::shortcutBindingToJson(recorded),
+                                                       false, nullptr, nullptr, false, policy);
+    const domain::ShortcutBinding up{QStringLiteral("W")};
+    domain::ShortcutBinding foreign{QStringLiteral("Z")};
+    const auto unavailable = domain::unavailableForeignShortcut();
+#ifdef Q_OS_WIN
+    foreign.physicalKeys.insert(domain::ShortcutPlatform::MacOS, 13);
+#else
+    foreign.physicalKeys.insert(domain::ShortcutPlatform::Windows, 0x11);
+#endif
+    require(matches(foreign, press) && !matches(foreign, other) &&
+                domain::bindingsConflict(foreign, up, policy),
+            "a shortcut from another platform must follow the same physical position");
+    require(!resolveShortcut(unavailable).valid() && !matches(unavailable, press),
+            "an unmapped physical key must not silently fall back to its character");
+    require(domain::formatShortcutDisplayText(unavailable, policy).isEmpty() &&
+                domain::formatShortcutListDisplayText({unavailable, foreign}, policy) ==
+                    domain::formatShortcutDisplayText(up, policy) &&
+                !domain::formatShortcutDisplayText(unavailable, domain::ShortcutPolicy::Native)
+                     .isEmpty(),
+            "only active positions appear in application hints without changing native legends");
+    require(saved == recorded && saved.physicalKeys.value(platform) == w &&
+                domain::bindingsConflict(saved, up, policy) &&
+                !domain::bindingsConflict(saved, {QStringLiteral("Z")}, policy) &&
+                domain::commandKey(press) == Qt::Key_W && matches(saved, press) &&
+                !matches(saved, other) &&
+                resolveShortcut(saved).key == resolveKeyEvent(release).key &&
+                resolveKeyEvent(press).key == resolveKeyEvent(release).key &&
+                domain::formatShortcutDisplayText(saved, policy) ==
+                    domain::formatShortcutDisplayText(up, policy),
+            "physical W must survive AZERTY recording, storage, display and release");
+    const QKeyEvent synthetic(QEvent::KeyPress, Qt::Key_W, Qt::NoModifier);
+    require(!matches(up, synthetic) &&
+                domain::recordApplicationShortcut(synthetic).portableText.isEmpty(),
+            "a character alone must never record or fire an in-app command");
+    QWidget window;
+    WindowShortcutManager manager;
+    manager.addScopeWindow(&window);
+    int starts = 0;
+    int ends = 0;
+    auto move = binding(QStringLiteral("movement"), Qt::Key_W, 10, [&]() {
+        ++starts;
+        return true;
+    });
+    move.release = [&](const auto&) {
+        ++ends;
+        return true;
+    };
+    move.cancel = [] {};
+    require(manager.addBinding(&window, std::move(move)) != 0, "register physical movement");
+    sendNativeKey(&window, QEvent::KeyPress, Qt::Key_Z, Qt::NoModifier, w);
+    sendNativeKey(&window, QEvent::KeyPress, Qt::Key_W, Qt::NoModifier, w, true);
+    sendNativeKey(&window, QEvent::KeyRelease, Qt::Key_W, Qt::NoModifier, w);
+    sendNativeKey(&window, QEvent::KeyPress, Qt::Key_W, Qt::NoModifier, z);
+    sendNativeKey(&window, QEvent::KeyRelease, Qt::Key_W, Qt::NoModifier, z);
+    require(starts == 1 && ends == 1, "switching layouts during a hold must end it exactly once");
+    const QKeyEvent select(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier, q, q, 0);
+    const QKeyEvent command(QEvent::KeyPress, Qt::Key_Q, Qt::ControlModifier, a == 0 ? 1U : a, a,
+                            0);
+    require(
+        !WindowShortcutManager::shortcutPreservesTextEditing(select) &&
+            !domain::standardShortcuts(QKeySequence::SelectAll).contains(resolveKeyEvent(select)) &&
+            domain::standardShortcuts(QKeySequence::SelectAll).contains(resolveKeyEvent(command)),
+        "native Select All stays with the editor while app Select All follows physical A");
+#ifdef Q_OS_WIN
+    window.show();
+    window.activateWindow();
+    QApplication::processEvents();
+    MSG upMessage{};
+    upMessage.message = WM_KEYUP;
+    upMessage.wParam = 'Z';
+    upMessage.lParam = static_cast<LPARAM>(w) << 16;
+    for (bool delivered : {false, true}) {
+        const auto before = ends;
+        sendNativeKey(&window, QEvent::KeyPress, Qt::Key_W, Qt::NoModifier, w);
+        qintptr result = 0;
+        QAbstractEventDispatcher::instance()->filterNativeEvent(
+            QByteArrayLiteral("windows_generic_MSG"), &upMessage, &result);
+        if (delivered)
+            sendNativeKey(&window, QEvent::KeyRelease, Qt::Key_Z, Qt::NoModifier, w);
+        QApplication::processEvents();
+        require(ends == before + 1, "a native layout switch must neither drop nor double release");
+    }
+    const auto beforeStarts = starts;
+    const auto beforeEnds = ends;
+    sendNativeKey(&window, QEvent::KeyPress, Qt::Key_W, Qt::NoModifier, w);
+    qintptr result = 0;
+    QAbstractEventDispatcher::instance()->filterNativeEvent(
+        QByteArrayLiteral("windows_generic_MSG"), &upMessage, &result);
+    // There is no intervening Qt release or return to the event loop.
+    sendNativeKey(&window, QEvent::KeyPress, Qt::Key_Z, Qt::NoModifier, w);
+    QApplication::processEvents();
+    require(starts == beforeStarts + 2 && ends == beforeEnds + 1,
+            "a fresh press must finish the previous hold before dispatching the new one");
+    sendNativeKey(&window, QEvent::KeyRelease, Qt::Key_Z, Qt::NoModifier, w);
+    require(ends == beforeEnds + 2, "queued recovery must leave the second hold armed");
+
+    const QKeyEvent arrow(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier, 0xe048, 0, 0);
+    const QKeyEvent numpad(QEvent::KeyPress, Qt::Key_Up, Qt::KeypadModifier, 0x48, 0, 0);
+    const QKeyEvent punctuation(QEvent::KeyPress, Qt::Key_Q, Qt::ShiftModifier, 0x0d, 0, 0);
+    require(matches({QStringLiteral("Up")}, arrow) && !matches({QStringLiteral("Up")}, numpad) &&
+                matches({QStringLiteral("Num+8")}, numpad) &&
+                matches({QStringLiteral("Shift+=")}, punctuation),
+            "extended scan codes, keypad positions and shifted punctuation must remain distinct");
+    require(domain::recordNativeShortcut(press).physicalKeys.isEmpty(),
+            "Windows system hotkeys must keep their native virtual key policy");
+#endif
+}
+
 void macPhysicalBindingsSurviveLogicalLayoutChanges() {
 #ifdef Q_OS_MACOS
     namespace domain = snow_shot::shortcuts;
     const auto aBinding = domain::bindingFromPortableText(QStringLiteral("Ctrl+A"));
     QKeyEvent nativeA(QEvent::KeyPress, Qt::Key_unknown, Qt::ControlModifier, 1, 0, 0);
-    require(domain::shortcutMatchesEvent(aBinding, nativeA) &&
-                domain::commandKey(nativeA) == Qt::Key_A,
+    require(matches(aBinding, nativeA) && domain::commandKey(nativeA) == Qt::Key_A,
             "native code zero must work even when the logical key is unknown");
     QKeyEvent syntheticA(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier);
-    require(!domain::shortcutMatchesEvent(aBinding, syntheticA),
+    require(!matches(aBinding, syntheticA),
             "synthetic characters without physical identity must not dispatch commands");
     const domain::ShortcutBinding unsupported{QStringLiteral("Ctrl+F25")};
     QKeyEvent unsupportedEvent(QEvent::KeyPress, Qt::Key_F25, Qt::ControlModifier, 1, 128, 0);
-    require(!domain::shortcutMatchesEvent(unsupported, unsupportedEvent),
+    require(!matches(unsupported, unsupportedEvent),
             "unresolvable keys must not fall back to logical matching");
     const auto commandC = domain::bindingFromPortableText(QStringLiteral("Ctrl+C"));
     QKeyEvent controlC(QEvent::KeyPress, Qt::Key_C, Qt::MetaModifier, 1, 8, 0);
-    require(!domain::shortcutMatchesEvent(commandC, controlC),
-            "physical Control must not impersonate Command");
+    require(!matches(commandC, controlC), "physical Control must not impersonate Command");
     QKeyEvent shiftedPunctuation(QEvent::KeyPress, Qt::Key_Q, Qt::ShiftModifier, 1, 24, 0);
-    require(domain::shortcutMatchesEvent(domain::bindingFromPortableText(QStringLiteral("Shift+=")),
-                                         shiftedPunctuation) &&
-                domain::commandKey(shiftedPunctuation) == Qt::Key_Equal,
-            "shifted punctuation must retain its unshifted physical position");
+    require(
+        matches(domain::bindingFromPortableText(QStringLiteral("Shift+=")), shiftedPunctuation) &&
+            domain::commandKey(shiftedPunctuation) == Qt::Key_Equal,
+        "shifted punctuation must retain its unshifted physical position");
     QKeyEvent rightShift(QEvent::KeyPress, Qt::Key_unknown, Qt::NoModifier, 1, 60, 0);
-    require(domain::shortcutMatchesEvent(
-                domain::bindingFromPortableText(QStringLiteral("Shift"), true), rightShift),
+    require(matches(domain::bindingFromPortableText(QStringLiteral("Shift"), true), rightShift),
             "either physical Shift key must support modifier-only shortcuts");
     QWidget closeWindow;
     int closes = 0;
@@ -924,7 +1199,7 @@ void macPhysicalBindingsSurviveLogicalLayoutChanges() {
     int releases = 0;
     WindowShortcutManager::Binding item;
     item.id = QStringLiteral("physical-layout-key");
-    item.shortcutBindings = {physical};
+    item.shortcuts = snow_shot::shortcuts::resolveShortcuts({physical});
     item.activate = [&activations](const auto&) {
         ++activations;
         return true;
@@ -948,14 +1223,13 @@ void macPhysicalBindingsSurviveLogicalLayoutChanges() {
     const shortcut_domain::ShortcutBinding ordinaryUp =
         shortcut_domain::bindingFromPortableText(QStringLiteral("Up"));
     PhysicalKeyEvent implicitKeypad(QEvent::KeyPress, Qt::Key_Up, Qt::KeypadModifier, 126, 126, 0);
-    require(shortcut_domain::shortcutMatchesEvent(ordinaryUp, implicitKeypad),
+    require(matches(ordinaryUp, implicitKeypad),
             "Cocoa's implicit keypad modifier on navigation keys must be ignored");
 
     shortcut_domain::ShortcutBinding keypadUp{QStringLiteral("Num+Up")};
     keypadUp.physicalKeys.insert(shortcut_domain::ShortcutPlatform::MacOS, 91);
     PhysicalKeyEvent explicitKeypad(QEvent::KeyPress, Qt::Key_Up, Qt::KeypadModifier, 91, 91, 0);
-    require(shortcut_domain::shortcutMatchesEvent(keypadUp, explicitKeypad) &&
-                !shortcut_domain::shortcutMatchesEvent(ordinaryUp, explicitKeypad),
+    require(matches(keypadUp, explicitKeypad) && !matches(ordinaryUp, explicitKeypad),
             "explicit keypad navigation must retain its distinct physical identity");
 #endif
 }
@@ -969,7 +1243,7 @@ void inputSuspensionBlocksDispatchAndClearsHeldState() {
     int releaseCount = 0;
     WindowShortcutManager::Binding binding;
     binding.id = QStringLiteral("suspendable-held");
-    binding.keyCombinations = {QKeyCombination(Qt::ControlModifier, Qt::Key_Space)};
+    binding.shortcuts = {resolveShortcut(QKeyCombination(Qt::ControlModifier, Qt::Key_Space))};
     binding.activate = [&activationCount](const auto&) {
         ++activationCount;
         return true;
@@ -1596,8 +1870,7 @@ void releaseActivationOwnsTheWholeSequence() {
     sendKey(window.windowHandle(), QEvent::KeyRelease, Qt::Key_Escape);
     require(closes == 2, "native QWindow release must reach the widget's reserved action");
 
-    require(manager.setKeyCombinations(handle, {QKeyCombination(Qt::ControlModifier, Qt::Key_W)}),
-            "close chord must configure");
+    require(manager.setShortcuts(handle, {QStringLiteral("Ctrl+W")}), "close chord must configure");
     sendKey(&window, QEvent::KeyPress, Qt::Key_W, Qt::ControlModifier);
     sendKey(&window, QEvent::KeyRelease, Qt::Key_Control);
     require(closes == 2, "modifier release must not execute the trigger action");
@@ -1640,8 +1913,7 @@ void interruptedReleaseActivationNeverClosesLater() {
             require(manager.removeBinding(handle), "binding must remove");
             break;
         case 3:
-            require(manager.setKeyCombinations(handle, item.keyCombinations),
-                    "binding must update");
+            require(manager.setShortcuts(handle, {QStringLiteral("Esc")}), "binding must update");
             break;
         case 4: {
             QEvent deactivate(QEvent::ApplicationDeactivate);
@@ -1744,8 +2016,8 @@ void standaloneModifierTapIgnoresChordsAndInterruptions() {
     int chordActivations = 0;
     WindowShortcutManager::Binding tap;
     tap.id = QStringLiteral("guide-tap");
-    tap.shortcutBindings = {
-        snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Alt"), true, true)};
+    tap.shortcuts = snow_shot::shortcuts::resolveShortcuts(
+        {snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Alt"), true, true)});
     tap.activationTrigger = WindowShortcutManager::Binding::ActivationTrigger::Tap;
     tap.activate = [&](const auto&) {
         ++toggles;
@@ -1756,7 +2028,7 @@ void standaloneModifierTapIgnoresChordsAndInterruptions() {
         ++chordActivations;
         return true;
     });
-    chord.keyCombinations = {QKeyCombination(Qt::AltModifier, Qt::Key_R)};
+    chord.shortcuts = {resolveShortcut(QKeyCombination(Qt::AltModifier, Qt::Key_R))};
     require(manager.addBinding(&window, std::move(chord)) != 0, "Alt+R fixture must register");
 
     sendKey(&window, QEvent::KeyPress, Qt::Key_Alt, Qt::AltModifier);
@@ -1865,8 +2137,7 @@ void standaloneControlHoldIsOptInAndReleases() {
     int chords = 0;
     WindowShortcutManager::Binding control;
     control.id = QStringLiteral("selection-snap");
-    control.keyCombinations = {QKeyCombination(Qt::ControlModifier, Qt::Key_Control)};
-    control.allowModifierOnlyControl = true;
+    control.shortcuts = {resolveShortcut(QKeyCombination(Qt::ControlModifier, Qt::Key_Control))};
     control.allowedAdditionalModifiers = Qt::ShiftModifier;
     control.activate = [&](const auto&) {
         ++presses;
@@ -1883,7 +2154,7 @@ void standaloneControlHoldIsOptInAndReleases() {
         ++chords;
         return true;
     });
-    copy.keyCombinations = {QKeyCombination(Qt::ControlModifier, Qt::Key_C)};
+    copy.shortcuts = {resolveShortcut(QKeyCombination(Qt::ControlModifier, Qt::Key_C))};
     require(manager.addBinding(&window, std::move(copy)) != 0, "Ctrl+C fixture must register");
 
     sendKey(&window, QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier);
@@ -1922,8 +2193,8 @@ void cursorMovementHoldsStackAndBalanceInput() {
     };
     for (const auto& item : bindings) {
         WindowShortcutManager::Binding cursor;
-        cursor.keyCombinations = {QKeyCombination(Qt::NoModifier, item.key),
-                                  QKeyCombination(Qt::NoModifier, item.alias)};
+        cursor.shortcuts = {resolveShortcut(QKeyCombination(Qt::NoModifier, item.key)),
+                            resolveShortcut(QKeyCombination(Qt::NoModifier, item.alias))};
         movement.configureBinding(cursor, item.direction, [&](const QPoint& direction) {
             if (!apply)
                 return false;
@@ -2079,9 +2350,15 @@ int main(int argc, char** argv) {
     readOnlyTextSurfacesRemainCommandRoutable();
     textEditorAllowsOnlyNonEditingShortcuts();
     dispatchSurvivesBindingRemovalFromCallbacks();
+    shortcutEligibilityCanDestroyTheManager();
     canvasFocusAdoptsOnlyConfiguredHeldKeys();
+    adoptedKeypadHoldReleasesOnlyAtItsPosition();
     heldBindingsReleaseByTriggerKey();
     heldModifierParsingAndAdditionalModifiersAreScoped();
+    physicalShortcutsIgnoreLayoutCharacters();
+#ifdef Q_OS_WIN
+    windowsRepeatFollowsThePhysicalPress();
+#endif
     macPhysicalBindingsSurviveLogicalLayoutChanges();
     inputSuspensionBlocksDispatchAndClearsHeldState();
     modalWindowsIsolateShortcutScopes();

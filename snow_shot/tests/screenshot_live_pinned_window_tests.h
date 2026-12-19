@@ -1681,7 +1681,6 @@ void conversionRestoresOrdinaryContentFeatures() {
 }
 
 void configuredShortcutsRespectCapabilities() {
-    using Manager = snow_shot::presentation::WindowShortcutManager;
     snow_shot::storage::PinToScreenShortcutSettings settings;
     const auto previous = settings.allShortcuts();
     auto configured = previous;
@@ -1690,13 +1689,10 @@ void configuredShortcutsRespectCapabilities() {
                                 QStringLiteral("copy_original_content"),
                                 QStringLiteral("drawing_mode")};
     constexpr auto modifiers = Qt::ControlModifier | Qt::ShiftModifier;
-    configured[QStringLiteral("toggle_lock")] =
-        Manager::shortcutBindingsFromKeyCombinations({QKeyCombination(modifiers, Qt::Key_F13)});
-    configured[QStringLiteral("copy_to_clipboard")] =
-        Manager::shortcutBindingsFromKeyCombinations({QKeyCombination(modifiers, Qt::Key_F19)});
+    configured[QStringLiteral("toggle_lock")] = {QStringLiteral("Ctrl+Shift+F13")};
+    configured[QStringLiteral("copy_to_clipboard")] = {QStringLiteral("Ctrl+Shift+F19")};
     for (int i = 0; i < forbidden.size(); ++i)
-        configured[forbidden[i]] = Manager::shortcutBindingsFromKeyCombinations(
-            {QKeyCombination(modifiers, static_cast<Qt::Key>(Qt::Key_F14 + i))});
+        configured[forbidden[i]] = {QStringLiteral("Ctrl+Shift+F%1").arg(14 + i)};
     require(settings.setAllShortcutsAtomic(configured),
             "configure real live pin shortcut bindings");
     const auto restore = qScopeGuard([&] {

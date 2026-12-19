@@ -307,8 +307,8 @@ class WindowsPinnedWindowPlatform final : public PinnedWindowPlatform {
     void setResizeInteractionState(const bool* state) override {
         m_resizeState = state;
     }
-    void setMoveKeyCombinations(const QList<QKeyCombination>& keys) override {
-        m_keyboard.setKeyCombinations(keys);
+    void setMoveShortcuts(const snow_shot::shortcuts::ShortcutBindingList& keys) override {
+        m_keyboard.setShortcuts(keys);
     }
     void setSystemMoveActive(bool active) override {
         if (active)

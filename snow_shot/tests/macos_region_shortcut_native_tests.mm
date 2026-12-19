@@ -77,7 +77,8 @@ int main(int argc, char** argv) {
     for (const bool reverse : {false, true}) {
         snow_shot::presentation::WindowShortcutManager::Binding binding;
         binding.id = reverse ? QStringLiteral("region.previous") : QStringLiteral("region.next");
-        binding.keyCombinations = {screenshotRegionTypeCycleKey(reverse)};
+        binding.shortcuts = {
+            snow_shot::shortcuts::resolveShortcut(screenshotRegionTypeCycleKey(reverse))};
         binding.activate = [&forwardCount, &reverseCount, reverse](const auto&) {
             ++(reverse ? reverseCount : forwardCount);
             return true;
@@ -91,8 +92,8 @@ int main(int argc, char** argv) {
     snow_shot::presentation::installWindowCloseShortcut(&overlay, [&] { ++closes; });
     snow_shot::presentation::WindowShortcutManager::Binding select;
     select.id = QStringLiteral("native.select");
-    select.shortcutBindings = {
-        snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Ctrl+A"))};
+    select.shortcuts = snow_shot::shortcuts::resolveShortcuts(
+        {snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Ctrl+A"))});
     select.activate = [&](const auto&) {
         ++selects;
         return true;

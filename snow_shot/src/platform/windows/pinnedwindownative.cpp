@@ -1,4 +1,5 @@
 #include "pinnedwindownative.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 
 #include <QCursor>
 #include <QEventLoop>
@@ -155,13 +156,13 @@ struct screenshot_pinned_window_native::SystemMoveKeyboard::Impl final : QObject
     explicit Impl(QWidget* widget) : window(widget) {}
 
     QPointer<QWidget> window;
-    QList<QKeyCombination> combinations;
+    snow_shot::shortcuts::ResolvedShortcutList bindings;
 #if defined(Q_OS_WIN) || defined(_WIN32)
     static thread_local Impl* active;
     HHOOK hook = nullptr;
     bool translating = false;
     bool handled = false;
-    QSet<int> pressedKeys;
+    QSet<snow_shot::shortcuts::PhysicalKey> pressedKeys;
 
     bool eventFilter(QObject* watched, QEvent* event) override {
         Q_UNUSED(watched);
@@ -177,13 +178,15 @@ struct screenshot_pinned_window_native::SystemMoveKeyboard::Impl final : QObject
         }
         auto* key = static_cast<QKeyEvent*>(event);
         const bool press = event->type() == QEvent::KeyPress;
-        if ((press && combinations.contains(key->keyCombination())) ||
-            (!press && pressedKeys.contains(key->key()))) {
+        const auto shortcut = snow_shot::shortcuts::resolveKeyEvent(*key);
+        const auto position = shortcut.key;
+        if ((press && shortcut.valid() && bindings.contains(shortcut)) ||
+            (!press && pressedKeys.contains(position))) {
             handled = true;
             if (press) {
-                pressedKeys.insert(key->key());
+                pressedKeys.insert(position);
             } else if (!key->isAutoRepeat()) {
-                pressedKeys.remove(key->key());
+                pressedKeys.remove(position);
             }
             QCoreApplication::sendEvent(window, event);
         }
@@ -236,9 +239,9 @@ screenshot_pinned_window_native::SystemMoveKeyboard::~SystemMoveKeyboard() {
     stop();
 }
 
-void screenshot_pinned_window_native::SystemMoveKeyboard::setKeyCombinations(
-    const QList<QKeyCombination>& combinations) {
-    m_impl->combinations = combinations;
+void screenshot_pinned_window_native::SystemMoveKeyboard::setShortcuts(
+    const snow_shot::shortcuts::ShortcutBindingList& bindings) {
+    m_impl->bindings = snow_shot::shortcuts::resolveShortcuts(bindings);
 }
 
 bool screenshot_pinned_window_native::SystemMoveKeyboard::start() {

@@ -1,3 +1,4 @@
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
 #include "snow_shot/presentation/settings/settingsbackend.h"
 #include "snow_shot/presentation/settings/settingsregistry.h"
@@ -207,6 +208,25 @@ void sharedOcrShortcutsRespectPinCommands(settings::SettingsRuntimeSession& sess
     }
 }
 
+void unmappedShortcutIsInvalid(settings::BuiltInSettingsBackend& backend) {
+    constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
+    const auto action = QStringLiteral("move_tool");
+    const auto key = QStringLiteral("screenshot_shortcuts/move_tool");
+    const shortcuts::ShortcutBinding unmapped{QString(QChar(0x00d6))};
+    const auto before = storage::ApplicationStorage::instance().configuration().snapshot();
+    const auto validation = backend.validateLocalShortcut(scope, action, unmapped);
+    require(!validation.supported &&
+                validation.failureReason ==
+                    snow_shot::presentation::GlobalShortcutFailureReason::InvalidShortcut,
+            "an unrecorded key with no physical position must be reported as invalid");
+    const auto values = shortcuts::shortcutBindingsToJson({unmapped});
+    require(!backend.applyLocalShortcuts(scope, action, {unmapped}) &&
+                !storage::setLocalShortcutValuesAtomic({{key, values}}) &&
+                !storage::cloudSettingShortcutChangesValid(before, {{key, values}}) &&
+                storage::ApplicationStorage::instance().configuration().snapshot() == before,
+            "settings and cloud writes must reject unmappable portable-only shortcuts");
+}
+
 void ocrCopyRejectsSelectAll(settings::BuiltInSettingsBackend& backend) {
     constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
     const auto action = QStringLiteral("text_recognition_copy");
@@ -278,7 +298,7 @@ void selectionTypeShortcutsPersistValidateAndReset(settings::SettingsRuntimeSess
                 "selection-type shortcuts must expose the platform's Control+Tab defaults");
 #ifdef Q_OS_MACOS
         require(shortcuts::macVirtualKeyForBinding(defaults.constFirst()) == 48 &&
-                    shortcuts::effectiveIdentity(defaults.constFirst())
+                    shortcuts::resolveShortcut(defaults.constFirst())
                         .modifiers.testFlag(Qt::MetaModifier),
                 "macOS selection-type defaults must use physical Control and Tab");
 #endif
@@ -492,6 +512,7 @@ int main(int argc, char** argv) {
         screenshotQuickActionShortcutsReset(session);
         copyShortcutReset(session);
         sharedOcrShortcutsRespectPinCommands(session, backend);
+        unmappedShortcutIsInvalid(backend);
         ocrCopyRejectsSelectAll(backend);
         printShortcutsReset(session);
         selectionTypeShortcutsPersistValidateAndReset(

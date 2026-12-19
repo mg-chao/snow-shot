@@ -1,4 +1,3 @@
-#include "snow_shot/shortcuts/shortcutbinding.h"
 #include "screenshotoverlaycanvaswidget.h"
 #include "snow_shot/presentation/canvastexteditingpreferences.h"
 
@@ -23,10 +22,6 @@ ScreenshotOverlayCanvasWidget::ScreenshotOverlayCanvasWidget(SnowCanvasRuntime& 
                                                              QWidget* parent)
     : SnowCanvasWidget(runtime, parent) {
     snow_shot::presentation::bindCanvasTextEditingPreferences(*this);
-#ifdef Q_OS_MACOS
-    setCommandKeyResolver(
-        [](const QKeyEvent& event) { return snow_shot::shortcuts::commandKey(event); });
-#endif
 }
 
 void ScreenshotOverlayCanvasWidget::paintEvent(QPaintEvent* event) {
