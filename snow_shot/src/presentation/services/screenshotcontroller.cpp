@@ -7090,18 +7090,13 @@ ScreenshotController::Impl::capturePresentation(CaptureOrigin origin) const {
     if (invocation.feedback == ActionFeedback::Desktop)
         return Mode::Minimal;
 
-    // OCR copy always runs in the background. Its silent settings only affect capture startup.
-    if (!m_pendingCaptureCommand.copiesRecognizedText())
+    // Direct and automatic OCR copies always run in the background.
+    if (!m_pendingCaptureCommand.copiesRecognizedText() ||
+        !snow_shot::presentation::matchesSilentExecutionOrigin(origin, settings.scenarios()))
         return Mode::Visible;
-    const auto scenarios = settings.scenarios();
-    const bool applies =
-        command->pending == CaptureAction::RecognizeText
-            ? scenarios.contains(u"auto_execute_after_text_recognition")
-            : snow_shot::presentation::matchesSilentExecutionOrigin(origin, scenarios);
     const auto* copy = snow_shot::presentation::captureCommandForPendingAction(
         CaptureAction::RecognizeTextAndCopy);
-    return applies && !settings.excludedActions().contains(copy->shortcut) ? Mode::Minimal
-                                                                           : Mode::Visible;
+    return settings.excludedActions().contains(copy->shortcut) ? Mode::Visible : Mode::Minimal;
 }
 
 void ScreenshotController::Impl::showDesktopActionResult(CaptureAction action,

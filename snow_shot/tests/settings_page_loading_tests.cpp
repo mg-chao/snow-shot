@@ -1617,7 +1617,7 @@ void silentExecutionSettings(const settings::SettingsRegistry& registry,
         QStringLiteral("settings-control-silent-execution-minimal-mode"));
     auto* exclusions = page.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("settings-control-silent-execution-excluded-actions"));
-    require(scenarios && minimalMode && exclusions && scenarios->options().size() == 3 &&
+    require(scenarios && minimalMode && exclusions && scenarios->options().size() == 2 &&
                 exclusions->options().size() == 4 && !scenarios->popupMatchSelectWidth() &&
                 scenarios->popupWidth() == 0 &&
                 scenarios->placeholder() == QStringLiteral("Select scenarios") &&
@@ -1625,8 +1625,8 @@ void silentExecutionSettings(const settings::SettingsRegistry& registry,
                 minimalMode->isChecked() && minimalMode->accessibleName() == u"Minimal mode",
             "silent execution starts with empty selectors and Minimal mode on");
 
-    const QVariantList scenarioIds{QStringLiteral("global_mouse"),
-                                   QStringLiteral("auto_execute_after_text_recognition")};
+    const QVariantList scenarioIds{QStringLiteral("global_shortcuts"),
+                                   QStringLiteral("global_mouse")};
     const QVariantList actionIds{QStringLiteral("text_recognition_copy"),
                                  QStringLiteral("quick_save")};
     scenarios->setCurrentValues(scenarioIds);
@@ -1659,10 +1659,16 @@ void silentExecutionSettings(const settings::SettingsRegistry& registry,
         require(language.setLanguage(locale), "change language on the open settings page");
         drainEvents();
         for (const auto& id : {QStringLiteral("silent-execution.applies-to"),
+                               QStringLiteral("silent-execution.minimal-mode"),
                                QStringLiteral("silent-execution.excluded-actions")}) {
             const auto* field = registry.field(id);
-            require(field && field->definition, "silent execution selector has a description");
-            const auto description = field->definition->description.translated();
+            require(field && field->definition && field->definition->description.isValid(),
+                    "each silent execution setting has a description");
+            const auto& text = field->definition->description;
+            const auto description = text.translated();
+            require(!description.isEmpty() &&
+                        (locale == u"en_US" || description != QString::fromUtf8(text.source)),
+                    "each silent execution description is localized");
             auto* row = page.findChild<QWidget*>(
                 settings::generatedObjectName(QStringLiteral("settings-item"), id));
             require(row && std::ranges::any_of(row->findChildren<QLabel*>(),
@@ -1670,19 +1676,15 @@ void silentExecutionSettings(const settings::SettingsRegistry& registry,
                                                    return label->text() == description &&
                                                           !label->isHidden();
                                                }),
-                    "the open page updates the explanation of OCR copy behavior");
-            if (locale == u"en_US")
-                require(description.contains(u"Copy after text recognition") &&
-                            description.contains(u"Minimal mode") &&
-                            description.contains(u"in the background"),
-                        "both selectors explain what changes for background OCR copies");
+                    "the open page updates each silent execution description");
         }
         require(
             scenarios->placeholder() ==
                     QCoreApplication::translate("SettingsCatalog", "Select scenarios") &&
+                scenarios->options().first().label ==
+                    QCoreApplication::translate("SettingsCatalog", "Global shortcuts") &&
                 scenarios->options().last().label ==
-                    QCoreApplication::translate("SettingsCatalog",
-                                                "Auto execute after text recognition") &&
+                    QCoreApplication::translate("SettingsCatalog", "Global mouse") &&
                 exclusions->options().at(2).label ==
                     QCoreApplication::translate("SettingsCatalog", "Copy after text recognition") &&
                 minimalMode->accessibleName() ==
@@ -1695,7 +1697,7 @@ void silentExecutionSettings(const settings::SettingsRegistry& registry,
     drainEvents();
     require(preferences.minimalMode() && scenarios->currentValues() == scenarioIds &&
                 exclusions->currentValues() == actionIds,
-            "turning Minimal mode back on preserves both OCR choices");
+            "turning Minimal mode back on preserves input sources and excluded actions");
     require(session.reset(settings::SettingsSectionReset::SilentExecution),
             "reset the silent execution section");
     drainEvents();

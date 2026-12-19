@@ -530,8 +530,7 @@ void silentExecutionPolicy() {
     using Action = ScreenshotController::CaptureAction;
     using Origin = ScreenshotController::CaptureOrigin;
     using namespace snow_shot::presentation;
-    const QStringList all{QStringLiteral("global_shortcuts"), QStringLiteral("global_mouse"),
-                          QStringLiteral("auto_execute_after_text_recognition")};
+    const QStringList all{QStringLiteral("global_shortcuts"), QStringLiteral("global_mouse")};
     const auto silent = [](Action action, Origin origin, const QStringList& scenarios,
                            const QStringList& exclusions) {
         const auto* command = captureCommandForPendingAction(action);
@@ -589,46 +588,37 @@ void silentOcrCapturePresentation() {
     const auto minimal = [&](Action action, Origin origin) {
         return ScreenshotControllerTestAccess::startsInMinimalMode(controller, action, origin);
     };
-    const auto automatic = QStringLiteral("auto_execute_after_text_recognition");
     const auto shortcut = QStringLiteral("global_shortcuts");
     const auto mouse = QStringLiteral("global_mouse");
-    require(settings.setAutoExecuteAfterTextRecognition(
-                QStringLiteral("copy_text_and_end_screenshot")) &&
-                silent.setScenarios({automatic}),
-            "select only automatic OCR copy");
-    for (const auto origin : {Origin::Other, Origin::GlobalShortcut, Origin::GlobalMouse}) {
-        require(minimal(Action::RecognizeText, origin) &&
-                    !minimal(Action::RecognizeTextAndCopy, origin),
-                "only automatic copy follows the OCR scenario regardless of origin");
+    for (const auto& copyAndEnd : {QStringLiteral("copy_text_and_end_screenshot"),
+                                   QStringLiteral("quick_copy_text_and_end_screenshot")}) {
+        require(settings.setAutoExecuteAfterTextRecognition(copyAndEnd),
+                "configure automatic OCR copy and end");
+        for (const auto action : {Action::RecognizeText, Action::RecognizeTextAndCopy}) {
+            require(silent.setScenarios({shortcut}) && minimal(action, Origin::GlobalShortcut) &&
+                        !minimal(action, Origin::GlobalMouse) && silent.setScenarios({mouse}) &&
+                        minimal(action, Origin::GlobalMouse) &&
+                        !minimal(action, Origin::GlobalShortcut),
+                    "direct and automatic OCR copy follow the selected input source");
+            require(silent.setScenarios({shortcut, mouse}) && !minimal(action, Origin::Other),
+                    "other OCR entry points never start in Minimal mode");
+        }
     }
-    require(silent.setScenarios({shortcut}) &&
-                minimal(Action::RecognizeTextAndCopy, Origin::GlobalShortcut) &&
-                !minimal(Action::RecognizeTextAndCopy, Origin::GlobalMouse) &&
-                !minimal(Action::RecognizeText, Origin::GlobalShortcut) &&
-                silent.setScenarios({mouse}) &&
-                minimal(Action::RecognizeTextAndCopy, Origin::GlobalMouse) &&
-                !minimal(Action::RecognizeTextAndCopy, Origin::GlobalShortcut) &&
-                !minimal(Action::RecognizeText, Origin::GlobalMouse),
-            "direct OCR copy follows the matching global input only");
-    require(silent.setScenarios({automatic, shortcut, mouse}) &&
-                settings.setAutoExecuteAfterTextRecognition(QStringLiteral("copy_text")) &&
-                !minimal(Action::RecognizeText, Origin::GlobalShortcut),
-            "OCR that keeps the capture open retains the standard interface");
-    require(settings.setAutoExecuteAfterTextRecognition(
-                QStringLiteral("quick_copy_text_and_end_screenshot")) &&
-                minimal(Action::RecognizeText, Origin::GlobalShortcut) &&
-                !minimal(Action::RecognizeTextAndCopy, Origin::Other),
-            "quick OCR copy-and-end qualifies but an unrelated direct copy does not");
     for (const auto action : {Action::RecognizeText, Action::RecognizeTextAndCopy}) {
         require(silent.setExcludedActions({QStringLiteral("text_recognition_copy")}) &&
                     !minimal(action, Origin::GlobalShortcut) &&
+                    !minimal(action, Origin::GlobalMouse) &&
                     minimal(Action::Copy, Origin::GlobalShortcut),
-                "the OCR copy exclusion overrides both scenarios without affecting image copy");
+                "the OCR copy exclusion covers both inputs without affecting image copy");
         require(silent.setExcludedActions({QStringLiteral("copy_to_clipboard")}) &&
                     minimal(action, Origin::GlobalShortcut) && silent.setMinimalMode(false) &&
                     !minimal(action, Origin::GlobalShortcut) && silent.setMinimalMode(true),
                 "only Minimal mode and the OCR exclusion affect matching OCR captures");
     }
+    require(settings.setAutoExecuteAfterTextRecognition(QStringLiteral("copy_text")) &&
+                !minimal(Action::RecognizeText, Origin::GlobalShortcut) &&
+                !minimal(Action::RecognizeText, Origin::GlobalMouse),
+            "OCR that keeps the capture open retains the standard interface");
 }
 
 QStringList desktopMessages(adqt::widgets::AdMessage::Type type) {
@@ -656,8 +646,7 @@ void ocrCopyReportsStartupFailure() {
         silent.setScenarios(scenarios);
         adqt::widgets::AdMessageService::destroyAll();
     });
-    require(silent.setScenarios({QStringLiteral("global_shortcuts"),
-                                 QStringLiteral("auto_execute_after_text_recognition")}) &&
+    require(silent.setScenarios({QStringLiteral("global_shortcuts")}) &&
                 settings.setAutoExecuteAfterTextRecognition(
                     QStringLiteral("copy_text_and_end_screenshot")),
             "enable minimal mode for both OCR copy paths");
@@ -1232,11 +1221,11 @@ void silentRecognition() {
     using Type = adqt::widgets::AdMessage::Type;
     const snow_shot::storage::SilentExecutionSettings silent;
     const snow_shot::storage::ScreenshotSettings settings;
-    require(silent.setScenarios({QStringLiteral("global_shortcuts"), QStringLiteral("global_mouse"),
-                                 QStringLiteral("auto_execute_after_text_recognition")}) &&
-                snow_shot::storage::TextRecognitionSettings().setDefaultFormatting(
-                    QStringLiteral("keep")),
-            "enable silent capture scenarios and deterministic recognition formatting");
+    require(
+        silent.setScenarios({QStringLiteral("global_shortcuts"), QStringLiteral("global_mouse")}) &&
+            snow_shot::storage::TextRecognitionSettings().setDefaultFormatting(
+                QStringLiteral("keep")),
+        "enable silent capture scenarios and deterministic recognition formatting");
     enum class Case {
         Shortcut,
         ShortcutWithoutMinimalMode,

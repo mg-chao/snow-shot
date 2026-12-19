@@ -2373,10 +2373,6 @@
             <translation>子元素</translation>
         </message>
         <message>
-            <source>Choose actions that use the usual screenshot workflow. Excluding Copy after text recognition skips Minimal mode and still copies the text in the background</source>
-            <translation>選擇仍依一般截圖流程執行的動作。排除「文字辨識後複製」只會略過簡潔模式，文字仍會在背景複製</translation>
-        </message>
-        <message>
             <source>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</source>
             <translation>為 Snow Shot 自訂系統匣選單選擇影像。系統原生選單保留系統外觀。清空路徑可移除此佈景</translation>
         </message>
@@ -2549,10 +2545,6 @@
             <translation>選擇何時可以在固定到螢幕的截圖上選取辨識出的文字</translation>
         </message>
         <message>
-            <source>Choose when to close the screenshot interface and run actions in the background. For Copy after text recognition, this only controls when capture starts in Minimal mode</source>
-            <translation>選擇何時關閉截圖介面並在背景執行動作。對於「文字辨識後複製」，此設定僅決定何時以簡潔模式開始截圖</translation>
-        </message>
-        <message>
             <source>Choose when to play the shutter sound</source>
             <translation>選擇在哪些截圖情境播放快門聲</translation>
         </message>
@@ -2647,6 +2639,10 @@
         <message>
             <source>Close the recording controls when export starts</source>
             <translation>開始匯出時關閉錄製控制項</translation>
+        </message>
+        <message>
+            <source>Close the screenshot window after selection and finish the action in the background</source>
+            <translation>選取範圍後，自動關閉截圖介面並在背景完成動作</translation>
         </message>
         <message>
             <source>Close window</source>
@@ -3481,8 +3477,8 @@
             <translation>隱藏其他視窗</translation>
         </message>
         <message>
-            <source>Hide the selection mask, area type hint, and shortcut hints when a silent action is known at the start</source>
-            <translation>若開始截圖時已確定靜默執行，則隱藏選取範圍遮罩、截圖區域類型提示和截圖快速鍵提示</translation>
+            <source>Hide the mask and hints while selecting an area</source>
+            <translation>框選時隱藏遮罩和提示</translation>
         </message>
         <message>
             <source>Hide the toolbar near the left or right screen edge. Hover over the edge control to show it again</source>
@@ -5875,6 +5871,10 @@
         <message>
             <source>Use system proxy</source>
             <translation>使用系統代理</translation>
+        </message>
+        <message>
+            <source>Use the standard screenshot interface for these actions</source>
+            <translation>這些動作仍使用一般截圖介面</translation>
         </message>
         <message>
             <source>Use the theme background until customized. Reset text style to restore it</source>

@@ -2373,10 +2373,6 @@
             <translation>Дочерние элементы</translation>
         </message>
         <message>
-            <source>Choose actions that use the usual screenshot workflow. Excluding Copy after text recognition skips Minimal mode and still copies the text in the background</source>
-            <translation>Выберите действия, для которых сохраняется обычный порядок работы со снимком. Если исключить «Копировать после распознавания текста», минималистичный режим отключится, а текст по-прежнему будет копироваться в фоновом режиме</translation>
-        </message>
-        <message>
             <source>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</source>
             <translation>Выберите изображение для пользовательского меню Snow Shot в системном трее. Системные меню сохраняют свой вид. Очистите путь, чтобы убрать это оформление.</translation>
         </message>
@@ -2549,10 +2545,6 @@
             <translation>Выберите, когда распознанный текст можно выделять на закреплённых скриншотах</translation>
         </message>
         <message>
-            <source>Choose when to close the screenshot interface and run actions in the background. For Copy after text recognition, this only controls when capture starts in Minimal mode</source>
-            <translation>Выберите, когда закрывать интерфейс снимка и выполнять действия в фоновом режиме. Для действия «Копировать после распознавания текста» эта настройка определяет только то, когда начинать снимок в минималистичном режиме</translation>
-        </message>
-        <message>
             <source>Choose when to play the shutter sound</source>
             <translation>Выберите, когда воспроизводить звук затвора</translation>
         </message>
@@ -2647,6 +2639,10 @@
         <message>
             <source>Close the recording controls when export starts</source>
             <translation>Закрывать панель управления записью при начале экспорта</translation>
+        </message>
+        <message>
+            <source>Close the screenshot window after selection and finish the action in the background</source>
+            <translation>После выбора области окно снимка закроется, а действие завершится в фоновом режиме</translation>
         </message>
         <message>
             <source>Close window</source>
@@ -3481,8 +3477,8 @@
             <translation>Скрыть другие окна</translation>
         </message>
         <message>
-            <source>Hide the selection mask, area type hint, and shortcut hints when a silent action is known at the start</source>
-            <translation>Скрывать маску выделения, подсказку типа области и подсказки горячих клавиш, если в начале съёмки уже известно, что действие будет выполнено в фоновом режиме</translation>
+            <source>Hide the mask and hints while selecting an area</source>
+            <translation>Скрывать маску и подсказки при выделении области</translation>
         </message>
         <message>
             <source>Hide the toolbar near the left or right screen edge. Hover over the edge control to show it again</source>
@@ -5875,6 +5871,10 @@
         <message>
             <source>Use system proxy</source>
             <translation>Использовать системный прокси</translation>
+        </message>
+        <message>
+            <source>Use the standard screenshot interface for these actions</source>
+            <translation>Для этих действий используется обычный интерфейс снимка</translation>
         </message>
         <message>
             <source>Use the theme background until customized. Reset text style to restore it</source>

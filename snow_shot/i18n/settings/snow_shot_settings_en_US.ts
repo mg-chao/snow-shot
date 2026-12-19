@@ -2373,10 +2373,6 @@
             <translation>Child elements</translation>
         </message>
         <message>
-            <source>Choose actions that use the usual screenshot workflow. Excluding Copy after text recognition skips Minimal mode and still copies the text in the background</source>
-            <translation>Choose actions that use the usual screenshot workflow. Excluding Copy after text recognition skips Minimal mode and still copies the text in the background</translation>
-        </message>
-        <message>
             <source>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</source>
             <translation>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</translation>
         </message>
@@ -2549,10 +2545,6 @@
             <translation>Choose when recognized text can be selected on pinned screenshots</translation>
         </message>
         <message>
-            <source>Choose when to close the screenshot interface and run actions in the background. For Copy after text recognition, this only controls when capture starts in Minimal mode</source>
-            <translation>Choose when to close the screenshot interface and run actions in the background. For Copy after text recognition, this only controls when capture starts in Minimal mode</translation>
-        </message>
-        <message>
             <source>Choose when to play the shutter sound</source>
             <translation>Choose when to play the shutter sound</translation>
         </message>
@@ -2647,6 +2639,10 @@
         <message>
             <source>Close the recording controls when export starts</source>
             <translation>Close the recording controls when export starts</translation>
+        </message>
+        <message>
+            <source>Close the screenshot window after selection and finish the action in the background</source>
+            <translation>Close the screenshot window after selection and finish the action in the background</translation>
         </message>
         <message>
             <source>Close window</source>
@@ -3481,8 +3477,8 @@
             <translation>Hide other windows</translation>
         </message>
         <message>
-            <source>Hide the selection mask, area type hint, and shortcut hints when a silent action is known at the start</source>
-            <translation>Hide the selection mask, area type hint, and shortcut hints when a silent action is known at the start</translation>
+            <source>Hide the mask and hints while selecting an area</source>
+            <translation>Hide the mask and hints while selecting an area</translation>
         </message>
         <message>
             <source>Hide the toolbar near the left or right screen edge. Hover over the edge control to show it again</source>
@@ -5875,6 +5871,10 @@
         <message>
             <source>Use system proxy</source>
             <translation>Use system proxy</translation>
+        </message>
+        <message>
+            <source>Use the standard screenshot interface for these actions</source>
+            <translation>Use the standard screenshot interface for these actions</translation>
         </message>
         <message>
             <source>Use the theme background until customized. Reset text style to restore it</source>

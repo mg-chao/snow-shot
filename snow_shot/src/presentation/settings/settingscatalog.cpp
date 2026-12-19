@@ -2674,29 +2674,25 @@ SettingsItemDefinition silentExecutionScenariosItem() {
          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Global shortcuts"))},
         {QStringLiteral("global_mouse"),
          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Global mouse"))},
-        {QStringLiteral("auto_execute_after_text_recognition"),
-         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Auto execute after text recognition"))},
     };
     return {QStringLiteral("silent-execution.applies-to"),
             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Applies to")),
             settingsText(QT_TRANSLATE_NOOP(
                 "SettingsCatalog",
-                "Choose when to close the screenshot interface and run actions in the background. "
-                "For Copy after text recognition, this only controls when capture starts in "
-                "Minimal mode")),
+                "Close the screenshot window after selection and finish the action in the "
+                "background")),
             {},
             QStringLiteral("silent_execution/applies_to"),
             std::move(options)};
 }
 
 SettingsItemDefinition silentExecutionMinimalModeItem() {
-    return switchItem(QStringLiteral("silent-execution.minimal-mode"),
-                      QT_TRANSLATE_NOOP("SettingsCatalog", "Minimal mode"),
-                      QT_TRANSLATE_NOOP("SettingsCatalog",
-                                        "Hide the selection mask, area type hint, and shortcut "
-                                        "hints when a silent action is known at the start"),
-                      QStringLiteral("silent_execution/minimal_mode"),
-                      SettingsSwitchBinding::SilentExecutionMinimalMode);
+    return switchItem(
+        QStringLiteral("silent-execution.minimal-mode"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Minimal mode"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Hide the mask and hints while selecting an area"),
+        QStringLiteral("silent_execution/minimal_mode"),
+        SettingsSwitchBinding::SilentExecutionMinimalMode);
 }
 
 SettingsItemDefinition silentExecutionExclusionsItem() {
@@ -2717,9 +2713,7 @@ SettingsItemDefinition silentExecutionExclusionsItem() {
     return {QStringLiteral("silent-execution.excluded-actions"),
             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Excluded actions")),
             settingsText(QT_TRANSLATE_NOOP(
-                "SettingsCatalog",
-                "Choose actions that use the usual screenshot workflow. Excluding Copy after text "
-                "recognition skips Minimal mode and still copies the text in the background")),
+                "SettingsCatalog", "Use the standard screenshot interface for these actions")),
             {},
             QStringLiteral("silent_execution/excluded_actions"),
             std::move(options)};
