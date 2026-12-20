@@ -72,6 +72,7 @@ class ScreenshotColorPickerWindow final : public QWidget {
     [[nodiscard]] QPointF displayPosition() const;
     [[nodiscard]] QColor effectiveCenterGuideLineColor() const;
     QString formatColor(const QColor& color) const;
+    const QImage& panelImage();
     QRectF panelRect() const;
     QRectF previewRect() const;
     QRectF positionTextRect() const;
@@ -80,6 +81,7 @@ class ScreenshotColorPickerWindow final : public QWidget {
     QImage m_captureImage;
     ScreenshotCursorPatch m_cursorPatch;
     QRect m_physicalRect;
+    QImage m_panelImage;
     QImage m_previewImage;
     QPoint m_currentPhysicalPoint;
     ScreenshotCoordinateDisplayValues m_displayValues;

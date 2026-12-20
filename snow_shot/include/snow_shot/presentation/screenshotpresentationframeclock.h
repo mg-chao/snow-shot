@@ -9,6 +9,13 @@
 // shifting every subsequent frame; the native timer only wakes the deadline scheduler.
 class ScreenshotPresentationFrameClock final {
   public:
+    // An immediate frame starts a new phase even on the same display. Establish its
+    // next deadline before any synchronous work can consume one or more periods.
+    void restart(qreal rate, qint64 frameStartNs) {
+        reset();
+        setRefreshRate(rate, frameStartNs);
+    }
+
     void setRefreshRate(qreal rate, qint64 lastFrameNs) {
         const qreal validRate = std::isfinite(rate) && rate > 1.0 ? rate : 60.0;
         const qint64 period = qMax<qint64>(1, qRound64(1000000000.0 / validRate));

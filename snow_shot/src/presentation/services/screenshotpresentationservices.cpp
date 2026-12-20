@@ -174,6 +174,8 @@ QColor guideCaptureColor(const CapturedDisplayModel& display, const QPoint& imag
 } // namespace
 
 struct ScreenshotPresentationServices::State {
+    enum class ExternalDragPhase { AwaitingFirstSample, SamplePending, Paced };
+
     QElapsedTimer clock;
     std::unique_ptr<ScreenshotPresentationFrameScheduler> scheduler;
     ScreenshotPresentationFrameClock frameClock;
@@ -205,7 +207,7 @@ struct ScreenshotPresentationServices::State {
     bool geometryDirty = false;
     bool pointerDirty = false;
     QPointer<QScreen> externalDragScreen;
-    bool externalDragPending = false;
+    ExternalDragPhase externalDrag = ExternalDragPhase::AwaitingFirstSample;
     bool inFrame = false;
 
     bool recordPointer(ScreenshotOverlayWindow* overlay, const QPointF& localPosition) {
@@ -233,16 +235,11 @@ ScreenshotPresentationServices::ScreenshotPresentationServices(
     m_state->scheduler = std::make_unique<ScreenshotPresentationFrameScheduler>(
         [this] { return nowNanoseconds(); },
         [this] {
-            const qint64 now = nowNanoseconds();
-            if (!m_state->externalDragPending && !m_state->semanticDirty &&
-                !m_state->selectionDragDirty && !m_state->selectionEffectsDirty &&
-                !m_state->geometryDirty && !m_state->pointerDirty &&
-                m_state->colorPickerSource == ColorPickerSource::None &&
-                !m_smartSelectionTransition.isRunning()) {
+            if (!hasPendingFrame()) {
                 m_state->scheduler->cancelDeadline();
                 return;
             }
-            if (m_state->frameClock.due(now))
+            if (m_state->frameClock.due(nowNanoseconds()))
                 flushPendingFrame();
             else
                 scheduleFrame();
@@ -429,7 +426,7 @@ void ScreenshotPresentationServices::resetPresentation() {
     m_state->selectionEffectsDirty = false;
     m_state->geometryDirty = false;
     m_state->pointerDirty = false;
-    m_state->externalDragPending = false;
+    m_state->externalDrag = State::ExternalDragPhase::AwaitingFirstSample;
     m_state->externalDragScreen.clear();
     // Keep inFrame intact when a semantic subscriber ends the capture reentrantly.
 }
@@ -566,14 +563,29 @@ void ScreenshotPresentationServices::updateCanvasPointerPresentation(
 }
 
 void ScreenshotPresentationServices::requestExternalDragFrame(QScreen* screen) {
-    m_state->externalDragPending = true;
+    using Phase = State::ExternalDragPhase;
+    const auto previous = std::exchange(m_state->externalDrag, Phase::SamplePending);
     m_state->externalDragScreen = screen;
+    // Let the first sample join an empty reveal. Even an unchanged endpoint
+    // consumes this opportunity so subsequent movement stays display-paced.
+    if (previous == Phase::AwaitingFirstSample && !m_state->inFrame &&
+        !m_context.selection.hasPixelSelection()) {
+        m_state->frameClock.restart(frameRefreshRate(), nowNanoseconds());
+        flushPendingFrame();
+        return;
+    }
     scheduleFrame();
 }
 
-void ScreenshotPresentationServices::scheduleFrame() {
-    if (m_state->inFrame)
-        return;
+bool ScreenshotPresentationServices::hasPendingFrame() const {
+    return m_state->externalDrag == State::ExternalDragPhase::SamplePending ||
+           m_state->semanticDirty || m_state->selectionDragDirty ||
+           m_state->selectionEffectsDirty || m_state->geometryDirty || m_state->pointerDirty ||
+           m_state->colorPickerSource != ColorPickerSource::None ||
+           m_smartSelectionTransition.isRunning();
+}
+
+qreal ScreenshotPresentationServices::frameRefreshRate() const {
     QScreen* screen = m_state->externalDragScreen.data();
     if (!screen && m_state->pointer.owner)
         screen = m_state->pointer.owner->screen();
@@ -583,8 +595,13 @@ void ScreenshotPresentationServices::scheduleFrame() {
         if (display)
             screen = display->screen;
     }
-    const qreal rate = screen ? screen->refreshRate() : 60.0;
-    m_state->frameClock.setRefreshRate(rate, m_state->lastFrameNs);
+    return screen ? screen->refreshRate() : 60.0;
+}
+
+void ScreenshotPresentationServices::scheduleFrame() {
+    if (m_state->inFrame)
+        return;
+    m_state->frameClock.setRefreshRate(frameRefreshRate(), m_state->lastFrameNs);
     m_state->scheduler->setDeadline(m_state->frameClock.nextFrameNanoseconds());
 }
 
@@ -713,7 +730,8 @@ void ScreenshotPresentationServices::flushPendingFrame() {
         return;
     }
     m_state->inFrame = true;
-    if (std::exchange(m_state->externalDragPending, false)) {
+    if (m_state->externalDrag == State::ExternalDragPhase::SamplePending) {
+        m_state->externalDrag = State::ExternalDragPhase::Paced;
         m_state->externalDragScreen.clear();
         if (m_context.sampleExternalDrag)
             m_context.sampleExternalDrag();
@@ -790,11 +808,7 @@ void ScreenshotPresentationServices::flushPendingFrame() {
     m_state->frameClock.advancePast(nowNanoseconds());
     if (m_context.interaction.inactive()) {
         m_state->scheduler->stop();
-    } else if (m_state->externalDragPending || m_state->semanticDirty ||
-               m_state->selectionDragDirty || m_state->selectionEffectsDirty ||
-               m_state->geometryDirty || m_state->pointerDirty ||
-               m_state->colorPickerSource != ColorPickerSource::None ||
-               m_smartSelectionTransition.isRunning()) {
+    } else if (hasPendingFrame()) {
         scheduleFrame();
     } else {
         // A one-shot wakeup has no idle polling cost. Keep its notifier registered
