@@ -670,14 +670,19 @@ ScreenshotRecognitionWindow::imageSnapshot(QImage image, const QRectF& canvasRec
     return snapshot;
 }
 
+QColor ScreenshotRecognitionWindow::ocrTextColor() const {
+    return m_textLayer->textColor();
+}
+
 ScreenshotRecognitionImageSnapshot ScreenshotRecognitionWindow::ocrImageSnapshot() const {
     ScreenshotRecognitionImageSnapshot snapshot;
     if (m_ocrPresentation != nullptr) {
         snapshot.lines = m_ocrPresentation->lines;
         snapshot.colorCache = m_ocrPresentation->colorCache;
+        snapshot.translationSpace = m_ocrPresentation->translationSpace;
     }
     snapshot.font = QApplication::font();
-    snapshot.textColor = m_textLayer->textColor();
+    snapshot.textColor = ocrTextColor();
     return snapshot;
 }
 
@@ -688,6 +693,7 @@ ScreenshotRecognitionWindow::attachSession(QObject* owner, SessionCallbacks call
     const auto token = ++m_attachmentToken;
     m_sessionOwner = owner;
     m_sessionAttached = true;
+    m_textLayer->setTextColorChangedCallback(std::move(callbacks.textColorChanged));
     m_sessionCallbacks = std::move(callbacks);
     const QPointer<ScreenshotRecognitionWindow> view(this);
     if (retire)
@@ -717,6 +723,7 @@ void ScreenshotRecognitionWindow::detachSession(const QObject* owner, Attachment
     const auto detached = ++m_attachmentToken;
     m_sessionOwner.clear();
     m_sessionAttached = false;
+    m_textLayer->setTextColorChangedCallback({});
     m_sessionCallbacks = {};
     const QPointer<ScreenshotRecognitionWindow> view(this);
     if (retire)
@@ -1104,17 +1111,15 @@ std::unique_ptr<QMimeData> ScreenshotRecognitionWindow::textSelectionClipboardMi
 }
 
 void ScreenshotRecognitionWindow::updateOcrText(int lineIndex, const QString& text) {
-    updateOcrTexts({{lineIndex, text, ScreenshotOcrTextState::Source}});
+    if (!m_ocrPresentation)
+        return;
+    m_ocrPresentation->setLineText(lineIndex, text, ScreenshotOcrTextState::Source);
+    (void)m_ocrPresentation->clearTranslationRects({lineIndex});
+    refreshOcrLines({lineIndex});
 }
 
-void ScreenshotRecognitionWindow::updateOcrTexts(const QVector<ScreenshotOcrTextUpdate>& updates) {
-    if (m_ocrPresentation != nullptr) {
-        QVector<int> indices;
-        indices.reserve(updates.size());
-        for (const auto& update : updates) {
-            m_ocrPresentation->setLineText(update.index, update.text, update.state);
-            indices.push_back(update.index);
-        }
+void ScreenshotRecognitionWindow::refreshOcrLines(const QVector<int>& indices) {
+    if (m_ocrPresentation) {
         m_textLayer->updateLineTexts(indices);
         notifyTextSelectionChanged();
     }

@@ -1268,13 +1268,13 @@ Session* ImageEditingWindow::Impl::ensureSession() {
         palette->setShowOriginalImage(show);
         syncRecognitionDisplay();
     };
-    actions.renderTranslationImage = [this] {
+    actions.translationCopySnapshot =
+        [this]() -> std::optional<ScreenshotRecognitionImageSnapshot> {
         if (!recognitionView)
-            return QImage{};
-        auto snapshot = recognitionView->imageSnapshot(document.image(), document.bounds(),
-                                                       canvas->recognitionBackground(),
-                                                       canvas->recognitionBackgroundRect(), true);
-        return snapshot ? renderScreenshotRecognitionImage(*snapshot) : QImage{};
+            return {};
+        return recognitionView->imageSnapshot(document.image(), document.bounds(),
+                                              canvas->recognitionBackground(),
+                                              canvas->recognitionBackgroundRect(), true);
     };
     session = new Session(providers.recognition, providers.qrRecognition,
                           providers.tableRecognition, std::move(actions), &q);

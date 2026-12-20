@@ -5,6 +5,7 @@
 #include "saturated_export_queue.h"
 #include "screenshot_clipboard_test_output.h"
 #include "translation_test_support.h"
+#include "translation_image_copy_test_support.h"
 #include "snow_draw_qt/snow_canvas_custom_renderer.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_shot/presentation/screenshotclouduploadservice.h"
@@ -4069,9 +4070,7 @@ void captureTranslationImageCopyDetaches(bool clipboardBusy = false) {
     results.translatedTextComplete = true;
     session->seedRecognitionResults(std::move(results));
     require(session->activateCachedTextTranslation(), "show the translated overlay");
-    const auto prepared = session->recognitionClipboardMimeData();
-    require(prepared && prepared->hasImage(), "the translated overlay prepares an image");
-    const auto expected = qvariant_cast<QImage>(prepared->imageData());
+    const auto expected = translation_tests::prepareClipboardImage(*session);
     require(expected.size() == params.selection.size() &&
                 expected.pixelColor(0, 0).alpha() == 127 &&
                 expected.pixelColor(20, 15).alpha() == 255 &&

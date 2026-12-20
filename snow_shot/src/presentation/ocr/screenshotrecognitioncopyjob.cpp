@@ -145,6 +145,10 @@ void ScreenshotRecognitionSessionController::detachForCopy(
         *this, publication, CopyJob::Destination::CaptureExport,
         CopyJob::snapshot(*this, intent, translate, std::move(filteredImage), filteredCanvasRect));
     const auto copyMode = manual ? m_mode : Mode::Text;
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    if (auto entry = m_textCache.find(m_target.key); entry != m_textCache.end())
+        entry->overlayTranslation.placement.reset();
+#endif
     qApp->removeEventFilter(this);
     retireContentAttachment();
     m_content.clear();
@@ -514,35 +518,28 @@ void ScreenshotRecognitionSessionController::CopyJob::textReady(QString text) {
             snapshot.filteredCanvasRect = {};
         }
         snapshot.lines = layout->lines;
+        snapshot.translationSpace = layout->translationSpace;
+        snapshot.translationPlacement.emplace(snapshot.image, snapshot.canvasRect, snapshot.lines);
         snapshot.colorCache = layout->colorCache;
-        const auto bytes = snapshot.image.sizeInBytes();
-        renderImage(
-            [snapshot = std::move(snapshot)](const ScreenshotExportCancellation& cancellation) {
-                ScreenshotExportTaskResult result;
-                result.image = renderScreenshotRecognitionImage(
-                    snapshot, [&] { return cancellation.isCancellationRequested(); });
-                return result;
-            },
-            bytes);
+        renderImage(TranslationImageCopy::fromOverlay(std::move(snapshot)));
         return;
     }
     if (const auto* style = std::get_if<ScreenshotTranslationDocumentStyle>(&request.output)) {
         const qint64 textBytes = text.size() * static_cast<qint64>(sizeof(QChar));
-        renderImage(
-            [style = *style, text = std::move(text),
-             textBytes](const ScreenshotExportCancellation& cancellation) {
-                ScreenshotExportTaskResult result;
-                if (!cancellation.isCancellationRequested())
-                    result.image = style.render(text, [&](qint64 bytes) {
-                        return !cancellation.isCancellationRequested() &&
-                               cancellation.reserveWorkingBytes(textBytes + bytes);
-                    });
-                if (result.image.isNull())
-                    return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Render,
-                                                               {});
-                return result;
-            },
-            textBytes);
+        renderImage({[style = *style, text = std::move(text),
+                      textBytes](const ScreenshotExportCancellation& cancellation) {
+                         ScreenshotExportTaskResult result;
+                         if (!cancellation.isCancellationRequested())
+                             result.image = style.render(text, [&](qint64 bytes) {
+                                 return !cancellation.isCancellationRequested() &&
+                                        cancellation.reserveWorkingBytes(textBytes + bytes);
+                             });
+                         if (result.image.isNull())
+                             return ScreenshotExportTaskResult::failure(
+                                 ScreenshotExportFailureStage::Render, {});
+                         return result;
+                     },
+                     textBytes});
         return;
     }
 #endif
@@ -551,23 +548,43 @@ void ScreenshotRecognitionSessionController::CopyJob::textReady(QString text) {
     deliver(std::move(mime));
 }
 
-void ScreenshotRecognitionSessionController::CopyJob::renderImage(
-    ScreenshotExportCoordinator::Work work, qint64 bytes) {
-    stage = Stage::Rendering;
-    imageJob = ScreenshotExportCoordinator::shared().submit(
-        this, ScreenshotExportCoordinator::Priority::Foreground, std::move(work),
-        [this](ScreenshotExportTaskResult result) {
-            imageJob = {};
+ScreenshotRecognitionSessionController::TranslationImageCopy
+ScreenshotRecognitionSessionController::TranslationImageCopy::fromOverlay(
+    ScreenshotRecognitionImageSnapshot snapshot) {
+    const auto bytes = snapshot.image.sizeInBytes();
+    return {[snapshot = std::move(snapshot)](const ScreenshotExportCancellation& cancellation) {
+                ScreenshotExportTaskResult result;
+                result.image = renderScreenshotRecognitionImage(
+                    snapshot, [&] { return cancellation.isCancellationRequested(); });
+                return result;
+            },
+            bytes};
+}
+
+ScreenshotExportJobHandle
+ScreenshotRecognitionSessionController::TranslationImageCopy::start(QObject* receiver,
+                                                                    CopyPrepared prepared) && {
+    return ScreenshotExportCoordinator::shared().submit(
+        receiver, ScreenshotExportCoordinator::Priority::Foreground, std::move(render),
+        [prepared = std::move(prepared)](ScreenshotExportTaskResult result) {
             if (!result.succeeded() || result.image.isNull()) {
-                deliver({}, QCoreApplication::translate("ScreenshotRecognitionSessionController",
-                                                        "Could not render the translation image"));
+                prepared({}, QCoreApplication::translate("ScreenshotRecognitionSessionController",
+                                                         "Could not render the translation image"));
                 return;
             }
             auto mime = std::make_unique<QMimeData>();
             mime->setImageData(result.image);
-            deliver(std::move(mime));
+            prepared(std::move(mime), {});
         },
-        bytes);
+        workingBytes);
+}
+
+void ScreenshotRecognitionSessionController::CopyJob::renderImage(TranslationImageCopy image) {
+    stage = Stage::Rendering;
+    imageJob = std::move(image).start(this, [this](auto mime, QString error) {
+        imageJob = {};
+        deliver(std::move(mime), std::move(error));
+    });
     if (!imageJob.isValid())
         deliver({}, QCoreApplication::translate("ScreenshotRecognitionSessionController",
                                                 "Could not render the translation image"));

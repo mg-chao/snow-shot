@@ -3,10 +3,41 @@
 #include "snow_shot/image/screenshotdisplayimage.h"
 #include "snow_shot/presentation/screenshotocrtextlayout.h"
 #include "snow_shot/presentation/screenshotocrvisuals.h"
+#include "snow_shot/presentation/screenshotocrtranslationspace.h"
 #include <QPainter>
 #include <algorithm>
 #include <cmath>
 #include <utility>
+
+bool ScreenshotRecognitionImageSnapshot::fitTranslation(
+    const snow_shot::presentation::TranslationLayoutInput& source,
+    const std::function<bool()>& cancelled) {
+    if (source.lines.size() != lines.size() || (cancelled && cancelled()))
+        return false;
+    if (!std::ranges::any_of(source.lines, &ScreenshotOcrLine::hasTranslationOutput))
+        return true;
+
+    // Contrast is resolved on the rendered background, which can be rotated or scaled.
+    // Only transfer colors back to the source. The fitted rectangles are relative to each quad.
+    ScreenshotOcrPresentation original;
+    original.lines = source.lines;
+    if (source.lines.constData() != lines.constData()) {
+        ScreenshotOcrPresentation displayed;
+        displayed.lines = lines;
+        original.applyPreparedColors(displayed);
+    }
+    const auto space = source.resolveSpace(translationSpace, cancelled);
+    const auto rects = snow_shot::presentation::TranslationFitter(space).fit(
+        original.lines, font, textColor, source.pending, cancelled);
+    if (cancelled && cancelled())
+        return false;
+    for (qsizetype i = 0; i < lines.size(); ++i) {
+        const auto rect = rects.value(i);
+        if (lines.at(i).translationRect != rect)
+            lines[i].translationRect = rect;
+    }
+    return true;
+}
 
 bool paintScreenshotRecognitionOverlay(QPainter& painter,
                                        const ScreenshotRecognitionImageSnapshot& snapshot,
@@ -38,7 +69,7 @@ bool paintScreenshotRecognitionOverlay(QPainter& painter,
     for (const ScreenshotOcrLine& line : snapshot.lines) {
         if (stopped())
             return false;
-        if (!line.quad.boundingRect().intersects(snapshot.canvasRect))
+        if (!line.displayQuad().boundingRect().intersects(snapshot.canvasRect))
             continue;
         QTransform textToPainter;
         if (!configureScreenshotOcrTextLayout(layout, line, canvasToPainter, snapshot.font,
@@ -87,6 +118,7 @@ QImage renderScreenshotRecognitionImage(const ScreenshotRecognitionImageSnapshot
         image.width() / rect.width(), 0.0, 0.0, image.height() / rect.height(),
         -rect.x() * image.width() / rect.width(), -rect.y() * image.height() / rect.height());
     std::optional<ScreenshotRecognitionImageSnapshot> prepared;
+    auto placement = snapshot.translationPlacement;
     if (!snapshot.displayedBackgroundOnly &&
         (snapshot.filteredImage.isNull() || !snapshot.filteredCanvasRect.isValid()) &&
         (snapshot.translationBackground ||
@@ -107,7 +139,15 @@ QImage renderScreenshotRecognitionImage(const ScreenshotRecognitionImageSnapshot
             return {};
         prepared->filteredImage = std::move(rendered.image);
         prepared->filteredCanvasRect = rendered.canvasRect;
+        if (!placement)
+            placement.emplace(snapshot.image, rect, presentation.lines);
         prepared->lines = std::move(presentation.lines);
+    }
+    if (placement) {
+        if (!prepared)
+            prepared = snapshot;
+        if (!prepared->fitTranslation(*placement, cancelled))
+            return {};
     }
     // Conversion may already own the destination. Detach only if it is still shared.
     if (!snowCanvasDetachImage(image))

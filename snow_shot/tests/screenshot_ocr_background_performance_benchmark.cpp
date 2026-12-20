@@ -1,6 +1,8 @@
 #include "snow_shot/presentation/screenshotocrpresentation.h"
 #include "snow_shot/presentation/screenshotocrvisuals.h"
 
+#include "snow_shot/presentation/screenshotocrtranslationspace.h"
+
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QPainter>
@@ -13,7 +15,7 @@ int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     std::printf("width,height,lines,scenario,accepted,estimate_median_ms,estimate_p95_ms,"
                 "cached_estimate_median_ms,cached_estimate_p95_ms,"
-                "render_median_ms,render_p95_ms\n");
+                "render_median_ms,render_p95_ms,space_median_ms,space_p95_ms\n");
     for (const QSize size : {QSize(1920, 1080), QSize(3840, 2160)}) {
         for (const int count : {20, 500}) {
             for (int scenario = 0; scenario < 4; ++scenario) {
@@ -61,7 +63,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 painter.end();
-                std::vector<double> estimates, cachedEstimates, renders;
+                std::vector<double> estimates, cachedEstimates, renders, scans;
                 SnowCanvasRegionFilterScratch scratch;
                 for (int run = 0; run < 23; ++run) {
                     auto prepared = presentation;
@@ -76,13 +78,18 @@ int main(int argc, char** argv) {
                     const QImage result = renderScreenshotOcrFilteredImage(
                         source, source.rect(), prepared, Qt::white, 1.0, nullptr, &scratch);
                     const double renderMs = static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
-                    if (result.isNull()) {
+                    timer.restart();
+                    auto space = snow_shot::presentation::analyzeTranslationSpace(
+                        source, source.rect(), prepared.lines);
+                    const double scanMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+                    if (result.isNull() || !space) {
                         return 1;
                     }
                     if (run >= 3) {
                         estimates.push_back(estimateMs);
                         cachedEstimates.push_back(cachedMs);
                         renders.push_back(renderMs);
+                        scans.push_back(scanMs);
                     }
                     if (run == 22)
                         presentation = std::move(prepared);
@@ -101,15 +108,17 @@ int main(int argc, char** argv) {
                 std::sort(estimates.begin(), estimates.end());
                 std::sort(cachedEstimates.begin(), cachedEstimates.end());
                 std::sort(renders.begin(), renders.end());
+                std::sort(scans.begin(), scans.end());
                 const char* name = scenario == 0   ? "flat"
                                    : scenario == 1 ? "noise"
                                    : scenario == 2 ? "mixed"
                                                    : "rotated";
-                std::printf("%d,%d,%d,%s,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n", size.width(),
-                            size.height(), count, name, static_cast<int>(accepted),
+                std::printf("%d,%d,%d,%s,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
+                            size.width(), size.height(), count, name, static_cast<int>(accepted),
                             (estimates[9] + estimates[10]) / 2.0, estimates[18],
                             (cachedEstimates[9] + cachedEstimates[10]) / 2.0, cachedEstimates[18],
-                            (renders[9] + renders[10]) / 2.0, renders[18]);
+                            (renders[9] + renders[10]) / 2.0, renders[18],
+                            (scans[9] + scans[10]) / 2.0, scans[18]);
                 std::fflush(stdout);
             }
         }

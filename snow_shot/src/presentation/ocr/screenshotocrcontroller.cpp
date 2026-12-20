@@ -138,10 +138,10 @@ void ScreenshotOcrController::createSession() {
             applyOcrBackgroundToOverlays(presentation, std::move(filteredImage),
                                          filteredImageCanvasRect);
         };
-    actions.updateOcrTexts = [this](const QVector<ScreenshotOcrTextUpdate>& updates) {
-        if (m_recognitionWindow != nullptr) {
-            m_recognitionWindow->updateOcrTexts(updates);
-        }
+    actions.updateOcrLines = [this](const auto&, const QVector<int>& indices,
+                                    ScreenshotOcrLineChange) {
+        if (m_recognitionWindow)
+            m_recognitionWindow->refreshOcrLines(indices);
     };
     actions.setShowOriginalImage = [this, toolbarPalette](bool show) {
         if (auto* palette = toolbarPalette())
@@ -153,11 +153,11 @@ void ScreenshotOcrController::createSession() {
                 }
             });
     };
-    actions.renderTranslationImage = [this]() -> QImage {
+    actions.translationCopySnapshot =
+        [this]() -> std::optional<ScreenshotRecognitionImageSnapshot> {
         if (!m_recognitionWindow)
             return {};
-        return renderScreenshotRecognitionImage(
-            m_session->translationImageSnapshot(m_filteredImage, m_filteredCanvasRect));
+        return m_session->translationImageSnapshot(m_filteredImage, m_filteredCanvasRect);
     };
     actions.translationSettingsModality = Qt::ApplicationModal;
     actions.requestCopy = [this](ScreenshotRecognitionCopy intent) {

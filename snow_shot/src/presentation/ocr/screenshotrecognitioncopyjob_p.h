@@ -11,6 +11,15 @@ namespace adqt::widgets {
 class AdMessageHandle;
 }
 
+// An immutable render request shared by attached and detached clipboard operations.
+struct ScreenshotRecognitionSessionController::TranslationImageCopy {
+    ScreenshotExportCoordinator::Work render;
+    qint64 workingBytes;
+
+    static TranslationImageCopy fromOverlay(ScreenshotRecognitionImageSnapshot snapshot);
+    [[nodiscard]] ScreenshotExportJobHandle start(QObject* receiver, CopyPrepared prepared) &&;
+};
+
 // One operation owns the reservation and all asynchronous copy work. The session keeps
 // the recognition providers and their caches, including requests already in flight.
 struct ScreenshotRecognitionSessionController::CopyJob final : QObject {
@@ -87,7 +96,7 @@ struct ScreenshotRecognitionSessionController::CopyJob final : QObject {
     void prepareText();
     void prepareEditor(const PendingDraft& draft);
     void textReady(QString text);
-    void renderImage(ScreenshotExportCoordinator::Work work, qint64 bytes);
+    void renderImage(TranslationImageCopy image);
     void publish(QString text);
     void deliver(std::unique_ptr<QMimeData> mime, QString error = {});
     bool finish(ScreenshotActionResult result, std::unique_ptr<QMimeData> mime = {});

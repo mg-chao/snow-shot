@@ -75,6 +75,13 @@ class ScreenshotOcrTextLayout final {
         return m_font.pixelSize() * m_sourceRowScale;
     }
     [[nodiscard]] ScreenshotOcrSourceTextMetrics sourceTextMetrics() const;
+    // The row selection spans the full paragraph width, even when the letters do not.
+    [[nodiscard]] QSizeF translationExtent() const {
+        return {m_reflowRows.isEmpty() ? m_bounds.width() : m_reflowWidth, m_bounds.height()};
+    }
+    [[nodiscard]] Qt::Alignment translationAlignment() const {
+        return m_smartMerge ? m_smartMerge->horizontalAlignment : Qt::AlignLeft;
+    }
     [[nodiscard]] qreal smartMergeScale() const {
         return m_smartMergeScale;
     }
@@ -133,6 +140,7 @@ class ScreenshotOcrTextLayout final {
     std::optional<SmartMergeLayout> m_smartMerge;
     qreal m_smartMergeScale = 0;
     QVector<QRectF> m_reflowRows;
+    qreal m_reflowWidth = 0;
     QVector<VerticalColumn> m_verticalColumns;
     bool m_paragraph = false;
     bool m_glyphRasterCacheable = true;

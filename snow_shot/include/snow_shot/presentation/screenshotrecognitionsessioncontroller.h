@@ -38,6 +38,11 @@
 #include <atomic>
 #include <tuple>
 #include <utility>
+#include <variant>
+
+namespace snow_shot::presentation {
+class TranslationLayoutCoordinator;
+}
 
 class QUrl;
 class QMimeData;
@@ -45,7 +50,7 @@ class QTextDocument;
 class QTimer;
 class QWidget;
 class ScreenshotOcrPresentation;
-struct ScreenshotOcrTextUpdate;
+enum class ScreenshotOcrLineChange { Text, Placement };
 class ScreenshotOcrTextEditingSession;
 class ScreenshotRecognitionWindow;
 class ScreenshotImageConversionController;
@@ -100,12 +105,15 @@ struct ScreenshotRecognitionSessionActions {
     // rect it covers and is invalid when the filtered region is empty.
     std::function<void(std::shared_ptr<ScreenshotOcrPresentation>, QImage, QRectF)>
         applyOcrBackgroundImage;
-    std::function<void(const QVector<ScreenshotOcrTextUpdate>&)> updateOcrTexts;
+    // The session already applied these changes. Mapped views copy only the changed fields.
+    std::function<void(const ScreenshotOcrPresentation&, const QVector<int>&,
+                       ScreenshotOcrLineChange)>
+        updateOcrLines;
     std::function<void(bool)> setShowOriginalImage;
     std::function<void(const QString&)> setTextTargetLanguage;
     std::function<void(const ScreenshotRecognitionLatexState&)> setLatexEditingState;
     std::function<void(int, const ScreenshotRecognitionModelState&)> setRecognitionModelState;
-    std::function<QImage()> renderTranslationImage;
+    std::function<std::optional<ScreenshotRecognitionImageSnapshot>()> translationCopySnapshot;
     // An empty override opens the workbook with the system's default application.
     std::function<bool(const QUrl&)> openSpreadsheetUrl{};
     std::function<void(const QVector<SnowShotChatModel>&, const QString&, bool)>
@@ -250,6 +258,7 @@ class ScreenshotRecognitionSessionController final : public QObject {
     [[nodiscard]] QString latexDraft() const;
     // Publishes received translation text before the host captures the displayed result.
     bool flushTranslationUpdates();
+    // Immediately available formats only. Use prepareClipboardCopy for rendered overlays.
     [[nodiscard]] std::unique_ptr<QMimeData>
     recognitionClipboardMimeData(const ScreenshotOcrPresentation* displayedPresentation = nullptr,
                                  bool copyFullTextResult = false);
@@ -330,7 +339,13 @@ class ScreenshotRecognitionSessionController final : public QObject {
     void copyPendingSourceText();
     ScreenshotClipboardService::PublicationId m_pendingSourceCopy = 0;
     void cancelClipboardCopy();
+    struct TranslationImageCopy;
+    using ClipboardContent = std::variant<std::unique_ptr<QMimeData>, TranslationImageCopy>;
+    [[nodiscard]] ClipboardContent
+    captureClipboardContent(const ScreenshotOcrPresentation* displayedPresentation,
+                            bool copyFullTextResult);
     ScreenshotClipboardService::PublicationId m_copyPublication = 0;
+    ScreenshotExportJobHandle m_clipboardPreparation;
     ScreenshotClipboardCommitHandle m_clipboardCommit;
     [[nodiscard]] bool canPublishUi() const;
     // Asset downloads can surface before recognition acquires a view. Only the current
@@ -398,7 +413,13 @@ class ScreenshotRecognitionSessionController final : public QObject {
             bool failureReported = false;
             bool captured = false;
             bool complete = false;
-            QSet<int> streamingLines;
+            QSet<int> unfinishedLines;
+            std::shared_ptr<snow_shot::presentation::TranslationLayoutCoordinator> placement;
+
+            [[nodiscard]] snow_shot::presentation::TranslationLayoutInput
+            layoutInput(const ScreenshotRecognitionTarget& target) const {
+                return {target.image, target.canvasRect, presentation->lines, unfinishedLines};
+            }
         };
 #endif
         ScreenshotOcrRecognitionResult recognitionResult;
@@ -418,7 +439,7 @@ class ScreenshotRecognitionSessionController final : public QObject {
         bool defaultTransformsApplied = false;
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
         OverlayTranslation overlayTranslation;
-        QHash<QString, std::shared_ptr<const ScreenshotOcrPresentation>> overlayLayouts;
+        QHash<QString, std::shared_ptr<ScreenshotOcrPresentation>> overlayLayouts;
         QFont overlayLayoutFont;
         snow_shot::storage::ScreenshotTranslationConfiguration translationConfiguration;
         bool hasTranslationConfiguration = false;
@@ -532,8 +553,13 @@ class ScreenshotRecognitionSessionController final : public QObject {
     void finishFullTextTranslation(const QString& error);
     bool eventFilter(QObject* watched, QEvent* event) override;
     bool finishOverlayTranslationLines(snow_shot::translation::TranslationJob* job);
-    bool publishOverlayUpdates(const QString& key, ScreenshotOcrPresentation& presentation,
-                               const QVector<ScreenshotOcrTextUpdate>& updates);
+    [[nodiscard]] std::optional<ScreenshotRecognitionImageSnapshot>
+    translationClipboardSnapshot(const TextCacheEntry::OverlayTranslation& overlay) const;
+    void requestOverlayPlacement(const QString& key, TextCacheEntry& entry);
+    void overlayTextColorChanged(const QColor& previous, const QColor& current);
+    bool refitOverlayInk(const QString& key, TextCacheEntry& entry, const QVector<int>& indices);
+    bool publishOverlayUpdates(const QString& key, const ScreenshotOcrPresentation& presentation,
+                               const QVector<int>& indices, ScreenshotOcrLineChange change);
 #endif
     bool cancelTranslationRequests();
     void handleTranslationFinished(quint64 generation, const QString& key,
@@ -699,9 +725,6 @@ class ScreenshotRecognitionSessionController final : public QObject {
     std::optional<ResultPreparation> m_documentProcessing;
     bool m_openingDocument = false;
     QPointer<QObject> m_documentPreparation;
-#if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
-    ScreenshotExportJobHandle m_documentCopyJob;
-#endif
     Mode m_mode = Mode::Text;
     bool m_active = false;
     bool m_showOriginalImage = false;

@@ -2022,23 +2022,29 @@ void ScreenshotOcrTextLayer::changeEvent(QEvent* event) {
     }
 }
 
+void ScreenshotOcrTextLayer::setTextColorChangedCallback(TextColorChanged callback) {
+    m_textColorChanged = std::move(callback);
+}
+
 void ScreenshotOcrTextLayer::refreshTextAppearance() {
     const QColor color = adqt::theme::ThemeManager::instance().resolveTheme(this).colorText;
     const QFont font = QApplication::font();
     if (color == m_textColor && font == m_layoutFont) {
         return;
     }
-    m_textColor = color;
+    const QColor previous = std::exchange(m_textColor, color);
     m_layoutFont = font;
-    if (!m_synchronized || m_presentation == nullptr) {
-        return;
+    if (m_synchronized && m_presentation) {
+        for (TextItem& item : m_textItems)
+            synchronizeTextItem(item, m_canvasToViewTransform);
+        m_textHighlightGeometryDirty = true;
+        updateTextHighlighting();
+        viewport()->update();
     }
-    for (TextItem& item : m_textItems) {
-        synchronizeTextItem(item, m_canvasToViewTransform);
+    if (m_presentation && previous != color) {
+        if (const auto changed = m_textColorChanged)
+            changed(previous, color);
     }
-    m_textHighlightGeometryDirty = true;
-    updateTextHighlighting();
-    viewport()->update();
 }
 
 #if defined(SNOW_SHOT_BENCH_INTERNALS)
@@ -2465,7 +2471,8 @@ void ScreenshotOcrTextLayer::synchronizeTextItem(TextItem& item,
 
     const ScreenshotOcrLine& line = m_presentation->lines.at(item.lineIndex);
     const QString& text = line.text;
-    item.viewQuad = canvasToViewTransform.map(line.quad);
+    const auto displayQuad = line.displayQuad();
+    item.viewQuad = canvasToViewTransform.map(displayQuad);
     item.selectionRevision = std::numeric_limits<quint64>::max();
     if (text.isEmpty() || item.viewQuad.size() != 4 ||
         std::any_of(item.viewQuad.begin(), item.viewQuad.end(),
@@ -2479,7 +2486,7 @@ void ScreenshotOcrTextLayer::synchronizeTextItem(TextItem& item,
     // QGraphicsScene converts item bounds to integers before calling paint(). A huge
     // line can still have a visible preview, whose damage is clipped to the viewport.
     if (item.viewQuad.isEmpty() || !fitsOcrRasterCoordinates(item.viewQuad.boundingRect()) ||
-        !fitsOcrRasterCoordinates(line.quad.boundingRect())) {
+        !fitsOcrRasterCoordinates(displayQuad.boundingRect())) {
         item.graphicsText->hide();
         updateSelectionItem(item);
         return;

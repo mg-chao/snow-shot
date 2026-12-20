@@ -227,6 +227,11 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
         prepareScreenshotOcrTextColors(*presentation, record.image, record.canvasSourceRect);
         prepareScreenshotOcrFillColors(*presentation, record.image, record.canvasSourceRect,
                                        preparation.backgroundFill);
+        // Saved pins store the source quads. Reconstruct placement after the displayed
+        // background has established the ink, keeping orientation out of the space analysis.
+        std::optional<TranslationLayoutInput> placement;
+        if (translated)
+            placement.emplace(record.image, record.canvasSourceRect, presentation->lines);
         recognition = transformScreenshotPinnedRecognition(
             std::move(recognition), record.canvasSourceRect, record.image.size(), orientation,
             result.backgroundImage.size(), result.backgroundCanvasRect);
@@ -242,7 +247,9 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
             return prepared;
         overlay.filteredImage = std::move(rendered.image);
         overlay.filteredCanvasRect = rendered.canvasRect;
-        overlay.lines = presentation->lines;
+        overlay.lines = std::move(presentation->lines);
+        if (placement && !overlay.fitTranslation(*placement, cancelled))
+            return prepared;
         result.recognitionOverlay = std::move(overlay);
     }
     if (!stopped())
