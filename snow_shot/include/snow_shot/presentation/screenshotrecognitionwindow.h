@@ -165,10 +165,12 @@ class ScreenshotRecognitionWindow final : public QWidget {
                            std::function<void()>)>
             copy{};
         std::function<void()> cancelCopy{};
+        ScreenshotOcrTextLayer::TextColorChanged textColorChanged{};
     };
     [[nodiscard]] AttachmentToken attachSession(QObject* owner, SessionCallbacks callbacks);
     [[nodiscard]] bool ownsAttachment(const QObject* owner, AttachmentToken token) const;
     void detachSession(const QObject* owner, AttachmentToken token);
+    [[nodiscard]] QColor ocrTextColor() const;
     [[nodiscard]] ScreenshotRecognitionImageSnapshot ocrImageSnapshot() const;
     [[nodiscard]] QImage translationDocumentImage() const;
     [[nodiscard]] ScreenshotTranslationDocumentStyle translationDocumentStyle() const;
@@ -187,7 +189,7 @@ class ScreenshotRecognitionWindow final : public QWidget {
     // Only the active result page contributes a selection; no selection returns null.
     [[nodiscard]] std::unique_ptr<QMimeData> textSelectionClipboardMimeData() const;
     void updateOcrText(int lineIndex, const QString& text);
-    void updateOcrTexts(const QVector<ScreenshotOcrTextUpdate>& updates);
+    void refreshOcrLines(const QVector<int>& indices);
     void updateOcrColors(const QVector<int>& lineIndices);
     void clearOcrPresentation();
     [[nodiscard]] std::optional<ScreenshotRecognitionImageSnapshot>

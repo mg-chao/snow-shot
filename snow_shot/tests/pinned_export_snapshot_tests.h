@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "translation_image_copy_test_support.h"
 #include <cmath>
 
 namespace {
@@ -1226,9 +1227,7 @@ void pinnedTranslatedImageExportProcessing() {
     require(session && session->activateCachedTextTranslation(),
             "show the saved original-image translation using the pin's clipboard action");
     const auto copyPixels = [session] {
-        const auto data = session->recognitionClipboardMimeData();
-        require(data && data->hasImage(), "translation copy produces clipboard image data");
-        return qvariant_cast<QImage>(data->imageData());
+        return translation_tests::prepareClipboardImage(*session);
     };
     const auto baseCopy = copyPixels();
     require(baseCopy.size() == QSize(180, 320) && baseCopy.pixelColor(0, 0).alpha() == 153,

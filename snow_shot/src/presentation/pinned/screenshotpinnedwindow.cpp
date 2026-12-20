@@ -6381,23 +6381,28 @@ void ScreenshotPinnedWindow::configureRecognitionSession() {
                 m_screenshotRenderer->setOcrFilteredImage(std::move(filteredImage), canvasRect);
             }
         };
-    actions.updateOcrTexts = [this](const QVector<ScreenshotOcrTextUpdate>& updates) {
-        const bool changed =
-            m_displayOcrPresentation &&
-            std::any_of(updates.cbegin(), updates.cend(), [this](const auto& update) {
-                return update.index >= 0 && update.index < m_displayOcrPresentation->lines.size() &&
-                       m_displayOcrPresentation->lines.at(update.index).text != update.text;
-            });
-        if (m_recognitionContent != nullptr) {
-            m_recognitionContent->updateOcrTexts(updates);
-        } else if (m_displayOcrPresentation != nullptr) {
-            for (const auto& update : updates) {
-                m_displayOcrPresentation->setLineText(update.index, update.text, update.state);
+    actions.updateOcrLines = [this](const ScreenshotOcrPresentation& source,
+                                    const QVector<int>& indices, ScreenshotOcrLineChange change) {
+        if (!m_displayOcrPresentation ||
+            m_displayOcrPresentation->lines.size() != source.lines.size())
+            return;
+        bool textChanged = false;
+        if (change == ScreenshotOcrLineChange::Placement) {
+            // Placement is relative to each source quad, even on a rotated pin.
+            m_displayOcrPresentation->copyTranslationRects(source, indices);
+        } else {
+            for (int i : indices) {
+                const auto& line = source.lines.at(i);
+                textChanged |= m_displayOcrPresentation->lines.at(i).text != line.text;
+                m_displayOcrPresentation->setLineText(i, line.text, line.textState);
             }
         }
-        if (changed)
+        if (m_recognitionContent)
+            m_recognitionContent->refreshOcrLines(indices);
+        if (textChanged)
             clearTextAnnotations();
-        schedulePersistence();
+        if (change == ScreenshotOcrLineChange::Text)
+            schedulePersistence();
     };
     actions.setShowOriginalImage = [this, toolbarPalette](bool show) {
         if (m_screenshotRenderer != nullptr) {
@@ -6406,7 +6411,8 @@ void ScreenshotPinnedWindow::configureRecognitionSession() {
         if (auto* palette = toolbarPalette())
             palette->setShowOriginalImage(show);
     };
-    actions.renderTranslationImage = [this]() -> QImage {
+    actions.translationCopySnapshot =
+        [this]() -> std::optional<ScreenshotRecognitionImageSnapshot> {
         if (!m_recognitionContent || !m_screenshotRenderer || m_transformedImage.isNull() ||
             m_backgroundCanvasRect.isEmpty())
             return {};
@@ -6421,7 +6427,7 @@ void ScreenshotPinnedWindow::configureRecognitionSession() {
         snapshot->outputOpacity = options.ignoreOpacity ? 1.0 : m_opacityPercent / 100.0;
         snapshot->textAnnotations = textAnnotationSnapshot(background.displayedToExportCanvas);
         snapshot->visibleCanvasRect = background.crop;
-        return renderScreenshotRecognitionImage(*snapshot);
+        return snapshot;
     };
     actions.applyOcrColors = [this](const ScreenshotOcrPresentation& presentation) {
         QVector<int> changedLines;
@@ -8421,7 +8427,7 @@ void ScreenshotPinnedWindow::printContent() {
                 {{QStringLiteral("request_kind"), QStringLiteral("pinned")},
                  {QStringLiteral("operation"), QString::number(replacement)},
                  {QStringLiteral("stage"), !snapshotSucceeded ? QStringLiteral("export_image")
-                                           : !printer         ? QStringLiteral("service_destroyed")
+                                           : !printer ? QStringLiteral("service_destroyed")
                                                       : QStringLiteral("service_rejected")}},
                 QtWarningMsg);
             finished({ScreenshotPrintService::Status::Failed,
