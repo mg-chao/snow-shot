@@ -101,8 +101,9 @@ impl Drop for AcquiredDxgiFrameGuard {
 
 const PRESENT_ATTEMPTS: usize = 15;
 const PRESENT_TIMEOUT_MS: u32 = 16;
-const STEADY_STATE_ATTEMPTS: usize = 20;
+const STEADY_STATE_BUDGET_MS: u32 = 2_000;
 const STEADY_STATE_TIMEOUT_MS: u32 = 100;
+const STREAM_TIMEOUT_MS: u32 = 20;
 
 #[cfg(test)]
 const TEST_POLL_BUDGET: Duration = Duration::from_millis(48);
@@ -1090,56 +1091,37 @@ fn retain_presented_frame<T>(
     Some(guard)
 }
 
-fn acquire_with_retries_using(
-    attempts: usize,
-    timeout_ms: u32,
-    require_present_time: bool,
-    acquire: &mut impl FnMut(u32, bool) -> CaptureResult<TryAcquireResult>,
-) -> CaptureResult<Option<AcquireResult>> {
-    for _ in 0..attempts {
-        match acquire(timeout_ms, require_present_time)? {
-            TryAcquireResult::Ok(texture, info, frame_guard) => {
-                return Ok(Some(AcquireResult::Ok(texture, info, frame_guard)));
-            }
-            TryAcquireResult::AccessLost => return Ok(Some(AcquireResult::AccessLost)),
-            TryAcquireResult::Retry => {}
-        }
-    }
-    Ok(None)
-}
-
-fn acquire_frame(
-    duplication: &IDXGIOutputDuplication,
-    require_present_time: bool,
-) -> CaptureResult<AcquireResult> {
-    acquire_continuous_frame_using(require_present_time, |timeout, require| {
-        try_acquire_frame(duplication, timeout, require)
-    })
-}
-
 fn acquire_continuous_frame_using(
+    source: &Acquisition,
     require_present_time: bool,
     mut acquire: impl FnMut(u32, bool) -> CaptureResult<TryAcquireResult>,
 ) -> CaptureResult<AcquireResult> {
-    if require_present_time {
-        if let Some(result) =
-            acquire_with_retries_using(PRESENT_ATTEMPTS, PRESENT_TIMEOUT_MS, true, &mut acquire)?
-        {
-            return Ok(result);
+    // Pointer-only initialization cannot establish a baseline. A quiet desktop
+    // may still need the entire fallback budget until the stream is stopped.
+    let stop = source.stream_stop();
+    let (attempts, timeout) = if require_present_time {
+        (PRESENT_ATTEMPTS, PRESENT_TIMEOUT_MS)
+    } else {
+        // AcquireNextFrame cannot be interrupted. Limit the wait for an
+        // individual attempt only when a stream can request shutdown.
+        let timeout = if stop.is_some() {
+            STREAM_TIMEOUT_MS
+        } else {
+            STEADY_STATE_TIMEOUT_MS
+        };
+        ((STEADY_STATE_BUDGET_MS / timeout) as usize, timeout)
+    };
+    for _ in 0..attempts {
+        match acquire(timeout, require_present_time)? {
+            TryAcquireResult::Ok(texture, info, guard) => {
+                return Ok(AcquireResult::Ok(texture, info, guard));
+            }
+            TryAcquireResult::AccessLost => return Ok(AcquireResult::AccessLost),
+            TryAcquireResult::Retry if stop.is_some_and(|token| token.is_canceled()) => {
+                return Err(CaptureError::Canceled);
+            }
+            TryAcquireResult::Retry => {}
         }
-
-        // A pointer-only initialization texture is not a valid baseline. Auto
-        // can switch backends when no presented frame arrives within the budget.
-        return Err(CaptureError::Timeout);
-    }
-
-    if let Some(result) = acquire_with_retries_using(
-        STEADY_STATE_ATTEMPTS,
-        STEADY_STATE_TIMEOUT_MS,
-        false,
-        &mut acquire,
-    )? {
-        return Ok(result);
     }
     Err(CaptureError::Timeout)
 }
@@ -2195,9 +2177,10 @@ impl OutputCapturer {
             Some(deadline) => {
                 acquire_first_desktop_frame(source, duplication, deadline.expires_at())
             }
-            None => acquire_frame(
-                duplication,
+            None => acquire_continuous_frame_using(
+                source,
                 self.needs_presented_first_frame || require_presentation,
+                |timeout, require| try_acquire_frame(duplication, timeout, require),
             ),
         }
     }
@@ -4833,21 +4816,66 @@ mod tests {
     #[test]
     fn continuous_startup_never_relaxes_presented_frame_requirement() {
         let mut requests = Vec::new();
-        let result = acquire_continuous_frame_using(true, |timeout, require_present| {
-            requests.push((timeout, require_present));
-            Ok(TryAcquireResult::Retry)
-        });
+        let result = acquire_continuous_frame_using(
+            &Acquisition::default(),
+            true,
+            |timeout, require_present| {
+                requests.push((timeout, require_present));
+                Ok(TryAcquireResult::Retry)
+            },
+        );
         assert!(matches!(result, Err(CaptureError::Timeout)));
         assert!(!requests.is_empty());
         assert!(requests.iter().all(|(_, require)| *require));
     }
 
     #[test]
+    fn continuous_wait_observes_stop_between_native_attempts() {
+        for require_present in [true, false] {
+            let stop = snow_core::cancellation::CancellationToken::default();
+            let source = Acquisition::streaming(&stop)
+                .source(CaptureBackendKind::DxgiDuplication)
+                .unwrap();
+            let mut attempts = 0;
+            let response =
+                acquire_continuous_frame_using(&source, require_present, |_, require| {
+                    assert_eq!(require, require_present);
+                    attempts += 1;
+                    stop.cancel();
+                    Ok(TryAcquireResult::Retry)
+                });
+            assert_eq!(attempts, 1);
+            assert!(matches!(response, Err(CaptureError::Canceled)));
+        }
+    }
+
+    #[test]
+    fn continuous_wait_keeps_steady_state_timeout_for_a_running_stream() {
+        let stop = snow_core::cancellation::CancellationToken::default();
+        let source = Acquisition::streaming(&stop);
+        for (session, step) in [
+            (&source, STREAM_TIMEOUT_MS),
+            (&Acquisition::default(), STEADY_STATE_TIMEOUT_MS),
+        ] {
+            let mut budget = 0;
+            let response = acquire_continuous_frame_using(session, false, |timeout, require| {
+                assert!(!require);
+                assert_eq!(timeout, step);
+                budget += timeout;
+                Ok(TryAcquireResult::Retry)
+            });
+            assert_eq!(budget, 2000);
+            assert!(matches!(response, Err(CaptureError::Timeout)));
+        }
+    }
+
+    #[test]
     fn continuous_steady_state_accepts_pointer_updates_and_propagates_access_loss() {
-        let result = acquire_continuous_frame_using(false, |_, require_present| {
-            assert!(!require_present);
-            Ok(TryAcquireResult::AccessLost)
-        });
+        let result =
+            acquire_continuous_frame_using(&Acquisition::default(), false, |_, require_present| {
+                assert!(!require_present);
+                Ok(TryAcquireResult::AccessLost)
+            });
         assert!(matches!(result, Ok(AcquireResult::AccessLost)));
     }
 

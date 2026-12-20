@@ -296,6 +296,20 @@ impl PlaybackRenderer {
         elapsed_ms: u64,
         total_ms: u64,
     ) -> Result<(), String> {
+        let (badge, x, y) = self.time_badge(elapsed_ms, total_ms)?;
+        blend_keycap_to(surface, badge, x as f32, y as f32, 1.0, 1.0);
+        Ok(())
+    }
+
+    /// Borrow the premultiplied timer and its signed origin for planar video.
+    pub fn time_badge(
+        &mut self,
+        elapsed_ms: u64,
+        total_ms: u64,
+    ) -> Result<(&Keycap, i32, i32), String> {
+        if !matches!(self.overlay, PlaybackOverlay::PlaybackTime { .. }) {
+            return Err("playback time overlay required".into());
+        }
         let key = (elapsed_ms / 1000, total_ms / 1000);
         if self.caption_key != Some(key) {
             self.caption = format_playback_time(elapsed_ms, total_ms);
@@ -304,9 +318,8 @@ impl PlaybackRenderer {
         }
         let badge = self.badge.as_ref().expect("prepared playback badge");
         // Keep pixel geometry even on narrow recordings; the surface clips the badge.
-        let x = self.output.0 as f32 - self.margin as f32 - badge.width as f32;
-        blend_keycap_to(surface, badge, x, self.margin as f32, 1.0, 1.0);
-        Ok(())
+        let x = self.output.0 as i32 - self.margin as i32 - badge.width as i32;
+        Ok((badge, x, self.margin as i32))
     }
 
     fn update_badge(&mut self) -> Result<(), String> {

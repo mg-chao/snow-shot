@@ -500,9 +500,8 @@ impl ClipExportPlan {
         let mp4 = source.config.format == crate::ExportFormat::Mp4
             && config.format == crate::ExportFormat::Mp4;
         let direct_sdr = mp4 && !self.playback_overlay.enabled() && resize.is_none();
-        let compose_yuv = mp4
-            && !direct_sdr
-            && !matches!(self.playback_overlay, PlaybackOverlay::PlaybackTime { .. });
+        let compose_yuv = mp4 && !direct_sdr;
+        let mut timer = super::yuv::Timer::default();
         let prepared_sdr = !self.playback_overlay.enabled()
             && !unity
             && !config.format.is_animated_image()
@@ -515,6 +514,7 @@ impl ClipExportPlan {
         let mut yuv_background = None;
         let mut conversion = None;
         let mut yuv_frame = ffmpeg::frame::Video::empty();
+        let mut spare_yuv = ffmpeg::frame::Video::empty();
         let mut previous_source = None;
         let mut previous_picture = None;
         let total = if variable_delays {
@@ -621,6 +621,10 @@ impl ClipExportPlan {
                 && super::yuv::can_edit(decoded, source.canvas())
             {
                 let target = encoder.input_pixel_format();
+                // The encoder retains the pending picture until its duration is known.
+                // Alternate destinations so the previous allocation can be reused.
+                // resize_yuv still checks writability for longer-lived codec references.
+                std::mem::swap(&mut yuv_frame, &mut spare_yuv);
                 if hold_resize && !matches!(&yuv_background, Some((at, _)) if *at == source_pts) {
                     let mut clean = ffmpeg::frame::Video::empty();
                     reader
@@ -638,6 +642,12 @@ impl ClipExportPlan {
                 if let PlaybackOverlay::ProgressBar { height, rgba } = self.playback_overlay {
                     // For a progress bar the playback content key is its filled width.
                     super::yuv::draw_bar(&mut yuv_frame, height, key as usize, rgba);
+                } else if let Some((renderer, timeline)) = playback.as_mut() {
+                    // The time key is elapsed whole seconds, including the final endpoint.
+                    let (badge, x, y) = renderer
+                        .time_badge(key * 1000, timeline.duration_ms())
+                        .map_err(Error::Export)?;
+                    timer.draw(&mut yuv_frame, key, badge, (x, y), resize.as_ref());
                 }
                 encoder.push_prepared_video_frame_ref_at_pts(pts, &yuv_frame)?;
             } else if direct_sdr && can_submit_sdr_yuv(decoded, encoder.input_pixel_format()) {
@@ -1030,7 +1040,12 @@ mod tests {
     #[cfg(windows)]
     fn parallel_mp4_export_uses_the_source_codec_to_avoid_readback() {
         for workers in [2, 4] {
-            for (codec, size) in [(Id::H264, (3840, 2160)), (Id::HEVC, (1920, 1080))] {
+            for (codec, size) in [
+                (Id::H264, (854, 480)),
+                (Id::HEVC, (854, 480)),
+                (Id::H264, (3840, 2160)),
+                (Id::HEVC, (1920, 1080)),
+            ] {
                 assert_eq!(
                     offline_decoder_settings(codec, size, workers),
                     (false, workers)

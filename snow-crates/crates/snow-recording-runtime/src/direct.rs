@@ -561,9 +561,16 @@ impl DirectRecordingConfig {
 
     #[cfg(any(windows, test))]
     fn needs_precise_timer(&self, gpu_capture: bool) -> bool {
-        self.format == ExportFormat::Mp4
-            && self.capture_fps >= 24
-            && (gpu_capture || !self.high_readback_rate())
+        if self.format != ExportFormat::Mp4 || self.capture_fps < 24 {
+            return false;
+        }
+        if gpu_capture || !self.high_readback_rate() {
+            return true;
+        }
+        // Large inputs can still leave time to wait between output frames.
+        // Short deadlines matter when the encoder gets a smaller raster.
+        let (width, height) = self.output_dimensions();
+        self.capture_fps >= 60 && u64::from(width) * u64::from(height) <= 1920 * 1080
     }
 
     fn wgc_software_60fps_downscale_domain(&self) -> bool {
@@ -5393,6 +5400,19 @@ mod tests {
         value.region = RecordingRegion::new(0, 0, 3840, 2160);
         value.maximum_width = Some(1920);
         value.maximum_height = Some(1080);
+        assert!(value.needs_precise_timer(false));
+        value.capture_fps = 30;
+        assert!(!value.needs_precise_timer(false));
+        value.capture_fps = 120;
+        value.maximum_width = None;
+        value.maximum_height = None;
+        value.region = RecordingRegion::new(0, 0, 1920, 1080);
+        assert!(value.high_readback_rate());
+        assert!(value.needs_precise_timer(false));
+        value.region = RecordingRegion::new(0, 0, 2560, 1440);
+        assert!(!value.needs_precise_timer(false));
+        value.region = RecordingRegion::new(0, 0, 3840, 2160);
+        value.capture_fps = 60;
         assert!(!value.needs_precise_timer(false));
         assert!(value.needs_precise_timer(true));
         value.capture_fps = 15;

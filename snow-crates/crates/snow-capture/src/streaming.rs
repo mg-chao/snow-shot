@@ -23,7 +23,9 @@ use crate::capture_session::CaptureSession;
 use crate::error::{CaptureError, CaptureResult, DisplayRefreshRetry};
 #[cfg(windows)]
 use crate::first_frame::{self, Acquisition, FirstFrameDeadline};
-use crate::frame::{CaptureEvent, CapturedFrame, Frame, FrameRecycleSender};
+#[cfg(windows)]
+use crate::frame::FrameRecycleSender;
+use crate::frame::{CaptureEvent, CapturedFrame, Frame, FrameRecyclePool};
 
 /// Configuration for a continuous capture stream.
 #[derive(Clone, Debug)]
@@ -486,18 +488,15 @@ impl CaptureStream {
 
         let buffer_depth = config.buffer_depth.max(1);
         let queue = Arc::new(StreamQueue::new(buffer_depth));
-        let recycle_depth = buffer_depth.saturating_add(2);
-        let initial_target_info = capture.target_info().ok();
-        let (recycle_tx, recycle_rx) = mpsc::bounded::<Frame>(recycle_depth);
-        let recycler = FrameRecycleSender::new(recycle_tx.clone());
+        let mut recycle_pool = FrameRecyclePool::new(buffer_depth.saturating_add(2));
 
-        if let Some(target_info) = initial_target_info {
+        if let Ok(target_info) = capture.target_info() {
             let mut frame = Frame::empty();
             if frame
                 .ensure_rgba_capacity(target_info.width, target_info.height)
                 .is_ok()
             {
-                let _ = recycle_tx.try_send(frame);
+                recycle_pool.put_local(frame);
             }
         }
 
@@ -533,8 +532,7 @@ impl CaptureStream {
                     &mut capture,
                     &config,
                     &worker_queue,
-                    &recycle_rx,
-                    &recycler,
+                    recycle_pool,
                     &stop,
                     &pause,
                     &stats_clone,
@@ -773,8 +771,7 @@ fn stream_loop(
     capture: &mut CaptureSession,
     config: &CaptureStreamConfig,
     queue: &StreamQueue<CaptureEvent>,
-    recycle_rx: &mpsc::Receiver<Frame>,
-    recycler: &FrameRecycleSender,
+    mut recycle_pool: FrameRecyclePool,
     stop: &AtomicBool,
     pause: &AtomicBool,
     stats: &CaptureStreamStats,
@@ -790,7 +787,6 @@ fn stream_loop(
         None
     };
 
-    let mut reuse_frame: Option<Frame> = None;
     let mut cadence: Option<AlignedCaptureCadence> = None;
     let mut retry_state = StreamRetryState::default();
     let mut last_width: u32 = 0;
@@ -916,9 +912,7 @@ fn stream_loop(
         }
         let frame_start = Instant::now();
 
-        drain_recycled_frames(recycle_rx, &mut reuse_frame);
-
-        let reuse = reuse_frame.take();
+        let reuse = recycle_pool.take();
         let capture_result = if config.include_cursor {
             capture.capture_with_cursor(reuse)
         } else {
@@ -1020,17 +1014,13 @@ fn stream_loop(
 
                 let publish = || {
                     stats.frames_captured.fetch_add(1, Ordering::Relaxed);
-                    publish_cpu_frame(
-                        queue,
-                        stats,
-                        CapturedFrame::from_frame_with_recycler(frame, recycler.clone()),
-                    )
+                    publish_cpu_frame(queue, stats, recycle_pool.lease(frame))
                 };
                 #[cfg(windows)]
                 let dropped = match first_frame.take() {
                     Some(deadline) => match deadline.publish(publish) {
                         Ok(dropped) => {
-                            capture.set_acquisition(Acquisition::default());
+                            capture.set_acquisition(Acquisition::streaming(cancellation));
                             dropped
                         }
                         Err(error) => {
@@ -1044,7 +1034,7 @@ fn stream_loop(
                 let dropped = publish();
                 if let Some(dropped) = dropped {
                     if let Ok(frame) = dropped.into_owned() {
-                        reuse_frame = Some(frame);
+                        recycle_pool.put_local(frame);
                     }
                     window_drops += 1;
                 }
@@ -1177,22 +1167,6 @@ fn clamp_target_fps(target_fps: u32, maximum_fps: u32, minimum_fps: u32) -> u32 
         maximum_fps
     };
     target_fps.clamp(minimum_fps.min(upper), upper)
-}
-
-fn drain_recycled_frames(recycle_rx: &mpsc::Receiver<Frame>, reuse_frame: &mut Option<Frame>) {
-    while let Ok(candidate) = recycle_rx.try_recv() {
-        let keep_candidate = match reuse_frame.as_ref() {
-            Some(current) => recycled_frame_rank(&candidate) >= recycled_frame_rank(current),
-            None => true,
-        };
-        if keep_candidate {
-            *reuse_frame = Some(candidate);
-        }
-    }
-}
-
-fn recycled_frame_rank(frame: &Frame) -> (u64, usize) {
-    (frame.metadata.sequence, frame.as_rgba_bytes().len())
 }
 
 fn store_queue_fill(stats: &CaptureStreamStats, len: usize) {

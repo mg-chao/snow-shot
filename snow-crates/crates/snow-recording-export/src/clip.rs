@@ -1240,7 +1240,7 @@ mod tests {
     }
 
     #[test]
-    fn progress_export_preserves_chroma_strokes_above_the_track() {
+    fn playback_export_preserves_chroma_strokes_outside_the_overlay() {
         use ffmpeg::color::TransferCharacteristic;
         let dir = tempfile::tempdir().unwrap();
         let mut config = fixture(dir.path(), ExportFormat::Mp4);
@@ -1252,40 +1252,47 @@ mod tests {
         encoder.finish_at_pts(5).unwrap();
         let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
         let token = CancellationToken::default();
-        let output = dir.path().join("progress.mp4");
-        let options = ClipExportOptions {
-            playback_overlay: PlaybackOverlay::ProgressBar {
-                height: 7,
-                rgba: [22, 119, 255, 255],
-            },
-            ..Default::default()
+        let progress = PlaybackOverlay::ProgressBar {
+            height: 7,
+            rgba: [22, 119, 255, 255],
         };
-        source
-            .export_with_options(
-                source.range(0, 5).unwrap(),
-                &options,
-                &output,
-                &token,
-                |_| {},
-            )
-            .unwrap();
-        let clip = ClipSource::open(&output, config).unwrap();
-        assert_eq!(clip.frame_count(), 5);
-        let mut reader = VideoReader::open(clip, false).unwrap();
-        for at in [0, 200_000, 400_000] {
-            reader.read(at, &token).unwrap();
-            let decoded = reader.current_frame().unwrap();
-            assert_eq!(
-                decoded.color_transfer_characteristic(),
-                TransferCharacteristic::BT709
-            );
-            assert_eq!(decoded.chroma_location(), ffmpeg::chroma::Location::Left);
-            let stripe = &decoded.data(1)[31..34];
-            for (&sample, expected) in stripe.iter().zip([128, 176, 128]) {
-                assert!(
-                    sample.abs_diff(expected) <= 3,
-                    "progress at {at} changed Cb samples {stripe:?}"
+        for (name, playback_overlay) in [
+            ("progress", progress),
+            #[cfg(any(windows, target_os = "macos"))]
+            ("timer", PlaybackOverlay::PlaybackTime { rgba: [255; 4] }),
+        ] {
+            let output = dir.path().join(format!("{name}.mp4"));
+            let options = ClipExportOptions {
+                playback_overlay,
+                ..Default::default()
+            };
+            source
+                .export_with_options(
+                    source.range(0, 5).unwrap(),
+                    &options,
+                    &output,
+                    &token,
+                    |_| {},
+                )
+                .unwrap();
+            let clip = ClipSource::open(&output, config.clone()).unwrap();
+            assert_eq!(clip.frame_count(), 5);
+            let mut reader = VideoReader::open(clip, false).unwrap();
+            for at in [0, 200_000, 400_000] {
+                reader.read(at, &token).unwrap();
+                let decoded = reader.current_frame().unwrap();
+                assert_eq!(
+                    decoded.color_transfer_characteristic(),
+                    TransferCharacteristic::BT709
                 );
+                assert_eq!(decoded.chroma_location(), ffmpeg::chroma::Location::Left);
+                let stripe = &decoded.data(1)[31..34];
+                for (&sample, expected) in stripe.iter().zip([128, 176, 128]) {
+                    assert!(
+                        sample.abs_diff(expected) <= 3,
+                        "{name} at {at} changed Cb samples {stripe:?}"
+                    );
+                }
             }
         }
     }
@@ -2811,46 +2818,64 @@ mod tests {
         encoder.push_rgba_frame_at_pts(0, &image).unwrap();
         encoder.finish_at_duration_ms(2000).unwrap();
         let source = ClipSource::open(&config.output_path, config.clone()).unwrap();
-        let output = dir.path().join("timer.apng");
-        let options = ClipExportOptions {
-            playback_overlay: PlaybackOverlay::PlaybackTime { rgba: [255; 4] },
-            target: Some(ClipExportTarget {
-                format: ExportFormat::Apng,
-                maximum_size: (854, 480),
-                fps: 10,
-                codec: VideoCodec::H264,
-                video: config.video,
-                execution_mode: ExportExecutionMode::SoftwareOnly,
-                loop_images: false,
-                audio_bitrate_kbps: 160,
-            }),
-            ..Default::default()
-        };
-        source
-            .export_with_options(
-                source.range(0, source.frame_count()).unwrap(),
-                &options,
-                &output,
-                &Default::default(),
-                |_| {},
-            )
-            .unwrap();
-        config.format = ExportFormat::Apng;
-        config.output_path = output.clone();
-        let clip = ClipSource::open(&output, config).unwrap();
-        assert_eq!(clip.canvas(), (854, 80));
-        let mut reader = VideoReader::open(clip, false).unwrap();
-        let mut pixels = vec![];
-        reader.read(0, &Default::default()).unwrap();
-        reader.copy_rgba(&mut pixels).unwrap();
-        let (timer, keys) = pixels.split_at(854 * 30 * 4);
-        assert!(timer.chunks_exact(4).any(|p| p[0] > 140 && p[1] > 140));
-        assert!(
-            keys.chunks_exact(4)
-                .filter(|p| p[0] > 150 && p[1] < 80)
-                .count()
-                > 400
-        );
+        for format in [ExportFormat::Apng, ExportFormat::Mp4] {
+            let output = dir
+                .path()
+                .join("timer")
+                .with_extension(format.file_extension());
+            let options = ClipExportOptions {
+                playback_overlay: PlaybackOverlay::PlaybackTime { rgba: [255; 4] },
+                target: Some(ClipExportTarget {
+                    format,
+                    maximum_size: (854, 480),
+                    fps: 10,
+                    codec: VideoCodec::H264,
+                    video: config.video,
+                    execution_mode: ExportExecutionMode::SoftwareOnly,
+                    loop_images: false,
+                    audio_bitrate_kbps: 160,
+                }),
+                ..Default::default()
+            };
+            source
+                .export_with_options(
+                    source.range(0, source.frame_count()).unwrap(),
+                    &options,
+                    &output,
+                    &Default::default(),
+                    |_| {},
+                )
+                .unwrap();
+            let mut config = config.clone();
+            config.format = format;
+            config.output_path = output.clone();
+            let clip = ClipSource::open(&output, config).unwrap();
+            assert_eq!(clip.canvas(), (854, 80));
+            let mut reader = VideoReader::open(clip, false).unwrap();
+            let mut pixels = vec![];
+            reader.read(0, &Default::default()).unwrap();
+            reader.copy_rgba(&mut pixels).unwrap();
+            let (timer, keys) = pixels.split_at(854 * 30 * 4);
+            assert!(timer.chunks_exact(4).any(|p| p[0] > 140 && p[1] > 140));
+            assert!(
+                keys.chunks_exact(4)
+                    .filter(|p| p[0] > 150 && p[1] < 80)
+                    .count()
+                    > 400
+            );
+            let initial: Vec<_> = timer.chunks_exact(4).map(|p| p[1] > 140).collect();
+            reader.read(1_000_000, &Default::default()).unwrap();
+            reader.copy_rgba(&mut pixels).unwrap();
+            let changed = pixels
+                .chunks_exact(4)
+                .zip(initial)
+                .filter(|(p, lit)| (p[1] > 140) != *lit)
+                .count();
+            assert!(
+                changed > 5,
+                "{format:?} must refresh the resized timer on a hold"
+            );
+        }
     }
 
     #[test]

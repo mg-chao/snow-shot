@@ -79,10 +79,11 @@ pub(crate) fn offline_conversion_threads(
     };
     let output = (config.width, config.height);
     if cfg!(windows) && config.format == ExportFormat::Mp4 {
-        // The reader scales YUV planes for bars and reconstructs RGBA for timers.
-        // Its input can be large even when the encoder gets a small image.
+        // The reader uses the same bounded worker count for software decode
+        // and scaling. Even small inputs benefit from avoiding device readback.
+        // Keep the RGBA fallback budget tied to the output pixel count.
         let workers = if cores >= 12 { 4 } else { 2 };
-        if parallel_conversion(source, cores) {
+        if cores >= 6 && u64::from(source.0) * u64::from(source.1) <= 4096 * 2160 {
             threads.source_scaler = workers;
         }
         if parallel_conversion(output, cores) {
@@ -424,16 +425,16 @@ mod tests {
         let mut config = StreamingEncoderConfig::mp4("test.mp4".into(), 960, 540, 60);
         for (cores, expected) in [(5, 1), (6, 2), (11, 2), (12, 4)] {
             for hardware in [false, true] {
-                let workers = offline_conversion_threads(&config, (3840, 2160), cores, hardware);
-                assert_eq!((workers.source_scaler, workers.from_rgba), (expected, 0));
+                for size in [(448, 280), (1200, 720), (3840, 2160)] {
+                    let workers = offline_conversion_threads(&config, size, cores, hardware);
+                    assert_eq!((workers.source_scaler, workers.from_rgba), (expected, 0));
+                }
             }
         }
         config.width = 1920;
         config.height = 1080;
-        for size in [(640, 360), (5120, 2880)] {
-            let workers = offline_conversion_threads(&config, size, 12, false);
-            assert_eq!((workers.source_scaler, workers.from_rgba), (1, 4));
-        }
+        let workers = offline_conversion_threads(&config, (5120, 2880), 12, false);
+        assert_eq!((workers.source_scaler, workers.from_rgba), (1, 4));
     }
 
     #[test]
