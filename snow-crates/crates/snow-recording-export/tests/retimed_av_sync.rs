@@ -36,8 +36,9 @@ fn config(path: &Path) -> StreamingEncoderConfig {
     StreamingEncoderConfig {
         output_path: path.into(),
         format: ExportFormat::Mp4,
-        width: 32,
-        height: 24,
+        // Keep the center marker below the visible playback timer.
+        width: 320,
+        height: 144,
         fps: FPS,
         codec: VideoCodec::H264,
         execution_mode: ExportExecutionMode::SoftwareOnly,
@@ -103,12 +104,13 @@ fn marker_audio(frequency: f64) -> Vec<i16> {
 fn encode_source(path: &Path, audio: &[Vec<i16>]) -> StreamingEncoderConfig {
     let config = config(path);
     let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+    let pixels = config.width as usize * config.height as usize;
     let frame_count = SOURCE_MS * u64::from(FPS) / 1_000;
     for frame in 0..frame_count {
         let color = marker_at(frame * 1_000 / u64::from(FPS))
             .map_or([16, 16, 16, 255], |marker| COLORS[marker]);
         encoder
-            .push_rgba_frame_at_pts(frame, &color.repeat(32 * 24))
+            .push_rgba_frame_at_pts(frame, &color.repeat(pixels))
             .unwrap();
         let first = frame as usize * SAMPLE_RATE / FPS as usize;
         let end = (frame as usize + 1) * SAMPLE_RATE / FPS as usize;
@@ -143,7 +145,7 @@ impl Fixture {
 }
 
 /// Decode encoded video PTS independently of the clip's source-to-output mapping.
-fn video_markers(path: &Path) -> (u64, Vec<(usize, f64)>) {
+fn video_markers(path: &Path, overlay: PlaybackOverlay) -> (u64, Vec<(usize, f64)>) {
     let mut input = ffmpeg::format::input(path).unwrap();
     let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
     let index = stream.index();
@@ -170,6 +172,18 @@ fn video_markers(path: &Path) -> (u64, Vec<(usize, f64)>) {
     let mut drain = |decoder: &mut ffmpeg::decoder::Video| {
         while decoder.receive_frame(&mut decoded).is_ok() {
             conversion.run(&decoded, &mut rgba).unwrap();
+            if frames.is_empty() && matches!(overlay, PlaybackOverlay::PlaybackTime { .. }) {
+                // The selection starts on a dark guard interval. White pixels here
+                // verify that this timing check also exercised timer composition.
+                let lit = rgba
+                    .data(0)
+                    .chunks_exact(rgba.stride(0))
+                    .take(rgba.height() as usize / 2)
+                    .flat_map(|row| row[..rgba.width() as usize * 4].chunks_exact(4))
+                    .filter(|pixel| pixel[..3].iter().all(|&c| c > 180))
+                    .count();
+                assert!(lit > 20, "missing timer in {}", path.display());
+            }
             let offset =
                 rgba.height() as usize / 2 * rgba.stride(0) + rgba.width() as usize / 2 * 4;
             let rgb = &rgba.data(0)[offset..offset + 3];
@@ -294,7 +308,7 @@ fn tone_power(samples: &[i16], center: f64, frequency: f64) -> f64 {
 fn every_speed_keeps_selected_audio_and_video_markers_in_sync() {
     let fixture = Fixture::new();
     // Confirm that both guards really exist in the input instead of testing an empty cut.
-    let (_, source_video) = video_markers(&fixture.finalized.path);
+    let (_, source_video) = video_markers(&fixture.finalized.path, PlaybackOverlay::None);
     assert_eq!(
         source_video
             .iter()
@@ -309,6 +323,8 @@ fn every_speed_keeps_selected_audio_and_video_markers_in_sync() {
 
     for (kind, playback_overlay) in [
         ("finalized", PlaybackOverlay::None),
+        #[cfg(any(windows, target_os = "macos"))]
+        ("timer", PlaybackOverlay::PlaybackTime { rgba: [255; 4] }),
         (
             "progress",
             PlaybackOverlay::ProgressBar {
@@ -346,7 +362,7 @@ fn every_speed_keeps_selected_audio_and_video_markers_in_sync() {
                 .unwrap();
             let output = ClipSource::open(&destination, source.config.clone()).unwrap();
             let expected_duration = speed.output_duration_us(range.duration_us()).unwrap();
-            let (video_duration, video) = video_markers(&destination);
+            let (video_duration, video) = video_markers(&destination, playback_overlay);
             assert!(
                 video_duration.abs_diff(expected_duration) <= 2_000,
                 "{kind} {percent}%: video endpoint {video_duration} != {expected_duration}"

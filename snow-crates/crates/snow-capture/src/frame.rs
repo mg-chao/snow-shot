@@ -210,6 +210,9 @@ pub(crate) fn query_qpc_now() -> Option<i64> {
 
 pub struct Frame {
     data: FrameBuffer,
+    // A region readback can replace shared history with this allocation.
+    // It belongs only to the producer and never follows a clone or lease.
+    recycled_buffer: Option<Arc<RasterBuffer>>,
     width: u32,
     height: u32,
     pixel_format: CapturePixelFormat,
@@ -220,6 +223,7 @@ pub struct Frame {
 impl Clone for Frame {
     fn clone(&self) -> Self {
         Self {
+            recycled_buffer: None,
             data: self.data.clone(),
             width: self.width,
             height: self.height,
@@ -265,13 +269,21 @@ impl FrameBuffer {
         self.as_slice().len()
     }
 
-    fn make_unique_with_len(&mut self, len: usize, preserve_pixels: bool) {
-        let unique = match self {
+    fn unique_storage(&mut self) -> Option<&mut RasterBuffer> {
+        match self {
             Self::Owned(storage) => Arc::get_mut(storage),
             #[cfg(any(windows, target_os = "macos"))]
             Self::Mapped(_) => None,
-        };
-        if let Some(storage) = unique {
+        }
+    }
+
+    fn make_unique_with_len(
+        &mut self,
+        len: usize,
+        preserve_pixels: bool,
+        returned: Option<Arc<RasterBuffer>>,
+    ) {
+        if let Some(storage) = self.unique_storage() {
             if storage.len() == len {
                 #[cfg(feature = "stage-timing")]
                 crate::timing::stage_record("buffer.writable_reuse", Duration::ZERO);
@@ -281,6 +293,18 @@ impl FrameBuffer {
                 storage.resize_for_overwrite(len);
                 return;
             }
+        }
+
+        // A consumer can release the previous image between capture and the first write.
+        // Only detach if the current buffer was still shared at the check above.
+        if let Some(mut buffer) = returned.filter(|buffer| buffer.len() == len) {
+            if preserve_pixels {
+                Arc::get_mut(&mut buffer)
+                    .expect("a recycled buffer has exclusive ownership")
+                    .copy_from_slice(self.as_slice());
+            }
+            *self = Self::Owned(buffer);
+            return;
         }
 
         let allocation_started = crate::timing::stage_checkpoint();
@@ -306,19 +330,6 @@ impl FrameBuffer {
         }
     }
 
-    fn ensure_len(&mut self, len: usize) {
-        self.make_unique_with_len(len, true);
-    }
-
-    fn prepare_for_overwrite(&mut self, len: usize) {
-        self.make_unique_with_len(len, false);
-    }
-
-    #[cfg(windows)]
-    fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.as_mut_slice().as_mut_ptr()
-    }
-
     fn as_slice(&self) -> &[u8] {
         match self {
             Self::Owned(storage) => storage.as_slice(),
@@ -327,21 +338,38 @@ impl FrameBuffer {
         }
     }
 
-    fn as_mut_slice(&mut self) -> &mut [u8] {
-        self.make_unique_with_len(self.len(), true);
-        match self {
-            Self::Owned(storage) => Arc::get_mut(storage)
-                .expect("writable frame buffer is unique")
-                .as_mut_slice(),
-            #[cfg(any(windows, target_os = "macos"))]
-            Self::Mapped(_) => unreachable!("writable frame buffer owns its pixels"),
-        }
+    fn as_mut_slice(&mut self, returned: Option<Arc<RasterBuffer>>) -> &mut [u8] {
+        self.make_unique_with_len(self.len(), true, returned);
+        self.unique_storage()
+            .expect("writable frame buffer is unique")
+            .as_mut_slice()
     }
 }
 
 impl Frame {
+    pub(crate) fn offer_recycled_buffer(&mut self, returned: Frame) {
+        if let FrameBuffer::Owned(current) = &self.data
+            && Arc::strong_count(current) > 1
+            && let FrameBuffer::Owned(mut buffer) = returned.data
+            && buffer.len() == current.len()
+            && Arc::get_mut(&mut buffer).is_some()
+        {
+            self.recycled_buffer = Some(buffer);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_recycled_buffer(&self) -> bool {
+        self.recycled_buffer.is_some()
+    }
+
+    pub(crate) fn discard_recycled_buffer(&mut self) {
+        self.recycled_buffer = None;
+    }
+
     pub fn empty() -> Self {
         Self {
+            recycled_buffer: None,
             data: FrameBuffer::new(),
             width: 0,
             height: 0,
@@ -363,6 +391,7 @@ impl Frame {
         }
 
         Ok(Self {
+            recycled_buffer: None,
             data: FrameBuffer::Owned(Arc::new(RasterBuffer::from(data))),
             width,
             height,
@@ -384,6 +413,7 @@ impl Frame {
         }
 
         Ok(Self {
+            recycled_buffer: None,
             data: FrameBuffer::Owned(Arc::new(RasterBuffer::from(data))),
             width,
             height,
@@ -410,6 +440,7 @@ impl Frame {
             )));
         }
         Ok(Self {
+            recycled_buffer: None,
             data: FrameBuffer::Owned(Arc::new(data)),
             width,
             height,
@@ -429,6 +460,7 @@ impl Frame {
             return Err(CaptureError::BufferOverflow);
         }
         Ok(Self {
+            recycled_buffer: None,
             data: FrameBuffer::Mapped(Arc::new(MappedFrame {
                 pixels,
                 owned: std::sync::OnceLock::new(),
@@ -467,7 +499,7 @@ impl Frame {
     }
 
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
-        self.data.as_mut_slice()
+        self.data.as_mut_slice(self.recycled_buffer.take())
     }
 
     pub fn as_rgba_bytes(&self) -> &[u8] {
@@ -496,7 +528,7 @@ impl Frame {
 
     #[cfg(windows)]
     pub(crate) fn as_mut_rgba_ptr(&mut self) -> *mut u8 {
-        self.data.as_mut_ptr()
+        self.as_mut_bytes().as_mut_ptr()
     }
 
     pub fn ensure_capacity(
@@ -507,7 +539,8 @@ impl Frame {
     ) -> CaptureResult<()> {
         crate::admit_raster(width, height)?;
         let len = packed_8bit_len(width, height)?;
-        self.data.ensure_len(len);
+        self.data
+            .make_unique_with_len(len, true, self.recycled_buffer.take());
         self.width = width;
         self.height = height;
         self.pixel_format = pixel_format;
@@ -528,7 +561,8 @@ impl Frame {
     ) -> CaptureResult<()> {
         crate::admit_raster(width, height)?;
         let len = packed_8bit_len(width, height)?;
-        self.data.prepare_for_overwrite(len);
+        self.data
+            .make_unique_with_len(len, false, self.recycled_buffer.take());
         self.width = width;
         self.height = height;
         self.pixel_format = pixel_format;
@@ -589,6 +623,58 @@ impl FrameRecycleSender {
     fn recycle(&self, mut frame: Frame) {
         frame.reset_metadata();
         let _ = self.tx.try_send(frame);
+    }
+}
+
+/// Producer-side reuse for a single capture session. Only the session can
+/// decide whether the newest returned frame still represents its history.
+pub(crate) struct FrameRecyclePool {
+    recycler: FrameRecycleSender,
+    returned: mpsc::Receiver<Frame>,
+    local: Option<Frame>,
+    spares: Vec<Frame>,
+}
+
+impl FrameRecyclePool {
+    pub(crate) fn new(capacity: usize) -> Self {
+        let (tx, returned) = mpsc::bounded(capacity);
+        Self {
+            recycler: FrameRecycleSender::new(tx),
+            returned,
+            local: None,
+            spares: Vec::new(),
+        }
+    }
+
+    pub(crate) fn lease(&self, frame: Frame) -> CapturedFrame {
+        CapturedFrame::from_frame_with_recycler(frame, self.recycler.clone())
+    }
+
+    /// Preallocated and displaced frames are already on the producer thread.
+    pub(crate) fn put_local(&mut self, frame: Frame) {
+        self.local = Some(frame);
+    }
+
+    pub(crate) fn take(&mut self) -> Option<Frame> {
+        // Snapshot the bounded queue so concurrent returns cannot grow this batch.
+        let returned = self.returned.try_iter().take(self.returned.len());
+        let mut batch = self.local.take().into_iter().chain(returned);
+        let Some(mut newest) = batch.next() else {
+            return self.spares.pop();
+        };
+
+        // Retain spare allocations only until fresh returns resume. A duplicate
+        // can share the newest frame's pixels and would force a copy on write.
+        self.spares.clear();
+        for mut older in batch {
+            if older.metadata.sequence > newest.metadata.sequence {
+                std::mem::swap(&mut newest, &mut older);
+            }
+            if older.data.unique_storage().is_some() {
+                self.spares.push(older);
+            }
+        }
+        Some(newest)
     }
 }
 
@@ -857,6 +943,67 @@ mod tests {
             assert_eq!(frame.as_bytes().as_ptr(), pointer);
             assert!(frame.as_bytes()[old_len..].iter().all(|&byte| byte == 0));
         }
+    }
+
+    #[test]
+    fn recycled_buffer_detaches_only_when_partial_edits_need_it() {
+        for retain_history in [false, true] {
+            for prepare in [false, true] {
+                let mut frame = Frame::from_rgba8(2, 2, (0..16).collect()).unwrap();
+                let current = frame.as_bytes().as_ptr();
+                let mut history = Some(frame.shared_bytes());
+                let recycled = Frame::from_rgba8(2, 2, vec![200; 16]).unwrap();
+                let spare = recycled.as_bytes().as_ptr();
+                frame.offer_recycled_buffer(recycled);
+                assert_eq!(frame.as_bytes().as_ptr(), current);
+                if !retain_history {
+                    drop(history.take());
+                }
+                if prepare {
+                    frame.ensure_rgba_capacity(2, 2).unwrap();
+                }
+                frame.as_mut_bytes()[7] = 220;
+                let mut expected: Vec<u8> = (0..16).collect();
+                if let Some(held) = history {
+                    assert_eq!(held.as_slice(), expected.as_slice());
+                }
+                expected[7] = 220;
+                assert_eq!(frame.as_bytes(), expected);
+                assert_eq!(
+                    frame.as_bytes().as_ptr(),
+                    if retain_history { spare } else { current }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recycled_overwrite_never_borrows_a_lease_or_changes_history_on_error() {
+        let mut frame = Frame::from_rgba8(2, 2, vec![1; 16]).unwrap();
+        let history = frame.shared_bytes();
+        let shared = Frame::from_rgba8(2, 2, vec![2; 16]).unwrap();
+        let leased = shared.shared_bytes();
+        frame.offer_recycled_buffer(shared);
+        assert!(frame.recycled_buffer.is_none());
+        frame.offer_recycled_buffer(Frame::from_rgba8(1, 1, vec![3; 4]).unwrap());
+        assert!(frame.recycled_buffer.is_none());
+        let recycled = Frame::from_rgba8(2, 2, vec![4; 16]).unwrap();
+        let pointer = recycled.as_bytes().as_ptr();
+        frame.offer_recycled_buffer(recycled);
+        assert!(frame.clone().recycled_buffer.is_none());
+        assert!(
+            frame
+                .prepare_for_overwrite(u32::MAX, u32::MAX, CapturePixelFormat::Bgra8)
+                .is_err()
+        );
+        assert_eq!(frame.as_bytes().as_ptr(), history.as_ptr());
+        frame
+            .prepare_for_overwrite(2, 2, CapturePixelFormat::Bgra8)
+            .unwrap();
+        assert_eq!(frame.as_bytes().as_ptr(), pointer);
+        frame.as_mut_bytes().fill(5);
+        assert_eq!(history.as_slice(), &[1; 16]);
+        assert_eq!(leased.as_slice(), &[2; 16]);
     }
 
     #[test]
@@ -1283,6 +1430,53 @@ mod tests {
         assert_eq!(dest.metadata.sequence, 42);
         assert!(dest.metadata.is_duplicate);
         assert_eq!(dest.metadata.dirty_rects, source.metadata.dirty_rects);
+    }
+
+    fn sequenced_frame(sequence: u8) -> Frame {
+        let mut frame = Frame::from_rgba8(1, 1, vec![sequence; 4]).unwrap();
+        frame.metadata.sequence = u64::from(sequence);
+        frame
+    }
+
+    #[test]
+    fn recycled_frames_prefer_newest_sequence_and_keep_independent_spares() {
+        for [displaced, first, second] in [[1, 2, 3], [2, 3, 1], [3, 1, 2]] {
+            let mut pool = FrameRecyclePool::new(2);
+            pool.put_local(sequenced_frame(displaced));
+            drop(pool.lease(sequenced_frame(first)));
+            drop(pool.lease(sequenced_frame(second)));
+            let newest = pool.take().unwrap();
+            assert_eq!(newest.as_bytes(), &[3; 4]);
+            let mut spares = [(); 2].map(|_| pool.take().unwrap().metadata.sequence);
+            spares.sort_unstable();
+            assert_eq!(spares, [1, 2]);
+            assert!(pool.take().is_none());
+        }
+    }
+
+    #[test]
+    fn recycled_duplicates_do_not_pin_the_newest_pixels() {
+        let mut pool = FrameRecyclePool::new(2);
+        let mut frame = sequenced_frame(1);
+        let storage = frame.as_bytes().as_ptr();
+        drop(pool.lease(frame.clone()));
+        frame.metadata.sequence = 2;
+        drop(pool.lease(frame));
+        let mut newest = pool.take().unwrap();
+        assert_eq!(newest.metadata.sequence, 2);
+        assert_eq!(newest.as_mut_bytes().as_ptr(), storage);
+        assert!(pool.take().is_none());
+    }
+
+    #[test]
+    fn fresh_returns_release_unused_spares() {
+        let mut pool = FrameRecyclePool::new(2);
+        drop(pool.lease(sequenced_frame(1)));
+        drop(pool.lease(sequenced_frame(2)));
+        assert_eq!(pool.take().unwrap().metadata.sequence, 2);
+        drop(pool.lease(sequenced_frame(3)));
+        assert_eq!(pool.take().unwrap().metadata.sequence, 3);
+        assert!(pool.take().is_none());
     }
 
     #[test]

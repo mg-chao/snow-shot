@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use snow_core::cancellation::CancellationToken;
+
 use crate::backend::CaptureBackendKind;
 use crate::capture_session::DesktopSnapshotContext;
 use crate::error::{CaptureError, CaptureResult, FirstFrameTimeoutKind};
@@ -213,6 +215,7 @@ pub(crate) struct Acquisition {
     deadline: Option<FirstFrameDeadline>,
     has_pixels: Option<Arc<AtomicBool>>,
     mode: AcquisitionMode,
+    stream_stop: Option<CancellationToken>,
 }
 
 impl Acquisition {
@@ -221,6 +224,18 @@ impl Acquisition {
             deadline,
             ..Self::default()
         }
+    }
+
+    /// Keep the stream's stop signal after the first-frame deadline is retired.
+    pub(crate) fn streaming(stop: &CancellationToken) -> Self {
+        Self {
+            stream_stop: Some(stop.clone()),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn stream_stop(&self) -> Option<&CancellationToken> {
+        self.stream_stop.as_ref()
     }
 
     pub(crate) fn one_shot(deadline: FirstFrameDeadline) -> Self {
@@ -261,7 +276,8 @@ impl Acquisition {
 
     pub(crate) fn source(&self, backend: CaptureBackendKind) -> CaptureResult<Self> {
         let Some(deadline) = &self.deadline else {
-            return Ok(Self::default());
+            // Reopened sources still need to observe the stream's stop signal.
+            return Ok(self.clone());
         };
         deadline.check()?;
         *deadline.0.backend.lock().unwrap() = backend;
@@ -270,6 +286,7 @@ impl Acquisition {
             has_pixels: (deadline.0.workload == CaptureWorkload::Snapshot)
                 .then(|| Arc::new(AtomicBool::new(false))),
             mode: self.mode.clone(),
+            stream_stop: self.stream_stop.clone(),
         })
     }
 

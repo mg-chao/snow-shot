@@ -143,6 +143,15 @@ mod tests {
     fn gpu_fallback_releases_only_when_cpu_capture_no_longer_needs_precision() {
         for (config, on_fallback, on_drop) in [
             (mp4(3840, 2160), Some(End(1)), None),
+            (
+                DirectRecordingConfig {
+                    maximum_width: Some(1920),
+                    maximum_height: Some(1080),
+                    ..mp4(3840, 2160)
+                },
+                None,
+                Some(End(1)),
+            ),
             (mp4(1920, 1080), None, Some(End(1))),
         ] {
             let backend = FakeTimer::default();

@@ -122,6 +122,45 @@ struct WebcamTexture {
     generation: u64,
 }
 
+const TILE_STRIDE: usize = TILE_SIZE as usize * 4;
+const TILE_BYTES: usize = TILE_STRIDE * TILE_SIZE as usize;
+
+/// Compare the visible part of two full-pitch premultiplied RGBA tiles.
+fn changed_tile_bounds(old: &[u8], new: &[u8], width: u32, height: u32) -> Option<PixelRect> {
+    // Compare 64 bytes of RGBA at a time, except at the right texture edge.
+    const BLOCK: usize = 16;
+    let visible = width as usize * 4;
+    let rows = old
+        .chunks_exact(TILE_STRIDE)
+        .zip(new.chunks_exact(TILE_STRIDE))
+        .take(height as usize)
+        .map(|(a, b)| (&a[..visible], &b[..visible]));
+    let top = rows.clone().position(|(a, b)| a != b)?;
+    let bottom = rows.clone().rposition(|(a, b)| a != b)? + 1;
+    // Only compare blocks that could extend the current bounds. Keep one upload per tile.
+    let count = (width as usize).div_ceil(BLOCK);
+    let (mut left, mut right) = (count, 0);
+    for (a, b) in rows.take(bottom).skip(top) {
+        let blocks = a.chunks(BLOCK * 4).zip(b.chunks(BLOCK * 4));
+        if let Some(i) = blocks.clone().take(left).position(|(a, b)| a != b) {
+            left = i;
+        }
+        if let Some(i) = blocks.skip(right).rposition(|(a, b)| a != b) {
+            right += i + 1;
+        }
+        if left == 0 && right == count {
+            break;
+        }
+    }
+    let x = (left * BLOCK) as u32;
+    Some(PixelRect {
+        x,
+        y: top as u32,
+        width: width.min((right * BLOCK) as u32) - x,
+        height: (bottom - top) as u32,
+    })
+}
+
 impl OverlayTexture {
     fn new(device: &SharedDevice, size: (u32, u32)) -> Result<Self> {
         let texture = device
@@ -147,48 +186,46 @@ impl OverlayTexture {
             .map(|tile| ((tile.x, tile.y), tile.pixels))
             .collect();
         let mut bytes = 0;
-        let mut changed: Vec<_> = self
-            .previous
-            .keys()
-            .filter(|key| !next.contains_key(key))
-            .copied()
-            .collect();
-        changed.extend(
-            next.iter()
-                .filter(|(key, pixels)| {
-                    self.previous
-                        .get(key)
-                        .is_none_or(|old| old.as_slice() != pixels.as_slice())
-                })
-                .map(|(key, _)| *key),
-        );
+        static EMPTY: [u8; TILE_BYTES] = [0; TILE_BYTES];
         let size = self.texture.dimensions();
-        for (x, y) in changed {
-            // Both effect layers supply premultiplied RGBA, including partial edge tiles.
-            static EMPTY_TILE: [u8; (TILE_SIZE * TILE_SIZE * 4) as usize] =
-                [0; (TILE_SIZE * TILE_SIZE * 4) as usize];
-            let pixels = next
+        // Expired tiles need their old visible pixels cleared as well.
+        let expired = self.previous.keys().filter(|key| !next.contains_key(key));
+        for &(x, y) in next.keys().chain(expired) {
+            let previous = self
+                .previous
                 .get(&(x, y))
-                .map_or(EMPTY_TILE.as_slice(), |p| p.as_slice());
+                .map_or(EMPTY.as_slice(), |p| p.as_slice());
+            let pixels = next.get(&(x, y)).map_or(EMPTY.as_slice(), |p| p.as_slice());
+            let Some(bounds) = changed_tile_bounds(
+                previous,
+                pixels,
+                TILE_SIZE.min(size.0.saturating_sub(x)),
+                TILE_SIZE.min(size.1.saturating_sub(y)),
+            ) else {
+                continue;
+            };
             let rect = D3D11_BOX {
-                left: x,
-                top: y,
+                left: x + bounds.x,
+                top: y + bounds.y,
                 front: 0,
-                right: (x + TILE_SIZE).min(size.0),
-                bottom: (y + TILE_SIZE).min(size.1),
+                right: x + bounds.x + bounds.width,
+                bottom: y + bounds.y + bounds.height,
                 back: 1,
             };
+            let start = bounds.y as usize * TILE_STRIDE + bounds.x as usize * 4;
+            // SAFETY: bounds fit the texture and tile. Offset to the first
+            // changed pixel while retaining the original full-tile row pitch.
             unsafe {
                 self.texture.device().context().UpdateSubresource(
                     self.texture.raw(),
                     0,
                     Some(&rect),
-                    pixels.as_ptr().cast(),
-                    TILE_SIZE * 4,
+                    pixels[start..].as_ptr().cast(),
+                    TILE_STRIDE as u32,
                     0,
                 )
             };
-            bytes += u64::from((rect.right - x) * (rect.bottom - y) * 4);
+            bytes += u64::from(bounds.width * bounds.height * 4);
         }
         self.previous = next;
         Ok(bytes)
@@ -426,6 +463,89 @@ mod tests {
     use crate::gpu::test_support::{read_texture, rgba_pixels, warp_device};
     use crate::mouse_hook::ObservedMouseButton;
     use snow_d3d11::{Rect, VideoLayer};
+
+    #[test]
+    fn changed_tile_bounds_ignore_padding_and_clip_the_last_block() {
+        let old = vec![0; TILE_BYTES];
+        let mut new = old.clone();
+        let bounds = |pixels: &[u8]| changed_tile_bounds(&old, pixels, 51, 19);
+        new[51 * 4] = 1;
+        new[TILE_STRIDE * 19] = 1;
+        assert!(bounds(&new).is_none());
+        new[TILE_STRIDE * 18 + 50 * 4 + 3] = 10;
+        assert_eq!(
+            bounds(&new),
+            Some(PixelRect {
+                x: 48,
+                y: 18,
+                width: 3,
+                height: 1
+            })
+        );
+        new[TILE_STRIDE * 2 + 27 * 4] = 11;
+        assert_eq!(
+            bounds(&new),
+            Some(PixelRect {
+                x: 16,
+                y: 2,
+                width: 35,
+                height: 17
+            })
+        );
+        new[TILE_STRIDE * 4] = 12;
+        assert_eq!(
+            bounds(&new),
+            Some(PixelRect {
+                x: 0,
+                y: 2,
+                width: 51,
+                height: 17
+            })
+        );
+    }
+
+    #[test]
+    fn warp_changed_overlay_bounds_preserve_neighbors_and_clear_retired_tiles() -> Result<()> {
+        let device = warp_device()?;
+        let _lock = device.lock();
+        let size = (TILE_SIZE + 9, TILE_SIZE + 5);
+        let mut overlay = OverlayTexture::new(&device, size)?;
+        let pixel = [20, 30, 60, 90];
+        let tile = |x: u32, y: u32, points: &[(u32, u32)]| {
+            let mut pixels = vec![0; (TILE_SIZE * TILE_SIZE * 4) as usize];
+            for &(dx, dy) in points {
+                let offset = ((dy * TILE_SIZE + dx) * 4) as usize;
+                pixels[offset..offset + 4].copy_from_slice(&pixel);
+            }
+            Tile {
+                x,
+                y,
+                pixels: Arc::new(pixels),
+            }
+        };
+        let check = |overlay: &OverlayTexture, points: &[(u32, u32)]| -> Result<()> {
+            let mut expected = vec![0; (size.0 * size.1 * 4) as usize];
+            for &(x, y) in points {
+                let offset = ((y * size.0 + x) * 4) as usize;
+                expected[offset..offset + 4].copy_from_slice(&pixel);
+            }
+            assert_eq!(read_texture(&device, &overlay.texture)?, expected);
+            Ok(())
+        };
+        let first = tile(0, 0, &[(0, 0), (29, 71)]);
+        let edge = tile(TILE_SIZE, TILE_SIZE, &[(8, 4)]);
+        overlay.upload(vec![first.clone(), edge.clone()])?;
+        check(&overlay, &[(0, 0), (29, 71), (size.0 - 1, size.1 - 1)])?;
+        assert_eq!(overlay.upload(vec![first, edge])?, 0);
+        let moved = tile(0, 0, &[(0, 0), (31, 72)]);
+        let bytes = overlay.upload(vec![moved])?;
+        // Two rows in one 16-pixel block, plus one clipped row on the retired tile.
+        assert_eq!(bytes, (16 * 2 + 9) * 4);
+        check(&overlay, &[(0, 0), (31, 72)])?;
+        overlay.upload(Vec::new())?;
+        check(&overlay, &[])?;
+        Ok(())
+    }
 
     fn hardware_vendor(vendor: u32) -> Result<()> {
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};

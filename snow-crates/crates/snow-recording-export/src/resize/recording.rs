@@ -4,6 +4,7 @@
 //! edges. Native pixels and enlarged axes keep their original point samples.
 use super::NearestResizePlan;
 use rayon::prelude::*;
+use snow_media::geometry::PixelRect;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
@@ -149,6 +150,55 @@ impl RecordingResizePlan {
                 output[start..end].copy_from_slice(&source[start..end]);
             }
         }
+    }
+
+    /// Filter a premultiplied overlay as if it occupied a transparent source canvas.
+    /// Use the desktop's sample grid so fractional scaling cannot shift the glyphs.
+    /// This runs on caption changes and only visits intersecting output footprints.
+    pub(crate) fn resize_overlay(
+        &self,
+        pixels: &[u8],
+        (width, height): (u32, u32),
+        (x, y): (i32, i32),
+    ) -> (Vec<u8>, PixelRect) {
+        let plan = self.area.as_ref().expect("recording downscale");
+        let columns = plan
+            .x
+            .damage_range(x.max(0) as usize..(x + width as i32).max(0) as usize);
+        let rows = plan
+            .y
+            .damage_range(y.max(0) as usize..(y + height as i32).max(0) as usize);
+        let rect = PixelRect {
+            x: columns.start as u32,
+            y: rows.start as u32,
+            width: columns.len() as u32,
+            height: rows.len() as u32,
+        };
+        let mut result = Vec::with_capacity(rows.len() * columns.len() * 4);
+        for row in &plan.y.spans[rows] {
+            for col in &plan.x.spans[columns.clone()] {
+                let mut sums = [0u64; 4];
+                for (j, &wy) in plan.y.weights[row.weights.clone()].iter().enumerate() {
+                    let dy = (row.first + j) as i32 - y;
+                    if !(0..height as i32).contains(&dy) {
+                        continue;
+                    }
+                    for (i, &wx) in plan.x.weights[col.weights.clone()].iter().enumerate() {
+                        let dx = (col.first + i) as i32 - x;
+                        if !(0..width as i32).contains(&dx) {
+                            continue;
+                        }
+                        let offset = (dy as usize * width as usize + dx as usize) * 4;
+                        let weight = u64::from(wx) * u64::from(wy);
+                        for c in 0..4 {
+                            sums[c] += weight * u64::from(pixels[offset + c]);
+                        }
+                    }
+                }
+                result.extend(sums.map(|sum| plan.average.round(sum)));
+            }
+        }
+        (result, rect)
     }
 
     /// Toggle the pixel-equivalent 2:1 area kernel for benchmark comparisons.
@@ -1056,8 +1106,10 @@ impl AxisPlan {
         }
     }
 
-    #[cfg(any(test, feature = "bench-experiments"))]
     fn damage_range(&self, damage: Range<usize>) -> Range<usize> {
+        if damage.is_empty() {
+            return 0..0;
+        }
         let first = self
             .spans
             .partition_point(|span| span.first + span.weights.len() <= damage.start);
@@ -1069,6 +1121,63 @@ impl AxisPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipped_overlay_uses_the_same_footprints_as_a_transparent_canvas() {
+        let (width, height) = (19, 13);
+        let pixels: Vec<_> = (0..width * height * 4)
+            .map(|i| (i * 17 % 251) as u8)
+            .collect();
+        for (w, h, dw, dh) in [
+            (64, 48, 32, 24),
+            (74, 46, 50, 30),
+            (36, 22, 2, 2),
+            (12, 8, 8, 6),
+            (32, 8, 24, 8),
+        ] {
+            let plan = RecordingResizePlan::new(w, h, dw, dh);
+            for (x, y) in [
+                (3, 5),
+                (-7, 2),
+                (-23, 6),
+                (2, 22),
+                (21, -5),
+                (0, 0),
+                (64, 40),
+            ] {
+                let mut full = vec![0; rgba_len((w, h))];
+                for j in 0..h as i32 {
+                    for i in 0..w as i32 {
+                        let (sx, sy) = (i - x, j - y);
+                        if (0..width as i32).contains(&sx) && (0..height as i32).contains(&sy) {
+                            let src = (sy as usize * width as usize + sx as usize) * 4;
+                            let dst = (j as usize * w as usize + i as usize) * 4;
+                            full[dst..dst + 4].copy_from_slice(&pixels[src..src + 4]);
+                        }
+                    }
+                }
+                let mut expected = vec![0; rgba_len((dw, dh))];
+                plan.resize_into(&full, &mut expected);
+                let (
+                    scaled,
+                    PixelRect {
+                        x: dx,
+                        y: dy,
+                        width: sw,
+                        height: sh,
+                    },
+                ) = plan.resize_overlay(&pixels, (width, height), (x, y));
+                let mut actual = vec![0; expected.len()];
+                for j in 0..sh {
+                    let start = ((dy + j) * dw + dx) as usize * 4;
+                    let row = sw as usize * 4;
+                    let src = j as usize * row;
+                    actual[start..start + row].copy_from_slice(&scaled[src..src + row]);
+                }
+                assert_eq!(actual, expected, "{w}x{h} to {dw}x{dh} at ({x},{y})");
+            }
+        }
+    }
 
     fn coverage(sample: u32, destination: u32, source: u32, output: u32) -> u64 {
         if output >= source {
