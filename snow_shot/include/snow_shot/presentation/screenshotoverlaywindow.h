@@ -137,20 +137,21 @@ class ScreenshotOverlayWindow final : public QWidget {
     void cancelBackingStorePreparation();
     void warmPresentationSurface();
     void showPreparedFrame(bool deferFirstPaint = false);
-    // Deferred reveal/focus work belongs to a presentation, not the pooled widget lifetime.
+    // A reservation covers deferred reveal and focus. A retired surface rejects all
+    // reservations until the pool restores it for another capture.
     [[nodiscard]] quint64 beginPresentation();
     [[nodiscard]] quint64 presentationGeneration() const;
     [[nodiscard]] bool isPresentationCurrent(quint64 generation) const;
     [[nodiscard]] bool showPreparedFrameForPresentation(quint64 generation,
                                                         bool deferFirstPaint = false);
     void setVisible(bool visible) override;
-    // Terminal hide: detach the compositor frame before hiding, even when native
-    // surface destruction must wait for an active export. Temporary hides use hide().
-    void hideForNativeSurfaceRelease();
-    // Release the native window and backing store while retaining the QObject,
-    // canvas, renderer, and signal wiring for the next capture.
+    // End input and painting before hiding. Export may still need the renderer.
+    void hideForCaptureEnd();
+    // Drop the frame and raster pixels, retaining the native window where supported.
+    void releasePresentationBuffers();
+    // Pool eviction must also destroy the native window before deferred deletion.
     void releaseNativeSurface();
-    // Recreate the native window and backing store after releaseNativeSurface().
+    // Enable painting and create a native window only if one is missing.
     void restoreNativeSurface();
 
   signals:
@@ -186,6 +187,7 @@ class ScreenshotOverlayWindow final : public QWidget {
     void updateScrollingInputTransparency();
     void updateScrollingResultPreviewReadout();
     void retirePresentation();
+    void prepareForSurfaceRelease();
     void continueBackingStorePreparation(quint64 generation);
     void postBackingStorePreparation();
 
@@ -208,8 +210,9 @@ class ScreenshotOverlayWindow final : public QWidget {
     bool m_canvasContentWasVisible = true;
     bool m_canvasClearBackgroundWasEnabled = true;
     bool m_canvasInteractionWasEnabled = true;
+    enum class PresentationState { Ready, Active, Retired };
+    PresentationState m_presentationState = PresentationState::Ready;
     quint64 m_presentationGeneration = 0;
-    bool m_presentationActive = false;
     bool m_showingPreparedFrame = false;
     quint64 m_backingStorePreparationGeneration = 0;
     QSize m_backingStorePreparationSize;

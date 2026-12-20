@@ -3403,16 +3403,14 @@ void selectAllShortcutHandsConfirmedRegionToPendingRecording() {
             ++confirmations;
             if (!std::exchange(pendingRecording, false))
                 return;
-            const auto noOp = [] {};
             snow_shot::presentation::recording::startScreenshotRecording(
                 selection.pixelSelection(), geometry.canvasOrigin(),
-                {recordingOwner, [] { return true; }, noOp, noOp, noOp,
+                {recordingOwner, [] { return true; },
                  [&] {
                      interaction.reset();
                      selection.clearSelection();
                      capture.sessionState = ScreenshotSessionState::IdlePrepared;
                  },
-                 noOp,
                  [&](const QRect& region) {
                      ++recordingOpens;
                      recordingRegion = region;

@@ -41,55 +41,27 @@ void ScreenshotOverlayPool::prewarmDisplayPool(ScreenshotDisplaySession& display
     }
 }
 
-void ScreenshotOverlayPool::clearOverlayCanvases(
-    const ScreenshotDisplaySession& displaySession) const {
-    displaySession.forEachOverlay(
-        [this](qsizetype, ScreenshotOverlayWindow* overlay) { clearOverlayCanvas(overlay); });
-}
-
 void ScreenshotOverlayPool::clearDisplays(ScreenshotDisplaySession& displaySession) const {
     // Restored history sources are owned separately from the display slots.
     // Releasing only the attached display images keeps those full-size frames alive.
     displaySession.setImageSources({});
-    displaySession.forEachMutableDisplayWithOverlay(
-        [](qsizetype, CapturedDisplayModel& display, ScreenshotOverlayWindow*) {
-            ScreenshotCaptureDisplayModelReconciler::clearCaptureMetadata(display);
-        });
+    displaySession.forEachMutableDisplay([](qsizetype, CapturedDisplayModel& display) {
+        ScreenshotCaptureDisplayModelReconciler::clearCaptureMetadata(display);
+    });
+    // The compositor may have cached a selection even for a capture without overlays.
+    ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
 }
 
 void ScreenshotOverlayPool::destroyDisplayPool(ScreenshotDisplaySession& displaySession) const {
     displaySession.takeEachOverlay(
         [this](qsizetype, ScreenshotOverlayWindow* overlay) { deleteOverlay(overlay); });
-    displaySession.forEachMutableDisplay([](qsizetype, CapturedDisplayModel& display) {
-        display.stableId.clear();
-        ScreenshotCaptureDisplayModelReconciler::clearCaptureMetadata(display);
-    });
-    ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
-}
-
-void ScreenshotOverlayPool::resetForNewCapture(ScreenshotDisplaySession& displaySession) const {
-    displaySession.forEachMutableDisplayWithOverlay(
-        [](qsizetype, CapturedDisplayModel& display, ScreenshotOverlayWindow* overlay) {
-            display.image = QImage();
-            display.cursorPatch = {};
-            display.cursorPixelRect = {};
-            if (overlay != nullptr) {
-                overlay->resetScreenshotRendering();
-                if (overlay->canvas() != nullptr) {
-                    overlay->canvas()->setInteractionEnabled(false);
-                    overlay->canvas()->clearCursorForLayer(SnowCanvasCursorLayer::Host);
-                }
-            }
-        });
-    // Session teardown reaches this path after normal cancellation, restart, and
-    // deferred export cleanup. Clear thread-local data even with an empty pool.
+    displaySession.clear();
     ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
 }
 
 ScreenshotOverlayWindow*
 ScreenshotOverlayPool::ensureOverlay(ScreenshotOverlayWindow* overlay) const {
-    const bool created = overlay == nullptr;
-    if (created) {
+    if (overlay == nullptr) {
         auto* canvas = new ScreenshotOverlayCanvasWidget(m_canvasRuntime);
         overlay = new ScreenshotOverlayWindow(m_eventSink, canvas);
         // Cocoa can refocus a retired top-level window before its DeferredDelete arrives.
@@ -100,11 +72,6 @@ ScreenshotOverlayPool::ensureOverlay(ScreenshotOverlayWindow* overlay) const {
     }
 
     overlay->restoreNativeSurface();
-
-    if (created) {
-        clearOverlayCanvas(overlay);
-        overlay->hide();
-    }
     return overlay;
 }
 

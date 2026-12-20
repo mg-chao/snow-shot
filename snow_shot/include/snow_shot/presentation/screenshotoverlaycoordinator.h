@@ -49,10 +49,8 @@ class ScreenshotOverlayCoordinator final : public ScreenshotOverlayExclusionPort
                                 ScreenshotSelectionToolbarCommandSink& selectionToolbarCommands);
 
     void prewarmDisplayPool(ScreenshotDisplaySession& displaySession, int displayCount);
-    void clearOverlayCanvases(const ScreenshotDisplaySession& displaySession) const;
-    void clearDisplays(ScreenshotDisplaySession& displaySession);
+    void releaseCaptureResources(ScreenshotDisplaySession& displaySession);
     void destroyDisplayPool(ScreenshotDisplaySession& displaySession);
-    void resetForNewCapture(ScreenshotDisplaySession& displaySession);
     void prepareDisplayModels(ScreenshotDisplaySession& displaySession);
     void prepareOverlayBackingStores(const ScreenshotDisplaySession& displaySession);
     void applyDisplayModels(ScreenshotDisplaySession& displaySession);
@@ -64,7 +62,6 @@ class ScreenshotOverlayCoordinator final : public ScreenshotOverlayExclusionPort
     void showOverlayWindows(const ScreenshotDisplaySession& displaySession,
                             ScreenshotOverlayShowMode mode);
     void hideOverlayWindowsImmediately(const ScreenshotDisplaySession& displaySession);
-    void hideOverlayWindows(const ScreenshotDisplaySession& displaySession);
     void updateOverlayState(const ScreenshotDisplaySession& displaySession,
                             const ScreenshotSelectionVisualState& selectionState,
                             bool intelligentSelecting, bool manualSelecting, bool dragging,
@@ -192,14 +189,12 @@ class ScreenshotOverlayCoordinator final : public ScreenshotOverlayExclusionPort
   private:
     void clearOverlayCanvas(ScreenshotOverlayWindow* overlay) const;
     void detachOverlayTransientUi(ScreenshotOverlayWindow* overlay);
-    void flushDeferredOverlayMaintenance(const ScreenshotDisplaySession& displaySession);
 
     ScreenshotOverlayUiHost m_uiHost;
     QPointer<CanvasStatusReadout> m_scrollingMoveHint;
     QPoint m_colorPickerInitialCursorGlobalPosition;
     ScreenshotOverlayPool m_overlayPool;
     ScreenshotOverlayCanvasPresenter m_canvasPresenter;
-    bool m_overlayMaintenancePending = false;
     quint64 m_presentationRevision = 0;
 };
 

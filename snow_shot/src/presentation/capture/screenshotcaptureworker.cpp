@@ -51,10 +51,13 @@ ScreenshotCaptureWorker::~ScreenshotCaptureWorker() {
     }
 }
 
-void ScreenshotCaptureWorker::prepare(quint64 requestId,
-                                      const QPointer<ScreenshotCaptureCoordinator>& coordinator) {
-    const bool ok = prepareSessionIfNeeded();
-    postPrepared(requestId, coordinator, ok);
+void ScreenshotCaptureWorker::prepare() {
+    if (!ensureSession() || sessionPrepared() ||
+        snow_capture_desktop_session_prepare(m_session) != 0)
+        return;
+    qWarning("Failed to prepare desktop capture session: %s",
+             qPrintable(snow_shot::lastCaptureFailure("Unknown preparation error").detail));
+    snow_capture_desktop_session_destroy(std::exchange(m_session, nullptr));
 }
 
 bool ScreenshotCaptureWorker::applyLayoutRevision(quint64 revision, bool forCapture) {
@@ -355,37 +358,6 @@ bool ScreenshotCaptureWorker::sessionPrepared() const {
         return false;
     }
     return state.prepared != 0;
-}
-
-bool ScreenshotCaptureWorker::prepareSessionIfNeeded() {
-    if (!ensureSession()) {
-        return false;
-    }
-    if (sessionPrepared()) {
-        return true;
-    }
-    if (snow_capture_desktop_session_prepare(m_session) != 0) {
-        return true;
-    }
-    qWarning("Failed to prepare desktop capture session: %s",
-             qPrintable(snow_shot::lastCaptureFailure("Unknown preparation error").detail));
-    snow_capture_desktop_session_destroy(std::exchange(m_session, nullptr));
-    return false;
-}
-
-void ScreenshotCaptureWorker::postPrepared(
-    quint64 requestId, const QPointer<ScreenshotCaptureCoordinator>& coordinator, bool ok) {
-    if (coordinator.isNull()) {
-        return;
-    }
-
-    QMetaObject::invokeMethod(coordinator,
-                              snow_shot::runtime::trackRuntimeWork([coordinator, requestId, ok]() {
-                                  if (!coordinator.isNull()) {
-                                      emit coordinator->prepared(requestId, ok);
-                                  }
-                              }),
-                              Qt::QueuedConnection);
 }
 
 void ScreenshotCaptureWorker::postCaptureResult(

@@ -3065,7 +3065,8 @@ void terminalOverlayHideReusesMoveControls() {
     const QPointer<QWidget> moveRow = toolbar->findChild<QWidget*>(name);
     require(moveRow && moveRow->isVisible(), "the Move options must be visible before capture end");
 
-    fixture.coordinator.hideOverlayWindows(fixture.displays);
+    fixture.coordinator.hideOverlayWindowsImmediately(fixture.displays);
+    fixture.coordinator.releaseCaptureResources(fixture.displays);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     require(!toolbar->isVisible() && moveRow && toolbar->findChild<QWidget*>(name) == moveRow,
             "resetting the hidden toolbar must reuse the existing Move row");
@@ -3164,8 +3165,15 @@ void terminalOverlayHideReleasesCapturePopupResources() {
                 canvas->canvasWatermarkConfig().color == originalColor.solidColor,
             "capture teardown must discard queued effect previews without changing settings");
 
+    const auto display = fixture.displays.displayAt(0);
+    fixture.coordinator.releaseCaptureResources(fixture.displays);
+    const auto previousPaints = fixture.paintObserver.canvasPaints;
+    fixture.prepareNextCapture(display);
     fixture.coordinator.showOverlayWindows(fixture.displays,
                                            ScreenshotOverlayShowMode::CapturedImage);
+    Fixture::processEvents();
+    require(fixture.paintedCaptureSince(previousPaints),
+            "a reused overlay must paint a new frame into a restored backing store");
     fixture.coordinator.showToolbar();
     toolbar->setActiveTool(ScreenshotToolPalette::Tool::Watermark);
     auto* freshPicker = palette->findChild<adqt::widgets::AdColorPicker*>(

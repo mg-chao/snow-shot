@@ -8,6 +8,7 @@
 #include <QList>
 #include <QtNumeric>
 #include <QWidget>
+#include <QWindow>
 
 #if defined(Q_OS_WIN) || defined(_WIN32)
 #include <qt_windows.h>
@@ -64,9 +65,18 @@ class ShowPaintSuppression final : public QObject {
         if (m_hwnd != nullptr) {
             const HWND hwnd = m_hwnd;
             m_hwnd = nullptr;
+            const auto ownsWindow = [&] {
+                return reinterpret_cast<HWND>(m_filteredWindow->internalWinId()) == hwnd;
+            };
+            if (!ownsWindow())
+                return;
             SNOW_SHOT_CAPTURE_PERF_SCOPE("presentation.window.redraw_restore");
             SNOW_SHOT_CAPTURE_PERF_COUNTER("presentation.window.redraw_restore_requests", 1);
             static_cast<void>(SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0));
+            // WM_SETREDRAW(TRUE) sets WS_VISIBLE even if a show callback hid the
+            // widget. Balance redraw for reuse, then honor the current visibility.
+            if (m_filteredWindow->isHidden() && ownsWindow())
+                static_cast<void>(ShowWindow(hwnd, SW_HIDE));
         }
 #endif
     }
@@ -161,6 +171,16 @@ void enableWidgetTreeUpdates(QWidget& window) {
     }
 }
 
+void showPresentationWindow(QWidget& window) {
+    window.show();
+    // QWidget sends Show before making its QWindow visible. A synchronous hide
+    // during that event can leave only the QWindow visible when show() returns.
+    if (window.isHidden()) {
+        if (auto* handle = window.windowHandle(); handle && handle->isVisible())
+            handle->hide();
+    }
+}
+
 } // namespace
 
 ScreenshotOverlayFramePresenter::ScreenshotOverlayFramePresenter(QWidget& window)
@@ -178,6 +198,7 @@ void ScreenshotOverlayFramePresenter::warmPresentationSurface() {
     recordStrategy(m_strategy);
 
     const ScreenshotOverlayRevealPlan plan = planFor(m_strategy);
+    const qreal previousOpacity = m_window.windowOpacity();
     {
         SNOW_SHOT_CAPTURE_PERF_SCOPE("presentation.window.surface_warm.opacity_conceal");
         m_window.setWindowOpacity(0.0);
@@ -186,10 +207,14 @@ void ScreenshotOverlayFramePresenter::warmPresentationSurface() {
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.window.surface_warm.redraw_suppressed");
     {
         SNOW_SHOT_CAPTURE_PERF_SCOPE("presentation.window.surface_warm.show");
-        m_window.show();
+        showPresentationWindow(m_window);
     }
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.window.surface_warm.show_returned");
     paintSuppression.restoreNativeRedraw();
+    if (!m_window.isVisible()) {
+        m_window.setWindowOpacity(previousOpacity);
+        return;
+    }
     {
         SNOW_SHOT_CAPTURE_PERF_SCOPE("presentation.window.surface_warm.commit");
         commitPreparedSurface(plan);
@@ -231,11 +256,16 @@ void ScreenshotOverlayFramePresenter::presentPreparedFrame(bool deferFirstPaint)
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.window.redraw_suppressed");
     if (!alreadyVisible) {
         SNOW_SHOT_CAPTURE_PERF_SCOPE("presentation.window.show");
-        m_window.show();
+        showPresentationWindow(m_window);
     }
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.window.show_returned");
     paintSuppression.restoreNativeRedraw();
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.window.redraw_restored");
+    if (!m_window.isVisible()) {
+        if (concealFirstPaint)
+            m_window.setWindowOpacity(previousOpacity);
+        return;
+    }
 
     {
         SNOW_SHOT_CAPTURE_PERF_SCOPE("presentation.window.surface_commit");
@@ -284,7 +314,7 @@ void ScreenshotOverlayFramePresenter::presentFramePaced() {
     // frame while the queued first paint interleaves with drag input.
     {
         SNOW_SHOT_CAPTURE_PERF_SCOPE("presentation.window.show");
-        m_window.show();
+        showPresentationWindow(m_window);
     }
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.window.frame_paced_shown");
 }

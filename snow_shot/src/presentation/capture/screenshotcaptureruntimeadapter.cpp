@@ -1,8 +1,6 @@
 #include "snow_shot/presentation/screenshotcaptureruntimeadapter.h"
-#include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 
 #include "snow_shot/presentation/screenshotcapturecoordinator.h"
-#include "snow_shot/presentation/screenshotcolorpickercontroller.h"
 #include "snow_shot/presentation/screenshotoverlaycoordinator.h"
 #include "snow_shot/presentation/screenshotselectorcoordinator.h"
 #include "snow_shot/presentation/screenshotselectorworkflow.h"
@@ -27,12 +25,6 @@ void ScreenshotCaptureRuntimeAdapter::ensureCaptureCoordinator() {
     }
 
     m_captureCoordinator = std::make_unique<ScreenshotCaptureCoordinator>();
-    QObject::connect(m_captureCoordinator.get(), &ScreenshotCaptureCoordinator::prepared,
-                     m_captureCoordinator.get(), [this](quint64 requestId, bool ok) {
-                         if (m_captureEventSink != nullptr) {
-                             m_captureEventSink->handleCapturePrepared(requestId, ok);
-                         }
-                     });
     QObject::connect(m_captureCoordinator.get(), &ScreenshotCaptureCoordinator::layoutRefreshed,
                      m_captureCoordinator.get(), [this](quint64 requestId, bool ok) {
                          if (m_captureEventSink != nullptr) {
@@ -65,9 +57,9 @@ void ScreenshotCaptureRuntimeAdapter::ensureCaptureWorker() {
     m_captureCoordinator->ensureWorker();
 }
 
-void ScreenshotCaptureRuntimeAdapter::prepareAsync(quint64 requestId) {
+void ScreenshotCaptureRuntimeAdapter::prepareAsync() {
     ensureCaptureCoordinator();
-    m_captureCoordinator->prepareAsync(requestId);
+    m_captureCoordinator->prepareAsync();
 }
 
 void ScreenshotCaptureRuntimeAdapter::refreshLayoutAsync(quint64 requestId) {
@@ -137,21 +129,13 @@ void ScreenshotCaptureRuntimeAdapter::prewarmDisplayPool(ScreenshotDisplaySessio
     m_context.overlayCoordinator.prewarmDisplayPool(displaySession, displayCount);
 }
 
-void ScreenshotCaptureRuntimeAdapter::clearOverlayCanvases(
-    const ScreenshotDisplaySession& displaySession) const {
-    m_context.overlayCoordinator.clearOverlayCanvases(displaySession);
-}
-
-void ScreenshotCaptureRuntimeAdapter::clearDisplays(ScreenshotDisplaySession& displaySession) {
-    m_context.overlayCoordinator.clearDisplays(displaySession);
+void ScreenshotCaptureRuntimeAdapter::releaseCaptureResources(
+    ScreenshotDisplaySession& displaySession) {
+    m_context.overlayCoordinator.releaseCaptureResources(displaySession);
 }
 
 void ScreenshotCaptureRuntimeAdapter::destroyDisplayPool(ScreenshotDisplaySession& displaySession) {
     m_context.overlayCoordinator.destroyDisplayPool(displaySession);
-}
-
-void ScreenshotCaptureRuntimeAdapter::resetForNewCapture(ScreenshotDisplaySession& displaySession) {
-    m_context.overlayCoordinator.resetForNewCapture(displaySession);
 }
 
 void ScreenshotCaptureRuntimeAdapter::prepareDisplayModels(
@@ -183,15 +167,6 @@ void ScreenshotCaptureRuntimeAdapter::hideOverlayWindowsImmediately(
     m_context.overlayCoordinator.hideOverlayWindowsImmediately(displaySession);
 }
 
-void ScreenshotCaptureRuntimeAdapter::hideOverlayWindows(
-    const ScreenshotDisplaySession& displaySession) {
-    m_context.overlayCoordinator.hideOverlayWindows(displaySession);
-}
-
-void ScreenshotCaptureRuntimeAdapter::releaseSelectionPreviewCache() {
-    ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
-}
-
 void ScreenshotCaptureRuntimeAdapter::prewarmToolbarSurface(
     const ScreenshotDisplaySession& displaySession) {
     m_context.overlayCoordinator.prewarmToolbarSurface(displaySession);
@@ -203,10 +178,6 @@ bool ScreenshotCaptureRuntimeAdapter::clearDocumentPreservingViewports() {
 
 bool ScreenshotCaptureRuntimeAdapter::resetCanvasRuntime() {
     return m_context.canvasRuntime.reset();
-}
-
-void ScreenshotCaptureRuntimeAdapter::resetColorPicker() {
-    m_context.colorPickerController.reset();
 }
 
 void ScreenshotCaptureRuntimeAdapter::createColorPicker(const QPoint& initialCursorGlobalPosition) {

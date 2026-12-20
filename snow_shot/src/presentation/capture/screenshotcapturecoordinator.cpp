@@ -42,11 +42,8 @@ bool ScreenshotCaptureCoordinator::hasWorker() const {
     return m_worker != nullptr;
 }
 
-void ScreenshotCaptureCoordinator::prepareAsync(quint64 requestId) {
-    const QPointer<ScreenshotCaptureCoordinator> coordinator(this);
-    static_cast<void>(postWorkerTask([coordinator, requestId](ScreenshotCaptureWorker& worker) {
-        worker.prepare(requestId, coordinator);
-    }));
+void ScreenshotCaptureCoordinator::prepareAsync() {
+    static_cast<void>(postWorkerTask([](ScreenshotCaptureWorker& worker) { worker.prepare(); }));
 }
 
 void ScreenshotCaptureCoordinator::refreshLayoutAsync(quint64 requestId) {

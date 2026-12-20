@@ -28,10 +28,8 @@ class ScreenshotOverlayPool final {
                           ScreenshotOverlayPoolCallbacks callbacks);
 
     void prewarmDisplayPool(ScreenshotDisplaySession& displaySession, int displayCount);
-    void clearOverlayCanvases(const ScreenshotDisplaySession& displaySession) const;
     void clearDisplays(ScreenshotDisplaySession& displaySession) const;
     void destroyDisplayPool(ScreenshotDisplaySession& displaySession) const;
-    void resetForNewCapture(ScreenshotDisplaySession& displaySession) const;
     [[nodiscard]] ScreenshotOverlayWindow* ensureOverlay(ScreenshotOverlayWindow* overlay) const;
 
   private:

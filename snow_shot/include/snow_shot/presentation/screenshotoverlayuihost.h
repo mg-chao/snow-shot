@@ -52,7 +52,6 @@ class ScreenshotOverlayUiHost final : public QObject {
                            const ScreenshotCursorPatch& cursor = {});
     void hideColorPicker();
     void setColorPickerCenterGuideLineColor(const QColor& color, bool adaptive = true);
-    void resetColorPickerForNewCapture();
     void hideColorPickerForOverlay(ScreenshotOverlayWindow* overlay) const;
     [[nodiscard]] bool colorPickerBelongsToOverlay(const ScreenshotOverlayWindow* overlay) const;
     [[nodiscard]] bool screenshotUiContainsGlobalPoint(const QPoint& position) const;
@@ -68,7 +67,7 @@ class ScreenshotOverlayUiHost final : public QObject {
     [[nodiscard]] bool stepToolbarBrushFilterStrokeWidth(int direction);
     [[nodiscard]] bool stepToolbarWatermarkFontSize(int direction);
     void resetToolbarForNewCapture();
-    void releaseCapturePopups();
+    void hideForCaptureEnd();
     void hideToolbar();
     void releaseToolbarNativeSurface();
     void showToolbar();

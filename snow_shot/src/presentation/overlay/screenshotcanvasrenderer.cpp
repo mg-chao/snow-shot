@@ -3307,8 +3307,8 @@ void ScreenshotCanvasRenderer::clearOcrPresentation() {
 }
 
 void ScreenshotCanvasRenderer::reset() {
-    // Pinned/export snapshots can share geometry with the ending capture.
-    // Release only derived data, leaving those snapshots fully usable.
+    // Clear derived data while the shared selection is still attached. The canvas
+    // can be detached from its runtime and need not notify us when sources change.
     clearRenderState();
     setTextAnnotations({});
     m_textAnnotationsVisible = true;
@@ -3333,7 +3333,6 @@ void ScreenshotCanvasRenderer::reset() {
     m_scrollingResultPreviewImage = {};
     m_scrollingResultPreviewCanvasRect = {};
     m_scrollingCropGuides = {};
-    m_canvas.setBaseImageSources({});
     m_imageViewportPhysicalSize = QSize();
     m_pinnedViewportRect.reset();
     m_pinnedContentClip.reset();
@@ -3359,6 +3358,7 @@ void ScreenshotCanvasRenderer::reset() {
     if (m_ocrTextLayer != nullptr) {
         m_ocrTextLayer->clearPresentation();
     }
+    m_canvas.setBaseImageSources({});
     if (hadCachedContent) {
         invalidateCachedContent();
     }
@@ -3390,7 +3390,10 @@ void ScreenshotCanvasRenderer::clearRenderState() {
     m_outlineCache = {};
     m_maskCache = {};
     m_selectionViewGeometry = {};
-    ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
+    // Overlay renderers share a thread cache, released once by the display pool.
+    // A standalone pin has no capture session to perform that final release.
+    if (m_renderMode == RenderMode::PinnedResult)
+        ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
 }
 
 std::uint64_t ScreenshotCanvasRenderer::contentRevision() const {

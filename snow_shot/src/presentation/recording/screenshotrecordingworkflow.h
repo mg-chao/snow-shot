@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTRECORDINGWORKFLOW_H
 
 #include <QObject>
+#include <QPointer>
 #include <QRect>
 #include <QTimer>
 
@@ -12,11 +13,7 @@ namespace snow_shot::presentation::recording {
 struct ScreenshotRecordingWorkflowContext {
     QObject& owner;
     std::function<bool()> ensureRecording;
-    std::function<void()> stopScrolling;
-    std::function<void()> resetEditing;
-    std::function<void()> invalidateRecognition;
     std::function<void()> cancelCapture;
-    std::function<void()> resetHistoryNavigation;
     std::function<void(const QRect&)> openRecording;
 };
 
@@ -26,14 +23,12 @@ inline void startScreenshotRecording(const QRect& selection, const QPoint& canva
         return;
     }
     const QRect recordingRegion = selection.translated(canvasOrigin);
-    context.stopScrolling();
-    context.resetEditing();
-    context.invalidateRecognition();
+    const QPointer<QObject> owner(&context.owner);
     context.cancelCapture();
-    context.resetHistoryNavigation();
-    QTimer::singleShot(0, &context.owner, [open = context.openRecording, recordingRegion]() {
-        open(recordingRegion);
-    });
+    if (!owner)
+        return;
+    QTimer::singleShot(
+        0, owner, [open = context.openRecording, recordingRegion]() { open(recordingRegion); });
 }
 
 } // namespace snow_shot::presentation::recording

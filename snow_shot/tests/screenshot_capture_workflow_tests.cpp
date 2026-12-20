@@ -34,7 +34,7 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
         return true;
     }
     void ensureCaptureWorker() override {}
-    void prepareAsync(quint64) override {
+    void prepareAsync() override {
         ++prepareAsyncCalls;
     }
     void refreshLayoutAsync(quint64 requestId) override {
@@ -80,7 +80,9 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
     void cancelActiveCapture() override {
         ++cancelActiveCaptureCalls;
     }
-    void shutdownCaptureWorker() override {}
+    void shutdownCaptureWorker() override {
+        ++shutdownWorkerCalls;
+    }
 
     [[nodiscard]] bool selectorReady() const override {
         return selectorIsReady;
@@ -97,7 +99,9 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
         selectorRefreshActive = false;
     }
     void resetHitTestState() override {}
-    void destroySelectorService() override {}
+    void destroySelectorService() override {
+        ++destroySelectorCalls;
+    }
     void startWorkflowRefresh() override {
         ++startWorkflowRefreshCalls;
         selectorIsReady = false;
@@ -112,17 +116,19 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
 
     void prewarmDisplayPool(ScreenshotDisplaySession&, int) override {
         ++prewarmDisplayPoolCalls;
-        prewarmDisplayPoolSawRuntimeReset = resetForNewCaptureCalls > 0;
+        if (onPrewarm)
+            onPrewarm();
+        prewarmAfterRelease = releaseResourcesCalls > 0;
     }
-    void clearOverlayCanvases(const ScreenshotDisplaySession&) const override {
-        ++clearOverlayCanvasCalls;
+    void releaseCaptureResources(ScreenshotDisplaySession&) override {
+        ++releaseResourcesCalls;
+        if (onReleaseResources)
+            onReleaseResources();
+        operations.push_back(QStringLiteral("release-overlays"));
     }
-    void clearDisplays(ScreenshotDisplaySession&) override {
-        ++clearDisplayCalls;
-    }
-    void destroyDisplayPool(ScreenshotDisplaySession&) override {}
-    void resetForNewCapture(ScreenshotDisplaySession&) override {
-        ++resetForNewCaptureCalls;
+    void destroyDisplayPool(ScreenshotDisplaySession& displays) override {
+        ++destroyPoolCalls;
+        displays.clear();
     }
     void prepareDisplayModels(ScreenshotDisplaySession&) override {
         operations.push_back(QStringLiteral("prepare-models"));
@@ -176,12 +182,6 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
         ++hideOverlayImmediatelyCalls;
         operations.push_back(QStringLiteral("hide-overlays-immediately"));
     }
-    void hideOverlayWindows(const ScreenshotDisplaySession&) override {
-        ++hideOverlayCalls;
-    }
-    void releaseSelectionPreviewCache() override {
-        ++releaseSelectionPreviewCacheCalls;
-    }
     void prewarmToolbarSurface(const ScreenshotDisplaySession&) override {
         ++prewarmToolbarSurfaceCalls;
         operations.push_back(QStringLiteral("prewarm-toolbar"));
@@ -191,12 +191,12 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
     [[nodiscard]] bool clearDocumentPreservingViewports() override {
         ++clearDocumentCalls;
         operations.push_back(QStringLiteral("clear-document"));
-        return true;
+        return clearDocumentCalls > documentClearFailures;
     }
     [[nodiscard]] bool resetCanvasRuntime() override {
-        return true;
+        ++resetCanvasCalls;
+        return resetCanvasSucceeds;
     }
-    void resetColorPicker() override {}
     void createColorPicker(const QPoint&) override {
         ++createColorPickerCalls;
         colorPickerAlive = true;
@@ -218,6 +218,8 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
     bool colorPickerAlive = false;
 
     ScreenshotCaptureWorkerEventSink* eventSink = nullptr;
+    std::function<void()> onReleaseResources;
+    std::function<void()> onPrewarm;
     int prepareAsyncCalls = 0;
     int captureAllAsyncCalls = 0;
     int cancelActiveCaptureCalls = 0;
@@ -225,8 +227,12 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
     quint64 lastRefreshRequestId = 0;
     int startWorkflowRefreshCalls = 0;
     int releaseSelectorCacheCalls = 0;
-    mutable int clearOverlayCanvasCalls = 0;
-    int clearDisplayCalls = 0;
+    int shutdownWorkerCalls = 0;
+    int destroySelectorCalls = 0;
+    int destroyPoolCalls = 0;
+    int resetCanvasCalls = 0;
+    int documentClearFailures = 0;
+    bool resetCanvasSucceeds = true;
     int showOverlayCalls = 0;
     int warmSurfaceShowCalls = 0;
     int capturedImageShowCalls = 0;
@@ -235,15 +241,13 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
     int preparePreCaptureOverlayCalls = 0;
     int prepareOverlayBackingStoreCalls = 0;
     bool backingStoreSawResolvedLayout = false;
-    int hideOverlayCalls = 0;
     int hideOverlayImmediatelyCalls = 0;
-    int releaseSelectionPreviewCacheCalls = 0;
     int prewarmToolbarSurfaceCalls = 0;
     bool prewarmToolbarSawDispatchedCapture = false;
-    int resetForNewCaptureCalls = 0;
+    int releaseResourcesCalls = 0;
     int clearDocumentCalls = 0;
     int prewarmDisplayPoolCalls = 0;
-    bool prewarmDisplayPoolSawRuntimeReset = false;
+    bool prewarmAfterRelease = false;
     bool selectorIsReady = false;
     bool selectorRefreshActive = false;
     bool acceptSelectorHitTest = false;
@@ -602,8 +606,8 @@ void idlePrewarmDoesNotInitializeSelector() {
             "idle prewarm must not create or prepare the color picker");
     require(runtime.prepareAsyncCalls == 1 && runtime.prewarmDisplayPoolCalls == 1,
             "idle kernel preparation must be idempotent once resources are prepared");
-    require(runtime.prewarmDisplayPoolSawRuntimeReset,
-            "idle preparation must prewarm overlay surfaces after runtime cleanup");
+    require(runtime.releaseResourcesCalls == 0 && runtime.clearDocumentCalls == 1,
+            "cold prewarm initializes the document without retiring a nonexistent session");
     require(state.sessionState == ScreenshotSessionState::IdlePrepared,
             "idle prewarm must leave the workflow prepared");
     require(runtime.startWorkflowRefreshCalls == 0 && !runtime.selectorRefreshActive,
@@ -639,26 +643,23 @@ void endingScreenshotReprewarmsOverlaySurfaces() {
         selection,
         intelligentSelection,
         {},
-        [&captureTerminatedCalls]() { ++captureTerminatedCalls; },
+        [&captureTerminatedCalls](ScreenshotCaptureEndReason) { ++captureTerminatedCalls; },
     });
 
+    workflow.cancelCapture();
     workflow.cancelCapture();
 
     require(runtime.clearDocumentCalls == 1,
             "canceling a capture must clear the reusable canvas document");
-    require(runtime.clearOverlayCanvasCalls == 1,
-            "clearing the canceled document must refresh reused overlay canvases");
-    require(runtime.hideOverlayCalls == 1 && runtime.clearDisplayCalls == 1,
-            "canceling a capture must still release its visible display session");
+    require(runtime.hideOverlayImmediatelyCalls == 1 && runtime.releaseResourcesCalls == 1,
+            "canceling a capture must hide and release the display session once");
     require(runtime.releaseSelectorCacheCalls == 1,
             "canceling a capture must immediately release the selector cache");
-    require(runtime.releaseSelectionPreviewCacheCalls == 1,
-            "canceling a capture must release its shadow and checkerboard preview cache");
     require(runtime.cancelActiveCaptureCalls == 1,
             "canceling a capture must signal the native cancellation token");
     require(runtime.prepareAsyncCalls == 0,
             "ending a screenshot must not prepare the native capture worker again");
-    require(runtime.prewarmDisplayPoolCalls == 1 && runtime.prewarmDisplayPoolSawRuntimeReset,
+    require(runtime.prewarmDisplayPoolCalls == 1 && runtime.prewarmAfterRelease,
             "ending a screenshot must re-prewarm overlay surfaces after runtime cleanup");
     require(captureTerminatedCalls == 1,
             "canceling a capture must stop active capture-scoped features before cleanup");
@@ -687,7 +688,7 @@ void cancelConcealsOverlayBeforeClearingVisibleFrame() {
         selection,
         intelligentSelection,
         {},
-        [&]() {
+        [&](ScreenshotCaptureEndReason) {
             require(runtime.hideOverlayImmediatelyCalls == 1,
                     "cancel must conceal overlays before capture termination callbacks run");
         },
@@ -723,37 +724,324 @@ void exportCancellationDefersExpensiveCleanup() {
         selection,
         intelligentSelection,
         {},
-        [&captureTerminatedCalls]() { ++captureTerminatedCalls; },
+        [&captureTerminatedCalls](ScreenshotCaptureEndReason) { ++captureTerminatedCalls; },
     });
 
-    workflow.cancelCaptureForExport();
+    workflow.finishCaptureForExport(ScreenshotCaptureFocusDisposition::KeepCurrent, 1);
+    workflow.cancelCapture();
     require(runtime.releaseColorPickerCalls == 1 && !runtime.colorPickerAlive,
             "export must release the picker before deferred cleanup");
     require(runtime.cancelActiveCaptureCalls == 1 && captureTerminatedCalls == 1,
             "export cancellation must stop the active capture before presenting the pin");
-    require(runtime.hideOverlayImmediatelyCalls == 1 && runtime.hideOverlayCalls == 0,
+    require(runtime.hideOverlayImmediatelyCalls == 1 && runtime.clearDocumentCalls == 0,
             "export cancellation must use the immediate overlay hide path");
-    require(runtime.resetForNewCaptureCalls == 0,
+    require(runtime.releaseResourcesCalls == 0,
             "export cancellation must defer the expensive capture reset");
     require(runtime.prewarmDisplayPoolCalls == 0,
             "export cancellation must defer overlay surface prewarming with cleanup");
-    require(runtime.releaseSelectionPreviewCacheCalls == 0,
-            "export cancellation must preserve preview assets until deferred cleanup");
-    require(state.sessionState == ScreenshotSessionState::IdlePrepared && !state.captureInProgress,
-            "export cancellation must leave the workflow ready for presentation");
+    require(state.idle() && state.sessionState == ScreenshotSessionState::IdlePendingExport &&
+                !state.captureInProgress,
+            "a detached export must admit a new capture without claiming a clean document");
 
-    workflow.completeDeferredExportCleanup();
-    require(runtime.resetForNewCaptureCalls == 1,
-            "deferred export cleanup must perform the capture reset later");
-    require(runtime.prewarmDisplayPoolCalls == 1 && runtime.prewarmDisplayPoolSawRuntimeReset,
+    workflow.completeDeferredExportCleanup(1);
+    require(runtime.releaseResourcesCalls == 1 && runtime.clearDocumentCalls == 1,
+            "deferred export cleanup must reset the document and overlays once");
+    require(runtime.prewarmDisplayPoolCalls == 1 && runtime.prewarmAfterRelease,
             "deferred export cleanup must re-prewarm overlay surfaces after runtime cleanup");
-    require(runtime.releaseSelectionPreviewCacheCalls == 1,
-            "deferred export cleanup must release shadow and checkerboard preview assets");
-    workflow.completeDeferredExportCleanup();
-    require(runtime.resetForNewCaptureCalls == 1 && runtime.prewarmDisplayPoolCalls == 1,
+    workflow.completeDeferredExportCleanup(1);
+    require(runtime.releaseResourcesCalls == 1 && runtime.prewarmDisplayPoolCalls == 1,
             "deferred export cleanup must be idempotent");
-    require(runtime.releaseSelectionPreviewCacheCalls == 1,
-            "deferred export cleanup must release preview assets only once");
+}
+
+void reentrantCancellationCannotRetireOrReplaceTheSameSessionTwice() {
+    ScreenshotCaptureState state;
+    state.sessionState = ScreenshotSessionState::Editing;
+    state.sessionId = 7;
+    ScreenshotDisplaySession displays;
+    ScreenshotGeometryMapper geometry;
+    ScreenshotInteractionState interaction;
+    interaction.beginCapture();
+    ScreenshotSelectionModel selection;
+    ScreenshotIntelligentSelectionModel intelligent;
+    CaptureRuntime runtime;
+    int endings = 0;
+    int historyReleases = 0;
+    ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
+                                             interaction, selection, intelligent, {}};
+    ScreenshotCaptureWorkflow* current = nullptr;
+    context.captureEnding = [&](ScreenshotCaptureFocusDisposition) {
+        require(state.sessionState == ScreenshotSessionState::Releasing &&
+                    !state.captureInProgress && state.sessionId != 7,
+                "ending callbacks must observe a retired session");
+        ++endings;
+        current->cancelCapture();
+        current->startCapture();
+    };
+    context.captureTerminated = [&](ScreenshotCaptureEndReason reason) {
+        require(reason == ScreenshotCaptureEndReason::Cancel, "cancellation owns the session");
+        current->finishCaptureForExport(ScreenshotCaptureFocusDisposition::KeepCurrent, 82);
+    };
+    context.releaseCaptureHistory = [&] { ++historyReleases; };
+    ScreenshotCaptureWorkflow workflow(std::move(context));
+    current = &workflow;
+    workflow.cancelCapture();
+    workflow.completeDeferredExportCleanup(82);
+    require(endings == 1 && historyReleases == 1 && runtime.captureAllAsyncCalls == 0 &&
+                runtime.hideOverlayImmediatelyCalls == 1 && runtime.releaseResourcesCalls == 1 &&
+                runtime.cancelActiveCaptureCalls == 1 && runtime.prewarmDisplayPoolCalls == 1,
+            "nested terminal requests must not repeat cleanup or start a capture");
+}
+
+void exportCompletionDuringRetirementWaitsForConsumers() {
+    ScreenshotCaptureState state;
+    state.sessionState = ScreenshotSessionState::Editing;
+    ScreenshotDisplaySession displays;
+    ScreenshotGeometryMapper geometry;
+    ScreenshotInteractionState interaction;
+    interaction.beginCapture();
+    ScreenshotSelectionModel selection;
+    ScreenshotIntelligentSelectionModel intelligent;
+    CaptureRuntime runtime;
+    ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
+                                             interaction, selection, intelligent, {}};
+    ScreenshotCaptureWorkflow* current = nullptr;
+    context.captureEnding = [&](ScreenshotCaptureFocusDisposition) {
+        current->completeDeferredExportCleanup(41);
+    };
+    context.captureTerminated = [&](ScreenshotCaptureEndReason) {
+        current->completeDeferredExportCleanup(41);
+        require(runtime.clearDocumentCalls == 0 && runtime.releaseResourcesCalls == 0,
+                "nested completion must not clear a document still in use by consumers");
+    };
+    context.releaseCaptureHistory = [&] {
+        require(runtime.releaseResourcesCalls == 0, "detach history before releasing overlays");
+    };
+    ScreenshotCaptureWorkflow workflow(std::move(context));
+    current = &workflow;
+    workflow.finishCaptureForExport(ScreenshotCaptureFocusDisposition::KeepCurrent, 41);
+    require(state.sessionState == ScreenshotSessionState::IdlePrepared &&
+                runtime.clearDocumentCalls == 1 && runtime.releaseResourcesCalls == 1 &&
+                runtime.prewarmDisplayPoolCalls == 1,
+            "the outer retirement must honor an export completed by a nested event loop");
+    workflow.completeDeferredExportCleanup(41);
+    require(runtime.releaseResourcesCalls == 1, "late duplicate completion is harmless");
+}
+
+void deferredCleanupBelongsToItsExport() {
+    for (const bool olderFirst : {true, false}) {
+        ScreenshotCaptureState state;
+        state.sessionState = ScreenshotSessionState::Editing;
+        ScreenshotDisplaySession displays;
+        ScreenshotGeometryMapper geometry;
+        ScreenshotInteractionState interaction;
+        interaction.beginCapture();
+        ScreenshotSelectionModel selection;
+        ScreenshotIntelligentSelectionModel intelligent;
+        CaptureRuntime runtime;
+        auto workflow =
+            makeWorkflow(state, displays, geometry, interaction, selection, intelligent, runtime);
+        workflow.finishCaptureForExport(ScreenshotCaptureFocusDisposition::KeepCurrent, 19);
+        workflow.startCapture();
+        require(runtime.releaseResourcesCalls == 1 && runtime.clearDocumentCalls == 1 &&
+                    runtime.prewarmDisplayPoolCalls == 0 && state.captureInProgress,
+                "a new capture must drain the prior export without preparing idle surfaces");
+        workflow.finishCaptureForExport(ScreenshotCaptureFocusDisposition::KeepCurrent, 25);
+        workflow.completeDeferredExportCleanup(olderFirst ? 19 : 25);
+        require(runtime.releaseResourcesCalls == (olderFirst ? 1 : 2) &&
+                    runtime.prewarmDisplayPoolCalls == (olderFirst ? 0 : 1),
+                "only the current export may release its deferred presentation");
+        workflow.completeDeferredExportCleanup(olderFirst ? 25 : 19);
+        workflow.completeDeferredExportCleanup(25);
+        require(runtime.releaseResourcesCalls == 2 && runtime.clearDocumentCalls == 2 &&
+                    runtime.prewarmDisplayPoolCalls == 1 && runtime.releaseSelectorCacheCalls == 2,
+                "each export must release its resources exactly once in either completion order");
+    }
+}
+
+void shutdownDestroysResourcesWithoutPreparingAnotherCapture() {
+    enum class Scenario { Cold, Warm, Active, Deferred };
+    for (const auto scenario :
+         {Scenario::Cold, Scenario::Warm, Scenario::Active, Scenario::Deferred}) {
+        ScreenshotCaptureState state;
+        ScreenshotDisplaySession displays;
+        ScreenshotGeometryMapper geometry;
+        ScreenshotInteractionState interaction;
+        ScreenshotSelectionModel selection;
+        ScreenshotIntelligentSelectionModel intelligent;
+        CaptureRuntime runtime;
+        auto workflow =
+            makeWorkflow(state, displays, geometry, interaction, selection, intelligent, runtime);
+        if (scenario == Scenario::Warm)
+            workflow.prewarmResources();
+        const bool started = scenario == Scenario::Active || scenario == Scenario::Deferred;
+        if (started) {
+            workflow.startCapture();
+            if (scenario == Scenario::Deferred)
+                workflow.finishCaptureForExport(ScreenshotCaptureFocusDisposition::KeepCurrent, 2);
+            else
+                workflow.handleDisplayRecovery();
+        }
+        const int prewarms = runtime.prewarmDisplayPoolCalls;
+        const int clears = runtime.clearDocumentCalls;
+        workflow.shutdown();
+        workflow.shutdown();
+        workflow.cancelCapture();
+        workflow.completeDeferredExportCleanup(2);
+        workflow.startCapture();
+        workflow.prewarmResources();
+        require(runtime.destroyPoolCalls == 1 && runtime.shutdownWorkerCalls == 1 &&
+                    runtime.destroySelectorCalls == 1 && runtime.releaseResourcesCalls == 0 &&
+                    runtime.prewarmDisplayPoolCalls == prewarms &&
+                    runtime.clearDocumentCalls == clears && runtime.refreshLayoutCalls == 0 &&
+                    !state.captureInProgress,
+                "shutdown must only destroy owned resources, even with a pending export");
+        require(runtime.cancelActiveCaptureCalls == (started ? 1 : 0) &&
+                    runtime.releaseColorPickerCalls == (started ? 1 : 0) &&
+                    runtime.hideOverlayImmediatelyCalls == (started ? 1 : 0),
+                "shutdown must terminate active captures once and skip idle termination");
+    }
+}
+
+void shutdownDuringResourceTransitionsIsTerminal() {
+    enum class During { Cancellation, Restart, Export, Drain, Release, Prewarm };
+    for (const auto during : {During::Cancellation, During::Restart, During::Export, During::Drain,
+                              During::Release, During::Prewarm}) {
+        ScreenshotCaptureState state;
+        ScreenshotDisplaySession displays;
+        ScreenshotGeometryMapper geometry;
+        ScreenshotInteractionState interaction;
+        ScreenshotSelectionModel selection;
+        ScreenshotIntelligentSelectionModel intelligent;
+        CaptureRuntime runtime;
+        int ended = 0;
+        ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
+                                                 interaction, selection, intelligent, {}};
+        ScreenshotCaptureWorkflow* current = nullptr;
+        const auto shutdown = [&] {
+            current->shutdown();
+            current->shutdown();
+            current->startCapture();
+            require(runtime.destroyPoolCalls == 0 && runtime.shutdownWorkerCalls == 0,
+                    "the runtime must outlive its own callback");
+        };
+        if (during == During::Prewarm)
+            runtime.onPrewarm = shutdown;
+        else if (during == During::Release || during == During::Drain)
+            runtime.onReleaseResources = shutdown;
+        else
+            context.captureTerminated = [&](ScreenshotCaptureEndReason) { shutdown(); };
+        context.captureEnded = [&] { ++ended; };
+        ScreenshotCaptureWorkflow workflow(std::move(context));
+        current = &workflow;
+        if (during == During::Prewarm) {
+            workflow.prewarmResources();
+        } else {
+            state.sessionState = ScreenshotSessionState::Editing;
+            interaction.beginCapture();
+            if (during == During::Restart)
+                workflow.startCapture();
+            else if (during == During::Export || during == During::Drain)
+                workflow.finishCaptureForExport(ScreenshotCaptureFocusDisposition::KeepCurrent, 42);
+            else
+                workflow.cancelCapture();
+            if (during == During::Drain)
+                workflow.startCapture();
+        }
+        workflow.completeDeferredExportCleanup(42);
+        workflow.startCapture();
+        workflow.prewarmResources();
+        workflow.handleDisplayRecovery();
+        workflow.shutdown();
+        require(state.sessionState == ScreenshotSessionState::Shutdown &&
+                    !state.captureInProgress && runtime.destroyPoolCalls == 1 &&
+                    runtime.shutdownWorkerCalls == 1 && runtime.destroySelectorCalls == 1 &&
+                    runtime.captureAllAsyncCalls == 0 && runtime.refreshLayoutCalls == 0 &&
+                    runtime.prewarmDisplayPoolCalls == (during == During::Prewarm ? 1 : 0) &&
+                    ended == (during == During::Drain ? 1 : 0),
+                "shutdown must win once without resuming work on the destroyed runtime");
+    }
+}
+
+void documentResetFallbackStillReleasesOverlaysOnce() {
+    for (const bool resetSucceeds : {true, false}) {
+        ScreenshotCaptureState state;
+        state.sessionState = ScreenshotSessionState::Editing;
+        ScreenshotDisplaySession displays;
+        ScreenshotGeometryMapper geometry;
+        ScreenshotInteractionState interaction;
+        ScreenshotSelectionModel selection;
+        ScreenshotIntelligentSelectionModel intelligent;
+        CaptureRuntime runtime;
+        runtime.documentClearFailures = 1;
+        runtime.resetCanvasSucceeds = resetSucceeds;
+        auto workflow =
+            makeWorkflow(state, displays, geometry, interaction, selection, intelligent, runtime);
+        workflow.cancelCapture();
+        require(runtime.clearDocumentCalls == (resetSucceeds ? 1 : 2) &&
+                    runtime.resetCanvasCalls == 1 && runtime.releaseResourcesCalls == 1 &&
+                    runtime.prewarmAfterRelease,
+                "document recovery must precede one overlay release and warmup");
+    }
+}
+
+void documentResetFailureBlocksReuseUntilRecovery() {
+    enum class Scenario { Prewarm, Cancel, PendingExport };
+    for (const auto scenario : {Scenario::Prewarm, Scenario::Cancel, Scenario::PendingExport}) {
+        ScreenshotCaptureState state;
+        ScreenshotDisplaySession displays;
+        ScreenshotGeometryMapper geometry;
+        ScreenshotInteractionState interaction;
+        ScreenshotSelectionModel selection;
+        ScreenshotIntelligentSelectionModel intelligent;
+        CaptureRuntime runtime;
+        runtime.documentClearFailures = 100;
+        runtime.resetCanvasSucceeds = false;
+        int failures = 0;
+        int ended = 0;
+        int terminations = 0;
+        ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
+                                                 interaction, selection, intelligent, {}};
+        context.captureFailed = [&](const QString&) { ++failures; };
+        context.captureTerminated = [&](ScreenshotCaptureEndReason) { ++terminations; };
+        context.captureEnded = [&] { ++ended; };
+        ScreenshotCaptureWorkflow workflow(std::move(context));
+        if (scenario == Scenario::Prewarm) {
+            workflow.prewarmResources();
+        } else {
+            state.sessionState = ScreenshotSessionState::Editing;
+            interaction.beginCapture();
+            if (scenario == Scenario::PendingExport)
+                workflow.finishCaptureForExport(ScreenshotCaptureFocusDisposition::KeepCurrent, 18);
+            else
+                workflow.cancelCapture();
+        }
+        const int expectedReleases = scenario == Scenario::Prewarm ? 0 : 1;
+        if (scenario != Scenario::PendingExport) {
+            require(state.sessionState == ScreenshotSessionState::IdleCold &&
+                        runtime.releaseResourcesCalls == expectedReleases &&
+                        runtime.clearDocumentCalls == 2 && runtime.prewarmDisplayPoolCalls == 0,
+                    "a failed reset must leave the canvas cold and release any previous overlays");
+        }
+        const int priorAttempts = runtime.resetCanvasCalls;
+        const int priorTerminations = terminations;
+        workflow.startCapture();
+        workflow.completeDeferredExportCleanup(18);
+        require(
+            state.sessionState == ScreenshotSessionState::IdleCold && !state.captureInProgress &&
+                interaction.inactive() && failures == 1 && terminations == priorTerminations + 1 &&
+                ended == terminations && runtime.resetCanvasCalls == priorAttempts + 1 &&
+                runtime.clearDocumentCalls == 2 * runtime.resetCanvasCalls &&
+                runtime.releaseResourcesCalls == expectedReleases &&
+                runtime.preparePreCaptureOverlayCalls == 0 && runtime.captureAllAsyncCalls == 0 &&
+                runtime.createColorPickerCalls == 0 && runtime.prewarmDisplayPoolCalls == 0,
+            "a failed cold start cannot expose the previous document");
+        const int previousAttempts = runtime.clearDocumentCalls;
+        runtime.documentClearFailures = 0;
+        workflow.startCapture();
+        require(runtime.clearDocumentCalls == previousAttempts + 1 && state.captureInProgress &&
+                    runtime.captureAllAsyncCalls == 1,
+                "a later capture can start after a successful document reset");
+    }
 }
 
 void captureCompletionReleasesHistoryBeforeExportsFinish() {
@@ -797,12 +1085,11 @@ void captureCompletionReleasesHistoryBeforeExportsFinish() {
         };
         ScreenshotCaptureWorkflow workflow(std::move(context));
         if (deferred) {
-            workflow.cancelCaptureForExport();
+            workflow.finishCaptureForExport(ScreenshotCaptureFocusDisposition::KeepCurrent, 1);
         } else {
             workflow.cancelCapture();
         }
-        require(state.sessionState == ScreenshotSessionState::IdlePrepared,
-                "capture must become idle without waiting for a save or pin result");
+        require(state.idle(), "capture must become idle without waiting for a save or pin result");
         require(liveHistoryReleases == 1 && historyCleanupCalls == 1,
                 "the live history backup must be released before export success or failure");
         require(exportReleases == 0 && !pendingExport.isNull(),
@@ -810,8 +1097,8 @@ void captureCompletionReleasesHistoryBeforeExportsFinish() {
 
         // A delayed export/maintenance pass must not clear a later capture's navigation.
         liveHistory = trackedImage(nextHistoryReleases);
-        workflow.completeDeferredExportCleanup();
-        workflow.completeDeferredExportCleanup();
+        workflow.completeDeferredExportCleanup(1);
+        workflow.completeDeferredExportCleanup(1);
         require(historyCleanupCalls == 1 && nextHistoryReleases == 0,
                 "deferred export cleanup must not reset a newer live history endpoint");
     }
@@ -869,8 +1156,34 @@ void synchronousCaptureFailureDoesNotRestartSelectorRefresh() {
             "synchronous capture failure must not restart selector refresh after cleanup");
     require(runtime.prepareAsyncCalls == 0,
             "synchronous failure cleanup must not prepare the native capture worker again");
-    require(runtime.prewarmDisplayPoolCalls == 1 && runtime.prewarmDisplayPoolSawRuntimeReset,
+    require(runtime.prewarmDisplayPoolCalls == 1 && runtime.prewarmAfterRelease,
             "synchronous failure cleanup must restore the prepared overlay surface state");
+}
+
+void failureCallbackCanReplaceCapture() {
+    ScreenshotCaptureState state;
+    ScreenshotDisplaySession displays;
+    ScreenshotGeometryMapper geometry;
+    ScreenshotInteractionState interaction;
+    ScreenshotSelectionModel selection;
+    ScreenshotIntelligentSelectionModel intelligent;
+    CaptureRuntime runtime;
+    ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
+                                             interaction, selection, intelligent, {}};
+    ScreenshotCaptureWorkflow* current = nullptr;
+    context.captureFailed = [&](const QString&) {
+        runtime.failCaptureSynchronously = false;
+        current->startCapture();
+    };
+    ScreenshotCaptureWorkflow workflow(std::move(context));
+    current = &workflow;
+    runtime.failCaptureSynchronously = true;
+    workflow.startCapture();
+    require(runtime.captureAllAsyncCalls == 2 && runtime.cancelActiveCaptureCalls == 1 &&
+                runtime.releaseResourcesCalls == 1 && state.captureInProgress &&
+                runtime.lastCaptureRequest.requestId == state.sessionId,
+            "a failed acquisition must not cancel its replacement from the failure handler");
+    workflow.cancelCapture();
 }
 
 void restartingCaptureReleasesPreviousSelectorCache() {
@@ -895,15 +1208,15 @@ void restartingCaptureReleasesPreviousSelectorCache() {
         selection,
         intelligentSelection,
         {},
-        [&captureTerminatedCalls]() { ++captureTerminatedCalls; },
+        [&captureTerminatedCalls](ScreenshotCaptureEndReason) { ++captureTerminatedCalls; },
     });
 
     workflow.startCapture();
 
     require(runtime.releaseSelectorCacheCalls == 1,
             "starting a new capture must release the previous selector cache");
-    require(runtime.releaseSelectionPreviewCacheCalls == 1,
-            "starting a new capture must release the previous preview assets");
+    require(runtime.releaseResourcesCalls == 1 && runtime.prewarmDisplayPoolCalls == 0,
+            "restart must release previous displays without an intermediate idle prewarm");
     require(runtime.startWorkflowRefreshCalls == 1,
             "the restarted capture must initialize a fresh selector snapshot");
     require(captureTerminatedCalls == 1,
@@ -941,20 +1254,17 @@ void captureEndResetsPresentationBeforeDeferredCleanup() {
             require(runtime.releaseColorPickerCalls == resets - 1,
                     "presentation snapshots must be retired before session resource cleanup");
         };
-        context.captureTerminated = [&]() {
+        context.captureTerminated = [&](ScreenshotCaptureEndReason) {
             require(interactionStops > 0 && runtime.hideOverlayImmediatelyCalls == interactionStops,
                     "every terminal path must close popups before retiring capture features");
         };
         ScreenshotCaptureWorkflow workflow(std::move(context));
         switch (ending) {
         case Ending::Cancel:
-            workflow.prepareToEndCapture(ScreenshotCaptureFocusDisposition::RestorePrevious);
-            workflow.prepareToEndCapture(ScreenshotCaptureFocusDisposition::RestorePrevious);
             workflow.cancelCapture();
             break;
         case Ending::Export:
-            workflow.prepareToEndCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
-            workflow.cancelCaptureForExport();
+            workflow.finishCaptureForExport(ScreenshotCaptureFocusDisposition::KeepCurrent, 1);
             break;
         case Ending::Restart:
             workflow.startCapture();
@@ -963,9 +1273,9 @@ void captureEndResetsPresentationBeforeDeferredCleanup() {
         require(resets == 1 && interactionStops == 1 && runtime.hideOverlayImmediatelyCalls == 1,
                 "cancel, export and active restart must each retire presentation once");
         if (ending == Ending::Export) {
-            require(runtime.resetForNewCaptureCalls == 0,
+            require(runtime.releaseResourcesCalls == 0,
                     "export presentation retirement must not force deferred native cleanup");
-            workflow.completeDeferredExportCleanup();
+            workflow.completeDeferredExportCleanup(1);
             require(resets == 1,
                     "completing deferred exports must not retire the same presentation twice");
         }
@@ -997,7 +1307,6 @@ void capturePresentedRunsAfterCapturedOverlayIsShown() {
         selection,
         intelligentSelection,
         ScreenshotCapturePresentationCallbacks{
-            {},
             {},
             {},
             [&capturePresentedCalls, &showCallsObservedByCallback, &runtime]() {
@@ -1217,7 +1526,6 @@ void overlayCaptureDoesNotShowWarmSurfaceAfterCaptureDispatch() {
         selection,
         intelligentSelection,
         ScreenshotCapturePresentationCallbacks{
-            {},
             {},
             {},
             [&capturePresentedCalls]() { ++capturePresentedCalls; },
@@ -1984,7 +2292,7 @@ void normalCaptureRestoresToolbarAfterSuppressedCapture() {
             require(workflow.suppressCaptureToolbar(),
                     "explicit suppression must hide the toolbar for either input mode");
             if (exportCleanup) {
-                workflow.cancelCaptureForExport();
+                workflow.finishCaptureForExport(ScreenshotCaptureFocusDisposition::KeepCurrent, 1);
             } else {
                 workflow.cancelCapture();
             }
@@ -2132,7 +2440,7 @@ void externalDragDisplayChangesInvalidatePendingCapture() {
     int terminated = 0;
     ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
                                              interaction, selection, intelligent, {}};
-    context.captureTerminated = [&]() { ++terminated; };
+    context.captureTerminated = [&](ScreenshotCaptureEndReason) { ++terminated; };
     ScreenshotCaptureWorkflow workflow(context);
     workflow.startCapture(ScreenshotCaptureWorkflow::StartMode::ExternalDrag);
     const quint64 pending = state.sessionId;
@@ -2758,7 +3066,6 @@ void focusLifecycleBracketsPresentation() {
         int starts = 0;
         int endings = 0;
         int ended = 0;
-        bool toolbarHidden = false;
         ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
                                                  interaction, selection, intelligent, {}};
         context.captureStarting = [&](bool visible) {
@@ -2768,18 +3075,17 @@ void focusLifecycleBracketsPresentation() {
             ++starts;
         };
         context.captureEnding = [&](Focus focus) {
-            require(focus == disposition && runtime.hideOverlayCalls == 0 &&
+            require(focus == disposition && runtime.releaseResourcesCalls == 0 &&
                         runtime.hideOverlayImmediatelyCalls == 0,
                     "foreground ownership must be checked before hiding any presentation");
             ++endings;
         };
-        context.captureTerminated = [&] {
+        context.captureTerminated = [&](ScreenshotCaptureEndReason) {
             require(endings == 1 && ended == 0,
                     "existing termination hook must precede final focus restoration");
         };
-        context.presentation.hideToolbar = [&] { toolbarHidden = true; };
         context.captureEnded = [&] {
-            require(toolbarHidden && runtime.hideOverlayCalls > 0 &&
+            require(runtime.releaseResourcesCalls == 1 &&
                         state.sessionState == ScreenshotSessionState::IdlePrepared,
                     "focus restoration must follow toolbar and overlay teardown");
             ++ended;
@@ -2798,6 +3104,13 @@ void focusLifecycleBracketsPresentation() {
 
 int main() {
     focusLifecycleBracketsPresentation();
+    reentrantCancellationCannotRetireOrReplaceTheSameSessionTwice();
+    exportCompletionDuringRetirementWaitsForConsumers();
+    deferredCleanupBelongsToItsExport();
+    shutdownDestroysResourcesWithoutPreparingAnotherCapture();
+    shutdownDuringResourceTransitionsIsTerminal();
+    documentResetFallbackStillReleasesOverlaysOnce();
+    documentResetFailureBlocksReuseUntilRecovery();
     captureStartSoundDefaultsToDisabled();
     captureStartSoundFollowsSessionLifetime();
     suspendedCaptureDoesNotStartAndRestoresAfterFailedHandoff();
@@ -2830,6 +3143,7 @@ int main() {
     exportCancellationDefersExpensiveCleanup();
     captureOverlapsSelectorInitialization();
     synchronousCaptureFailureDoesNotRestartSelectorRefresh();
+    failureCallbackCanReplaceCapture();
     restartingCaptureReleasesPreviousSelectorCache();
     captureEndResetsPresentationBeforeDeferredCleanup();
     capturePresentedRunsAfterCapturedOverlayIsShown();

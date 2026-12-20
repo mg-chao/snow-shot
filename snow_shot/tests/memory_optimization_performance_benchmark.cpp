@@ -264,16 +264,14 @@ QJsonObject benchmark(QApplication& application) {
     {
         selection_presentation_test::Fixture fixture(QSize(1200, 800), false, true);
         const QRectF selection = fixture.baseSelection().translated(4, 3);
+        const auto display = fixture.displays.displayAt(0);
         qint64 previousNotifications = 0;
+        qint64 previousPaints = 0;
         Scenario screenshot;
         screenshot.perform = [&] {
             previousNotifications = fixture.stateNotifications;
-            // Reuse the widget pool and captured source, but advance the capture epoch so
-            // every next-use measurement performs a real semantic presentation.
-            ++fixture.captureState.sessionId;
-            fixture.displays.startup->sessionId = fixture.captureState.sessionId;
-            fixture.coordinator.applyDisplayModels(fixture.displays);
-            fixture.coordinator.setCanvasInteractionEnabled(fixture.displays, true);
+            previousPaints = fixture.paintObserver.canvasPaints;
+            fixture.prepareNextCapture(display);
             fixture.requestSelection(selection);
             fixture.flushFrame();
             fixture.coordinator.showOverlayWindows(fixture.displays,
@@ -285,15 +283,13 @@ QJsonObject benchmark(QApplication& application) {
                                 *fixture.overlay.screenshotRendererForTesting());
         };
         screenshot.validate = [&] {
-            return fixture.overlay.isVisible() && fixture.displayedSelection() == selection &&
+            return fixture.paintedCaptureSince(previousPaints) &&
+                   fixture.displayedSelection() == selection &&
                    fixture.stateNotifications > previousNotifications;
         };
         screenshot.cleanup = [&] {
             fixture.coordinator.hideOverlayWindowsImmediately(fixture.displays);
-            fixture.coordinator.hideOverlayWindows(fixture.displays);
-            fixture.coordinator.hideToolbar();
-            if (auto* toolbar = fixture.coordinator.selectionToolbar())
-                toolbar->hide();
+            fixture.coordinator.releaseCaptureResources(fixture.displays);
         };
         screenshot.cleanup();
         drainEvents();

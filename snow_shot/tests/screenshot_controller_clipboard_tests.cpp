@@ -499,8 +499,9 @@ void captureActionsChooseToolBeforeFirstPresentation(const QString& directory) {
     });
     require(drawingSettings.setRememberLastUsedTool(true), "enable remembered drawing tools");
     using Action = ScreenshotController::CaptureAction;
-    for (const auto action : {Action::None, Action::RecognizeText, Action::RecognizeTextAndCopy,
-                              Action::RecognizeTextTranslation}) {
+    // Direct OCR copy closes the capture without presenting an editor.
+    for (const auto action :
+         {Action::None, Action::RecognizeText, Action::RecognizeTextTranslation}) {
         require(toolbarSettings.setLastDrawingTool(QStringLiteral("shape")),
                 "seed a competing remembered tool for every capture action");
         ScreenshotOcrRecognitionService recognition(isolatedRecognitionOptions(directory));
@@ -4169,7 +4170,12 @@ void capturePinKeepsEditableAnnotations() {
                     settings.setExportTasks(ExportTrigger::ScreenshotCopy,
                                             save ? ExportTask::AutoSave : ExportTasks{}),
                 "configure editable pin and associated outputs");
-        QGuiApplication::clipboard()->setText(QStringLiteral("editable pin clipboard sentinel"));
+        // The offscreen Qt clipboard and native image publication are separate on Windows.
+        // Seed the same boundary we read so an earlier pin cannot satisfy the wait.
+        QImage sentinel(3, 2, QImage::Format_ARGB32);
+        sentinel.fill(Qt::magenta);
+        require(ScreenshotClipboardService::publishImage(QApplication::clipboard(), sentinel),
+                "seed the editable pin clipboard");
         auto policy = storage.captureHistory().policy();
         policy.mode = redoOnly ? snow_shot::storage::CaptureHistoryMode::Disabled
                                : snow_shot::storage::CaptureHistoryMode::Full;
@@ -4227,14 +4233,17 @@ void capturePinKeepsEditableAnnotations() {
             waitUntil([&] { return !QDir(directory.path()).entryList(QDir::Files).isEmpty(); },
                       "pin automatic save finishes");
         if (copy) {
-            waitUntil([&] { return !readScreenshotClipboardOutput().image.isNull(); },
-                      "pin clipboard task publishes");
+            waitUntil(
+                [&] {
+                    const auto image = readScreenshotClipboardOutput().image;
+                    return !image.isNull() && image.size() != sentinel.size();
+                },
+                "pin clipboard task publishes");
             const auto [copied, copyFile] = readScreenshotClipboardOutput();
-            require(samePixels(copied, composite) && (!copyFile.isEmpty() == save),
-                    "copy after pin uses the annotated composite and honors file copying");
+            require(samePixels(copied, composite), "copy after pin uses the annotated composite");
+            require(!copyFile.isEmpty() == save, "copy after pin honors file copying");
         } else {
-            require(QGuiApplication::clipboard()->text() ==
-                        QStringLiteral("editable pin clipboard sentinel"),
+            require(samePixels(readScreenshotClipboardOutput().image, sentinel),
                     "automatic saving without copy leaves the clipboard unchanged");
         }
         require(selectionSettings.layoutCompaction() == selection.layoutCompaction,

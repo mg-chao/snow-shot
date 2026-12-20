@@ -157,6 +157,9 @@ void ScreenshotToolbarWindow::initializePalette() {
     toolPalette->setMoveOptionsToolbarVisible(
         snow_shot::storage::ScreenshotUiSettings().showEditSelectionToolbar());
     resetForNewCapture();
+    // Pooled toolbars receive current settings alongside the canvases at capture start.
+    // A lazily constructed toolbar missed that refresh.
+    host->setCreationStyleDefaults(snow_shot::presentation::screenshotCanvasToolStyleDefaults());
     synchronizeCursorState();
 
     connect(toolPalette, &ScreenshotToolPalette::undoRequested, this,
@@ -474,8 +477,6 @@ void ScreenshotToolbarWindow::resetForNewCapture() {
         setStyleToolbarAboveMain(false);
         host->setStyleToolbarVisible(false);
         host->resetStyleState();
-        host->setCreationStyleDefaults(
-            snow_shot::presentation::screenshotCanvasToolStyleDefaults());
         host->setScrollingScreenshotMode(false);
         host->setActiveTool(ScreenshotToolPalette::Tool::Move);
     }

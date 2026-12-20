@@ -5,7 +5,6 @@
 
 #include <memory>
 
-class ScreenshotColorPickerController;
 class ScreenshotOverlayCoordinator;
 class ScreenshotSelectorCoordinator;
 class ScreenshotSelectorWorkflow;
@@ -15,7 +14,6 @@ struct ScreenshotCaptureRuntimeAdapterContext {
     ScreenshotSelectorCoordinator& selectorCoordinator;
     ScreenshotSelectorWorkflow& selectorWorkflow;
     ScreenshotOverlayCoordinator& overlayCoordinator;
-    ScreenshotColorPickerController& colorPickerController;
     SnowCanvasRuntime& canvasRuntime;
 };
 
@@ -29,7 +27,7 @@ class ScreenshotCaptureRuntimeAdapter final : public ScreenshotCaptureRuntimePor
     void setEventSink(ScreenshotCaptureWorkerEventSink* sink) override;
     [[nodiscard]] bool captureWorkerCreated() const override;
     void ensureCaptureWorker() override;
-    void prepareAsync(quint64 requestId) override;
+    void prepareAsync() override;
     void refreshLayoutAsync(quint64 requestId) override;
     void captureAsync(const ScreenshotCaptureRequest& request) override;
     void cancelActiveCapture() override;
@@ -46,10 +44,8 @@ class ScreenshotCaptureRuntimeAdapter final : public ScreenshotCaptureRuntimePor
     [[nodiscard]] bool updateSelectorSelectionAt(const QPoint& physicalPoint) override;
 
     void prewarmDisplayPool(ScreenshotDisplaySession& displaySession, int displayCount) override;
-    void clearOverlayCanvases(const ScreenshotDisplaySession& displaySession) const override;
-    void clearDisplays(ScreenshotDisplaySession& displaySession) override;
+    void releaseCaptureResources(ScreenshotDisplaySession& displaySession) override;
     void destroyDisplayPool(ScreenshotDisplaySession& displaySession) override;
-    void resetForNewCapture(ScreenshotDisplaySession& displaySession) override;
     void prepareDisplayModels(ScreenshotDisplaySession& displaySession) override;
     void prepareOverlayBackingStores(const ScreenshotDisplaySession& displaySession) override;
     void applyDisplayModels(ScreenshotDisplaySession& displaySession) override;
@@ -58,8 +54,6 @@ class ScreenshotCaptureRuntimeAdapter final : public ScreenshotCaptureRuntimePor
     void showOverlayWindows(const ScreenshotDisplaySession& displaySession,
                             ScreenshotOverlayShowMode mode) override;
     void hideOverlayWindowsImmediately(const ScreenshotDisplaySession& displaySession) override;
-    void hideOverlayWindows(const ScreenshotDisplaySession& displaySession) override;
-    void releaseSelectionPreviewCache() override;
     void prewarmToolbarSurface(const ScreenshotDisplaySession& displaySession) override;
 
     [[nodiscard]] bool clearDocumentPreservingViewports() override;
@@ -67,7 +61,6 @@ class ScreenshotCaptureRuntimeAdapter final : public ScreenshotCaptureRuntimePor
     void createColorPicker(const QPoint& initialCursorGlobalPosition) override;
     void prepareColorPickerSurface(const ScreenshotDisplaySession& displaySession) override;
     void releaseColorPicker() override;
-    void resetColorPicker() override;
 
   private:
     void ensureCaptureCoordinator();

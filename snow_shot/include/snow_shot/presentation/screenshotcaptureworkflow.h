@@ -21,8 +21,9 @@ class ScreenshotSelectionModel;
 
 enum class ScreenshotCaptureFocusDisposition { RestorePrevious, KeepCurrent };
 
+enum class ScreenshotCaptureEndReason { Cancel, Export, Restart, Shutdown };
+
 struct ScreenshotCapturePresentationCallbacks {
-    std::function<void()> hideToolbar;
     std::function<void()> updateOverlayState;
     std::function<void()> updateColorPicker;
     // Session readiness after captured pixels + initial selection join and visible reveal
@@ -43,7 +44,7 @@ struct ScreenshotCaptureWorkflowContext {
     ScreenshotSelectionModel& selection;
     ScreenshotIntelligentSelectionModel& intelligentSelection;
     ScreenshotCapturePresentationCallbacks presentation;
-    std::function<void()> captureTerminated = []() {};
+    std::function<void(ScreenshotCaptureEndReason)> captureTerminated;
     std::function<snow_shot::SmartSelectionMode()> smartSelectionMode = []() {
         return snow_shot::SmartSelectionMode::WindowSubElement;
     };
@@ -88,30 +89,31 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
     // Explicit editing commands may replace a quick action's hidden toolbar policy.
     // Silent capture sessions retain their presentation policy.
     void enableCaptureToolbar();
-    // Conceal the session before controller-side cleanup when it changes visible state.
-    void prepareToEndCapture(ScreenshotCaptureFocusDisposition focus);
     void cancelCapture(ScreenshotCaptureFocusDisposition focus =
                            ScreenshotCaptureFocusDisposition::RestorePrevious);
-    void cancelCaptureForExport();
-    void completeDeferredExportCleanup();
+    void finishCaptureForExport(ScreenshotCaptureFocusDisposition focus,
+                                std::optional<quint64> deferredGeneration = std::nullopt);
+    void completeDeferredExportCleanup(quint64 generation);
+    void shutdown();
     void handleInitialSmartSelectionResolved(quint64 sessionId);
 
     void destroyDisplayPool();
-    void destroyUiSelectorService();
     void shutdownCaptureWorker();
     void handleDisplayConfigurationChanged();
     void handleDisplayRecovery();
 
   private:
-    void prepareToEndCapture(std::optional<ScreenshotCaptureFocusDisposition> focus);
     void failCaptureForDisplayChange();
     void failCapture(const QString& message);
-    void endActiveCapture();
+    void endCapture(ScreenshotCaptureEndReason reason, ScreenshotCaptureFocusDisposition focus,
+                    std::optional<quint64> deferredGeneration = std::nullopt);
     void clearCapturePresentationReadiness();
     void resetCaptureModels();
-    void clearDisplays();
-    void finishCaptureSession(bool deferExportCleanup = false);
-    void cleanupActiveSessionForRestart();
+    enum class NextUse { Idle, Capture };
+    void initializeResources(NextUse next);
+    void releaseCaptureResources(NextUse next);
+    void finishResourceTransition(bool canvasReady, NextUse next);
+    void destroyRuntime();
     void beginCapturePreparation(quint64 sessionId, std::function<void()> beforeAcquisition);
     [[nodiscard]] bool beginCapturePresentation(quint64 sessionId);
     void prepareOverlayPresentation(quint64 sessionId);
@@ -121,13 +123,11 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
     void showCapturePresentationWhenReady(quint64 sessionId);
     void enterOverlaySelectionModeAtCursor();
     void handleLayoutReady(const ScreenshotCaptureLayout& layout) override;
-    void handleCapturePrepared(quint64 requestId, bool ok) override;
     void handleCaptureFinished(const ScreenshotCaptureResult& result) override;
     void handleLayoutRefreshed(quint64 requestId, bool ok) override;
     void prewarmOverlayPool();
-    void initializeIdleResources(quint64 requestId);
     void scheduleLayoutRefresh();
-    void resetCanvasRuntimeState();
+    [[nodiscard]] bool resetCanvasRuntimeState();
     [[nodiscard]] bool capturePresentationPrepared(quint64 sessionId) const;
 
     std::shared_ptr<ScreenshotStartupContext> m_startup;
@@ -138,10 +138,7 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
     quint64 m_initialSmartSelectionPendingSessionId = 0;
     quint64 m_initialSmartSelectionResolvedSessionId = 0;
     quint64 m_visiblePresentationSessionId = 0;
-    bool m_captureModelsClean = false;
-    bool m_canvasRuntimeClean = false;
-    bool m_captureEndPrepared = false;
-    bool m_deferredExportCleanup = false;
+    std::optional<quint64> m_deferredExportGeneration;
     bool m_recaptureInProgress = false;
     bool m_captureSuspended = false;
     quint64 m_recaptureRequestId = 0;
