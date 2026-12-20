@@ -25,6 +25,7 @@
 
 namespace {
 using namespace snow_shot::capture_detail;
+namespace perf = scrolling_perf;
 
 void require(bool condition, const char* message) {
     if (!condition)
@@ -36,12 +37,14 @@ void require(bool condition, const char* message) {
 struct Input {
     std::mutex mutex;
     std::condition_variable wake;
-    QImage next;
+    ScrollingSourceFrame next;
     bool stopped = false;
 
     void publish(const QImage& frame) {
         const std::lock_guard lock(mutex);
-        next = frame;
+        next.image = frame;
+        next.trace = std::make_shared<perf::FrameRecord>();
+        next.trace->capturedAt = next.trace->publishedAt = perf::now();
         wake.notify_one();
     }
 };
@@ -53,12 +56,12 @@ class Source final : public ScrollingFrameSource {
     ScrollingSourceEvent receive(int timeoutMilliseconds) override {
         std::unique_lock lock(m_input->mutex);
         m_input->wake.wait_for(lock, std::chrono::milliseconds(timeoutMilliseconds),
-                               [&] { return m_input->stopped || !m_input->next.isNull(); });
-        if (m_input->next.isNull())
+                               [&] { return m_input->stopped || !m_input->next.image.isNull(); });
+        if (m_input->next.image.isNull())
             return {};
         ScrollingSourceEvent event;
         event.kind = ScrollingSourceEvent::Kind::Frame;
-        event.frame.image = std::move(m_input->next);
+        event.frame = std::move(m_input->next);
         return event;
     }
     void setTargetFps(int) override {}
@@ -75,14 +78,17 @@ class Source final : public ScrollingFrameSource {
     std::shared_ptr<Input> m_input;
 };
 
-void compareRows(const QImage& actual, int first, const QImage& expected, int start, int count) {
+void compareRows(const QImage& actual, int first, const QImage& expected, int start, int count,
+                 int left = 0, int right = 0) {
     require(actual.width() == expected.width() && first >= 0 && start >= 0 && count >= 0 &&
+                left >= 0 && right >= 0 && qint64(left) + right < actual.width() &&
                 count <= actual.height() - first && count <= expected.height() - start,
             "Invalid image comparison range.");
-    const auto bytes = static_cast<std::size_t>(actual.width()) * 4;
+    const auto bytes = static_cast<std::size_t>(actual.width() - left - right) * 4;
+    const auto offset = static_cast<qsizetype>(left) * 4;
     for (int row = 0; row < count; ++row) {
-        if (std::memcmp(actual.constScanLine(first + row), expected.constScanLine(start + row),
-                        bytes) != 0)
+        if (std::memcmp(actual.constScanLine(first + row) + offset,
+                        expected.constScanLine(start + row) + offset, bytes) != 0)
             qFatal("Pixel mismatch at input row %d, stitched row %d.", first + row, start + row);
     }
 }
@@ -101,6 +107,8 @@ std::vector<Slice> loadSequence(const QDir& directory, const QImage& stitched) {
     const auto fixed = manifest.value(QStringLiteral("fixed")).toObject();
     const int top = fixed.value(QStringLiteral("top")).toInt(-1);
     const int bottom = fixed.value(QStringLiteral("bottom")).toInt(-1);
+    const int left = fixed.value(QStringLiteral("left")).toInt();
+    const int right = fixed.value(QStringLiteral("right")).toInt();
     const int content = manifest.value(QStringLiteral("content_slice_height")).toInt();
     const int viewport = manifest.value(QStringLiteral("output_height")).toInt();
     require(!files.isEmpty() && files.size() == slices.size() &&
@@ -128,7 +136,15 @@ std::vector<Slice> loadSequence(const QDir& directory, const QImage& stitched) {
                     qint64(top) + offset == slice.value(QStringLiteral("source_y")).toInteger(-1),
                 "Invalid frame displacement or uncovered rows.");
         compareRows(frame, 0, stitched, 0, top);
-        compareRows(frame, top, stitched, slice.value(QStringLiteral("source_y")).toInt(), content);
+        // Fixed sidebars stay at viewport coordinates, hiding the original page underneath.
+        // Validate them against the first input. The final export comparison still covers
+        // every pixel, including the sidebars.
+        compareRows(frame, top, stitched, slice.value(QStringLiteral("source_y")).toInt(), content,
+                    left, right);
+        if (i > 0 && left > 0)
+            compareRows(frame, top, result.front().frame, top, content, 0, frame.width() - left);
+        if (i > 0 && right > 0)
+            compareRows(frame, top, result.front().frame, top, content, frame.width() - right, 0);
         compareRows(frame, frame.height() - bottom, stitched, stitched.height() - bottom, bottom);
         result.push_back({std::move(frame), offset});
     }
@@ -161,6 +177,8 @@ QJsonObject replay(const std::vector<Slice>& slices, const QImage& expected,
     std::size_t index = 0;
     qint64 paintedAt = 0;
     qint64 exportedAt = 0;
+    std::vector<perf::FrameTrace> traces;
+    traces.reserve(slices.size());
     std::unique_ptr<ScreenshotScrollingPipeline> pipeline;
     pipeline = std::make_unique<ScreenshotScrollingPipeline>(
         [&](ScrollingPipelineFrame frame) {
@@ -169,11 +187,22 @@ QJsonObject replay(const std::vector<Slice>& slices, const QImage& expected,
                         frame.preview->viewportStart == slices.at(index).offset &&
                         frame.preview->sourceSize == QSize(expected.width(), height),
                     "Pipeline displacement differs from steps.json.");
-            thumbnail.applyPreview(*frame.preview, {0, height});
-            if (painted.size() != thumbnail.size())
-                painted = QImage(thumbnail.size(), QImage::Format_ARGB32_Premultiplied);
-            painted.fill(Qt::transparent);
-            thumbnail.render(&painted);
+#if defined(SNOW_SHOT_SCROLLING_PERF_DETAIL)
+            perf::TraceContext context(frame.trace);
+#endif
+            {
+                perf::Scope scope(frame.trace, perf::Stage::ThumbnailUpdate);
+                thumbnail.applyPreview(*frame.preview, {0, height});
+            }
+            {
+                perf::Scope scope(frame.trace, perf::Stage::ThumbnailPaint);
+                if (painted.size() != thumbnail.size())
+                    painted = QImage(thumbnail.size(), QImage::Format_ARGB32_Premultiplied);
+                painted.fill(Qt::transparent);
+                thumbnail.render(&painted);
+            }
+            frame.trace->record(perf::Stage::CaptureToPaint, perf::now() - frame.trace->capturedAt);
+            traces.push_back(std::move(frame.trace));
             if (++index < slices.size()) {
                 input->publish(slices[index].frame);
                 return;
@@ -211,7 +240,26 @@ QJsonObject replay(const std::vector<Slice>& slices, const QImage& expected,
     const auto hash = QCryptographicHash::hash(
         {reinterpret_cast<const char*>(preview.constBits()), preview.sizeInBytes()},
         QCryptographicHash::Sha256);
-    return {{QStringLiteral("paint_ns"), paintedAt - start},
+    QJsonObject stages;
+    QJsonArray pushes;
+    for (const auto& trace : traces) {
+        pushes.append(trace->elapsed[static_cast<std::size_t>(perf::Stage::Stitch)]);
+        for (std::size_t i = 0; i < trace->elapsed.size(); ++i) {
+            if (trace->available[i]) {
+                const auto name = QString::fromLatin1(perf::stageNames[i]);
+                stages[name] = stages[name].toInteger() + trace->elapsed[i];
+            }
+        }
+        for (std::size_t i = 0; i < trace->rustElapsed.size(); ++i) {
+            if (trace->rustCalls[i]) {
+                const auto name = QString::fromLatin1(perf::rustStageNames[i]);
+                stages[name] = stages[name].toInteger() + qint64(trace->rustElapsed[i]);
+            }
+        }
+    }
+    return {{QStringLiteral("stage_ns"), stages},
+            {QStringLiteral("push_ns"), pushes},
+            {QStringLiteral("paint_ns"), paintedAt - start},
             {QStringLiteral("export_ns"), exportedAt - start},
             {QStringLiteral("preview_sha256"), QString::fromLatin1(hash.toHex())}};
 }
