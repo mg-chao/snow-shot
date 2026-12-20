@@ -857,8 +857,8 @@ constexpr SchemaAllowedValues kSchemaAllowed54 = {kSchemaStrings123, std::size(k
 constexpr ConfigurationIntegerRange kSchemaRange19{0, 64, 1};
 constexpr ConfigurationIntegerRange kSelectionOffsetRange{-kScreenshotSelectionOffsetMax,
                                                           kScreenshotSelectionOffsetMax, 1};
-constexpr SchemaString kSchemaStrings124[] = {u"free", u"1:1", u"3:2", u"4:3",
-                                              u"16:9", u"2:3", u"3:4", u"9:16"};
+constexpr SchemaString kSchemaStrings124[] = {u"free",  u"1:1", u"3:2", u"4:3",  u"16:9",
+                                              u"16:10", u"2:3", u"3:4", u"9:16", u"10:16"};
 constexpr SchemaAllowedValues kSchemaAllowed55 = {kSchemaStrings124, std::size(kSchemaStrings124)};
 constexpr ConfigurationIntegerRange kSchemaRange20{128, 1000, 1};
 constexpr ConfigurationIntegerRange kSchemaRange21{1, 10, 1};

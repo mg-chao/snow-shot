@@ -531,6 +531,14 @@
     <context>
         <name>ScreenshotSelectionToolbarWidget</name>
         <message>
+            <source>10:16</source>
+            <translation>10:16</translation>
+        </message>
+        <message>
+            <source>16:10</source>
+            <translation>16:10</translation>
+        </message>
+        <message>
             <source>16:9</source>
             <translation>16:9</translation>
         </message>

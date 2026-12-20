@@ -14,9 +14,11 @@ enum class ScreenshotSelectionAspectRatioPreset {
     Landscape3x2,
     Landscape4x3,
     Landscape16x9,
+    Landscape16x10,
     Portrait2x3,
     Portrait3x4,
     Portrait9x16,
+    Portrait10x16,
 };
 
 [[nodiscard]] inline QString
@@ -30,12 +32,16 @@ screenshotSelectionAspectRatioPresetId(ScreenshotSelectionAspectRatioPreset pres
         return QStringLiteral("4:3");
     case ScreenshotSelectionAspectRatioPreset::Landscape16x9:
         return QStringLiteral("16:9");
+    case ScreenshotSelectionAspectRatioPreset::Landscape16x10:
+        return QStringLiteral("16:10");
     case ScreenshotSelectionAspectRatioPreset::Portrait2x3:
         return QStringLiteral("2:3");
     case ScreenshotSelectionAspectRatioPreset::Portrait3x4:
         return QStringLiteral("3:4");
     case ScreenshotSelectionAspectRatioPreset::Portrait9x16:
         return QStringLiteral("9:16");
+    case ScreenshotSelectionAspectRatioPreset::Portrait10x16:
+        return QStringLiteral("10:16");
     case ScreenshotSelectionAspectRatioPreset::Free:
     default:
         return QStringLiteral("free");
@@ -53,12 +59,16 @@ screenshotSelectionAspectRatioPresetFromId(const QString& id) {
         return Preset::Landscape4x3;
     if (id == QStringLiteral("16:9"))
         return Preset::Landscape16x9;
+    if (id == QStringLiteral("16:10"))
+        return Preset::Landscape16x10;
     if (id == QStringLiteral("2:3"))
         return Preset::Portrait2x3;
     if (id == QStringLiteral("3:4"))
         return Preset::Portrait3x4;
     if (id == QStringLiteral("9:16"))
         return Preset::Portrait9x16;
+    if (id == QStringLiteral("10:16"))
+        return Preset::Portrait10x16;
     return Preset::Free;
 }
 
@@ -74,12 +84,16 @@ screenshotSelectionAspectRatioHeightOverWidth(ScreenshotSelectionAspectRatioPres
         return 3.0 / 4.0;
     case ScreenshotSelectionAspectRatioPreset::Landscape16x9:
         return 9.0 / 16.0;
+    case ScreenshotSelectionAspectRatioPreset::Landscape16x10:
+        return 10.0 / 16.0;
     case ScreenshotSelectionAspectRatioPreset::Portrait2x3:
         return 3.0 / 2.0;
     case ScreenshotSelectionAspectRatioPreset::Portrait3x4:
         return 4.0 / 3.0;
     case ScreenshotSelectionAspectRatioPreset::Portrait9x16:
         return 16.0 / 9.0;
+    case ScreenshotSelectionAspectRatioPreset::Portrait10x16:
+        return 16.0 / 10.0;
     case ScreenshotSelectionAspectRatioPreset::Free:
     default:
         return 0.0;
@@ -103,9 +117,11 @@ screenshotSelectionClosestAspectRatioPreset(const QRectF& selection) {
         ScreenshotSelectionAspectRatioPreset::Landscape3x2,
         ScreenshotSelectionAspectRatioPreset::Landscape4x3,
         ScreenshotSelectionAspectRatioPreset::Landscape16x9,
+        ScreenshotSelectionAspectRatioPreset::Landscape16x10,
         ScreenshotSelectionAspectRatioPreset::Portrait2x3,
         ScreenshotSelectionAspectRatioPreset::Portrait3x4,
         ScreenshotSelectionAspectRatioPreset::Portrait9x16,
+        ScreenshotSelectionAspectRatioPreset::Portrait10x16,
     };
     auto closest = ScreenshotSelectionAspectRatioPreset::Free;
     qreal distance = std::numeric_limits<qreal>::infinity();

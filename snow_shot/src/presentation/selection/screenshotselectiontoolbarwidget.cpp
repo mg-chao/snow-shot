@@ -62,9 +62,11 @@ constexpr std::array kAspectRatioPresets = {
     ScreenshotSelectionAspectRatioPreset::Landscape3x2,
     ScreenshotSelectionAspectRatioPreset::Landscape4x3,
     ScreenshotSelectionAspectRatioPreset::Landscape16x9,
+    ScreenshotSelectionAspectRatioPreset::Landscape16x10,
     ScreenshotSelectionAspectRatioPreset::Portrait2x3,
     ScreenshotSelectionAspectRatioPreset::Portrait3x4,
     ScreenshotSelectionAspectRatioPreset::Portrait9x16,
+    ScreenshotSelectionAspectRatioPreset::Portrait10x16,
 };
 constexpr std::array kAspectRatioLabelSources = {
     QT_TRANSLATE_NOOP("ScreenshotSelectionToolbarWidget", "Free"),
@@ -72,10 +74,13 @@ constexpr std::array kAspectRatioLabelSources = {
     QT_TRANSLATE_NOOP("ScreenshotSelectionToolbarWidget", "3:2"),
     QT_TRANSLATE_NOOP("ScreenshotSelectionToolbarWidget", "4:3"),
     QT_TRANSLATE_NOOP("ScreenshotSelectionToolbarWidget", "16:9"),
+    QT_TRANSLATE_NOOP("ScreenshotSelectionToolbarWidget", "16:10"),
     QT_TRANSLATE_NOOP("ScreenshotSelectionToolbarWidget", "2:3"),
     QT_TRANSLATE_NOOP("ScreenshotSelectionToolbarWidget", "3:4"),
     QT_TRANSLATE_NOOP("ScreenshotSelectionToolbarWidget", "9:16"),
+    QT_TRANSLATE_NOOP("ScreenshotSelectionToolbarWidget", "10:16"),
 };
+static_assert(kAspectRatioPresets.size() == kAspectRatioLabelSources.size());
 
 void setTranslationSource(QLabel* label, const char* source) {
     if (label != nullptr && source != nullptr && source[0] != '\0') {
@@ -355,7 +360,9 @@ ScreenshotSelectionToolbarWidget::ScreenshotSelectionToolbarWidget(
     ratioTokens.metrics.selectorFontSize = 14;
     ratioTokens.metrics.optionFontSize = 14;
     ratioTokens.metrics.optionHeight = 28;
-    ratioTokens.metrics.popupMaxHeight = 320;
+    // Fit the built-in ratios, Previous selection and both group headers.
+    ratioTokens.metrics.popupMaxHeight =
+        *ratioTokens.metrics.optionHeight * (static_cast<int>(kAspectRatioPresets.size()) + 3);
     ratioTokens.colors.selectorText = toolbar_widgets::panelTextColor();
     ratioTokens.colors.placeholderText = toolbar_widgets::panelTextColor();
     ratioTokens.colors.suffix = toolbar_widgets::panelTextColor();

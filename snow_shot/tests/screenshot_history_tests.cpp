@@ -7896,7 +7896,8 @@ void aspectRatioDragConfirmationPreservesPreview() {
     };
     for (const auto preset :
          {Preset::Free, Preset::Square, Preset::Landscape3x2, Preset::Landscape4x3,
-          Preset::Landscape16x9, Preset::Portrait2x3, Preset::Portrait3x4, Preset::Portrait9x16}) {
+          Preset::Landscape16x9, Preset::Landscape16x10, Preset::Portrait2x3, Preset::Portrait3x4,
+          Preset::Portrait9x16, Preset::Portrait10x16}) {
         const QString savedPreset = screenshotSelectionAspectRatioPresetId(preset);
         require(
             configuration.setValues({{ratioKey, savedPreset}, {lockKey, preset != Preset::Free}}),
@@ -8218,7 +8219,7 @@ void configuredSnapArmsBeforeManualSelection() {
                         dispatchShortcut(shortcutWindow, Qt::Key_Q, Qt::NoModifier, true));
                     require(selection.aspectRatioLocked() && saved == 1,
                             "auto-repeat must not unlock a snap armed before dragging");
-                    handler.handleMouseMove(nullptr, QPointF(250, 350));
+                    handler.handleMouseMove(nullptr, QPointF(250, 370));
                     require(selection.aspectRatioPreset() == Preset::Portrait9x16 && saved == 2,
                             "prearmed Q must keep tracking the nearest ratio while held");
                     require(dispatchShortcutRelease(shortcutWindow, Qt::Key_Q),
@@ -8292,7 +8293,7 @@ void configuredSnapTracksPresetsAndPersistsSelectionRatio() {
     require(dispatchShortcutRelease(shortcutWindow, Qt::Key_Q),
             "releasing the prearmed snap key must cancel its pending gesture");
     handler.handleMousePress(nullptr, QPointF(100, 100));
-    handler.handleMouseMove(nullptr, QPointF(250, 200));
+    handler.handleMouseMove(nullptr, QPointF(260, 200));
     require(
         selection.aspectRatioPreset() == Preset::Free && saved == 0 &&
             !dispatchShortcut(shortcutWindow, Qt::Key_Q, Qt::NoModifier, true),
@@ -8303,24 +8304,27 @@ void configuredSnapTracksPresetsAndPersistsSelectionRatio() {
     static_cast<void>(dispatchShortcutRelease(shortcutWindow, Qt::Key_Control));
     require(dispatchShortcut(shortcutWindow, Qt::Key_Q),
             "Q must snap a rectangular marquee already being adjusted");
-    require(selection.aspectRatioPreset() == Preset::Landscape3x2 &&
-                configuration.value(ratioKey) == QStringLiteral("3:2") && saved == 1,
+    require(selection.aspectRatioPreset() == Preset::Landscape16x10 &&
+                qFuzzyCompare(selection.normalizedSelection().height() /
+                                  selection.normalizedSelection().width(),
+                              10.0 / 16.0) &&
+                configuration.value(ratioKey) == QStringLiteral("16:10") && saved == 1,
             "the unconstrained pointer ratio must choose and save its nearest preset immediately");
     handler.handleMouseMove(nullptr, QPointF(250, 350));
-    require(selection.aspectRatioPreset() == Preset::Portrait9x16 &&
-                configuration.value(ratioKey) == QStringLiteral("9:16") && saved == 2,
+    require(selection.aspectRatioPreset() == Preset::Portrait10x16 &&
+                configuration.value(ratioKey) == QStringLiteral("10:16") && saved == 2,
             "a held Q must track a changing nearest preset without repeated writes");
     require(dispatchShortcutRelease(shortcutWindow, Qt::Key_Q),
             "releasing Q must stop target tracking");
     handler.handleMouseMove(nullptr, QPointF(350, 300));
-    require(selection.aspectRatioPreset() == Preset::Portrait9x16 && saved == 2 &&
+    require(selection.aspectRatioPreset() == Preset::Portrait10x16 && saved == 2 &&
                 qFuzzyCompare(selection.normalizedSelection().height() /
                                   selection.normalizedSelection().width(),
-                              screenshotSelectionAspectRatioHeightOverWidth(Preset::Portrait9x16)),
+                              16.0 / 10.0),
             "releasing Q must keep the last snapped ratio through the rest of the drag");
     handler.handleMouseRelease(nullptr, QPointF(350, 300));
-    require(confirmed == 1 && selection.aspectRatioPreset() == Preset::Portrait9x16 &&
-                configuration.value(ratioKey) == QStringLiteral("9:16") &&
+    require(confirmed == 1 && selection.aspectRatioPreset() == Preset::Portrait10x16 &&
+                configuration.value(ratioKey) == QStringLiteral("10:16") &&
                 configuration.value(lockKey).toBool(),
             "confirmation must preserve the selected snap and saved lock");
 

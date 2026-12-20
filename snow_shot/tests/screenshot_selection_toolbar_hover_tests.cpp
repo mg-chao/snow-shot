@@ -1469,7 +1469,7 @@ void selectionQuickSetsApplyFullParamsAndRefreshOnOpen() {
     select->showPopup();
     QCoreApplication::processEvents();
     const auto options = select->options();
-    require(options.size() == 10 && options[0].value == QStringLiteral("selection:previous") &&
+    require(options.size() == 12 && options[0].value == QStringLiteral("selection:previous") &&
                 !options[0].disabled && options[0].group == QStringLiteral("Selection presets") &&
                 options[1].label == QStringLiteral("Saved 640 x 360") &&
                 options[1].group == options[0].group &&
@@ -1610,8 +1610,9 @@ void aspectRatioSelectSynchronizesWithoutDispatchingCommands() {
     using Preset = ScreenshotSelectionAspectRatioPreset;
     const QStringList expectedLabels = {QStringLiteral("Free"), QStringLiteral("1:1"),
                                         QStringLiteral("3:2"),  QStringLiteral("4:3"),
-                                        QStringLiteral("16:9"), QStringLiteral("2:3"),
-                                        QStringLiteral("3:4"),  QStringLiteral("9:16")};
+                                        QStringLiteral("16:9"), QStringLiteral("16:10"),
+                                        QStringLiteral("2:3"),  QStringLiteral("3:4"),
+                                        QStringLiteral("9:16"), QStringLiteral("10:16")};
     const auto options = select->options();
     require(options.size() == expectedLabels.size() + 1 &&
                 options[0].label == QStringLiteral("Previous selection") && options[0].disabled &&
@@ -1619,8 +1620,9 @@ void aspectRatioSelectSynchronizesWithoutDispatchingCommands() {
             "unavailable Previous selection must lead the selection preset group");
     for (qsizetype index = 0; index < expectedLabels.size(); ++index) {
         require(options[index + 1].label == expectedLabels[index] &&
+                    (index == 0 || options[index + 1].value == expectedLabels[index]) &&
                     options[index + 1].group == QStringLiteral("Aspect ratio presets"),
-                "aspect-ratio option order or group changed");
+                "aspect-ratio option order, identifier or group changed");
     }
     require(select->currentValue() == QStringLiteral("free") && select->currentText() == "Free",
             "new captures must default to Free");
@@ -1820,6 +1822,12 @@ void aspectRatioPopupOwnsInputAndEndsWithToolbarLifecycle() {
             "the dropdown must preserve the toolbar preview while its menu owns the pointer");
     auto* view = select->view();
     require(view != nullptr && view->window()->isVisible(), "ratio popup list must be visible");
+    const QRect firstRow = view->visualRect(view->model()->index(0, 0));
+    const QRect lastRatio = view->visualRect(optionIndex(select, QStringLiteral("10:16")));
+    require(
+        firstRow.isValid() && lastRatio.isValid() &&
+            view->viewport()->visibleRegion().boundingRect().contains(firstRow.united(lastRatio)),
+        "the default popup should show the entire preset list without scrolling");
     require(toolbar.containsInteractiveGlobalPoint(view->mapToGlobal(view->rect().center())),
             "ratio popup must count as screenshot UI for magnifier suppression");
     require(!toolbar.containsInteractiveGlobalPoint(host.mapToGlobal(QPoint(799, 399))),
@@ -1834,13 +1842,13 @@ void aspectRatioPopupOwnsInputAndEndsWithToolbarLifecycle() {
         QCoreApplication::processEvents();
         view = select->view();
     }
-    view->setCurrentIndex(optionIndex(select, QStringLiteral("16:9")));
+    view->setCurrentIndex(optionIndex(select, QStringLiteral("10:16")));
     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
     QApplication::sendEvent(view, &enter);
     QCoreApplication::processEvents();
     require(commands.selectedPresets ==
                     std::vector<ScreenshotSelectionAspectRatioPreset>{
-                        ScreenshotSelectionAspectRatioPreset::Landscape16x9} &&
+                        ScreenshotSelectionAspectRatioPreset::Portrait10x16} &&
                 !select->popupVisible(),
             "Enter must apply one selected preset and dismiss the dropdown");
     require(QApplication::focusWidget() == &host,
