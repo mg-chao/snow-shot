@@ -265,7 +265,7 @@ void pinnedColorSwatchWindowTests() {
                     persisted.textStyle->colorSwatchSize == QSize(342, 210),
                 "snapshot retains swatch presentation and layout");
         const auto rerendered = ScreenshotClipboardContentReader::renderOriginalText(
-            content.originalContent, dpr, {}, {}, capturePinnedColorSwatchStyle());
+            content.originalContent, dpr, {.colorSwatchStyle = capturePinnedColorSwatchStyle()});
         require(rerendered.has_value(), "restore color source");
         auto restoredConfig = configFor(*rerendered);
         restoredConfig.restorePersistentState = true;

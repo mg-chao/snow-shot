@@ -556,11 +556,11 @@ void savedPinsOpenIndependentSplitWindows(const QString& directory, bool styledT
     ScreenshotClipboardOriginalContent original;
     original.html = text.originalHtml;
     original.text = text.originalText;
-    const auto legacyRendered =
-        ScreenshotClipboardContentReader::renderOriginalText(original, text.firstCreationTextDpi);
+    const auto legacyRendered = ScreenshotClipboardContentReader::renderOriginalText(
+        original, text.firstCreationTextDpi, {});
     original.textStyle = text.textStyle;
-    const auto rendered =
-        ScreenshotClipboardContentReader::renderOriginalText(original, text.firstCreationTextDpi);
+    const auto rendered = ScreenshotClipboardContentReader::renderOriginalText(
+        original, text.firstCreationTextDpi, {});
     require(rendered.has_value(), "render saved text reference");
     require(!styledText || (legacyRendered && legacyRendered->image != rendered->image),
             "styled split fixture must differ from legacy text rendering");

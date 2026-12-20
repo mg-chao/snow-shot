@@ -2042,8 +2042,9 @@ void originalImagePreviewFollowsTextSessionLifecycle() {
     requirePreviewVisible("leaving original-image viewing creates a new companion");
     const QPointer<QWidget> suppressedPreview = preview();
     window->setOriginalImagePreviewSuppressed(true);
-    requirePreviewDestroyed("temporary host interaction destroys the preview");
-    require(suppressedPreview.isNull(), "suppression releases the preceding companion window");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(suppressedPreview && suppressedPreview->isHidden(),
+            "temporary host interaction suspends the companion window");
     require(settings.setShowOriginalImagePreview(false), "disable preview during host interaction");
     window->setOriginalImagePreviewSuppressed(false);
     require(!window->originalImagePreviewEnabled(), "live setting change disables the preview");

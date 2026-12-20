@@ -3,6 +3,7 @@
 #include "../src/presentation/ocr/previewrenderer.h"
 
 #include <QApplication>
+#include <QBackingStore>
 #include <QDeadlineTimer>
 #include <QEventLoop>
 #include <QMouseEvent>
@@ -1774,6 +1775,24 @@ void passiveWindowKeepsOwnershipAndClearsInvalidState() {
                 preview->windowHandle()->transientParent() == nullptr,
             "clearing must release source storage and transient ownership");
     require(preview->present(state), "reopening after clear failed");
+    settle();
+    const auto id = preview->internalWinId();
+    QApplication::sendEvent(preview, &backingChange);
+    preview->suspend();
+    settle();
+    using Access = ScreenshotOriginalImagePreviewWindowTestAccess;
+    require(preview->isHidden() && Access::source(*preview).isNull() &&
+                Access::raster(*preview).isNull() &&
+                (!preview->backingStore() || preview->backingStore()->size().isEmpty()),
+            "suspension must release source, raster and backing pixels despite queued refreshes");
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        require(id && preview->internalWinId() == id, "suspension preserves the raster window");
+    state.image.fill(Qt::magenta);
+    require(preview->present(state), "presenting the next comparison after suspension failed");
+    settle();
+    require(preview->windowHandle()->transientParent() == owner->windowHandle() &&
+                preview->grab().toImage().pixelColor(3, 3) == QColor(Qt::magenta),
+            "a same-size comparison must restore its owner and show fresh pixels");
     owner.reset();
     require(preview.isNull(), "destroying the owner must destroy the preview safely");
 }
@@ -1973,8 +1992,9 @@ void nativeWindowMatchesOddResultExtentsAfterRepaints() {
         const QImage retainedRaster =
             ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview);
         const QRgb retainedCorner = retainedRaster.pixel(size.width() - 1, size.height() - 1);
-        preview.clear();
-        require(!preview.isVisible() &&
+        const auto id = preview.internalWinId();
+        preview.suspend();
+        require(id && preview.internalWinId() == id && !preview.isVisible() &&
                     ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview).isNull() &&
                     retainedRaster.pixel(size.width() - 1, size.height() - 1) == retainedCorner,
                 "clearing native storage must preserve the lifetime of shared raster snapshots");

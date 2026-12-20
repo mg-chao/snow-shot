@@ -69,7 +69,7 @@ class ScreenshotOverlayUiHost final : public QObject {
     void resetToolbarForNewCapture();
     void hideForCaptureEnd();
     void hideToolbar();
-    void releaseToolbarNativeSurface();
+    void releaseToolbarPresentationBuffers();
     void showToolbar();
     void hideSelectionToolbar();
     void setSelectionToolbarHidden(bool hidden);

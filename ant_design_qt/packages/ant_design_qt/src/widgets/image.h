@@ -251,17 +251,14 @@ class AdImageViewer final : public QObject {
 
  private:
   friend class AdImage;
+  class ImagePreviewDialog;
 
   void openAtFromWidget(int row, QWidget* widget);
   void handlePreviewVisibilityChanged(bool visible);
-  void handlePreviewCurrentRowChanged(int row);
-  void handlePreviewCurrentItemChanged(int currentRow, int totalCount,
-                                       const adqt::widgets::AdImageItem& item,
-                                       const QSize& actualSize);
   void handleModelReset();
-  void ensurePreviewSurface();
+  void updateSelection(int row);
+  void refreshPreview();
   void applyPreviewSurfaceVisuals();
-  void syncPreviewSurfaceEntries();
   QWidget* resolvedOwnerWindow() const;
   QWidget* themeSourceWidget() const;
   void disconnectModelSignals();
@@ -278,7 +275,7 @@ class AdImageViewer final : public QObject {
   ComponentTokens componentTokens_;
   SemanticStyles semanticStyles_;
   SemanticStyleResolver semanticStyleResolver_;
-  QPointer<QWidget> previewSurface_;
+  QPointer<ImagePreviewDialog> previewSurface_;
   QVector<QMetaObject::Connection> modelConnections_;
 };
 

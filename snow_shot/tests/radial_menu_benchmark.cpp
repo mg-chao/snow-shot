@@ -4,9 +4,11 @@
 #include "snow_shot/storage/applicationstorage.h"
 
 #include <QApplication>
+#include <QBackingStore>
 #include <QElapsedTimer>
 #include <QScreen>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -53,7 +55,7 @@ int main(int argc, char** argv) {
     popup.openAt(center, *screen, tools, 3, false);
     const double cold = timeThroughPaint();
     const auto layout = radial::Layout::preferred(u"medium");
-    std::array<double, 200> warm{}, hover{}, ringSwitch{};
+    std::array<double, 200> warm{}, afterRelease{}, hover{}, ringSwitch{};
     for (std::size_t i = 0; i < warm.size(); ++i) {
         popup.dismiss();
         timer.restart();
@@ -68,13 +70,33 @@ int main(int argc, char** argv) {
         popup.trackPointer(popup.mapToGlobal(layout.itemCenter(radial::sectorsPerRing + sector)));
         ringSwitch[i] = timeThroughPaint();
     }
-    std::sort(warm.begin(), warm.end());
-    std::sort(hover.begin(), hover.end());
-    std::sort(ringSwitch.begin(), ringSwitch.end());
-    std::cout << "DPR " << popup.devicePixelRatioF() << ", cold open " << cold
-              << " ms, warm open p50/p95 " << warm[99] << "/" << warm[189]
-              << " ms, hover-to-paint p50/p95 " << hover[99] << "/" << hover[189]
-              << " ms, ring change p50/p95 " << ringSwitch[99] << "/" << ringSwitch[189] << " ms\n";
+    // Run the production timeout before starting each sample, without timing the idle wait.
+    auto* release = popup.findChild<QTimer*>(QStringLiteral("radialMenuReleaseTimer"));
+    if (!release)
+        qFatal("Missing radial menu release timer");
+    release->setInterval(0);
+    for (auto& sample : afterRelease) {
+        popup.dismiss();
+        app.processEvents();
+        if (release->isActive() || !popup.isHidden() ||
+            (popup.backingStore() && !popup.backingStore()->size().isEmpty()))
+            qFatal("Expected the hidden radial menu to release its buffers");
+        timer.restart();
+        popup.openAt(center, *screen, tools, 3, false);
+        sample = timeThroughPaint();
+    }
+
+    const auto report = [](const char* name, auto& samples) {
+        std::sort(samples.begin(), samples.end());
+        std::cout << ", " << name << " p50/p95 " << samples[samples.size() / 2 - 1] << "/"
+                  << samples[samples.size() * 95 / 100 - 1] << " ms";
+    };
+    std::cout << "DPR " << popup.devicePixelRatioF() << ", cold open " << cold << " ms";
+    report("warm open", warm);
+    report("open after release", afterRelease);
+    report("hover-to-paint", hover);
+    report("ring change", ringSwitch);
+    std::cout << '\n';
     popup.dismiss();
     storage.shutdown();
 }

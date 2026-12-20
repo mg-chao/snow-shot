@@ -194,27 +194,19 @@ class ScreenshotClipboardContentReader final {
     [[nodiscard]] static std::optional<ScreenshotClipboardContent>
     readMimeData(const QMimeData* mimeData, qreal devicePixelRatio);
 
-    // Rebuilds the formatted raster from the original clipboard text at an
-    // explicit DPI. This is intentionally separate from decode(), whose DPI
-    // is the current display DPI.
+    struct TextRenderOptions {
+        QColor baseColor{};
+        AllocationCheck allocate{};
+        CancellationCheck cancelled{};
+        std::optional<PinnedColorSwatchStyle> colorSwatchStyle = std::nullopt;
+        // Keep the original layout and paint directly into a bounded raster.
+        std::optional<QSize> thumbnailSize = std::nullopt;
+    };
+
+    // Rebuild at the original DPI. naturalSize reports the full raster dimensions.
     [[nodiscard]] static std::optional<ScreenshotClipboardContent>
     renderOriginalText(const ScreenshotClipboardOriginalContent& original, qreal devicePixelRatio,
-                       const QColor& baseColor = {}, AllocationCheck allocate = {},
-                       std::optional<PinnedColorSwatchStyle> colorSwatchStyle = {});
-    // Keeps the original text layout but rasterizes directly into a bounded thumbnail.
-    [[nodiscard]] static std::optional<ScreenshotClipboardContent>
-    renderOriginalTextThumbnail(const ScreenshotClipboardOriginalContent& original,
-                                qreal devicePixelRatio, QSize targetSize, QSize* naturalSize,
-                                CancellationCheck cancelled = {},
-                                std::optional<PinnedColorSwatchStyle> colorSwatchStyle = {});
-
-  private:
-    [[nodiscard]] static std::optional<ScreenshotClipboardContent>
-    renderOriginalTextImpl(const ScreenshotClipboardOriginalContent& original,
-                           qreal devicePixelRatio, const QColor& baseColor,
-                           AllocationCheck allocate,
-                           std::optional<PinnedColorSwatchStyle> colorSwatchStyle, QSize targetSize,
-                           QSize* naturalSize, CancellationCheck cancelled);
+                       const TextRenderOptions& options, QSize* naturalSize = nullptr);
 };
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTCLIPBOARDCONTENT_H

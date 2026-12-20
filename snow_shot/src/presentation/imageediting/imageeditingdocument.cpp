@@ -3,7 +3,6 @@
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
 #include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/presentation/collagedocument.h"
-#include <QCryptographicHash>
 #include <QCoreApplication>
 #include <QPointer>
 #include <QSet>
@@ -406,24 +405,12 @@ void ImageEditingDocument::notifyBaseImageChanged() {
         emit changed();
 }
 QByteArray ImageEditingDocument::checkpoint() const {
-    const QByteArray bytes = m_runtime.documentCheckpoint();
-    if (bytes.isEmpty())
+    const auto fingerprint = m_runtime.documentFingerprint();
+    if (fingerprint.isEmpty())
         return QByteArrayLiteral("unserializable:") +
                QByteArray::number(m_runtime.documentRevision()) + ":" +
                QByteArray::number(baseState());
-    const auto state = baseState();
-    if (!m_checkpointContent.isEmpty() && bytes.constData() == m_checkpointContent.constData() &&
-        state == m_checkpointBaseState)
-        return m_checkpoint;
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    hash.addData(bytes);
-    hash.addData(QByteArray::number(state));
-    m_checkpoint = hash.result();
-    // Share the runtime's bounded cache; retaining the bytes also makes identity comparisons
-    // safe when a different runtime happens to have the same document revision.
-    m_checkpointContent = bytes.size() <= 16 * 1024 * 1024 ? bytes : QByteArray{};
-    m_checkpointBaseState = state;
-    return m_checkpoint;
+    return fingerprint;
 }
 bool ImageEditingDocument::dirty() const {
     return !m_image.isNull() && checkpoint() != m_saved;
@@ -432,6 +419,12 @@ void ImageEditingDocument::markExported(QByteArray checkpoint) {
     m_saved = std::move(checkpoint);
     emit changed();
 }
+void ImageEditingDocument::releaseDerivedCaches() {
+    // Submitted exports own their snapshots independently.
+    m_exportCache = {};
+    m_runtime.clearRenderState(SnowCanvasRenderCacheScope::Runtime);
+}
+
 ScreenshotExportSource ImageEditingDocument::exportSource(QString* error) const {
     if (error)
         error->clear();

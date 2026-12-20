@@ -5,6 +5,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTcpServer>
@@ -584,6 +585,173 @@ class ImageTests final : public QObject {
     QTRY_VERIFY(loader.replies[2].isNull());
     viewer.close();
     QTRY_VERIFY(!viewer.isVisible());
+  }
+
+  void pendingPreviewUsesTheSelectionAtShowTime() {
+    CountingLoader loader;
+    QWidget owner;
+    AdImageListModel model;
+    model.setItems({{QUrl(QStringLiteral("test:A")), {}}, {QUrl(QStringLiteral("test:B")), {}}});
+    AdImageViewer viewer;
+    viewer.setOwnerWindow(&owner);
+    viewer.setImageLoader(&loader);
+    viewer.setModel(&model);
+    QList<QUrl> delivered;
+    connect(&viewer, &AdImageViewer::currentItemChanged, this,
+            [&](int row, int count, const AdImageItem& item, const QSize& size) {
+              QCOMPARE(row, viewer.currentRow());
+              QCOMPARE(count, viewer.rowCount());
+              QCOMPARE(item.source, viewer.itemAt(row).source);
+              QVERIFY(!size.isEmpty());
+              delivered.append(item.source);
+            });
+
+    viewer.openAt(0);
+    model.setItems({{QUrl(QStringLiteral("test:C")), {}}, {QUrl(QStringLiteral("test:D")), {}}});
+    QVERIFY(!viewer.isVisible());
+    QCOMPARE(loader.calls, 0);
+    owner.show();
+    QTRY_COMPARE(delivered.size(), 1);
+    QCOMPARE(delivered.back(), QUrl(QStringLiteral("test:C")));
+    QCOMPARE(loader.sources, delivered);
+
+    owner.hide();
+    viewer.openAt(0);
+    viewer.setCurrentRow(1);
+    QCOMPARE(loader.calls, 1);
+    owner.show();
+    QTRY_COMPARE(delivered.size(), 2);
+    QCOMPARE(delivered.back(), QUrl(QStringLiteral("test:D")));
+    QCOMPARE(loader.sources, delivered);
+
+    owner.hide();
+    viewer.openAt(0);
+    model.setItems({});
+    owner.show();
+    QCoreApplication::processEvents();
+    QVERIFY(!viewer.isVisible());
+    QCOMPARE(viewer.currentRow(), -1);
+    QCOMPARE(loader.calls, 2);
+  }
+
+  void pendingPreviewFollowsOwnerAndLoaderChanges() {
+    QWidget first;
+    QWidget second;
+    CountingLoader original;
+    CountingLoader replacement;
+    AdImageListModel model;
+    model.setItems({{QUrl(QStringLiteral("test:A")), {}}, {QUrl(QStringLiteral("test:B")), {}}});
+    AdImageViewer viewer;
+    viewer.setModel(&model);
+    viewer.setOwnerWindow(&first);
+    viewer.setImageLoader(&original);
+    viewer.openAt(0);
+    viewer.activate(1);
+    viewer.setOwnerWindow(&second);
+    viewer.setImageLoader(&replacement);
+    first.show();
+    QCoreApplication::processEvents();
+    QVERIFY(!viewer.isVisible());
+    QCOMPARE(viewer.currentRow(), 1);
+    QCOMPARE(original.calls, 0);
+    QCOMPARE(replacement.calls, 0);
+
+    second.show();
+    QTRY_VERIFY(viewer.isVisible());
+    QCOMPARE(replacement.sources, QList<QUrl>{QUrl(QStringLiteral("test:B"))});
+    first.hide();
+    viewer.setOwnerWindow(&first);
+    QVERIFY(!viewer.isVisible());
+    viewer.close();
+    first.show();
+    QCoreApplication::processEvents();
+    QVERIFY(!viewer.isVisible());
+    QCOMPARE(replacement.calls, 1);
+  }
+
+  void viewerReadsOnlyTheCurrentItemAndItsOpenableNeighbors() {
+    class LargeModel final : public QAbstractListModel {
+     public:
+      int rowCount(const QModelIndex& parent = {}) const override {
+        return parent.isValid() ? 0 : 10000;
+      }
+      QVariant data(const QModelIndex& index, int role) const override {
+        rowsRead.insert(index.row());
+        if (role == AdImageItemRoles::SourceRole && index.row() != unavailable) {
+          return QUrl(QStringLiteral("test:%1").arg(index.row()));
+        }
+        return {};
+      }
+      int unavailable = -1;
+      mutable QSet<int> rowsRead;
+    } model;
+    QWidget owner;
+    owner.show();
+    DeferredLoader loader;
+    AdImageViewer viewer;
+    viewer.setOwnerWindow(&owner);
+    viewer.setImageLoader(&loader);
+    viewer.setModel(&model);
+    model.rowsRead.clear();
+    viewer.openAt(5000);
+    QTRY_VERIFY(viewer.isVisible());
+    QCOMPARE(model.rowsRead, (QSet<int>{4999, 5000, 5001}));
+    QCOMPARE(loader.replies.size(), 1);
+
+    model.unavailable = 5001;
+    emit model.dataChanged(model.index(5001), model.index(5001), {AdImageItemRoles::SourceRole});
+    QCOMPARE(loader.replies.size(), 1);
+    viewer.activate(1);
+    QCOMPARE(viewer.currentRow(), 5002);
+    QCOMPARE(loader.replies.size(), 2);
+    QCOMPARE(loader.abortCalls, 1);
+  }
+
+  void closedViewerTracksSelectionWithoutLoadingImages() {
+    DeferredLoader loader;
+    DeferredLoader replacement;
+    QWidget owner;
+    QWidget otherOwner;
+    owner.show();
+    otherOwner.show();
+    AdImageListModel model;
+    model.setItems({{QUrl(QStringLiteral("test:original")), {}}});
+    AdImageViewer viewer;
+    viewer.setOwnerWindow(&owner);
+    viewer.setImageLoader(&loader);
+    viewer.setModel(&model);
+    viewer.openAt(0);
+    QTRY_VERIFY(viewer.isVisible());
+    QCOMPARE(loader.replies.size(), 1);
+    QImage pixels(80, 60, QImage::Format_ARGB32_Premultiplied);
+    pixels.fill(Qt::green);
+    loader.replies[0]->complete(pixels);
+    QTRY_VERIFY(loader.replies[0].isNull());
+    QVERIFY(!pixels.isDetached());
+    viewer.close();
+    QVERIFY(pixels.isDetached());
+
+    model.setItems(
+        {{QUrl(QStringLiteral("test:first")), {}}, {QUrl(QStringLiteral("test:second")), {}}});
+    viewer.setCurrentRow(1);
+    viewer.activate(-1);
+    viewer.setImageLoader(&replacement);
+    viewer.setOwnerWindow(&otherOwner);
+    QVERIFY(!viewer.isVisible());
+    QCOMPARE(viewer.currentRow(), 1);
+    QCOMPARE(loader.replies.size(), 1);
+    QCOMPARE(replacement.replies.size(), 0);
+
+    viewer.setVisible(true);
+    QTRY_VERIFY(viewer.isVisible());
+    QCOMPARE(replacement.replies.size(), 1);
+    model.setItems({{QUrl(QStringLiteral("test:updated")), {}}});
+    QCOMPARE(viewer.currentRow(), 0);
+    QCOMPARE(replacement.replies.size(), 2);
+    QCOMPARE(replacement.abortCalls, 1);
+    model.setItems({});
+    QVERIFY(!viewer.isVisible());
+    QCOMPARE(replacement.abortCalls, 2);
   }
 
   void staleCompletionsAreIgnoredAndRepliesReleased() {

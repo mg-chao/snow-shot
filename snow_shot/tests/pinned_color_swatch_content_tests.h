@@ -76,7 +76,7 @@ void pinnedColorSwatchContentTests() {
                     card->plainText.contains(QStringLiteral("125, 211, 83")),
                 "pin-specific cards preserve original text, selection and DPR");
         const auto restored = ScreenshotClipboardContentReader::renderOriginalText(
-            card->originalContent, dpr, {}, {}, style);
+            card->originalContent, dpr, {.colorSwatchStyle = style});
         require(restored && restored->image == card->image, "restore uses identical layout");
         const auto rendering = renderPinnedColorSwatch(*green, style, dpr);
         for (const auto& rect : rendering.copyRects)
@@ -85,7 +85,7 @@ void pinnedColorSwatchContentTests() {
         previousLayout.textStyle->colorSwatchSize = QSize(470, 288);
         previousLayout.textStyle->maximumWidth = 470;
         const auto legacy = ScreenshotClipboardContentReader::renderOriginalText(
-            previousLayout, dpr, {}, {}, style);
+            previousLayout, dpr, {.colorSwatchStyle = style});
         require(legacy && legacy->image.size() == QSize(qCeil(470 * dpr), qCeil(288 * dpr)),
                 "restoring older cards preserves their saved layout dimensions");
     }

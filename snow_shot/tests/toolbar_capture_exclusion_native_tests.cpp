@@ -309,7 +309,7 @@ int verifyToolbarCaptureExclusionAffinity(QWidget& window, const char* name, boo
             const auto graphicsReleased = std::make_shared<bool>(false);
             rhi->addCleanupCallback([graphicsReleased](QRhi*) { *graphicsReleased = true; });
             const QPointer<QWindow> nativeWindow(toolbar->windowHandle());
-            toolbar->releaseNativeSurface();
+            toolbar->releasePresentationBuffers();
             const bool retired = *graphicsReleased && !toolbar->backingStore() &&
                                  !toolbar->internalWinId() && nativeWindow.isNull();
             std::cout << phase.toStdString() << " graphics_released=" << *graphicsReleased
@@ -471,7 +471,7 @@ int verifyToolbarCaptureExclusion(ScreenshotFloatingToolPaletteWindow& toolbar, 
         const auto graphicsReleased = std::make_shared<bool>(false);
         rhi->addCleanupCallback([graphicsReleased](QRhi*) { *graphicsReleased = true; });
         const QPointer<QWindow> nativeWindow(toolbar.windowHandle());
-        toolbar.releaseNativeSurface();
+        toolbar.releasePresentationBuffers();
         const bool retired = *graphicsReleased && !toolbar.backingStore() &&
                              !toolbar.internalWinId() && nativeWindow.isNull();
         std::cout << phase.toStdString() << " graphics_released=" << *graphicsReleased

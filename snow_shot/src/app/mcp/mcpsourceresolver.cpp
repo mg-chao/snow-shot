@@ -305,7 +305,8 @@ struct McpSourceResolver::Impl {
                         original.html = params.value(QStringLiteral("html")).toString();
                     result.originalContent = original;
                     const auto content = ScreenshotClipboardContentReader::renderOriginalText(
-                        original, 1.0, {}, budget);
+                        original, 1.0,
+                        {.allocate = budget, .cancelled = [canceled] { return canceled->load(); }});
                     if (content)
                         result.image = content->image;
                     return result;
@@ -326,8 +327,10 @@ struct McpSourceResolver::Impl {
                         decodeScreenshotPinnedRecognition(record->recognitionResults, font));
                     if (record->sourceKind == storage::PinnedWindowSourceKind::ClipboardText) {
                         const auto content = ScreenshotClipboardContentReader::renderOriginalText(
-                            result.originalContent, record->firstCreationTextDpi, {}, budget,
-                            swatchStyle);
+                            result.originalContent, record->firstCreationTextDpi,
+                            {.allocate = budget,
+                             .cancelled = [canceled] { return canceled->load(); },
+                             .colorSwatchStyle = swatchStyle});
                         if (content)
                             result.image = content->image;
                     }

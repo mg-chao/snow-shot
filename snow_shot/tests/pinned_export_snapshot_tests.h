@@ -263,8 +263,8 @@ void pinnedAnimationAndTextScalingEffect() {
     original.text = QStringLiteral("Pin me");
     original.textStyle = snow_shot::storage::PinnedTextStyle{};
     original.textStyle->fontFamily = QApplication::font().family();
-    const auto text =
-        ScreenshotClipboardContentReader::renderOriginalText(original, 1.0, Qt::white);
+    const auto text = ScreenshotClipboardContentReader::renderOriginalText(
+        original, 1.0, {.baseColor = Qt::white});
     require(text && text->isFormattedText(), "prepare actual clipboard text for pinning");
     auto& textPin = fixture.add({20, 25}, text->image.size(), [&](auto& config) {
         config.imageSource = ScreenshotImageSource::fromImage(text->image, config.canvasSourceRect);

@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/screenshotoriginalimagepreviewwindow.h"
+#include "snow_shot/platform/windowpresentation.h"
 
 #include "previewrenderer.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
@@ -285,6 +286,15 @@ bool ScreenshotOriginalImagePreviewWindow::present(
     }
     reconcileNativeGeometry();
     return isVisible();
+}
+
+void ScreenshotOriginalImagePreviewWindow::suspend() {
+    // A controller-initiated hide is not an external dismissal.
+    const QScopedValueRollback<bool> presenting(m_presenting, true);
+    clear();
+    if (!snow_shot::platform::tryReleaseHiddenWindowBuffers(
+            *this, snow_shot::platform::WindowFrameSource::Native))
+        destroy(true, true);
 }
 
 void ScreenshotOriginalImagePreviewWindow::clear() {

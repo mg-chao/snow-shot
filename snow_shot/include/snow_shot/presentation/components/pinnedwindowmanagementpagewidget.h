@@ -13,6 +13,7 @@
 #include <QWidget>
 #include <functional>
 #include <optional>
+#include <stop_token>
 
 class QAction;
 class QBoxLayout;
@@ -54,7 +55,7 @@ class PinnedWindowManagementDataSource : public QObject {
     virtual std::optional<quint64> previewRevision(const QString&) const {
         return std::nullopt;
     }
-    virtual void requestFullImage(const QString& id, quint64 requestId) = 0;
+    virtual void requestFullImage(const QString& id, quint64 requestId, std::stop_token stop) = 0;
     virtual void cancelPreviews() {}
     virtual void cancelPreview(quint64) {}
     virtual void showRecord(const QString& id) = 0;

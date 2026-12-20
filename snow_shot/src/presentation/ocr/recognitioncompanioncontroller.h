@@ -51,8 +51,8 @@ class RecognitionCompanionController final : public QObject {
     bool m_suppressed = false;
     bool m_staysOnTop = true;
 
-    bool shouldShow() const;
-    void update();
+    [[nodiscard]] bool reconcileVisibility();
+    void present();
     void observeHost();
     ScreenshotRecognitionWindow& m_owner;
     QPointer<ScreenshotOriginalImagePreviewWindow> m_preview;

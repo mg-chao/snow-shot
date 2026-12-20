@@ -363,7 +363,7 @@ QImage decodeImageBytes(const QByteArray& bytes, snow::image::Format format,
             return {};
         if (!targetSize.isEmpty())
             return image_codec::decodeThumbnail(bytes, format, targetSize, naturalSize, cancelled);
-        auto image = firstFrameOnly ? image_codec::decodeFirstFrame(bytes, format)
+        auto image = firstFrameOnly ? image_codec::decodeFirstFrame(bytes, format, cancelled)
                                     : image_codec::decode(bytes, format, nullptr);
         return cancelled && cancelled() ? QImage{} : std::move(image);
     }
@@ -1280,7 +1280,7 @@ bool loadPayloads(const QString& root, QJsonObject& payloads, PinnedWindowRecord
         if (cancelled && cancelled())
             return false;
         if (record->sourceKind == PinnedWindowSourceKind::ClipboardText && renderText)
-            record->image = renderText(*record, allocationCheck);
+            record->image = renderText(*record, allocationCheck, cancelled);
         if (!composeLegacyPin(*record, *style, payloads.contains(QStringLiteral("animation")),
                               allocationCheck, cancelled))
             return false;

@@ -69,6 +69,7 @@ constexpr int kFormattedTextFontPixelSize = 16;
 constexpr qreal kFormattedTextPadding = 16.0;
 
 using AllocationCheck = ScreenshotClipboardContentReader::AllocationCheck;
+using TextRenderOptions = ScreenshotClipboardContentReader::TextRenderOptions;
 
 using snow_shot::app::PinDocumentFormat;
 using snow_shot::storage::PinnedTextFormat;
@@ -313,11 +314,10 @@ std::optional<ScreenshotClipboardContent> imageContent(QImage image, bool imageI
 
 std::optional<ScreenshotClipboardContent>
 renderTextDocument(std::shared_ptr<QTextDocument> document, QString plainText,
-                   qreal devicePixelRatio, const QColor& baseColor,
-                   const ScreenshotClipboardContentReader::CancellationCheck& cancelled,
-                   const AllocationCheck& allocate = {}, qint64 retained = 0,
-                   const std::optional<snow_shot::storage::PinnedTextStyle>& style = {},
-                   QSize targetSize = {}, QSize* naturalSize = nullptr) {
+                   qreal devicePixelRatio, const TextRenderOptions& options, qint64 retained,
+                   const std::optional<snow_shot::storage::PinnedTextStyle>& style,
+                   QSize* naturalSize = nullptr) {
+    const auto& cancelled = options.cancelled;
     if (document == nullptr || !std::isfinite(devicePixelRatio) || devicePixelRatio <= 0.0) {
         return std::nullopt;
     }
@@ -342,8 +342,8 @@ renderTextDocument(std::shared_ptr<QTextDocument> document, QString plainText,
     document->setTextWidth(std::ceil(std::clamp(idealWidth, 1.0, maximumWidth)));
 
     const QSizeF documentSize = document->documentLayout()->documentSize();
-    if (!documentSize.isValid() || documentSize.isEmpty() || !std::isfinite(documentSize.width()) ||
-        !std::isfinite(documentSize.height())) {
+    if (cancellationRequested(cancelled) || !documentSize.isValid() || documentSize.isEmpty() ||
+        !std::isfinite(documentSize.width()) || !std::isfinite(documentSize.height())) {
         return std::nullopt;
     }
     // The setting is a wrapping preference. Fixed-width tables, images and nonbreaking
@@ -367,13 +367,15 @@ renderTextDocument(std::shared_ptr<QTextDocument> document, QString plainText,
 
     if (naturalSize)
         *naturalSize = physicalSize;
+    const QSize targetSize = options.thumbnailSize.value_or(QSize{});
     const QSize rasterSize =
         targetSize.isEmpty()
             ? physicalSize
             : physicalSize.scaled(targetSize.boundedTo(physicalSize), Qt::KeepAspectRatio);
     const auto* restricted = static_cast<const RestrictedTextDocument*>(document.get());
     if (restricted->allocationFailed() ||
-        !admitImage(rasterSize, retained + restricted->resourceBytes(), allocate))
+        !admitImage(rasterSize, retained + restricted->resourceBytes(), options.allocate) ||
+        cancellationRequested(cancelled))
         return std::nullopt;
     QImage image = snowCanvasAllocateImage(rasterSize, QImage::Format_ARGB32_Premultiplied);
     if (image.isNull()) {
@@ -381,7 +383,7 @@ renderTextDocument(std::shared_ptr<QTextDocument> document, QString plainText,
     }
     image.setDevicePixelRatio(targetSize.isEmpty() ? devicePixelRatio : 1.0);
     image.fill(style ? style->backgroundColor
-                     : (baseColor.isValid() ? baseColor : QColor(Qt::white)));
+                     : (options.baseColor.isValid() ? options.baseColor : QColor(Qt::white)));
     if (cancellationRequested(cancelled)) {
         return std::nullopt;
     }
@@ -392,6 +394,8 @@ renderTextDocument(std::shared_ptr<QTextDocument> document, QString plainText,
     painter.setRenderHint(QPainter::TextAntialiasing, true);
     document->drawContents(&painter, QRectF(0.0, 0.0, width, height));
     painter.end();
+    if (cancellationRequested(cancelled))
+        return std::nullopt;
 
     ScreenshotClipboardContent result;
     result.kind = ScreenshotClipboardContentKind::FormattedText;
@@ -409,15 +413,16 @@ renderTextDocument(std::shared_ptr<QTextDocument> document, QString plainText,
 }
 
 std::shared_ptr<QTextDocument>
-makeDocument(const QString& source, bool html, QString* plainText,
-             const AllocationCheck& allocate = {}, qint64 retained = 0,
-             const std::optional<snow_shot::storage::PinnedTextStyle>& style = {},
+makeDocument(const QString& source, bool html, QString* plainText, const TextRenderOptions& options,
+             qint64 retained, const std::optional<snow_shot::storage::PinnedTextStyle>& style,
              PinnedTextFormat textFormat = PinnedTextFormat::PlainText) {
-    if (plainText == nullptr) {
+    if (plainText == nullptr || cancellationRequested(options.cancelled)) {
         return {};
     }
 
-    if (allocate && (source.size() > 1024 * 1024 || !allocate(retained + source.size() * 32)))
+    const auto& allocate = options.allocate;
+    if (allocate && (source.size() > 1024 * 1024 || !allocate(retained + source.size() * 32) ||
+                     cancellationRequested(options.cancelled)))
         return {};
     auto document = makeRestrictedDocument(allocate, retained + source.size() * 32);
     // Pinned content needs a readable default independent of the small application UI font.
@@ -451,6 +456,8 @@ makeDocument(const QString& source, bool html, QString* plainText,
             snow_shot::presentation::setScreenshotDocumentStyle(*document, documentStyle, true);
         snow_shot::presentation::setScreenshotDocumentSource(*document, source, !html,
                                                              documentStyle, true);
+        if (cancellationRequested(options.cancelled))
+            return {};
         if (html)
             preserveHtmlCanvasBackground(document.get());
     } else {
@@ -464,6 +471,8 @@ makeDocument(const QString& source, bool html, QString* plainText,
         // later document consumer renders the same foreground as the pinned raster.
         QList<QPair<int, int>> inheritedRanges;
         for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+            if (cancellationRequested(options.cancelled))
+                return {};
             for (auto iterator = block.begin(); !iterator.atEnd(); ++iterator) {
                 const auto fragment = iterator.fragment();
                 if (fragment.isValid() &&
@@ -476,6 +485,8 @@ makeDocument(const QString& source, bool html, QString* plainText,
         QTextCharFormat format;
         format.setForeground(style->textColor);
         for (const auto& [position, length] : inheritedRanges) {
+            if (cancellationRequested(options.cancelled))
+                return {};
             cursor.setPosition(position);
             cursor.setPosition(position + length, QTextCursor::KeepAnchor);
             cursor.mergeCharFormat(format);
@@ -1559,9 +1570,11 @@ ScreenshotClipboardContentReader::decode(ScreenshotClipboardContentSnapshot snap
         const AllocationCheck swatchAllocate =
             checked ? AllocationCheck([&](qint64 bytes) { return checked(retained + bytes); })
                     : AllocationCheck{};
-        auto result = renderOriginalText(original, snapshot.devicePixelRatio, snapshot.baseColor,
-                                         swatchAllocate, snapshot.colorSwatchStyle);
-        return cancellationRequested(cancelled) ? std::nullopt : std::move(result);
+        return renderOriginalText(original, snapshot.devicePixelRatio,
+                                  {.baseColor = snapshot.baseColor,
+                                   .allocate = swatchAllocate,
+                                   .cancelled = cancelled,
+                                   .colorSwatchStyle = snapshot.colorSwatchStyle});
     }
     if (cancellationRequested(cancelled))
         return std::nullopt;
@@ -1569,13 +1582,15 @@ ScreenshotClipboardContentReader::decode(ScreenshotClipboardContentSnapshot snap
     // document. Keep the complete text snapshot available for a lazy HTML/text fallback.
     if (deferText && !snapshot.text.isEmpty() && deferText(snapshot, snapshot.text))
         return std::nullopt;
+    const TextRenderOptions options{
+        .baseColor = snapshot.baseColor, .allocate = checked, .cancelled = cancelled};
     if (!snapshot.html.isEmpty()) {
         SNOW_SHOT_PIN_PERF_SCOPE("clipboard.decode_html_document");
         QString plainText;
         std::shared_ptr<QTextDocument> document;
         {
             SNOW_SHOT_PIN_PERF_SCOPE("clipboard.html_document_layout");
-            document = makeDocument(snapshot.html, true, &plainText, checked, retained,
+            document = makeDocument(snapshot.html, true, &plainText, options, retained,
                                     snapshot.textStyle);
         }
         if (document != nullptr) {
@@ -1585,9 +1600,9 @@ ScreenshotClipboardContentReader::decode(ScreenshotClipboardContentSnapshot snap
             std::optional<ScreenshotClipboardContent> result;
             {
                 SNOW_SHOT_PIN_PERF_SCOPE("clipboard.html_document_render");
-                result = renderTextDocument(
-                    document, plainText, snapshot.devicePixelRatio, snapshot.baseColor, cancelled,
-                    checked, retained + snapshot.html.size() * 32, snapshot.textStyle);
+                result =
+                    renderTextDocument(document, plainText, snapshot.devicePixelRatio, options,
+                                       retained + snapshot.html.size() * 32, snapshot.textStyle);
             }
             if (result.has_value()) {
                 result->originalContent.html = std::move(snapshot.html);
@@ -1603,16 +1618,16 @@ ScreenshotClipboardContentReader::decode(ScreenshotClipboardContentSnapshot snap
         std::shared_ptr<QTextDocument> document;
         {
             SNOW_SHOT_PIN_PERF_SCOPE("clipboard.text_document_layout");
-            document = makeDocument(snapshot.text, false, &plainText, checked, retained,
+            document = makeDocument(snapshot.text, false, &plainText, options, retained,
                                     snapshot.textStyle, snapshot.textFormat);
         }
         if (document != nullptr) {
             std::optional<ScreenshotClipboardContent> result;
             {
                 SNOW_SHOT_PIN_PERF_SCOPE("clipboard.text_document_render");
-                result = renderTextDocument(
-                    document, plainText, snapshot.devicePixelRatio, snapshot.baseColor, cancelled,
-                    checked, retained + snapshot.text.size() * 32, snapshot.textStyle);
+                result =
+                    renderTextDocument(document, plainText, snapshot.devicePixelRatio, options,
+                                       retained + snapshot.text.size() * 32, snapshot.textStyle);
             }
             if (result.has_value()) {
                 result->originalContent.html = std::move(snapshot.html);
@@ -1705,31 +1720,11 @@ bool ScreenshotClipboardContentReader::prepareAnimationDisplay(ScreenshotClipboa
 
 std::optional<ScreenshotClipboardContent> ScreenshotClipboardContentReader::renderOriginalText(
     const ScreenshotClipboardOriginalContent& original, qreal devicePixelRatio,
-    const QColor& baseColor, AllocationCheck allocate,
-    std::optional<PinnedColorSwatchStyle> colorSwatchStyle) {
-    return renderOriginalTextImpl(original, devicePixelRatio, baseColor, std::move(allocate),
-                                  std::move(colorSwatchStyle), {}, nullptr, {});
-}
-
-std::optional<ScreenshotClipboardContent>
-ScreenshotClipboardContentReader::renderOriginalTextThumbnail(
-    const ScreenshotClipboardOriginalContent& original, qreal devicePixelRatio, QSize targetSize,
-    QSize* naturalSize, CancellationCheck cancelled,
-    std::optional<PinnedColorSwatchStyle> colorSwatchStyle) {
+    const TextRenderOptions& options, QSize* naturalSize) {
     if (naturalSize)
         *naturalSize = {};
-    if (targetSize.isEmpty())
-        return std::nullopt;
-    return renderOriginalTextImpl(original, devicePixelRatio, {}, {}, std::move(colorSwatchStyle),
-                                  targetSize, naturalSize, std::move(cancelled));
-}
-
-std::optional<ScreenshotClipboardContent> ScreenshotClipboardContentReader::renderOriginalTextImpl(
-    const ScreenshotClipboardOriginalContent& original, qreal devicePixelRatio,
-    const QColor& baseColor, AllocationCheck allocate,
-    std::optional<PinnedColorSwatchStyle> colorSwatchStyle, QSize targetSize, QSize* naturalSize,
-    CancellationCheck cancelled) {
-    if (cancellationRequested(cancelled) ||
+    if (cancellationRequested(options.cancelled) ||
+        (options.thumbnailSize && options.thumbnailSize->isEmpty()) ||
         !snow_shot::storage::isValidPinnedTextFormat(original.textFormat) ||
         (original.textStyle && !original.textStyle->isValid()) ||
         (original.html.isEmpty() && original.text.isEmpty())) {
@@ -1749,19 +1744,21 @@ std::optional<ScreenshotClipboardContent> ScreenshotClipboardContentReader::rend
                              qCeil(logicalSize.height() * devicePixelRatio));
         if (naturalSize)
             *naturalSize = fullSize;
-        if (!targetSize.isEmpty())
-            devicePixelRatio = std::min(
-                devicePixelRatio, std::min(qreal(targetSize.width()) / logicalSize.width(),
-                                           qreal(targetSize.height()) / logicalSize.height()));
+        if (options.thumbnailSize)
+            devicePixelRatio =
+                std::min(devicePixelRatio,
+                         std::min(qreal(options.thumbnailSize->width()) / logicalSize.width(),
+                                  qreal(options.thumbnailSize->height()) / logicalSize.height()));
         if (!values || !std::isfinite(devicePixelRatio) || devicePixelRatio <= 0 ||
             devicePixelRatio > 16 ||
             !admitImage(QSize(qCeil(logicalSize.width() * devicePixelRatio),
                               qCeil(logicalSize.height() * devicePixelRatio)),
-                        retained + 32768, allocate))
+                        retained + 32768, options.allocate) ||
+            cancellationRequested(options.cancelled))
             return {};
-        PinnedColorSwatchStyle style = colorSwatchStyle.value_or(PinnedColorSwatchStyle{});
+        PinnedColorSwatchStyle style = options.colorSwatchStyle.value_or(PinnedColorSwatchStyle{});
         style.font.setFamily(original.textStyle->fontFamily);
-        if (!colorSwatchStyle) {
+        if (!options.colorSwatchStyle) {
             style.background = original.textStyle->backgroundColor;
             style.foreground = original.textStyle->textColor;
             style.secondary = style.foreground;
@@ -1773,7 +1770,7 @@ std::optional<ScreenshotClipboardContent> ScreenshotClipboardContentReader::rend
             style.hslaLabel = QCoreApplication::translate("PinnedColorSwatch", "HSLA:");
         }
         auto rendered = renderPinnedColorSwatch(*values, style, devicePixelRatio, logicalSize);
-        if (rendered.image.isNull() || cancellationRequested(cancelled))
+        if (rendered.image.isNull() || cancellationRequested(options.cancelled))
             return {};
         ScreenshotClipboardContent result;
         result.kind = ScreenshotClipboardContentKind::FormattedText;
@@ -1786,19 +1783,19 @@ std::optional<ScreenshotClipboardContent> ScreenshotClipboardContentReader::rend
     }
     if (!original.html.isEmpty()) {
         document =
-            makeDocument(original.html, true, &plainText, allocate, retained, original.textStyle);
+            makeDocument(original.html, true, &plainText, options, retained, original.textStyle);
     }
     if (document == nullptr && !original.text.isEmpty()) {
-        document = makeDocument(original.text, false, &plainText, allocate, retained,
+        document = makeDocument(original.text, false, &plainText, options, retained,
                                 original.textStyle, original.textFormat);
     }
     if (document == nullptr) {
         return std::nullopt;
     }
     auto result =
-        renderTextDocument(document, plainText, devicePixelRatio, baseColor, cancelled, allocate,
+        renderTextDocument(document, plainText, devicePixelRatio, options,
                            retained + std::max(original.html.size(), original.text.size()) * 32,
-                           original.textStyle, targetSize, naturalSize);
+                           original.textStyle, naturalSize);
     if (result.has_value()) {
         result->originalContent = original;
     }

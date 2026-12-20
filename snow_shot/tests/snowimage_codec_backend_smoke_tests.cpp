@@ -159,7 +159,27 @@ bool srgbEncodingsRetainColorDescription(const std::array<uint8_t, 3U * 2U * 4U>
         snow_shot_image_codec_encode_rgba8(pixels.data(), pixels.size(), 3, 2, 12, &options,
                                            &encoded, error->data(), error->size()) != 0 &&
         pngDeclaresSrgb(encoded.data, encoded.size);
+    StreamContext previewContext;
+    SnowShotImageCodecBuffer preview{};
+    const auto decodePreview = [&] {
+        return snow_shot_image_codec_decode_preview_rgba8(
+                   encoded.data, encoded.size, options.format, 0, &previewContext, &cancelled,
+                   &preview, error->data(), error->size()) != 0;
+    };
+    previewContext.cancelled = true;
+    const bool stopped = !decodePreview() && !preview.data;
+    previewContext.cancelled = false;
+    const bool fullSize = decodePreview() && preview.width == 3 && preview.height == 2 &&
+                          preview.size == pixels.size() &&
+                          std::memcmp(preview.data, pixels.data(), pixels.size()) == 0 &&
+                          preview.color.primaries == SNOW_SHOT_IMAGE_CODEC_PRIMARIES_SRGB &&
+                          preview.color.transfer == SNOW_SHOT_IMAGE_CODEC_TRANSFER_SRGB;
+    snow_shot_image_codec_release_buffer(&preview);
     snow_shot_image_codec_release_buffer(&encoded);
+    if (!stopped || !fullSize) {
+        std::cerr << "Full previews must respect cancellation and preserve sRGB pixels\n";
+        return false;
+    }
     StreamContext context{pixels.data()};
     const auto source = bridgeSource(&context);
     const auto sink = bridgeSink(&context);

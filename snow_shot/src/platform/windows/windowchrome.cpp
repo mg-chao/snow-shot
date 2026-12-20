@@ -269,40 +269,6 @@ bool setWindowExcludedFromCapture(QWidget* window, bool excluded) {
         [window]() { return detail::applyCaptureExclusionCompositionFallback(window); });
 }
 
-bool discardLayeredWindowFrame(QWidget& window) {
-    const WId id = window.internalWinId();
-    if (QGuiApplication::platformName() != QStringLiteral("windows") || !window.isHidden() ||
-        !window.isWindow() || !id || !window.windowHandle() ||
-        window.windowHandle()->surfaceType() != QSurface::RasterSurface)
-        return false;
-
-    const HWND hwnd = toNativeHwnd(id);
-    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (!(style & WS_EX_LAYERED) || IsWindowVisible(hwnd))
-        return false;
-
-    // A scrolling capture can still own display affinity while its worker drains.
-    // Never change layering underneath an active exclusion.
-    DWORD affinity = WDA_NONE;
-    if (!GetWindowDisplayAffinity(hwnd, &affinity) || affinity != WDA_NONE)
-        return false;
-
-    // Qt presents translucent raster windows with UpdateLayeredWindowIndirect.
-    // Windows retains that frame independently of QBackingStore. Reset the layer
-    // while hidden, leaving Qt's geometry, opacity and window flags unchanged.
-    const auto replaceStyle = [&](LONG_PTR expected, LONG_PTR next) {
-        SetLastError(ERROR_SUCCESS);
-        const LONG_PTR previous = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-        if (!previous && GetLastError() != ERROR_SUCCESS)
-            return false;
-        // Style changes dispatch synchronous messages and can be overridden.
-        return previous == expected && window.internalWinId() == id &&
-               GetWindowLongPtrW(hwnd, GWL_EXSTYLE) == next;
-    };
-    const LONG_PTR unlayered = style & ~WS_EX_LAYERED;
-    return replaceStyle(style, unlayered) && replaceStyle(unlayered, style);
-}
-
 std::optional<bool> setWindowInputTransparent(QWidget* window, bool transparent) {
     if (window == nullptr || window->internalWinId() == 0 ||
         QGuiApplication::platformName() != QStringLiteral("windows")) {

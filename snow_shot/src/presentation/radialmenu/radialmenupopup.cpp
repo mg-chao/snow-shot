@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "radialmenupopup.h"
 
+#include "snow_shot/platform/windowpresentation.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #ifdef Q_OS_MACOS
 #include "snow_shot/platform/screenshotnative.h"
@@ -12,6 +13,7 @@
 #include <QScreen>
 #include <QWindow>
 #include <algorithm>
+#include <chrono>
 #include <utility>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -25,6 +27,19 @@ RadialMenuPopup::RadialMenuPopup()
                            Qt::WindowDoesNotAcceptFocus | Qt::NoDropShadowWindowHint),
       m_theme(styles::ThemeManager::instance().themeColorScheme()) {
     setObjectName(QStringLiteral("radialMenuPopup"));
+    // Repeated gestures share the rendered rings. The selected action also uses
+    // the popup's native ID immediately after dismiss() returns.
+    m_releaseTimer.setObjectName(QStringLiteral("radialMenuReleaseTimer"));
+    m_releaseTimer.setSingleShot(true);
+    m_releaseTimer.setInterval(std::chrono::seconds(2));
+    connect(&m_releaseTimer, &QTimer::timeout, this, [this] {
+        if (!isHidden())
+            return;
+        m_renderer.invalidate();
+        if (!platform::tryReleaseHiddenWindowBuffers(*this,
+                                                     platform::WindowFrameSource::QtBackingStore))
+            destroy(true, true);
+    });
     setAttribute(Qt::WA_ShowWithoutActivating);
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_QuitOnClose, false);
@@ -47,6 +62,7 @@ RadialMenuPopup::RadialMenuPopup()
 void RadialMenuPopup::openAt(QPointF pointer, QScreen& screen,
                              const storage::RadialMenuLayout& tools, int delaySeconds,
                              bool nativeDrag, const QString& buttonSize) {
+    m_releaseTimer.stop();
     m_anchor = pointer;
     m_buttonSize = buttonSize;
     m_moved = false;
@@ -87,6 +103,7 @@ void RadialMenuPopup::dismiss() {
     if (QGuiApplication::platformName() == QStringLiteral("windows"))
         static_cast<void>(DwmFlush());
 #endif
+    m_releaseTimer.start();
 }
 
 void RadialMenuPopup::place() {

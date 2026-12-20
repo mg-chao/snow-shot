@@ -783,9 +783,9 @@ void ScreenshotOverlayUiHost::hideToolbar() {
     hideSelectionToolbar();
 }
 
-void ScreenshotOverlayUiHost::releaseToolbarNativeSurface() {
+void ScreenshotOverlayUiHost::releaseToolbarPresentationBuffers() {
     if (m_toolbar != nullptr) {
-        m_toolbar->releaseNativeSurface();
+        m_toolbar->releasePresentationBuffers();
     }
 }
 

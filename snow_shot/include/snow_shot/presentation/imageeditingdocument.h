@@ -138,6 +138,8 @@ class ImageEditingDocument final : public QObject {
     void markExported(QByteArray checkpoint);
     ImageEditingSource snapshot() const;
     ScreenshotExportSource exportSource(QString* error = nullptr) const;
+    // Discard reproducible data without touching undo history or the saved revision.
+    void releaseDerivedCaches();
 
   signals:
     void changed();
@@ -166,9 +168,6 @@ class ImageEditingDocument final : public QObject {
     quint64 m_baseGeneration = 0;
     bool m_publishingStrip = false;
     QByteArray m_saved;
-    mutable QByteArray m_checkpointContent;
-    mutable QByteArray m_checkpoint;
-    mutable quint64 m_checkpointBaseState = 0;
     struct ExportCache {
         QByteArray checkpoint;
         QByteArray smartEraseKey;

@@ -8,6 +8,7 @@
 #include "snow_shot/storage/settingsadapters.h"
 
 #include <QApplication>
+#include <QBackingStore>
 #include <QCursor>
 #include <QMouseEvent>
 #include <QPainter>
@@ -589,6 +590,36 @@ void borderCoverage() {
     }
 }
 
+void releaseHiddenMenu() {
+    RadialMenuPopup wheel;
+    auto* timer = wheel.findChild<QTimer*>(QStringLiteral("radialMenuReleaseTimer"));
+    auto* screen = QGuiApplication::primaryScreen();
+    const auto open = [&] {
+        wheel.openAt(screen->availableGeometry().center(), *screen,
+                     storage::defaultRadialMenuLayout(), 7, false);
+        QApplication::processEvents();
+    };
+    open();
+    const auto frame = wheel.grab().toImage();
+    const auto id = wheel.internalWinId();
+    wheel.dismiss();
+    require(timer && timer->isActive() && id && wheel.internalWinId() == id,
+            "dismissal preserves the menu ID for the dispatched action");
+    open();
+    require(!timer->isActive(), "a rapid reopen cancels idle cleanup");
+    wheel.dismiss();
+    timer->setInterval(0);
+    QApplication::processEvents();
+    require(!timer->isActive() && wheel.isHidden() &&
+                (!wheel.backingStore() || wheel.backingStore()->size().isEmpty()),
+            "an idle menu must release its backing pixels");
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        require(wheel.internalWinId() == id, "the offscreen menu reuses its native surface");
+    open();
+    require(wheel.grab().toImage() == frame, "reopening an idle menu rebuilds the same frame");
+    wheel.dismiss();
+}
+
 void appearance() {
     auto& theme = styles::ThemeManager::instance();
     RadialMenuPopup wheel;
@@ -839,6 +870,7 @@ int main(int argc, char** argv) {
         captions();
         interactions();
         borderCoverage();
+        releaseHiddenMenu();
         appearance();
     }
     store.shutdown();
