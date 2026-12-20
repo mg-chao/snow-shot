@@ -1126,7 +1126,7 @@ ImageStitchingPdfPageGrid::ImageStitchingPdfPageGrid(ImageStitchingDocument* doc
     d.content->setAutoFillBackground(false);
     d.content->installEventFilter(this);
     layout->addWidget(d.scroll);
-    d.toolbar = new CanvasActionToolbar(this);
+    d.toolbar = new CanvasActionToolbar(CanvasActionToolbar::Role::Preview, this);
     d.toolbar->setObjectName(QStringLiteral("collagePdfCanvasToolbar"));
     d.reverse =
         d.toolbar->addAction(snow_shot::presentation::icons::custom::outlined::ReverseOrder(),
@@ -1135,7 +1135,7 @@ ImageStitchingPdfPageGrid::ImageStitchingPdfPageGrid(ImageStitchingDocument* doc
     d.toolbar->addSeparator();
     d.clear = d.toolbar->addAction(icons::IconDelete(), "collagePdfClear");
     d.clear->setAccentRole(AdButton::AccentRole::Danger);
-    d.selectionToolbar = new CanvasActionToolbar(this);
+    d.selectionToolbar = new CanvasActionToolbar(CanvasActionToolbar::Role::Contextual, this);
     d.selectionToolbar->setObjectName(QStringLiteral("collagePdfImageToolbar"));
     d.selectionToolbar->hide();
     const std::array<adqt::icons::IconRef, 8> refs{

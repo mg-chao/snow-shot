@@ -22,6 +22,8 @@
 #endif
 
 namespace {
+using snow_shot::presentation::components::CanvasActionToolbar;
+
 class ResizeButton final : public QToolButton {
   public:
     explicit ResizeButton(QWidget* parent) : QToolButton(parent) {
@@ -51,7 +53,7 @@ class ResizeButton final : public QToolButton {
 
 RecordingWebcamControl::RecordingWebcamControl(QWidget* parent)
     : QWidget(parent), m_resize(new ResizeButton(this)),
-      m_toolbar(new snow_shot::presentation::components::CanvasActionToolbar(this)) {
+      m_toolbar(new CanvasActionToolbar(CanvasActionToolbar::Role::Contextual, this)) {
     setObjectName(QStringLiteral("screenRecordingWebcamControl"));
     m_resize->setObjectName(QStringLiteral("screenRecordingWebcamResize"));
     setAttribute(Qt::WA_NoSystemBackground);
@@ -66,8 +68,7 @@ RecordingWebcamControl::RecordingWebcamControl(QWidget* parent)
     m_toolbar->setAttribute(Qt::WA_TranslucentBackground);
     m_toolbar->setAttribute(Qt::WA_ShowWithoutActivating);
     m_toolbar->setCursor(Qt::ArrowCursor);
-    auto* toolbar =
-        static_cast<snow_shot::presentation::components::CanvasActionToolbar*>(m_toolbar);
+    auto* toolbar = static_cast<CanvasActionToolbar*>(m_toolbar);
     const std::array<adqt::icons::IconRef, 4> icons{
         adqt::icons::antd::outlined::RotateRight(), adqt::icons::antd::outlined::RotateLeft(),
         snow_shot::presentation::icons::custom::outlined::FlipHorizontal(),

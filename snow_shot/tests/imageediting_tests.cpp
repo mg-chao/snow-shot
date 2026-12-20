@@ -888,15 +888,16 @@ void verifyCanvasToolbar(snow_shot::presentation::ImageEditingSource original) {
                 toolbar->isVisible() && fit && actual && fit->parentWidget() == toolbar &&
                 actual->parentWidget() == toolbar,
             "zoom actions float together over the image canvas");
-    require(fit->text().isEmpty() && fit->iconRef().isValid() && fit->size() == QSize(26, 26) &&
+    require(fit->text().isEmpty() && fit->iconRef().isValid() && fit->size() == QSize(32, 32) &&
                 fit->toolTip() == QStringLiteral("Fit image to window") &&
                 actual->text().isEmpty() && actual->iconRef().isValid() &&
                 actual->size() == fit->size() &&
                 actual->toolTip() == QStringLiteral("View at actual size (100%)"),
-            "zoom actions use the compact segmentation toolbar presentation");
+            "zoom actions use the same button size as other preview toolbars");
     for (auto* action : {fit, actual})
         require(action->buttonStyle() == AdButton::ButtonStyle::Text &&
-                    action->sizeClass() == AdButton::SizeClass::Small &&
+                    action->sizeClass() == AdButton::SizeClass::Medium &&
+                    action->iconSize() == QSize(18, 18) &&
                     action->focusPolicy() == Qt::StrongFocus &&
                     action->accessibleName() == action->toolTip(),
                 "canvas zoom actions retain keyboard focus and accessible labels");

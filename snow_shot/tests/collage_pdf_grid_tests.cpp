@@ -435,6 +435,9 @@ void bottomToolbarAndReversePageOrder() {
             "reverse action must have an accessible label and be disabled for an empty document");
     document.append(image({20, 30}), QStringLiteral("First"));
     pump();
+    require(toolbar->size() == QSize(114, 40) && add->size() == QSize(32, 32) &&
+                add->iconSize() == QSize(18, 18),
+            "page grid actions use the bottom preview toolbar dimensions");
     require(!reverse->isEnabled(), "a single page cannot be reversed");
     for (int index = 1; index < 21; ++index)
         document.append(image({20, 30}), QString::number(index));

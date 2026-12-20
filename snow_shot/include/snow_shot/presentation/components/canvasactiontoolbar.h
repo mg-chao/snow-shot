@@ -13,10 +13,13 @@ namespace snow_shot::presentation::components {
 
 class CanvasActionToolbar final : public QWidget {
   public:
-    explicit CanvasActionToolbar(QWidget* parent = nullptr) : QWidget(parent) {
+    enum class Role { Preview, Contextual };
+
+    CanvasActionToolbar(Role role, QWidget* parent)
+        : QWidget(parent), m_metrics(role == Role::Preview ? previewMetrics : contextualMetrics) {
         setAttribute(Qt::WA_NoMousePropagation);
         m_layout = new QHBoxLayout(this);
-        m_layout->setContentsMargins(3, 2, 3, 2);
+        m_layout->setContentsMargins(m_metrics.margins);
         m_layout->setSpacing(0);
         connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged,
                 this, [this] { update(); });
@@ -27,10 +30,10 @@ class CanvasActionToolbar final : public QWidget {
         auto* button = new AdButton(this);
         button->setObjectName(QString::fromLatin1(name));
         button->setIconRef(icon);
-        button->setSizeClass(AdButton::SizeClass::Small);
+        button->setSizeClass(m_metrics.buttonClass);
         button->setButtonStyle(AdButton::ButtonStyle::Text);
-        button->setFixedSize(26, 26);
-        button->setReferenceIconSize({14, 14});
+        button->setFixedSize(m_metrics.buttonSide, m_metrics.buttonSide);
+        button->setReferenceIconSize({m_metrics.iconSide, m_metrics.iconSide});
         button->setFocusPolicy(Qt::StrongFocus);
         m_layout->addWidget(button);
         return button;
@@ -40,7 +43,7 @@ class CanvasActionToolbar final : public QWidget {
         using adqt::widgets::AdDivider;
         auto* divider = new AdDivider(this);
         divider->setOrientation(AdDivider::Orientation::Vertical);
-        divider->setFixedSize(7, 14);
+        divider->setFixedSize(m_metrics.dividerSize);
         m_layout->addWidget(divider, 0, Qt::AlignVCenter);
     }
 
@@ -56,6 +59,20 @@ class CanvasActionToolbar final : public QWidget {
     }
 
   private:
+    struct Metrics {
+        QMargins margins;
+        adqt::widgets::AdButton::SizeClass buttonClass;
+        int buttonSide;
+        int iconSide;
+        QSize dividerSize;
+    };
+
+    static constexpr Metrics previewMetrics{
+        {4, 4, 4, 4}, adqt::widgets::AdButton::SizeClass::Medium, 32, 18, {10, 18}};
+    static constexpr Metrics contextualMetrics{
+        {3, 2, 3, 2}, adqt::widgets::AdButton::SizeClass::Small, 26, 14, {7, 14}};
+
+    const Metrics& m_metrics;
     QHBoxLayout* m_layout;
 };
 

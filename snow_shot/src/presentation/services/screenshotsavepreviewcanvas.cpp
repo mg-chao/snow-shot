@@ -36,7 +36,8 @@ ScreenshotSavePreviewCanvas::ScreenshotSavePreviewCanvas(QWidget* parent) : QWid
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
-    auto* toolbar = new snow_shot::presentation::components::CanvasActionToolbar(this);
+    using snow_shot::presentation::components::CanvasActionToolbar;
+    auto* toolbar = new CanvasActionToolbar(CanvasActionToolbar::Role::Preview, this);
     toolbar->setObjectName(QStringLiteral("savePreviewCanvasToolbar"));
     m_fitButton = toolbar->addAction(
         snow_shot::presentation::icons::custom::outlined::FitToWindow(), "savePreviewFit");

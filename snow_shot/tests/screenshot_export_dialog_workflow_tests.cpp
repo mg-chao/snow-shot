@@ -1327,8 +1327,8 @@ void canvasZoomHint() {
                 "the export toolbar shares the image editor bottom inset and centering");
         for (auto* action : {fit, actual}) {
             require(action->text().isEmpty() && action->iconRef().isValid() &&
-                        action->size() == QSize(26, 26) && action->isEnabled() &&
-                        action->focusPolicy() == Qt::StrongFocus &&
+                        action->size() == QSize(32, 32) && action->iconSize() == QSize(18, 18) &&
+                        action->isEnabled() && action->focusPolicy() == Qt::StrongFocus &&
                         action->accessibleName() == action->toolTip() &&
                         canvas.childAt(action->mapTo(&canvas, action->rect().center())) == action,
                     "both export zoom actions must be accessible above the comparison canvas");

@@ -689,7 +689,7 @@ ImageStitchingPdfTemplateCanvas::ImageStitchingPdfTemplateCanvas(ImageStitchingD
     d.detailTimer->setInterval(70);
     d.detailQueue = new ScreenshotExportQueue(ScreenshotExportCoordinator::shared(), this);
     connect(d.detailTimer, &QTimer::timeout, this, [this] { m_impl->requestDetails(); });
-    d.toolbar = new CanvasActionToolbar(this);
+    d.toolbar = new CanvasActionToolbar(CanvasActionToolbar::Role::Preview, this);
     d.toolbar->setObjectName(QStringLiteral("collagePdfTemplateCanvasToolbar"));
     d.reverse =
         d.toolbar->addAction(snow_shot::presentation::icons::custom::outlined::ReverseOrder(),
@@ -706,7 +706,7 @@ ImageStitchingPdfTemplateCanvas::ImageStitchingPdfTemplateCanvas(ImageStitchingD
         if (!m_impl->loading && !m_impl->exporting)
             m_impl->document->reverseItems();
     });
-    d.selectionToolbar = new CanvasActionToolbar(this);
+    d.selectionToolbar = new CanvasActionToolbar(CanvasActionToolbar::Role::Contextual, this);
     d.selectionToolbar->setObjectName(QStringLiteral("collagePdfTemplateImageToolbar"));
     const std::array<adqt::icons::IconRef, 8> refs{
         icons::RotateRight(),
