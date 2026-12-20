@@ -696,6 +696,8 @@ void recordingHandoffPreservesEditableSelection() {
             commands.startScrollingScreenshot();
             moveScrollingViewport(controller, {30, 70});
         }
+        require(scrollingState(controller).value(QStringLiteral("active")) == scrolling,
+                "the recording handoff must start in the requested scrolling state");
         bool handedOff = false;
         QObject::connect(&controller, &ScreenshotController::captureActivityChanged, &controller,
                          [&](const QString& source, bool active) {
@@ -708,6 +710,8 @@ void recordingHandoffPreservesEditableSelection() {
                          });
         commands.startScreenRecording();
         require(handedOff, "recording must preserve the selection through handoff");
+        require(scrollingState(controller).value(QStringLiteral("active")) == false,
+                "scrolling must stop before the deferred recording window opens");
         QCoreApplication::processEvents();
         const auto expected = scrolling ? bounds.translated(0, 70) : bounds;
         bool found = false;
@@ -1104,6 +1108,8 @@ void capturePreparationRechecksAfterActivityObservers() {
                              if (active) {
                                  require(!pendingWait.expired(),
                                          "activity must follow acquisition preparation");
+                                 require(!controller.captureAvailable(),
+                                         "history and action entry points both reserve admission");
                                  ++starts;
                                  controller.setCaptureSuspended(true);
                              } else {
@@ -1146,8 +1152,8 @@ void plainGlobalMouseScreenshotHasNoPendingAction() {
 }
 
 void capturePreparationSurvivesControllerRetirement() {
-    enum class Entry { Action, GlobalMouse, Mcp };
-    for (const auto entry : {Entry::Action, Entry::GlobalMouse, Entry::Mcp}) {
+    enum class Entry { Action, HistoryEdit, GlobalMouse, Mcp };
+    for (const auto entry : {Entry::Action, Entry::HistoryEdit, Entry::GlobalMouse, Entry::Mcp}) {
         auto controller = std::make_unique<ScreenshotController>();
         auto* retiring = controller.get();
         CapturePreparationPopup popup;
@@ -1158,6 +1164,10 @@ void capturePreparationSurvivesControllerRetirement() {
         bool accepted = true;
         if (entry == Entry::Action) {
             accepted = retiring->captureForAction(ScreenshotController::CaptureAction::Copy);
+        } else if (entry == Entry::HistoryEdit) {
+            retiring->editHistoryRecord(QStringLiteral("retired-history-edit"));
+            require(!controller, "a history edit must survive retirement by a blocker");
+            continue;
         } else if (entry == Entry::GlobalMouse) {
             accepted = retiring->beginGlobalMouseCapture(
                 snow_shot::presentation::settings::SettingsGlobalMouseAction::ScreenshotCopy, 1,

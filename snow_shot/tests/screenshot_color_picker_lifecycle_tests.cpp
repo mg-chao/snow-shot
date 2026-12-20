@@ -569,7 +569,13 @@ void supersededGroupActivationCannotFocusTheReopenedDisplay() {
         require(mode != ScreenshotOverlayShowMode::CapturedImageFramePaced ||
                     oldActivationTimers.size() == 1,
                 "the retired reveal group must have one delayed activation owner");
+        const auto primary = fixture.displays.displayAt(0);
+        const auto secondary = fixture.displays.displayAt(1);
         fixture.coordinator.hideOverlayWindowsImmediately(fixture.displays);
+        fixture.coordinator.releaseCaptureResources(fixture.displays);
+        fixture.coordinator.prewarmDisplayPool(fixture.displays, 2);
+        fixture.displays.displayAt(0) = primary;
+        fixture.displays.displayAt(1) = secondary;
         fixture.displays.startup->logicalPosition = fixture.primary.captureGeometry().center();
         fixture.coordinator.showOverlayWindows(fixture.displays, mode);
         const QSet<QObject*> newActivationTimers =
@@ -634,19 +640,25 @@ void terminalHideRetiresPresentationBeforeHidingAndAllowsReuse() {
             fixture.coordinator.hideOverlayWindowsImmediately(fixture.displays);
             require(fixture.primary.internalWinId() == nativeId,
                     "export's early hide must preserve the native surface until maintenance");
-            fixture.coordinator.hideOverlayWindowsImmediately(fixture.displays);
-            fixture.coordinator.hideOverlayWindows(fixture.displays);
+            fixture.coordinator.releaseCaptureResources(fixture.displays);
         } else {
-            fixture.primary.releaseNativeSurface();
+            fixture.primary.releasePresentationBuffers();
         }
         require(inspection.inspected && fixture.primary.isHidden() &&
-                    fixture.primary.internalWinId() == 0,
-                "completion must hide the retired presentation and destroy its native surface");
-        fixture.primary.releaseNativeSurface();
-        require(fixture.primary.internalWinId() == 0,
-                "repeated completion must not recreate a native surface");
+                    fixture.primary.internalWinId() == nativeId && fixture.primary.backingStore() &&
+                    fixture.primary.backingStore()->size().isEmpty(),
+                "completion must keep the hidden window without its frame");
+        fixture.primary.releasePresentationBuffers();
+        require(fixture.primary.internalWinId() == nativeId &&
+                    fixture.primary.presentationGeneration() == generation + 1,
+                "repeated completion must retire the generation once and keep the window");
         fixture.primary.removeEventFilter(&inspection);
         fixture.primary.restoreNativeSurface();
+        const auto restoredId = fixture.primary.internalWinId();
+        fixture.primary.restoreNativeSurface();
+        require(restoredId == nativeId && fixture.primary.internalWinId() == restoredId &&
+                    fixture.primary.presentationGeneration() == generation + 1,
+                "preparing an idle surface must preserve the handle and retired generation");
         require(fixture.primary.isHidden() && fixture.primary.updatesEnabled() &&
                     fixture.primary.canvas()->updatesEnabled(),
                 "the next capture must restore painting without revealing the overlay early");
@@ -657,7 +669,52 @@ void terminalHideRetiresPresentationBeforeHidingAndAllowsReuse() {
     }
 }
 
+void deferredReleaseDropsAllDisplaySourcesAndInput() {
+    // The display model, renderer and canvas can each keep the same pixels alive.
+    int releases = 0;
+    QImage pixels[] = {QImage(160, 100, QImage::Format_ARGB32),
+                       QImage(160, 100, QImage::Format_ARGB32)};
+    OverlayRevealFixture fixture;
+    for (qsizetype index = 0; index < fixture.displays.size(); ++index) {
+        auto& display = fixture.displays.displayAt(index);
+        display.canvasRect = display.physicalRect;
+        pixels[index].fill(Qt::white);
+        display.image = QImage(
+            pixels[index].bits(), 160, 100, QImage::Format_ARGB32,
+            [](void* data) { ++*static_cast<int*>(data); }, &releases);
+        auto* overlay = fixture.displays.overlayAt(index);
+        overlay->setScreenshotImage(display.image, display.canvasRect);
+        overlay->canvas()->setInteractionEnabled(true);
+        overlay->setCanvasClearBackgroundEnabled(true);
+        overlay->show();
+    }
+    fixture.secondary.setScrollingCaptureMode(true);
+    QApplication::processEvents();
+    const auto primaryId = fixture.primary.internalWinId();
+    const auto secondaryId = fixture.secondary.internalWinId();
+    fixture.coordinator.hideOverlayWindowsImmediately(fixture.displays);
+    require(releases == 0 && fixture.primary.isHidden() && fixture.secondary.isHidden(),
+            "concealment preserves both images while the export gets its first frame");
+    for (auto* overlay : {&fixture.primary, &fixture.secondary}) {
+        require(overlay->backingStore() && overlay->backingStore()->size() == overlay->size(),
+                "early hide must defer both backing-store releases until export completes");
+    }
+    fixture.coordinator.releaseCaptureResources(fixture.displays);
+    require(releases == 2 && !fixture.displays.hasActiveDisplays(),
+            "maintenance must drop all display and canvas references");
+    require(fixture.primary.internalWinId() == primaryId &&
+                fixture.secondary.internalWinId() == secondaryId,
+            "maintenance must preserve both reusable windows");
+    for (auto* overlay : {&fixture.primary, &fixture.secondary}) {
+        require(overlay->backingStore() && overlay->backingStore()->size() == QSize(0, 0) &&
+                    !overlay->canvas()->interactionEnabled() &&
+                    !overlay->canvas()->clearBackgroundEnabled(),
+                "releasing each overlay must discard its pixels and disable background and input");
+    }
+}
+
 void overlayRevealGenerationAndFocusRegressions() {
+    deferredReleaseDropsAllDisplaySourcesAndInput();
     terminalHideRetiresPresentationBeforeHidingAndAllowsReuse();
     retiredSecondaryRevealCannotShowThePooledOverlay();
     cancellationDuringFirstShowRetiresTheWholeRevealGroup();
@@ -1643,7 +1700,6 @@ void pickerLifetimeFollowsExplicitSessionOperations() {
                 "session release must destroy the native Windows window");
 #endif
         host.releaseColorPicker();
-        host.resetColorPickerForNewCapture();
         host.updateColorPicker(
             &second, image, image.rect(), QPoint(8, 8), QPointF(8, 8),
             {QPointF(8, 8), ScreenshotSelectionDisplayUnit::PhysicalPixels, false});

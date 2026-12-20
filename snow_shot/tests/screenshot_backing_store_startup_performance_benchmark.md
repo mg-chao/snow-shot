@@ -2,8 +2,14 @@
 
 The screenshot overlay's native window is created before capture, but Qt allocates and commits
 its raster pixels lazily. The first visible paint previously paid this cost alongside source
-attachment, drawing, and backing-store flush. Releasing the native surface after a capture
-makes the cost recur even when the overlay QObject is reused.
+attachment, drawing, and backing-store flush. Each capture releases the raster pixels, so
+the cost recurs even when the overlay keeps its native window.
+
+On Windows, a pooled overlay discards its layered frame while hidden and resizes its Qt
+backing store to zero. The next capture can prepare the same window at its existing geometry.
+If the layer cannot be reset safely, Qt destroys the native surface and prewarming recreates it.
+On Cocoa, resizing alone defers allocation changes until painting. The benchmark below covers
+the Cocoa path, which clears the compositor frame before hiding and destroys the native surface.
 
 After capture dispatch and native/Qt layout validation, the visible-capture workflow now asks
 each active overlay to prepare its hidden backing store. A low-priority event allocates the

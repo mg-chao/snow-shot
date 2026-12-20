@@ -14,7 +14,7 @@ void require(bool condition, const char* message) {
     }
 }
 
-void recordingHandoffStopsCaptureBeforeOpening(bool scrolling, QSize size = QSize(320, 240)) {
+void recordingHandoffStopsCaptureBeforeOpening(QSize size) {
     QObject owner;
     QStringList events;
     QRect selected(QPoint(40, 60), size);
@@ -23,31 +23,20 @@ void recordingHandoffStopsCaptureBeforeOpening(bool scrolling, QSize size = QSiz
         selected, QPoint(-1920, 100),
         {owner, []() { return true; },
          [&]() {
-             scrolling = false;
-             events << QStringLiteral("stop scrolling");
-         },
-         [&]() { events << QStringLiteral("reset editing"); },
-         [&]() { events << QStringLiteral("invalidate recognition"); },
-         [&]() {
-             require(!scrolling, "scrolling must stop before cancelling screenshot capture");
              selected = {};
              events << QStringLiteral("cancel capture");
          },
-         [&]() { events << QStringLiteral("reset history"); },
          [&](const QRect& region) {
              recorded = region;
              events << QStringLiteral("open recording");
          }});
-    require(!scrolling, "Screen Recording must leave active scrolling capture");
     require(recorded.isEmpty(), "recording should open after screenshot cleanup returns");
     QCoreApplication::processEvents();
     require(recorded == QRect(QPoint(-1880, 160), size),
             "recording must retain the original physical selection after capture cleanup");
-    require(events == QStringList{QStringLiteral("stop scrolling"), QStringLiteral("reset editing"),
-                                  QStringLiteral("invalidate recognition"),
-                                  QStringLiteral("cancel capture"), QStringLiteral("reset history"),
-                                  QStringLiteral("open recording")},
-            "recording handoff must stop scrolling and clean up capture before opening");
+    require(events ==
+                QStringList{QStringLiteral("cancel capture"), QStringLiteral("open recording")},
+            "recording handoff must cancel capture before opening");
 }
 
 void rejectedRecordingPreservesCapture(const QRect& selection, bool recordingAvailable) {
@@ -56,8 +45,7 @@ void rejectedRecordingPreservesCapture(const QRect& selection, bool recordingAva
     auto mutate = [&]() { ++mutations; };
     snow_shot::presentation::recording::startScreenshotRecording(
         selection, QPoint(),
-        {owner, [&]() { return recordingAvailable; }, mutate, mutate, mutate, mutate, mutate,
-         [&](const QRect&) { ++mutations; }});
+        {owner, [&]() { return recordingAvailable; }, mutate, [&](const QRect&) { ++mutations; }});
     QCoreApplication::processEvents();
     require(mutations == 0, "rejected recording must preserve the current capture session");
 }
@@ -69,8 +57,7 @@ void destroyedOwnerCancelsPendingRecording() {
         auto noOp = []() {};
         snow_shot::presentation::recording::startScreenshotRecording(
             QRect(10, 20, 320, 240), QPoint(),
-            {owner, []() { return true; }, noOp, noOp, noOp, noOp, noOp,
-             [&](const QRect&) { ++opened; }});
+            {owner, []() { return true; }, noOp, [&](const QRect&) { ++opened; }});
     }
     QCoreApplication::processEvents();
     require(opened == 0, "destroying the screenshot controller must cancel pending recording");
@@ -79,12 +66,11 @@ void destroyedOwnerCancelsPendingRecording() {
 
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
-    recordingHandoffStopsCaptureBeforeOpening(true);
-    recordingHandoffStopsCaptureBeforeOpening(false);
+    recordingHandoffStopsCaptureBeforeOpening(QSize(320, 240));
     rejectedRecordingPreservesCapture(QRect(), true);
-    recordingHandoffStopsCaptureBeforeOpening(false, QSize(1, 240));
-    recordingHandoffStopsCaptureBeforeOpening(false, QSize(320, 1));
-    recordingHandoffStopsCaptureBeforeOpening(false, QSize(1, 1));
+    recordingHandoffStopsCaptureBeforeOpening(QSize(1, 240));
+    recordingHandoffStopsCaptureBeforeOpening(QSize(320, 1));
+    recordingHandoffStopsCaptureBeforeOpening(QSize(1, 1));
     rejectedRecordingPreservesCapture(QRect(0, 0, 320, 240), false);
     destroyedOwnerCancelsPendingRecording();
     return 0;

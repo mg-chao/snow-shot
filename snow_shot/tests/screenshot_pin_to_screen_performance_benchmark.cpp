@@ -993,10 +993,9 @@ QJsonObject coreReport(const ScenarioSeries& series) {
                                QStringLiteral("cleanup.hide_overlays_immediately"),
                                QStringLiteral("cleanup.deferred_export_cleanup"),
                                QStringLiteral("cleanup.release_selector_cache"),
-                               QStringLiteral("cleanup.clear_displays"),
-                               QStringLiteral("cleanup.reset_runtime"),
+                               QStringLiteral("cleanup.release_overlays"),
                                QStringLiteral("cleanup.reset_canvas_runtime"),
-                               QStringLiteral("cleanup.hide_toolbar")};
+                               QStringLiteral("cleanup.prewarm_overlay_pool")};
     for (const QString& key : spanKeys) {
         add(QStringLiteral("duration_") + key, series.spans.value(key));
     }

@@ -19,14 +19,13 @@ class ScreenshotCaptureCoordinator final : public QObject {
 
     bool hasWorker() const;
     void ensureWorker();
-    void prepareAsync(quint64 requestId);
+    void prepareAsync();
     void refreshLayoutAsync(quint64 requestId);
     void captureAsync(const ScreenshotCaptureRequest& request);
     void cancelActiveCapture();
     void shutdown();
 
   signals:
-    void prepared(quint64 requestId, bool ok);
     void layoutRefreshed(quint64 requestId, bool ok);
     void captureFinished(ScreenshotCaptureResult result);
     void layoutReady(ScreenshotCaptureLayout layout);

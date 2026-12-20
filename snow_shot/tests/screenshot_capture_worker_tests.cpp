@@ -137,7 +137,7 @@ capture(ScreenshotCaptureWorker& worker, bool restoreColors = false, bool captur
 
 void recaptureExclusionsReplaceSessionAndDoNotLeak() {
     ScreenshotCaptureWorker worker;
-    worker.prepare(1, {});
+    worker.prepare();
     const int before = created;
     const QVector<std::uint32_t> windows{101, 202};
     require(capture(worker, false, false, {}, windows).succeeded && capturedWindowIds == windows &&
@@ -234,7 +234,7 @@ void captureLogRecordsActualBackendPerDisplay(const QString& logDirectory) {
 void changedModeReplacesPrewarmedSession() {
     setMode("dxgi");
     ScreenshotCaptureWorker worker;
-    worker.prepare(1, {});
+    worker.prepare();
     require(preparedBackend == backendFor("dxgi"), "DXGI session was not prewarmed");
     setMode("gdi");
     requireBackend(worker, backendFor("gdi"));
@@ -266,7 +266,7 @@ void allModeTransitionsApplyWithoutRestart() {
 void autoModeKeepsTheSessionWhenTheNativeBackendChanges() {
     setMode("auto");
     ScreenshotCaptureWorker worker;
-    worker.prepare(1, {});
+    worker.prepare();
     require(preparedBackend == SNOW_CAPTURE_SCREENSHOT_BACKEND_DISPLAY_AUTO,
             "Auto must be passed through during prewarming");
     const int previousCreated = created;
@@ -310,9 +310,9 @@ void cursorCaptureAppliesAcrossBackendChanges() {
 void preparationAndLayoutRefreshUseCurrentMode() {
     setMode("dxgi");
     ScreenshotCaptureWorker worker;
-    worker.prepare(1, {});
+    worker.prepare();
     setMode("gdi");
-    worker.prepare(2, {});
+    worker.prepare();
     require(preparedBackend == backendFor("gdi"),
             "preparation reused a session with an obsolete backend");
     setMode("wgc");
@@ -385,7 +385,7 @@ void displayRecoveryMovesPreparationOffTheHotkey() {
 #elif defined(Q_OS_MACOS)
 void displayWakeRefreshesLayoutBeforeCapture() {
     ScreenshotCaptureWorker worker;
-    worker.prepare(1, {});
+    worker.prepare();
     const int initialCaptures = captured;
     const int initialRefreshes = layoutRefreshes;
     worker.refreshLayout(1, {});
@@ -423,7 +423,7 @@ void failedPreparationRebuildsSessionForCapture() {
     ScreenshotCaptureWorker worker;
     const int before = created;
     failPreparation = true;
-    worker.prepare(1, {});
+    worker.prepare();
     failPreparation = false;
     require(capture(worker).succeeded && created == before + 2,
             "capture must replace the session after failed preparation");

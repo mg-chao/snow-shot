@@ -4,6 +4,18 @@
 #include "snow_shot/presentation/screenshottypes.h"
 
 struct ScreenshotCaptureState {
+    bool idle() const {
+        return sessionState == ScreenshotSessionState::IdleCold ||
+               sessionState == ScreenshotSessionState::IdlePrepared ||
+               sessionState == ScreenshotSessionState::IdlePendingExport;
+    }
+
+    bool active() const {
+        return sessionState == ScreenshotSessionState::Capturing ||
+               sessionState == ScreenshotSessionState::OverlayVisible ||
+               sessionState == ScreenshotSessionState::Editing;
+    }
+
     ScreenshotSessionState sessionState = ScreenshotSessionState::IdleCold;
     quint64 sessionId = 0;
     bool captureInProgress = false;

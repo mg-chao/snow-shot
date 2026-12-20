@@ -47,9 +47,6 @@ void ScreenshotOverlayCoordinator::prewarmDisplayPool(ScreenshotDisplaySession& 
 }
 
 void ScreenshotOverlayCoordinator::clearOverlayCanvas(ScreenshotOverlayWindow* overlay) const {
-    if (overlay != nullptr) {
-        overlay->setScrollingCaptureMode(false);
-    }
     m_canvasPresenter.clearOverlayCanvas(overlay);
     m_uiHost.hideColorPickerForOverlay(overlay);
 }
@@ -58,27 +55,8 @@ void ScreenshotOverlayCoordinator::detachOverlayTransientUi(ScreenshotOverlayWin
     m_uiHost.detachOverlayTransientUi(overlay);
 }
 
-void ScreenshotOverlayCoordinator::clearOverlayCanvases(
-    const ScreenshotDisplaySession& displaySession) const {
-    m_overlayPool.clearOverlayCanvases(displaySession);
-}
-
-void ScreenshotOverlayCoordinator::clearDisplays(ScreenshotDisplaySession& displaySession) {
-    m_overlayPool.clearDisplays(displaySession);
-    m_uiHost.resetColorPickerForNewCapture();
-}
-
 void ScreenshotOverlayCoordinator::destroyDisplayPool(ScreenshotDisplaySession& displaySession) {
     m_overlayPool.destroyDisplayPool(displaySession);
-}
-
-void ScreenshotOverlayCoordinator::resetForNewCapture(ScreenshotDisplaySession& displaySession) {
-    flushDeferredOverlayMaintenance(displaySession);
-    m_overlayPool.resetForNewCapture(displaySession);
-    m_uiHost.resetColorPickerForNewCapture();
-    m_uiHost.hideShortcutHints();
-
-    resetToolbarForNewCapture();
 }
 
 void ScreenshotOverlayCoordinator::prepareDisplayModels(ScreenshotDisplaySession& displaySession) {
@@ -131,10 +109,7 @@ bool ScreenshotOverlayCoordinator::preparePreCaptureOverlayWindows(
 
         display = ScreenshotGeometryMapper::preCaptureDisplayModel(*screen);
 
-        ScreenshotOverlayWindow* overlay =
-            displaySession.ensureOverlayAt(index, [this](ScreenshotOverlayWindow* existingOverlay) {
-                return m_overlayPool.ensureOverlay(existingOverlay);
-            });
+        ScreenshotOverlayWindow* overlay = displaySession.overlayAt(index);
         if (overlay == nullptr) {
             continue;
         }
@@ -151,18 +126,14 @@ bool ScreenshotOverlayCoordinator::preparePreCaptureOverlayWindows(
 
 void ScreenshotOverlayCoordinator::showOverlayWindows(
     const ScreenshotDisplaySession& displaySession, ScreenshotOverlayShowMode mode) {
-    flushDeferredOverlayMaintenance(displaySession);
     m_canvasPresenter.showOverlayWindows(displaySession, mode);
 }
 
 void ScreenshotOverlayCoordinator::hideOverlayWindowsImmediately(
     const ScreenshotDisplaySession& displaySession) {
-    // Detach the compositor frame before the first hide. Renderer/backing-store
-    // destruction can wait for export, but a hidden native window can retain its
-    // last presented frame even after the deferred maintenance pass destroys it.
-    m_uiHost.releaseCapturePopups();
-    m_uiHost.hideToolbar();
-    m_uiHost.hideShortcutHints();
+    // Cocoa must detach its compositor frame before hiding. The renderer and
+    // backing store can wait until the export no longer needs them.
+    m_uiHost.hideForCaptureEnd();
     SNOW_SHOT_PIN_PERF_MILESTONE("overlay.toolbar_hidden");
     displaySession.forEachOverlay([](qsizetype, ScreenshotOverlayWindow* overlay) {
         if (overlay == nullptr) {
@@ -171,36 +142,20 @@ void ScreenshotOverlayCoordinator::hideOverlayWindowsImmediately(
         if (auto* canvas = overlay->canvas()) {
             canvas->discardEffectPreviews();
         }
-        overlay->hideForNativeSurfaceRelease();
+        overlay->hideForCaptureEnd();
     });
-    m_overlayMaintenancePending = true;
     SNOW_SHOT_PIN_PERF_MILESTONE("overlay.overlays_hidden");
 }
 
-void ScreenshotOverlayCoordinator::hideOverlayWindows(
-    const ScreenshotDisplaySession& displaySession) {
-    // The full hide is used once an active export has settled. Clear each
-    // overlay's render state, then synchronously retire its native surface and
-    // desktop-sized backing store. The pooled QWidget graph remains reusable.
-    if (!m_overlayMaintenancePending) {
-        hideOverlayWindowsImmediately(displaySession);
-    }
-    flushDeferredOverlayMaintenance(displaySession);
-}
-
-void ScreenshotOverlayCoordinator::flushDeferredOverlayMaintenance(
-    const ScreenshotDisplaySession& displaySession) {
-    if (!m_overlayMaintenancePending) {
-        return;
-    }
+void ScreenshotOverlayCoordinator::releaseCaptureResources(
+    ScreenshotDisplaySession& displaySession) {
     displaySession.forEachOverlay([this](qsizetype, ScreenshotOverlayWindow* overlay) {
-        overlay->setCanvasClearBackgroundEnabled(false);
         m_canvasPresenter.clearOverlayCanvas(overlay);
-        overlay->releaseNativeSurface();
+        overlay->releasePresentationBuffers();
     });
     m_uiHost.resetToolbarForNewCapture();
     m_uiHost.releaseToolbarNativeSurface();
-    m_overlayMaintenancePending = false;
+    m_overlayPool.clearDisplays(displaySession);
 }
 
 void ScreenshotOverlayCoordinator::updateOverlayState(

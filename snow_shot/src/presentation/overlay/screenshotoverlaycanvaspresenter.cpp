@@ -42,7 +42,9 @@ void ScreenshotOverlayCanvasPresenter::clearOverlayCanvas(ScreenshotOverlayWindo
         m_selectionGridGuideOwner.clear();
     }
     overlay->canvas()->cancelActiveTextEditing();
-    overlay->canvas()->clearRenderState();
+    // Leaving scrolling mode can restore the previous interaction and background flags.
+    overlay->canvas()->setInteractionEnabled(false);
+    overlay->setCanvasClearBackgroundEnabled(false);
     overlay->canvas()->clearCursorForLayer(SnowCanvasCursorLayer::Host);
 }
 

@@ -25,6 +25,7 @@
 #include "snow_draw_qt/snow_canvas_widget.h"
 
 #include <QApplication>
+#include <QBackingStore>
 #include <QPaintEvent>
 #include <QScreen>
 #include <QTemporaryDir>
@@ -399,6 +400,20 @@ class Fixture final {
     static void processEvents() {
         QCoreApplication::sendPostedEvents(nullptr, QEvent::UpdateRequest);
         QCoreApplication::processEvents();
+    }
+    // Simulate another acquisition with the same pixels and a retained window.
+    void prepareNextCapture(const CapturedDisplayModel& display) {
+        ++captureState.sessionId;
+        displays.startup->sessionId = captureState.sessionId;
+        coordinator.prewarmDisplayPool(displays, 1);
+        displays.displayAt(0) = display;
+        coordinator.applyDisplayModels(displays);
+        coordinator.setCanvasInteractionEnabled(displays, true);
+    }
+    bool paintedCaptureSince(qint64 previousPaints) const {
+        return overlay.isVisible() && overlay.updatesEnabled() &&
+               overlay.canvas()->updatesEnabled() && paintObserver.canvasPaints > previousPaints &&
+               overlay.backingStore() && overlay.backingStore()->size() == overlay.size();
     }
     void resetCounters() {
         frameWakeObserver.wakeups = 0;

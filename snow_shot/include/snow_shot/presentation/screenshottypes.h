@@ -21,10 +21,13 @@ struct SnowCaptureCursorSnapshotImpl;
 enum class ScreenshotSessionState {
     IdleCold,
     IdlePrepared,
+    IdlePendingExport,
+    Prewarming,
     Capturing,
     OverlayVisible,
     Editing,
     Releasing,
+    Shutdown,
 };
 
 enum class ScreenshotOverlayShowMode {

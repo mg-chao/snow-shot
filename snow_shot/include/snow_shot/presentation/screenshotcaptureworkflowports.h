@@ -15,7 +15,6 @@ class ScreenshotCaptureWorkerEventSink {
 
     // Delivered on the GUI thread. IDs fence publication, independently of native cancellation.
     virtual void handleLayoutReady(const ScreenshotCaptureLayout& layout) = 0;
-    virtual void handleCapturePrepared(quint64 requestId, bool ok) = 0;
     virtual void handleCaptureFinished(const ScreenshotCaptureResult& result) = 0;
     virtual void handleLayoutRefreshed(quint64 requestId, bool ok) = 0;
 };
@@ -32,7 +31,7 @@ class ScreenshotCaptureRuntimePort {
     virtual void setEventSink(ScreenshotCaptureWorkerEventSink* sink) = 0;
     [[nodiscard]] virtual bool captureWorkerCreated() const = 0;
     virtual void ensureCaptureWorker() = 0;
-    virtual void prepareAsync(quint64 requestId) = 0;
+    virtual void prepareAsync() = 0;
     virtual void refreshLayoutAsync(quint64 requestId) = 0;
     virtual void captureAsync(const ScreenshotCaptureRequest& request) = 0;
     // Requests cancellation; does not acknowledge native completion or release worker occupancy.
@@ -52,10 +51,8 @@ class ScreenshotCaptureRuntimePort {
     [[nodiscard]] virtual bool updateSelectorSelectionAt(const QPoint& physicalPoint) = 0;
 
     virtual void prewarmDisplayPool(ScreenshotDisplaySession& displaySession, int displayCount) = 0;
-    virtual void clearOverlayCanvases(const ScreenshotDisplaySession& displaySession) const = 0;
-    virtual void clearDisplays(ScreenshotDisplaySession& displaySession) = 0;
+    virtual void releaseCaptureResources(ScreenshotDisplaySession& displaySession) = 0;
     virtual void destroyDisplayPool(ScreenshotDisplaySession& displaySession) = 0;
-    virtual void resetForNewCapture(ScreenshotDisplaySession& displaySession) = 0;
     virtual void prepareDisplayModels(ScreenshotDisplaySession& displaySession) = 0;
     virtual void prepareOverlayBackingStores(const ScreenshotDisplaySession& displaySession) = 0;
     virtual void applyDisplayModels(ScreenshotDisplaySession& displaySession) = 0;
@@ -66,8 +63,6 @@ class ScreenshotCaptureRuntimePort {
     // Retirement invalidates queued reveal/activation before hiding. Native storage release
     // and immutable export-source lifetime are separate from visible presentation retirement.
     virtual void hideOverlayWindowsImmediately(const ScreenshotDisplaySession& displaySession) = 0;
-    virtual void hideOverlayWindows(const ScreenshotDisplaySession& displaySession) = 0;
-    virtual void releaseSelectionPreviewCache() = 0;
     virtual void prewarmToolbarSurface(const ScreenshotDisplaySession& displaySession) = 0;
 
     [[nodiscard]] virtual bool clearDocumentPreservingViewports() = 0;
@@ -75,7 +70,6 @@ class ScreenshotCaptureRuntimePort {
     virtual void createColorPicker(const QPoint& initialCursorGlobalPosition) = 0;
     virtual void prepareColorPickerSurface(const ScreenshotDisplaySession& displaySession) = 0;
     virtual void releaseColorPicker() = 0;
-    virtual void resetColorPicker() = 0;
 };
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTCAPTUREWORKFLOWPORTS_H

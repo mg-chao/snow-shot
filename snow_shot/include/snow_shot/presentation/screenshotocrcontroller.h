@@ -157,7 +157,8 @@ class ScreenshotOcrController final : public QObject {
     applyOcrBackgroundToOverlays(const std::shared_ptr<ScreenshotOcrPresentation>& presentation,
                                  QImage filteredImage = {}, QRectF filteredImageCanvasRect = {});
     void clearOcrBackgroundFromOverlays();
-    void deactivateImpl(bool preserveRecognitionWindow);
+    enum class Deactivation { Hide, PreserveWindow, Invalidate };
+    void deactivateImpl(Deactivation mode);
     void restorePreviousToolAfterFailure();
     void showStatus(const QString& message, bool error) const;
     [[nodiscard]] bool ensureRecognitionWindow();

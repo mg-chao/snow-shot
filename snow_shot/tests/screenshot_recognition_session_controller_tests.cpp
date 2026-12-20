@@ -1297,8 +1297,13 @@ void smartTypesettingUsesRecognizedLayout() {
                     selection &&
                 defaultController->recognitionClipboardMimeData()->text() == selection,
             "copying an OCR selection keeps its line breaks and hyphen with Smart Typesetting set");
-    require(defaultController->copySourceTextToClipboard() &&
-                QApplication::clipboard()->text() == expectedDefault &&
+    published.reset();
+    require(
+        defaultController->copySourceTextToClipboard(0, [&](bool success) { published = success; }),
+        "explicit source copy accepts the cached smart grouping");
+    translation_tests::waitUntil([&] { return published.has_value(); },
+                                 "explicit source copy finishes clipboard publication");
+    require(*published && QApplication::clipboard()->text() == expectedDefault &&
                 presentation->selectedText() == selection && recognition.paragraphRequests == 2,
             "explicit source copy reuses smart grouping and preserves the visible selection");
     const auto automaticCopy = defaultController->recognitionClipboardMimeData(
