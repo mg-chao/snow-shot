@@ -1797,6 +1797,7 @@ bool ScreenshotToolPalette::setSecondaryToolbarVisibility(bool actionToolbarVisi
     }
 
     const bool ocrVisible = m_activeTool == Tool::Ocr || m_activeTool == Tool::TextTranslation;
+    const bool copyAfterRecognitionVisible = m_activeTool == Tool::Ocr;
     const bool targetLanguageVisible = m_activeTool == Tool::TextTranslation;
     const bool documentVisible = m_activeTool == Tool::Document;
     const bool tableVisible = m_activeTool == Tool::Table;
@@ -1816,6 +1817,8 @@ bool ScreenshotToolPalette::setSecondaryToolbarVisibility(bool actionToolbarVisi
          m_showOriginalImageButton->isHidden() == !originalVisible) &&
         (m_moveActionControls == nullptr || m_moveActionControls->isHidden() == !moveVisible) &&
         (m_textEditButton == nullptr || m_textEditButton->isHidden() == !ocrVisible) &&
+        (m_copyAfterRecognitionCheckbox == nullptr ||
+         m_copyAfterRecognitionCheckbox->isHidden() == !copyAfterRecognitionVisible) &&
         (m_textTargetLanguageSelect == nullptr ||
          m_textTargetLanguageSelect->isHidden() == !targetLanguageVisible) &&
         (m_textTranslationServiceSelect == nullptr ||
@@ -1862,6 +1865,10 @@ bool ScreenshotToolPalette::setSecondaryToolbarVisibility(bool actionToolbarVisi
     }
     setStyleToolbarSpacingVisible(m_jumpToTranslationPageLeadingSpacer,
                                   ocrVisible && m_jumpToTranslationPageVisible);
+    if (m_copyAfterRecognitionCheckbox) {
+        m_copyAfterRecognitionCheckbox->setVisible(copyAfterRecognitionVisible);
+        setStyleToolbarSpacingVisible(m_copyAfterRecognitionSpacer, copyAfterRecognitionVisible);
+    }
     if (m_textResetButton != nullptr) {
         m_textResetButton->setVisible(ocrVisible);
     }
@@ -3463,6 +3470,15 @@ void ScreenshotToolPalette::refreshTextEditingControls() {
     syncTransform(m_textPunctuationSelect, text.punctuation);
 }
 
+void ScreenshotToolPalette::setCopyAfterRecognitionState(Qt::CheckState state) {
+    m_copyAfterRecognitionState = state;
+    if (m_copyAfterRecognitionCheckbox) {
+        // Only the global setting can produce a dash. An empty box must check in one click.
+        m_copyAfterRecognitionCheckbox->setTristate(state == Qt::PartiallyChecked);
+        m_copyAfterRecognitionCheckbox->setCheckState(state);
+    }
+}
+
 void ScreenshotToolPalette::setJumpToTranslationPageVisible(bool visible) {
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     if (m_jumpToTranslationPageVisible == visible) {
@@ -4306,7 +4322,7 @@ void ScreenshotToolPalette::applyScaledToolbarMetrics() {
                                   QSizePolicy::Fixed, QSizePolicy::Minimum);
         }
     }
-    updateScrollingCaptureInterfaceMetrics();
+    updateActionCheckboxMetrics();
     applyCumulativeStyleLayoutMetrics(m_selectActionPanel);
 
     for (QFrame* panel : m_panelFrames) {
@@ -5029,8 +5045,8 @@ void ScreenshotToolPalette::retranslateUi() {
     if (m_scrollingAutoScrollIntervalEditor != nullptr) {
         m_scrollingAutoScrollIntervalEditor->setValueSuffix(tr("ms", "Auto-scroll interval unit"));
     }
-    if (m_scrollingCaptureInterfaceCheckbox) {
-        updateScrollingCaptureInterfaceMetrics();
+    if (m_scrollingCaptureInterfaceCheckbox || m_copyAfterRecognitionCheckbox) {
+        updateActionCheckboxMetrics();
         applyCumulativeStyleLayoutMetrics(m_selectActionPanel);
         updateToolbarGeometry();
     }
@@ -8657,6 +8673,8 @@ void ScreenshotToolPalette::clearSecondaryResourceBindings() {
     m_textTranslateButton = nullptr;
     m_jumpToTranslationPageButton = nullptr;
     m_jumpToTranslationPageLeadingSpacer = nullptr;
+    m_copyAfterRecognitionCheckbox = nullptr;
+    m_copyAfterRecognitionSpacer = nullptr;
     m_textResetButton = nullptr;
     m_textSettingsButton = nullptr;
     m_tableMergeButton = nullptr;
@@ -9731,6 +9749,19 @@ void ScreenshotToolPalette::createTextRecognitionActionFamily() {
             });
     refreshTextTranslationServiceSelect();
 #endif
+    if (m_options.showCopyAfterRecognition) {
+        m_copyAfterRecognitionSpacer =
+            addStyleToolbarSpacing(m_selectActionLayout, STYLE_ITEM_SPACING);
+        m_copyAfterRecognitionCheckbox = new adqt::widgets::AdCheckbox(m_selectActionPanel);
+        m_copyAfterRecognitionCheckbox->setObjectName(
+            QStringLiteral("screenshotOcrCopyAfterRecognition"));
+        m_copyAfterRecognitionCheckbox->setFocusPolicy(Qt::NoFocus);
+        setCopyAfterRecognitionState(m_copyAfterRecognitionState);
+        m_selectActionLayout->addWidget(m_copyAfterRecognitionCheckbox);
+        connect(m_copyAfterRecognitionCheckbox, &adqt::widgets::AdCheckbox::clicked, this,
+                &ScreenshotToolPalette::copyAfterRecognitionClicked);
+        updateActionCheckboxMetrics();
+    }
     m_textActionSpacers.push_back(addStyleToolbarSpacing(m_selectActionLayout, STYLE_ITEM_SPACING));
     m_textResetButton = addButton("Reset", outlined_icons::Reload(),
                                   QStringLiteral("screenshotOcrTextResetButton"));
@@ -10407,7 +10438,7 @@ void ScreenshotToolPalette::createScrollingRecognitionActionFamily() {
     connect(m_scrollingEditButton, &adqt::widgets::AdButton::clicked, this,
             &ScreenshotToolPalette::scrollingImageEditingRequested);
     m_selectActionLayout->addWidget(m_scrollingRecognitionControls);
-    updateScrollingCaptureInterfaceMetrics();
+    updateActionCheckboxMetrics();
     connect(m_scrollingAutoScrollButton, &adqt::widgets::AdButton::clicked, this, [this]() {
         m_scrollingAutoScroll = !m_scrollingAutoScroll;
         updateScrollingRecognitionButtons();
@@ -10422,45 +10453,50 @@ void ScreenshotToolPalette::createScrollingRecognitionActionFamily() {
     updateScrollingRecognitionButtons();
 }
 
-void ScreenshotToolPalette::updateScrollingCaptureInterfaceMetrics() {
+void ScreenshotToolPalette::updateActionCheckboxMetrics() {
+    const auto updateCheckbox = [this](adqt::widgets::AdCheckbox* checkbox, const QString& label) {
+        checkbox->setText(label);
+        checkbox->setAccessibleName(label);
+        adqt::widgets::AdCheckbox::ComponentTokens tokens;
+        tokens.metrics.checkboxSize = scaledMetric(16);
+        tokens.metrics.labelFontScale = m_physicalScale;
+        tokens.metrics.labelPaddingInlineStart = scaledMetric(7);
+        tokens.metrics.labelPaddingInlineEnd = scaledMetric(4);
+        checkbox->setComponentTokens(tokens);
+        checkbox->setFixedHeight(scaledMetric(screenshot_action_toolbar::ControlSize));
+    };
+    const auto updateWidth = [this](QWidget* widget, int width) {
+        const int referenceWidth = qCeil((width + 1) / m_physicalScale);
+        stampScreenshotToolbarReferenceWidth(widget, referenceWidth);
+        for (StyleLayoutProfile& profile : m_styleLayoutProfiles) {
+            if (profile.owner != m_selectActionPanel)
+                continue;
+            for (StyleLayoutSegment& segment : profile.segments) {
+                if (segment.widget == widget)
+                    segment.referenceWidth = referenceWidth;
+            }
+        }
+    };
+
+    if (auto* checkbox = m_copyAfterRecognitionCheckbox) {
+        updateCheckbox(checkbox, tr("Copy immediately after recognition"));
+        updateWidth(checkbox, checkbox->sizeHint().width());
+    }
     auto* checkbox = m_scrollingCaptureInterfaceCheckbox;
     if (!checkbox)
         return;
-
-    constexpr int indicatorSize = 16;
-    constexpr int labelGap = 7;
-    constexpr int endPadding = 4;
-    const QString label = tr("Capture interface");
+    updateCheckbox(checkbox, tr("Capture interface"));
     const QString description =
         tr("When enabled, scrolling screenshots may include the screenshot toolbar and the "
            "scrolling screenshot thumbnail preview");
-    checkbox->setText(label);
-    checkbox->setAccessibleName(label);
     checkbox->setToolTip(description);
     checkbox->setAccessibleDescription(description);
-
-    auto tokens = adqt::widgets::AdCheckbox::ComponentTokens{};
-    tokens.metrics.checkboxSize = scaledMetric(indicatorSize);
-    tokens.metrics.labelFontScale = m_physicalScale;
-    tokens.metrics.labelPaddingInlineStart = scaledMetric(labelGap);
-    tokens.metrics.labelPaddingInlineEnd = scaledMetric(endPadding);
-    checkbox->setComponentTokens(tokens);
-    checkbox->setFixedHeight(scaledMetric(screenshot_action_toolbar::ControlSize));
 
     // Measure the row after its fixed controls and gaps have scaled. The expanding
     // checkbox takes up rounding slack without moving pixels between separators.
     auto* layout = m_scrollingRecognitionControls->layout();
     layout->invalidate();
-    const int rowWidth = qCeil((layout->sizeHint().width() + 1) / m_physicalScale);
-    stampScreenshotToolbarReferenceWidth(m_scrollingRecognitionControls, rowWidth);
-    for (StyleLayoutProfile& profile : m_styleLayoutProfiles) {
-        if (profile.owner != m_selectActionPanel)
-            continue;
-        for (StyleLayoutSegment& segment : profile.segments) {
-            if (segment.widget == m_scrollingRecognitionControls)
-                segment.referenceWidth = rowWidth;
-        }
-    }
+    updateWidth(m_scrollingRecognitionControls, layout->sizeHint().width());
 }
 
 bool ScreenshotToolPalette::ensureStyleFamily(Tool tool) {

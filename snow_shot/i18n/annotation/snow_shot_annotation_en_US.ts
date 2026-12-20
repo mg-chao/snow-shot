@@ -367,6 +367,10 @@
             <translation>Convert to Markdown</translation>
         </message>
         <message>
+            <source>Copy immediately after recognition</source>
+            <translation>Copy immediately after recognition</translation>
+        </message>
+        <message>
             <source>Copy recording</source>
             <translation>Copy recording</translation>
         </message>

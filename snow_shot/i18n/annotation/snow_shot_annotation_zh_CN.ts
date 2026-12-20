@@ -367,6 +367,10 @@
             <translation>转换为 Markdown</translation>
         </message>
         <message>
+            <source>Copy immediately after recognition</source>
+            <translation>识别后立即复制</translation>
+        </message>
+        <message>
             <source>Copy recording</source>
             <translation>复制录制内容</translation>
         </message>

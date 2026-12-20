@@ -57,6 +57,7 @@
 #include "snow_shot/presentation/screenshotinteractionstate.h"
 #include "snow_shot/presentation/screenshotintelligentselectionmodel.h"
 #include "widgets/button.h"
+#include "widgets/checkbox.h"
 #include "widgets/modal.h"
 #include "widgets/message.h"
 #include "widgets/select.h"
@@ -2318,6 +2319,79 @@ void oversizedQuickOcrReportsPixelLimit(const QString& directory) {
             return false;
         },
         "Quick OCR explains why the oversized selection cannot be recognized");
+}
+
+void copyAfterRecognitionCheckbox() {
+    using Access = ScreenshotControllerTestAccess;
+    const snow_shot::storage::ScreenshotSettings settings;
+    const auto previous = settings.autoExecuteAfterTextRecognition();
+    const auto restore = qScopeGuard(
+        [&] { static_cast<void>(settings.setAutoExecuteAfterTextRecognition(previous)); });
+    const auto noAction = QStringLiteral("no_action");
+    const auto copyAndEnd = QStringLiteral("copy_text_and_end_screenshot");
+    const auto globalCopyAndEnd = QStringLiteral("quick_copy_text_and_end_screenshot");
+    auto* clipboard = QApplication::clipboard();
+    for (const auto& initial : {noAction, globalCopyAndEnd}) {
+        for (bool pending : {false, true}) {
+            require(settings.setAutoExecuteAfterTextRecognition(initial),
+                    "configure the initial OCR follow-up");
+            PendingRecognition recognition;
+            ScreenshotController controller(nullptr, nullptr, &recognition);
+            ScreenshotSelectionParams params;
+            params.selection = QRect(10, 10, 60, 40);
+            Access::prepareSelection(controller, fixture(), params);
+            Access::presentSelection(controller);
+            Access::confirmCaptureSelection(controller, ScreenshotController::CaptureAction::None);
+            clipboard->setText(QStringLiteral("Before OCR"));
+            Access::commands(controller).setOcrTool();
+            waitUntil([&] { return recognition.requests == 1 && recognition.target; },
+                      "start interactive text recognition");
+            auto* checkbox = Access::toolbar(controller)
+                                 ->palette()
+                                 ->findChild<adqt::widgets::AdCheckbox*>(
+                                     QStringLiteral("screenshotOcrCopyAfterRecognition"));
+            require(checkbox && !checkbox->isHidden() && checkbox->isEnabled() &&
+                        checkbox->checkState() ==
+                            (initial == noAction ? Qt::Unchecked : Qt::PartiallyChecked),
+                    "the checkbox reflects the saved action before text is ready");
+            if (initial == noAction && pending) {
+                for (const auto& action :
+                     {QStringLiteral("copy_text"), QStringLiteral("quick_copy_text"),
+                      QStringLiteral("enable_edit_mode")}) {
+                    require(settings.setAutoExecuteAfterTextRecognition(action) &&
+                                checkbox->checkState() == Qt::Unchecked &&
+                                settings.autoExecuteAfterTextRecognition() == action,
+                            "other follow-ups stay unchecked and retain their settings");
+                }
+                require(settings.setAutoExecuteAfterTextRecognition(globalCopyAndEnd) &&
+                            checkbox->isIndeterminate() &&
+                            settings.setAutoExecuteAfterTextRecognition(copyAndEnd) &&
+                            checkbox->checkState() == Qt::Checked &&
+                            !Access::interaction(controller).inactive(),
+                        "a settings change updates the checkbox without ending the screenshot");
+                checkbox->click();
+                require(settings.autoExecuteAfterTextRecognition() == noAction &&
+                            checkbox->checkState() == Qt::Unchecked &&
+                            !Access::interaction(controller).inactive() &&
+                            clipboard->text() == u"Before OCR",
+                        "unchecking disables the action without copying or ending the session");
+            }
+            if (!pending)
+                recognition.completeText(params.selection, QStringLiteral("Recognized text"));
+            checkbox->click();
+            require(settings.autoExecuteAfterTextRecognition() == copyAndEnd &&
+                        Access::interaction(controller).inactive() && !visibleRecognitionWindow(),
+                    "one click saves copy and end and closes the screenshot immediately");
+            if (pending) {
+                require(clipboard->text() == u"Before OCR" && recognition.target,
+                        "the original recognition request continues after closing");
+                recognition.completeText(params.selection, QStringLiteral("Recognized text"));
+            }
+            waitUntil([&] { return clipboard->text() == u"Recognized text"; },
+                      "the checkbox copies the current recognition result");
+            require(recognition.requests == 1, "the checkbox must not restart recognition");
+        }
+    }
 }
 
 void copyAndEndWorkflowsSkipTextDisplay(const QString& directory) {
@@ -7530,6 +7604,7 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         failedRecognitionAfterScrollingRestoresMove();
         failedRecognitionRestoresToolbar();
         oversizedQuickOcrReportsPixelLimit(directory.path());
+        copyAfterRecognitionCheckbox();
         copyAndEndWorkflowsSkipTextDisplay(directory.path());
         automaticCopyWaitsForFormattingWithoutShowingText();
         return EXIT_SUCCESS;
