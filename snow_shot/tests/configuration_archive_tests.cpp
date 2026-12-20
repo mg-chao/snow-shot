@@ -735,7 +735,8 @@ void selectionAspectRatioArchivesPreservePreferences(const QTemporaryDir& tempor
     const QString archivePath = temporary.filePath(QStringLiteral("aspect-ratio.zip"));
     const QString configurationPath =
         temporary.filePath(QStringLiteral("aspect-ratio-import.json"));
-    const QMap<QString, QJsonValue> preferences{{ratioKey, QStringLiteral("3:4")}, {lockKey, true}};
+    const QMap<QString, QJsonValue> preferences{{ratioKey, QStringLiteral("16:10")},
+                                                {lockKey, true}};
     require(storage::ConfigurationArchive::write(
                 archivePath, preferences, storage::ConfigurationStore::currentSchemaVersion())
                 .isEmpty(),
@@ -745,13 +746,13 @@ void selectionAspectRatioArchivesPreservePreferences(const QTemporaryDir& tempor
             "a nondefault aspect ratio and lock must round trip through configuration archives");
     storage::ConfigurationStore store(configurationPath, true, true, 60000);
     require(store.applySnapshot(imported.values, imported.schemaVersion) &&
-                store.value(ratioKey) == QStringLiteral("3:4") && store.value(lockKey).toBool(),
+                store.value(ratioKey) == QStringLiteral("16:10") && store.value(lockKey).toBool(),
             "importing a ratio archive must apply both preferences");
     require(
         store.applySnapshot({{lockKey, true}}, 1) &&
             store.value(ratioKey) == QStringLiteral("free") && store.value(lockKey).toBool(),
         "legacy archives must retain custom aspect locking while defaulting the preset to Free");
-    require(store.applySnapshot({{ratioKey, QStringLiteral("16:10")}, {lockKey, true}}) &&
+    require(store.applySnapshot({{ratioKey, QStringLiteral("21:9")}, {lockKey, true}}) &&
                 store.value(ratioKey) == QStringLiteral("free") && store.value(lockKey).toBool(),
             "invalid archived presets must reset to Free without discarding a valid lock");
     require(store.applySnapshot({}) && store.value(ratioKey) == QStringLiteral("free") &&
