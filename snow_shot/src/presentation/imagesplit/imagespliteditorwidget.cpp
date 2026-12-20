@@ -1191,7 +1191,7 @@ ImageSplitEditorWidget::ImageSplitEditorWidget(ImageSplitDocument* document, QWi
     outer->setSpacing(metric.marginMD);
     d.canvas = new ImageSplitPreviewCanvas(document, this);
     outer->addWidget(d.canvas, 1);
-    auto* toolbar = new CanvasActionToolbar(d.canvas);
+    auto* toolbar = new CanvasActionToolbar(CanvasActionToolbar::Role::Preview, d.canvas);
     toolbar->setObjectName(QStringLiteral("imageSplitCanvasToolbar"));
     auto* overlay = new QVBoxLayout(d.canvas);
     overlay->setContentsMargins(16, 16, 16, 16);

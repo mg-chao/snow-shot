@@ -1013,6 +1013,9 @@ void selectedImageReplacementAndOriginalPreview() {
                 replace->x() < preview->x() &&
                 preview->x() < button(toolbar, "collageDeleteSelected")->x(),
             "static selection actions match PDF action order and include replace and preview");
+    require(toolbar->height() == 30 && replace->size() == QSize(26, 26) &&
+                replace->iconSize() == QSize(14, 14),
+            "selection actions stay compact over the selected image");
     quint64 replaced = 0;
     QObject::connect(&editor, &ImageStitchingEditorWidget::replaceImageRequested, &editor,
                      [&](quint64 id) { replaced = id; });
@@ -1101,6 +1104,12 @@ void floatingBottomToolbarControlsCollection() {
             !row->isAncestorOf(clear) && row->layout()->count() == 1 &&
             row->layout()->itemAt(0)->widget() == strip,
         "all collection actions float over the preview and leave the thumbnail row to its strip");
+    auto* divider = toolbar->findChild<adqt::widgets::AdDivider*>();
+    require(toolbar->size() == QSize(146, 40) &&
+                toolbar->layout()->contentsMargins() == QMargins(4, 4, 4, 4) && divider &&
+                divider->size() == QSize(10, 18) &&
+                divider->geometry().center() == toolbar->rect().center(),
+            "the four preview actions share even padding and a centered divider");
     const auto anchoredTo = [&](QWidget* preview) {
         const QRect previewRect(preview->mapTo(&editor, QPoint{}), preview->size());
         const QRect toolbarRect(toolbar->mapTo(&editor, QPoint{}), toolbar->size());
@@ -1186,8 +1195,8 @@ void floatingFitToCanvasFollowsViewport() {
     pump();
     auto* toolbar = editor.findChild<QWidget*>(QStringLiteral("collageCanvasToolbar"));
     require(toolbar && fit->parentWidget() == toolbar && fit->text().isEmpty() &&
-                fit->sizeClass() == AdButton::SizeClass::Small && fit->size() == QSize(26, 26) &&
-                fit->focusPolicy() == Qt::StrongFocus &&
+                fit->sizeClass() == AdButton::SizeClass::Medium && fit->size() == QSize(32, 32) &&
+                fit->iconSize() == QSize(18, 18) && fit->focusPolicy() == Qt::StrongFocus &&
                 fit->toolTip() == QStringLiteral("Fit to canvas") &&
                 fit->accessibleName() == fit->toolTip(),
             "fit must share the accessible floating collection toolbar with PDF previews");
@@ -1207,9 +1216,16 @@ void floatingFitToCanvasFollowsViewport() {
     const auto first = document.append(image({800, 400}), QStringLiteral("first"));
     const auto second = document.append(image({400, 800}, Qt::blue), QStringLiteral("second"));
     pump();
+    const auto verifyFitClearance = [&] {
+        const auto bottom = canvas->imageViewportRect(second).bottom();
+        const int toolbarTop = toolbar->y() - canvas->mapTo(&editor, QPoint{}).y();
+        require(bottom <= toolbarTop - 8 + .001,
+                "fitting the full collage must leave the last image above the bottom toolbar");
+    };
     require(fit->isEnabled(), "adding images must enable the floating fit action");
     require(hint->isHidden(), "automatic fitting must not show the zoom readout");
     verifyToolbar();
+    verifyFitClearance();
     const auto fittedZoom = canvas->zoom();
     const auto fittedOffset = canvas->offset();
     wheel(canvas, {120, 100}, 240);
@@ -1240,6 +1256,7 @@ void floatingFitToCanvasFollowsViewport() {
                 QRectF(canvas->rect()).contains(canvas->imageViewportRect(first)) &&
                 QRectF(canvas->rect()).contains(canvas->imageViewportRect(second)),
             "clicking fit must restore the full preview without changing selection");
+    verifyFitClearance();
     require(hint->isVisible() &&
                 hint->text() == QStringLiteral("Scale: %1%").arg(fittedZoom * 100, 0, 'f', 0),
             "manually fitting the collage reports the fitted zoom percentage");
@@ -1250,9 +1267,11 @@ void floatingFitToCanvasFollowsViewport() {
     editor.resize(850, 550);
     pump();
     verifyToolbar();
+    verifyFitClearance();
     editor.resize(1300, 800);
     pump();
     verifyToolbar();
+    verifyFitClearance();
     const auto resizedZoom = canvas->zoom();
     wheel(canvas, {120, 100}, 120);
     fit->setFocus();
@@ -1504,6 +1523,10 @@ void invalidLayoutKeepsSelectionAndTransformsUsable() {
     require(toolbar && toolbar->isVisible() && canvas->rect().contains(toolbar->geometry()) &&
                 toolbar->geometry().top() > canvas->height() / 2,
             "invalid layout must retain transform controls below the centered error");
+    auto* actions = editor.findChild<QWidget*>(QStringLiteral("collageCanvasToolbar"));
+    require(actions &&
+                toolbar->mapTo(&editor, QPoint(0, toolbar->height())).y() <= actions->y() - 8,
+            "recovery actions must remain accessible above the bottom preview toolbar");
     canvas->centerImage(std::numeric_limits<quint64>::max());
     require(document.selectedId() == first, "invalid navigation IDs must preserve selection");
     auto* thumbnail = editor.findChild<QWidget*>(QStringLiteral("collageThumbnail_%1").arg(second));

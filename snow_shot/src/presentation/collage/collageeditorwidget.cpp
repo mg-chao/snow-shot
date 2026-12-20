@@ -98,6 +98,8 @@ constexpr QKeyCombination kFreeSnapKey(Qt::ControlModifier, Qt::Key_Control);
 constexpr auto kDragType = "application/x-snow-shot-collage-item";
 const QSize kThumbnailSize{108, 84};
 constexpr int kThumbnailMargin = 2;
+constexpr int kCanvasToolbarBottomInset = 12;
+constexpr int kCanvasToolbarClearance = 8;
 constexpr std::array<const char*, 8> kColorValues{"#FFFFFF", "#000000", "#8C8C8C", "#FFCCC7",
                                                   "#D9F7BE", "#BAE0FF", "#FFF1B8", "#EFDBFF"};
 // These strings also supply labels constructed dynamically by the form and toolbar.
@@ -1131,11 +1133,11 @@ struct ImageStitchingPreviewCanvas::Impl {
         if (showToolbar) {
             toolbar->adjustSize();
             const int maximumX = std::max(8, owner->width() - toolbar->width() - 8);
-            const int maximumY = std::max(8, owner->height() - toolbar->height() - 8);
+            const int maximumY = std::max(8, owner->contentsRect().height() - toolbar->height() -
+                                                 kCanvasToolbarClearance);
             int x = layoutRecovery ? (owner->width() - toolbar->width()) / 2
                                    : qRound(selected.center().x() - toolbar->width() / 2.0);
-            int y = layoutRecovery ? owner->height() - toolbar->height() - 16
-                                   : qRound(selected.top() - toolbar->height() - 12);
+            int y = layoutRecovery ? maximumY : qRound(selected.top() - toolbar->height() - 12);
             // Keep the image's top edge unobscured when a fitted image leaves a
             // useful side margin but no room above its floating controls.
             if (!layoutRecovery && y < 8 && selected.left() >= toolbar->width() + 20) {
@@ -1271,7 +1273,7 @@ ImageStitchingPreviewCanvas::ImageStitchingPreviewCanvas(ImageStitchingDocument*
     d.detailTimer->setObjectName(QStringLiteral("collageDetailTimer"));
     d.detailTimer->setSingleShot(true);
     connect(d.detailTimer, &QTimer::timeout, this, [this] { m_impl->requestDetails(); });
-    d.toolbar = new CanvasActionToolbar(this);
+    d.toolbar = new CanvasActionToolbar(CanvasActionToolbar::Role::Contextual, this);
     d.toolbar->setObjectName(QStringLiteral("collageImageToolbar"));
     d.zoomReadout = new CanvasStatusReadout(this);
     d.zoomReadout->setObjectName(QStringLiteral("collagePreviewZoom"));
@@ -1355,12 +1357,15 @@ void ImageStitchingPreviewCanvas::fitToCanvas(bool showZoomReadout) {
     if (!d.layout.isValid())
         return;
     d.automaticFit = true;
-    d.zoom = std::min({1.0, qreal(std::max(1, width() - 48)) / d.layout.size.width(),
-                       qreal(std::max(1, height() - 48)) / d.layout.size.height()});
-    d.offset = (QPointF(width(), height()) -
-                QPointF(d.layout.size.width(), d.layout.size.height()) * d.zoom) /
-                   2 -
-               d.layout.origin * d.zoom;
+    constexpr int padding = 24;
+    const int bottomInset = std::max(padding, contentsMargins().bottom() + kCanvasToolbarClearance);
+    const QRectF area = QRectF(rect()).adjusted(padding, padding, -padding, -bottomInset);
+    d.zoom = std::min({1.0, std::max(1.0, area.width()) / d.layout.size.width(),
+                       std::max(1.0, area.height()) / d.layout.size.height()});
+    // Keep the collage centered unless its bottom edge would fall under the preview actions.
+    const auto scaled = QSizeF(d.layout.size) * d.zoom;
+    const qreal top = std::min((height() - scaled.height()) / 2, area.bottom() - scaled.height());
+    d.offset = QPointF((width() - scaled.width()) / 2, top) - d.layout.origin * d.zoom;
     d.geometryChanged(showZoomReadout);
 }
 void ImageStitchingPreviewCanvas::centerImage(quint64 id) {
@@ -1878,7 +1883,8 @@ struct ImageStitchingEditorWidget::Impl {
                                                          : static_cast<QWidget*>(canvas);
         canvasToolbar->adjustSize();
         canvasToolbar->move(target->x() + (target->width() - canvasToolbar->width()) / 2,
-                            target->y() + target->height() - canvasToolbar->height() - 12);
+                            target->y() + target->height() - canvasToolbar->height() -
+                                kCanvasToolbarBottomInset);
         canvasToolbar->raise();
     }
     bool acceptsImageDrop(const QMimeData* mime, Qt::DropActions actions) const {
@@ -2447,7 +2453,7 @@ ImageStitchingEditorWidget::ImageStitchingEditorWidget(ImageStitchingDocument* d
     // QScrollArea::setWidget enables background filling on the content widget.
     d.thumbnails->setAutoFillBackground(false);
     stripRow->addWidget(d.strip, 1);
-    d.canvasToolbar = new CanvasActionToolbar(this);
+    d.canvasToolbar = new CanvasActionToolbar(CanvasActionToolbar::Role::Preview, this);
     d.canvasToolbar->setObjectName(QStringLiteral("collageCanvasToolbar"));
     d.reverse = d.canvasToolbar->addAction(
         snow_shot::presentation::icons::custom::outlined::ReverseOrder(), "collageReverseImages");
@@ -2458,6 +2464,8 @@ ImageStitchingEditorWidget::ImageStitchingEditorWidget(ImageStitchingDocument* d
     connect(d.fit, &QAbstractButton::clicked, this, [this] { m_impl->canvas->fitToCanvas(true); });
     d.clear = d.canvasToolbar->addAction(icons::IconDelete(), "collageClearAll");
     d.clear->setAccentRole(AdButton::AccentRole::Danger);
+    d.canvas->setContentsMargins(0, 0, 0,
+                                 d.canvasToolbar->sizeHint().height() + kCanvasToolbarBottomInset);
     d.canvas->installEventFilter(this);
     d.emptyState->installEventFilter(this);
     previewColumn->addWidget(d.thumbnailRow);

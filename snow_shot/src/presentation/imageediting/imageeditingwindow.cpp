@@ -74,6 +74,7 @@ using adqt::widgets::AdMessage;
 using adqt::widgets::AdMessageHandle;
 using adqt::widgets::AdMessageService;
 using adqt::widgets::AdModal;
+using components::CanvasActionToolbar;
 using Session = ScreenshotRecognitionSessionController;
 using Tool = ScreenshotToolPalette::Tool;
 using ExportOperation = ImageEditingExportController::Operation;
@@ -215,7 +216,7 @@ struct ImageEditingWindow::Impl {
     AdModal* modal;
     PreviewSurface* surface;
     ImageEditingCanvas* canvas;
-    components::CanvasActionToolbar* zoomToolbar;
+    CanvasActionToolbar* zoomToolbar;
     QStackedLayout* stack;
     components::ImageDropSurface* emptyState;
     components::ImageDropSurface* dropHint;
@@ -265,7 +266,7 @@ struct ImageEditingWindow::Impl {
         : q(owner), services(std::move(service)), document(&q),
           modal(new AdModal(&q, AdModal::WindowTitleBar::Platform)),
           surface(new PreviewSurface(document)), canvas(new ImageEditingCanvas(document, surface)),
-          zoomToolbar(new components::CanvasActionToolbar(canvas)),
+          zoomToolbar(new CanvasActionToolbar(CanvasActionToolbar::Role::Preview, canvas)),
           stack(new QStackedLayout(surface)),
           floating(new ScreenshotFloatingToolPaletteWindow(editorOptions())),
           host(floating->paletteHost()), palette(host->palette()),

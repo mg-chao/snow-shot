@@ -509,14 +509,14 @@ void defaultsConditionalControlsAndActions() {
     for (std::size_t i = 0; i < names.size(); ++i) {
         auto* button = child<AdButton>(editor, names[i]);
         require(button->buttonStyle() == AdButton::ButtonStyle::Text &&
-                    button->sizeClass() == AdButton::SizeClass::Small &&
-                    button->size() == QSize(26, 26) && button->text().isEmpty() &&
-                    button->iconRef().isValid() &&
+                    button->sizeClass() == AdButton::SizeClass::Medium &&
+                    button->size() == QSize(32, 32) && button->iconSize() == QSize(18, 18) &&
+                    button->text().isEmpty() && button->iconRef().isValid() &&
                     button->toolTip() == QString::fromLatin1(labels[i]) &&
                     button->accessibleName() == button->toolTip() &&
                     button->focusPolicy() == Qt::StrongFocus && button->parentWidget() == toolbar &&
                     button->x() > lastX,
-                "floating actions must keep their order, compact icons and translated labels");
+                "preview actions must keep their order, larger icons and translated labels");
         lastX = button->x();
     }
 }
