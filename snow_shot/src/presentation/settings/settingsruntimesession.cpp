@@ -73,7 +73,7 @@ bool sameStoredColor(const QColor& first, const QColor& second) {
 }
 
 bool sameStorageStatus(const storage::StorageStatus& first, const storage::StorageStatus& second) {
-    return first.directoryChanging == second.directoryChanging &&
+    return first.paths == second.paths && first.directoryChanging == second.directoryChanging &&
            first.requestedDirectory == second.requestedDirectory &&
            first.effectiveDirectory == second.effectiveDirectory &&
            first.fallbackReason == second.fallbackReason &&

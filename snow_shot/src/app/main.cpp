@@ -461,8 +461,8 @@ int main(int argc, char* argv[]) {
 #else
         constexpr auto handlerName = "crashpad_handler.exe";
 #endif
-        if (QDir::isAbsolutePath(selectedStorage.executableDirectory)) {
-            options.handlerPath = QDir(selectedStorage.executableDirectory)
+        if (QDir::isAbsolutePath(selectedStorage.paths.executableDirectory)) {
+            options.handlerPath = QDir(selectedStorage.paths.executableDirectory)
                                       .filePath(QString::fromLatin1(handlerName));
         }
         options.version = QStringLiteral(SNOW_DIAGNOSTICS_VERSION);

@@ -217,6 +217,8 @@ void StorageStatusSettingsWidget::retranslateUi() {
         m_directoryInput->setAccessibleName(tr("Storage directory"));
         m_directoryInput->lineEdit()->setAccessibleName(tr("Storage directory"));
         m_directoryInput->setBrowseButtonText(tr("Choose storage directory"));
+        m_restoreDirectoryButton->setText(tr("Restore default directory"));
+        m_restoreDirectoryButton->setAccessibleName(m_restoreDirectoryButton->text());
         m_migrateField->setLabel(tr("Migrate existing data"));
         m_migrateSwitch->setAccessibleName(tr("Migrate existing data"));
         if (!m_directoryField->errorMessages().isEmpty())
@@ -295,6 +297,10 @@ void StorageStatusSettingsWidget::showEvent(QShowEvent* event) {
 }
 
 void StorageStatusSettingsWidget::syncStatus(const snow_shot::storage::StorageStatus& status) {
+    if (m_restoreDirectoryButton)
+        m_restoreDirectoryButton->setEnabled(status.writeAvailable && !status.directoryChanging &&
+                                             !status.paths.defaultDirectory.isEmpty() &&
+                                             !status.paths.isDefault(status.effectiveDirectory));
     if (m_directoryButton) {
         m_directoryButton->setEnabled(status.writeAvailable && !status.directoryChanging);
         m_directoryDescription->setText(
@@ -381,12 +387,17 @@ void StorageStatusSettingsWidget::openDirectoryDialog() {
         QDir::toNativeSeparators(m_runtimeSession.storageStatus().effectiveDirectory));
     m_directoryField = directoryField.item();
     m_directoryField->setObjectName(QStringLiteral("storage-directory-field"));
+    m_restoreDirectoryButton = new AdButton(m_directoryField);
+    m_restoreDirectoryButton->setObjectName(QStringLiteral("storage-directory-restore-default"));
+    m_restoreDirectoryButton->setButtonStyle(AdButton::ButtonStyle::Link);
+    m_restoreDirectoryButton->setSizeClass(AdButton::SizeClass::Small);
+    m_directoryField->setLabelAccessoryWidget(m_restoreDirectoryButton);
     m_directoryField->setValidateOnChange(false);
     m_directoryField->setFormValidator([this](const QVariant& value, AdFormItem*) {
         AdFormItem::ValidationResult result;
-        const auto validation = snow_shot::storage::validateStorageDirectory(
-            m_runtimeSession.storageStatus().effectiveDirectory,
-            QDir::fromNativeSeparators(value.toString().trimmed()));
+        const auto status = m_runtimeSession.storageStatus();
+        const auto validation = status.paths.validateChange(
+            status.effectiveDirectory, QDir::fromNativeSeparators(value.toString().trimmed()));
         if (!validation.success) {
             result.status = AdFormItem::ValidateStatus::Error;
             result.errors.push_back(validation.error);
@@ -427,16 +438,22 @@ void StorageStatusSettingsWidget::openDirectoryDialog() {
     m_directoryProgressBody->hide();
     modal->setContentWidget(body);
     modal->setInitialFocusWidget(m_directoryInput->lineEdit());
-    connect(m_directoryInput, &DirectoryPathInput::browseRequested, this,
-            [this, field = directoryField.field] {
-                const QString directory = QFileDialog::getExistingDirectory(
-                    m_directoryModal->contentWidget()->window(), tr("Choose storage directory"),
-                    m_directoryInput->text());
-                if (!directory.isEmpty()) {
-                    field->syncValue(QDir::toNativeSeparators(directory));
-                    field->notifyEdited();
-                }
-            });
+    const auto selectDirectory = [this, field = directoryField.field](const QString& directory) {
+        if (directory.isEmpty())
+            return;
+        field->syncValue(QDir::toNativeSeparators(directory));
+        field->notifyEdited();
+        m_directoryField->resetValidation();
+        m_directoryError->hide();
+    };
+    connect(m_restoreDirectoryButton, &QAbstractButton::clicked, this, [this, selectDirectory] {
+        selectDirectory(m_runtimeSession.storageStatus().paths.defaultDirectory);
+    });
+    connect(m_directoryInput, &DirectoryPathInput::browseRequested, this, [this, selectDirectory] {
+        selectDirectory(QFileDialog::getExistingDirectory(
+            m_directoryModal->contentWidget()->window(), tr("Choose storage directory"),
+            m_directoryInput->text()));
+    });
     connect(modal, &AdModal::closeRequested, this, [this, modal](AdModal::CloseReason reason) {
         if (m_directoryBusy || m_directoryConfirmation)
             return;
@@ -481,6 +498,7 @@ void StorageStatusSettingsWidget::openDirectoryDialog() {
         m_directoryField = nullptr;
         m_migrateField = nullptr;
         m_directoryInput = nullptr;
+        m_restoreDirectoryButton = nullptr;
         m_migrateSwitch = nullptr;
         m_directoryError = nullptr;
         m_directoryProgressBody = nullptr;
@@ -489,7 +507,7 @@ void StorageStatusSettingsWidget::openDirectoryDialog() {
         modal->deleteLater();
     });
     retranslateUi();
-    applyTheme(m_colorScheme);
+    syncStatus(m_runtimeSession.storageStatus());
     body->ensurePolished();
     const auto children = body->findChildren<QWidget*>();
     for (auto it = children.crbegin(); it != children.crend(); ++it) {

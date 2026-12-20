@@ -36,6 +36,8 @@
 #include <QClipboard>
 #include <QMimeData>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QThread>
@@ -163,6 +165,7 @@ class FakeSettingsBackend final : public settings::SettingsBackend {
         m_status.writeAvailable = true;
         m_status.effectiveMode = storage::StorageMode::ApplicationData;
         m_status.effectiveDirectory = QStringLiteral("C:/storage-status-widget-tests");
+        m_status.paths.defaultDirectory = m_status.effectiveDirectory;
         m_status.historyUsage.entryCount = 3;
         m_status.appUsage.historyBytes = 1024;
         m_status.appUsage.pinnedWindowBytes = 2048;
@@ -1314,6 +1317,73 @@ void directoryDialogMatchesApiEditor() {
 #endif
 }
 
+void restoreDefaultDirectory() {
+#ifdef Q_OS_WIN
+    using namespace adqt::widgets;
+    QTemporaryDir root;
+    const auto registry = storageStatusRegistry();
+    FakeSettingsBackend backend;
+    auto status = backend.storageStatus();
+    status.effectiveMode = storage::StorageMode::Custom;
+    status.effectiveDirectory = root.filePath(QStringLiteral("custom"));
+    status.paths.defaultDirectory = root.filePath(QStringLiteral("default data"));
+    status.paths.executableDirectory = root.filePath(QStringLiteral("bin"));
+    QDir target(status.paths.defaultDirectory);
+    require(root.isValid() && target.mkpath(QStringLiteral("logs")), "create default directory");
+    QFile selector(storage::storageBootstrapPath(target.path(), status.paths.executableDirectory));
+    const auto json =
+        QJsonDocument(QJsonObject{{QStringLiteral("directory"), status.effectiveDirectory}})
+            .toJson();
+    require(selector.open(QIODevice::WriteOnly) && selector.write(json) == json.size(),
+            "create the saved selection for this installation");
+    selector.close();
+    backend.publish(status);
+    settings::SettingsRuntimeSession session(registry, backend);
+    StorageStatusSettingsWidget widget(session);
+    widget.resize(650, 850);
+    widget.show();
+    widget.findChild<AdButton*>(QStringLiteral("settings-storage-directory-choose"))->click();
+    flushEvents();
+    auto* modal = widget.findChild<AdModal*>(QStringLiteral("settings-storage-directory-modal"));
+    auto* body = modal->contentWidget();
+    auto* restore = body->findChild<AdButton*>(QStringLiteral("storage-directory-restore-default"));
+    auto* field = body->findChild<AdFormItem*>(QStringLiteral("storage-directory-field"));
+    auto* path = body->findChild<AdLineEdit*>(QStringLiteral("storage-directory-input"));
+    auto* migrate = body->findChild<AdSwitch*>(QStringLiteral("storage-directory-migrate"));
+    require(restore && restore->isVisible() && restore->isEnabled() &&
+                restore->text() == u"Restore default directory" &&
+                field->labelAccessoryWidget() == restore,
+            "custom storage offers a restore action next to the path label");
+    FieldEvents events;
+    observeField(*body, "directory", events);
+    migrate->setChecked(false);
+    restore->click();
+    require(path->text() == QDir::toNativeSeparators(target.path()) && !migrate->isChecked() &&
+                backend.migrations == 0 && events.edits == 1 && events.commits == 0,
+            "restore only edits the path and retains the user's migration preference");
+    QFile existing(target.filePath(QStringLiteral("config.json")));
+    require(existing.open(QIODevice::WriteOnly), "create a conflicting configuration");
+    existing.close();
+    modal->acceptButton()->click();
+    require(field->errorMessages().join(u' ').contains(u"config.json") &&
+                !widget.findChild<AdModal*>(QStringLiteral("storage-directory-confirmation")),
+            "existing data is named and blocks confirmation");
+    require(existing.remove(), "remove the fixture conflict");
+    modal->acceptButton()->click();
+    flushEvents();
+    auto* confirm = widget.findChild<AdModal*>(QStringLiteral("storage-directory-confirmation"));
+    require(confirm && !backend.migrations, "restoring the default still requires confirmation");
+    confirm->acceptButton()->click();
+    flushEvents();
+    require(backend.migrations == 1 && !backend.requestedMigration && !restore->isVisible() &&
+                QDir::fromNativeSeparators(backend.requestedDirectory) == target.path(),
+            "confirmed restore uses the existing migration flow");
+    emit backend.directoryChangeFinished({true, {}, {}});
+    flushEvents();
+    require(events.commits == 1, "successful restore commits the draft once");
+#endif
+}
+
 void directoryDialogLifecycle() {
 #ifdef Q_OS_WIN
     using namespace adqt::widgets;
@@ -1384,6 +1454,8 @@ void directoryDialogLifecycle() {
         modal->contentWidget()->findChild<AdLineEdit*>(QStringLiteral("storage-directory-input"));
     auto* migrate =
         modal->contentWidget()->findChild<AdSwitch*>(QStringLiteral("storage-directory-migrate"));
+    auto* restore = form->findChild<AdButton*>(QStringLiteral("storage-directory-restore-default"));
+    require(restore && !restore->isEnabled(), "restore is disabled at the default location");
     require(field && migrate && migrate->isChecked(), "migration defaults on");
     require(form && directoryItem && migrateItem && path && path->lineEdit() == field &&
                 path->fieldGroup()->controlCount() == 2 &&
@@ -1489,6 +1561,8 @@ void directoryDialogLifecycle() {
     require(progress->text() == QStringLiteral("Translated: Migrating screenshot history — 3/5") &&
                 choose->text() == QStringLiteral("Translated: Choose directory") &&
                 modal->windowTitle() == QStringLiteral("Translated: Storage directory") &&
+                restore->text() == QStringLiteral("Translated: Restore default directory") &&
+                restore->accessibleName() == restore->text() &&
                 directoryItem->label() == QStringLiteral("Translated: Storage directory") &&
                 migrateItem->label() == QStringLiteral("Translated: Migrate existing data") &&
                 path->browseButtonText() == QStringLiteral("Translated: Choose storage directory"),
@@ -1625,6 +1699,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     directoryDialogMatchesApiEditor();
+    restoreDefaultDirectory();
     directoryDialogLifecycle();
     if (application.arguments().contains(QStringLiteral("--storage-directory-only"))) {
         storage::ApplicationStorage::instance().shutdown();

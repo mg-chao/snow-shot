@@ -90,6 +90,11 @@ int fixture(const QString& root, bool stableDatabase) {
                     snapshot.readAll().contains("crash.summary"),
                 "migrated legacy crash reports remain exportable");
     }
+    migrate(source, true);
+    require(app.status().effectiveMode == storage::StorageMode::ApplicationData &&
+                logger.status().sessionId == initialSession && logger.crashPipeName() == pipe &&
+                logger.crashCaptureDirectory() == database && logger.flush(),
+            "returning to the default leaves the active log and crash database intact");
     migrate(QDir(root).filePath(QStringLiteral("second")), false);
     require(logger.status().directory == logDirectory &&
                 logger.status().sessionId == initialSession &&
@@ -151,7 +156,7 @@ void verifyMigration(bool stableDatabase) {
         std::fprintf(stderr, "%s", child.readAllStandardError().constData());
     }
     require(QFileInfo::exists(directory.filePath(QStringLiteral("completed"))),
-            "application survives both migrations with native crash capture enabled");
+            "application survives repeated migrations with native crash capture enabled");
     require(child.exitStatus() == QProcess::CrashExit || child.exitCode() != 0,
             "fixture reaches its intentional crash");
     const auto captured =

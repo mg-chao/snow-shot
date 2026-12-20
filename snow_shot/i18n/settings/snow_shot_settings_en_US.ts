@@ -6336,6 +6336,10 @@ Unavailable: %2</translation>
             <translation>Storage migration is in progress</translation>
         </message>
         <message>
+            <source>The default directory already contains %1. Snow Shot cannot merge existing data</source>
+            <translation>The default directory already contains %1. Snow Shot cannot merge existing data</translation>
+        </message>
+        <message>
             <source>The destination does not have enough writable disk space</source>
             <translation>The destination does not have enough writable disk space</translation>
         </message>
@@ -6346,6 +6350,10 @@ Unavailable: %2</translation>
         <message>
             <source>The new storage directory is active, but some old files could not be removed: %1</source>
             <translation>The new storage directory is active, but some old files could not be removed: %1</translation>
+        </message>
+        <message>
+            <source>The saved storage directory does not match the current directory</source>
+            <translation>The saved storage directory does not match the current directory</translation>
         </message>
         <message>
             <source>The saved storage directory selection could not be read</source>
@@ -6549,6 +6557,10 @@ Unavailable: %2</translation>
         <message>
             <source>Removing old files — %1/%2</source>
             <translation>Removing old files — %1/%2</translation>
+        </message>
+        <message>
+            <source>Restore default directory</source>
+            <translation>Restore default directory</translation>
         </message>
         <message>
             <source>Scanning…</source>

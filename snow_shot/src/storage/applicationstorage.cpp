@@ -41,6 +41,10 @@ namespace {
 // show events inside the window reuse the cached snapshot instead of rescanning.
 constexpr std::chrono::seconds kUsageRefreshStaleAfter{10};
 
+StorageMode selectedMode(const StorageDirectoryPaths& paths, const QString& directory) {
+    return paths.isDefault(directory) ? StorageMode::ApplicationData : StorageMode::Custom;
+}
+
 template <typename Result> std::shared_future<Result> readyFuture(Result result) {
     auto promise = std::make_shared<std::promise<Result>>();
     auto future = promise->get_future().share();
@@ -206,14 +210,21 @@ ApplicationStorage::resolveDirectory(const StorageInitializationOptions& options
                    ? app::distribution::writableDataDirectory()
                    : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
             : options.appDataDirectory;
+    StorageDirectorySelection selection;
+    selection.paths.executableDirectory = executableDirectory;
     if (requestedAppData.isEmpty()) {
-        StorageDirectorySelection unavailable;
-        unavailable.executableDirectory = executableDirectory;
-        unavailable.fallbackReason = QCoreApplication::translate(
+        selection.fallbackReason = QCoreApplication::translate(
             "StorageDirectoryChange", "The storage directory path is empty");
-        return unavailable;
+        return selection;
     }
     const QString appDataDirectory = QDir::cleanPath(requestedAppData);
+    selection.paths.defaultDirectory = appDataDirectory;
+    const QString localDirectory =
+        options.appDataDirectory.isEmpty() && !app::distribution::isStoreManaged()
+            ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+            : appDataDirectory;
+    if (!localDirectory.isEmpty())
+        selection.paths.deviceStateDirectory = QDir(localDirectory).filePath(kDeviceStateDirectory);
 
     bool markerPresent = false;
     QString markerError;
@@ -234,8 +245,6 @@ ApplicationStorage::resolveDirectory(const StorageInitializationOptions& options
     }
 #endif
     const bool customRequested = markerPresent && !markerDirectory.isEmpty();
-    StorageDirectorySelection selection;
-    selection.executableDirectory = executableDirectory;
     selection.requestedDirectory = customRequested ? markerDirectory : appDataDirectory;
 
     QString effectiveDirectory;
@@ -243,7 +252,9 @@ ApplicationStorage::resolveDirectory(const StorageInitializationOptions& options
     if (!markerError.isEmpty()) {
         selection.fallbackReason = markerError;
     } else if (customRequested) {
-        requestedMode = savedSelection ? StorageMode::Custom : StorageMode::Portable;
+        // An explicit return to application data still takes precedence over a portable marker.
+        requestedMode =
+            savedSelection ? selectedMode(selection.paths, markerDirectory) : StorageMode::Portable;
         const DirectoryCheck custom = ensureWritableDirectory(markerDirectory);
         if (custom.available) {
             effectiveDirectory = markerDirectory;
@@ -296,21 +307,9 @@ StorageResult ApplicationStorage::initialize(const StorageInitializationOptions&
     m_configuration.reset();
     m_isolateAuxiliaryStorage = options.isolateAuxiliaryStorage;
     const auto selection = resolveDirectory(options);
-    m_executableDirectory = selection.executableDirectory;
-    m_bootstrapDirectory =
-        options.appDataDirectory.isEmpty()
-            ? (app::distribution::isStoreManaged()
-                   ? app::distribution::writableDataDirectory()
-                   : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-            : options.appDataDirectory;
-    const QString localDirectory =
-        options.appDataDirectory.isEmpty() && !app::distribution::isStoreManaged()
-            ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
-            : m_bootstrapDirectory;
-    m_deviceStateDirectory =
-        localDirectory.isEmpty() ? QString() : QDir(localDirectory).filePath(kDeviceStateDirectory);
     const QString effectiveDirectory = selection.effectiveDirectory;
     m_status = {};
+    m_status.paths = selection.paths;
     m_status.requestedDirectory = selection.requestedDirectory;
     m_status.effectiveDirectory = effectiveDirectory;
     m_status.fallbackReason = selection.fallbackReason;
@@ -984,7 +983,7 @@ StorageResult ApplicationStorage::requestDirectoryChange(const QString& director
         return StorageResult::failure(
             tr("Storage is busy or unavailable. Try again when current operations finish"));
     const QString destination = QDir::cleanPath(QDir::fromNativeSeparators(directory.trimmed()));
-    const auto validation = validateStorageDirectory(m_status.effectiveDirectory, destination);
+    const auto validation = m_status.paths.validateChange(m_status.effectiveDirectory, destination);
     if (!validation.success)
         return validation;
     // Reserve this admission before external suspension callbacks can reenter. Keep public
@@ -1081,8 +1080,7 @@ StorageResult ApplicationStorage::requestDirectoryChange(const QString& director
             StorageDirectoryChangeOptions options;
             options.source = before.effectiveDirectory;
             options.destination = destination;
-            options.bootstrapDirectory = m_bootstrapDirectory;
-            options.executableDirectory = m_executableDirectory;
+            options.paths = before.paths;
             options.migrate = migrate;
             QSet<QString> expectedPins;
             for (const auto& pin : m_pinnedWindows->summaries()) {
@@ -1226,7 +1224,7 @@ void ApplicationStorage::finishDirectoryChange() {
     if (result.success) {
         m_status.requestedDirectory = operation->destination;
         m_status.effectiveDirectory = operation->destination;
-        m_status.effectiveMode = StorageMode::Custom;
+        m_status.effectiveMode = selectedMode(m_status.paths, operation->destination);
         m_status.fallbackReason.clear();
     }
     m_configuration->suspendWrites(false);
