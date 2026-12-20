@@ -291,6 +291,7 @@ class ScreenshotToolPalette final : public QWidget,
         bool showTextTool = false;
         bool showSequenceNumberTool = false;
         bool showOcrTool = false;
+        bool showCopyAfterRecognition = false;
         bool showTextTranslationTool = false;
         bool showTableTool = false;
         bool showQrTool = false;
@@ -525,6 +526,7 @@ class ScreenshotToolPalette final : public QWidget,
     void setShowOriginalImage(bool show);
     void setOriginalImageToggleEnabled(bool enabled);
     void setRecognitionTextState(const ScreenshotRecognitionTextState& state);
+    void setCopyAfterRecognitionState(Qt::CheckState state);
     void setJumpToTranslationPageVisible(bool visible);
     void setTextTargetLanguage(const QString& language);
     void setTextTranslationServices(const QVector<SnowShotChatModel>& models,
@@ -623,6 +625,7 @@ class ScreenshotToolPalette final : public QWidget,
     void textEditRequested();
     void textTranslateRequested();
     void jumpToTranslationPageRequested();
+    void copyAfterRecognitionClicked(bool checked);
     void textResetRequested();
     void textSettingsRequested();
     void textFormattingRequested(const QString& value);
@@ -777,7 +780,7 @@ class ScreenshotToolPalette final : public QWidget,
     void refreshRecognitionModelSelect();
     void refreshTextTranslationServiceSelect();
     void createScrollingRecognitionActionFamily();
-    void updateScrollingCaptureInterfaceMetrics();
+    void updateActionCheckboxMetrics();
     void createStyleFamily(Tool tool);
     void registerStyleFamily(QWidget* controls, std::initializer_list<Tool> tools);
     void replayMaterializedState(Tool tool);
@@ -1099,6 +1102,8 @@ class ScreenshotToolPalette final : public QWidget,
     adqt::widgets::AdButton* m_textTranslateButton = nullptr;
     adqt::widgets::AdButton* m_jumpToTranslationPageButton = nullptr;
     QSpacerItem* m_jumpToTranslationPageLeadingSpacer = nullptr;
+    adqt::widgets::AdCheckbox* m_copyAfterRecognitionCheckbox = nullptr;
+    QSpacerItem* m_copyAfterRecognitionSpacer = nullptr;
     adqt::widgets::AdButton* m_textResetButton = nullptr;
     adqt::widgets::AdButton* m_textSettingsButton = nullptr;
     adqt::widgets::AdButton* m_tableMergeButton = nullptr;
@@ -1337,6 +1342,7 @@ class ScreenshotToolPalette final : public QWidget,
     bool m_tableEnabled = true;
     bool m_qrEnabled = true;
     bool m_jumpToTranslationPageVisible = false;
+    Qt::CheckState m_copyAfterRecognitionState = Qt::Unchecked;
 
     // Only capture-scoped state belongs here. Provider capabilities and user choices
     // outlive a capture and are refreshed independently by the host.

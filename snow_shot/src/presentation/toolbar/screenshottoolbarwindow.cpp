@@ -46,6 +46,7 @@ ScreenshotToolPalette::Options screenshotToolbarOptions() {
     options.showTextTool = true;
     options.showSequenceNumberTool = true;
     options.showOcrTool = true;
+    options.showCopyAfterRecognition = true;
     options.showTextTranslationTool = true;
     options.showTableTool = true;
     options.showQrTool = true;
@@ -60,6 +61,15 @@ ScreenshotToolPalette::Options screenshotToolbarOptions() {
                       ScreenshotToolPalette::CopyAction;
     options.styleDefaults = snow_shot::presentation::screenshotCanvasStyleDefaults();
     return options;
+}
+
+Qt::CheckState copyAfterRecognitionState() {
+    const auto action = snow_shot::storage::ScreenshotSettings().autoExecuteAfterTextRecognition();
+    if (action == QStringLiteral("copy_text_and_end_screenshot"))
+        return Qt::Checked;
+    if (action == QStringLiteral("quick_copy_text_and_end_screenshot"))
+        return Qt::PartiallyChecked;
+    return Qt::Unchecked;
 }
 } // namespace
 ScreenshotToolbarWindow::ScreenshotToolbarWindow(ScreenshotToolbarCommandSink& commands,
@@ -85,6 +95,10 @@ ScreenshotToolbarWindow::ScreenshotToolbarWindow(ScreenshotToolbarCommandSink& c
             [this](const QString& key, const QJsonValue& value) {
                 if (key == QStringLiteral("screenshot_ui/toolbar_size")) {
                     setToolbarSize(snow_shot::storage::ScreenshotUiSettings().toolbarSize());
+                } else if (key ==
+                           QStringLiteral("screenshot/auto_execute_after_text_recognition")) {
+                    if (auto* toolPalette = palette())
+                        toolPalette->setCopyAfterRecognitionState(copyAfterRecognitionState());
                 } else if (key == QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot")) {
                     if (auto* toolPalette = palette())
                         toolPalette->setScrollingCaptureInterface(value.toBool());
@@ -156,6 +170,7 @@ void ScreenshotToolbarWindow::initializePalette() {
 
     toolPalette->setMoveOptionsToolbarVisible(
         snow_shot::storage::ScreenshotUiSettings().showEditSelectionToolbar());
+    toolPalette->setCopyAfterRecognitionState(copyAfterRecognitionState());
     resetForNewCapture();
     // Pooled toolbars receive current settings alongside the canvases at capture start.
     // A lazily constructed toolbar missed that refresh.
@@ -267,6 +282,17 @@ void ScreenshotToolbarWindow::connectToolCommands(ScreenshotToolPalette& toolPal
     connect(&toolPalette, &ScreenshotToolPalette::jumpToTranslationPageRequested, this,
             [this]() { m_commands.jumpToTranslationPage(); });
 #endif
+    connect(&toolPalette, &Palette::copyAfterRecognitionClicked, this,
+            [this, &toolPalette](bool checked) {
+                const snow_shot::storage::ScreenshotSettings settings;
+                const auto action = checked ? QStringLiteral("copy_text_and_end_screenshot")
+                                            : QStringLiteral("no_action");
+                if (!settings.setAutoExecuteAfterTextRecognition(action)) {
+                    toolPalette.setCopyAfterRecognitionState(copyAfterRecognitionState());
+                }
+                if (checked)
+                    m_commands.recognizeTextAndCopy();
+            });
     connect(&toolPalette, &ScreenshotToolPalette::textResetRequested, this,
             [this]() { m_commands.resetTextEditing(); });
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION

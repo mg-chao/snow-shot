@@ -8817,6 +8817,7 @@ void ocrToolReplacesSelectionActionToolbarContents() {
     ScreenshotToolPalette::Options options;
     options.showSelectTool = true;
     options.showOcrTool = true;
+    options.showCopyAfterRecognition = true;
     options.showHistoryActions = true;
     ScreenshotToolPalette palette(options);
 
@@ -8841,6 +8842,8 @@ void ocrToolReplacesSelectionActionToolbarContents() {
     adqt::widgets::AdButton* sendToBack = buttonWithTooltip("Send to back");
     adqt::widgets::AdButton* edit = buttonWithTooltip("Edit");
     adqt::widgets::AdButton* translate = buttonWithTooltip("Text translation");
+    auto* copyAfterRecognition = actionPanel->findChild<adqt::widgets::AdCheckbox*>(
+        QStringLiteral("screenshotOcrCopyAfterRecognition"));
     adqt::widgets::AdButton* reset = buttonWithTooltip("Reset");
     adqt::widgets::AdButton* settings = buttonWithTooltip("Translation settings");
     auto* undo =
@@ -8874,6 +8877,11 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 !textSelects.at(1)->isHidden(),
             "OCR mode should replace selection actions with text editing controls");
     QLayout* actionLayout = actionPanel->layout();
+    require(copyAfterRecognition && !copyAfterRecognition->isHidden() &&
+                copyAfterRecognition->isEnabled() &&
+                actionLayout->indexOf(copyAfterRecognition) + 2 == actionLayout->indexOf(reset) &&
+                actionLayout->itemAt(actionLayout->indexOf(reset) - 1)->spacerItem(),
+            "copy after recognition is available immediately before Reset while OCR is pending");
     require(actionLayout->indexOf(modelSelect) == actionLayout->indexOf(punctuationSelect) + 2 &&
                 actionLayout->itemAt(actionLayout->indexOf(punctuationSelect) + 1)->spacerItem() &&
                 actionLayout->indexOf(modelSelect) < actionLayout->indexOf(targetSelect) &&
@@ -8953,9 +8961,10 @@ void ocrToolReplacesSelectionActionToolbarContents() {
         actionLayout != nullptr && actionLayout->indexOf(edit) < actionLayout->indexOf(translate) &&
             actionLayout->indexOf(translate) < actionLayout->indexOf(textSelects.at(0)) &&
             actionLayout->indexOf(textSelects.at(0)) < actionLayout->indexOf(textSelects.at(1)) &&
-            actionLayout->indexOf(textSelects.at(1)) < actionLayout->indexOf(reset) &&
+            actionLayout->indexOf(textSelects.at(1)) <
+                actionLayout->indexOf(copyAfterRecognition) &&
             actionLayout->indexOf(reset) < actionLayout->indexOf(settings),
-        "OCR actions should be ordered Edit, Translate, formatting, punctuation, Reset, Settings");
+        "OCR text options precede the copy checkbox, Reset and Settings");
     require(!edit->isEnabled() && !reset->isEnabled(),
             "OCR editing controls should remain disabled before a text result exists");
     require(!edit->isCheckable(),
@@ -8994,6 +9003,12 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                                   QStringLiteral("ru"), QStringLiteral("en_US")}) {
         require(language.setLanguage(locale), "switch OCR formatting language");
         QCoreApplication::processEvents();
+        const QString copyLabel = QCoreApplication::translate("ScreenshotToolPalette",
+                                                              "Copy immediately after recognition");
+        require(copyAfterRecognition->text() == copyLabel &&
+                    copyAfterRecognition->accessibleName() == copyLabel &&
+                    copyAfterRecognition->width() >= copyAfterRecognition->sizeHint().width(),
+                "the checkbox fits its translated label and updates its accessible name");
         checkSharedOptions(formattingSelect, snow_shot::ocrFormattingOptions());
         checkSharedOptions(punctuationSelect, snow_shot::ocrPunctuationOptions());
         const auto modelOptions = modelSelect->options();
@@ -9100,6 +9115,8 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                                      .streaming = true,
                                      .canChangeModel = true});
     modelSelect->setCurrentValue(QStringLiteral("korean_v5"));
+    require(copyAfterRecognition->isHidden(),
+            "the screenshot copy option is hidden during translation");
     require(!modelSelect->isHidden() && modelRequests == 2 && translateAfterModelChange &&
                 modelSelect->lineEdit()->text() == QStringLiteral("Recognition: Korean"),
             "the same control in Text translation requests OCR followed by translation");
@@ -9157,6 +9174,7 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 !reset->isEnabled(),
             "Edit should return to its inactive state after text editing exits");
     palette.setActiveTool(ScreenshotToolPalette::Tool::Ocr);
+    require(!copyAfterRecognition->isHidden(), "returning to OCR restores the copy option");
     require(targetSelect->isHidden() && serviceSelect->isHidden(),
             "quick target and service are hidden outside Text Translation");
     palette.setTextTranslationServices({}, {}, false);

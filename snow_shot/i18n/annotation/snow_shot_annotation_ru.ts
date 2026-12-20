@@ -367,6 +367,10 @@
             <translation>Преобразовать в Markdown</translation>
         </message>
         <message>
+            <source>Copy immediately after recognition</source>
+            <translation>Копировать сразу после распознавания</translation>
+        </message>
+        <message>
             <source>Copy recording</source>
             <translation>Копировать запись</translation>
         </message>
