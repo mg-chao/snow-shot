@@ -170,6 +170,7 @@ ScreenshotColorPickerWindow::ScreenshotColorPickerWindow(QWidget* parent)
             }
             m_panelBackground = panelBackground;
             m_panelTextColor = panelTextColor;
+            m_panelImage = {};
             update();
         };
     applyTheme(themeManager.themeColorScheme());
@@ -432,10 +433,18 @@ void ScreenshotColorPickerWindow::changeEvent(QEvent* event) {
     }
 }
 
-void ScreenshotColorPickerWindow::paintEvent(QPaintEvent* event) {
-    Q_UNUSED(event);
+const QImage& ScreenshotColorPickerWindow::panelImage() {
+    // Only the preview, guides and readouts change with the pointer. Rasterize the
+    // translucent panel and shadow once per theme and physical surface size.
+    const qreal dpr = devicePixelRatioF();
+    const QSize pixels = (QSizeF(size()) * dpr).toSize();
+    if (m_panelImage.size() == pixels && m_panelImage.devicePixelRatio() == dpr)
+        return m_panelImage;
 
-    QPainter painter(this);
+    m_panelImage = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+    m_panelImage.setDevicePixelRatio(dpr);
+    m_panelImage.fill(Qt::transparent);
+    QPainter painter(&m_panelImage);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
     const QRectF panel = panelRect();
@@ -455,7 +464,15 @@ void ScreenshotColorPickerWindow::paintEvent(QPaintEvent* event) {
     QPainterPath panelPath;
     panelPath.addRoundedRect(panel, kPanelRadius, kPanelRadius);
     painter.fillPath(panelPath, m_panelBackground);
+    return m_panelImage;
+}
 
+void ScreenshotColorPickerWindow::paintEvent(QPaintEvent* event) {
+    Q_UNUSED(event);
+
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.drawImage(QPoint(), panelImage());
     const QRectF preview = previewRect();
     const QPainterPath previewPath = topRoundedRectPath(preview, kPanelRadius);
     painter.save();

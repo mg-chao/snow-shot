@@ -836,10 +836,13 @@ void ScreenshotSelectionToolbarWidget::hideEvent(QHideEvent* event) {
 
 void ScreenshotSelectionToolbarWidget::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
-    // The toolbar is pooled with its overlay. Paint the prepared state during
-    // showEvent so a layered child surface cannot expose its previous frame
-    // while an asynchronous update is still pending.
-    repaint();
+    // A click-through drag toolbar shares the overlay's backing store. Repainting
+    // it here would also flush the canvas before this frame's geometry is ready.
+    // Keep the first-paint guard for pooled native surfaces and interactive shows.
+    if (!m_pointerInteractionEnabled && !isWindow() && !internalWinId())
+        update();
+    else
+        repaint();
     scheduleToolbarHoverSync();
 }
 

@@ -110,6 +110,8 @@ class ScreenshotPresentationServices final {
     enum class Preparation { Unchanged, Frame, Immediate };
     struct State;
     [[nodiscard]] Preparation prepareOverlayState();
+    [[nodiscard]] bool hasPendingFrame() const;
+    [[nodiscard]] qreal frameRefreshRate() const;
     void scheduleFrame();
     [[nodiscard]] qint64 nowNanoseconds() const;
     void presentOverlayState(const QRectF& selection, bool semanticChanged, bool geometryChanged);

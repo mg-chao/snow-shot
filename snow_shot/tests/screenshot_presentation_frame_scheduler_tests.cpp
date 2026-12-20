@@ -308,6 +308,19 @@ void changingRefreshRateReanchorsAtTheLastCommittedFrame() {
     require(clock.nextFrameNanoseconds() == committedFrame + 4 * period,
             "the changed frame rate must still skip expired deadlines without phase drift");
 }
+
+void immediateFrameRestartsThePhaseOnTheSameDisplay() {
+    ScreenshotPresentationFrameClock clock;
+    constexpr qint64 period = 10000000;
+    clock.setRefreshRate(100.0, 0);
+    const qint64 start = clock.nextFrameNanoseconds() - 1;
+    clock.restart(100.0, start);
+    require(clock.nextFrameNanoseconds() == start + period,
+            "an immediate frame must not inherit the previous near-due deadline");
+    clock.advancePast(start + 3 * period);
+    require(clock.nextFrameNanoseconds() == start + 4 * period,
+            "the new phase must skip deadlines consumed by the immediate frame");
+}
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -322,5 +335,6 @@ int main(int argc, char* argv[]) {
     qtBackendArmsOnlyTheRemainingDeadline();
     fractionalFrameDeadlinesRetainTheirPhaseAfterLateWork();
     changingRefreshRateReanchorsAtTheLastCommittedFrame();
+    immediateFrameRestartsThePhaseOnTheSameDisplay();
     return 0;
 }

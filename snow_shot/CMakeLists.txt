@@ -8636,6 +8636,11 @@ if(SNOW_SHOT_BUILD_TESTS)
         target_link_libraries(snow-shot-selection-presentation-benchmark PRIVATE
             snow-shot-selection-presentation-runtime)
         snow_shot_import_offscreen_platform(snow-shot-selection-presentation-benchmark)
+        add_executable(snow-shot-global-mouse-benchmark
+            tests/global_mouse_performance_benchmark.cpp)
+        target_link_libraries(snow-shot-global-mouse-benchmark PRIVATE
+            snow-shot-selection-presentation-runtime snow_shot_global_mouse)
+        snow_shot_import_offscreen_platform(snow-shot-global-mouse-benchmark)
         set(SNOW_SHOT_SELECTION_PRESENTATION_BASELINE_DIR "" CACHE PATH
             "Optional archived source tree for the same presentation benchmark")
         set(SNOW_SHOT_SELECTION_PRESENTATION_BASELINE_CANVAS_LIBRARY "" CACHE FILEPATH
@@ -8868,6 +8873,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     endif()
     if(SNOW_SHOT_BUILD_BENCHMARKS)
         set(_selection_validation_targets snow_shot snow-shot-selection-presentation-tests
+            snow-shot-global-mouse-benchmark
             snow-shot-selection-presentation-benchmark snow-shot-screenshot-canvas-renderer-tests
             snow-shot-color-picker-lifecycle-tests snow-shot-smart-selection-transition-tests
             snow-shot-presentation-frame-scheduler-tests

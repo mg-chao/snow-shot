@@ -630,6 +630,144 @@ void managerLoadsLiveSettingsAndCoalescesOnlyMovement() {
     storage.shutdown();
 }
 
+void verifyQueuedScreenshotInput(GlobalMouseManager& manager, FakeBackend& input) {
+    QVector<GlobalMouseDragEvent> delivered;
+    int requests = 0;
+    QObject observer;
+    QObject::connect(&manager, &GlobalMouseManager::dragEvent, &observer,
+                     [&](const auto& event) { delivered.push_back(event); });
+    QObject::connect(&manager, &GlobalMouseManager::dragUpdatePending, &observer,
+                     [&] { ++requests; });
+    const auto drain = [&] { QCoreApplication::sendPostedEvents(&manager); };
+    input.handler({EventKind::Begin, 41, Action::ScreenshotCopy, {}});
+    input.handler({EventKind::Cancel, 41, Action::ScreenshotCopy, {}});
+    input.handler({EventKind::Begin, 42, Action::ScreenshotCopy, {1, 2}});
+    input.handler({EventKind::Finish, 42, Action::ScreenshotCopy, {7, 8}});
+    drain();
+    require(delivered.size() == 2 && delivered.front().kind == EventKind::Begin &&
+                delivered.front().id == 42 && delivered.back().kind == EventKind::Finish &&
+                delivered.back().position == QPoint(7, 8),
+            "a canceled press must leave its queued wake available for the next short drag");
+    manager.cancelGesture(42);
+    delivered.clear();
+    for (bool released : {false, true}) {
+        input.handler({EventKind::Begin, 43, Action::ScreenshotCopy, {1, 2}});
+        input.handler({EventKind::Update, 43, Action::ScreenshotCopy, {3, 4}});
+        if (released)
+            input.handler({EventKind::Finish, 43, Action::ScreenshotCopy, {5, 6}});
+        input.handler({EventKind::Cancel, 43, Action::ScreenshotCopy, {}});
+        drain();
+        require(delivered.isEmpty() && requests == 0,
+                "Escape before delivery must skip the entire unstarted capture");
+    }
+    // Post ordinary work first to exercise the priority of the actual Qt wake.
+    // Release replaces an unread move while its wake is already queued.
+    qsizetype deliveredAtOrdinaryWork = -1;
+    const auto queueWork = [&] {
+        QMetaObject::invokeMethod(
+            &manager, [&] { deliveredAtOrdinaryWork = delivered.size(); }, Qt::QueuedConnection);
+    };
+    queueWork();
+    input.handler({EventKind::Begin, 44, Action::ScreenshotCopy, {1, 2}});
+    drain();
+    require(deliveredAtOrdinaryWork == 1 && delivered.front().kind == EventKind::Begin,
+            "capture admission must precede ordinary queued work");
+    queueWork();
+    input.handler({EventKind::Update, 44, Action::ScreenshotCopy, {3, 4}});
+    input.handler({EventKind::Finish, 44, Action::ScreenshotCopy, {5, 6}});
+    drain();
+    require(deliveredAtOrdinaryWork == 2 && delivered.size() == 2 &&
+                delivered.back().kind == EventKind::Finish &&
+                delivered.back().position == QPoint(5, 6) && requests == 0,
+            "an unread move must retain priority and deliver the exact release");
+    manager.cancelGesture(44);
+}
+
+void verifyMixedGesturePriority(GlobalMouseManager& manager, FakeBackend& input) {
+    const GlobalMouseConfiguration bindings{
+        {{Action::RadialMenu, {}, Qt::LeftButton}, {Action::ScreenshotCopy, {}, Qt::RightButton}},
+        true,
+        true};
+    GlobalMouseGesture gesture;
+    const auto send = [&](InputKind kind, Qt::MouseButton button) {
+        const auto result = gesture.handle({kind, {10, 12}, button}, bindings);
+        if (result.event)
+            input.handler(*result.event);
+    };
+    const auto cancel = [&](Qt::MouseButton button) {
+        send(InputKind::Press, button);
+        send(InputKind::Cancel, Qt::NoButton);
+        send(InputKind::Release, button);
+    };
+    QVector<GlobalMouseDragEvent> delivered;
+    QObject observer;
+    QObject::connect(&manager, &GlobalMouseManager::dragEvent, &observer,
+                     [&](const auto& event) { delivered.push_back(event); });
+    qsizetype beforeWork = -1;
+    const auto queueWork = [&] {
+        delivered.clear();
+        beforeWork = -1;
+        QMetaObject::invokeMethod(
+            &manager, [&] { beforeWork = delivered.size(); }, Qt::QueuedConnection);
+    };
+    const auto drain = [&] { QCoreApplication::sendPostedEvents(&manager); };
+
+    queueWork();
+    cancel(Qt::LeftButton);
+    send(InputKind::Press, Qt::RightButton);
+    send(InputKind::Release, Qt::RightButton);
+    drain();
+    require(beforeWork == 4 && delivered.size() == 4 && delivered[0].action == Action::RadialMenu &&
+                delivered[0].kind == EventKind::Begin && delivered[1].kind == EventKind::Cancel &&
+                delivered[1].id == delivered[0].id &&
+                delivered[2].action == Action::ScreenshotCopy &&
+                delivered[2].kind == EventKind::Begin && delivered[3].kind == EventKind::Finish &&
+                delivered[3].id == delivered[2].id,
+            "a capture must promote the ordered batch without passing an earlier menu cancel");
+    gesture.cancel(delivered.last().id);
+    manager.cancelGesture(delivered.last().id);
+
+    queueWork();
+    cancel(Qt::RightButton);
+    send(InputKind::Press, Qt::LeftButton);
+    send(InputKind::Release, Qt::LeftButton);
+    drain();
+    require(beforeWork == 0 && delivered.size() == 2 &&
+                delivered.front().action == Action::RadialMenu &&
+                delivered.front().kind == EventKind::Begin &&
+                delivered.last().kind == EventKind::Finish,
+            "a canceled capture's high-priority wake must leave a later menu at normal priority");
+    gesture.cancel(delivered.last().id);
+    manager.cancelGesture(delivered.last().id);
+
+    queueWork();
+    cancel(Qt::LeftButton);
+    cancel(Qt::RightButton);
+    drain();
+    require(beforeWork == 0 && delivered.size() == 2 &&
+                delivered.front().action == Action::RadialMenu &&
+                delivered.last().kind == EventKind::Cancel,
+            "canceling a promotion must restore the original menu wake without duplicate delivery");
+
+    // A capture that has already started still needs its high-priority Cancel.
+    // Once consumed, any following menu must wait for ordinary work again.
+    send(InputKind::Press, Qt::RightButton);
+    drain();
+    const quint64 captureId = delivered.last().id;
+    queueWork();
+    send(InputKind::Cancel, Qt::NoButton);
+    send(InputKind::Release, Qt::RightButton);
+    send(InputKind::Press, Qt::LeftButton);
+    drain();
+    drain(); // The first dispatch can post a new normal-priority wake.
+    require(beforeWork == 1 && delivered.size() == 2 && delivered.front().id == captureId &&
+                delivered.front().kind == EventKind::Cancel &&
+                delivered.last().action == Action::RadialMenu &&
+                delivered.last().kind == EventKind::Begin,
+            "an admitted cancellation must not lend its priority to the next menu");
+    manager.cancelGesture(delivered.last().id);
+}
+
 void managerPacesSustainedMovementAndDeliversTerminalEventsImmediately() {
     QTemporaryDir temporary;
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
@@ -641,13 +779,15 @@ void managerPacesSustainedMovementAndDeliversTerminalEventsImmediately() {
         auto* input = backend.get();
         GlobalMouseManager manager(std::move(backend));
         manager.initialize();
+        verifyQueuedScreenshotInput(manager, *input);
+        verifyMixedGesturePriority(manager, *input);
         QVector<GlobalMouseDragEvent> delivered;
         int requests = 0;
         QObject::connect(&manager, &GlobalMouseManager::dragEvent, &manager,
                          [&](const auto& event) { delivered.push_back(event); });
         QObject::connect(&manager, &GlobalMouseManager::dragUpdatePending, &manager,
                          [&](quint64, QPointF) { ++requests; });
-        const auto drain = [&] { QCoreApplication::sendPostedEvents(&manager, QEvent::MetaCall); };
+        const auto drain = [&] { QCoreApplication::sendPostedEvents(&manager); };
         input->handler({EventKind::Begin, 42, Action::RadialMenu, {0, 0}});
         drain();
         input->handler({EventKind::Update, 42, Action::RadialMenu, {20, 20}});

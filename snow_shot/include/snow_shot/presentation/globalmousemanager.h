@@ -85,6 +85,8 @@ class GlobalMouseManager final : public QObject {
     void permissionStateChanged(snow_shot::presentation::GlobalMousePermissionState state);
 
   private:
+    void customEvent(QEvent* event) override;
+
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };

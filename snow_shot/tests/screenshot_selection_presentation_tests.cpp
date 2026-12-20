@@ -11,6 +11,7 @@
 #include "widgets/select.h"
 
 #include <QPainter>
+#include <QChronoTimer>
 #include <QClipboard>
 #include <QMouseEvent>
 #include <QLabel>
@@ -20,6 +21,7 @@
 #include <QTimer>
 #include <QWindow>
 
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -2366,6 +2368,89 @@ void externalSelectionInitializationCommitsTheCompleteHiddenStateOnce() {
     }
 }
 
+void firstExternalMovementPaintsOneCompleteFrame() {
+    Fixture fixture(QSize(1200, 800), false);
+    fixture.displays.startup->resumeLiveInput();
+    ScreenshotOverlayInputHandler input(
+        {fixture.captureState, fixture.interaction, fixture.selection, fixture.intelligentSelection,
+         fixture.geometry, fixture.displays, pickerInputActions(fixture)});
+    input.setExternalDragActive(true);
+    for (const QPointF end : {QPointF(80, 60), QPointF(360, 230)}) {
+        fixture.interaction.returnToSelectionMode(false);
+        fixture.selection.clearSelection();
+        fixture.services->updateOverlayState();
+        input.beginExternalSelectionDrag({10, 10});
+        fixture.flushFrame();
+        fixture.processEvents();
+        auto* toolbar = fixture.coordinator.selectionToolbar();
+        require(fixture.overlay.isVisible() && !toolbar->isVisible() &&
+                    fixture.displayedSelection().isEmpty(),
+                "the overlay must be visible before the first external movement");
+        fixture.resetCounters();
+        fixture.onSampleExternalDrag = [&] { input.updateExternalSelectionDrag(end); };
+        fixture.services->requestExternalDragFrame(fixture.overlay.screen());
+        require(fixture.displayedSelection() == QRectF(QRect(QPoint(10, 10), end.toPoint())),
+                "the first motion after an empty reveal must not wait a full display period");
+        fixture.onSampleExternalDrag = {};
+        require(toolbar->isVisible() && fixture.paintObserver.canvasPaints == 0,
+                "showing the drag toolbar must not flush the previous canvas geometry");
+        fixture.processEvents();
+        require(fixture.paintObserver.canvasPaints == 1 &&
+                    fixture.displayedSelection() == QRectF(QRect(QPoint(10, 10), end.toPoint())),
+                "the first moving frame must paint the current selection exactly once on reuse");
+        fixture.interaction.finishDrag();
+        fixture.services->resetPresentation();
+    }
+}
+
+void firstExternalSampleEstablishesTheNextDisplayDeadline() {
+    Fixture fixture(QSize(1200, 800), false, true,
+                    selection_presentation_test::FrameBackend::QtTimer);
+    fixture.displays.startup->resumeLiveInput();
+    ScreenshotOverlayInputHandler input(
+        {fixture.captureState, fixture.interaction, fixture.selection, fixture.intelligentSelection,
+         fixture.geometry, fixture.displays, pickerInputActions(fixture)});
+    input.setExternalDragActive(true);
+    auto* screen = fixture.overlay.screen();
+    const qreal rate = screen->refreshRate() > 1.0 ? screen->refreshRate() : 60.0;
+    const qint64 period = qRound64(1000000000.0 / rate);
+    auto* timer =
+        qobject_cast<QChronoTimer*>(fixture.services->frameSchedulerForTesting().wakeupObject());
+    require(timer, "the controlled frame clock must use the Qt timer");
+    for (bool unchanged : {false, true}) {
+        fixture.interaction.returnToSelectionMode(false);
+        fixture.selection.clearSelection();
+        fixture.services->updateOverlayState();
+        input.beginExternalSelectionDrag({10, 10}, {10, 10});
+        int samples = 0;
+        fixture.onSampleExternalDrag = [&] {
+            ++samples;
+            if (!unchanged || samples > 1)
+                input.updateExternalSelectionDrag({80.0 + samples, 60});
+        };
+        // Simulate expensive first-frame subscribers without waiting on wall time.
+        fixture.onStateChanged = [&] { fixture.nowNanoseconds += 3 * period + period / 4; };
+        fixture.nowNanoseconds += period / 2;
+        fixture.services->requestExternalDragFrame(screen);
+        fixture.onStateChanged = {};
+        require(samples == 1, "the first sample must run inline even at the anchor");
+        fixture.services->requestExternalDragFrame(screen);
+        const qint64 remaining = unchanged ? period : period - period / 4;
+        require(samples == 1 && timer->isActive() &&
+                    timer->interval() == std::chrono::nanoseconds(remaining),
+                "the second sample must wait for the next unexpired display deadline");
+        fixture.nowNanoseconds += remaining;
+        QTimerEvent wake(timer->id());
+        QCoreApplication::sendEvent(timer, &wake);
+        require(samples == 2 && !timer->isActive() &&
+                    fixture.displayedSelection() == QRectF(10, 10, 73, 51),
+                "the next deadline must commit the new endpoint exactly once");
+        fixture.onSampleExternalDrag = {};
+        fixture.interaction.finishDrag();
+        fixture.services->resetPresentation();
+    }
+}
+
 void externalMovementIsSampledAndPresentedAtOneDeadline() {
     Fixture fixture(QSize(1200, 800), false);
     fixture.displays.startup->resumeLiveInput();
@@ -3323,6 +3408,8 @@ int main(int argc, char* argv[]) {
     queuedPickerInputSurvivesSelectionConfirmation();
     queuedPickerHoverYieldsToSelectionDrag();
     externalSelectionInitializationCommitsTheCompleteHiddenStateOnce();
+    firstExternalMovementPaintsOneCompleteFrame();
+    firstExternalSampleEstablishesTheNextDisplayDeadline();
     externalMovementIsSampledAndPresentedAtOneDeadline();
     batchedExternalSelectionPreservesPointerGeometryAndEmptyGestures();
     batchedExternalSelectionPreservesContinuedDraggingAndHeldShortcuts();
