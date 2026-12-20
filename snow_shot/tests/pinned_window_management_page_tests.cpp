@@ -86,6 +86,8 @@ class Fixture final : public PinnedWindowManagementDataSource {
     bool deferPreviews = false;
     QHash<QString, quint64> deferredPreviews;
     int fullImageRequests = 0;
+    bool deferFullImage = false;
+    std::stop_token pendingImage;
     bool previewFailure = false;
     mutable int recordRequests = 0;
     QHash<QString, quint64> previewRevisions;
@@ -115,9 +117,13 @@ class Fixture final : public PinnedWindowManagementDataSource {
         image.fill(Qt::green);
         emit previewReady(id, requestId, image, image.size());
     }
-    void requestFullImage(const QString& id, quint64 requestId) override {
+    void requestFullImage(const QString& id, quint64 requestId, std::stop_token stop) override {
         ++fullImageRequests;
         lastFullImageId = id;
+        if (deferFullImage) {
+            pendingImage = stop;
+            return;
+        }
         QImage image(previewNaturalSizes.value(id, QSize(120, 60)), QImage::Format_RGB32);
         image.fill(Qt::green);
         emit fullImageReady(id, requestId, image);
@@ -620,6 +626,23 @@ void pinnedPreviewsShareWorkAndCancelSubscribers() {
     PinnedWindowManagementPageWidget page;
     auto* source = page.findChild<PinnedWindowManagementDataSource*>();
     require(source, "production thumbnail source exists");
+    QHash<quint64, QImage> fullImages;
+    QObject::connect(source, &PinnedWindowManagementDataSource::fullImageReady, &page,
+                     [&](const QString&, quint64 request, const QImage& image) {
+                         fullImages.insert(request, image);
+                     });
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    source->requestFullImage(record.id, 1, cancelled.get_token());
+    std::stop_source pending;
+    source->requestFullImage(record.id, 2, pending.get_token());
+    source->requestFullImage(record.id, 3, {});
+    require(storage.pinnedFullImagePool().waitForDone(5000), "drain full-image decodes");
+    pending.request_stop();
+    QCoreApplication::processEvents();
+    require(fullImages.size() == 1 && fullImages.value(3) == record.image,
+            "only a live request may publish full-size pixels after decoding");
+
     auto& pool = storage.pinnedPreviewPool();
     require(pool.waitForDone(5000), "drain prior previews");
     QSemaphore started;
@@ -1850,9 +1873,14 @@ int main(int argc, char** argv) {
         require(viewer->rowCount() == 15, "pinned viewer includes records beyond the first page");
         viewer->openAt(9);
         viewer->activate(1);
+        require(viewer->currentRow() == 10 && !viewer->isVisible() && many.fullImageRequests == 0,
+                "pending navigation selects the next page without decoding hidden images");
+        page.resize(980, 640);
+        page.show();
         application.processEvents();
-        require(viewer->currentRow() == 10 && many.lastFullImageId == QStringLiteral("many-10"),
-                "pinned next control crosses page boundaries");
+        require(viewer->isVisible() && viewer->currentRow() == 10 && many.fullImageRequests == 1 &&
+                    many.lastFullImageId == QStringLiteral("many-10"),
+                "showing the page loads only the selected image across the page boundary");
         viewer->close();
         pagination->setCurrentPage(2);
         application.processEvents();
@@ -1956,7 +1984,19 @@ int main(int argc, char** argv) {
         application.processEvents();
         require(viewer->currentRow() == 0 && fixture.lastFullImageId == QStringLiteral("second"),
                 "previous preview returns to the original record");
+        fixture.deferFullImage = true;
+        viewer->activate(1);
+        application.processEvents();
+        require(fixture.pendingImage.stop_possible() && !fixture.pendingImage.stop_requested(),
+                "the active full-image request must be cancellable");
         viewer->close();
+        require(fixture.pendingImage.stop_requested(), "closing must cancel the full-image decode");
+        fixture.deferFullImage = false;
+        const int requests = fixture.fullImageRequests;
+        page.refresh();
+        application.processEvents();
+        require(fixture.fullImageRequests == requests,
+                "refreshing a closed viewer must not decode");
         require(page.findChild<QWidget*>(QStringLiteral("pinnedManagementPageContainer")) &&
                     page.findChild<QWidget*>(QStringLiteral("pinnedManagementSelectionBar")) &&
                     page.findChild<adqt::widgets::AdPagination*>(
@@ -2361,7 +2401,7 @@ int main(int argc, char** argv) {
                     naturalSize == content->image.size() &&
                     thumbnail.pixelColor(0, 0) == content->image.pixelColor(0, 0),
                 "swatch thumbnails use the shared renderer and preserve fractional DPI");
-        source->requestFullImage(record.id, 1);
+        source->requestFullImage(record.id, 1, {});
         require(waitFor([&] { return !fullImage.isNull(); }) && fullImage == content->image,
                 "full swatch previews match the pinned raster");
         auto& theme = adqt::theme::ThemeManager::instance();

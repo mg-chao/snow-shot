@@ -1338,8 +1338,8 @@ void pinnedRecordsImportSavedPixelsAndText(const QString& directory) {
     ScreenshotClipboardOriginalContent original;
     original.html = text.originalHtml;
     original.text = text.originalText;
-    const auto rendered =
-        ScreenshotClipboardContentReader::renderOriginalText(original, text.firstCreationTextDpi);
+    const auto rendered = ScreenshotClipboardContentReader::renderOriginalText(
+        original, text.firstCreationTextDpi, {});
     require(rendered.has_value(), "render the text pin reference");
     const auto preparation = captureScreenshotPinnedRenderPreparation();
     const auto expectedPixels = renderScreenshotPinnedImageRecord(pixels, preparation);

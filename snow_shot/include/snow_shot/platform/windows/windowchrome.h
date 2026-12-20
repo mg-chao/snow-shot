@@ -15,9 +15,6 @@ void setupDwmShadow(QWidget* window);
 void bringWindowToForeground(QWidget* window);
 [[nodiscard]] bool supportsWindowCaptureExclusion();
 [[nodiscard]] bool setWindowExcludedFromCapture(QWidget* window, bool excluded);
-// Drop the last per-pixel alpha frame of a hidden raster window. On failure the
-// caller must destroy the native surface before reusing the widget.
-[[nodiscard]] bool discardLayeredWindowFrame(QWidget& window);
 // Requires an existing layered HWND. Returns the previous state, or nullopt on failure.
 [[nodiscard]] std::optional<bool> setWindowInputTransparent(QWidget* window, bool transparent);
 // Request native mouse routing at the unchanged position; cursor selection is asynchronous.

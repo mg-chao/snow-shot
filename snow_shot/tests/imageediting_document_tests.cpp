@@ -494,16 +494,31 @@ void exportsShareOnlyUnchangedImmutablePixels() {
     const auto repeated = rendered(document.exportSource());
     require(first.cacheKey() == repeated.cacheKey(),
             "separate unchanged-content exports share the same rendered raster");
+    const auto saved = document.checkpoint();
+    const auto bytes = document.runtime().documentCheckpoint();
+    require(!bytes.isEmpty() && bytes.isDetached(),
+            "the editor and runtime retain no serialized copy for save comparisons");
+    document.releaseDerivedCaches();
+    document.releaseDerivedCaches();
+    require(document.checkpoint() == saved && !document.dirty() && rendered(frozen) == first,
+            "cache eviction preserves the saved revision and submitted export pixels");
+    const auto rebuilt = rendered(document.exportSource());
+    require(rebuilt == first && rebuilt.cacheKey() != first.cacheKey(),
+            "the next export rebuilds the released raster with identical pixels");
     auto cancelled = std::make_shared<ScreenshotExportArtifact>(document.exportSource());
     cancelled->cancel();
     require(rendered(document.exportSource()) == first,
             "cancelling an export cannot poison another consumer of cached pixels");
     require(document.crop(ImageEditingDocument::CropAxis::Columns, 2, 6),
             "reusable export fixture crops columns");
+    const auto edited = document.checkpoint();
+    document.releaseDerivedCaches();
+    require(document.dirty() && document.checkpoint() == edited && edited != saved,
+            "eviction keeps unsaved edits dirty");
     require(rendered(document.exportSource()).size() == document.image().size() &&
                 rendered(frozen) == first,
             "a crop invalidates current output while in-flight snapshots retain their pixels");
-    require(document.undo() && rendered(document.exportSource()) == first,
+    require(document.undo() && !document.dirty() && rendered(document.exportSource()) == first,
             "undo re-renders the correct complete content");
 }
 } // namespace

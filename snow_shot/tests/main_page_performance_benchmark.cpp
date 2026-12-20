@@ -77,7 +77,7 @@ class PinnedSource final : public PinnedWindowManagementDataSource {
         return {};
     }
     void requestPreview(const QString&, quint64, const QSize&) override {}
-    void requestFullImage(const QString&, quint64) override {}
+    void requestFullImage(const QString&, quint64, std::stop_token) override {}
     void showRecord(const QString&) override {}
     void showRecords(const QStringList&) override {}
     void removeRecords(const QVector<QString>&) override {}

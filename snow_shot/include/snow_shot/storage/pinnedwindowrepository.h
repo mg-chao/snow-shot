@@ -70,7 +70,8 @@ class PinnedWindowRepository final {
     // Old document pins sometimes stored only the clipboard text and a separate
     // mask. The application supplies its normal text rasterizer for those reads.
     using LegacyTextRenderer = QImage (*)(const PinnedWindowRecord&,
-                                          const std::function<bool(qint64)>&);
+                                          const std::function<bool(qint64)>&,
+                                          const std::function<bool()>&);
     void setLegacyTextRenderer(LegacyTextRenderer renderer);
 
     [[nodiscard]] static constexpr int maximumGroupCount() {
@@ -82,6 +83,7 @@ class PinnedWindowRepository final {
     [[nodiscard]] std::optional<PinnedWindowRecord>
     loadRecord(const QString& id, std::function<bool(qint64)> allocationCheck = {},
                std::function<bool()> cancelled = {}) const;
+    // Full previews and thumbnails may poll cancellation from a codec worker.
     [[nodiscard]] std::optional<PinnedWindowPreviewSource>
     loadPreviewSource(const QString& id, std::function<bool(qint64)> allocationCheck = {},
                       std::function<bool()> cancelled = {}) const;

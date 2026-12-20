@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
+#include "snow_shot/platform/windowpresentation.h"
 #include "snow_shot/presentation/crosshaircursor.h"
 
 #include "../capture/screenshotcaptureperfinstrumentation.h"
@@ -73,18 +74,6 @@ QPoint scrollingThumbnailPosition(ScreenshotScrollingRecognitionMode mode, const
     const int x = right <= maximumX ? right : left;
     return {std::clamp(x, kScrollingThumbnailMargin, maximumX),
             std::clamp(anchor.y(), bounds.top(), maximumY)};
-}
-
-bool discardPresentedFrame(QWidget& window) {
-    // The offscreen raster backend has no frame outside the Qt backing store.
-    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
-        return true;
-#ifdef Q_OS_WIN
-    return snow_shot::platform::windows::discardLayeredWindowFrame(window);
-#else
-    Q_UNUSED(window);
-    return false;
-#endif
 }
 
 QEvent::Type backingStorePreparationEventType() {
@@ -906,22 +895,9 @@ void ScreenshotOverlayWindow::prepareForSurfaceRelease() {
 
 void ScreenshotOverlayWindow::releasePresentationBuffers() {
     prepareForSurfaceRelease();
-    if (!internalWinId())
-        return;
-
-    auto* store = backingStore();
-    if (store && store->size() == QSize(0, 0))
-        return;
-    if (!store || !discardPresentedFrame(*this)) {
-        // Cocoa defers resizes until painting. Destroying the surface also
-        // covers unsupported backends and failed native resets.
+    if (!snow_shot::platform::tryReleaseHiddenWindowBuffers(
+            *this, snow_shot::platform::WindowFrameSource::QtBackingStore))
         destroy(true, true);
-        return;
-    }
-
-    // Qt restores the raster size during hidden preparation or the next full
-    // paint, even when the overlay's geometry has not changed.
-    store->resize(QSize(0, 0));
 }
 
 void ScreenshotOverlayWindow::releaseNativeSurface() {

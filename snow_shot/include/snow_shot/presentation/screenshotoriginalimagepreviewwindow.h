@@ -80,6 +80,8 @@ class ScreenshotOriginalImagePreviewWindow final : public QWidget {
 
     [[nodiscard]] bool present(const ScreenshotOriginalImagePreviewState& state);
     void clear();
+    // A suspended comparison retains only the window shell. Rebuild the frame on present().
+    void suspend();
     void refreshStacking();
     struct Output {
         qreal dpr;

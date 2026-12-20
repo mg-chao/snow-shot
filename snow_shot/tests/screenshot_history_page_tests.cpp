@@ -684,6 +684,11 @@ void continuousHistoryPreview() {
             "canceled history preview cannot become a successful late reply");
     delete canceled;
     viewer->close();
+    source.requested.clear();
+    viewer->setCurrentRow(15);
+    flushEvents();
+    require(!source.requested.contains(records.last().id),
+            "a closed history viewer must not resolve off-page image assets");
     auto* pagination = page.findChild<adqt::widgets::AdPagination*>();
     pagination->setCurrentPage(2);
     for (int index = 0; index < 5; ++index)
@@ -1342,7 +1347,7 @@ class PinnedLayoutDataSource final : public PinnedWindowManagementDataSource {
         image.fill(Qt::green);
         emit previewReady(id, request, image, image.size());
     }
-    void requestFullImage(const QString&, quint64) override {}
+    void requestFullImage(const QString&, quint64, std::stop_token) override {}
     void showRecord(const QString&) override {}
     void showRecords(const QStringList&) override {}
     void removeRecords(const QVector<QString>&) override {}

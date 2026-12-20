@@ -18,6 +18,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -1310,15 +1311,6 @@ int32_t snow_shot_image_codec_decode_rgba8(const uint8_t* encoded, uint64_t enco
                          errorCapacity);
 }
 
-int32_t snow_shot_image_codec_decode_first_rgba8(const uint8_t* encoded, uint64_t encodedSize,
-                                                 uint32_t expectedFormat,
-                                                 SnowShotImageCodecBuffer* output, char* error,
-                                                 uint64_t capacity) {
-    return decodePacked8(encoded, encodedSize, expectedFormat, snow::image::kRgba8,
-                         "The decoded image does not contain RGBA pixels.", output, error, capacity,
-                         0, true);
-}
-
 int32_t snow_shot_image_codec_decode_skin_rgba8(const uint8_t* encoded, uint64_t encodedSize,
                                                 SnowShotImageCodecBuffer* output,
                                                 SnowShotImageCodecSkinInfo* info,
@@ -1560,9 +1552,9 @@ class ExportPixelSink final : public snow::image::PixelSink {
 };
 
 // Propagate the existing C callback cancellation contract into snow_image's stop tokens.
-class ExportStop final {
+class CodecStop final {
   public:
-    ExportStop(void* context, SnowShotImageCodecCancelCallback cancelled) {
+    CodecStop(void* context, SnowShotImageCodecCancelCallback cancelled) {
         if (cancelled != nullptr) {
             if (cancelled(context)) {
                 m_stop.request_stop();
@@ -1667,19 +1659,22 @@ class ExportCallbackPixelSink final : public snow::image::PixelSink {
 };
 } // namespace
 
-int32_t snow_shot_image_codec_decode_thumbnail_rgba8(const uint8_t* encoded, uint64_t encodedSize,
-                                                     uint32_t expectedFormat,
-                                                     uint32_t maximumExtent, void* cancelContext,
-                                                     SnowShotImageCodecCancelCallback cancelled,
-                                                     SnowShotImageCodecBuffer* output, char* error,
-                                                     uint64_t capacity) {
+int32_t snow_shot_image_codec_decode_preview_rgba8(const uint8_t* encoded, uint64_t encodedSize,
+                                                   uint32_t expectedFormat, uint32_t maximumExtent,
+                                                   void* cancelContext,
+                                                   SnowShotImageCodecCancelCallback cancelled,
+                                                   SnowShotImageCodecBuffer* output, char* error,
+                                                   uint64_t capacity) {
     try {
-        ExportStop stop(cancelContext, cancelled);
+        std::optional<CodecStop> stop;
+        if (cancelled)
+            stop.emplace(cancelContext, cancelled);
         return decodePacked8(encoded, encodedSize, expectedFormat, snow::image::kRgba8,
-                             "The decoded thumbnail does not contain RGBA pixels.", output, error,
-                             capacity, 0, true, maximumExtent, stop.token());
+                             "The decoded preview does not contain RGBA pixels.", output, error,
+                             capacity, 0, true, maximumExtent,
+                             stop ? stop->token() : std::stop_token{});
     } catch (...) {
-        setError(error, capacity, "Could not start thumbnail decoding.");
+        setError(error, capacity, "Could not start preview decoding.");
         return 0;
     }
 }
@@ -1750,7 +1745,7 @@ snow_shot_image_codec_prepare_resize(const SnowShotImageCodecRgba8Source* source
         snow::image::ResizeOptions options{outputWidth, outputHeight};
         options.method = snow::image::ResamplingMethod::linear;
         options.maximum_threads = 1;
-        ExportStop stop(source->context, source->is_cancelled);
+        CodecStop stop(source->context, source->is_cancelled);
         auto prepared = snow::image::prepare_resized_raster(
             std::make_shared<CallbackRasterSource>(*source), options, stop.token());
         if (!prepared) {
@@ -1780,7 +1775,7 @@ int32_t snow_shot_image_codec_resize_rows(const SnowShotImageCodecResizePlan* pl
             setError(error, capacity, "Invalid resize destination.");
             return 0;
         }
-        ExportStop stop(plan->cancelContext, plan->cancelled);
+        CodecStop stop(plan->cancelContext, plan->cancelled);
         auto result = plan->source->read_rows(
             first, count, stride, {reinterpret_cast<std::byte*>(destination), size}, stop.token());
         if (!result) {
@@ -1824,7 +1819,7 @@ int32_t snow_shot_image_codec_resize_rgba8(const SnowShotImageCodecRgba8Source* 
         // CallbackRasterSource does not advertise concurrent reads. Keep the
         // explicit limit aligned with the engine's serialized path and admission.
         options.maximum_threads = 1;
-        ExportStop stop(source->context, source->is_cancelled);
+        CodecStop stop(source->context, source->is_cancelled);
         snow::image::MutableImageView output{
             outputWidth,
             outputHeight,
@@ -1867,7 +1862,7 @@ int32_t snow_shot_image_codec_decode_file_into(const char* path, uint8_t* destin
         options.output_format = snow::image::kRgba8;
         options.frame_index = 0;
         options.preserve_metadata = false;
-        ExportStop stop(context, cancelled);
+        CodecStop stop(context, cancelled);
         auto result = service().decode_to_sink(input.value(), sink, options, stop.token());
         if (!result) {
             setError(error, capacity, result.error().message);
@@ -1908,7 +1903,7 @@ int32_t snow_shot_image_codec_decode_file_rgba8_stream(const char* path, uint32_
         if (maximumExtent)
             options.maximum_extent = maximumExtent;
         ExportCallbackPixelSink pixels(*sink, format);
-        ExportStop stop(sink->context, sink->is_cancelled);
+        CodecStop stop(sink->context, sink->is_cancelled);
         auto result = service().decode_to_sink(input.value(), pixels, options, stop.token());
         if (!result) {
             setError(error, capacity, result.error().message);

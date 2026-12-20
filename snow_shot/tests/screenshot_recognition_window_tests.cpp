@@ -22,6 +22,7 @@
 #include "widgets/spin.h"
 
 #include <QApplication>
+#include <QBackingStore>
 #include <QClipboard>
 #include <QColorSpace>
 #include <QContextMenuEvent>
@@ -4231,8 +4232,10 @@ void originalImagePreviewPreservesSelectionAndOwnerLifecycle() {
     window->refreshOriginalImagePreview();
     window->setOriginalImagePreviewSuppressed(true);
     require(preview->isHidden(), "interaction suppression must hide the preview immediately");
-    requirePreviewDestroyed(
-        "interaction suppression destroys the preview despite queued refreshes");
+    flush();
+    require(preview && preview->isHidden() &&
+                (!preview->backingStore() || preview->backingStore()->size().isEmpty()),
+            "queued refreshes must leave a suppressed comparison empty");
     window->setOriginalImagePreviewEnabled(false);
     window->setOriginalImagePreviewSuppressed(false);
     requirePreviewDestroyed("suppression end cannot create a disabled preview");
@@ -4285,11 +4288,22 @@ void originalImagePreviewPreservesSelectionAndOwnerLifecycle() {
     requirePreviewDestroyed("failed presentation must not retain a newly created hidden preview");
     window->setOriginalImagePreviewProvider({}, window);
     requirePreviewVisible("recovering from failed presentation creates a valid preview");
-    const QPointer<ScreenshotOriginalImagePreviewWindow> retiredPreview = preview;
+    const QPointer<ScreenshotOriginalImagePreviewWindow> suspendedPreview = preview;
+    const auto id = preview->internalWinId();
+    window->refreshOriginalImagePreview();
     window->setOriginalImagePreviewSuppressed(true);
+    const QColor replacement(33, 145, 78);
+    input.fill(replacement);
+    window->setOriginalImagePreviewSource(input, selection);
+    flush();
+    require(preview && preview->isHidden(), "a new source must respect pending suppression");
     window->setOriginalImagePreviewSuppressed(false);
-    requirePreviewVisible("ending suppression before deferred deletion creates a fresh preview");
-    require(retiredPreview.isNull(), "a retired preview must never be reused by a queued refresh");
+    requirePreviewVisible("ending suppression restores the comparison");
+    require(suspendedPreview == preview, "temporary suppression must reuse the preview widget");
+    require(preview->grab().toImage().pixelColor(40, 12) == replacement,
+            "the suspended preview resumes with the latest source");
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        require(id && preview->internalWinId() == id, "reuse the offscreen comparison surface");
     window->refreshOriginalImagePreview();
     delete window;
     require(preview.isNull(), "destroying results destroys the separate preview");

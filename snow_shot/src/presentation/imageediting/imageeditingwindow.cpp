@@ -65,6 +65,7 @@
 #include <QDataStream>
 #include <QCryptographicHash>
 #include <algorithm>
+#include <chrono>
 #include <limits>
 #include <utility>
 
@@ -225,6 +226,7 @@ struct ImageEditingWindow::Impl {
     bool choosingFiles = false;
     ScreenshotFloatingToolPaletteWindow* floating;
     QPointer<QWidget> editorWindow;
+    QTimer cacheReleaseTimer{&q};
     ScreenshotToolPaletteHost* host;
     ScreenshotToolPalette* palette;
     AdButton *fit, *actual;
@@ -277,6 +279,19 @@ struct ImageEditingWindow::Impl {
                              [this] { return document.bounds(); },
                              [this](auto done) { done(document.image()); }, &q)),
           exporter(services.printing, &q, services.pin, services.airDrop) {
+        // Window flag changes and short minimize/restore cycles can hide the
+        // modal transiently. Only evict expensive, reproducible data after idle.
+        cacheReleaseTimer.setObjectName(QStringLiteral("imageEditingCacheReleaseTimer"));
+        cacheReleaseTimer.setSingleShot(true);
+        cacheReleaseTimer.setInterval(std::chrono::seconds(5));
+        QObject::connect(&cacheReleaseTimer, &QTimer::timeout, &q, [this] {
+            if (closing || !editorWindow ||
+                (editorWindow->isVisible() && !editorWindow->isMinimized()))
+                return;
+            document.releaseDerivedCaches();
+            if (floating->isHidden())
+                floating->releasePresentationBuffers();
+        });
         surface->setObjectName(QStringLiteral("imageEditingPreview"));
         surface->installEventFilter(&q);
         canvas->installEventFilter(&q);
@@ -812,6 +827,7 @@ struct ImageEditingWindow::Impl {
         auto* screen = editorWindow->screen();
         const auto frame = editorWindow->frameGeometry();
         const auto logicalBounds = screen ? screen->geometry() : frame;
+        floating->restoreNativeSurface();
         floating->setPlacementContext(screen, logicalBounds,
                                       screen ? pinnedScreenGeometry(*screen) : frame);
         floating->prepareForDisplay();
@@ -2196,10 +2212,13 @@ bool ImageEditingWindow::eventFilter(QObject* object, QEvent* event) {
             (event->type() == QEvent::WindowStateChange && m_impl->editorWindow->isMinimized())) {
             m_impl->floating->cancelDrag();
             m_impl->floating->hide();
+            m_impl->cacheReleaseTimer.start();
         } else if (event->type() == QEvent::Move || event->type() == QEvent::Resize ||
                    event->type() == QEvent::Show || event->type() == QEvent::WindowStateChange ||
                    event->type() == QEvent::ScreenChangeInternal ||
                    event->type() == QEvent::DevicePixelRatioChange) {
+            if (m_impl->editorWindow->isVisible() && !m_impl->editorWindow->isMinimized())
+                m_impl->cacheReleaseTimer.stop();
             m_impl->placeToolbar();
         }
     }

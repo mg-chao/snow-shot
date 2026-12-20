@@ -26,6 +26,7 @@
 #include <QElapsedTimer>
 #include <QThread>
 #include <QTimer>
+#include <QBackingStore>
 #include <QTemporaryDir>
 #include <QFile>
 #include <QFileInfo>
@@ -2458,9 +2459,22 @@ void runImageEditingTests() {
     window.canvas()->window()->showMinimized();
     QApplication::processEvents();
     require(!floating->isVisible(), "minimizing the editor hides its standalone toolbar");
+    auto* release = window.findChild<QTimer*>(QStringLiteral("imageEditingCacheReleaseTimer"));
+    require(release && release->isActive(), "minimizing schedules editor cache release");
     window.canvas()->window()->showNormal();
     QApplication::processEvents();
-    require(floating->isVisible(), "restoring the editor restores its standalone toolbar");
+    require(floating->isVisible() && !release->isActive(),
+            "restoring the editor restores its toolbar and cancels cache release");
+    window.canvas()->window()->showMinimized();
+    release->setInterval(0);
+    QApplication::processEvents();
+    require(!release->isActive() &&
+                (!floating->backingStore() || floating->backingStore()->size().isEmpty()),
+            "a minimized editor releases the hidden toolbar buffers");
+    window.canvas()->window()->showNormal();
+    QApplication::processEvents();
+    require(floating->isVisible() && window.document()->checkpoint() == unzoomed,
+            "restoring after cache release preserves the document");
     require(window.canvas() == originalCanvas && window.canvas()->center() == cameraBeforeFlags &&
                 window.canvas()->zoom() == scaleBeforeFlags,
             "window controls preserve document widgets and drawing camera");

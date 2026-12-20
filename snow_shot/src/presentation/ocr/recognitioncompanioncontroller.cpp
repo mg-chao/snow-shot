@@ -293,22 +293,35 @@ void RecognitionCompanionController::handleHostEvent(QEvent::Type type) {
     }
 }
 
-bool RecognitionCompanionController::shouldShow() const {
-    return m_owner.companionPreviewEnabled() && !m_suppressed && m_owner.isVisible() && m_host &&
-           m_host->isVisible() && !m_host->isMinimized();
+bool RecognitionCompanionController::reconcileVisibility() {
+    if (!m_owner.companionPreviewEnabled() || !m_owner.isVisible() || !m_host ||
+        !m_host->isVisible() || m_host->isMinimized()) {
+        dismiss();
+        return false;
+    }
+    if (!m_suppressed)
+        return true;
+#if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
+    // Suppressing a formula also cancels its asynchronous renderer.
+    if (m_owner.m_latexPreviewEnabled) {
+        dismiss();
+        return false;
+    }
+#endif
+    if (m_preview && !m_preview->isHidden())
+        m_preview->suspend();
+    return false;
 }
 
 void RecognitionCompanionController::refresh() {
-    if (!shouldShow()) {
-        dismiss();
-        return;
-    }
-    if (m_pending)
+    // Hide immediately, even when a presentation is already queued.
+    if (!reconcileVisibility() || m_pending)
         return;
     m_pending = true;
     QTimer::singleShot(0, this, [this] {
         m_pending = false;
-        update();
+        if (reconcileVisibility())
+            present();
     });
 }
 
@@ -325,11 +338,7 @@ void RecognitionCompanionController::dismiss() {
     preview->deleteLater();
 }
 
-void RecognitionCompanionController::update() {
-    if (!shouldShow()) {
-        dismiss();
-        return;
-    }
+void RecognitionCompanionController::present() {
     observeHost();
     std::optional<ScreenshotOriginalImagePreviewState> state;
     if (m_provider) {

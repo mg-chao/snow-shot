@@ -21,6 +21,7 @@
 #include <QAbstractButton>
 #include <QAbstractNativeEventFilter>
 #include <QApplication>
+#include <QBackingStore>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QDir>
@@ -2227,6 +2228,24 @@ void toolbarNativeSurfaceCanBeRetiredAndRestored() {
             "toolbar lifecycle test must begin with a live native surface");
 
     ScreenshotToolPalette* const palette = window.palette();
+    const WId id = window.internalWinId();
+    window.releasePresentationBuffers();
+    window.releasePresentationBuffers();
+    require(window.isHidden() && window.palette() == palette,
+            "capture end must hide the toolbar and retain its palette");
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen") ||
+        QGuiApplication::platformName() == QStringLiteral("windows")) {
+        require(window.internalWinId() == id && window.backingStore() &&
+                    window.backingStore()->size() == QSize(0, 0),
+                "a reusable raster toolbar must release its buffers without replacing its window");
+    }
+    window.restoreNativeSurface();
+    window.prepareForDisplay();
+    window.show();
+    settleQueuedRefreshes();
+    require(window.isVisible() && window.backingStore() &&
+                !window.backingStore()->size().isEmpty() && window.palette() == palette,
+            "showing the same toolbar geometry must restore its backing store");
     window.releaseNativeSurface();
     require(window.palette() == palette,
             "retiring a toolbar surface must retain the palette object graph");
@@ -2241,9 +2260,10 @@ void toolbarNativeSurfaceCanBeRetiredAndRestored() {
                 !window.isVisible(),
             "restoring a toolbar must recreate a hidden native surface");
 #if defined(Q_OS_WIN) || defined(_WIN32)
-    require(GetWindow(toNativeHwnd(window.internalWinId()), GW_OWNER) ==
-                toNativeHwnd(owner.internalWinId()),
-            "restoring a toolbar must restore its native owner");
+    if (QGuiApplication::platformName() == QStringLiteral("windows"))
+        require(GetWindow(toNativeHwnd(window.internalWinId()), GW_OWNER) ==
+                    toNativeHwnd(owner.internalWinId()),
+                "restoring a toolbar must restore its native owner");
 #endif
     window.show();
     settleQueuedRefreshes();

@@ -111,6 +111,8 @@ void Renderer::invalidate() {
     m_items = {};
     m_sharedBorders = {};
     m_highlightedHub = {};
+    m_closeIcon = {};
+    m_cancelCaption = {};
 }
 
 bool Renderer::prepare(const Layout& layout, const storage::RadialMenuLayout& tools,

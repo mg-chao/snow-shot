@@ -51,8 +51,11 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
         original.textStyle = record.textStyle;
         original.textFormat = record.textFormat;
         const auto rendered = ScreenshotClipboardContentReader::renderOriginalText(
-            original, record.firstCreationTextDpi, preparation.text.baseColor, allocate,
-            preparation.text.colorSwatchStyle);
+            original, record.firstCreationTextDpi,
+            {.baseColor = preparation.text.baseColor,
+             .allocate = allocate,
+             .cancelled = cancelled,
+             .colorSwatchStyle = preparation.text.colorSwatchStyle});
         if (!rendered)
             return prepared;
         record.image = rendered->image;

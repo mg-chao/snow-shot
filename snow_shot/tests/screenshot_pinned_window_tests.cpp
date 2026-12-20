@@ -2808,6 +2808,14 @@ void pinnedOriginalImagePreviewFollowsViewAndAuxiliaryLifecycle() {
                     content->findChild<ScreenshotOriginalImagePreviewWindow*>() == nullptr,
                 message);
     };
+    const auto requirePreviewSuspended = [&](const char* message) {
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(preview && preview->isHidden() && PreviewAccess::source(*preview).isNull() &&
+                    PreviewAccess::raster(*preview).isNull() &&
+                    (!preview->backingStore() || preview->backingStore()->size().isEmpty()),
+                message);
+    };
     const auto refreshPreview = [&] {
         waitForUi(30);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -2823,10 +2831,10 @@ void pinnedOriginalImagePreviewFollowsViewAndAuxiliaryLifecycle() {
     session->setShowOriginalImage(false);
     refreshPreview();
     controller->toolbarWindow()->hide();
-    requirePreviewDestroyed("hiding the toolbar must destroy the pinned comparison");
+    requirePreviewSuspended("hiding the toolbar must release the comparison pixels");
     controller->toolbarWindow()->show();
     controller->toolbarWindow()->hide();
-    requirePreviewDestroyed("a queued refresh must not create a comparison without a toolbar");
+    requirePreviewSuspended("a queued refresh must keep a suppressed comparison empty");
     controller->toolbarWindow()->show();
     refreshPreview();
     require(canvas->internalWinId() == 0 && content->internalWinId() == 0,
@@ -3035,15 +3043,15 @@ void pinnedOriginalImagePreviewFollowsViewAndAuxiliaryLifecycle() {
 
     const QPointer<ScreenshotOriginalImagePreviewWindow> movingPreview = preview;
     Access::beginAuxiliaryInteraction(window);
-    requirePreviewDestroyed("pin dragging must destroy the preview with the toolbar");
+    requirePreviewSuspended("pin dragging must release the preview pixels");
     require(Access::moveForOriginalPreview(window, QPoint(20, 15)), "move the preview's pin");
-    requirePreviewDestroyed("pin movement must not create a preview while interaction is active");
+    requirePreviewSuspended("pin movement must keep the preview empty throughout the interaction");
     Access::endAuxiliaryInteraction(window);
     verifyProjection();
-    require(movingPreview.isNull(), "moving the pin must release its preceding preview window");
+    require(movingPreview == preview, "moving the pin must reuse the empty comparison window");
 
     Access::beginAuxiliaryInteraction(window);
-    requirePreviewDestroyed("pin interaction must destroy the preview");
+    requirePreviewSuspended("pin interaction must suspend the preview");
     require(controller->toolbarWindow()->isHidden(), "pin interaction must hide the toolbar");
     Access::endAuxiliaryInteraction(window);
     verifyProjection();
@@ -12507,7 +12515,7 @@ void restoredClipboardTextUsesCurrentThemeBackground() {
             content.text = QStringLiteral("Restored plain text");
         }
         const auto initial = ScreenshotClipboardContentReader::renderOriginalText(
-            content, 1.0, previousPalette.color(QPalette::Base));
+            content, 1.0, {.baseColor = previousPalette.color(QPalette::Base)});
         require(initial.has_value(), "clipboard text fixture should render");
         auto record = savedPinnedRecord(*screen, 1.0, initial->image.size(), 100.0, QPoint(40, 40));
         record.sourceKind = snow_shot::storage::PinnedWindowSourceKind::ClipboardText;
@@ -12538,7 +12546,7 @@ void restoredClipboardTextKeepsCapturedStyle() {
     style.textColor = Qt::red;
     style.backgroundColor = Qt::yellow;
     original.textStyle = style;
-    const auto rendered = ScreenshotClipboardContentReader::renderOriginalText(original, 1.0);
+    const auto rendered = ScreenshotClipboardContentReader::renderOriginalText(original, 1.0, {});
     require(rendered.has_value(), "styled restore fixture renders");
     auto record = savedPinnedRecord(*screen, 1.0, rendered->image.size(), 100.0, QPoint(40, 40));
     record.sourceKind = snow_shot::storage::PinnedWindowSourceKind::ClipboardText;

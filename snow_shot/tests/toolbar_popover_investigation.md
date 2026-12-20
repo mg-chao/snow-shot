@@ -154,10 +154,9 @@ This investigation adds diagnostic coverage, not a speculative popup behavior ch
    through a queued callback, guarded against an intervening reopen.
 
 The toolbar is reused across captures. `ScreenshotOverlayUiHost::resetToolbarForNewCapture()`
-calls `ScreenshotToolbarWindow::resetForNewCapture()`. `releaseNativeSurface()` destroys
-native resources while preserving the QObject tree. Consequently, surviving a capture
-restart does **not** establish that the defect must be an application-global singleton:
-the same controller and host objects can survive too.
+calls `ScreenshotToolbarWindow::resetForNewCapture()`. `releasePresentationBuffers()` drops
+the frame and keeps a reusable raster window when the backend supports it. Even when the
+native surface is destroyed, the controller and host objects survive a capture restart.
 
 Sub-toolbar option popovers use the same controller, timer service, and QtTool mechanism.
 Color-picker popovers also ultimately use AdPopover, although their activation path differs.

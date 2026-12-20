@@ -155,11 +155,12 @@ storage::PinnedWindowRepository* initializedPinnedWindowRepository() {
         return nullptr;
     auto& pins = applicationStorage.pinnedWindows();
     pins.setLegacyTextRenderer(
-        [](const storage::PinnedWindowRecord& pin, const std::function<bool(qint64)>& allocate) {
+        [](const storage::PinnedWindowRecord& pin, const std::function<bool(qint64)>& allocate,
+           const std::function<bool()>& cancelled) {
             const ScreenshotClipboardOriginalContent original{
                 pin.originalHtml, pin.originalText, {}, pin.textStyle, pin.textFormat};
             const auto content = ScreenshotClipboardContentReader::renderOriginalText(
-                original, pin.firstCreationTextDpi, {}, allocate);
+                original, pin.firstCreationTextDpi, {.allocate = allocate, .cancelled = cancelled});
             return content ? content->image : QImage{};
         });
     return &pins;

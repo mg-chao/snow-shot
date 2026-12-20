@@ -22,5 +22,6 @@ inline std::optional<ScreenshotClipboardContent>
 prepareScreenshotPinnedText(const ScreenshotClipboardOriginalContent& original, qreal dpi,
                             const ScreenshotPinnedTextPreparation& preparation) {
     return ScreenshotClipboardContentReader::renderOriginalText(
-        original, dpi, preparation.baseColor, {}, preparation.colorSwatchStyle);
+        original, dpi,
+        {.baseColor = preparation.baseColor, .colorSwatchStyle = preparation.colorSwatchStyle});
 }

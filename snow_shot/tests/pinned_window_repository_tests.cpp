@@ -316,9 +316,12 @@ void legacyPinsSurviveFailedMaskReads() {
 void legacyPinStylesMigrateOnce() {
     enum class Source { Plain, Masked, DoubleResolution, File, Text };
     const auto renderText = [](const storage::PinnedWindowRecord& pin,
-                               const std::function<bool(qint64)>&) {
+                               const std::function<bool(qint64)>&,
+                               const std::function<bool()>& cancelled) {
         require(pin.originalText == QStringLiteral("legacy text"),
                 "restore the text before masking");
+        if (cancelled && cancelled())
+            return QImage{};
         return patternedImage(QSize(180, 80), 3);
     };
     for (const auto kind :
@@ -423,6 +426,16 @@ void legacyPinStylesMigrateOnce() {
         };
         {
             storage::PinnedWindowRepository reader(directory.path(), false);
+            if (kind == Source::Text) {
+                reader.setLegacyTextRenderer([](const storage::PinnedWindowRecord&,
+                                                const std::function<bool(qint64)>&,
+                                                const std::function<bool()>& cancelled) {
+                    require(cancelled && !cancelled(), "legacy text receives preview cancellation");
+                    return QImage{};
+                });
+                require(!reader.loadPreviewSource(id, {}, [] { return false; }),
+                        "a failed text render cannot publish an unmasked preview");
+            }
             reader.setLegacyTextRenderer(renderText);
             require(!reader.loadRecord(id, [](qint64) { return false; }),
                     "legacy images must respect allocation admission");

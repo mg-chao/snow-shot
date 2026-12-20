@@ -8260,6 +8260,9 @@ if(SNOW_SHOT_BUILD_TESTS)
         Qt6::Widgets
         snow_draw_qt
     )
+    add_test(NAME snow-shot-toolbar-presentation-buffers-tests
+        COMMAND snow-shot-floating-toolbar-drag-tests --native-surface-lifecycle-only -platform offscreen)
+    set_tests_properties(snow-shot-toolbar-presentation-buffers-tests PROPERTIES LABELS "unit")
     if(WIN32)
         target_link_libraries(snow-shot-floating-toolbar-drag-tests PRIVATE
             comctl32
@@ -13108,6 +13111,20 @@ if(SNOW_SHOT_BUILD_TESTS)
     set_tests_properties(snow-shot-selection-render-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "unit")
 endif()
 
+add_library(snow_shot_window_presentation STATIC src/platform/windowpresentation.cpp)
+target_include_directories(snow_shot_window_presentation PUBLIC include)
+target_link_libraries(snow_shot_window_presentation PUBLIC Qt6::Widgets)
+if(WIN32)
+    target_link_libraries(snow_shot_window_presentation PRIVATE user32)
+endif()
+snow_shot_register_source_capability(window_presentation
+    FULL_TARGET snow_shot_window_presentation MINI_TARGET snow_shot_window_presentation)
+snow_shot_source_requires(window_presentation SOURCES
+    src/presentation/overlay/screenshotoverlaywindow.cpp
+    src/presentation/tools/screenshotfloatingtoolpalettewindow.cpp
+    src/presentation/ocr/screenshotoriginalimagepreviewwindow.cpp
+    src/presentation/radialmenu/radialmenupopup.cpp)
+
 if(WIN32)
     add_library(snow_shot_capture_exclusion_composition STATIC
         src/platform/windows/captureexclusioncomposition.cpp)
@@ -13966,7 +13983,8 @@ else()
 endif()
 if(WIN32)
     target_sources(snow_shot_pinned_surface PRIVATE src/platform/windows/pinnedwindownative.cpp)
-    target_link_libraries(snow_shot_pinned_surface PRIVATE Qt6::GuiPrivate comctl32 user32 gdi32)
+    target_link_libraries(snow_shot_pinned_surface PRIVATE
+        Qt6::GuiPrivate snow_shot_shortcuts comctl32 user32 gdi32)
 endif()
 snow_shot_register_source_capability(pinned_surface
     FULL_TARGET snow_shot_pinned_surface MINI_TARGET snow_shot_pinned_surface)

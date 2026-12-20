@@ -154,7 +154,7 @@ void ScreenshotOverlayCoordinator::releaseCaptureResources(
         overlay->releasePresentationBuffers();
     });
     m_uiHost.resetToolbarForNewCapture();
-    m_uiHost.releaseToolbarNativeSurface();
+    m_uiHost.releaseToolbarPresentationBuffers();
     m_overlayPool.clearDisplays(displaySession);
 }
 

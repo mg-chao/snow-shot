@@ -144,8 +144,9 @@ struct ResizeResourceEstimate final {
 [[nodiscard]] QImage decode(const QByteArray& encoded, snow::image::Format expectedFormat,
                             const char* nameHint);
 [[nodiscard]] QImage decodeBgra(const QByteArray& encoded, snow::image::Format expectedFormat);
-[[nodiscard]] QImage decodeFirstFrame(const QByteArray& encoded,
-                                      snow::image::Format expectedFormat);
+// Preview cancellation predicates must be thread-safe. The backend may poll during decoding.
+[[nodiscard]] QImage decodeFirstFrame(const QByteArray& encoded, snow::image::Format expectedFormat,
+                                      AnimationCancellationCheck cancelled = {});
 // Preserves natural dimensions while requesting native reduction from supported codecs.
 [[nodiscard]] QImage decodeThumbnail(const QByteArray& encoded, snow::image::Format expectedFormat,
                                      QSize targetSize, QSize* naturalSize = nullptr,

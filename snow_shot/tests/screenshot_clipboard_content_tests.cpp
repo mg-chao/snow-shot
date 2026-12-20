@@ -919,7 +919,7 @@ void documentFilesPreserveLiteralAndRenderedContent() {
         }
         require(QFile::remove(path), "remove the external source after import");
         const auto restored = ScreenshotClipboardContentReader::renderOriginalText(
-            content->originalContent, 1.5, Qt::red);
+            content->originalContent, 1.5, {.baseColor = Qt::red});
         require(restored && restored->plainText == content->plainText &&
                     restored->image == content->image,
                 "restoring captured documents preserves rendering without the external file");
@@ -1137,28 +1137,28 @@ void automationAdmissionPrecedesDecodeAndRasterization() {
     text.text = QStringLiteral("A source with a bounded raster");
     const auto layoutBytes = text.text.size() * 34;
     maximum = 0;
-    require(!ScreenshotClipboardContentReader::renderOriginalText(text, 1.0, {},
-                                                                  [&](qint64 bytes) {
-                                                                      maximum =
-                                                                          std::max(maximum, bytes);
-                                                                      return bytes <= layoutBytes;
-                                                                  }) &&
+    const auto admitLayout = [&](qint64 bytes) {
+        maximum = std::max(maximum, bytes);
+        return bytes <= layoutBytes;
+    };
+    require(!ScreenshotClipboardContentReader::renderOriginalText(text, 1.0,
+                                                                  {.allocate = admitLayout}) &&
                 maximum > layoutBytes,
             "text layout and raster allocation have separate admission boundaries");
 
     text.html = QStringLiteral("before <img src=\"data:image/png;base64,%1\"> after")
                     .arg(QString::fromLatin1(encoded.toBase64()));
     maximum = 0;
-    require(ScreenshotClipboardContentReader::renderOriginalText(
-                text, 1.0, {},
-                [&](qint64 bytes) {
-                    maximum = std::max(maximum, bytes);
-                    return true;
-                }).has_value() &&
-                maximum >= 64 * 32 * 8,
-            "embedded data images participate in formatted-text admission");
+    const auto measure = [&](qint64 bytes) {
+        maximum = std::max(maximum, bytes);
+        return true;
+    };
+    require(
+        ScreenshotClipboardContentReader::renderOriginalText(text, 1.0, {.allocate = measure}) &&
+            maximum >= 64 * 32 * 8,
+        "embedded data images participate in formatted-text admission");
     require(!ScreenshotClipboardContentReader::renderOriginalText(
-                text, 1.0, {}, [](qint64 bytes) { return bytes < 64 * 32 * 8; }),
+                text, 1.0, {.allocate = [](qint64 bytes) { return bytes < 64 * 32 * 8; }}),
             "embedded image admission failure does not silently render incomplete HTML");
 }
 
@@ -1657,7 +1657,7 @@ void pinnedTextStylesPreserveFormattingAndSnapshots() {
             style.textColor,
         "unstyled text materializes the captured foreground including alpha");
     const auto restored = ScreenshotClipboardContentReader::renderOriginalText(
-        content->originalContent, 2.0, Qt::red);
+        content->originalContent, 2.0, {.baseColor = Qt::red});
     require(restored && restored->image == content->image &&
                 restored->originalContent.text == snapshot.text,
             "restoring captured text ignores later palette defaults and retains original source");
@@ -1781,7 +1781,7 @@ void intrinsicHtmlWidthPreservesTheEntireRaster() {
                                 documentSize.height(),
                         "the raster must contain the entire selectable document at every DPI");
                 const auto restored = ScreenshotClipboardContentReader::renderOriginalText(
-                    content->originalContent, dpr);
+                    content->originalContent, dpr, {});
                 require(restored && restored->image == content->image,
                         "restoring and exporting intrinsic HTML must preserve its full width");
             }
@@ -1842,8 +1842,8 @@ void intrinsicHtmlWidthRespectsRasterLimits() {
     require(!ScreenshotClipboardContentReader::decode(snapshot, {}, admit) && rejectedRaster,
             "allocation admission must account for the full intrinsic raster width");
     rejectedRaster = false;
-    require(!ScreenshotClipboardContentReader::renderOriginalText(content->originalContent, 1.0, {},
-                                                                  admit) &&
+    require(!ScreenshotClipboardContentReader::renderOriginalText(content->originalContent, 1.0,
+                                                                  {.allocate = admit}) &&
                 rejectedRaster,
             "restoring intrinsic HTML must enforce the same raster admission");
 }
@@ -2054,18 +2054,38 @@ void textThumbnailsPreserveLayoutWithBoundedRasters() {
                 QStringLiteral("<table width='1500'><tr><td>Wide table</td></tr></table>");
         else
             content.text = QStringLiteral("A long pinned text line\n").repeated(120);
-        const auto full = ScreenshotClipboardContentReader::renderOriginalText(content, 2.0);
+        const auto full = ScreenshotClipboardContentReader::renderOriginalText(content, 2.0, {});
         QSize naturalSize;
-        const auto thumbnail = ScreenshotClipboardContentReader::renderOriginalTextThumbnail(
-            content, 2.0, QSize(260, 156), &naturalSize);
+        const auto thumbnail = ScreenshotClipboardContentReader::renderOriginalText(
+            content, 2.0, {.thumbnailSize = QSize(260, 156)}, &naturalSize);
         require(full && thumbnail && naturalSize == full->image.size() &&
                     thumbnail->image.width() <= 260 && thumbnail->image.height() <= 156 &&
                     thumbnail->image.sizeInBytes() < full->image.sizeInBytes() &&
                     thumbnail->formattedDocument->size() == full->formattedDocument->size(),
                 "text thumbnails preserve layout and natural dimensions with a bounded raster");
-        require(!ScreenshotClipboardContentReader::renderOriginalTextThumbnail(
-                    content, 2.0, QSize(260, 156), nullptr, [] { return true; }),
-                "cancelled text previews must not render");
+        require(!ScreenshotClipboardContentReader::renderOriginalText(content, 2.0,
+                                                                      {.thumbnailSize = QSize{}}),
+                "invalid thumbnail sizes must never allocate a full raster");
+        for (const bool bounded : {false, true}) {
+            ScreenshotClipboardContentReader::TextRenderOptions options;
+            if (bounded)
+                options.thumbnailSize = QSize(260, 156);
+            bool cancelled = true;
+            int admissions = 0;
+            options.cancelled = [&] { return cancelled; };
+            options.allocate = [&](qint64) {
+                ++admissions;
+                cancelled = true;
+                return true;
+            };
+            require(!ScreenshotClipboardContentReader::renderOriginalText(content, 2.0, options) &&
+                        admissions == 0,
+                    "cancelled previews skip document layout");
+            cancelled = false;
+            require(!ScreenshotClipboardContentReader::renderOriginalText(content, 2.0, options) &&
+                        admissions == 1,
+                    "cancellation during layout admission prevents raster allocation");
+        }
     }
 }
 
