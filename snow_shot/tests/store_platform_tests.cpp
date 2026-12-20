@@ -6,12 +6,15 @@
 #include "snow_shot/storage/storagedirectorychange.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <cstdlib>
 #include <iostream>
+#include <utility>
 
 namespace {
 void require(bool value, const char* message) {
@@ -20,12 +23,44 @@ void require(bool value, const char* message) {
         std::exit(1);
     }
 }
+
+void storageChangesPreservePackageState() {
+    QTemporaryDir fixture;
+    snow_shot::storage::StorageDirectoryChangeOptions move;
+    move.source = fixture.filePath(QStringLiteral("LocalState"));
+    move.destination = fixture.filePath(QStringLiteral("custom"));
+    move.paths.defaultDirectory = move.source;
+    move.paths.executableDirectory = fixture.filePath(QStringLiteral("package/bin"));
+    const QDir local(move.source);
+    const QDir custom(move.destination);
+    const QStringList retained{QStringLiteral("context-menu-enabled"),
+                               QStringLiteral("mcp/snow-shot-mcp.json"),
+                               QStringLiteral("cache/clipboard/item")};
+    for (const auto& name : retained + QStringList{QStringLiteral("config.json")}) {
+        QFile file(local.filePath(name));
+        require(fixture.isValid() && QDir().mkpath(QFileInfo(file).absolutePath()) &&
+                    file.open(QIODevice::WriteOnly) && file.write("1") == 1,
+                "create LocalState fixture");
+    }
+    require(snow_shot::storage::changeStorageDirectory(move).success &&
+                custom.exists(QStringLiteral("config.json")),
+            "Store data moves to a custom directory");
+    for (const auto& name : retained)
+        require(local.exists(name) && !custom.exists(name), "package state stays in LocalState");
+    std::swap(move.source, move.destination);
+    require(snow_shot::storage::changeStorageDirectory(move).success &&
+                local.exists(QStringLiteral("config.json")),
+            "Store data returns to LocalState alongside the package's runtime files");
+    for (const auto& name : retained)
+        require(local.exists(name), "return to default preserves package state");
+}
 } // namespace
 
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     using namespace snow_shot::platform::windows;
     require(snow_shot::app::distribution::isStoreManaged(), "test must compile the Store policy");
+    storageChangesPreservePackageState();
     for (const auto state : {AutoStartState::Unavailable, AutoStartState::DisabledByUser,
                              AutoStartState::DisabledByPolicy, AutoStartState::EnabledByPolicy})
         require(!AutoStartRegistration::canChangeState(state),

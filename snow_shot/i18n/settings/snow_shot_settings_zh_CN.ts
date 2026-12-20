@@ -6336,6 +6336,10 @@ Unavailable: %2</source>
             <translation>正在迁移存储数据</translation>
         </message>
         <message>
+            <source>The default directory already contains %1. Snow Shot cannot merge existing data</source>
+            <translation>默认目录中已有 %1，Snow Shot 无法合并现有数据</translation>
+        </message>
+        <message>
             <source>The destination does not have enough writable disk space</source>
             <translation>目标目录没有足够的可写磁盘空间</translation>
         </message>
@@ -6346,6 +6350,10 @@ Unavailable: %2</source>
         <message>
             <source>The new storage directory is active, but some old files could not be removed: %1</source>
             <translation>新存储目录已启用，但部分旧文件无法删除：%1</translation>
+        </message>
+        <message>
+            <source>The saved storage directory does not match the current directory</source>
+            <translation>已保存的存储目录与当前目录不一致</translation>
         </message>
         <message>
             <source>The saved storage directory selection could not be read</source>
@@ -6549,6 +6557,10 @@ Unavailable: %2</source>
         <message>
             <source>Removing old files — %1/%2</source>
             <translation>正在删除旧文件 — %1/%2</translation>
+        </message>
+        <message>
+            <source>Restore default directory</source>
+            <translation>恢复默认目录</translation>
         </message>
         <message>
             <source>Scanning…</source>

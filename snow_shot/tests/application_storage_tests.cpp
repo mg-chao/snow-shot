@@ -5255,19 +5255,20 @@ int main(int argc, char** argv) {
         const storage::StorageInitializationOptions options{
             {}, temporary.filePath(QStringLiteral("data")), 60000};
         const auto early = storage::ApplicationStorage::resolveDirectory(options);
-        require(early.executableDirectory == expected,
+        require(early.paths.executableDirectory == expected,
                 "pre-application startup resolves the executable rather than the launch directory");
         require(early.effectiveDirectory == options.appDataDirectory,
                 "pre-application resolution uses the requested isolated storage");
         LifetimeObservedApplication application(argc, argv);
-        require(early.executableDirectory == QCoreApplication::applicationDirPath() &&
-                    storage::ApplicationStorage::resolveDirectory(options).executableDirectory ==
-                        early.executableDirectory,
-                "executable directory stays stable across Qt application initialization");
+        require(
+            early.paths.executableDirectory == QCoreApplication::applicationDirPath() &&
+                storage::ApplicationStorage::resolveDirectory(options).paths.executableDirectory ==
+                    early.paths.executableDirectory,
+            "executable directory stays stable across Qt application initialization");
         const QString explicitDirectory = temporary.filePath(QStringLiteral("bin"));
         require(storage::ApplicationStorage::resolveDirectory(
                     {explicitDirectory, options.appDataDirectory, 60000})
-                        .executableDirectory == explicitDirectory,
+                        .paths.executableDirectory == explicitDirectory,
                 "explicit executable directories remain authoritative");
         return 0;
     }

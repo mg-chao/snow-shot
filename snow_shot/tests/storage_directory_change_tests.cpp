@@ -1,5 +1,6 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/app/distribution.h"
+#include "snow_shot/app/edition.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
 #include "snow_shot/storage/pinnedwindowrepository.h"
 #include "snow_shot/storage/storagedirectorychange.h"
@@ -10,6 +11,8 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUuid>
@@ -44,8 +47,10 @@ storage::StorageDirectoryChangeOptions options(const QTemporaryDir& dir) {
     storage::StorageDirectoryChangeOptions result;
     result.source = dir.filePath(QStringLiteral("source"));
     result.destination = dir.filePath(QStringLiteral("目标 with spaces"));
-    result.bootstrapDirectory = result.source;
-    result.executableDirectory = dir.filePath(QStringLiteral("bin"));
+    result.paths.defaultDirectory = result.source;
+    result.paths.executableDirectory = dir.filePath(QStringLiteral("bin"));
+    result.paths.deviceStateDirectory =
+        QDir(result.source).filePath(QStringLiteral(".snow-shot-device-state"));
     write(QDir(result.source).filePath(QStringLiteral("config.json")),
           QByteArrayLiteral("settings"));
     write(QDir(result.source).filePath(QStringLiteral("capture_history/records/one")),
@@ -58,21 +63,22 @@ storage::StorageDirectoryChangeOptions options(const QTemporaryDir& dir) {
 void validation() {
     QTemporaryDir dir;
     auto o = options(dir);
-    require(!storage::validateStorageDirectory(o.source, o.source).success, "same root rejected");
-    require(!storage::validateStorageDirectory(o.source, o.source.toUpper()).success,
-            "case aliases rejected");
-    require(!storage::validateStorageDirectory(o.source,
-                                               QDir(o.source).filePath(QStringLiteral("child")))
-                 .success,
-            "nested root rejected");
-    require(!storage::validateStorageDirectory(o.source, dir.path()).success, "ancestor rejected");
+    require(!o.paths.validateChange(o.source, o.source).success, "same root rejected");
+    require(!o.paths.validateChange(o.source, o.source.toUpper()).success, "case aliases rejected");
     require(
-        !storage::validateStorageDirectory(o.source, o.source + QStringLiteral("./child")).success,
-        "trailing-dot aliases rejected");
-    require(!storage::validateStorageDirectory(o.source, QStringLiteral("relative")).success,
+        !o.paths.validateChange(o.source, QDir(o.source).filePath(QStringLiteral("child"))).success,
+        "nested root rejected");
+    require(!o.paths.validateChange(o.source, dir.path()).success, "ancestor rejected");
+    require(!o.paths.validateChange(o.source, o.source + QStringLiteral("./child")).success,
+            "trailing-dot aliases rejected");
+    require(!o.paths.validateChange(o.source, QStringLiteral("relative")).success,
             "relative rejected");
+    require(QDir().mkpath(QDir(o.destination).filePath(QStringLiteral("logs"))) &&
+                !o.paths.validateChange(o.source, o.destination).success,
+            "even a logs directory blocks an ordinary destination");
+    require(QDir(o.destination).rmdir(QStringLiteral("logs")), "remove empty logs fixture");
     write(QDir(o.destination).filePath(QStringLiteral(".hidden")), QByteArrayLiteral("existing"));
-    require(!storage::validateStorageDirectory(o.source, o.destination).success,
+    require(!o.paths.validateChange(o.source, o.destination).success,
             "hidden files reject nonempty destination");
 }
 void junctionsAreNeverTraversed() {
@@ -80,8 +86,8 @@ void junctionsAreNeverTraversed() {
     auto o = options(fixture);
     const QString external = fixture.filePath(QStringLiteral("external"));
     write(QDir(external).filePath(QStringLiteral("untouched")), QByteArrayLiteral("outside"));
-    const auto junction = QDir(o.source).filePath(QStringLiteral("junction"));
-    require(QDir().mkdir(junction), "create junction fixture directory");
+    const auto junction = QDir(o.destination).filePath(QStringLiteral("logs"));
+    require(QDir().mkpath(junction), "create junction fixture directory");
     const auto native = QDir::toNativeSeparators(junction).toStdWString();
     HANDLE handle = CreateFileW(native.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
                                 FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
@@ -112,8 +118,13 @@ void junctionsAreNeverTraversed() {
                                          nullptr, 0, &returned, nullptr) != 0;
     CloseHandle(handle);
     require(created, "create NTFS junction without elevation");
-    require(!storage::validateStorageDirectory(o.source, junction + QStringLiteral("/new")).success,
+    require(!o.paths.validateChange(o.source, junction + QStringLiteral("/new")).success,
             "junction traversal rejected during validation");
+    o.paths.defaultDirectory = o.destination;
+    require(!o.paths.validateChange(o.source, o.destination).success,
+            "the default diagnostics directory cannot be a junction");
+    o.source = o.destination;
+    o.destination = fixture.filePath(QStringLiteral("new"));
     require(!storage::changeStorageDirectory(o).success, "links inside source fail before copying");
     require(read(QDir(external).filePath(QStringLiteral("untouched"))) == "outside",
             "external files remain untouched");
@@ -136,20 +147,141 @@ void transactions() {
             "verified history preserved");
     require(!QFileInfo::exists(QDir(o.source).filePath(QStringLiteral("config.json"))),
             "old payload removed");
-    require(QFileInfo::exists(storage::storageBootstrapPath(o.source, o.executableDirectory)),
+    require(QFileInfo::exists(storage::storageBootstrapPath(o.source, o.paths.executableDirectory)),
             "bootstrap retained");
-    require(storage::savedStorageDirectory(o.source, o.executableDirectory) == o.destination,
+    require(storage::savedStorageDirectory(o.source, o.paths.executableDirectory) == o.destination,
             "selection committed");
     require(
         storage::savedStorageDirectory(o.source, QStringLiteral("C:/other-install")) ==
             (snow_shot::app::distribution::isStoreManaged() ? o.destination : QString()),
         "direct installations are path-isolated while Store selections survive package relocation");
     const auto selected =
-        storage::ApplicationStorage::resolveDirectory({o.executableDirectory, o.source});
+        storage::ApplicationStorage::resolveDirectory({o.paths.executableDirectory, o.source});
     require(selected.effectiveDirectory == o.destination &&
                 selected.mode == storage::StorageMode::Custom,
             "restart selects custom root");
 }
+void returnToDefaultRecoversAbandonedLock() {
+    QTemporaryDir dir;
+    auto o = options(dir);
+    require(storage::changeStorageDirectory(o).success, "move to custom directory before recovery");
+    std::swap(o.source, o.destination);
+    const auto selector = storage::storageBootstrapPath(o.destination, o.paths.executableDirectory);
+    const auto original = read(selector);
+    const auto lockPath = selector + QStringLiteral(".lock");
+    const auto abandonLock = [&] {
+        QProcess owner;
+        owner.start(QCoreApplication::applicationFilePath(),
+                    {QStringLiteral("--abandon-migration-lock"), lockPath});
+        require(owner.waitForFinished(10000) && owner.exitStatus() == QProcess::NormalExit &&
+                    owner.exitCode() == EXIT_SUCCESS && QFileInfo::exists(lockPath),
+                "a terminated migration owner leaves its lock on disk");
+    };
+
+    abandonLock();
+    require(o.paths.validateChange(o.source, o.destination).success && read(selector) == original,
+            "validation accepts a dead owner's lock without changing the saved directory");
+
+    QLockFile competing(lockPath);
+    o.progress = [&](const storage::StorageDirectoryProgress& progress) {
+        if (progress.stage == storage::StorageDirectoryProgress::Stage::Preparing)
+            require(competing.tryLock(0), "another migration can start after validation");
+    };
+    require(!storage::changeStorageDirectory(o).success && competing.isLocked() &&
+                read(selector) == original,
+            "the worker must still acquire the lock before changing the saved directory");
+    competing.unlock();
+    o.progress = {};
+
+    abandonLock();
+    require(storage::changeStorageDirectory(o).success && !QFileInfo::exists(lockPath) &&
+                storage::savedStorageDirectory(o.destination, o.paths.executableDirectory) ==
+                    o.destination &&
+                read(QDir(o.destination).filePath(QStringLiteral("config.json"))) == "settings",
+            "restoration recovers an abandoned lock, commits the payload and releases the lock");
+}
+
+void returnToDefaultProtectsRetainedFiles() {
+    QTemporaryDir dir;
+    auto o = options(dir);
+    const QString device = QDir(o.paths.deviceStateDirectory).filePath(QStringLiteral("local"));
+    const QString log = QDir(o.source).filePath(QStringLiteral("logs/one.log"));
+    write(device, "device");
+    require(storage::changeStorageDirectory(o).success, "move to custom directory");
+    std::swap(o.source, o.destination);
+    const QDir target(o.destination);
+    const auto selector = storage::storageBootstrapPath(o.destination, o.paths.executableDirectory);
+    const auto original = read(selector);
+    write(log, "retained");
+    require(
+        o.paths.validateChange(o.source, QDir::toNativeSeparators(o.destination.toUpper())).success,
+        "the default directory accepts its retained selector, device state and diagnostics");
+    const auto preserved = [&] {
+        return read(log) == "retained" && read(device) == "device" &&
+               read(QDir(o.source).filePath(QStringLiteral("logs/one.log"))) == "log";
+    };
+    {
+        QLockFile competing(selector + QStringLiteral(".lock"));
+        require(competing.tryLock(0) && !o.paths.validateChange(o.source, o.destination).success &&
+                    !storage::changeStorageDirectory(o).success && read(selector) == original,
+                "a competing lock prevents migration into the default directory");
+    }
+    const auto lateFile = target.filePath(QStringLiteral("late-file"));
+    o.progress = [&](const storage::StorageDirectoryProgress& progress) {
+        if (progress.stage == storage::StorageDirectoryProgress::Stage::Preparing)
+            write(lateFile, "added during inventory");
+    };
+    require(!storage::changeStorageDirectory(o).success && read(selector) == original &&
+                read(lateFile) == "added during inventory" && preserved(),
+            "the worker rechecks the destination under the migration lock");
+    o.progress = {};
+    require(QFile::remove(lateFile), "remove the late fixture file");
+    for (const auto& name :
+         {QStringLiteral(".hidden"), QStringLiteral("config.json"),
+          QStringLiteral(".snow-shot-storage-unrelated.json"),
+          QStringLiteral("capture_history/item"), QStringLiteral("pinned_windows_v2/index.json")}) {
+        const auto conflict = target.filePath(name);
+        write(conflict, "existing");
+        const auto result = storage::changeStorageDirectory(o);
+        require(!result.success && result.error.contains(name.section(u'/', 0, 0)) &&
+                    read(conflict) == "existing" && read(selector) == original && preserved(),
+                "unknown files and old data block the return without modifications");
+        require(QFile::remove(conflict), "remove fixture conflict");
+        if (name.contains(u'/'))
+            require(target.rmdir(name.section(u'/', 0, 0)), "remove fixture directory");
+    }
+    auto interrupted = QJsonDocument::fromJson(original).object();
+    interrupted.insert(QStringLiteral("transaction"), QJsonObject{});
+    const auto other =
+        QJsonObject{{QStringLiteral("directory"), dir.filePath(QStringLiteral("other"))}};
+    for (const auto& invalid : {QByteArrayLiteral("invalid"), QJsonDocument(other).toJson(),
+                                QJsonDocument(interrupted).toJson()}) {
+        write(selector, invalid);
+        require(!storage::changeStorageDirectory(o).success && read(selector) == invalid &&
+                    preserved(),
+                "unreadable, mismatched and interrupted selections are never overwritten");
+    }
+    write(selector, original);
+    o.checkpoint = [](const QString& point) {
+        return point == u"persist" ? storage::StorageResult::failure(QStringLiteral("injected"))
+                                   : storage::StorageResult::ok();
+    };
+    require(!storage::changeStorageDirectory(o).success && read(selector) == original &&
+                !target.exists(QStringLiteral("config.json")) && preserved(),
+            "rollback removes only newly migrated data and restores the custom selection");
+    o.checkpoint = {};
+    require(storage::changeStorageDirectory(o).success && preserved() &&
+                read(target.filePath(QStringLiteral("config.json"))) == "settings",
+            "a retry moves the payload without merging the diagnostics directories");
+    write(QDir(o.paths.executableDirectory).filePath(snow_shot::app::edition::portableMarkerName()),
+          "portable");
+    const auto selected = storage::ApplicationStorage::resolveDirectory(
+        {o.paths.executableDirectory, o.paths.defaultDirectory});
+    require(selected.mode == storage::StorageMode::ApplicationData &&
+                selected.effectiveDirectory == o.destination && selected.fallbackReason.isEmpty(),
+            "explicit default selection takes precedence over portable mode after restart");
+}
+
 void failures() {
     for (const auto& point : {QStringLiteral("copy"), QStringLiteral("verify"),
                               QStringLiteral("activate"), QStringLiteral("persist")}) {
@@ -169,7 +301,7 @@ void failures() {
         require(!result.success && !active, "precommit failure rolls back runtime");
         require(read(QDir(o.source).filePath(QStringLiteral("config.json"))) == "settings",
                 "source survives failure");
-        require(storage::savedStorageDirectory(o.source, o.executableDirectory).isEmpty(),
+        require(storage::savedStorageDirectory(o.source, o.paths.executableDirectory).isEmpty(),
                 "failed selection not persisted");
         require(QDir(o.destination)
                     .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)
@@ -190,7 +322,7 @@ void failures() {
 void recovery() {
     QTemporaryDir dir;
     auto o = options(dir);
-    const auto path = storage::storageBootstrapPath(o.source, o.executableDirectory);
+    const auto path = storage::storageBootstrapPath(o.source, o.paths.executableDirectory);
     for (const auto& committed : {o.source, o.destination}) {
         write(path, QJsonDocument(
                         QJsonObject{{QStringLiteral("directory"), committed},
@@ -198,7 +330,7 @@ void recovery() {
                                      QJsonObject{{QStringLiteral("destination"), o.destination}}}})
                         .toJson());
         QString warning;
-        require(storage::savedStorageDirectory(o.source, o.executableDirectory, &warning) ==
+        require(storage::savedStorageDirectory(o.source, o.paths.executableDirectory, &warning) ==
                         committed &&
                     !warning.isEmpty(),
                 "interrupted transaction uses committed root and warns");
@@ -229,13 +361,13 @@ void transactionExceptionsRespectCommit() {
         if (point == u"cleanup") {
             require(result.success && !result.warning.isEmpty() && active && rollbacks == 0,
                     "postcommit exception retains active root and reports warning");
-            require(storage::savedStorageDirectory(o.source, o.executableDirectory) ==
+            require(storage::savedStorageDirectory(o.source, o.paths.executableDirectory) ==
                         o.destination,
                     "postcommit exception preserves durable selector");
         } else {
             require(!result.success && !result.error.isEmpty() && !active && rollbacks == 1,
                     "precommit exception rolls back exactly once");
-            require(storage::savedStorageDirectory(o.source, o.executableDirectory).isEmpty(),
+            require(storage::savedStorageDirectory(o.source, o.paths.executableDirectory).isEmpty(),
                     "precommit exception restores durable selector");
             require(QDir(o.destination)
                         .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)
@@ -266,7 +398,7 @@ void transactionExceptionsRespectCommit() {
         const auto result = storage::changeStorageDirectory(o);
         require(!result.success && !active && rollbacks == 1,
                 "throwing preparation or partially completed activation rolls back once");
-        require(storage::savedStorageDirectory(o.source, o.executableDirectory).isEmpty(),
+        require(storage::savedStorageDirectory(o.source, o.paths.executableDirectory).isEmpty(),
                 "throwing hooks preserve original selector");
     }
 }
@@ -980,11 +1112,43 @@ void liveSwitch(bool migrate) {
                 app.configurationDirectory() == target &&
                 app.smartSelectionMode() == snow_shot::SmartSelectionMode::WindowSubElement,
             "restart uses committed data");
+    require(app.status().paths.defaultDirectory == source &&
+                app.status().effectiveMode == storage::StorageMode::Custom,
+            "the custom selection retains the original default path");
+    if (migrate) {
+        require(app.requestDirectoryChange(source, true).success, "return after restart starts");
+        app.waitForDirectoryChange();
+        require(app.configurationDirectory() == source &&
+                    app.status().effectiveMode == storage::StorageMode::ApplicationData &&
+                    app.captureHistory().records().size() == 2 &&
+                    app.pinnedWindows().loadRecord(open.id).has_value(),
+                "return restores application data mode and preserves history and pins");
+        app.shutdown();
+        require(app.initialize({dir.filePath(QStringLiteral("bin")), source, 60000}).success &&
+                    app.status().effectiveMode == storage::StorageMode::ApplicationData &&
+                    app.configurationDirectory() == source &&
+                    app.smartSelectionMode() == snow_shot::SmartSelectionMode::WindowSubElement,
+                "default mode and migrated settings survive another restart");
+    } else {
+        for (const bool copyHistory : {true, false}) {
+            const auto rejected = app.requestDirectoryChange(source, copyHistory);
+            require(!rejected.success && !rejected.error.isEmpty() &&
+                        app.configurationDirectory() == target && !app.directoryChanging() &&
+                        QFileInfo::exists(QDir(source).filePath(QStringLiteral("config.json"))),
+                    "the original data left by a copy-only switch blocks both migration choices");
+        }
+    }
     app.shutdown();
 }
 } // namespace
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    if (argc == 3 && app.arguments().at(1) == u"--abandon-migration-lock") {
+        QLockFile lock(app.arguments().at(2));
+        require(lock.tryLock(0), "child acquires the migration lock");
+        // Simulate termination before QLockFile's destructor can run.
+        std::_Exit(EXIT_SUCCESS);
+    }
     if (app.arguments().contains(QStringLiteral("--stacking-only"))) {
         liveSwitch(true);
         liveSwitch(false);
@@ -993,6 +1157,8 @@ int main(int argc, char** argv) {
     validation();
     junctionsAreNeverTraversed();
     transactions();
+    returnToDefaultRecoversAbandonedLock();
+    returnToDefaultProtectsRetainedFiles();
     crossVolumeCopy();
     failures();
     transactionExceptionsRespectCommit();

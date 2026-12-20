@@ -6336,6 +6336,10 @@ Unavailable: %2</source>
             <translation>Выполняется миграция хранилища</translation>
         </message>
         <message>
+            <source>The default directory already contains %1. Snow Shot cannot merge existing data</source>
+            <translation>В каталоге по умолчанию уже есть %1. Snow Shot не может объединить существующие данные</translation>
+        </message>
+        <message>
             <source>The destination does not have enough writable disk space</source>
             <translation>В целевом каталоге недостаточно места для записи</translation>
         </message>
@@ -6346,6 +6350,10 @@ Unavailable: %2</source>
         <message>
             <source>The new storage directory is active, but some old files could not be removed: %1</source>
             <translation>Новый каталог хранилища уже используется, но некоторые старые файлы не удалось удалить: %1</translation>
+        </message>
+        <message>
+            <source>The saved storage directory does not match the current directory</source>
+            <translation>Сохранённый каталог хранилища не совпадает с текущим</translation>
         </message>
         <message>
             <source>The saved storage directory selection could not be read</source>
@@ -6549,6 +6557,10 @@ Unavailable: %2</source>
         <message>
             <source>Removing old files — %1/%2</source>
             <translation>Удаление старых файлов — %1/%2</translation>
+        </message>
+        <message>
+            <source>Restore default directory</source>
+            <translation>Вернуть каталог по умолчанию</translation>
         </message>
         <message>
             <source>Scanning…</source>

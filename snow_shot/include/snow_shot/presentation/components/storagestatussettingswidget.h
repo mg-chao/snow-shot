@@ -49,6 +49,7 @@ class StorageStatusSettingsWidget final : public SettingsCustomWidget {
     QPointer<adqt::widgets::AdModal> m_directoryModal;
     QPointer<adqt::widgets::AdModal> m_directoryConfirmation;
     DirectoryPathInput* m_directoryInput = nullptr;
+    adqt::widgets::AdButton* m_restoreDirectoryButton = nullptr;
     adqt::widgets::AdSwitch* m_migrateSwitch = nullptr;
     adqt::widgets::AdFormItem* m_directoryField = nullptr;
     adqt::widgets::AdFormItem* m_migrateField = nullptr;
