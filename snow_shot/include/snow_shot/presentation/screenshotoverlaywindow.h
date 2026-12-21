@@ -60,6 +60,11 @@ class ScreenshotOverlayWindow final : public QWidget {
     SnowCanvasWidget* canvas() const {
         return m_canvas;
     }
+#ifdef Q_OS_MACOS
+    // Keep the overlay below third-party input-method candidate panels while the
+    // canvas owns an inline text editor.
+    void synchronizeInputMethodLevel();
+#endif
     void confirmPendingCanvasDrag();
     // Display coordinates describe the canvas, independently of native frame padding.
     void setCaptureGeometry(const QRect& displayGeometry);
@@ -223,6 +228,11 @@ class ScreenshotOverlayWindow final : public QWidget {
     bool m_backingStorePreparationActive = false;
     bool m_backingStorePreparationAllocated = false;
     bool m_backingStorePreparationComplete = false;
+#ifdef Q_OS_MACOS
+    void scheduleInputMethodLevelSync();
+    bool m_inputMethodLevelSyncQueued = false;
+    bool m_inputMethodTextEditing = false;
+#endif
 #if defined(SNOW_SHOT_BENCH_INTERNALS)
     quint64 m_transparentClearCount = 0;
     ScreenshotBackingStorePreparationMode m_backingStorePreparationMode =

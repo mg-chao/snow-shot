@@ -8,6 +8,10 @@ using ScrollInputResult = windows::ScrollInputResult;
 // Keep window moves and resizes under Qt's control across native surface recreation.
 void configureControlledWindowGeometry(QWidget* widget);
 void configureScreenshotOverlayWindow(QWidget* widget);
+// Keep the overlay below third-party input-method candidate panels while its
+// canvas owns an inline text editor, so candidates stay visible above the
+// full-screen capture surface. Leaving text editing restores the capture level.
+void setScreenshotOverlayImeTextEditing(QWidget* widget, bool editing);
 // Flush the GUI thread's implicit Core Animation transaction after the first
 // complete overlay frame has been painted and raised.
 void flushScreenshotPresentationTransactions(const QWidget& widget);

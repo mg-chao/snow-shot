@@ -302,6 +302,23 @@ void captureFamiliesFollowOwnership() {
             "recording must occupy the reserved band below screenshots");
     require(CaptureLayer{CaptureFamily::Recording, 1000}.offset() == -1,
             "deep recording descendants must never enter the screenshot band");
+    const auto candidateLevel = CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey);
+    const auto textEditingOverlay =
+        inputMethodSafeCaptureWindowLevel({CaptureFamily::Screenshot, kOverlayLayer});
+    require(textEditingOverlay < candidateLevel &&
+                textEditingOverlay > CGWindowLevelForKey(kCGMainMenuWindowLevelKey) &&
+                textEditingOverlay > CGWindowLevelForKey(kCGDockWindowLevelKey),
+            "inline text editing must keep the overlay above system chrome and below "
+            "input-method candidates");
+    require(inputMethodSafeCaptureWindowLevel({CaptureFamily::Screenshot, kToolbarLayer}) ==
+                    captureWindowLevel({CaptureFamily::Screenshot, kToolbarLayer}) &&
+                inputMethodSafeCaptureWindowLevel({CaptureFamily::Screenshot, kPopupLayer}) ==
+                    captureWindowLevel({CaptureFamily::Screenshot, kPopupLayer}) &&
+                inputMethodSafeCaptureWindowLevel({CaptureFamily::Recording, kOverlayLayer}) ==
+                    captureWindowLevel({CaptureFamily::Recording, kOverlayLayer}) &&
+                inputMethodSafeCaptureWindowLevel({CaptureFamily::Pinned, kOverlayLayer}) ==
+                    pinnedWindowLevel(),
+            "only the screenshot overlay yields its level to input-method candidates");
 }
 
 void captureFamiliesKeepNativeOrder() {
@@ -938,6 +955,45 @@ void adqtPopupPreservesScreenshotLayers(bool cocoa) {
     popover.hide();
 }
 
+void screenshotOverlayYieldsToInputMethodCandidates() {
+    using namespace snow_shot::platform;
+    OverlayFixture overlay;
+    overlay.resize(64, 64);
+    ToolFixture toolbar(&overlay);
+    configureScreenshotToolbarWindow(static_cast<QWidget*>(&toolbar));
+    overlay.show();
+    toolbar.show();
+    QCoreApplication::processEvents();
+    NSWindow* canvasWindow = reinterpret_cast<NSView*>(overlay.winId()).window;
+    NSWindow* toolbarWindow = reinterpret_cast<NSView*>(toolbar.winId()).window;
+    const NSInteger overlayLevel = canvasWindow.level;
+    const NSInteger toolbarLevel = toolbarWindow.level;
+    const NSInteger candidateLevel = CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey);
+    require(overlayLevel > candidateLevel,
+            "the overlay must cover input-method candidates before text editing");
+    setScreenshotOverlayImeTextEditing(static_cast<QWidget*>(&overlay), true);
+    require(canvasWindow.level < candidateLevel &&
+                canvasWindow.level > CGWindowLevelForKey(kCGMainMenuWindowLevelKey) &&
+                canvasWindow.level > CGWindowLevelForKey(kCGDockWindowLevelKey),
+            "an inline text edit must lower the overlay below input-method candidates");
+    require(toolbarWindow.level == toolbarLevel,
+            "the text-editing overlay must not lower capture tools");
+    require((canvasWindow.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces) != 0 &&
+                (canvasWindow.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary) !=
+                    0,
+            "a text-editing overlay must keep its Space membership");
+    configureScreenshotToolbarWindow(static_cast<QWidget*>(&toolbar));
+    require(canvasWindow.level < candidateLevel,
+            "layer synchronization during text editing must preserve the lowered level");
+    setScreenshotOverlayImeTextEditing(static_cast<QWidget*>(&overlay), false);
+    require(canvasWindow.level == overlayLevel,
+            "leaving text editing must restore the screenshot overlay level");
+    require(toolbarWindow.level == toolbarLevel,
+            "restoring the overlay must keep capture tools in their band");
+    overlay.hide();
+    QCoreApplication::processEvents();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1038,6 +1094,7 @@ int main(int argc, char** argv) {
         captureInteractionSurvivesNativeUpdates(cocoa);
         if (cocoa) {
             screenshotLayersSurviveNativeViewDetachment();
+            screenshotOverlayYieldsToInputMethodCandidates();
             recordingOwnsNativeGeometry();
             captureFamiliesKeepNativeOrder();
             screenshotNativeSettingsFollowOwnership();

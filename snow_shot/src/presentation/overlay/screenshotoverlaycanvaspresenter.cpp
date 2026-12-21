@@ -42,6 +42,9 @@ void ScreenshotOverlayCanvasPresenter::clearOverlayCanvas(ScreenshotOverlayWindo
         m_selectionGridGuideOwner.clear();
     }
     overlay->canvas()->cancelActiveTextEditing();
+#ifdef Q_OS_MACOS
+    overlay->synchronizeInputMethodLevel();
+#endif
     // Leaving scrolling mode can restore the previous interaction and background flags.
     overlay->canvas()->setInteractionEnabled(false);
     overlay->setCanvasClearBackgroundEnabled(false);
@@ -665,6 +668,9 @@ bool ScreenshotOverlayCanvasPresenter::resetEditingState(
                                                     : canvas->resetEditingState())) {
                 reset = false;
             }
+#ifdef Q_OS_MACOS
+            overlay->synchronizeInputMethodLevel();
+#endif
         });
     return reset;
 }

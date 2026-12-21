@@ -1009,12 +1009,18 @@ bool ScreenshotOverlayWindow::event(QEvent* event) {
 #ifdef Q_OS_MACOS
     if (event != nullptr && event->type() == QEvent::Show) {
         const bool handled = QWidget::event(event);
+        synchronizeInputMethodLevel();
         snow_shot::platform::configureScreenshotOverlayWindow(this);
         return handled;
     }
 #endif
     if (event == nullptr || event->type() != QEvent::UpdateRequest) {
-        return QWidget::event(event);
+        const bool handled = QWidget::event(event);
+#ifdef Q_OS_MACOS
+        if (event != nullptr && event->type() == QEvent::Hide)
+            synchronizeInputMethodLevel();
+#endif
+        return handled;
     }
 
     SNOW_SHOT_CAPTURE_PERF_SCOPE("presentation.window.update_request");
@@ -1022,6 +1028,9 @@ bool ScreenshotOverlayWindow::event(QEvent* event) {
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.window.update_request_begin");
     const bool handled = QWidget::event(event);
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.window.update_request_end");
+#ifdef Q_OS_MACOS
+    synchronizeInputMethodLevel();
+#endif
     return handled;
 }
 
@@ -1029,6 +1038,10 @@ bool ScreenshotOverlayWindow::eventFilter(QObject* watched, QEvent* event) {
     if (watched == m_regionTypeControl && event != nullptr && event->type() == QEvent::Resize)
         layoutRegionTypeControl();
     if (watched == m_canvas && event != nullptr) {
+#ifdef Q_OS_MACOS
+        if (event->type() != QEvent::Paint)
+            scheduleInputMethodLevelSync();
+#endif
         if (event->type() == QEvent::Leave)
             m_eventSink.leaveEffectEditors();
         if (event->type() == QEvent::UngrabMouse || event->type() == QEvent::Hide) {
@@ -1057,6 +1070,25 @@ bool ScreenshotOverlayWindow::eventFilter(QObject* watched, QEvent* event) {
 
     return QWidget::eventFilter(watched, event);
 }
+
+#ifdef Q_OS_MACOS
+void ScreenshotOverlayWindow::synchronizeInputMethodLevel() {
+    m_inputMethodLevelSyncQueued = false;
+    const bool editing = m_canvas != nullptr && isVisible() && m_canvas->hasActiveTextEditing();
+    if (editing == m_inputMethodTextEditing)
+        return;
+    m_inputMethodTextEditing = editing;
+    snow_shot::platform::setScreenshotOverlayImeTextEditing(this, editing);
+}
+
+void ScreenshotOverlayWindow::scheduleInputMethodLevelSync() {
+    if (m_inputMethodLevelSyncQueued)
+        return;
+    m_inputMethodLevelSyncQueued = true;
+    QMetaObject::invokeMethod(
+        this, [this] { synchronizeInputMethodLevel(); }, Qt::QueuedConnection);
+}
+#endif
 
 void ScreenshotOverlayWindow::keyPressEvent(QKeyEvent* event) {
     if (m_eventSink.shouldBlockUnhandledOverlayKeyInput()) {

@@ -20,6 +20,7 @@ class QWidget;
 namespace snow_shot::platform::detail {
 inline constexpr auto kScreenshotLayer = "snowScreenshotWindowLayer";
 inline constexpr auto kCaptureFamily = "snowCaptureWindowFamily";
+inline constexpr auto kScreenshotImeTextEditing = "snowScreenshotImeTextEditing";
 inline constexpr int kOverlayLayer = 0;
 inline constexpr int kRecognitionLayer = 1;
 inline constexpr int kToolbarLayer = 2;
@@ -59,6 +60,16 @@ inline CGWindowLevel captureWindowLevel(CaptureLayer role) {
     if (role.family == CaptureFamily::DesktopToolbar || role.family == CaptureFamily::Pinned)
         return CGWindowLevelForKey(kCGStatusWindowLevelKey) + role.offset();
     return CGWindowLevelForKey(kCGScreenSaverWindowLevelKey) + role.offset();
+}
+// Third-party input methods place candidate panels at kCGPopUpMenuWindowLevel
+// (101), far below the screen-saver-level capture bands. While the full-screen
+// screenshot overlay hosts an inline text editor, keep only that surface below
+// the candidate band; it still covers application windows, the Dock, and the
+// menu bar. Tools, popups, and the other capture families keep their levels.
+inline CGWindowLevel inputMethodSafeCaptureWindowLevel(CaptureLayer role) {
+    if (role.family == CaptureFamily::Screenshot && role.layer == kOverlayLayer)
+        return CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey) - 1;
+    return captureWindowLevel(role);
 }
 inline CGWindowLevel pinnedWindowLevel() {
     return captureWindowLevel({CaptureFamily::Pinned, kOverlayLayer});

@@ -277,7 +277,9 @@ void applyScreenshotLayer(QWidget* widget, const ModalFloors& floors) {
         releaseNativeWindowPolicy(window);
         return;
     }
-    const NSInteger level = captureWindowLevel(role);
+    const NSInteger level = widget->property(kScreenshotImeTextEditing).toBool()
+                                ? inputMethodSafeCaptureWindowLevel(role)
+                                : captureWindowLevel(role);
     // AppKit's default nonmodal animation is inferred from the native level:
     // elevating an otherwise ordinary titled window changes it from DocumentWindow
     // to None. Preserve presentation while changing stacking, without overriding
@@ -331,7 +333,10 @@ void synchronizeScreenshotLayers() {
             if (role.valid() && nativePolicyState(native)) {
                 panelFloors[role.index()] = std::max(panelFloors[role.index()], role.layer + 1);
                 auto& level = panelLevels[role.index()];
-                level = std::max(level, native.level + 1);
+                // Inline text editing temporarily lowers the overlay itself; native
+                // panels still belong to the capture band, not to that lowered band.
+                level = std::max(level,
+                                 std::max(native.level, NSInteger(captureWindowLevel(role))) + 1);
                 if (role.family != CaptureFamily::Screenshot)
                     level = std::min(
                         level, NSInteger(captureWindowLevel({role.family, kCaptureBandSize - 1})));
@@ -653,6 +658,14 @@ void configureScreenshotOverlayWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
     registerScreenshotLayer(widget, kOverlayLayer);
     configureControlledWindowGeometry(widget);
+}
+
+void setScreenshotOverlayImeTextEditing(QWidget* widget, bool editing) {
+    if (!widget || QGuiApplication::platformName() != QStringLiteral("cocoa") ||
+        widget->property(kScreenshotImeTextEditing).toBool() == editing)
+        return;
+    widget->setProperty(kScreenshotImeTextEditing, editing);
+    synchronizeScreenshotLayers();
 }
 
 void flushScreenshotPresentationTransactions(const QWidget& widget) {
