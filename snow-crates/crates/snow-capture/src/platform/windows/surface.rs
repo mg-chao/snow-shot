@@ -27,6 +27,12 @@ pub(crate) enum ReadbackConversion {
     ParallelOpaqueRgba,
 }
 
+/// The cost of an extra full-surface pass scales with the number of pixels.
+/// Keep the UHD work threshold independent of orientation and aspect ratio.
+pub(super) fn large_recording_surface(desc: &D3D11_TEXTURE2D_DESC) -> bool {
+    u64::from(desc.Width) * u64::from(desc.Height) >= 3840 * 2160
+}
+
 fn mark_frame_srgb(frame: &mut Frame) {
     frame.metadata.color_space = ColorSpace::Srgb;
 }
@@ -759,9 +765,11 @@ pub(crate) fn copy_mapped_surface_to_frame(
         && options.force_opaque_alpha
         && options.screen_color_transform.is_none()
     {
+        let started = crate::timing::stage_checkpoint();
         // SAFETY: the staging map and the writable Frame own disjoint pixels.
         // All row jobs finish before the caller unmaps the source.
         unsafe { convert::copy_mapped_opaque_rgba(layout) };
+        crate::timing::stage_record_since("readback.opaque_rgba", started);
         return Ok(());
     }
     unsafe {
@@ -1538,7 +1546,11 @@ mod tests {
 
     #[test]
     fn parallel_opaque_readback_preserves_rgb_and_ignores_staging_padding() {
-        let (width, height) = (2049usize, 513usize);
+        check_opaque_readback(2049, 513);
+        check_opaque_readback(2160, 3840);
+    }
+
+    fn check_opaque_readback(width: usize, height: usize) {
         let pitch = width * 4 + 32;
         let mut source = vec![0x77_u8; pitch * height];
         for (y, row) in source.chunks_exact_mut(pitch).enumerate() {
@@ -1583,6 +1595,19 @@ mod tests {
         assert_eq!(fused.pixel_format(), standard.pixel_format());
         assert_eq!(fused.as_bytes(), standard.as_bytes());
         assert!(fused.as_bytes().chunks_exact(4).all(|p| p[3] == 255));
+        // The same staging dimensions must preserve alpha on other routes.
+        copy_mapped_surface_to_frame(
+            &mut fused,
+            &desc,
+            &mapped,
+            SurfaceConversionOptions {
+                force_opaque_alpha: false,
+                ..options
+            },
+            ReadbackConversion::ParallelOpaqueRgba,
+        )
+        .unwrap();
+        assert!(fused.as_bytes().chunks_exact(4).all(|p| p[3] == 17));
     }
 
     fn item(x: usize, y: usize, width: usize, height: usize) -> DirtyRectWorkItem {

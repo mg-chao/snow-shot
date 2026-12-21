@@ -2626,7 +2626,7 @@ impl OutputCapturer {
             && out.width() == source_desc.Width
             && out.height() == source_desc.Height;
         let conversion = if self.capture_mode == CaptureMode::Continuous
-            && (source_desc.Width, source_desc.Height) == (3840, 2160)
+            && surface::large_recording_surface(&source_desc)
         {
             ReadbackConversion::ParallelOpaqueRgba
         } else {

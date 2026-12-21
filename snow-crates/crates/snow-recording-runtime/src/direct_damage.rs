@@ -28,17 +28,19 @@ impl Rows {
         }
     }
 
-    pub(super) fn restore(&self, background: &[u8], output: &mut [u8]) {
+    pub(super) fn restore_and_clear(&mut self, background: &[u8], output: &mut [u8]) {
         assert_eq!(
             background.len(),
             self.size.0 as usize * self.size.1 as usize * 4
         );
         assert_eq!(output.len(), background.len());
-        for (y, &(left, right)) in self.spans.iter().enumerate() {
+        for (y, span) in self.spans.iter_mut().enumerate() {
+            let (left, right) = *span;
             if left < right {
                 let start = (y * self.size.0 as usize + left as usize) * 4;
                 let end = (y * self.size.0 as usize + right as usize) * 4;
                 output[start..end].copy_from_slice(&background[start..end]);
+                *span = (self.size.0, 0);
             }
         }
     }
@@ -237,10 +239,15 @@ mod tests {
         surface.blend_pixel(-1, 0, [255; 4]);
         surface.blend_pixel(4, 1, [255, 0, 0, 0]);
         assert_ne!(pixels, background);
-        rows.restore(&background, &mut pixels);
-        assert_eq!(pixels, background);
         assert_eq!(rows.spans[0], (17, 0));
         assert_eq!(rows.spans[2], (1, 2));
         assert_eq!(rows.spans[8], (16, 17));
+        let allocation = rows.spans.as_ptr();
+        rows.restore_and_clear(&background, &mut pixels);
+        assert_eq!(pixels, background);
+        assert_eq!(rows.spans.as_ptr(), allocation);
+        assert_eq!(rows, Rows::new(size));
+        rows.mark(10, 2, 5);
+        assert_eq!(rows.spans[2], (10, 15), "old coverage must not accumulate");
     }
 }

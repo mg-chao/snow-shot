@@ -1538,10 +1538,9 @@ impl WgcWorker {
             && self.gpu.shared().is_none()
             && self.source_phase == SourcePhase::Complete
             && self.update_mode != WgcUpdateMode::OrderedIncremental
-            && self
-                .readback
-                .target()
-                .is_some_and(|target| can_borrow_recording_region(target, &source_desc));
+            && self.readback.target().is_some_and(|target| {
+                can_borrow_recording_region(target, &source_desc, content_size)
+            });
         let snapshot_borrow = self.capture_mode == CaptureMode::Snapshot
             && self.source_phase == SourcePhase::Complete
             && self.acquisition.is_one_shot()
@@ -1763,6 +1762,7 @@ impl WgcWorker {
         {
             return Ok(());
         }
+        let started = crate::timing::stage_checkpoint();
         let (source, desc, hdr_to_sdr) = self.effective_canonical_source()?;
         self.readback.ensure_submitted(
             &self.acquisition,
@@ -1773,7 +1773,11 @@ impl WgcWorker {
             hdr_to_sdr,
             canonical,
             target,
-        )
+        )?;
+        if self.borrowed_complete_frame.is_some() && self.capture_mode == CaptureMode::Continuous {
+            crate::timing::stage_record_since("wgc.borrowed_submit", started);
+        }
+        Ok(())
     }
 
     fn acquire_current(
@@ -2041,7 +2045,11 @@ fn can_read_direct_snapshot(
     }
 }
 
-fn can_borrow_recording_region(target: ReadbackTarget, source: &D3D11_TEXTURE2D_DESC) -> bool {
+fn can_borrow_recording_region(
+    target: ReadbackTarget,
+    source: &D3D11_TEXTURE2D_DESC,
+    content_size: SizeInt32,
+) -> bool {
     let ReadbackTarget::Region(blit) = target else {
         return false;
     };
@@ -2049,7 +2057,9 @@ fn can_borrow_recording_region(target: ReadbackTarget, source: &D3D11_TEXTURE2D_
         && source.SampleDesc.Count == 1
         && source.ArraySize == 1
         && source.MipLevels == 1
-        && (source.Width, source.Height) == (3840, 2160)
+        && source.Width == content_size.Width as u32
+        && source.Height == content_size.Height as u32
+        && super::surface::large_recording_surface(source)
         && (blit.width, blit.height) == (source.Width, source.Height)
         && (blit.src_x, blit.src_y, blit.dst_x, blit.dst_y) == (0, 0, 0, 0)
 }
@@ -2713,24 +2723,89 @@ mod tests {
             dst_y: 0,
         };
         let target = ReadbackTarget::Region(blit);
-        assert!(can_borrow_recording_region(target, &source));
-        assert!(!can_borrow_recording_region(ReadbackTarget::Full, &source));
+        let content = SizeInt32 {
+            Width: 3840,
+            Height: 2160,
+        };
+        assert!(can_borrow_recording_region(target, &source, content));
+        for (width, height) in [(3839, 2160), (3840, 2159)] {
+            let smaller = SizeInt32 {
+                Width: width,
+                Height: height,
+            };
+            assert!(
+                !can_borrow_recording_region(target, &source, smaller),
+                "texture matches the region but content is {width}x{height}"
+            );
+        }
+        for (width, height, eligible) in [
+            (2160, 3840, true),
+            (4096, 2160, true),
+            (5120, 1620, true),
+            (3840, 2159, false),
+            (2560, 1440, false),
+        ] {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                ..source
+            };
+            let region = CaptureBlitRegion {
+                width,
+                height,
+                ..blit
+            };
+            let content = SizeInt32 {
+                Width: width as i32,
+                Height: height as i32,
+            };
+            assert_eq!(
+                can_borrow_recording_region(ReadbackTarget::Region(region), &desc, content),
+                eligible
+            );
+            assert!(!can_borrow_recording_region(
+                ReadbackTarget::Region(CaptureBlitRegion { src_y: 1, ..region }),
+                &desc,
+                content,
+            ));
+            assert!(!can_borrow_recording_region(
+                ReadbackTarget::Region(CaptureBlitRegion {
+                    height: height - 1,
+                    ..region
+                }),
+                &desc,
+                content,
+            ));
+        }
+        assert!(!can_borrow_recording_region(
+            ReadbackTarget::Full,
+            &source,
+            content
+        ));
         assert!(!can_borrow_recording_region(
             ReadbackTarget::Region(CaptureBlitRegion {
                 width: 1920,
                 ..blit
             }),
-            &source
+            &source,
+            content,
         ));
         assert!(!can_borrow_recording_region(
             ReadbackTarget::Region(CaptureBlitRegion { dst_x: 1, ..blit }),
-            &source
+            &source,
+            content,
         ));
         source.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        assert!(!can_borrow_recording_region(target, &source));
+        assert!(!can_borrow_recording_region(target, &source, content));
         source.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        source.MipLevels = 2;
+        assert!(!can_borrow_recording_region(target, &source, content));
+        source.MipLevels = 1;
+        source.ArraySize = 2;
+        assert!(!can_borrow_recording_region(target, &source, content));
+        source.ArraySize = 1;
         source.SampleDesc.Count = 2;
-        assert!(!can_borrow_recording_region(target, &source));
+        assert!(!can_borrow_recording_region(target, &source, content));
     }
 
     #[test]
