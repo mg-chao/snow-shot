@@ -126,22 +126,17 @@ class ImageCompressionWindow final : public ImageExportEditor {
           m_modal(new AdModal(lifetime, AdModal::WindowTitleBar::Platform)) {
         setObjectName(QStringLiteral("imageCompressionEditor"));
         initializeControls();
-        auto* layout = static_cast<QHBoxLayout*>(this->layout());
-        layout->removeWidget(m_preview);
-        m_surface = new QStackedWidget(this);
-        m_surface->setObjectName(QStringLiteral("imageCompressionSurface"));
-        m_empty = new components::ImageDropSurface(false, m_surface);
+        m_previewPanel->setObjectName(QStringLiteral("imageCompressionSurface"));
+        m_empty = new components::ImageDropSurface(false, m_previewPanel);
         m_empty->setObjectName(QStringLiteral("imageCompressionEmptyState"));
         m_choose = m_empty->addImageButton();
         m_choose->setObjectName(QStringLiteral("imageCompressionAddImage"));
-        m_surface->addWidget(m_empty);
-        m_surface->addWidget(m_preview);
-        m_drop = new components::ImageDropSurface(true, m_surface);
+        m_previewPanel->addWidget(m_empty);
+        m_drop = new components::ImageDropSurface(true, m_previewPanel);
         m_drop->setObjectName(QStringLiteral("imageCompressionDropHint"));
         m_drop->hide();
-        m_surface->setAcceptDrops(true);
-        m_surface->installEventFilter(this);
-        layout->insertWidget(0, m_surface, 1);
+        m_previewPanel->setAcceptDrops(true);
+        m_previewPanel->installEventFilter(this);
 
         m_modal->setObjectName(QStringLiteral("imageCompressionWindow"));
         m_modal->setMode(AdModal::Mode::Window);
@@ -401,10 +396,10 @@ class ImageCompressionWindow final : public ImageExportEditor {
             }));
     }
     bool eventFilter(QObject* watched, QEvent* event) override {
-        if (watched != m_surface)
+        if (watched != m_previewPanel)
             return QWidget::eventFilter(watched, event);
         if (event->type() == QEvent::Resize)
-            m_drop->setGeometry(m_surface->rect());
+            m_drop->setGeometry(m_previewPanel->rect());
         if (event->type() == QEvent::DragLeave) {
             m_drop->hide();
             event->accept();
@@ -425,7 +420,7 @@ class ImageCompressionWindow final : public ImageExportEditor {
         drop->setDropAction(Qt::CopyAction);
         drop->accept();
         if (event->type() != QEvent::Drop) {
-            m_drop->setGeometry(m_surface->rect());
+            m_drop->setGeometry(m_previewPanel->rect());
             m_drop->raise();
             m_drop->show();
         } else {
@@ -443,7 +438,7 @@ class ImageCompressionWindow final : public ImageExportEditor {
     void updatePresentation() override {
         const bool hasImage = m_source.rows.isValid();
         m_form->setEnabled(editable() && hasImage);
-        m_surface->setCurrentWidget(hasImage ? static_cast<QWidget*>(m_preview) : m_empty);
+        m_previewPanel->setCurrentWidget(hasImage ? static_cast<QWidget*>(m_preview) : m_empty);
         m_empty->description->setText(m_resolving || m_pendingArtifact
                                           ? tr("Loading image…")
                                           : tr("Drag an image file here, or choose select image"));
@@ -681,7 +676,6 @@ class ImageCompressionWindow final : public ImageExportEditor {
     AdButton* m_cancel = nullptr;
     AdButton* m_save = nullptr;
     AdButton* m_copy = nullptr;
-    QStackedWidget* m_surface = nullptr;
     components::ImageDropSurface* m_empty = nullptr;
     components::ImageDropSurface* m_drop = nullptr;
     QPointer<QFileDialog> m_picker;

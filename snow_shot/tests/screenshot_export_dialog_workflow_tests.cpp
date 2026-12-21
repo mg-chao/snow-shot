@@ -114,8 +114,10 @@ void pressEnter(Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
 
 void requireJoinedPathControl(DirectoryPathInput* control) {
     require(control != nullptr, "path input component is missing");
-    control->setFixedWidth(320);
-    control->show();
+    if (control->isWindow()) {
+        control->setFixedWidth(320);
+        control->show();
+    }
     flush();
     auto* group = control->fieldGroup();
     require(group != nullptr && group->controlCount() == 2,
@@ -717,7 +719,17 @@ void rememberedManualFormat(QWidget& owner, const QTemporaryDir& temp) {
     requireImageFormSpacing(*content, "imageExportOptionsScroll", "saveDirectoryPathInput",
                             require);
     requireImageFormSpacing(*content, "imageExportOptionsScroll", "saveDimensionsForm", require);
+    auto* scroll = child<AdScrollArea>(content, "imageExportOptionsScroll");
+    const auto formatPosition = [&] { return format->mapTo(scroll->contentWidget(), QPoint()); };
+    const auto initialPosition = formatPosition();
     format->setCurrentValue(QStringLiteral("bmp"));
+    flush();
+    require(formatPosition() == initialPosition,
+            "hiding encoding options must leave the preceding fields in place");
+    content->setFixedHeight(content->minimumHeight());
+    flush();
+    require(scroll->verticalScrollBar()->maximum() > 0 && formatPosition() == initialPosition,
+            "a short options panel must scroll without changing the field spacing");
     modal->reject();
     flush();
     require(settings.lastManualSaveFormat() == QStringLiteral("jpeg"),
@@ -2471,11 +2483,15 @@ void shortcutWrappingAndLanguageChange(QWidget& owner, const QTemporaryDir& temp
             "custom path buttons must wrap onto multiple rows");
     require(first->width() <= 230 && first->parentWidget()->width() <= 254,
             "long shortcut names must not expand the form");
-    const auto* host = first->parentWidget()->parentWidget();
-    for (auto* button : host->findChildren<AdButton*>()) {
-        const QRect bounds(button->mapTo(host, QPoint()), button->size());
-        require(host->rect().contains(bounds), "wrapped shortcut buttons must not be clipped");
-    }
+    const auto requireShortcutsFit = [content] {
+        const auto* host = child<AdButton>(content, "savePathAddButton")->parentWidget();
+        for (auto* button : host->findChildren<AdButton*>()) {
+            const QRect bounds(button->mapTo(host, QPoint()), button->size());
+            require(button->isVisible() && host->rect().contains(bounds),
+                    "wrapped shortcut buttons must stay visible without clipping");
+        }
+    };
+    requireShortcutsFit();
     for (auto* input : content->findChildren<AdLineEdit*>())
         require(input->width() > 100, "form inputs must retain usable width");
     captureExportTestWindow(modal, QStringLiteral("export-wrapped-shortcuts"));
@@ -2512,6 +2528,8 @@ void shortcutWrappingAndLanguageChange(QWidget& owner, const QTemporaryDir& temp
     QApplication::removeTranslator(&translator);
     flush();
     editor->rejectButton()->click();
+    flush();
+    requireShortcutsFit();
     modal->rejectButton()->click();
     flush();
     require(settings.setSavePathShortcuts({}), "wrapping cleanup failed");
@@ -3325,12 +3343,28 @@ void largeInputsDeferPreviewAndEncoding(QWidget& owner, const QTemporaryDir& tem
                 "large row-backed dialog could not open");
         return child<AdModal>(&owner, "screenshotSaveAsFileModal");
     };
+    const auto dialogGeometry = [](AdModal* dialog) {
+        auto* content = dialog->contentWidget();
+        auto* window = content->window();
+        const auto bounds = [window](QWidget* widget) {
+            return QRect(widget->mapTo(window, QPoint()), widget->size());
+        };
+        auto* canvas = child<QWidget>(content, "savePreviewCanvas");
+        auto* message = child<QWidget>(content, "savePreviewDisabled");
+        require(canvas->isVisible() != message->isVisible(),
+                "the preview area must show exactly one of the canvas and disabled message");
+        return std::array{window->rect(), bounds(content),
+                          bounds(canvas->isVisible() ? canvas : message),
+                          bounds(child<QWidget>(content, "imageExportOptionsScroll")),
+                          bounds(dialog->footerWidget())};
+    };
 
     auto* modal = open({7680, 4320});
     processUntil([&] { return modal->contentWidget()->property("previewGeneration").isValid(); });
     require(reads->load() > 0 &&
                 child<QLabel>(modal->contentWidget(), "savePreviewDisabled")->isHidden(),
             "exactly 8K must still render and encode the preview");
+    const auto liveGeometry = dialogGeometry(modal);
     modal->reject();
     flush();
     reads = std::make_shared<std::atomic_int>();
@@ -3339,6 +3373,9 @@ void largeInputsDeferPreviewAndEncoding(QWidget& owner, const QTemporaryDir& tem
     modal = open(captureCap);
     auto* content = modal->contentWidget();
     processUntil([&] { return !child<QLabel>(content, "savePreviewDisabled")->isHidden(); });
+    flush();
+    require(dialogGeometry(modal) == liveGeometry,
+            "opening an oversized source must keep the full editor area and footer spacing");
     require(child<AdInputNumber>(content, "saveHeightInput")->value() == captureCap.height() &&
                 modal->acceptButton()->isEnabled() && reads->load() == 0,
             "the stitcher cap must be a valid full-size PNG without reading source rows");
@@ -3353,14 +3390,21 @@ void largeInputsDeferPreviewAndEncoding(QWidget& owner, const QTemporaryDir& tem
     const int initialReads = reads->load();
     auto* width = child<AdInputNumber>(content, "saveWidthInput");
     auto* previewDisabled = child<QLabel>(content, "savePreviewDisabled");
+    modal->setPreferredWidth(680);
+    flush();
+    const auto narrowGeometry = dialogGeometry(modal);
     width->setValue(30'000);
     flush();
+    require(dialogGeometry(modal) == narrowGeometry,
+            "disabling preview in a narrow dialog must preserve the editor layout");
     require(!previewDisabled->isHidden() && modal->acceptButton()->isEnabled() &&
                 reads->load() == initialReads,
             "an oversized output defers encoding even for a small source");
     width->setValue(640);
     processUntil([&] { return content->property("previewGeneration").toULongLong() > generation; });
     require(previewDisabled->isHidden(), "reducing the output restores live preview");
+    require(dialogGeometry(modal) == narrowGeometry,
+            "restoring live preview must preserve the editor layout");
     modal->reject();
     flush();
     reads = std::make_shared<std::atomic_int>();
@@ -3395,8 +3439,11 @@ void largeInputsDeferPreviewAndEncoding(QWidget& owner, const QTemporaryDir& tem
             "editing a large export and declining overwrite must leave the source and file alone");
 
     rejectReads->store(true);
+    const auto beforeSave = dialogGeometry(modal);
     confirmOverwrite(true);
     processUntil([&] { return reads->load() > 0 && modal->acceptButton()->isEnabled(); });
+    require(dialogGeometry(modal) == beforeSave,
+            "saving with preview disabled must not resize the dialog or redistribute its space");
     require(!child<QLabel>(content, "saveErrorLabel")->text().isEmpty() &&
                 QFileInfo(destination).size() == 8 && savedPath.isEmpty(),
             "a failed deferred save must report the failure and preserve the existing file");

@@ -61,6 +61,7 @@ class ImageExportEditor : public QWidget {
     QTimer m_renderTimer;
     Phase m_phase = Phase::Editing;
     bool m_deferredSave = false;
+    QStackedWidget* m_previewPanel = nullptr;
     ScreenshotSavePreviewCanvas* m_preview = nullptr;
     QLabel* m_outputDescription = nullptr;
     adqt::widgets::AdForm* m_form = nullptr;

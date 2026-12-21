@@ -2300,10 +2300,6 @@ ImageStitchingEditorWidget::ImageStitchingEditorWidget(ImageStitchingDocument* d
     formScroll->setObjectName(QStringLiteral("collageSettingsScroll"));
     d.form = new AdForm;
     d.form->setObjectName(QStringLiteral("collageSettingsForm"));
-    d.form->setFormLayout(AdForm::FormLayout::Vertical);
-    d.form->setLabelAlign(AdForm::LabelAlign::Left);
-    d.form->setColon(false);
-    d.form->setRequiredMark(AdForm::RequiredMark::Hidden);
     styles::configureImageFormScrollArea(*formScroll, *d.form);
     body->addWidget(formScroll);
     outer->addLayout(body, 1);
@@ -2426,7 +2422,6 @@ ImageStitchingEditorWidget::ImageStitchingEditorWidget(ImageStitchingDocument* d
     d.pdfSettings = new ImageStitchingPdfSettingsWidget(document, d.form);
     d.pdfSettingsField = d.form->addField({}, d.pdfSettings, QStringLiteral("pdf_settings"));
     d.pdfSettingsField->setNoStyle(true);
-    d.form->layout()->setAlignment(Qt::AlignTop);
 
     d.thumbnailRow = new QWidget(this);
     d.thumbnailRow->setObjectName(QStringLiteral("collageThumbnailRow"));
