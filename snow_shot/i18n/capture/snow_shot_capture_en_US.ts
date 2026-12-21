@@ -46,6 +46,14 @@
             <translation>Capture UI during scrolling screenshots</translation>
         </message>
         <message>
+            <source>Copy and end screenshot</source>
+            <translation>Copy and end screenshot</translation>
+        </message>
+        <message>
+            <source>Copy recognized text and end screenshot</source>
+            <translation>Copy recognized text and end screenshot</translation>
+        </message>
+        <message>
             <source>Could not insert the annotation template</source>
             <translation>Could not insert the annotation template</translation>
         </message>
@@ -304,6 +312,10 @@
         <message>
             <source>Uploading to cloud... %1%</source>
             <translation>Uploading to cloud... %1%</translation>
+        </message>
+        <message>
+            <source>With this option enabled, starting text recognition in the screenshot window will immediately end the current screenshot session. Once recognition is complete, the recognized text will be copied to the clipboard. You can change this behavior later under “Auto execute after text recognition” in the screenshot settings.</source>
+            <translation>With this option enabled, starting text recognition in the screenshot window will immediately end the current screenshot session. Once recognition is complete, the recognized text will be copied to the clipboard. You can change this behavior later under “Auto execute after text recognition” in the screenshot settings.</translation>
         </message>
         <message>
             <source>Your current screenshot will be discarded</source>

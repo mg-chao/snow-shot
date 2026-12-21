@@ -318,6 +318,8 @@ class ScreenshotSettings final {
     bool setDelaySeconds(int seconds) const;
     [[nodiscard]] QString autoExecuteAfterTextRecognition() const;
     bool setAutoExecuteAfterTextRecognition(const QString& action) const;
+    [[nodiscard]] bool copyAfterRecognitionPromptShown() const;
+    bool markCopyAfterRecognitionPromptShown() const;
     [[nodiscard]] QString doubleClickAction() const;
     bool setDoubleClickAction(const QString& action) const;
     [[nodiscard]] QString middleMouseButtonAction() const;

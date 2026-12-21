@@ -658,6 +658,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void setFilterStyleFromToolbar(const SnowCanvasFilterStyle& style, quint32 properties) override;
     void setOcrTool() override;
     void recognizeTextAndCopy() override;
+    void enableCopyAfterRecognitionFromToolbar() override;
     void setTextTranslationTool() override;
     void setTableTool() override;
     void setDocumentTool() override;
@@ -894,6 +895,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     QPointer<SnowShotApiClient> m_tableRecognition;
 #endif
     std::unique_ptr<ScreenshotOcrController> m_ocrController;
+    QPointer<adqt::widgets::AdModal> m_copyAfterRecognitionPrompt;
     std::unique_ptr<ScreenshotSelectionResizeWorkflow> m_selectionResizeWorkflow;
     std::unique_ptr<ScreenshotScrollingCaptureController> m_scrollingCaptureController;
     struct PendingScrollingStart {
@@ -3098,6 +3100,69 @@ void ScreenshotController::Impl::setOcrTool() {
 
 void ScreenshotController::Impl::recognizeTextAndCopy() {
     static_cast<void>(copyRecognitionInBackground(CaptureAction::RecognizeTextAndCopy));
+}
+
+void ScreenshotController::Impl::enableCopyAfterRecognitionFromToolbar() {
+    using adqt::widgets::AdModal;
+    using snow_shot::storage::ScreenshotSettings;
+    if (m_copyAfterRecognitionPrompt || m_interaction.inactive() ||
+        m_interaction.activeTool() != ScreenshotActiveTool::Ocr)
+        return;
+
+    const auto current = toolActivationGuard();
+    const auto enable = [this, current] {
+        if (!ScreenshotSettings().setAutoExecuteAfterTextRecognition(
+                QStringLiteral("copy_text_and_end_screenshot")))
+            qWarning("Could not save copy after recognition setting");
+        if (current())
+            recognizeTextAndCopy();
+    };
+    if (ScreenshotSettings().copyAfterRecognitionPromptShown()) {
+        enable();
+        return;
+    }
+
+    rememberKeyboardOwner(QApplication::focusWidget());
+    const QPointer<ScreenshotOverlayWindow> keyboardOwner(keyboardOwnerOverlay());
+    auto* dialogOwner = screenshotSelectionDialogOwner(m_displaySession, m_geometry,
+                                                       dialogSelectionBounds(), keyboardOwner);
+    auto* modal = snow_shot::presentation::modal_window::createConfirmation(
+        &owner, dialogOwner, {.preferredWidth = 540, .windowModality = Qt::ApplicationModal});
+    m_copyAfterRecognitionPrompt = modal;
+    modal->setObjectName(QStringLiteral("screenshotCopyAfterRecognitionPrompt"));
+    const auto translate = [modal] {
+        modal->setWindowTitle(QCoreApplication::translate(
+            "ScreenshotController", "Copy recognized text and end screenshot"));
+        modal->setText(QCoreApplication::translate(
+            "ScreenshotController",
+            "With this option enabled, starting text recognition in the screenshot window will "
+            "immediately end the current screenshot session. Once recognition is complete, the "
+            "recognized text will be copied to the clipboard. You can change this behavior later "
+            "under “Auto execute after text recognition” in the screenshot settings."));
+        modal->setRejectText(QCoreApplication::translate("ScreenshotController", "Cancel"));
+        modal->setAcceptText(
+            QCoreApplication::translate("ScreenshotController", "Copy and end screenshot"));
+    };
+    translate();
+    QObject::connect(&snow_shot::presentation::LanguageManager::instance(),
+                     &snow_shot::presentation::LanguageManager::languageChanged, modal, translate);
+    const auto suspension = m_windowShortcutManager->suspendInput();
+    QObject::connect(modal, &AdModal::finished, &owner,
+                     [this, suspension, current, keyboardOwner, enable](AdModal::DialogCode code) {
+                         m_copyAfterRecognitionPrompt.clear();
+                         m_windowShortcutManager->resumeInput(suspension);
+                         if (!current())
+                             return;
+                         if (code == AdModal::DialogCode::Accepted)
+                             enable();
+                         else
+                             restoreKeyboardOwnerQueued(keyboardOwner);
+                     });
+    QObject::connect(modal, &AdModal::openChanged, modal, [](bool open) {
+        if (open && !ScreenshotSettings().markCopyAfterRecognitionPromptShown())
+            qWarning("Could not save copy after recognition prompt history");
+    });
+    modal->open();
 }
 
 void ScreenshotController::Impl::activateRecognitionTool(ScreenshotActiveTool tool,
@@ -6094,6 +6159,8 @@ void ScreenshotController::Impl::terminateCapture(ScreenshotCaptureEndReason rea
     }
     if (m_shortcutExitConfirmation)
         m_shortcutExitConfirmation->dismiss();
+    if (m_copyAfterRecognitionPrompt)
+        m_copyAfterRecognitionPrompt->reject();
     // An accepted save owns its completion until the dialog finishes.
     if (reason == ScreenshotCaptureEndReason::Cancel ||
         reason == ScreenshotCaptureEndReason::Restart) {

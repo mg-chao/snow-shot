@@ -1848,6 +1848,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      &kSchemaRange21},
     {u"screenshot/auto_execute_after_text_recognition", stringDefault(u"no_action"),
      ConfigurationValueKind::String, nullptr, &kSchemaAllowed56},
+    {u"screenshot/copy_after_recognition_prompt_shown", booleanDefault(false),
+     ConfigurationValueKind::Boolean},
     {u"screenshot/double_click_action", stringDefault(u"copy"), ConfigurationValueKind::String,
      nullptr, &kSchemaAllowed57},
     {u"screenshot/middle_mouse_button_action", stringDefault(u"pin"),

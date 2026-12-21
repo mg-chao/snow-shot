@@ -65,6 +65,7 @@ class ScreenshotToolbarCommandSink {
                                            quint32 properties) = 0;
     virtual void setOcrTool() = 0;
     virtual void recognizeTextAndCopy() {}
+    virtual void enableCopyAfterRecognitionFromToolbar() {}
     virtual void setTextTranslationTool() {
         setOcrTool();
     }

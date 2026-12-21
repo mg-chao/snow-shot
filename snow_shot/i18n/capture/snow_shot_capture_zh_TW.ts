@@ -46,6 +46,14 @@
             <translation>捲動截圖時擷取介面</translation>
         </message>
         <message>
+            <source>Copy and end screenshot</source>
+            <translation>複製並結束截圖</translation>
+        </message>
+        <message>
+            <source>Copy recognized text and end screenshot</source>
+            <translation>複製辨識出的文字並結束截圖</translation>
+        </message>
+        <message>
             <source>Could not insert the annotation template</source>
             <translation>無法插入標註範本</translation>
         </message>
@@ -304,6 +312,10 @@
         <message>
             <source>Uploading to cloud... %1%</source>
             <translation>正在上傳至雲端… %1%</translation>
+        </message>
+        <message>
+            <source>With this option enabled, starting text recognition in the screenshot window will immediately end the current screenshot session. Once recognition is complete, the recognized text will be copied to the clipboard. You can change this behavior later under “Auto execute after text recognition” in the screenshot settings.</source>
+            <translation>啟用此選項後，在截圖視窗中啟動文字辨識會立即結束本次截圖。辨識完成後，辨識出的文字會複製到剪貼簿。你可以稍後在截圖設定的「文字辨識後自動執行」中變更此行為。</translation>
         </message>
         <message>
             <source>Your current screenshot will be discarded</source>

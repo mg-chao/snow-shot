@@ -666,6 +666,34 @@ void rectangularSelectionSync(const QString& firstPath, const QString& secondPat
             "resetting the preference keeps the prompt suppressed");
 }
 
+void copyAfterRecognitionPromptSync(const QString& firstPath, const QString& secondPath) {
+    const auto action = u"screenshot/auto_execute_after_text_recognition"_s;
+    const auto shown = u"screenshot/copy_after_recognition_prompt_shown"_s;
+    Service service;
+    Device first(firstPath, service);
+    first.signInAndSync(u"A"_s);
+    require(first.store.value(shown) == false && first.store.setValue(shown, true),
+            "showing the OCR prompt records first use even if cancelled");
+    first.check();
+
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(second.store.value(shown) == true && second.store.value(action) == u"no_action"_s,
+            "a second device skips the dismissed prompt without enabling automatic copy");
+    require(second.store.setValue(action, u"copy_text_and_end_screenshot"_s),
+            "enable automatic copy on the second device");
+    second.check();
+    first.check();
+    require(first.store.value(action) == u"copy_text_and_end_screenshot"_s &&
+                first.store.value(shown) == true &&
+                first.store.setValue(action, u"no_action"_s, ConfigurationWriteOrigin::Reset),
+            "the recognition action syncs independently of prompt history");
+    first.check();
+    second.check();
+    require(second.store.value(shown) == true && second.store.value(action) == u"no_action"_s,
+            "resetting the recognition action keeps the prompt suppressed");
+}
+
 void radialMenuSync(const QString& firstPath, const QString& secondPath) {
     using namespace snow_shot::storage;
     const auto layout = radialMenuLayoutKey();
@@ -1547,6 +1575,8 @@ int main(int argc, char* argv[]) {
                                temp.filePath(u"picker-b.json"_s));
     rectangularSelectionSync(temp.filePath(u"rectangle-a.json"_s),
                              temp.filePath(u"rectangle-b.json"_s));
+    copyAfterRecognitionPromptSync(temp.filePath(u"ocr-prompt-a.json"_s),
+                                   temp.filePath(u"ocr-prompt-b.json"_s));
     radialMenuSync(temp.filePath(u"wheel-a.json"_s), temp.filePath(u"wheel-b.json"_s));
     competingEdits(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
     pauseSurvivesWriteFailure(temp.filePath(u"suspended-pause"_s), true);

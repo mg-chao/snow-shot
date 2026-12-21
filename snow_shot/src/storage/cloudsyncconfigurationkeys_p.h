@@ -31,6 +31,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "screenshot/delay_seconds",
     "screenshot/selection_resize_mode",
     "screenshot/auto_execute_after_text_recognition",
+    "screenshot/copy_after_recognition_prompt_shown",
     "silent_execution/applies_to",
     "silent_execution/minimal_mode",
     "silent_execution/excluded_actions",
