@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use rayon::prelude::*;
 
 use super::{
-    Color, FitGrid, LANES, MAX_CANDIDATES, MIN_SUPPORTED_BANDS, Pair, VerificationGrid, View,
+    Color, FitGrid, LANES, MAX_CANDIDATES, MIN_SUPPORTED_BANDS, Pair, VerificationGrid,
+    VerifiedMatch, View, color_delta,
 };
-use crate::{CandidateDiagnostics, FastCheck, MotionDiagnostics, MotionEstimate, MotionStage};
+use crate::FastCheck;
 
 const BANDS: usize = 12;
 const COLUMNS: usize = 16;
@@ -75,10 +76,6 @@ struct Edge {
     x: usize,
     color: Color,
     next: Color,
-}
-
-fn color_delta(a: Color, b: Color) -> [i16; 3] {
-    std::array::from_fn(|c| i16::from(a[c]) - i16::from(b[c]))
 }
 
 // The same exposure change at both ends can make a stationary ramp match a
@@ -292,41 +289,12 @@ impl Votes {
     }
 }
 
-pub(super) struct Candidate {
-    pub(super) offset: i32,
-    pub(super) gain: f32,
-    pub(super) error: f32,
-    confidence: f32,
-    blocks: u32,
-}
-
-impl Candidate {
-    pub(super) fn estimate(self) -> MotionEstimate {
-        let mut diagnostics = MotionDiagnostics::at(MotionStage::FastMatch);
-        diagnostics.selected_offset = Some(self.offset);
-        diagnostics.candidates.push(CandidateDiagnostics {
-            offset: self.offset,
-            raw_inliers: 0,
-            inlier_tiles: self.blocks,
-            weighted_support: 0.0,
-            weighted_inlier_share: 0.0,
-            spatial_coverage: self.blocks as f32 / (LANES * LANES) as f32,
-            alignment_error: self.error,
-            precise_alignment_error: Some(self.error),
-            overlap_blocks: Some(self.blocks),
-            residual_gain: self.gain,
-            score: self.confidence,
-        });
-        MotionEstimate::motion(self.offset, self.confidence, diagnostics)
-    }
-}
-
 pub(super) fn exact(
     pair: &Pair,
     limit: i32,
     threshold: f32,
     verification: &mut VerificationGrid,
-) -> Result<Candidate, FastCheck> {
+) -> Result<VerifiedMatch, FastCheck> {
     let view = &pair.incoming;
     if view.height / BANDS < 8 || view.width < LANES * COLUMNS || limit <= 0 {
         return Err(FastCheck::Skipped);
@@ -372,7 +340,7 @@ impl<const TOLERANCE: u8> Retry<TOLERANCE> {
         verification: &mut VerificationGrid,
         candidates: &[i32],
         patches: &EdgePatches,
-    ) -> Result<Candidate, FastCheck> {
+    ) -> Result<VerifiedMatch, FastCheck> {
         if !candidates.iter().any(|&d| d != 0) {
             return Err(FastCheck::NoCandidates);
         }
@@ -391,7 +359,7 @@ fn consensus(
     threshold: f32,
     verification: &mut VerificationGrid,
     votes: &Votes,
-) -> Result<Candidate, FastCheck> {
+) -> Result<VerifiedMatch, FastCheck> {
     let threshold = threshold.max(MIN_AGREEMENT);
     // A newly exposed strip can contain an isolated copy of an earlier label. Require
     // three quarters of unique patches to agree, spread along the scrolling direction.
@@ -428,13 +396,7 @@ fn consensus(
             return Err(FastCheck::Ambiguous);
         }
     }
-    Ok(Candidate {
-        offset,
-        confidence,
-        blocks: fit.blocks,
-        error: fit.error,
-        gain: 1.0 - fit.overlap.loss,
-    })
+    Ok(VerifiedMatch::new(offset, fit, confidence))
 }
 
 #[cfg(test)]

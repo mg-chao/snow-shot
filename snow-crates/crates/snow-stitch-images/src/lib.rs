@@ -12,9 +12,7 @@ mod stitcher;
 mod tiled_canvas;
 mod types;
 
-pub use compositor::{
-    append_and_repaint, band_height, prepend_and_repaint, synthesize_append, synthesize_prepend,
-};
+pub use compositor::{append_and_repaint, band_height, prepend_and_repaint};
 pub use decisions::{StitchDecision, StitchProgressState};
 pub use error::StitchError;
 pub use estimator::VerticalMotionEstimator;
@@ -28,8 +26,8 @@ pub use stitcher::{StitchResult, stitch_files, stitch_iter};
 pub use tiled_canvas::{CANVAS_TILE_SPAN, TiledCanvas, TiledCanvasSnapshot};
 pub use types::{
     CandidateDiagnostics, FastCheck, FastMatchDiagnostics, MotionDiagnostics, MotionEstimate,
-    MotionEstimatorOptions, MotionOutcome, MotionStage, ReferenceMode, StitchAxis, StitchBranch,
-    StitchOptions,
+    MotionEstimatorOptions, MotionEvidence, MotionOutcome, MotionStage, ReferenceMode, StitchAxis,
+    StitchBranch, StitchOptions, VerifiedOverlap,
 };
 
 #[cfg(all(test, target_arch = "aarch64"))]

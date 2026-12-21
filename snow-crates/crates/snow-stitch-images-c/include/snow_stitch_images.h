@@ -56,10 +56,8 @@ typedef enum SnowStitchAxis {
 
 typedef enum SnowStitchUnmatchedReason {
     SNOW_STITCH_UNMATCHED_REASON_NONE = 0,
-    SNOW_STITCH_UNMATCHED_REASON_INSUFFICIENT_OVERLAP = 1,
     SNOW_STITCH_UNMATCHED_REASON_LOW_INFORMATION = 2,
     SNOW_STITCH_UNMATCHED_REASON_AMBIGUOUS = 3,
-    SNOW_STITCH_UNMATCHED_REASON_CONFLICTING_REFERENCES = 4,
     SNOW_STITCH_UNMATCHED_REASON_VERIFICATION_FAILED = 5,
 } SnowStitchUnmatchedReason;
 
@@ -75,6 +73,9 @@ typedef struct SnowStitchConfig {
     uint64_t max_output_pixels;
 } SnowStitchConfig;
 
+/* Verified shifts report motion confidence and the covered fraction of the
+ * verification grid. Only feature scoring populates second_score, inlier_ratio
+ * and feature_support. Those fields are zero on both pixel verification paths. */
 typedef struct SnowStitchMatchMetrics {
     float score;
     float second_score;

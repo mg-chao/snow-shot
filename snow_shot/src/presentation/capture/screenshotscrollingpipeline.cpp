@@ -195,14 +195,10 @@ void releaseStitchOwnedImage(void* image) {
 
 const char* unmatchedReasonName(SnowStitchUnmatchedReason reason) {
     switch (reason) {
-    case SNOW_STITCH_UNMATCHED_REASON_INSUFFICIENT_OVERLAP:
-        return "insufficient-overlap";
     case SNOW_STITCH_UNMATCHED_REASON_LOW_INFORMATION:
         return "low-information";
     case SNOW_STITCH_UNMATCHED_REASON_AMBIGUOUS:
         return "ambiguous";
-    case SNOW_STITCH_UNMATCHED_REASON_CONFLICTING_REFERENCES:
-        return "conflicting-references";
     case SNOW_STITCH_UNMATCHED_REASON_VERIFICATION_FAILED:
         return "verification-failed";
     case SNOW_STITCH_UNMATCHED_REASON_NONE:

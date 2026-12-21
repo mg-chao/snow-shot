@@ -1,11 +1,11 @@
 use std::{cell::OnceCell, collections::BTreeMap};
 
-use crate::{FastCheck, FastMatchDiagnostics, MotionEstimate};
+use crate::{FastCheck, FastMatchDiagnostics};
 use rayon::prelude::*;
 
 use super::{
     Fit, FitGrid, Frame, MIN_INLIER_TILES, MIN_RESIDUAL_GAIN, OverlapResiduals, Pair, Registration,
-    StitchAxis, VerificationGrid, View, ambiguity, candidate_shifts, exposure, fast,
+    StitchAxis, VerificationGrid, VerifiedMatch, View, ambiguity, candidate_shifts, exposure, fast,
     full_overlap::ChangesByBias, pixel_proposals,
 };
 
@@ -50,6 +50,12 @@ impl OffsetFit {
         changes: &mut ChangesByBias,
         threshold: f32,
     ) -> f32 {
+        if self.offset.abs_diff(other.offset) % 2 == 1
+            && (self.bias != [0; 3] || other.bias != [0; 3])
+            && let Some(preference) = pair.compare_row_exposure(self.offset, other.offset)
+        {
+            return preference;
+        }
         // A short intersection can lie entirely inside a repaint. First rule out a
         // hypothesis contradicted across its own overlap, even after dropping the worst band.
         let absolute = self
@@ -147,11 +153,12 @@ impl<'a> RegistrationSearch<'a> {
     // An exposure change can make the wrong period match exactly in most
     // patches. Gradient proposals are independent of those votes. Only defer
     // when compensation gives a rival at least as much verified support.
-    fn confirm(&mut self, candidate: fast::Candidate) -> Result<MotionEstimate, FastCheck> {
-        if candidate.error == 0.0
-            || !fast::has_exposure_rival(&self.pair, self.limit, candidate.offset)
+    fn confirm(&mut self, candidate: VerifiedMatch) -> Result<VerifiedMatch, FastCheck> {
+        let overlap = candidate.overlap;
+        if overlap.alignment_error == 0.0
+            || !fast::has_exposure_rival(&self.pair, self.limit, overlap.offset)
         {
-            return Ok(candidate.estimate());
+            return Ok(candidate);
         }
         self.prepare_proposals();
         let mut compensated_gain = |offset| {
@@ -160,7 +167,7 @@ impl<'a> RegistrationSearch<'a> {
                 return None;
             }
             self.verification
-                .verify(&self.pair, offset, bias, candidate.gain)
+                .verify(&self.pair, offset, bias, overlap.residual_gain)
                 .map(|fit| 1.0 - fit.overlap.loss)
         };
         let rival = self
@@ -169,23 +176,23 @@ impl<'a> RegistrationSearch<'a> {
             .unwrap()
             .iter()
             .copied()
-            .filter(|&d| d != 0 && d != candidate.offset)
+            .filter(|&d| d != 0 && d != overlap.offset)
             .filter_map(&mut compensated_gain)
             .max_by(f32::total_cmp);
         // Give the proposed shift the same opportunity to explain a repaint.
         if let Some(gain) = rival
-            && gain >= compensated_gain(candidate.offset).unwrap_or(candidate.gain)
+            && gain >= compensated_gain(overlap.offset).unwrap_or(overlap.residual_gain)
         {
             return Err(FastCheck::Ambiguous);
         }
-        Ok(candidate.estimate())
+        Ok(candidate)
     }
 
     fn retry<const TOLERANCE: u8>(
         &mut self,
         retry: &mut fast::Retry<TOLERANCE>,
         patches: &fast::EdgePatches,
-    ) -> Result<MotionEstimate, FastCheck> {
+    ) -> Result<VerifiedMatch, FastCheck> {
         self.prepare_proposals();
         retry
             .evaluate(
@@ -202,11 +209,11 @@ impl<'a> RegistrationSearch<'a> {
     pub(in crate::estimator) fn fast_match(
         &mut self,
         checks: &mut FastMatchDiagnostics,
-    ) -> Option<MotionEstimate> {
+    ) -> Option<VerifiedMatch> {
         fn record(
             check: &mut FastCheck,
-            result: Result<MotionEstimate, FastCheck>,
-        ) -> Option<MotionEstimate> {
+            result: Result<VerifiedMatch, FastCheck>,
+        ) -> Option<VerifiedMatch> {
             *check = result.as_ref().err().copied().unwrap_or(FastCheck::Matched);
             result.ok()
         }
@@ -325,12 +332,7 @@ impl<'a> RegistrationSearch<'a> {
         else {
             return Registration::Unavailable;
         };
-        Registration::Verified {
-            offset: best.offset,
-            confidence: confidence.min(1.0 - verified.overlap.loss),
-            error: verified.error,
-            blocks: verified.blocks,
-        }
+        Registration::Verified(VerifiedMatch::new(best.offset, verified, confidence))
     }
 }
 
@@ -373,7 +375,7 @@ mod tests {
         assert_eq!(grid.fits.len(), 1);
         assert!(matches!(
             search.register(&[]),
-            Registration::Verified { offset: -24, .. }
+            Registration::Verified(m) if m.overlap.offset == -24
         ));
         assert_eq!(search.pixel_offsets.as_ref().unwrap().as_ptr(), allocated);
         assert_eq!(search.verification.fits.len(), 2);
@@ -397,7 +399,7 @@ mod tests {
 
     #[test]
     fn retry_uses_only_current_feature_proposals() {
-        // The alternating one-level repaint breaks gradient signatures while preserving
+        // A three-line repaint breaks gradient signatures while preserving
         // a strong pixel fit at the true offset. Only a feature proposal can introduce it.
         let frame = |shift: u32| {
             let (width, height) = (96_u32, 128_u32);
@@ -407,8 +409,8 @@ mod tests {
                         let seed =
                             (y + shift).wrapping_mul(0x27d4_eb2d) ^ x.wrapping_mul(0x85eb_ca6b_u32);
                         let value =
-                            ((seed ^ (seed >> 15)).wrapping_mul(0xc2b2_ae35) >> 24) as u8 & 0xfe;
-                        value + u8::from(shift != 0 && y % 2 == 0)
+                            ((seed ^ (seed >> 15)).wrapping_mul(0xc2b2_ae35) >> 24) as u8 & 0xfc;
+                        value + if shift == 0 { 0 } else { (y % 3) as u8 }
                     })
                 })
                 .collect();
@@ -433,7 +435,7 @@ mod tests {
             if features.contains(&-17) {
                 assert!(matches!(
                     decision,
-                    Registration::Verified { offset: -17, .. }
+                    Registration::Verified(m) if m.overlap.offset == -17
                 ));
             } else {
                 assert_eq!(decision, Registration::Unavailable);

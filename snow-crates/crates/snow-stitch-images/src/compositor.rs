@@ -1,10 +1,4 @@
 use crate::{Frame, StitchAxis, StitchError};
-#[cfg(test)]
-use snow_memory::RasterBuffer;
-
-pub fn band_size(viewport_extent: u32, shift: u32) -> Result<u32, StitchError> {
-    band_height(viewport_extent, shift)
-}
 
 pub fn band_height(viewport_height: u32, shift: u32) -> Result<u32, StitchError> {
     let quarter_plus_shift =
@@ -212,366 +206,69 @@ pub(crate) fn prepend_and_repaint_in_place(
     Ok(())
 }
 
-pub fn synthesize_append(
-    reference: &Frame,
-    incoming: &Frame,
-    shift: u32,
-) -> Result<Frame, StitchError> {
-    validate_pair(reference, incoming)?;
-    if reference.height() != incoming.height() {
-        return Err(StitchError::InvalidFrame {
-            message: "motion-reference and incoming heights differ".to_owned(),
-        });
-    }
-    let height = reference.height();
-    let band = band_height(height, shift)?;
-    let keep = height.checked_sub(band).ok_or(StitchError::Arithmetic {
-        operation: "calculating retained append reference rows",
-    })?;
-    let reference_end = shift.checked_add(keep).ok_or(StitchError::Arithmetic {
-        operation: "calculating append reference range",
-    })?;
-    let incoming_start = height.checked_sub(band).ok_or(StitchError::Arithmetic {
-        operation: "calculating incoming append reference range",
-    })?;
-    Frame::from_row_ranges(
-        reference.width(),
-        reference.pixel_format(),
-        &[
-            (reference, shift..reference_end),
-            (incoming, incoming_start..height),
-        ],
-    )
-}
-
-pub(crate) fn synthesize_append_in_place(
-    reference: &mut Frame,
-    incoming: &Frame,
-    shift: u32,
-) -> Result<(), StitchError> {
-    validate_pair(reference, incoming)?;
-    if reference.height() != incoming.height() {
-        return Err(StitchError::InvalidFrame {
-            message: "motion-reference and incoming heights differ".to_owned(),
-        });
-    }
-    let height = reference.height();
-    let band = band_height(height, shift)?;
-    let keep = height.checked_sub(band).ok_or(StitchError::Arithmetic {
-        operation: "calculating retained append reference rows",
-    })?;
-    let reference_end = shift.checked_add(keep).ok_or(StitchError::Arithmetic {
-        operation: "calculating append reference range",
-    })?;
-    let incoming_start = height.checked_sub(band).ok_or(StitchError::Arithmetic {
-        operation: "calculating incoming append reference range",
-    })?;
-    let row_len = usize::try_from(reference.width())
-        .ok()
-        .and_then(|value| value.checked_mul(reference.pixel_format().channels() as usize))
-        .ok_or(StitchError::Arithmetic {
-            operation: "calculating packed row length",
-        })?;
-    let reference_start = (shift as usize)
-        .checked_mul(row_len)
-        .ok_or(StitchError::Arithmetic {
-            operation: "calculating append reference byte offset",
-        })?;
-    let reference_end =
-        (reference_end as usize)
-            .checked_mul(row_len)
-            .ok_or(StitchError::Arithmetic {
-                operation: "calculating append reference length",
-            })?;
-    let incoming_start =
-        (incoming_start as usize)
-            .checked_mul(row_len)
-            .ok_or(StitchError::Arithmetic {
-                operation: "calculating incoming append reference byte offset",
-            })?;
-    // The repaint band already comes from incoming. If the retained rows
-    // match too, the immutable capture lease is the entire new reference.
-    if incoming.has_shared_pixels()
-        && reference.pixels()[reference_start..reference_end] == incoming.pixels()[..incoming_start]
-    {
-        *reference = incoming.clone();
-        return Ok(());
-    }
-    reference
-        .pixels_mut()
-        .copy_within(reference_start..reference_end, 0);
-    reference.pixels_mut()[reference_end - reference_start..]
-        .copy_from_slice(&incoming.pixels()[incoming_start..]);
-    Ok(())
-}
-
-pub fn synthesize_prepend(
-    reference: &Frame,
-    incoming: &Frame,
-    shift: u32,
-) -> Result<Frame, StitchError> {
-    validate_pair(reference, incoming)?;
-    if reference.height() != incoming.height() {
-        return Err(StitchError::InvalidFrame {
-            message: "motion-reference and incoming heights differ".to_owned(),
-        });
-    }
-    let height = reference.height();
-    let band = band_height(height, shift)?;
-    let keep = height.checked_sub(band).ok_or(StitchError::Arithmetic {
-        operation: "calculating retained prepend reference rows",
-    })?;
-    let reference_start = band.checked_sub(shift).ok_or(StitchError::Arithmetic {
-        operation: "calculating prepend reference start",
-    })?;
-    let reference_end = reference_start
-        .checked_add(keep)
-        .ok_or(StitchError::Arithmetic {
-            operation: "calculating prepend reference end",
-        })?;
-    Frame::from_row_ranges(
-        reference.width(),
-        reference.pixel_format(),
-        &[
-            (incoming, 0..band),
-            (reference, reference_start..reference_end),
-        ],
-    )
-}
-
-pub(crate) fn synthesize_prepend_in_place(
-    reference: &mut Frame,
-    incoming: &Frame,
-    shift: u32,
-) -> Result<(), StitchError> {
-    validate_pair(reference, incoming)?;
-    if reference.height() != incoming.height() {
-        return Err(StitchError::InvalidFrame {
-            message: "motion-reference and incoming heights differ".to_owned(),
-        });
-    }
-    let height = reference.height();
-    let band = band_height(height, shift)?;
-    let keep = height.checked_sub(band).ok_or(StitchError::Arithmetic {
-        operation: "calculating retained prepend reference rows",
-    })?;
-    let reference_start = band.checked_sub(shift).ok_or(StitchError::Arithmetic {
-        operation: "calculating prepend reference start",
-    })?;
-    let reference_end = reference_start
-        .checked_add(keep)
-        .ok_or(StitchError::Arithmetic {
-            operation: "calculating prepend reference end",
-        })?;
-    let row_len = usize::try_from(reference.width())
-        .ok()
-        .and_then(|value| value.checked_mul(reference.pixel_format().channels() as usize))
-        .ok_or(StitchError::Arithmetic {
-            operation: "calculating packed row length",
-        })?;
-    let band_len = (band as usize)
-        .checked_mul(row_len)
-        .ok_or(StitchError::Arithmetic {
-            operation: "calculating incoming prepend reference length",
-        })?;
-    let reference_start =
-        (reference_start as usize)
-            .checked_mul(row_len)
-            .ok_or(StitchError::Arithmetic {
-                operation: "calculating prepend reference byte offset",
-            })?;
-    let reference_end =
-        (reference_end as usize)
-            .checked_mul(row_len)
-            .ok_or(StitchError::Arithmetic {
-                operation: "calculating prepend reference length",
-            })?;
-    if incoming.has_shared_pixels()
-        && reference.pixels()[reference_start..reference_end] == incoming.pixels()[band_len..]
-    {
-        *reference = incoming.clone();
-        return Ok(());
-    }
-    reference
-        .pixels_mut()
-        .copy_within(reference_start..reference_end, band_len);
-    reference.pixels_mut()[..band_len].copy_from_slice(&incoming.pixels()[..band_len]);
-    Ok(())
-}
-
-pub(crate) fn synthesize_append_axis_in_place(
+/// Shift the retained part of the reference and repaint the exposed band.
+/// Offsets use the estimator's sign convention (negative appends, positive prepends).
+/// Return the band size in pixels along the scroll axis.
+pub(crate) fn synthesize_reference(
     reference: &mut Frame,
     incoming: &Frame,
     axis: StitchAxis,
-    shift: u32,
-) -> Result<(), StitchError> {
-    if axis == StitchAxis::Vertical {
-        return synthesize_append_in_place(reference, incoming, shift);
-    }
-    validate_horizontal_pair(reference, incoming)?;
-    let width = reference.width() as usize;
-    let channels = reference.pixel_format().channels() as usize;
-    let band = band_size(reference.width(), shift)? as usize;
-    let keep = width - band;
-    let row_bytes = width * channels;
-    let first = shift as usize * channels;
-    let retained = keep * channels;
-    for (target, source) in reference
-        .pixels_mut()
-        .chunks_exact_mut(row_bytes)
-        .zip(incoming.pixels().chunks_exact(row_bytes))
-    {
-        target.copy_within(first..first + retained, 0);
-        target[retained..].copy_from_slice(&source[retained..]);
-    }
-    Ok(())
-}
-
-pub(crate) fn synthesize_prepend_axis_in_place(
-    reference: &mut Frame,
-    incoming: &Frame,
-    axis: StitchAxis,
-    shift: u32,
-) -> Result<(), StitchError> {
-    if axis == StitchAxis::Vertical {
-        return synthesize_prepend_in_place(reference, incoming, shift);
-    }
-    validate_horizontal_pair(reference, incoming)?;
-    let width = reference.width() as usize;
-    let channels = reference.pixel_format().channels() as usize;
-    let band = band_size(reference.width(), shift)? as usize;
-    let keep = width - band;
-    let row_bytes = width * channels;
-    let first = (band - shift as usize) * channels;
-    let retained = keep * channels;
-    let destination = band * channels;
-    for (target, source) in reference
-        .pixels_mut()
-        .chunks_exact_mut(row_bytes)
-        .zip(incoming.pixels().chunks_exact(row_bytes))
-    {
-        target.copy_within(first..first + retained, destination);
-        target[..destination].copy_from_slice(&source[..destination]);
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub(crate) fn synthesize_append_axis(
-    reference: &Frame,
-    incoming: &Frame,
-    axis: StitchAxis,
-    shift: u32,
-) -> Result<Frame, StitchError> {
-    if axis == StitchAxis::Vertical {
-        return synthesize_append(reference, incoming, shift);
-    }
-    validate_horizontal_pair(reference, incoming)?;
-    let extent = reference.width();
-    let band = band_size(extent, shift)?;
-    let keep = extent.checked_sub(band).ok_or(StitchError::Arithmetic {
-        operation: "calculating retained horizontal append reference columns",
-    })?;
-    let reference_end = shift.checked_add(keep).ok_or(StitchError::Arithmetic {
-        operation: "calculating horizontal append reference range",
-    })?;
-    let incoming_start = extent.checked_sub(band).ok_or(StitchError::Arithmetic {
-        operation: "calculating incoming horizontal append range",
-    })?;
-    from_column_ranges(
-        reference.height(),
-        reference.pixel_format(),
-        &[
-            (reference, shift..reference_end),
-            (incoming, incoming_start..extent),
-        ],
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn synthesize_prepend_axis(
-    reference: &Frame,
-    incoming: &Frame,
-    axis: StitchAxis,
-    shift: u32,
-) -> Result<Frame, StitchError> {
-    if axis == StitchAxis::Vertical {
-        return synthesize_prepend(reference, incoming, shift);
-    }
-    validate_horizontal_pair(reference, incoming)?;
-    let extent = reference.width();
-    let band = band_size(extent, shift)?;
-    let keep = extent.checked_sub(band).ok_or(StitchError::Arithmetic {
-        operation: "calculating retained horizontal prepend reference columns",
-    })?;
-    let reference_start = band.checked_sub(shift).ok_or(StitchError::Arithmetic {
-        operation: "calculating horizontal prepend reference start",
-    })?;
-    let reference_end = reference_start
-        .checked_add(keep)
-        .ok_or(StitchError::Arithmetic {
-            operation: "calculating horizontal prepend reference end",
-        })?;
-    from_column_ranges(
-        reference.height(),
-        reference.pixel_format(),
-        &[
-            (incoming, 0..band),
-            (reference, reference_start..reference_end),
-        ],
-    )
-}
-
-fn validate_horizontal_pair(reference: &Frame, incoming: &Frame) -> Result<(), StitchError> {
-    if reference.geometry() != incoming.geometry() {
+    offset: i32,
+) -> Result<u32, StitchError> {
+    if reference.geometry() != incoming.geometry() || reference.pixels().is_empty() {
         return Err(StitchError::InvalidFrame {
             message: format!(
-                "cannot compose horizontal reference {} with {}",
+                "cannot compose reference {} with {}",
                 reference.geometry(),
                 incoming.geometry()
             ),
         });
     }
-    Ok(())
-}
+    let extent = axis.primary_extent(reference.width(), reference.height());
+    let shift = offset.unsigned_abs();
+    let band = band_height(extent, shift)?;
 
-#[cfg(test)]
-fn from_column_ranges(
-    height: u32,
-    pixel_format: crate::PixelFormat,
-    ranges: &[(&Frame, std::ops::Range<u32>)],
-) -> Result<Frame, StitchError> {
-    let width = ranges.iter().try_fold(0_u32, |total, (_, range)| {
-        total.checked_add(range.end.checked_sub(range.start)?)
-    });
-    let width = width.ok_or(StitchError::Arithmetic {
-        operation: "calculating composed width",
-    })?;
-    let channels = pixel_format.channels() as usize;
-    let mut pixels = RasterBuffer::with_capacity(width as usize * height as usize * channels);
-    for y in 0..height {
-        for (frame, range) in ranges {
-            if frame.height() != height
-                || frame.pixel_format() != pixel_format
-                || range.start >= range.end
-                || range.end > frame.width()
-            {
-                return Err(StitchError::CheckedCrop {
-                    x: range.start,
-                    y: 0,
-                    width: range.end.saturating_sub(range.start),
-                    height,
-                    image_width: frame.width(),
-                    image_height: frame.height(),
-                });
-            }
-            let row = frame.row(y)?;
-            let start = range.start as usize * channels;
-            let end = range.end as usize * channels;
-            pixels.extend_from_slice(&row[start..end]);
+    // A vertical shift moves whole rows in one contiguous buffer. A horizontal
+    // shift applies the same ranges independently within each packed row.
+    // Frame construction validates the buffer size. The band calculation
+    // guarantees shift <= band <= extent, so all byte ranges fit that buffer.
+    let channels = reference.pixel_format().channels() as usize;
+    let row_bytes = reference.width() as usize * channels;
+    let (span, unit) = match axis {
+        StitchAxis::Vertical => (reference.pixels().len(), row_bytes),
+        StitchAxis::Horizontal => (row_bytes, channels),
+    };
+    let shift_bytes = shift as usize * unit;
+    let repaint = band as usize * unit;
+    let keep = span - repaint;
+    let (start, destination, exposed) = if offset < 0 {
+        (shift_bytes, 0, keep..span)
+    } else {
+        (repaint - shift_bytes, repaint, 0..repaint)
+    };
+    let retained = start..start + keep;
+
+    // The incoming lease already contains the entire new reference when all
+    // retained bytes match, including alpha. Avoid detaching the old buffer.
+    if incoming.has_shared_pixels()
+        && reference
+            .pixels()
+            .chunks_exact(span)
+            .zip(incoming.pixels().chunks_exact(span))
+            .all(|(old, new)| old[retained.clone()] == new[destination..destination + keep])
+    {
+        *reference = incoming.clone();
+    } else {
+        for (old, new) in reference
+            .pixels_mut()
+            .chunks_exact_mut(span)
+            .zip(incoming.pixels().chunks_exact(span))
+        {
+            old.copy_within(retained.clone(), destination);
+            old[exposed.clone()].copy_from_slice(&new[exposed.clone()]);
         }
     }
-    Frame::from_buffer(width, height, pixel_format, pixels)
+    Ok(band)
 }
 
 #[cfg(test)]
@@ -580,6 +277,40 @@ mod tests {
 
     use super::*;
     use crate::PixelFormat;
+
+    // Independent pixel-by-pixel oracle for both axes, with no overlapping copies.
+    fn expected_reference(
+        reference: &Frame,
+        incoming: &Frame,
+        axis: StitchAxis,
+        offset: i32,
+    ) -> Frame {
+        let (width, height) = (reference.width(), reference.height());
+        let channels = reference.pixel_format().channels() as usize;
+        let extent = axis.primary_extent(width, height);
+        let band = band_height(extent, offset.unsigned_abs()).unwrap();
+        let mut expected = incoming.clone();
+        for y in 0..height {
+            for x in 0..width {
+                let along = match axis {
+                    StitchAxis::Vertical => y,
+                    StitchAxis::Horizontal => x,
+                };
+                if (offset < 0 && along >= extent - band) || (offset > 0 && along < band) {
+                    continue;
+                }
+                let (source_x, source_y) = match axis {
+                    StitchAxis::Vertical => (x, y.checked_add_signed(-offset).unwrap()),
+                    StitchAxis::Horizontal => (x.checked_add_signed(-offset).unwrap(), y),
+                };
+                let from = (source_y * width + source_x) as usize * channels;
+                let to = (y * width + x) as usize * channels;
+                expected.pixels_mut()[to..to + channels]
+                    .copy_from_slice(&reference.pixels()[from..from + channels]);
+            }
+        }
+        expected
+    }
 
     fn rows(values: &[u8]) -> Frame {
         Frame::new(1, values.len() as u32, PixelFormat::Gray8, values.to_vec()).unwrap()
@@ -607,26 +338,18 @@ mod tests {
 
     #[test]
     fn append_reference_matches_specification_example() {
-        let reference = rows(&[10, 11, 12, 13, 14, 15, 16, 17]);
+        let mut reference = rows(&[10, 11, 12, 13, 14, 15, 16, 17]);
         let incoming = rows(&[100, 101, 102, 103, 104, 105, 106, 107]);
-        assert_eq!(
-            synthesize_append(&reference, &incoming, 3)
-                .unwrap()
-                .pixels(),
-            &[13, 14, 15, 103, 104, 105, 106, 107]
-        );
+        synthesize_reference(&mut reference, &incoming, StitchAxis::Vertical, -3).unwrap();
+        assert_eq!(reference.pixels(), &[13, 14, 15, 103, 104, 105, 106, 107]);
     }
 
     #[test]
     fn prepend_reference_matches_specification_example() {
-        let reference = rows(&[10, 11, 12, 13, 14, 15, 16, 17]);
+        let mut reference = rows(&[10, 11, 12, 13, 14, 15, 16, 17]);
         let incoming = rows(&[100, 101, 102, 103, 104, 105, 106, 107]);
-        assert_eq!(
-            synthesize_prepend(&reference, &incoming, 3)
-                .unwrap()
-                .pixels(),
-            &[100, 101, 102, 103, 104, 12, 13, 14]
-        );
+        synthesize_reference(&mut reference, &incoming, StitchAxis::Vertical, 3).unwrap();
+        assert_eq!(reference.pixels(), &[100, 101, 102, 103, 104, 12, 13, 14]);
     }
 
     #[test]
@@ -648,86 +371,76 @@ mod tests {
     #[test]
     fn shared_reference_reuses_only_an_exact_retained_band() {
         use std::sync::Arc;
-        for append in [true, false] {
-            let first = if append { 0_u8 } else { 2 };
-            let next = if append { 2_u8 } else { 0 };
+        for (axis, width, height) in [(StitchAxis::Vertical, 1, 8), (StitchAxis::Horizontal, 8, 3)]
+        {
             let pixels = |start: u8| {
                 (start..start + 8)
                     .flat_map(|v| [v, v, v, 255])
                     .collect::<Vec<_>>()
+                    .repeat(if axis == StitchAxis::Vertical {
+                        1
+                    } else {
+                        height as usize
+                    })
             };
-            for mismatch in [false, true] {
-                let original = Frame::new(1, 8, PixelFormat::Rgba8, pixels(first)).unwrap();
-                let mut bytes = pixels(next);
-                if mismatch {
-                    // Even invisible alpha differences must survive reference synthesis.
-                    bytes[if append { 3 } else { 31 }] = 0;
+            for (offset, first, next) in [(-2, 0, 2), (2, 2, 0)] {
+                let original =
+                    Frame::new(width, height, PixelFormat::Rgba8, pixels(first)).unwrap();
+                for mismatch in [false, true] {
+                    let mut bytes = pixels(next);
+                    if mismatch {
+                        // Change only alpha in the retained half of the last block.
+                        let block = bytes.last_chunk_mut::<32>().unwrap();
+                        block[if offset < 0 { 3 } else { 31 }] = 0;
+                    }
+                    let incoming = Frame::from_shared_buffer(
+                        width,
+                        height,
+                        PixelFormat::Rgba8,
+                        Arc::new(bytes),
+                    )
+                    .unwrap();
+                    let mut actual = original.clone();
+                    let expected = expected_reference(&original, &incoming, axis, offset);
+                    assert_eq!(
+                        synthesize_reference(&mut actual, &incoming, axis, offset).unwrap(),
+                        4
+                    );
+                    assert_eq!(actual, expected);
+                    assert_eq!(std::ptr::eq(actual.pixels(), incoming.pixels()), !mismatch);
+                    actual.pixels_mut()[0] ^= 1;
+                    assert_ne!(actual.pixels()[0], expected.pixels()[0]);
+                    assert_eq!(incoming.pixels()[0], next);
                 }
-                let incoming =
-                    Frame::from_shared_buffer(1, 8, PixelFormat::Rgba8, Arc::new(bytes)).unwrap();
-                let mut actual = original.clone();
-                let expected = if append {
-                    synthesize_append_in_place(&mut actual, &incoming, 2).unwrap();
-                    synthesize_append(&original, &incoming, 2).unwrap()
-                } else {
-                    synthesize_prepend_in_place(&mut actual, &incoming, 2).unwrap();
-                    synthesize_prepend(&original, &incoming, 2).unwrap()
-                };
-                assert_eq!(actual, expected);
-                assert_eq!(
-                    actual.pixels().as_ptr() == incoming.pixels().as_ptr(),
-                    !mismatch
-                );
-                actual.pixels_mut()[0] ^= 1;
-                assert_ne!(actual.pixels()[0], expected.pixels()[0]);
-                assert_eq!(incoming.pixels()[0], next);
             }
         }
     }
 
-    #[test]
-    fn in_place_synthetic_reference_matches_allocating_composition() {
-        let reference = rows(&[10, 11, 12, 13, 14, 15, 16, 17]);
-        let incoming = rows(&[100, 101, 102, 103, 104, 105, 106, 107]);
-
-        let expected = synthesize_append(&reference, &incoming, 3).unwrap();
-        let mut actual = reference.clone();
-        synthesize_append_in_place(&mut actual, &incoming, 3).unwrap();
-        assert_eq!(actual, expected);
-
-        let expected = synthesize_prepend(&reference, &incoming, 3).unwrap();
-        let mut actual = reference;
-        synthesize_prepend_in_place(&mut actual, &incoming, 3).unwrap();
-        assert_eq!(actual, expected);
-    }
-
     proptest! {
         #[test]
-        fn horizontal_in_place_references_match_allocating_composition(
-            width in 5_u32..300,
-            height in 1_u32..10,
+        fn in_place_references_match_source_pixels(
+            extent in 5_u32..300,
+            cross in 1_u32..10,
             ratio in 1_u32..=60,
         ) {
-            let shift = width * ratio / 100;
+            let shift = (extent * ratio / 100) as i32;
             prop_assume!(shift > 0);
             for format in [PixelFormat::Gray8, PixelFormat::Rgb8, PixelFormat::Rgba8] {
-                let length = (width * height * format.channels()) as usize;
-                let reference = Frame::new(width, height, format,
-                    (0..length).map(|i| i as u8).collect()).unwrap();
-                let incoming = Frame::new(width, height, format,
-                    (0..length).map(|i| (i as u8).wrapping_add(71)).collect()).unwrap();
-                let expected = synthesize_append_axis(&reference, &incoming, StitchAxis::Horizontal, shift).unwrap();
-                let mut actual = reference.clone();
-                let pointer = actual.pixels().as_ptr();
-                synthesize_append_axis_in_place(&mut actual, &incoming, StitchAxis::Horizontal, shift).unwrap();
-                prop_assert_eq!(actual.pixels().as_ptr(), pointer);
-                prop_assert_eq!(actual, expected);
-                let expected = synthesize_prepend_axis(&reference, &incoming, StitchAxis::Horizontal, shift).unwrap();
-                let mut actual = reference;
-                let pointer = actual.pixels().as_ptr();
-                synthesize_prepend_axis_in_place(&mut actual, &incoming, StitchAxis::Horizontal, shift).unwrap();
-                prop_assert_eq!(actual.pixels().as_ptr(), pointer);
-                prop_assert_eq!(actual, expected);
+                let length = (extent * cross * format.channels()) as usize;
+                for (axis,width,height) in [(StitchAxis::Horizontal,extent,cross),(StitchAxis::Vertical,cross,extent)] {
+                    let reference = Frame::new(width, height, format,
+                        (0..length).map(|i| i as u8).collect()).unwrap();
+                    let incoming = Frame::new(width, height, format,
+                        (0..length).map(|i| (i as u8).wrapping_add(71)).collect()).unwrap();
+                    for offset in [-shift,shift] {
+                        let expected = expected_reference(&reference, &incoming, axis, offset);
+                        let mut actual = reference.clone();
+                        let pointer = actual.pixels().as_ptr();
+                        synthesize_reference(&mut actual, &incoming, axis, offset).unwrap();
+                        prop_assert_eq!(actual.pixels().as_ptr(), pointer);
+                        prop_assert_eq!(actual, expected);
+                    }
+                }
             }
         }
 
@@ -744,8 +457,10 @@ mod tests {
             let incoming = rows(&vec![2; height as usize]);
             let appended = append_and_repaint(&old, &incoming, shift).unwrap();
             let prepended = prepend_and_repaint(&old, &incoming, shift).unwrap();
-            let append_reference = synthesize_append(&incoming, &incoming, shift).unwrap();
-            let prepend_reference = synthesize_prepend(&incoming, &incoming, shift).unwrap();
+            let mut append_reference = incoming.clone();
+            let mut prepend_reference = incoming.clone();
+            synthesize_reference(&mut append_reference, &incoming, StitchAxis::Vertical, -(shift as i32)).unwrap();
+            synthesize_reference(&mut prepend_reference, &incoming, StitchAxis::Vertical, shift as i32).unwrap();
             prop_assert_eq!(appended.height(), old_height + shift);
             prop_assert_eq!(prepended.height(), old_height + shift);
             prop_assert_eq!(append_reference.height(), height);
@@ -758,14 +473,6 @@ mod tests {
             let mut prepended_in_place = old;
             prepend_and_repaint_in_place(&mut prepended_in_place, &incoming, shift).unwrap();
             prop_assert_eq!(prepended_in_place, prepended);
-
-            let mut append_reference_in_place = incoming.clone();
-            synthesize_append_in_place(&mut append_reference_in_place, &incoming, shift).unwrap();
-            prop_assert_eq!(append_reference_in_place, append_reference);
-
-            let mut prepend_reference_in_place = incoming.clone();
-            synthesize_prepend_in_place(&mut prepend_reference_in_place, &incoming, shift).unwrap();
-            prop_assert_eq!(prepend_reference_in_place, prepend_reference);
         }
     }
 }

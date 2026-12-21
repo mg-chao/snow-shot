@@ -180,3 +180,10 @@ output is supplied, every run must reproduce the complete motion decisions;
 the first measured run also compares every decoded final pixel. Any difference
 fails the process. This verifies exact equivalence to the baseline, not absolute
 stitching accuracy or the correctness of movements already rejected by it.
+
+Corpus report schema 2 and `scroll_4_benchmark` schema 3 distinguish verified
+pixel overlap from feature scores. Regenerate older baselines before comparing
+traces. `FastMatch` records verification before feature extraction and
+`Registered` records verification after pixel and feature proposals compete.
+Both report the measured overlap. Only feature scoring records candidate scores.
+The CSV separates `scored_feature_candidates` from `overlap_blocks`.

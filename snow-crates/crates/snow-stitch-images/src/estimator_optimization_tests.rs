@@ -86,13 +86,9 @@ fn refinement_release_benchmark() {
                     } else {
                         (&first, &second, -75)
                     };
-                    let (evidence, _) = pure_rust_feature_evidence(
+                    let (evidence, _) = estimator.feature_evidence(
                         reference,
                         incoming,
-                        estimator.layout,
-                        2500,
-                        axis,
-                        true,
                         &estimator.pyramid_plan,
                         Some(&estimator.sampling),
                         &mut None,

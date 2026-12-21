@@ -1,6 +1,13 @@
 use super::*;
 use crate::{StitchOptions, stitch};
 
+fn ambiguous_offsets(diagnostics: &MotionDiagnostics) -> &[i32] {
+    let MotionEvidence::Ambiguous(offsets) = &diagnostics.evidence else {
+        panic!("expected competing offsets, got {diagnostics:?}");
+    };
+    offsets
+}
+
 fn gray_view(axis: StitchAxis, cross: u32, extent: u32, pixel: impl Fn(u32, u32) -> u8) -> Frame {
     let (width, height) = match axis {
         StitchAxis::Vertical => (cross, extent),
@@ -64,7 +71,7 @@ fn disjoint_overlaps_in_a_pane_between_sample_columns_cannot_grow_the_canvas() {
             assert_eq!(decision.accepted_offset, None, "{axis:?}");
             assert_eq!(decision.growth, 0);
             let diagnostics = decision.motion_diagnostics.unwrap();
-            assert_eq!(diagnostics.ambiguous_offsets, [-128, 128]);
+            assert_eq!(ambiguous_offsets(&diagnostics), [-128, 128]);
             assert_eq!(diagnostics.fast.exact, crate::FastCheck::Ambiguous);
             assert_eq!(stitcher.finish().unwrap(), *first);
         }
@@ -128,6 +135,76 @@ fn exposure_changes_cannot_hide_the_true_periodic_shift() {
 }
 
 #[test]
+fn alternating_exposure_cannot_reverse_a_periodic_scroll() {
+    // The two shifts (-85 and +216) agree between the proposal columns.
+    // At the wrong period a constant exposure change even explains the shading.
+    let panel = |x: u32, row: u32, phase: u32, marked: bool| {
+        let id = if marked && (254..258).contains(&x) {
+            row
+        } else {
+            row % 301
+        };
+        let seed = id.wrapping_mul(0x27d4_eb2d) ^ x.wrapping_mul(0x85eb_ca6b);
+        let level = (seed ^ (seed >> 15)).wrapping_mul(0xc2b2_ae35) % 205;
+        (20 + level + 11 * phase + (row + phase) % 2) as u8
+    };
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        for extent in [461, 512] {
+            for (marked, repaint) in [(false, false), (false, true), (true, false)] {
+                let a = gray_view(axis, 512, extent, |x, y| panel(x, y, 0, marked));
+                let b = gray_view(axis, 512, extent, |x, y| {
+                    let level = panel(x, y + 85, 1, marked);
+                    if repaint && y == 250 && x == 255 {
+                        255 - level
+                    } else {
+                        level
+                    }
+                });
+                for (first, next, shift) in [(&a, &b, -85), (&b, &a, 85)] {
+                    let mut stream = crate::Stitcher::new(StitchOptions {
+                        axis,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                    stream.push(first.clone()).unwrap();
+                    let d = stream.push(next.clone()).unwrap().unwrap();
+                    assert_eq!(
+                        d.accepted_offset,
+                        marked.then_some(shift),
+                        "{axis:?} {extent} {d:?}"
+                    );
+                    let diagnostics = d.motion_diagnostics.unwrap();
+                    if !marked {
+                        assert_eq!(d.growth, 0);
+                        assert!(ambiguous_offsets(&diagnostics).contains(&shift));
+                        assert_eq!(stream.finish().unwrap(), *first);
+                        continue;
+                    }
+                    assert_eq!(d.growth, 85);
+                    assert_eq!(diagnostics.stage, MotionStage::Registered);
+                    assert!(diagnostics.mutual_matches > 0);
+                    let MotionEvidence::Verified(overlap) = diagnostics.evidence else {
+                        panic!("expected verified pixels, got {diagnostics:?}");
+                    };
+                    assert_eq!(overlap.offset, shift);
+                    assert!(overlap.blocks > 0 && overlap.alignment_error > 0.0);
+                    assert!(overlap.residual_gain >= d.confidence.unwrap());
+                    let band = crate::band_height(extent, 85).unwrap();
+                    let seam = if shift < 0 { extent + 85 - band } else { band };
+                    let expected = gray_view(axis, 512, extent + 85, |x, y| {
+                        panel(x, y, u32::from(y >= seam), true)
+                    });
+                    assert!(
+                        stream.finish().unwrap() == expected,
+                        "{axis:?} {extent} {shift}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn brightening_a_stationary_gradient_cannot_create_motion() {
     for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
         let a = gray_view(axis, 256, 240, |_, y| y as u8);
@@ -160,9 +237,12 @@ fn exact_patches_resolve_a_grid_before_features_in_all_directions() {
                 MotionStage::FastMatch,
                 "{axis:?} {offset}"
             );
-            assert_eq!(diagnostics.selected_offset, Some(offset));
+            let MotionEvidence::Verified(overlap) = diagnostics.evidence else {
+                panic!("expected a verified overlap");
+            };
+            assert_eq!(overlap.offset, offset);
             assert_eq!(decision.accepted_offset, Some(offset));
-            assert_eq!(diagnostics.candidates[0].precise_alignment_error, Some(0.0));
+            assert_eq!(overlap.alignment_error, 0.0);
             assert_eq!(diagnostics.reference_keypoints, 0);
             #[cfg(feature = "perf-instrumentation")]
             {
@@ -319,7 +399,7 @@ fn indistinguishable_grid_offsets_cannot_win_by_shortlist_order() {
                     assert_eq!(diagnostics.stage, MotionStage::LowConfidence);
                     for offset in [-(step as i32), 384 - step as i32] {
                         assert!(
-                            diagnostics.ambiguous_offsets.contains(&offset),
+                            ambiguous_offsets(&diagnostics).contains(&offset),
                             "{axis:?} {step} {diagnostics:?}"
                         );
                     }
@@ -369,7 +449,7 @@ fn a_single_repaint_cannot_hide_two_exact_overlaps_beyond_it() {
     assert_eq!(estimate.outcome, crate::MotionOutcome::Indeterminate);
     assert_eq!(estimate.diagnostics.stage, MotionStage::LowConfidence);
     assert_eq!(estimate.diagnostics.fast.exact, crate::FastCheck::Ambiguous);
-    assert_eq!(estimate.diagnostics.ambiguous_offsets, [-433, -457]);
+    assert_eq!(ambiguous_offsets(&estimate.diagnostics), [-433, -457]);
 }
 
 #[test]
@@ -387,7 +467,7 @@ fn a_repeating_narrow_pane_has_two_credible_shifts() {
     let next = frame(81);
     let mut estimator = VerticalMotionEstimator::new(first.geometry(), Default::default()).unwrap();
     let estimate = estimator.estimate(&first, &first, &next).unwrap();
-    assert_eq!(estimate.diagnostics.ambiguous_offsets, [-81, 111]);
+    assert_eq!(ambiguous_offsets(&estimate.diagnostics), [-81, 111]);
     assert_eq!(estimate.diagnostics.fast.exact, crate::FastCheck::Ambiguous);
     assert_eq!(estimate.outcome, crate::MotionOutcome::Indeterminate);
 }
@@ -405,7 +485,7 @@ fn exact_rivals_need_texture_even_when_their_overlaps_are_disjoint() {
             )
             .unwrap();
             let estimate = estimator.estimate(reference, reference, incoming).unwrap();
-            assert_eq!(estimate.diagnostics.ambiguous_offsets, expected);
+            assert_eq!(ambiguous_offsets(&estimate.diagnostics), expected);
             assert_eq!(estimate.outcome, crate::MotionOutcome::Indeterminate);
         }
         // Both halves line up exactly, but one is blank. Only the textured
@@ -606,11 +686,7 @@ fn pixel_verification_requires_a_unique_supported_displacement_in_range() {
     use registration::Registration::*;
     assert!(matches!(
         check(&first, &second, &third, 96),
-        Verified {
-            offset: -96,
-            error: 0.0,
-            ..
-        }
+        Verified(m) if m.overlap.offset == -96 && m.overlap.alignment_error == 0.0
     ));
     // The last raw input is only 25 pixels away. The window limit and offset
     // apply to the active reference, which may be older after a rejection.
@@ -618,17 +694,13 @@ fn pixel_verification_requires_a_unique_supported_displacement_in_range() {
         RegistrationSearch::new(&first, &second, &third, StitchAxis::Vertical, limit, 0.65)
             .fast_match(&mut Default::default())
     };
-    assert_eq!(fast(96).unwrap().offset(), Some(-96));
+    assert_eq!(fast(96).unwrap().overlap.offset, -96);
     assert!(fast(95).is_none());
     let out_of_range = check(&first, &second, &third, 95);
-    assert!(!matches!(out_of_range, Verified { .. }), "{out_of_range:?}");
+    assert!(!matches!(out_of_range, Verified(_)), "{out_of_range:?}");
     assert!(matches!(
         check(&third, &second, &first, 96),
-        Verified {
-            offset: 96,
-            error: 0.0,
-            ..
-        }
+        Verified(m) if m.overlap.offset == 96 && m.overlap.alignment_error == 0.0
     ));
     assert!(matches!(check(&first, &first, &first, 120), Unavailable));
     let periodic = make_frame(0, 37, 0..viewport);
@@ -654,11 +726,7 @@ fn pixel_verification_requires_a_unique_supported_displacement_in_range() {
     noisy.pixels_mut()[128 * viewport as usize..129 * viewport as usize].fill(255);
     assert!(matches!(
         check(&first, &first, &noisy, 120),
-        Verified {
-            offset: -71,
-            error,
-            ..
-        } if error>0.0
+        Verified(m) if m.overlap.offset == -71 && m.overlap.alignment_error > 0.0
     ));
 }
 
@@ -684,9 +752,10 @@ fn repeated_table_cells_stitch_to_the_source_in_both_directions() {
                 );
             }
             assert!(result.decisions.iter().any(|d| {
-                d.motion_diagnostics.as_ref().unwrap().candidates[0]
-                    .overlap_blocks
-                    .is_some()
+                matches!(
+                    d.motion_diagnostics.as_ref().unwrap().evidence,
+                    MotionEvidence::Verified(_)
+                )
             }));
             assert!(
                 result.image == table(axis, 512 + 577, 0),
@@ -751,14 +820,7 @@ fn periodic_aliases_preserve_the_canvas_and_a_full_color_marker_resolves_them() 
             );
             assert_eq!(d.growth, 0);
             assert_eq!(result.image, first);
-            assert!(
-                d.motion_diagnostics
-                    .as_ref()
-                    .unwrap()
-                    .ambiguous_offsets
-                    .len()
-                    >= 2
-            );
+            assert!(ambiguous_offsets(d.motion_diagnostics.as_ref().unwrap()).len() >= 2);
         }
         let first = color_view(axis, 0, true, false);
         let incoming = color_view(axis, 275, true, false);
@@ -813,7 +875,7 @@ fn excluding_a_repaint_from_a_shorter_overlap_cannot_disambiguate_periodic_motio
                     crate::MotionOutcome::Indeterminate,
                     "{result:?}"
                 );
-                assert!(result.diagnostics.ambiguous_offsets.len() >= 2);
+                assert!(ambiguous_offsets(&result.diagnostics).len() >= 2);
             }
         }
     }
@@ -851,12 +913,10 @@ fn featureless_translation_survives_a_redrawn_line_in_both_directions() {
             let estimate = estimator.estimate(reference, reference, incoming).unwrap();
             assert_eq!(estimate.offset(), Some(d), "{estimate:?}");
             assert_eq!(estimate.diagnostics.mutual_matches, 0);
-            let best = &estimate.diagnostics.candidates[0];
-            assert!(best.overlap_blocks.is_some());
-            assert!(
-                best.precise_alignment_error
-                    .is_some_and(|e| e > 0.0 && e < 1.0)
-            );
+            let MotionEvidence::Verified(overlap) = estimate.diagnostics.evidence else {
+                panic!("expected a verified overlap");
+            };
+            assert!(overlap.alignment_error > 0.0 && overlap.alignment_error < 1.0);
         }
         let mut strict = VerticalMotionEstimator::new_for_axis(
             first.geometry(),
@@ -961,11 +1021,10 @@ fn pixel_verification_distinguishes_local_animation_from_narrow_scroll() {
                 "{axis:?}: {decision:?}"
             );
             assert_eq!(decision.growth, 15);
-            assert!(
-                decision.motion_diagnostics.as_ref().unwrap().candidates[0]
-                    .overlap_blocks
-                    .is_some()
-            );
+            assert!(matches!(
+                decision.motion_diagnostics.as_ref().unwrap().evidence,
+                MotionEvidence::Verified(_)
+            ));
         }
     }
 }
@@ -1035,6 +1094,49 @@ fn sampled_stripes_do_not_override_the_viewport_displacement() {
             "{axis:?}: {decision:?}"
         );
         assert_eq!(decision.growth, 83);
+    }
+}
+
+#[test]
+fn alternating_lines_preserve_table_and_featureless_scroll_steps() {
+    let positions = [0, 187, 408, 577];
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        for featureless in [false, true] {
+            let mut stream = crate::Stitcher::new(StitchOptions {
+                axis,
+                ..Default::default()
+            })
+            .unwrap();
+            for (index, &position) in positions.iter().enumerate() {
+                let mut frame = if featureless {
+                    gray_view(axis, 544, 512, |_, y| {
+                        ((y + position).wrapping_mul(0x9e37_79b9) >> 25) as u8
+                    })
+                } else {
+                    table(axis, 512, position)
+                };
+                if index % 2 == 1 {
+                    let width = frame.width() as usize;
+                    for (i, pixel) in frame.pixels_mut().iter_mut().enumerate() {
+                        let row = match axis {
+                            StitchAxis::Vertical => i / width,
+                            StitchAxis::Horizontal => i % width,
+                        };
+                        *pixel += u8::from(row % 2 == 0);
+                    }
+                }
+                if let Some(d) = stream.push(frame).unwrap() {
+                    let step = position - positions[index - 1];
+                    assert_eq!(
+                        d.accepted_offset,
+                        Some(-(step as i32)),
+                        "{axis:?} {featureless} {d:?}"
+                    );
+                    assert_eq!(d.growth, step);
+                    assert_eq!(d.after.viewport_position, i64::from(position));
+                }
+            }
+        }
     }
 }
 
@@ -1126,7 +1228,7 @@ fn competing_offsets_are_refined_inside_a_narrow_scrolling_pane() {
             )
             .register(&[0, truth + 40, truth - 1]);
             assert!(
-                matches!(decision, registration::Registration::Verified {offset, ..} if offset == truth),
+                matches!(&decision, registration::Registration::Verified(m) if m.overlap.offset == truth),
                 "{axis:?}: {decision:?}"
             );
             let mut estimator = VerticalMotionEstimator::new_for_axis(

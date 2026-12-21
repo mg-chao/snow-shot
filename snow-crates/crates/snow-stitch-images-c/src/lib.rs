@@ -6,8 +6,8 @@ use std::slice;
 use std::sync::Arc;
 
 use snow_stitch_images::{
-    Frame, MotionDiagnostics, MotionStage, PixelFormat, StitchAxis, StitchBranch, StitchDecision,
-    StitchError, StitchOptions, Stitcher, TiledCanvasSnapshot,
+    Frame, MotionDiagnostics, MotionEvidence, MotionStage, PixelFormat, StitchAxis, StitchBranch,
+    StitchDecision, StitchError, StitchOptions, Stitcher, TiledCanvasSnapshot,
 };
 
 mod execution;
@@ -286,16 +286,18 @@ fn frame_outcome(
 
 fn unmatched_reason(diagnostics: Option<&MotionDiagnostics>) -> SnowStitchUnmatchedReason {
     match diagnostics.map(|diagnostics| diagnostics.stage) {
-        Some(MotionStage::InputTooSmall | MotionStage::EmptyDescriptors) => {
+        Some(MotionStage::InputTooSmall | MotionStage::NoFeatureMatches) => {
             SnowStitchUnmatchedReason::LowInformation
         }
-        Some(MotionStage::NoMatches) => SnowStitchUnmatchedReason::InsufficientOverlap,
-        Some(MotionStage::NoCandidates) => SnowStitchUnmatchedReason::ConflictingReferences,
         Some(MotionStage::LowConfidence) => SnowStitchUnmatchedReason::Ambiguous,
-        Some(MotionStage::SceneCut | MotionStage::SelectedNoMotion) => {
-            SnowStitchUnmatchedReason::VerificationFailed
-        }
-        Some(MotionStage::IdenticalInterior | MotionStage::FastMatch | MotionStage::Selected)
+        Some(
+            MotionStage::SceneCut
+            | MotionStage::SelectedNoMotion
+            | MotionStage::IdenticalInterior
+            | MotionStage::FastMatch
+            | MotionStage::Registered
+            | MotionStage::Selected,
+        )
         | None => SnowStitchUnmatchedReason::VerificationFailed,
     }
 }
@@ -304,26 +306,29 @@ fn match_metrics(
     confidence: Option<f32>,
     diagnostics: &MotionDiagnostics,
 ) -> SnowStitchMatchMetrics {
-    let selected = diagnostics.selected_offset.and_then(|offset| {
-        diagnostics
-            .candidates
-            .iter()
-            .find(|candidate| candidate.offset == offset)
-    });
-    let mut scores = diagnostics
-        .candidates
-        .iter()
-        .map(|candidate| candidate.score)
-        .collect::<Vec<_>>();
-    scores.sort_by(|left, right| right.total_cmp(left));
-    SnowStitchMatchMetrics {
+    let mut metrics = SnowStitchMatchMetrics {
         score: confidence.unwrap_or_default(),
-        second_score: scores.get(1).copied().unwrap_or_default(),
-        content_coverage: selected.map_or(0.0, |candidate| candidate.spatial_coverage),
-        inlier_ratio: selected.map_or(0.0, |candidate| candidate.weighted_inlier_share),
-        feature_support: selected.map_or(0, |candidate| candidate.raw_inliers),
         reference_count: 1,
+        ..Default::default()
+    };
+    match &diagnostics.evidence {
+        MotionEvidence::Verified(overlap) => metrics.content_coverage = overlap.spatial_coverage(),
+        MotionEvidence::Features(scored) => {
+            if let Some(selected) = scored.first() {
+                metrics.content_coverage = selected.spatial_coverage;
+                metrics.inlier_ratio = selected.weighted_inlier_share;
+                metrics.feature_support = selected.raw_inliers;
+            }
+            // Refinement can move a lower-scoring candidate to the front.
+            let mut highest = 0.0_f32;
+            for candidate in scored {
+                metrics.second_score = metrics.second_score.max(highest.min(candidate.score));
+                highest = highest.max(candidate.score);
+            }
+        }
+        MotionEvidence::Ambiguous(_) | MotionEvidence::None => {}
     }
+    metrics
 }
 
 pub struct SnowStitchSessionImpl {
@@ -362,10 +367,8 @@ pub enum SnowStitchAxis {
 #[derive(Clone, Copy)]
 pub enum SnowStitchUnmatchedReason {
     None = 0,
-    InsufficientOverlap = 1,
     LowInformation = 2,
     Ambiguous = 3,
-    ConflictingReferences = 4,
     VerificationFailed = 5,
 }
 
@@ -896,19 +899,69 @@ mod tests {
         assert_eq!(outcome.metrics.feature_support, 0);
     }
 
-    #[test]
-    fn scene_cuts_do_not_report_fixed_content_classification() {
-        let diagnostics = MotionDiagnostics {
-            stage: MotionStage::SceneCut,
+    fn diagnostics(stage: MotionStage, evidence: MotionEvidence) -> MotionDiagnostics {
+        MotionDiagnostics {
+            stage,
             fast: Default::default(),
             reference_keypoints: 0,
             incoming_keypoints: 0,
             mutual_matches: 0,
             direct_similarity: 0.0,
-            selected_offset: None,
-            ambiguous_offsets: Vec::new(),
-            candidates: Vec::new(),
+            evidence,
+        }
+    }
+
+    #[test]
+    fn registration_reports_verified_coverage_without_feature_scores() {
+        let overlap = snow_stitch_images::VerifiedOverlap {
+            offset: -85,
+            blocks: 32,
+            alignment_error: 0.01,
+            residual_gain: 0.95,
         };
+        let mut d = diagnostics(MotionStage::Registered, MotionEvidence::Verified(overlap));
+        d.mutual_matches = 87;
+        let metrics = match_metrics(Some(0.9), &d);
+        assert_eq!(metrics.score, 0.9);
+        assert_eq!(metrics.content_coverage, 0.5);
+        assert_eq!(metrics.feature_support, 0);
+        assert_eq!(metrics.inlier_ratio, 0.0);
+        assert_eq!(metrics.second_score, 0.0);
+    }
+
+    #[test]
+    fn feature_metrics_follow_refinement_and_keep_the_second_highest_score() {
+        let candidate = |offset, score, raw_inliers| snow_stitch_images::CandidateDiagnostics {
+            offset,
+            raw_inliers,
+            inlier_tiles: 6,
+            weighted_support: 5.0,
+            weighted_inlier_share: 0.8,
+            spatial_coverage: 0.5,
+            alignment_error: 0.1,
+            precise_alignment_error: None,
+            residual_gain: 0.8,
+            score,
+        };
+        let d = diagnostics(
+            MotionStage::Selected,
+            MotionEvidence::Features(vec![
+                candidate(-85, 0.6, 12),
+                candidate(-86, 0.9, 23),
+                candidate(0, 0.7, 42),
+            ]),
+        );
+        let metrics = match_metrics(Some(0.85), &d);
+        assert_eq!(metrics.score, 0.85);
+        assert_eq!(metrics.content_coverage, 0.5);
+        assert_eq!(metrics.feature_support, 12);
+        assert_eq!(metrics.inlier_ratio, 0.8);
+        assert_eq!(metrics.second_score, 0.7);
+    }
+
+    #[test]
+    fn scene_cuts_do_not_report_fixed_content_classification() {
+        let diagnostics = diagnostics(MotionStage::SceneCut, MotionEvidence::None);
         assert!(matches!(
             unmatched_reason(Some(&diagnostics)),
             SnowStitchUnmatchedReason::VerificationFailed

@@ -138,6 +138,26 @@ fn cached_stitching_preserves_decisions_and_pixels_across_reference_transitions(
 }
 
 #[test]
+#[cfg(feature = "perf-instrumentation")]
+fn shared_reference_needs_only_one_zero_shift_map_on_a_cold_start() {
+    use crate::perf::{Stage, capture};
+    let frame = |value| Frame::new(256, 192, PixelFormat::Gray8, vec![value; 256 * 192]).unwrap();
+    let first = frame(70);
+    let incoming = frame(76);
+    let mut estimator = VerticalMotionEstimator::new(first.geometry(), Default::default()).unwrap();
+    let (shared, work) = capture(|| estimator.estimate(&first, &first, &incoming).unwrap());
+    assert_eq!(work.calls[Stage::Grayscale as usize], 1);
+    assert_eq!(work.calls[Stage::SimilarityMaps as usize], 1);
+    let (separate, work) = capture(|| {
+        estimator
+            .estimate(&first, &first.clone(), &incoming)
+            .unwrap()
+    });
+    assert_eq!(work.calls[Stage::SimilarityMaps as usize], 2);
+    assert_eq!(shared, separate);
+}
+
+#[test]
 fn exact_visible_color_match_ignores_alpha_and_resets_scene_cut_history() {
     for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
         let frame = |position| texture(axis, 320, position, PixelFormat::Rgba8, 0);
@@ -217,7 +237,10 @@ fn an_exact_tie_advances_only_the_raw_input_and_recovery_uses_the_committed_refe
             assert_eq!(rejected.after.viewport_position, 0);
             assert_eq!(rejected.motion, Some(crate::MotionOutcome::Indeterminate));
             let diagnostics = rejected.motion_diagnostics.unwrap();
-            assert_eq!(diagnostics.ambiguous_offsets, [-128, 128]);
+            assert_eq!(
+                diagnostics.evidence,
+                crate::MotionEvidence::Ambiguous(vec![-128, 128])
+            );
             assert_eq!(diagnostics.stage, MotionStage::LowConfidence);
             assert!(stitcher.image().unwrap() == initial);
             let recovered = stitcher.push(frame(148)).unwrap().unwrap();

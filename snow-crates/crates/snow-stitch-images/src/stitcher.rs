@@ -1,7 +1,7 @@
 #[cfg(feature = "full-image-io")]
 use std::path::PathBuf;
 
-use crate::compositor::{synthesize_append_axis_in_place, synthesize_prepend_axis_in_place};
+use crate::compositor::synthesize_reference;
 use crate::{
     Frame, MotionEstimate, MotionOutcome, ReferenceMode, StitchAxis, StitchBranch, StitchDecision,
     StitchError, StitchOptions, StitchProgressState, TiledCanvas, VerticalMotionEstimator,
@@ -392,63 +392,54 @@ impl StitchAccumulator {
         // Every accepted movement changes the loaded position or composes a
         // boundary band. Stationary animation leaves this window reusable.
         self.loaded_canvas_window = None;
-        let shift = offset.unsigned_abs();
-        let mut canvas_band = None;
-        let mut synthetic_band = None;
-        match transition.branch {
-            StitchBranch::Append => {
-                canvas_band = Some(band_height(self.viewport_extent, transition.growth)?);
-                synthetic_band = Some(band_height(self.viewport_extent, shift)?);
-                let band = band_height(self.viewport_extent, transition.growth)?;
-                let overlap = band - transition.growth;
-                let canvas_perf = crate::perf::Scope::new(crate::perf::Stage::CanvasComposition);
-                let repaint_start = self.viewport_extent - band;
-                let added_start = self.viewport_extent - transition.growth;
-                let copy_from =
-                    if self
-                        .canvas
-                        .tail_matches_rows(&self.previous_raw, repaint_start, added_start)
-                    {
+        let (canvas_band, synthetic_band) = match transition.branch {
+            StitchBranch::Append | StitchBranch::Prepend => {
+                let reference_perf =
+                    crate::perf::Scope::new(crate::perf::Stage::ReferenceSynthesis);
+                let reference_band = synthesize_reference(
+                    &mut self.synthetic_reference,
+                    &self.previous_raw,
+                    self.options.axis,
+                    offset,
+                )?;
+                reference_perf.finish();
+                // After reversing direction only part of the shift may grow the canvas.
+                let growth = transition.growth;
+                let band = if growth == offset.unsigned_abs() {
+                    reference_band
+                } else {
+                    band_height(self.viewport_extent, growth)?
+                };
+                let _perf = crate::perf::Scope::new(crate::perf::Stage::CanvasComposition);
+                let overlap = band - growth;
+                if transition.branch == StitchBranch::Append {
+                    let repaint_start = self.viewport_extent - band;
+                    let added_start = self.viewport_extent - growth;
+                    let copy_from = if self.canvas.tail_matches_rows(
+                        &self.previous_raw,
+                        repaint_start,
+                        added_start,
+                    ) {
                         added_start
                     } else {
                         self.canvas.truncate_end(self.canvas.extent() - overlap)?;
                         repaint_start
                     };
-                self.canvas
-                    .append_axis(&self.previous_raw, copy_from, self.viewport_extent)?;
-                canvas_perf.finish();
-                let _perf = crate::perf::Scope::new(crate::perf::Stage::ReferenceSynthesis);
-                synthesize_append_axis_in_place(
-                    &mut self.synthetic_reference,
-                    &self.previous_raw,
-                    self.options.axis,
-                    shift,
-                )?;
+                    self.canvas
+                        .append_axis(&self.previous_raw, copy_from, self.viewport_extent)?;
+                } else {
+                    self.canvas.truncate_start(overlap)?;
+                    self.canvas.prepend_axis(&self.previous_raw, 0, band)?;
+                }
                 self.reference_mode = ReferenceMode::Synthetic;
-            }
-            StitchBranch::Prepend => {
-                canvas_band = Some(band_height(self.viewport_extent, transition.growth)?);
-                synthetic_band = Some(band_height(self.viewport_extent, shift)?);
-                let band = band_height(self.viewport_extent, transition.growth)?;
-                let canvas_perf = crate::perf::Scope::new(crate::perf::Stage::CanvasComposition);
-                let old_start = band - transition.growth;
-                self.canvas.truncate_start(old_start)?;
-                self.canvas.prepend_axis(&self.previous_raw, 0, band)?;
-                canvas_perf.finish();
-                let _perf = crate::perf::Scope::new(crate::perf::Stage::ReferenceSynthesis);
-                synthesize_prepend_axis_in_place(
-                    &mut self.synthetic_reference,
-                    &self.previous_raw,
-                    self.options.axis,
-                    shift,
-                )?;
-                self.reference_mode = ReferenceMode::Synthetic;
+                (Some(band), Some(reference_band))
             }
             StitchBranch::Contained => {
                 self.reference_mode = ReferenceMode::CanvasWindow;
+                (None, None)
             }
             StitchBranch::Skip | StitchBranch::NoMovement => unreachable!("tracker branch"),
-        }
+        };
         self.state = transition.next;
         self.assert_invariants()?;
         let after = self.snapshot()?;

@@ -9,11 +9,11 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use snow_stitch_images::{
-    Frame, Geometry, MotionStage, StitchDecision, StitchOptions, Stitcher, stitch_files,
+    Frame, Geometry, MotionEvidence, StitchDecision, StitchOptions, Stitcher, stitch_files,
 };
 
 const DEFAULT_SAMPLES: usize = 1;
-const REPORT_SCHEMA_VERSION: u32 = 2;
+const REPORT_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug)]
 struct Config {
@@ -318,18 +318,7 @@ fn motion_stage_label(frame: &FrameDiagnostic) -> String {
         .decision
         .as_ref()
         .and_then(|decision| decision.motion_diagnostics.as_ref())
-        .map(|diagnostics| match diagnostics.stage {
-            MotionStage::InputTooSmall => "InputTooSmall".to_owned(),
-            MotionStage::IdenticalInterior => "IdenticalInterior".to_owned(),
-            MotionStage::EmptyDescriptors => "EmptyDescriptors".to_owned(),
-            MotionStage::NoMatches => "NoMatches".to_owned(),
-            MotionStage::NoCandidates => "NoCandidates".to_owned(),
-            MotionStage::SelectedNoMotion => "SelectedNoMotion".to_owned(),
-            MotionStage::LowConfidence => "LowConfidence".to_owned(),
-            MotionStage::SceneCut => "SceneCut".to_owned(),
-            MotionStage::FastMatch => "FastMatch".to_owned(),
-            MotionStage::Selected => "Selected".to_owned(),
-        })
+        .map(|diagnostics| format!("{:?}", diagnostics.stage))
         .unwrap_or_else(|| "None".to_owned())
 }
 
@@ -436,17 +425,12 @@ fn run_end_to_end_samples(paths: &[PathBuf], sample_count: usize) -> Result<EndT
 
 fn write_csv(path: &Path, frames: &[FrameDiagnostic]) -> Result<()> {
     let mut output = String::from(
-        "input_index,file_name,compressed_bytes,width,height,pixel_format,decoded_bytes,decode_us,stitch_us,total_us,branch,motion_stage,confidence,accepted_offset,growth,canvas_height,reference_mode,reference_keypoints,incoming_keypoints,mutual_matches,candidate_count,fast_exact,fast_edges,fast_color,fast_interleaved_edges,fast_interleaved_color\n",
+        "input_index,file_name,compressed_bytes,width,height,pixel_format,decoded_bytes,decode_us,stitch_us,total_us,branch,motion_stage,confidence,accepted_offset,growth,canvas_height,reference_mode,reference_keypoints,incoming_keypoints,mutual_matches,scored_feature_candidates,overlap_blocks,fast_exact,fast_edges,fast_color,fast_interleaved_edges,fast_interleaved_color\n",
     );
     for frame in frames {
         let decision = frame.decision.as_ref();
-        let branch = decision
-            .map(|event| format!("{:?}", event.branch))
-            .unwrap_or_else(|| "Initial".to_owned());
-        let motion_stage = decision
-            .and_then(|event| event.motion_diagnostics.as_ref())
-            .map(|diagnostics| format!("{:?}", diagnostics.stage))
-            .unwrap_or_else(|| "None".to_owned());
+        let branch = branch_label(frame);
+        let motion_stage = motion_stage_label(frame);
         let confidence = decision
             .and_then(|event| event.confidence)
             .map(|value| value.to_string())
@@ -459,9 +443,7 @@ fn write_csv(path: &Path, frames: &[FrameDiagnostic]) -> Result<()> {
         let canvas_height = decision
             .map(|event| event.after.canvas_height)
             .unwrap_or(frame.geometry.height);
-        let reference_mode = decision
-            .map(|event| format!("{:?}", event.reference_mode))
-            .unwrap_or_else(|| "Initial".to_owned());
+        let reference_mode = reference_mode_label(frame);
         let diagnostics = decision.and_then(|event| event.motion_diagnostics.as_ref());
         let reference_keypoints = diagnostics
             .map(|diagnostics| diagnostics.reference_keypoints)
@@ -472,12 +454,14 @@ fn write_csv(path: &Path, frames: &[FrameDiagnostic]) -> Result<()> {
         let mutual_matches = diagnostics
             .map(|diagnostics| diagnostics.mutual_matches)
             .unwrap_or(0);
-        let candidate_count = diagnostics
-            .map(|diagnostics| diagnostics.candidates.len())
-            .unwrap_or(0);
+        let (feature_count, blocks) = match diagnostics.map(|d| &d.evidence) {
+            Some(MotionEvidence::Verified(overlap)) => (0, overlap.blocks),
+            Some(MotionEvidence::Features(scored)) => (scored.len(), 0),
+            _ => (0, 0),
+        };
         let fast = diagnostics.map(|d| d.fast).unwrap_or_default();
         output.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{:?},{:?},{:?},{:?}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{:?},{:?},{:?},{:?}\n",
             frame.input_index,
             frame.file_name,
             frame.compressed_bytes,
@@ -498,7 +482,8 @@ fn write_csv(path: &Path, frames: &[FrameDiagnostic]) -> Result<()> {
             reference_keypoints,
             incoming_keypoints,
             mutual_matches,
-            candidate_count,
+            feature_count,
+            blocks,
             fast.exact,
             fast.edges,
             fast.color,

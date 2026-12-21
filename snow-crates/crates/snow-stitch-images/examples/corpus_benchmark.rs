@@ -14,6 +14,9 @@ use std::{
 
 use snow_stitch_images::{Frame, StitchDecision, StitchOptions, Stitcher, perf};
 
+// Reports before the split between overlap and feature evidence were unversioned.
+const REPORT_SCHEMA_VERSION: u32 = 2;
+
 #[derive(Debug, PartialEq, Eq)]
 struct CorpusGroup {
     name: String,
@@ -115,7 +118,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .as_ref()
         .map(|directory| {
             let bytes = fs::read(directory.join("results.json"))?;
-            Ok::<_, Box<dyn Error>>(serde_json::from_slice(&bytes)?)
+            let report: serde_json::Value = serde_json::from_slice(&bytes)?;
+            if report["schema_version"] != REPORT_SCHEMA_VERSION {
+                return Err("incompatible motion diagnostics in results.json, regenerate the corpus baseline".into());
+            }
+            Ok::<_, Box<dyn Error>>(report)
         })
         .transpose()?;
     let mut groups = Vec::new();
@@ -225,6 +232,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         fs::write(
             output.join("results.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
+                "schema_version": REPORT_SCHEMA_VERSION,
                 "input": input,
                 "samples": samples,
                 "warmups": 1,
@@ -241,7 +249,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn baselines_without_fast_checks_preserve_the_complete_decision() {
+    fn corpus_comparison_requires_complete_diagnostics() {
         let frame = |corner| {
             let mut pixels = vec![42; 32 * 32];
             pixels[0] = corner;
@@ -251,21 +259,14 @@ mod tests {
         stitcher.push(frame(42)).unwrap();
         let trace = vec![stitcher.push(frame(0)).unwrap().unwrap()];
         let mut baseline = serde_json::to_value(&trace).unwrap();
-        let checks = baseline[0]["motion_diagnostics"]["fast"]
-            .as_object_mut()
-            .unwrap();
-        checks.remove("interleaved_edges").unwrap();
-        checks.remove("interleaved_color").unwrap();
         let original: Vec<StitchDecision> = serde_json::from_value(baseline.clone()).unwrap();
         assert_eq!(trace, original);
-
         baseline[0]["motion_diagnostics"]
             .as_object_mut()
             .unwrap()
-            .remove("fast")
+            .remove("evidence")
             .unwrap();
-        let expected: Vec<StitchDecision> = serde_json::from_value(baseline).unwrap();
-        assert_eq!(trace, expected);
+        assert!(serde_json::from_value::<Vec<StitchDecision>>(baseline).is_err());
     }
 
     fn directory(parent: &Path, name: &str) -> PathBuf {

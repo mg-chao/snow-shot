@@ -1,7 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use rayon::prelude::*;
 
@@ -12,7 +9,7 @@ mod table_tests;
 
 use crate::{
     CandidateDiagnostics, Frame, Geometry, MotionDiagnostics, MotionEstimate,
-    MotionEstimatorOptions, MotionStage, PixelFormat, StitchAxis, StitchError,
+    MotionEstimatorOptions, MotionEvidence, MotionStage, PixelFormat, StitchAxis, StitchError,
     region::{GrayImage, SimilarityMap, TileLayout},
     sampling::SamplingPlan,
 };
@@ -70,7 +67,7 @@ struct EvaluationImages<'a> {
 struct EvaluatedMotion {
     estimate: MotionEstimate,
     scene_cut: bool,
-    margin: f32,
+    retry_at_full_resolution: bool,
 }
 
 impl EvaluatedMotion {
@@ -78,19 +75,8 @@ impl EvaluatedMotion {
         Self {
             estimate: MotionEstimate::indeterminate(confidence, diagnostics),
             scene_cut,
-            margin: 0.0,
+            retry_at_full_resolution: true,
         }
-    }
-
-    fn needs_full_resolution(&self) -> bool {
-        let Some(best) = self.estimate.diagnostics.candidates.first() else {
-            return true;
-        };
-        let precise = best
-            .precise_alignment_error
-            .is_some_and(|error| error < 1.0);
-        self.estimate.offset().is_none()
-            || !(best.overlap_blocks.is_some() || (self.margin > 0.0 && precise))
     }
 }
 
@@ -131,7 +117,7 @@ fn nearest_two(query: &BinaryFeature, train: &[BinaryFeature]) -> Option<[Descri
     (second.train_index != usize::MAX).then_some([first, second])
 }
 
-fn match_descriptors_portable(
+fn match_descriptors(
     queries: &[BinaryFeature],
     train: &[BinaryFeature],
 ) -> Vec<Option<DescriptorMatch>> {
@@ -139,237 +125,6 @@ fn match_descriptors_portable(
         .par_iter()
         .map(|feature| nearest_two(feature, train).and_then(passes_ratio))
         .collect()
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "popcnt")]
-unsafe fn nearest_two_popcnt(
-    query: &BinaryFeature,
-    train: &[BinaryFeature],
-) -> Option<[DescriptorMatch; 2]> {
-    let query_words = query.descriptor.as_ptr().cast::<u64>();
-    let query_words = unsafe {
-        [
-            std::ptr::read_unaligned(query_words),
-            std::ptr::read_unaligned(query_words.add(1)),
-            std::ptr::read_unaligned(query_words.add(2)),
-            std::ptr::read_unaligned(query_words.add(3)),
-        ]
-    };
-    let mut first = DescriptorMatch {
-        train_index: usize::MAX,
-        distance: u32::MAX,
-    };
-    let mut second = first;
-    for (train_index, candidate) in train.iter().enumerate() {
-        let candidate_words = candidate.descriptor.as_ptr().cast::<u64>();
-        let candidate_words = unsafe {
-            [
-                std::ptr::read_unaligned(candidate_words),
-                std::ptr::read_unaligned(candidate_words.add(1)),
-                std::ptr::read_unaligned(candidate_words.add(2)),
-                std::ptr::read_unaligned(candidate_words.add(3)),
-            ]
-        };
-        let distance = query_words
-            .into_iter()
-            .zip(candidate_words)
-            .map(|(query, candidate)| (query ^ candidate).count_ones())
-            .sum();
-        let matched = DescriptorMatch {
-            train_index,
-            distance,
-        };
-        if (distance, train_index) < (first.distance, first.train_index) {
-            second = first;
-            first = matched;
-        } else if (distance, train_index) < (second.distance, second.train_index) {
-            second = matched;
-        }
-    }
-    (second.train_index != usize::MAX).then_some([first, second])
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "popcnt")]
-unsafe fn match_descriptors_popcnt(
-    queries: &[BinaryFeature],
-    train: &[BinaryFeature],
-) -> Vec<Option<DescriptorMatch>> {
-    queries
-        .par_iter()
-        .map(|query| unsafe { nearest_two_popcnt(query, train).and_then(passes_ratio) })
-        .collect()
-}
-
-#[cfg(target_arch = "x86")]
-use std::arch::x86::{
-    __m256i, _mm256_add_epi8, _mm256_and_si256, _mm256_loadu_si256, _mm256_sad_epu8,
-    _mm256_set1_epi8, _mm256_setr_epi8, _mm256_setzero_si256, _mm256_shuffle_epi8,
-    _mm256_srli_epi16, _mm256_storeu_si256, _mm256_xor_si256,
-};
-#[cfg(target_arch = "x86_64")]
-use std::arch::x86_64::{
-    __m256i, _mm256_add_epi8, _mm256_and_si256, _mm256_loadu_si256, _mm256_sad_epu8,
-    _mm256_set1_epi8, _mm256_setr_epi8, _mm256_setzero_si256, _mm256_shuffle_epi8,
-    _mm256_srli_epi16, _mm256_storeu_si256, _mm256_xor_si256,
-};
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "avx2")]
-unsafe fn nearest_two_avx2(
-    query: &BinaryFeature,
-    train: &[BinaryFeature],
-) -> Option<[DescriptorMatch; 2]> {
-    let lookup = _mm256_setr_epi8(
-        0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4, 0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3,
-        3, 4,
-    );
-    let low_nibble = _mm256_set1_epi8(0x0f);
-    let zero = _mm256_setzero_si256();
-    let query = unsafe { _mm256_loadu_si256(query.descriptor.as_ptr().cast::<__m256i>()) };
-    let mut first = DescriptorMatch {
-        train_index: usize::MAX,
-        distance: u32::MAX,
-    };
-    let mut second = first;
-    for (train_index, candidate) in train.iter().enumerate() {
-        let candidate =
-            unsafe { _mm256_loadu_si256(candidate.descriptor.as_ptr().cast::<__m256i>()) };
-        let difference = _mm256_xor_si256(query, candidate);
-        let low = _mm256_and_si256(difference, low_nibble);
-        let high = _mm256_and_si256(_mm256_srli_epi16(difference, 4), low_nibble);
-        let counts = _mm256_add_epi8(
-            _mm256_shuffle_epi8(lookup, low),
-            _mm256_shuffle_epi8(lookup, high),
-        );
-        let sums = _mm256_sad_epu8(counts, zero);
-        let mut lanes = [0_u64; 4];
-        unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast::<__m256i>(), sums) };
-        let distance = lanes.into_iter().sum::<u64>() as u32;
-        let matched = DescriptorMatch {
-            train_index,
-            distance,
-        };
-        if (distance, train_index) < (first.distance, first.train_index) {
-            second = first;
-            first = matched;
-        } else if (distance, train_index) < (second.distance, second.train_index) {
-            second = matched;
-        }
-    }
-    (second.train_index != usize::MAX).then_some([first, second])
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "avx2")]
-unsafe fn match_descriptors_avx2(
-    queries: &[BinaryFeature],
-    train: &[BinaryFeature],
-) -> Vec<Option<DescriptorMatch>> {
-    queries
-        .par_iter()
-        .map(|query| unsafe { nearest_two_avx2(query, train).and_then(passes_ratio) })
-        .collect()
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-unsafe fn nearest_two_neon(
-    query: &BinaryFeature,
-    train: &[BinaryFeature],
-) -> Option<[DescriptorMatch; 2]> {
-    use std::arch::aarch64::*;
-    unsafe {
-        let query_low = vld1q_u8(query.descriptor.as_ptr());
-        let query_high = vld1q_u8(query.descriptor.as_ptr().add(16));
-        let mut first = DescriptorMatch {
-            train_index: usize::MAX,
-            distance: u32::MAX,
-        };
-        let mut second = first;
-        let counts = |candidate: &BinaryFeature| {
-            let low = vcntq_u8(veorq_u8(query_low, vld1q_u8(candidate.descriptor.as_ptr())));
-            let high = vcntq_u8(veorq_u8(
-                query_high,
-                vld1q_u8(candidate.descriptor.as_ptr().add(16)),
-            ));
-            vaddq_u8(low, high)
-        };
-        let retain =
-            |first: &mut DescriptorMatch, second: &mut DescriptorMatch, train_index, distance| {
-                // Candidates arrive in index order. Earlier entries win equal distances.
-                let matched = DescriptorMatch {
-                    train_index,
-                    distance,
-                };
-                if distance < first.distance {
-                    *second = *first;
-                    *first = matched;
-                } else if distance < second.distance {
-                    *second = matched;
-                }
-            };
-        let mut blocks = train.chunks_exact(4);
-        for (index, block) in blocks.by_ref().enumerate() {
-            let a = vpaddq_u8(counts(&block[0]), counts(&block[1]));
-            let b = vpaddq_u8(counts(&block[2]), counts(&block[3]));
-            // Each lane sums all 256 descriptor bits. Widen before the final reductions.
-            let distances = vpaddlq_u16(vpaddlq_u8(vpaddq_u8(a, b)));
-            if vminvq_u32(distances) < second.distance {
-                let mut lanes = [0; 4];
-                vst1q_u32(lanes.as_mut_ptr(), distances);
-                for (lane, distance) in lanes.into_iter().enumerate() {
-                    retain(&mut first, &mut second, index * 4 + lane, distance);
-                }
-            }
-        }
-        let remainder = blocks.remainder();
-        for (lane, candidate) in remainder.iter().enumerate() {
-            retain(
-                &mut first,
-                &mut second,
-                train.len() - remainder.len() + lane,
-                u32::from(vaddlvq_u8(counts(candidate))),
-            );
-        }
-        #[cfg(test)]
-        NEON_MATCHES.fetch_add(train.len(), std::sync::atomic::Ordering::Relaxed);
-        (second.train_index != usize::MAX).then_some([first, second])
-    }
-}
-
-#[cfg(all(test, target_arch = "aarch64"))]
-static NEON_MATCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(target_arch = "aarch64")]
-unsafe fn match_descriptors_neon(
-    queries: &[BinaryFeature],
-    train: &[BinaryFeature],
-) -> Vec<Option<DescriptorMatch>> {
-    queries
-        .par_iter()
-        .map(|query| unsafe { nearest_two_neon(query, train).and_then(passes_ratio) })
-        .collect()
-}
-
-fn match_descriptors(
-    queries: &[BinaryFeature],
-    train: &[BinaryFeature],
-) -> Vec<Option<DescriptorMatch>> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        return unsafe { match_descriptors_avx2(queries, train) };
-    }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if std::arch::is_x86_feature_detected!("popcnt") {
-        return unsafe { match_descriptors_popcnt(queries, train) };
-    }
-    #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("neon") {
-        return unsafe { match_descriptors_neon(queries, train) };
-    }
-    match_descriptors_portable(queries, train)
 }
 
 fn beats_lowe_ratio(distance: u32, alternative: u32) -> bool {
@@ -412,6 +167,7 @@ fn match_with_exact_lookup(
     incoming: &[BinaryFeature],
     axis: StitchAxis,
 ) -> Vec<Option<DescriptorMatch>> {
+    // Building both indexes costs more than a direct scan for small sets.
     if incoming.len() < 32 || reference.len() < 32 {
         return match_descriptors(reference, incoming);
     }
@@ -482,7 +238,7 @@ fn match_with_exact_lookup(
         .collect()
 }
 
-fn mutual_observations_rust(
+fn mutual_observations(
     reference: &[BinaryFeature],
     incoming: &[BinaryFeature],
     layout: TileLayout,
@@ -534,7 +290,7 @@ fn mutual_observations_rust(
         .collect()
 }
 
-fn detect_balanced_rust(
+fn detect_balanced(
     frame: &Frame,
     layout: TileLayout,
     max_features: usize,
@@ -598,49 +354,6 @@ fn detect_balanced_rust(
             }
         })
         .collect()
-}
-
-// The estimator hands this its frames, tiling, and feature-extraction tuning;
-// grouping them into a struct would churn every call site for no clarity.
-#[allow(clippy::too_many_arguments)]
-fn pure_rust_feature_evidence(
-    reference: &Frame,
-    incoming: &Frame,
-    layout: TileLayout,
-    max_features: usize,
-    axis: StitchAxis,
-    parallel_work: bool,
-    pyramid_plan: &crate::orb::PyramidPlan,
-    sampling: Option<&SamplingPlan>,
-    cached_reference: &mut Option<Vec<BinaryFeature>>,
-) -> (FeatureEvidence, Vec<BinaryFeature>) {
-    let feature_perf = crate::perf::Scope::new(crate::perf::Stage::FeatureExtraction);
-    let detect = |frame| detect_balanced_rust(frame, layout, max_features, pyramid_plan, sampling);
-    let incoming_features = if cached_reference.is_some() {
-        detect(incoming)
-    } else {
-        let (reference_features, incoming_features) = if parallel_work {
-            rayon::join(|| detect(reference), || detect(incoming))
-        } else {
-            (detect(reference), detect(incoming))
-        };
-        *cached_reference = Some(reference_features);
-        incoming_features
-    };
-    let reference_features = cached_reference
-        .as_ref()
-        .expect("prepared reference features");
-    feature_perf.finish();
-    let _perf = crate::perf::Scope::new(crate::perf::Stage::DescriptorMatching);
-    let observations =
-        mutual_observations_rust(reference_features, &incoming_features, layout, axis);
-
-    let evidence = FeatureEvidence {
-        reference_features: reference_features.len() as u32,
-        incoming_features: incoming_features.len() as u32,
-        observations,
-    };
-    (evidence, incoming_features)
 }
 
 fn candidate_offsets(
@@ -822,7 +535,6 @@ fn score_candidate(
         spatial_coverage,
         alignment_error,
         precise_alignment_error: None,
-        overlap_blocks: None,
         residual_gain,
         score,
     }
@@ -1013,26 +725,25 @@ pub(crate) fn validate_estimator_options(
     Ok(())
 }
 
-/// Prepared data belonging to one stitch accumulator. A duplicate leaves it intact;
-/// every estimated frame replaces `previous_raw`, and accepted motion invalidates
-/// the reference before its pixels or canvas-window position can change.
-/// Only selected descriptors and grayscale planes downsampled 4x on each axis
-/// are retained, not ORB pyramids. Equal references share their grayscale planes.
+/// Retain only downsampled grayscale planes and selected descriptors between frames.
+#[derive(Default)]
+struct PreparedFrame {
+    gray: Option<GrayImage>,
+    features: Option<Vec<BinaryFeature>>,
+    full_features: Option<Vec<BinaryFeature>>,
+}
+
+/// A duplicate preserves both entries. Other inputs replace the previous raw
+/// frame, but only accepted motion invalidates the committed reference.
 #[derive(Default)]
 pub(crate) struct EstimationCache {
-    previous_raw: Option<Arc<GrayImage>>,
-    previous_features: Option<Vec<BinaryFeature>>,
-    previous_full_features: Option<Vec<BinaryFeature>>,
-    reference_gray: Option<Arc<GrayImage>>,
-    reference_features: Option<Vec<BinaryFeature>>,
-    full_reference_features: Option<Vec<BinaryFeature>>,
+    previous: PreparedFrame,
+    reference: PreparedFrame,
 }
 
 impl EstimationCache {
     pub(crate) fn invalidate_reference(&mut self) {
-        self.reference_gray = None;
-        self.reference_features = None;
-        self.full_reference_features = None;
+        self.reference = PreparedFrame::default();
     }
 }
 
@@ -1141,9 +852,7 @@ impl VerticalMotionEstimator {
     ) -> Result<MotionEstimate, StitchError> {
         // Taking this before early returns also invalidates it when the incoming
         // frame takes the identical-interior path without preparing grayscale.
-        let previous_gray = cache.previous_raw.take();
-        let previous_features = cache.previous_features.take();
-        let previous_full_features = cache.previous_full_features.take();
+        let previous = std::mem::take(&mut cache.previous);
         for (name, frame) in [
             ("motion reference", motion_reference),
             ("previous raw frame", previous_raw),
@@ -1193,36 +902,36 @@ impl VerticalMotionEstimator {
             // identical overlaps.
             if let Some(offsets) = search.ambiguity() {
                 let mut diagnostics = MotionDiagnostics::at(MotionStage::LowConfidence);
-                diagnostics.ambiguous_offsets = offsets.to_vec();
+                diagnostics.evidence = MotionEvidence::Ambiguous(offsets.to_vec());
                 diagnostics.fast.exact = crate::FastCheck::Ambiguous;
                 return Ok(self.rejected_estimate(false, 0.0, diagnostics));
             }
-            if let Some(mut estimate) = search.fast_match(&mut checks) {
-                estimate.diagnostics.fast = checks;
+            if let Some(verified) = search.fast_match(&mut checks) {
+                let mut diagnostics = MotionDiagnostics::at(MotionStage::FastMatch);
+                diagnostics.fast = checks;
                 self.scene_cut_streak = 0;
-                return Ok(estimate);
+                return Ok(verified.estimate(diagnostics));
             }
         }
 
-        // Composition may reconstruct precisely the last input. In that case
-        // its prepared data is also valid for the new reference. Verify all RGB
-        // pixels: fixed UI, animation, and repainted bands can break this equality.
-        if cache.reference_gray.is_none()
-            && let Some(gray) = &previous_gray
-            && motion_reference.visible_pixels_equal(previous_raw)
-        {
-            cache.reference_gray = Some(Arc::clone(gray));
-            cache.reference_features = previous_features;
-            cache.full_reference_features = previous_full_features;
+        // A seed or a fully matching repaint can reuse the capture buffer even
+        // on a cold start. Compare distinct buffers only to recover cached data.
+        let same_reference = std::ptr::eq(motion_reference.pixels(), previous_raw.pixels())
+            || (cache.reference.gray.is_none()
+                && previous.gray.is_some()
+                && motion_reference.visible_pixels_equal(previous_raw));
+        if same_reference && cache.reference.gray.is_none() {
+            cache.reference.features = previous.features;
+            cache.reference.full_features = previous.full_features;
         }
 
         let prepare_maps = || -> Result<_, StitchError> {
             let (previous_gray, incoming_gray) = {
                 let _perf = crate::perf::Scope::new(crate::perf::Stage::Grayscale);
                 (
-                    match previous_gray {
+                    match previous.gray {
                         Some(gray) => gray,
-                        None => Arc::new(GrayImage::from_frame(previous_raw)?),
+                        None => GrayImage::from_frame(previous_raw)?,
                     },
                     GrayImage::from_frame(incoming)?,
                 )
@@ -1231,47 +940,34 @@ impl VerticalMotionEstimator {
                 let _perf = crate::perf::Scope::new(crate::perf::Stage::SimilarityMaps);
                 SimilarityMap::between(&previous_gray, &incoming_gray, self.layout, self.axis, 0)
             };
-            // Release the previous raw planes once the direct map is complete.
-            let same_reference = cache
-                .reference_gray
-                .as_ref()
-                .is_some_and(|gray| Arc::ptr_eq(gray, &previous_gray));
+            // The incoming planes become the next previous frame. We can move
+            // the old planes into the reference slot and reuse the direct map.
+            if same_reference {
+                cache.reference.gray = Some(previous_gray);
+                return Ok((incoming_gray, direct, None));
+            }
             drop(previous_gray);
-            if cache.reference_gray.is_none() {
+            if cache.reference.gray.is_none() {
                 let _perf = crate::perf::Scope::new(crate::perf::Stage::Grayscale);
-                cache.reference_gray = Some(Arc::new(GrayImage::from_frame(motion_reference)?));
+                cache.reference.gray = Some(GrayImage::from_frame(motion_reference)?);
             }
             let reference_gray = cache
-                .reference_gray
+                .reference
+                .gray
                 .as_ref()
                 .expect("prepared reference grayscale");
-            // Both maps compare with the same incoming planes at offset zero.
-            let separate_zero = if same_reference {
-                None
-            } else {
-                let _perf = crate::perf::Scope::new(crate::perf::Stage::SimilarityMaps);
-                Some(SimilarityMap::between(
-                    reference_gray,
-                    &incoming_gray,
-                    self.layout,
-                    self.axis,
-                    0,
-                ))
-            };
-            Ok((incoming_gray, direct, separate_zero))
+            let _perf = crate::perf::Scope::new(crate::perf::Stage::SimilarityMaps);
+            let zero =
+                SimilarityMap::between(reference_gray, &incoming_gray, self.layout, self.axis, 0);
+            Ok((incoming_gray, direct, Some(zero)))
         };
-        let max_features = self.options.max_features as usize;
         let mut detect = || {
-            pure_rust_feature_evidence(
+            self.feature_evidence(
                 motion_reference,
                 incoming,
-                self.layout,
-                max_features,
-                self.axis,
-                self.parallel_work,
                 &self.pyramid_plan,
                 Some(&self.sampling),
-                &mut cache.reference_features,
+                &mut cache.reference.features,
             )
         };
         // Complete any sampling the fast checks did not need, alongside the
@@ -1292,10 +988,11 @@ impl VerticalMotionEstimator {
         let (incoming_gray, direct, separate_zero) = maps?;
         let zero_alignment = separate_zero.as_ref().unwrap_or(&direct);
         let reference_gray = cache
-            .reference_gray
+            .reference
+            .gray
             .as_ref()
             .expect("prepared reference grayscale");
-        cache.previous_features = Some(incoming_features);
+        cache.previous.features = Some(incoming_features);
         let images = EvaluationImages {
             reference: motion_reference,
             incoming,
@@ -1305,30 +1002,75 @@ impl VerticalMotionEstimator {
             zero_alignment,
         };
         let mut evaluated = self.evaluate(&images, evidence, maximum_shift, search.as_mut());
-        if self.sampling.reduced() && evaluated.needs_full_resolution() {
+        if self.sampling.reduced() && evaluated.retry_at_full_resolution {
             let pyramid = self.full_pyramid_plan.get_or_init(|| {
                 crate::orb::PyramidPlan::new(
                     self.geometry.width as usize,
                     self.geometry.height as usize,
                 )
             });
-            let (evidence, incoming_features) = pure_rust_feature_evidence(
+            let (evidence, incoming_features) = self.feature_evidence(
                 motion_reference,
                 incoming,
-                self.layout,
-                max_features,
-                self.axis,
-                self.parallel_work,
                 pyramid,
                 None,
-                &mut cache.full_reference_features,
+                &mut cache.reference.full_features,
             );
-            cache.previous_full_features = Some(incoming_features);
+            cache.previous.full_features = Some(incoming_features);
             evaluated = self.evaluate(&images, evidence, maximum_shift, search.as_mut());
         }
-        cache.previous_raw = Some(Arc::new(incoming_gray));
+        cache.previous.gray = Some(incoming_gray);
         evaluated.estimate.diagnostics.fast = checks;
         Ok(self.commit_evaluation(evaluated))
+    }
+
+    fn feature_evidence(
+        &self,
+        reference: &Frame,
+        incoming: &Frame,
+        pyramid_plan: &crate::orb::PyramidPlan,
+        sampling: Option<&SamplingPlan>,
+        cached_reference: &mut Option<Vec<BinaryFeature>>,
+    ) -> (FeatureEvidence, Vec<BinaryFeature>) {
+        let feature_perf = crate::perf::Scope::new(crate::perf::Stage::FeatureExtraction);
+        let detect = |frame| {
+            detect_balanced(
+                frame,
+                self.layout,
+                self.options.max_features as usize,
+                pyramid_plan,
+                sampling,
+            )
+        };
+        let incoming_features = if cached_reference.is_some() {
+            detect(incoming)
+        } else {
+            let (reference_features, incoming_features) = if self.parallel_work {
+                rayon::join(|| detect(reference), || detect(incoming))
+            } else {
+                (detect(reference), detect(incoming))
+            };
+            *cached_reference = Some(reference_features);
+            incoming_features
+        };
+        let reference_features = cached_reference
+            .as_ref()
+            .expect("prepared reference features");
+        feature_perf.finish();
+        let _perf = crate::perf::Scope::new(crate::perf::Stage::DescriptorMatching);
+        let observations = mutual_observations(
+            reference_features,
+            &incoming_features,
+            self.layout,
+            self.axis,
+        );
+
+        let evidence = FeatureEvidence {
+            reference_features: reference_features.len() as u32,
+            incoming_features: incoming_features.len() as u32,
+            observations,
+        };
+        (evidence, incoming_features)
     }
 
     fn commit_evaluation(&mut self, evaluated: EvaluatedMotion) -> MotionEstimate {
@@ -1361,7 +1103,7 @@ impl VerticalMotionEstimator {
             zero_alignment,
         } = *images;
         let direct_similarity = direct.mean();
-        let mut diagnostics = MotionDiagnostics::at(MotionStage::EmptyDescriptors);
+        let mut diagnostics = MotionDiagnostics::at(MotionStage::NoFeatureMatches);
         diagnostics.reference_keypoints = evidence.reference_features;
         diagnostics.incoming_keypoints = evidence.incoming_features;
         diagnostics.direct_similarity = direct_similarity;
@@ -1372,14 +1114,28 @@ impl VerticalMotionEstimator {
         let registration = search.map_or(Registration::Unavailable, |search| {
             search.register(&candidates)
         });
-        if let Registration::Ambiguous(aliases) = registration {
-            diagnostics.stage = MotionStage::LowConfidence;
-            diagnostics.ambiguous_offsets = aliases;
-            return EvaluatedMotion::rejected(false, 0.0, diagnostics);
+        // ORB proposals participate in the election even when pixels decide it.
+        // Only an unavailable registration needs the feature scoring maps.
+        match registration {
+            Registration::Verified(verified) => {
+                diagnostics.stage = MotionStage::Registered;
+                return EvaluatedMotion {
+                    estimate: verified.estimate(diagnostics),
+                    scene_cut: false,
+                    retry_at_full_resolution: false,
+                };
+            }
+            Registration::Ambiguous(offsets) => {
+                diagnostics.stage = MotionStage::LowConfidence;
+                diagnostics.evidence = MotionEvidence::Ambiguous(offsets);
+                return EvaluatedMotion::rejected(false, 0.0, diagnostics);
+            }
+            Registration::Unavailable if observations.is_empty() => {
+                return EvaluatedMotion::rejected(direct_similarity < 0.6, 0.0, diagnostics);
+            }
+            Registration::Unavailable => {}
         }
-        if observations.is_empty() && matches!(registration, Registration::Unavailable) {
-            return EvaluatedMotion::rejected(direct_similarity < 0.6, 0.0, diagnostics);
-        }
+
         let score = |offset| {
             let compensated = if offset == 0 {
                 None
@@ -1406,7 +1162,7 @@ impl VerticalMotionEstimator {
         } else {
             candidates.into_iter().map(score).collect()
         };
-        scored.sort_by(|left, right| {
+        scored.sort_unstable_by(|left, right| {
             right
                 .score
                 .total_cmp(&left.score)
@@ -1415,30 +1171,6 @@ impl VerticalMotionEstimator {
         });
 
         scoring_perf.finish();
-        if let Registration::Verified {
-            offset,
-            confidence,
-            error,
-            blocks,
-        } = registration
-        {
-            let index = scored.iter().position(|c| c.offset == offset);
-            let mut verified = index.map_or_else(|| score(offset), |i| scored[i].clone());
-            if let Some(i) = index {
-                scored.remove(i);
-            }
-            verified.overlap_blocks = Some(blocks);
-            verified.precise_alignment_error = Some(error);
-            scored.insert(0, verified);
-            diagnostics.stage = MotionStage::Selected;
-            diagnostics.selected_offset = Some(offset);
-            diagnostics.candidates = scored;
-            return EvaluatedMotion {
-                estimate: MotionEstimate::motion(offset, confidence, diagnostics),
-                scene_cut: false,
-                margin: confidence,
-            };
-        }
         let strongest_mode = scored[0].offset;
         if strongest_mode != 0 {
             let _perf = crate::perf::Scope::new(crate::perf::Stage::Refinement);
@@ -1450,62 +1182,74 @@ impl VerticalMotionEstimator {
                 maximum_shift,
                 &observations,
             );
-            let mut candidate = scored
-                .iter()
-                .position(|c| c.offset == refined_offset)
-                .map_or_else(|| score(refined_offset), |i| scored.remove(i));
-            candidate.precise_alignment_error = Some(precise_error);
-            scored.insert(0, candidate);
+            if let Some(i) = scored.iter().position(|c| c.offset == refined_offset) {
+                scored[..=i].rotate_right(1);
+            } else {
+                scored.insert(0, score(refined_offset));
+            }
+            scored[0].precise_alignment_error = Some(precise_error);
         }
 
-        let best_score = scored[0].score;
-        let second_score = scored
-            .iter()
-            .skip(1)
-            .find(|candidate| (candidate.offset - scored[0].offset).abs() > INLIER_TOLERANCE)
-            .map(|candidate| candidate.score)
-            .unwrap_or(0.0);
-        let margin = if best_score > f32::EPSILON {
-            ((best_score - second_score) / best_score).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let best = &scored[0];
-        let confidence = (0.40 * best.weighted_inlier_share
-            + 0.25 * best.spatial_coverage
-            + 0.20 * best.residual_gain
-            + 0.15 * margin)
-            .clamp(0.0, 1.0);
-        diagnostics.selected_offset = Some(best.offset);
-        diagnostics.candidates = scored.clone();
-
-        if best.offset == 0 {
-            diagnostics.stage = MotionStage::SelectedNoMotion;
-            return EvaluatedMotion {
-                estimate: MotionEstimate::no_motion(confidence, diagnostics),
-                scene_cut: false,
-                margin,
-            };
-        }
-
-        let accepted = has_motion_support(best) && confidence >= self.options.min_confidence;
-        if accepted {
-            let selected_offset = best.offset;
-            diagnostics.stage = MotionStage::Selected;
-            return EvaluatedMotion {
-                estimate: MotionEstimate::motion(selected_offset, confidence, diagnostics),
-                scene_cut: false,
-                margin,
-            };
-        }
-
-        let scene_cut = direct_similarity < 0.5
-            && scored
-                .iter()
-                .all(|candidate| candidate.alignment_error > 0.6);
-        diagnostics.stage = MotionStage::LowConfidence;
-        EvaluatedMotion::rejected(scene_cut, confidence, diagnostics)
+        select_feature_motion(scored, diagnostics, self.options.min_confidence)
     }
+}
+
+fn select_feature_motion(
+    scored: Vec<CandidateDiagnostics>,
+    mut diagnostics: MotionDiagnostics,
+    min_confidence: f32,
+) -> EvaluatedMotion {
+    let best = &scored[0];
+    let best_score = best.score;
+    let second_score = scored
+        .iter()
+        .skip(1)
+        .find(|candidate| (candidate.offset - best.offset).abs() > INLIER_TOLERANCE)
+        .map(|candidate| candidate.score)
+        .unwrap_or(0.0);
+    let margin = if best_score > f32::EPSILON {
+        ((best_score - second_score) / best_score).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let confidence = (0.40 * best.weighted_inlier_share
+        + 0.25 * best.spatial_coverage
+        + 0.20 * best.residual_gain
+        + 0.15 * margin)
+        .clamp(0.0, 1.0);
+    let offset = best.offset;
+    let accepted = has_motion_support(best) && confidence >= min_confidence;
+    let precise = best
+        .precise_alignment_error
+        .is_some_and(|error| error < 1.0);
+    let scene_cut = offset != 0
+        && !accepted
+        && diagnostics.direct_similarity < 0.5
+        && scored
+            .iter()
+            .all(|candidate| candidate.alignment_error > 0.6);
+    diagnostics.evidence = MotionEvidence::Features(scored);
+
+    if offset == 0 {
+        diagnostics.stage = MotionStage::SelectedNoMotion;
+        return EvaluatedMotion {
+            estimate: MotionEstimate::no_motion(confidence, diagnostics),
+            scene_cut: false,
+            retry_at_full_resolution: true,
+        };
+    }
+
+    if accepted {
+        diagnostics.stage = MotionStage::Selected;
+        return EvaluatedMotion {
+            estimate: MotionEstimate::motion(offset, confidence, diagnostics),
+            scene_cut: false,
+            retry_at_full_resolution: !(margin > 0.0 && precise),
+        };
+    }
+
+    diagnostics.stage = MotionStage::LowConfidence;
+    EvaluatedMotion::rejected(scene_cut, confidence, diagnostics)
 }
 
 #[cfg(test)]
@@ -1711,10 +1455,12 @@ mod tests {
                 .estimate(&reference, &reference, &incoming)
                 .unwrap();
             assert_eq!(actual.offset(), Some(-17), "{axis:?}: {actual:#?}");
-            assert_eq!(
-                actual.diagnostics.candidates[0].precise_alignment_error,
-                Some(0.0)
-            );
+            let error = match actual.diagnostics.evidence {
+                MotionEvidence::Verified(overlap) => overlap.alignment_error,
+                MotionEvidence::Features(scored) => scored[0].precise_alignment_error.unwrap(),
+                other => panic!("missing precision evidence: {other:?}"),
+            };
+            assert_eq!(error, 0.0);
             // The textured strip used to be excluded by the tile's high direct
             // similarity, forcing an unnecessary full-resolution retry.
             assert!(estimator.full_pyramid_plan.get().is_none());
@@ -1797,40 +1543,38 @@ mod tests {
 
     #[test]
     fn retry_requires_accepted_motion_with_positive_margin() {
-        let mut evaluated = EvaluatedMotion {
-            estimate: MotionEstimate::motion(
-                -17,
-                1.0,
-                MotionDiagnostics::at(MotionStage::Selected),
-            ),
-            scene_cut: false,
-            margin: 0.0,
+        let feature = |offset, score, error| CandidateDiagnostics {
+            offset,
+            raw_inliers: 20,
+            inlier_tiles: 8,
+            weighted_support: 8.0,
+            weighted_inlier_share: 1.0,
+            spatial_coverage: 1.0,
+            alignment_error: 0.0,
+            precise_alignment_error: error,
+            residual_gain: 1.0,
+            score,
         };
-        assert!(evaluated.needs_full_resolution());
-        evaluated.margin = 0.1;
-        assert!(evaluated.needs_full_resolution());
-        evaluated
-            .estimate
-            .diagnostics
-            .candidates
-            .push(CandidateDiagnostics {
-                offset: -17,
-                raw_inliers: 20,
-                inlier_tiles: 8,
-                weighted_support: 8.0,
-                weighted_inlier_share: 1.0,
-                spatial_coverage: 1.0,
-                alignment_error: 0.0,
-                precise_alignment_error: Some(1.0),
-                overlap_blocks: None,
-                residual_gain: 1.0,
-                score: 1.0,
-            });
-        assert!(evaluated.needs_full_resolution());
-        evaluated.estimate.diagnostics.candidates[0].precise_alignment_error = Some(0.0);
-        assert!(!evaluated.needs_full_resolution());
-        evaluated.estimate.outcome = crate::MotionOutcome::Indeterminate;
-        assert!(evaluated.needs_full_resolution());
+        let retry = |offset, second, error, threshold| {
+            let scored = vec![feature(offset, 1.0, error), feature(20, second, None)];
+            let result = select_feature_motion(
+                scored,
+                MotionDiagnostics::at(MotionStage::NoFeatureMatches),
+                threshold,
+            );
+            let MotionEvidence::Features(candidates) = &result.estimate.diagnostics.evidence else {
+                panic!("missing feature scores");
+            };
+            assert_eq!(candidates[0].offset, offset);
+            assert_eq!(candidates[1].score, second);
+            result.retry_at_full_resolution
+        };
+        assert!(retry(-17, 1.0, Some(0.0), 0.65));
+        assert!(retry(-17, 0.9, None, 0.65));
+        assert!(retry(-17, 0.9, Some(1.0), 0.65));
+        assert!(!retry(-17, 0.9, Some(0.0), 0.65));
+        assert!(retry(-17, 0.9, Some(0.0), 1.0));
+        assert!(retry(0, 0.9, Some(0.0), 0.65));
     }
 
     #[cfg(feature = "perf-instrumentation")]
@@ -2014,16 +1758,16 @@ mod tests {
             reference[0] = feature(20.0, 52.0, 0);
             incoming[0] = feature(24.0, 40.0, 0b111);
             incoming[1] = feature(25.0, 40.0, 0b1011);
-            assert!(mutual_observations_rust(&reference, &incoming, layout, axis).is_empty());
+            assert!(mutual_observations(&reference, &incoming, layout, axis).is_empty());
 
             incoming[1].descriptor[0] = 0b1111;
-            let matches = mutual_observations_rust(&reference, &incoming, layout, axis);
+            let matches = mutual_observations(&reference, &incoming, layout, axis);
             assert_eq!(matches.len(), 1);
             assert_eq!(matches[0].distance, 3.0);
 
             incoming[0].descriptor[0] = 0;
             reference[1] = feature(72.0, 61.0, 0);
-            assert!(mutual_observations_rust(&reference, &incoming, layout, axis).is_empty());
+            assert!(mutual_observations(&reference, &incoming, layout, axis).is_empty());
         }
     }
 
@@ -2045,7 +1789,7 @@ mod tests {
         queries[57] = feature(200);
         assert_eq!(
             match_with_exact_lookup(&queries, &train, StitchAxis::Horizontal),
-            match_descriptors_portable(&queries, &train)
+            match_descriptors(&queries, &train)
         );
     }
 
@@ -2072,10 +1816,10 @@ mod tests {
         reference[5].descriptor = reference[6].descriptor;
         let layout = TileLayout::new(256, 180, 32);
         for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
-            for count in [0, 1, 2, reference.len()] {
+            for count in [0, 1, 2, 31, reference.len()] {
                 let reference = &reference[..count];
-                let reverse = match_descriptors_portable(&incoming, reference);
-                let expected = match_descriptors_portable(reference, &incoming)
+                let reverse = match_descriptors(&incoming, reference);
+                let expected = match_descriptors(reference, &incoming)
                     .into_iter()
                     .enumerate()
                     .filter_map(|(i, m)| {
@@ -2089,7 +1833,7 @@ mod tests {
                             .then_some((a.x, b.x, m.distance))
                     })
                     .collect::<Vec<_>>();
-                let actual = mutual_observations_rust(reference, &incoming, layout, axis);
+                let actual = mutual_observations(reference, &incoming, layout, axis);
                 assert_eq!(
                     actual
                         .into_iter()
@@ -2128,7 +1872,7 @@ mod tests {
             assert_eq!(forward[1023].map(|matched| matched.distance), expected);
 
             let observations =
-                mutual_observations_rust(&reference, &incoming, layout, StitchAxis::Vertical);
+                mutual_observations(&reference, &incoming, layout, StitchAxis::Vertical);
             assert_eq!(observations.len(), count);
             assert_eq!(
                 observations
@@ -2163,134 +1907,34 @@ mod tests {
         // The first reference is 20 bits from zero. The other reference is 24
         // bits away, close enough to reject the first under the reverse ratio.
         let layout = TileLayout::new(96, 96, 16);
-        let observations =
-            mutual_observations_rust(&reference, &incoming, layout, StitchAxis::Vertical);
+        let observations = mutual_observations(&reference, &incoming, layout, StitchAxis::Vertical);
         assert_eq!(observations.len(), 1);
         assert_eq!(observations[0].reference_y, other.y);
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[test]
-    fn popcnt_matcher_matches_portable_results() {
-        if !std::arch::is_x86_feature_detected!("popcnt") {
-            return;
-        }
-        let feature = |seed: u8| BinaryFeature {
-            x: 0.0,
-            y: 0.0,
-            descriptor: std::array::from_fn(|index| {
-                seed.wrapping_mul(37)
-                    .wrapping_add((index as u8).wrapping_mul(13))
-            }),
-        };
-        let queries = [feature(1), feature(7), feature(19)];
-        let train = [feature(2), feature(6), feature(8), feature(18), feature(20)];
-        let portable = match_descriptors_portable(&queries, &train);
-        let accelerated = unsafe { match_descriptors_popcnt(&queries, &train) };
-        assert_eq!(accelerated, portable);
-    }
-
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    #[test]
-    fn avx2_matcher_matches_portable_results() {
-        if !std::arch::is_x86_feature_detected!("avx2") {
-            return;
-        }
-        let feature = |seed: u8| BinaryFeature {
-            x: 0.0,
-            y: 0.0,
-            descriptor: std::array::from_fn(|index| {
-                seed.wrapping_mul(37)
-                    .wrapping_add((index as u8).wrapping_mul(13))
-            }),
-        };
-        let queries = [feature(1), feature(7), feature(19)];
-        let train = [feature(2), feature(6), feature(8), feature(18), feature(20)];
-        let portable = match_descriptors_portable(&queries, &train);
-        let accelerated = unsafe { match_descriptors_avx2(&queries, &train) };
-        assert_eq!(accelerated, portable);
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    #[test]
-    fn neon_matcher_executes_and_preserves_nearest_ties_and_ratio_rejection() {
-        assert!(std::arch::is_aarch64_feature_detected!("neon"));
-        let before = NEON_MATCHES.load(std::sync::atomic::Ordering::Relaxed);
-        let feature = |seed: u8| BinaryFeature {
-            x: 0.0,
-            y: 0.0,
-            descriptor: std::array::from_fn(|i| {
-                seed.wrapping_mul(73)
-                    .wrapping_add((i as u8).wrapping_mul(7))
-            }),
-        };
-        let queries = [feature(0), feature(1), feature(127), feature(255)];
-        let mut train = vec![feature(0), feature(0), feature(1), feature(2), feature(255)];
-        train.push(BinaryFeature {
-            descriptor: [255; 32],
-            ..feature(0)
-        });
-        for len in 0..=train.len() {
-            for query in &queries {
-                assert_eq!(
-                    unsafe { nearest_two_neon(query, &train[..len]) },
-                    nearest_two(query, &train[..len])
-                );
-            }
-            assert_eq!(
-                unsafe { match_descriptors_neon(&queries, &train[..len]) },
-                match_descriptors_portable(&queries, &train[..len])
-            );
-            assert_eq!(
-                match_descriptors(&queries, &train[..len]),
-                match_descriptors_portable(&queries, &train[..len])
-            );
-        }
+    fn small_sets_reject_tied_neighbors_and_preserve_full_hamming_distance() {
         let zero = BinaryFeature {
+            x: 0.0,
+            y: 0.0,
             descriptor: [0; 32],
-            ..feature(0)
         };
         let full = BinaryFeature {
             descriptor: [255; 32],
-            ..feature(0)
+            ..zero
         };
-        assert_eq!(
-            unsafe { nearest_two_neon(&zero, &[full, zero]) }.unwrap()[1].distance,
-            256
-        );
-        // Exercise the widening reduction at distance 256 and equal best matches
-        // on opposite sides of a four-descriptor block boundary.
-        for candidates in [[full; 8], [full, full, full, zero, zero, full, full, full]] {
-            assert_eq!(
-                unsafe { nearest_two_neon(&zero, &candidates) },
-                nearest_two(&zero, &candidates)
-            );
+        assert_eq!(nearest_two(&zero, &[full, zero]).unwrap()[1].distance, 256);
+        for n in [2, 31, 32, 2500] {
+            let mut train = vec![full; n];
+            train[n - 1] = zero;
+            for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+                let best = match_with_exact_lookup(&[zero], &train, axis);
+                assert_eq!(best[0].unwrap().train_index, n - 1);
+                let mut tied = train.clone();
+                tied[0] = zero;
+                assert_eq!(match_with_exact_lookup(&[zero], &tied, axis), [None]);
+            }
         }
-        assert!(NEON_MATCHES.load(std::sync::atomic::Ordering::Relaxed) > before);
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    #[test]
-    #[ignore = "paired Release-only ARM64 kernel measurement"]
-    fn neon_release_benchmark_matching() {
-        use std::hint::black_box;
-        let feature = |seed: u32| BinaryFeature {
-            x: 0.0,
-            y: 0.0,
-            descriptor: std::array::from_fn(|i| {
-                seed.wrapping_mul(0x9e3779b9)
-                    .wrapping_add(i as u32 * 0x10203)
-                    .rotate_left(i as u32) as u8
-            }),
-        };
-        let queries: Vec<_> = (0..128).map(feature).collect();
-        let train: Vec<_> = (0..512).map(feature).collect();
-        crate::neon_benchmark::paired(
-            "stitch_descriptor_matching",
-            8,
-            || match_descriptors_portable(black_box(&queries), black_box(&train)),
-            || unsafe { match_descriptors_neon(black_box(&queries), black_box(&train)) },
-        );
     }
 
     fn scrolling_fixture(scroll: u32, animation: u8) -> Frame {
@@ -2368,14 +2012,12 @@ mod tests {
             "{estimate:#?}"
         );
         assert!(estimate.confidence >= MotionEstimatorOptions::default().min_confidence);
-        assert!(
-            estimate
-                .diagnostics
-                .candidates
-                .iter()
-                .find(|candidate| candidate.offset == -24)
-                .is_some_and(|candidate| candidate.inlier_tiles >= MIN_INLIER_TILES)
-        );
+        let tiles = match estimate.diagnostics.evidence {
+            MotionEvidence::Verified(overlap) => overlap.blocks,
+            MotionEvidence::Features(scored) => scored[0].inlier_tiles,
+            other => panic!("missing motion support: {other:?}"),
+        };
+        assert!(tiles >= MIN_INLIER_TILES);
     }
 
     #[test]

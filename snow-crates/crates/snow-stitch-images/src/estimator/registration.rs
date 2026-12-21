@@ -9,6 +9,7 @@ pub(super) use search::RegistrationSearch;
 use super::{
     Frame, INLIER_TOLERANCE, MAX_CANDIDATES, MIN_INLIER_TILES, MIN_RESIDUAL_GAIN, StitchAxis,
 };
+use crate::{MotionDiagnostics, MotionEstimate, MotionEvidence, VerifiedOverlap};
 use rayon::prelude::*;
 
 // Sampling budgets apply to both axes and are independent of the screenshot layout.
@@ -24,12 +25,39 @@ type Color = [u8; 3];
 pub(super) enum Registration {
     Unavailable,
     Ambiguous(Vec<i32>),
-    Verified {
-        offset: i32,
-        error: f32,
-        confidence: f32,
-        blocks: u32,
-    },
+    Verified(VerifiedMatch),
+}
+
+impl VerifiedOverlap {
+    pub fn spatial_coverage(&self) -> f32 {
+        self.blocks as f32 / (LANES * LANES) as f32
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct VerifiedMatch {
+    pub(super) overlap: VerifiedOverlap,
+    confidence: f32,
+}
+
+impl VerifiedMatch {
+    fn new(offset: i32, fit: &Fit, confidence: f32) -> Self {
+        let residual_gain = 1.0 - fit.overlap.loss;
+        Self {
+            overlap: VerifiedOverlap {
+                offset,
+                blocks: fit.blocks,
+                alignment_error: fit.error,
+                residual_gain,
+            },
+            confidence: confidence.min(residual_gain),
+        }
+    }
+
+    pub(super) fn estimate(self, mut diagnostics: MotionDiagnostics) -> MotionEstimate {
+        diagnostics.evidence = MotionEvidence::Verified(self.overlap);
+        MotionEstimate::motion(self.overlap.offset, self.confidence, diagnostics)
+    }
 }
 
 // Store both orientations in scroll order. Alpha does not contribute to registration.
@@ -141,24 +169,31 @@ impl<'a> View<'a> {
     }
 }
 
-// Small axial-gradient patches propose integer shifts even on images without corners.
-// Equal matches each contribute a fraction of a vote; a repeating texture can propose
-// several shifts but cannot settle which one to use.
-fn patch_signature(view: &View, y: usize, columns: std::ops::Range<usize>) -> u64 {
+// A two-line difference cancels alternating shading as well as constant exposure.
+// Keep each signed channel in its own field. Sign-extending into the whole hash
+// can give opposite changes in two channels identical votes.
+fn row_gradient(view: &View, y: usize, columns: std::ops::Range<usize>) -> u64 {
+    let base = view.row(y);
+    let next = view.row(y + 2);
     let mut signature = 0_u64;
     for x in columns.step_by(2) {
-        let base = view.row(y)[x];
-        for dy in [1, 3, 5] {
-            let next = view.row(y + dy)[x];
-            for c in 0..3 {
-                let gradient = i16::from(next[c]) - i16::from(base[c]);
-                signature = signature.wrapping_mul(16777619) ^ gradient as u64;
-            }
-        }
+        let [r, g, b] = color_delta(next[x], base[x]).map(|v| u64::from(v as u16));
+        let rgb = r | (g << 16) | (b << 32);
+        signature = signature.wrapping_mul(16_777_619) ^ rgb;
     }
     signature
 }
 
+// Four consecutive differences cover a six-line patch. Use a different
+// multiplier along each axis so rows and columns contribute independently.
+fn patch_signature(rows: [u64; 4]) -> u64 {
+    rows.into_iter().fold(0, |hash, row| {
+        hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ row
+    })
+}
+
+// Equal patches split their vote. A repeating texture can propose several
+// shifts, but only independent pixel verification can settle which one to use.
 fn pixel_proposals(reference: &View, incoming: &View, limit: i32) -> Vec<i32> {
     let mut votes = vec![0.0_f32; 2 * limit as usize + 1];
     let lanes = LANES.min(reference.columns);
@@ -170,15 +205,23 @@ fn pixel_proposals(reference: &View, incoming: &View, limit: i32) -> Vec<i32> {
         .into_par_iter()
         .map(|lane| {
             let columns = lane * reference.columns / lanes..(lane + 1) * reference.columns / lanes;
-            let signatures: Vec<_> = (0..rows)
-                .map(|y| patch_signature(reference, y, columns.clone()))
+            // Neighboring reference patches share three of their four gradients.
+            let gradients: Vec<_> = (0..reference.height.saturating_sub(2))
+                .map(|y| row_gradient(reference, y, columns.clone()))
+                .collect();
+            let signatures: Vec<_> = gradients
+                .array_windows()
+                .copied()
+                .map(patch_signature)
                 .collect();
             (columns, signatures)
         })
         .collect();
     for (columns, signatures) in signatures {
         for y in (0..rows).step_by(vote_stride) {
-            let signature = patch_signature(incoming, y, columns.clone());
+            let signature = patch_signature(std::array::from_fn(|i| {
+                row_gradient(incoming, y + i, columns.clone())
+            }));
             if signature == 0 {
                 continue;
             }
@@ -228,6 +271,10 @@ fn overlap(height: usize, d: i32) -> std::ops::Range<usize> {
 
 fn source(y: usize, d: i32) -> usize {
     (y as i64 - i64::from(d)) as usize
+}
+
+fn color_delta(a: Color, b: Color) -> [i16; 3] {
+    std::array::from_fn(|c| i16::from(a[c]) - i16::from(b[c]))
 }
 
 #[derive(Clone, Copy)]
@@ -557,6 +604,21 @@ impl Pair<'_> {
 mod tests {
     use super::*;
     use crate::PixelFormat;
+
+    #[test]
+    fn opposite_color_changes_cannot_vote_for_the_same_patch() {
+        let frame = |level| {
+            let mut pixels = vec![100; 6 * 3];
+            pixels[6..8].fill(level);
+            Frame::new(1, 6, PixelFormat::Rgb8, pixels).unwrap()
+        };
+        let a = frame(101);
+        let b = frame(99);
+        let a = View::new(&a, StitchAxis::Vertical);
+        let b = View::new(&b, StitchAxis::Vertical);
+        assert_eq!(pixel_proposals(&a, &a, 3), [0]);
+        assert!(pixel_proposals(&a, &b, 3).is_empty());
+    }
 
     #[test]
     fn only_voting_rows_contribute_the_final_six_pixel_patch() {
