@@ -5751,6 +5751,16 @@
       "valueKind": "String"
     },
     {
+      "allowedStringValues": [],
+      "defaultJsonType": 1,
+      "defaultStringIsNull": false,
+      "defaultValue": false,
+      "integerRange": null,
+      "key": "screenshot/copy_after_recognition_prompt_shown",
+      "maximumListItems": -1,
+      "valueKind": "Boolean"
+    },
+    {
       "allowedStringValues": [
         "copy",
         "save",

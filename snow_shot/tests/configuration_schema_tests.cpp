@@ -356,7 +356,7 @@ void cloudSyncConfiguration() {
         QStringLiteral("pin_to_screen/ignore_image_processing_on_export");
     const auto mouseRateKey = QStringLiteral("screen_recording/mouse_effects_frame_rate");
     const auto exportPresetKey = QStringLiteral("screen_recording/export_encoding_preset");
-    require(keys.size() == 372 &&
+    require(keys.size() == 373 &&
                 unique.contains(QStringLiteral("screen_recording/audio_quality")) &&
                 unique.contains(QStringLiteral("system/context_menu_merge")) &&
                 unique.contains(QStringLiteral("pin_to_screen/border_width")) &&
@@ -364,14 +364,15 @@ void cloudSyncConfiguration() {
                 unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
                 unique.size() == keys.size() &&
                 std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 204,
-            "cloud allowlist requires all 372 unique schema keys and 204 platform records");
+            "cloud allowlist requires all 373 unique schema keys and 204 platform records");
     for (const auto& key :
          {QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"),
-          QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown")})
-        require(
-            unique.contains(key) && !cloudSettingPlatformSpecific(key) &&
-                cloudSettingSupported(key) == !snow_shot::app::edition::isMini,
-            "rectangular selection preference and prompt history sync across platforms in Full");
+          QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"),
+          QStringLiteral("screenshot/auto_execute_after_text_recognition"),
+          QStringLiteral("screenshot/copy_after_recognition_prompt_shown")})
+        require(unique.contains(key) && !cloudSettingPlatformSpecific(key) &&
+                    cloudSettingSupported(key) == !snow_shot::app::edition::isMini,
+                "selection and OCR preferences and prompt history sync across platforms in Full");
     for (const auto& key : {radialMenuLayoutKey(), radialMenuButtonSizeKey(),
                             QStringLiteral("image_editing/action_tools_layout")}) {
         require(

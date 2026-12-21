@@ -1287,6 +1287,14 @@ bool ScreenshotSettings::setAutoExecuteAfterTextRecognition(const QString& actio
                             action);
 }
 
+bool ScreenshotSettings::copyAfterRecognitionPromptShown() const {
+    return cache().value(QStringLiteral("screenshot/copy_after_recognition_prompt_shown")).toBool();
+}
+
+bool ScreenshotSettings::markCopyAfterRecognitionPromptShown() const {
+    return cache().setValue(QStringLiteral("screenshot/copy_after_recognition_prompt_shown"), true);
+}
+
 QString ScreenshotSettings::doubleClickAction() const {
     return cache().value(QStringLiteral("screenshot/double_click_action")).toString();
 }

@@ -46,6 +46,14 @@
             <translation>滚动截图时捕获界面</translation>
         </message>
         <message>
+            <source>Copy and end screenshot</source>
+            <translation>复制并结束截图</translation>
+        </message>
+        <message>
+            <source>Copy recognized text and end screenshot</source>
+            <translation>复制识别出的文本并结束截图</translation>
+        </message>
+        <message>
             <source>Could not insert the annotation template</source>
             <translation>无法插入标注模板</translation>
         </message>
@@ -304,6 +312,10 @@
         <message>
             <source>Uploading to cloud... %1%</source>
             <translation>正在上传到云端… %1%</translation>
+        </message>
+        <message>
+            <source>With this option enabled, starting text recognition in the screenshot window will immediately end the current screenshot session. Once recognition is complete, the recognized text will be copied to the clipboard. You can change this behavior later under “Auto execute after text recognition” in the screenshot settings.</source>
+            <translation>启用此选项后，在截图窗口中启动文本识别会立即结束本次截图。识别完成后，识别出的文本将复制到剪贴板。你可以稍后在截图设置的“文本识别后自动执行”中更改此行为。</translation>
         </message>
         <message>
             <source>Your current screenshot will be discarded</source>

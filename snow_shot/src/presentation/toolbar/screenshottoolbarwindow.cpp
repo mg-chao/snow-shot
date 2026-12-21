@@ -284,14 +284,15 @@ void ScreenshotToolbarWindow::connectToolCommands(ScreenshotToolPalette& toolPal
 #endif
     connect(&toolPalette, &Palette::copyAfterRecognitionClicked, this,
             [this, &toolPalette](bool checked) {
-                const snow_shot::storage::ScreenshotSettings settings;
-                const auto action = checked ? QStringLiteral("copy_text_and_end_screenshot")
-                                            : QStringLiteral("no_action");
-                if (!settings.setAutoExecuteAfterTextRecognition(action)) {
+                if (checked) {
+                    // Preserve the saved state, including shortcut-only, until confirmation.
                     toolPalette.setCopyAfterRecognitionState(copyAfterRecognitionState());
+                    m_commands.enableCopyAfterRecognitionFromToolbar();
+                    return;
                 }
-                if (checked)
-                    m_commands.recognizeTextAndCopy();
+                const snow_shot::storage::ScreenshotSettings settings;
+                if (!settings.setAutoExecuteAfterTextRecognition(QStringLiteral("no_action")))
+                    toolPalette.setCopyAfterRecognitionState(copyAfterRecognitionState());
             });
     connect(&toolPalette, &ScreenshotToolPalette::textResetRequested, this,
             [this]() { m_commands.resetTextEditing(); });
