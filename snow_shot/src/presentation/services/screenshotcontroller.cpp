@@ -690,6 +690,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void openScrollingScreenshotImage(bool editing);
     void setScrollingScreenshotRecognitionMode(ScreenshotScrollingRecognitionMode mode) override;
     void setScrollingScreenshotAutoScroll(bool enabled) override;
+    void setScrollingScreenshotAutoScrollReversed(bool reversed) override;
     void setScrollingScreenshotAutoScrollIntervalMs(int milliseconds) override;
     void beginScrollingSelectionMove(ScreenshotScrollingRecognitionMode axis,
                                      QPointF position) override;
@@ -4202,6 +4203,12 @@ void ScreenshotController::Impl::endScrollingSelectionMove() {
         placeScrollingToolbar(m_scrollingDragToolbarId);
     m_scrollingCaptureController->endSelectionMove();
     m_presentationServices->updateOverlayState();
+}
+
+void ScreenshotController::Impl::setScrollingScreenshotAutoScrollReversed(bool reversed) {
+    if (m_scrollingCaptureController) {
+        m_scrollingCaptureController->setAutoScrollReversed(reversed);
+    }
 }
 
 void ScreenshotController::Impl::setScrollingScreenshotAutoScrollIntervalMs(int milliseconds) {

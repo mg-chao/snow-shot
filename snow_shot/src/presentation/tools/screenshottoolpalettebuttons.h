@@ -392,6 +392,7 @@ struct ScreenshotToolPaletteNumericSliderConfig : ScreenshotToolPaletteNumericSl
     bool keyboardEnabled = false;
     QPointer<QWidget> additionalEscapeWindow;
     std::optional<ScreenshotToolPaletteNumericSliderRowConfig> bottomRow;
+    std::function<QWidget*(QWidget*)> createFooter;
     std::function<void(bool)> hoverChanged;
     std::function<void(adqt::widgets::AdPopover*, bool)> popupInteractionChanged;
 };

@@ -649,6 +649,7 @@ class ScreenshotToolPalette final : public QWidget,
     void scrollingSelectionMoveUpdated(QPointF globalPosition);
     void scrollingSelectionMoveFinished();
     void scrollingAutoScrollChanged(bool enabled);
+    void scrollingAutoScrollReversedChanged(bool reversed);
     void scrollingAutoScrollIntervalMsChanged(int milliseconds);
     void scrollingCaptureInterfaceChanged(bool enabled);
     void screenRecordRequested();
@@ -873,6 +874,7 @@ class ScreenshotToolPalette final : public QWidget,
     void updateHistoryActionAvailability();
     void updateTextRecognitionBusy();
     void updateScrollingRecognitionButtons();
+    void updateScrollingAutoScrollDirection();
     void updateSelectionOpacityIcon();
     void refreshThemeDependentIcons();
     void synchronizeFilterModeGroups(Tool tool);
@@ -1296,6 +1298,8 @@ class ScreenshotToolPalette final : public QWidget,
     bool m_scrollingCaptureInterface = true;
     int m_scrollingAutoScrollIntervalMs = kScreenshotScrollingAutoScrollIntervalDefault;
     IconNumericValuePreviewButton* m_scrollingAutoScrollIntervalEditor = nullptr;
+    QPointer<adqt::widgets::AdCheckbox> m_scrollingReverseDirectionCheckbox;
+    bool m_scrollingAutoScrollReversed = false;
     bool m_scrollingAutoScroll = false;
     adqt::widgets::AdButton* m_scrollingAutoScrollButton = nullptr;
     ScreenshotScrollingRecognitionMode m_scrollingRecognitionMode =

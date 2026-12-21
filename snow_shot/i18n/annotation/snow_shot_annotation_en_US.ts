@@ -1191,6 +1191,10 @@
             <translation>Resume recording</translation>
         </message>
         <message>
+            <source>Reverse scroll direction</source>
+            <translation>Reverse scroll direction</translation>
+        </message>
+        <message>
             <source>Roman numerals</source>
             <translation>Roman numerals</translation>
         </message>
