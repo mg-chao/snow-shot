@@ -115,9 +115,7 @@ class SaveContent final : public ImageExportEditor {
         m_shortcutsHost = new QWidget(directory);
         m_shortcutsHost->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
         m_shortcutsLayout = new adqt::widgets::detail::FlowLayout(m_shortcutsHost, 0, 6, 6);
-        m_shortcutsHost->installEventFilter(this);
         directoryLayout->addWidget(m_shortcutsHost);
-        rebuildShortcuts();
 
         m_filename = new AdLineEdit(m_form);
         m_filename->setObjectName(QStringLiteral("saveFilenameInput"));
@@ -257,10 +255,6 @@ class SaveContent final : public ImageExportEditor {
         QWidget::changeEvent(event);
     }
     bool eventFilter(QObject* object, QEvent* event) override {
-        if (object == m_shortcutsHost &&
-            (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest)) {
-            updateShortcutHeight();
-        }
         if (event->type() == QEvent::LanguageChange && m_editor &&
             object == m_editor->contentWidget())
             retranslateSecondary();
@@ -379,7 +373,13 @@ class SaveContent final : public ImageExportEditor {
             delete item;
         }
         m_shortcuts = snow_shot::storage::ScreenshotSettings().savePathShortcuts();
-        auto add = [this](const QString& name, const QString& path, int index) {
+        // Qt normally queues showing new children of a visible layout. Make them available
+        // immediately so the flow layout measures every row during a rebuild.
+        const auto addShortcutWidget = [this](QWidget* widget) {
+            m_shortcutsLayout->addWidget(widget);
+            widget->show();
+        };
+        auto add = [this, &addShortcutWidget](const QString& name, const QString& path, int index) {
             auto* group = new AdFieldGroup(m_shortcutsHost);
             group->setObjectName(QStringLiteral("savePathShortcutGroup_%1").arg(index));
             auto* button = new AdButton(name, group);
@@ -404,7 +404,7 @@ class SaveContent final : public ImageExportEditor {
                     snow_shot::presentation::ActionPopupMenu::Placement::BottomLeft,
                     snow_shot::presentation::ActionPopupMenu::Surface::Widget);
             }
-            m_shortcutsLayout->addWidget(group);
+            addShortcutWidget(group);
         };
         add(tr("App directory"),
             snow_shot::storage::expandScreenshotExportDirectory(
@@ -422,14 +422,8 @@ class SaveContent final : public ImageExportEditor {
         button->setToolTip(tr("Add save path"));
         button->setAccessibleName(button->toolTip());
         connect(button, &QAbstractButton::clicked, this, [this] { shortcutDialog(-1); });
-        m_shortcutsLayout->addWidget(button);
-        updateShortcutHeight();
-        m_shortcutsHost->updateGeometry();
-    }
-    void updateShortcutHeight() {
-        const int height = m_shortcutsLayout->heightForWidth(m_shortcutsHost->width());
-        if (m_shortcutsHost->minimumHeight() != height)
-            m_shortcutsHost->setFixedHeight(height);
+        addShortcutWidget(button);
+        m_shortcutsLayout->invalidate();
     }
     AdContextMenu* createShortcutMenu(AdButton* trigger, int index) {
         if (index < 0 || index >= m_shortcuts.size())

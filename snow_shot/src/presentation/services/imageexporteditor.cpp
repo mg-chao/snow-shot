@@ -35,7 +35,6 @@ namespace {
 using namespace adqt::widgets;
 using snow_shot::presentation::styles::applyOutputDescriptionStyle;
 using snow_shot::presentation::styles::configureImageFormScrollArea;
-using snow_shot::presentation::styles::kImageFormContentWidth;
 using snow_shot::presentation::styles::kImageFormPanelWidth;
 namespace pipeline = screenshot_save_export;
 using Format = ScreenshotImageFileFormat;
@@ -73,12 +72,20 @@ QString translated(const char* text) {
     return QCoreApplication::translate("ScreenshotSaveAsFileDialog", text);
 }
 
-void configureExportOptionsForm(AdForm* form) {
-    form->setFormLayout(AdForm::FormLayout::Vertical);
-    form->setLabelAlign(AdForm::LabelAlign::Left);
-    form->setColon(false);
-    form->setRequiredMark(AdForm::RequiredMark::Hidden);
-}
+// Wrap within the space reserved by the canvas. A normal word-wrapped QLabel propagates
+// height-for-width through the stack, overriding the save dialog's preferred editor height.
+class PreviewDisabledLabel final : public QLabel {
+  public:
+    explicit PreviewDisabledLabel(QWidget* parent) : QLabel(parent) {
+        setObjectName(QStringLiteral("savePreviewDisabled"));
+        setAlignment(Qt::AlignCenter);
+        setWordWrap(true);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    }
+    bool hasHeightForWidth() const override {
+        return false;
+    }
+};
 
 } // namespace
 
@@ -96,16 +103,14 @@ ImageExportEditor::ImageExportEditor(ScreenshotSaveDialogState state, bool inclu
     auto* layout = new QHBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(20);
-    m_preview = new ScreenshotSavePreviewCanvas(this);
-    layout->addWidget(m_preview, 1);
+    m_previewPanel = new QStackedWidget(this);
+    m_preview = new ScreenshotSavePreviewCanvas(m_previewPanel);
+    m_previewPanel->addWidget(m_preview);
     if (m_deferLargePreviews) {
-        m_previewDisabled = new QLabel(this);
-        m_previewDisabled->setObjectName(QStringLiteral("savePreviewDisabled"));
-        m_previewDisabled->setAlignment(Qt::AlignCenter);
-        m_previewDisabled->setWordWrap(true);
-        layout->addWidget(m_previewDisabled, 1);
-        m_previewDisabled->hide();
+        m_previewDisabled = new PreviewDisabledLabel(m_previewPanel);
+        m_previewPanel->addWidget(m_previewDisabled);
     }
+    layout->addWidget(m_previewPanel, 1);
     m_outputDescription = new QLabel(this);
     m_outputDescription->setObjectName(QStringLiteral("saveOutputDescription"));
     m_outputDescription->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -114,7 +119,6 @@ ImageExportEditor::ImageExportEditor(ScreenshotSaveDialogState state, bool inclu
     scroll->setObjectName(QStringLiteral("imageExportOptionsScroll"));
     scroll->setMinimumHeight(200);
     m_form = new AdForm;
-    configureExportOptionsForm(m_form);
     configureImageFormScrollArea(*scroll, *m_form);
     m_rightPanel = new QStackedWidget(this);
     m_rightPanel->setFixedWidth(kImageFormPanelWidth);
@@ -129,7 +133,7 @@ void ImageExportEditor::initializeControls() {
 
     auto* dimensions = new QWidget(m_form);
     dimensions->setObjectName(QStringLiteral("saveDimensionsForm"));
-    dimensions->setFixedWidth(kImageFormContentWidth);
+    dimensions->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto* dimensionsLayout = new QVBoxLayout(dimensions);
     dimensionsLayout->setContentsMargins(0, 0, 0, 0);
     dimensionsLayout->setSpacing(8);
@@ -172,7 +176,6 @@ void ImageExportEditor::initializeControls() {
     m_compression = new AdSelect(m_form);
     m_compression->setObjectName(QStringLiteral("saveCompressionLevelSelect"));
     m_compressionItem = addField("Compression level", m_compression, "compression-level");
-    m_form->layout()->setAlignment(Qt::AlignTop);
     connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged, this,
             [this] {
                 updateSizeLabelTheme();
@@ -488,10 +491,9 @@ void ImageExportEditor::changed() {
         m_deferLargePreviews && (exceedsLivePreviewPixelLimit(m_state.sourceSize) ||
                                  exceedsLivePreviewPixelLimit(m_state.output.size) ||
                                  (plan && plan->workingBytes > kLivePreviewMaximumWorkingBytes));
-    if (m_previewDisabled) {
-        m_previewDisabled->setVisible(m_deferredSave);
-        m_preview->setVisible(!m_deferredSave);
-    }
+    if (m_previewDisabled)
+        m_previewPanel->setCurrentWidget(m_deferredSave ? static_cast<QWidget*>(m_previewDisabled)
+                                                        : m_preview);
     if (!m_deferredSave) {
         m_preview->setPdfLayout(
             m_state.output.format == Format::Pdf

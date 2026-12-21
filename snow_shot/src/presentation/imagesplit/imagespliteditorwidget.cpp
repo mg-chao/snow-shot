@@ -1225,10 +1225,6 @@ ImageSplitEditorWidget::ImageSplitEditorWidget(ImageSplitDocument* document, QWi
     scroll->setObjectName(QStringLiteral("imageSplitSettingsScroll"));
     d.form = new AdForm;
     d.form->setObjectName(QStringLiteral("imageSplitSettingsForm"));
-    d.form->setFormLayout(AdForm::FormLayout::Vertical);
-    d.form->setLabelAlign(AdForm::LabelAlign::Left);
-    d.form->setColon(false);
-    d.form->setRequiredMark(AdForm::RequiredMark::Hidden);
     styles::configureImageFormScrollArea(*scroll, *d.form);
     outer->addWidget(scroll);
     const auto segmented = [&d](const char* name, const QStringList& values) {
@@ -1296,7 +1292,6 @@ ImageSplitEditorWidget::ImageSplitEditorWidget(ImageSplitDocument* document, QWi
     grid->addWidget(d.rowsField, 0, 0, Qt::AlignTop);
     grid->addWidget(d.columnsField, 0, 1, Qt::AlignTop);
     formLayout->insertLayout(gridIndex, grid);
-    formLayout->setAlignment(Qt::AlignTop);
     d.description = new QWidget(this);
     d.description->setObjectName(QStringLiteral("imageSplitOutputDescription"));
     d.description->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);

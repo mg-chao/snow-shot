@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "widgets/form.h"
 #include "widgets/scroll_area.h"
 
 #include <QCoreApplication>
@@ -12,6 +13,10 @@ inline void requireImageFormSpacing(QWidget& editor, const char* scrollName, con
     auto* field = editor.findChild<QWidget*>(QString::fromLatin1(fieldName));
     require(scroll && field && scroll->viewport()->isAncestorOf(field) && field->isVisible(),
             "the settings panel exposes its form field in the scroll viewport");
+    const auto* form = qobject_cast<adqt::widgets::AdForm*>(scroll->contentWidget());
+    const auto* first = form ? form->items().value(0) : nullptr;
+    require(first && first->isVisible() && first->y() == form->contentsRect().top(),
+            "the first settings row must stay at the top when the panel has spare height");
     const QRect bounds(field->mapTo(scroll->viewport(), QPoint()), field->size());
     require(bounds.left() >= 8 && bounds.width() == 328 &&
                 scroll->horizontalScrollBar()->maximum() == 0,
