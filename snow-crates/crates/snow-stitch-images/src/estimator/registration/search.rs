@@ -1,10 +1,11 @@
 use std::{cell::OnceCell, collections::BTreeMap};
 
+use crate::{FastCheck, FastMatchDiagnostics, MotionEstimate};
 use rayon::prelude::*;
 
 use super::{
-    Fit, FitGrid, Frame, MIN_INLIER_TILES, MIN_RESIDUAL_GAIN, MIN_SUPPORTED_BANDS,
-    OverlapResiduals, Pair, Registration, StitchAxis, View, candidate_shifts, exposure,
+    Fit, FitGrid, Frame, MIN_INLIER_TILES, MIN_RESIDUAL_GAIN, OverlapResiduals, Pair, Registration,
+    StitchAxis, VerificationGrid, View, ambiguity, candidate_shifts, exposure, fast,
     full_overlap::ChangesByBias, pixel_proposals,
 };
 
@@ -14,14 +15,6 @@ struct OffsetFit {
     proposal: Fit,
     gradient: OnceCell<Fit>,
     full: OnceCell<OverlapResiduals>,
-    verification: OnceCell<Option<Verification>>,
-}
-
-#[derive(Clone, Copy)]
-struct Verification {
-    confidence: f32,
-    error: f32,
-    blocks: u32,
 }
 
 impl OffsetFit {
@@ -37,7 +30,6 @@ impl OffsetFit {
             proposal,
             gradient: OnceCell::new(),
             full: OnceCell::new(),
-            verification: OnceCell::new(),
         })
     }
 
@@ -89,30 +81,6 @@ impl OffsetFit {
             a.overlap.preference(&b.overlap)
         }
     }
-
-    fn verify(&self, pair: &Pair, threshold: f32) -> Option<Verification> {
-        *self.verification.get_or_init(|| {
-            // The winner must also explain a wider, independent grid along the scroll
-            // direction. Several adjacent tiles may all belong to one moving widget.
-            let fit = pair.fit::<false>(self.offset, self.bias, FitGrid::Verification);
-            let confidence = 1.0 - fit.overlap.loss;
-            if fit.blocks < MIN_INLIER_TILES
-                || fit.supported_bands < MIN_SUPPORTED_BANDS
-                || confidence < threshold
-                || !(fit.dominant
-                    || pair
-                        .fit::<true>(self.offset, [0; 3], FitGrid::Verification)
-                        .dominant)
-            {
-                return None;
-            }
-            Some(Verification {
-                confidence,
-                error: fit.error,
-                blocks: fit.blocks,
-            })
-        })
-    }
 }
 
 // Feature extraction can be retried at a different resolution. Pixels, exposure and
@@ -121,7 +89,8 @@ pub(crate) struct RegistrationSearch<'a> {
     pair: Pair<'a>,
     limit: i32,
     threshold: f32,
-    pixel_offsets: Vec<i32>,
+    pixel_offsets: Option<Vec<i32>>,
+    verification: VerificationGrid,
     offsets: BTreeMap<i32, Option<OffsetFit>>,
     changes: ChangesByBias,
     repeats: BTreeMap<usize, bool>,
@@ -137,27 +106,159 @@ impl<'a> RegistrationSearch<'a> {
         min_confidence: f32,
     ) -> Self {
         let pair = Pair {
-            reference: View::new(reference, axis),
-            raw: View::new(previous, axis),
-            incoming: View::new(incoming, axis),
+            reference: View::native_only(reference, axis),
+            raw: View::native_only(previous, axis),
+            incoming: View::native_only(incoming, axis),
         };
         let limit = maximum_shift.min(pair.incoming.height.saturating_sub(1) as i32);
-        let pixel_offsets = pixel_proposals(&pair.reference, &pair.incoming, limit);
         Self {
             pair,
             limit,
             threshold: min_confidence.max(MIN_RESIDUAL_GAIN),
-            pixel_offsets,
+            pixel_offsets: None,
+            verification: VerificationGrid::default(),
             offsets: BTreeMap::new(),
             changes: ChangesByBias::new(),
             repeats: BTreeMap::new(),
         }
     }
 
+    pub(in crate::estimator) fn ambiguity(&self) -> Option<[i32; 2]> {
+        ambiguity::check(&self.pair.reference, &self.pair.incoming, self.limit)
+    }
+
+    fn prepare_proposals(&mut self) {
+        self.pixel_offsets.get_or_insert_with(|| {
+            rayon::join(
+                || self.pair.reference.sample(),
+                || self.pair.incoming.sample(),
+            );
+            pixel_proposals(&self.pair.reference, &self.pair.incoming, self.limit)
+        });
+    }
+
+    pub(in crate::estimator) fn prepare_fallback(&mut self) {
+        self.prepare_proposals();
+        if self.pair.raw.samples.is_empty() {
+            self.pair.raw.sample();
+        }
+    }
+
+    // An exposure change can make the wrong period match exactly in most
+    // patches. Gradient proposals are independent of those votes. Only defer
+    // when compensation gives a rival at least as much verified support.
+    fn confirm(&mut self, candidate: fast::Candidate) -> Result<MotionEstimate, FastCheck> {
+        if candidate.error == 0.0
+            || !fast::has_exposure_rival(&self.pair, self.limit, candidate.offset)
+        {
+            return Ok(candidate.estimate());
+        }
+        self.prepare_proposals();
+        let mut compensated_gain = |offset| {
+            let bias = exposure(&self.pair.reference, &self.pair.incoming, offset);
+            if bias == [0; 3] {
+                return None;
+            }
+            self.verification
+                .verify(&self.pair, offset, bias, candidate.gain)
+                .map(|fit| 1.0 - fit.overlap.loss)
+        };
+        let rival = self
+            .pixel_offsets
+            .as_ref()
+            .unwrap()
+            .iter()
+            .copied()
+            .filter(|&d| d != 0 && d != candidate.offset)
+            .filter_map(&mut compensated_gain)
+            .max_by(f32::total_cmp);
+        // Give the proposed shift the same opportunity to explain a repaint.
+        if let Some(gain) = rival
+            && gain >= compensated_gain(candidate.offset).unwrap_or(candidate.gain)
+        {
+            return Err(FastCheck::Ambiguous);
+        }
+        Ok(candidate.estimate())
+    }
+
+    fn retry<const TOLERANCE: u8>(
+        &mut self,
+        retry: &mut fast::Retry<TOLERANCE>,
+        patches: &fast::EdgePatches,
+    ) -> Result<MotionEstimate, FastCheck> {
+        self.prepare_proposals();
+        retry
+            .evaluate(
+                &self.pair,
+                self.limit,
+                self.threshold,
+                &mut self.verification,
+                self.pixel_offsets.as_deref().unwrap(),
+                patches,
+            )
+            .and_then(|candidate| self.confirm(candidate))
+    }
+
+    pub(in crate::estimator) fn fast_match(
+        &mut self,
+        checks: &mut FastMatchDiagnostics,
+    ) -> Option<MotionEstimate> {
+        fn record(
+            check: &mut FastCheck,
+            result: Result<MotionEstimate, FastCheck>,
+        ) -> Option<MotionEstimate> {
+            *check = result.as_ref().err().copied().unwrap_or(FastCheck::Matched);
+            result.ok()
+        }
+
+        let exact = record(
+            &mut checks.exact,
+            fast::exact(
+                &self.pair,
+                self.limit,
+                self.threshold,
+                &mut self.verification,
+            )
+            .and_then(|candidate| self.confirm(candidate)),
+        );
+        if checks.exact != FastCheck::TooFewBands {
+            return exact;
+        }
+        // Only insufficient support permits widening the color range or
+        // extending the layout. Conflicts and failed verification are final.
+        const COLOR_LIMIT: u8 = 8;
+        let mut patches = fast::EdgePatches::default();
+        let mut edges = fast::Retry::<0>::default();
+        let mut color = fast::Retry::<COLOR_LIMIT>::default();
+        for (layout, edge_check, color_check) in [
+            (fast::Layout::Primary, &mut checks.edges, &mut checks.color),
+            (
+                fast::Layout::Interleaved,
+                &mut checks.interleaved_edges,
+                &mut checks.interleaved_color,
+            ),
+        ] {
+            if !patches.extend(&self.pair, layout) {
+                *edge_check = FastCheck::TooFewBands;
+                continue;
+            }
+            let estimate = record(edge_check, self.retry(&mut edges, &patches));
+            if *edge_check != FastCheck::TooFewBands {
+                return estimate;
+            }
+            let estimate = record(color_check, self.retry(&mut color, &patches));
+            if *color_check != FastCheck::TooFewBands {
+                return estimate;
+            }
+        }
+        None
+    }
+
     pub(crate) fn register(&mut self, features: &[i32]) -> Registration {
+        self.prepare_fallback();
         let pair = &self.pair;
         let threshold = self.threshold;
-        let active = candidate_shifts(&self.pixel_offsets, features, self.limit);
+        let active = candidate_shifts(self.pixel_offsets.as_ref().unwrap(), features, self.limit);
         let missing: Vec<_> = active
             .iter()
             .copied()
@@ -218,12 +319,15 @@ impl<'a> RegistrationSearch<'a> {
             ambiguous.push(best.offset);
             return Registration::Ambiguous(ambiguous);
         }
-        let Some(verified) = best.verify(pair, threshold) else {
+        let Some(verified) = self
+            .verification
+            .verify(pair, best.offset, best.bias, threshold)
+        else {
             return Registration::Unavailable;
         };
         Registration::Verified {
             offset: best.offset,
-            confidence: confidence.min(verified.confidence),
+            confidence: confidence.min(1.0 - verified.overlap.loss),
             error: verified.error,
             blocks: verified.blocks,
         }
@@ -234,6 +338,62 @@ impl<'a> RegistrationSearch<'a> {
 mod tests {
     use super::*;
     use crate::PixelFormat;
+
+    #[test]
+    fn fast_and_full_search_share_data_but_apply_their_own_thresholds() {
+        let make = |offset: u32, bias: u8| {
+            let pixels = (0..192_u32)
+                .flat_map(|y| {
+                    (0..192_u32).map(move |x| {
+                        let seed = (x ^ ((y + offset) * 143)).wrapping_mul(0x9e37_79b9);
+                        ((seed >> 25) as u8) + bias
+                    })
+                })
+                .collect();
+            Frame::new(192, 192, PixelFormat::Gray8, pixels).unwrap()
+        };
+        let reference = make(0, 0);
+        let incoming = make(24, 9);
+        let mut search = RegistrationSearch::new(
+            &reference,
+            &reference,
+            &incoming,
+            StitchAxis::Vertical,
+            100,
+            0.65,
+        );
+        assert!(search.fast_match(&mut Default::default()).is_none());
+        let proposals = search.pixel_offsets.as_deref().unwrap();
+        assert!(proposals.contains(&-24));
+        let allocated = proposals.as_ptr();
+        assert!(search.pair.raw.samples.is_empty());
+        let grid = &mut search.verification;
+        assert!(grid.verify(&search.pair, -24, [0; 3], 1.0).is_none());
+        assert!(grid.verify(&search.pair, -24, [0; 3], 0.65).is_some());
+        assert_eq!(grid.fits.len(), 1);
+        assert!(matches!(
+            search.register(&[]),
+            Registration::Verified { offset: -24, .. }
+        ));
+        assert_eq!(search.pixel_offsets.as_ref().unwrap().as_ptr(), allocated);
+        assert_eq!(search.verification.fits.len(), 2);
+        assert_eq!(search.verification.fits[&(-24, [9; 3])].error, 0.0);
+    }
+
+    #[test]
+    fn a_flat_repaint_leaves_sampling_to_parallel_fallback() {
+        let gray =
+            |level| Frame::new(192, 192, PixelFormat::Gray8, vec![level; 192 * 192]).unwrap();
+        let a = gray(70);
+        let b = gray(76);
+        let mut search = RegistrationSearch::new(&a, &a, &b, StitchAxis::Vertical, 96, 0.65);
+        let mut checks = FastMatchDiagnostics::default();
+        assert!(search.fast_match(&mut checks).is_none());
+        assert_eq!(checks.edges, FastCheck::TooFewBands);
+        assert_eq!(checks.color, FastCheck::Skipped);
+        assert!(search.pixel_offsets.is_none());
+        assert!(search.verification.fits.is_empty());
+    }
 
     #[test]
     fn retry_uses_only_current_feature_proposals() {

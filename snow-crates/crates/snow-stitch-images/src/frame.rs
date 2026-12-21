@@ -14,7 +14,7 @@ fn rgba_visible_equal_scalar(left: &[u8], right: &[u8]) -> bool {
         .all(|(left, right)| left[..3] == right[..3])
 }
 
-fn rgba_visible_equal(left: &[u8], right: &[u8]) -> bool {
+pub(crate) fn rgba_visible_equal(left: &[u8], right: &[u8]) -> bool {
     debug_assert_eq!(left.len(), right.len());
     debug_assert_eq!(left.len() % 4, 0);
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

@@ -1,6 +1,526 @@
 use super::*;
 use crate::{StitchOptions, stitch};
 
+fn gray_view(axis: StitchAxis, cross: u32, extent: u32, pixel: impl Fn(u32, u32) -> u8) -> Frame {
+    let (width, height) = match axis {
+        StitchAxis::Vertical => (cross, extent),
+        StitchAxis::Horizontal => (extent, cross),
+    };
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            pixels.push(match axis {
+                StitchAxis::Vertical => pixel(x, y),
+                StitchAxis::Horizontal => pixel(y, x),
+            });
+        }
+    }
+    Frame::new(width, height, PixelFormat::Gray8, pixels).unwrap()
+}
+
+// A 24-pixel grid with a row identifier in the seven pixels before the full search's
+// first proposal column. A 379-pixel scroll also aligns the grid at 91 pixels.
+fn marked_grid(axis: StitchAxis, position: u32, extent: u32, period: Option<u32>) -> Frame {
+    gray_view(axis, 1024, extent, |cross, y| {
+        let row = y + position;
+        if cross < 7 {
+            let id = period.map_or(row, |p| row % p);
+            (id.wrapping_mul(0x9e37_79b9) >> 24) as u8
+        } else if row.is_multiple_of(24) || cross.is_multiple_of(64) {
+            175
+        } else if (6..17).contains(&(row % 24)) && (9..38).contains(&(cross % 64)) && cross % 5 != 0
+        {
+            48
+        } else {
+            248
+        }
+    })
+}
+
+#[test]
+fn disjoint_overlaps_in_a_pane_between_sample_columns_cannot_grow_the_canvas() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let frame = |position| {
+            gray_view(axis, 256, 256, |x, y| {
+                if !(65..95).contains(&x) {
+                    return 240;
+                }
+                // Only one half has unique patches, but both halves match exactly.
+                let row = (y + position) % 256;
+                let id = if row < 128 { row % 32 } else { row };
+                (id * 37) as u8
+            })
+        };
+        let a = frame(0);
+        let b = frame(128);
+        for (first, next) in [(&a, &b), (&b, &a)] {
+            let mut stitcher = crate::Stitcher::new(StitchOptions {
+                axis,
+                ..Default::default()
+            })
+            .unwrap();
+            stitcher.push(first.clone()).unwrap();
+            let decision = stitcher.push(next.clone()).unwrap().unwrap();
+            assert_eq!(decision.accepted_offset, None, "{axis:?}");
+            assert_eq!(decision.growth, 0);
+            let diagnostics = decision.motion_diagnostics.unwrap();
+            assert_eq!(diagnostics.ambiguous_offsets, [-128, 128]);
+            assert_eq!(diagnostics.fast.exact, crate::FastCheck::Ambiguous);
+            assert_eq!(stitcher.finish().unwrap(), *first);
+        }
+    }
+}
+
+#[test]
+fn repeated_rows_with_a_marker_leaving_the_viewport_have_one_exact_shift() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let frame = |position, extent| {
+            gray_view(axis, 512, extent, |x, y| {
+                let row = y + position;
+                let marker = (112..184).contains(&x) && ((184..208).contains(&row) || row >= 428);
+                let id = if marker { row } else { row % 24 };
+                (id * 37) as u8
+            })
+        };
+        let a = frame(0, 768);
+        let b = frame(217, 768);
+        for (first, next, expected) in [(&a, &b, -217), (&b, &a, 217)] {
+            let mut stitcher = crate::Stitcher::new(StitchOptions {
+                axis,
+                ..Default::default()
+            })
+            .unwrap();
+            stitcher.push(first.clone()).unwrap();
+            let decision = stitcher.push(next.clone()).unwrap().unwrap();
+            assert_eq!(decision.accepted_offset, Some(expected), "{axis:?}");
+            assert_eq!(decision.growth, 217);
+            assert_eq!(stitcher.finish().unwrap(), frame(0, 985));
+        }
+    }
+}
+
+#[test]
+fn exposure_changes_cannot_hide_the_true_periodic_shift() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let frame = |position, bias| {
+            gray_view(axis, 256, 256, |x, y| {
+                let row = y + position;
+                // One level of exposure makes the next period look identical
+                // everywhere except the nonrepeating first column of tiles.
+                let level = if x < 32 {
+                    row * 37 % 128
+                } else {
+                    (row % 24) * 37 % 128 + row / 24
+                };
+                (level + bias) as u8
+            })
+        };
+        let a = frame(0, 1);
+        let b = frame(35, 0);
+        for (first, next, expected) in [(&a, &b, -35), (&b, &a, 35)] {
+            let mut estimator =
+                VerticalMotionEstimator::new_for_axis(first.geometry(), axis, Default::default())
+                    .unwrap();
+            let estimate = estimator.estimate(first, first, next).unwrap();
+            assert_eq!(estimate.offset(), Some(expected), "{axis:?} {estimate:?}");
+        }
+    }
+}
+
+#[test]
+fn brightening_a_stationary_gradient_cannot_create_motion() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let a = gray_view(axis, 256, 240, |_, y| y as u8);
+        let b = gray_view(axis, 256, 240, |_, y| y as u8 + 5);
+        let mut estimator =
+            VerticalMotionEstimator::new_for_axis(a.geometry(), axis, Default::default()).unwrap();
+        assert_eq!(estimator.estimate(&a, &a, &b).unwrap().offset(), None);
+    }
+}
+
+#[test]
+fn exact_patches_resolve_a_grid_before_features_in_all_directions() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let first = marked_grid(axis, 0, 768, None);
+        let second = marked_grid(axis, 379, 768, None);
+        let expected = marked_grid(axis, 0, 768 + 379, None);
+        for (a, b, offset) in [(&first, &second, -379), (&second, &first, 379)] {
+            let mut stitcher = crate::Stitcher::new(StitchOptions {
+                axis,
+                ..Default::default()
+            })
+            .unwrap();
+            stitcher.push(a.clone()).unwrap();
+            #[cfg(feature = "perf-instrumentation")]
+            crate::perf::reset();
+            let decision = stitcher.push(b.clone()).unwrap().unwrap();
+            let diagnostics = decision.motion_diagnostics.unwrap();
+            assert_eq!(
+                diagnostics.stage,
+                MotionStage::FastMatch,
+                "{axis:?} {offset}"
+            );
+            assert_eq!(diagnostics.selected_offset, Some(offset));
+            assert_eq!(decision.accepted_offset, Some(offset));
+            assert_eq!(diagnostics.candidates[0].precise_alignment_error, Some(0.0));
+            assert_eq!(diagnostics.reference_keypoints, 0);
+            #[cfg(feature = "perf-instrumentation")]
+            {
+                use crate::perf::{Stage, snapshot};
+                for stage in [
+                    Stage::Grayscale,
+                    Stage::SimilarityMaps,
+                    Stage::FeatureExtraction,
+                    Stage::DescriptorMatching,
+                    Stage::CandidateScoring,
+                    Stage::Refinement,
+                ] {
+                    assert_eq!(snapshot().calls[stage as usize], 0);
+                }
+            }
+            assert_eq!(stitcher.finish().unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn exact_band_scans_agree_in_serial_and_parallel_pools() {
+    let pool = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+    };
+    let serial = pool(1);
+    let parallel = pool(4);
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let a = marked_grid(axis, 0, 768, None);
+        let b = marked_grid(axis, 379, 768, None);
+        let estimate = || {
+            VerticalMotionEstimator::new_for_axis(a.geometry(), axis, Default::default())
+                .unwrap()
+                .estimate(&a, &a, &b)
+                .unwrap()
+        };
+        let expected = serial.install(estimate);
+        assert_eq!(expected.diagnostics.fast.exact, crate::FastCheck::Matched);
+        assert_eq!(expected, parallel.install(estimate));
+    }
+}
+
+#[test]
+fn interleaved_patches_pool_distinct_bands_before_verifying_motion() {
+    use crate::FastCheck::{Matched, Skipped, TooFewBands};
+
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        // At this width the primary layout samples even columns in the upper
+        // half and odd columns below. Only four bands contain unique labels,
+        // all in even columns. Neither layout can establish motion alone.
+        let frame = |position: u32, bias: u8| {
+            gray_view(axis, 256, 192, |x, y| {
+                let row = y + position;
+                let value = if x.is_multiple_of(2) && (80..144).contains(&row) {
+                    let seed = (row * 317 + x).wrapping_mul(0x9e37_79b9);
+                    (((seed ^ (seed >> 16)).wrapping_mul(0x7feb_352d) >> 28) * 10) as u8
+                } else {
+                    [40, 120, 200][row as usize % 3]
+                };
+                value + bias
+            })
+        };
+        let first = frame(0, 0);
+        for bias in [0, 4] {
+            let second = frame(16, bias);
+            for (a, b, shift) in [(&first, &second, -16), (&second, &first, 16)] {
+                let estimate =
+                    VerticalMotionEstimator::new_for_axis(a.geometry(), axis, Default::default())
+                        .unwrap()
+                        .estimate(a, a, b)
+                        .unwrap();
+                assert_eq!(
+                    estimate.offset(),
+                    Some(shift),
+                    "{axis:?} {bias} {estimate:?}"
+                );
+                assert_eq!(
+                    estimate.diagnostics.stage,
+                    MotionStage::FastMatch,
+                    "{estimate:?}"
+                );
+                let checks = estimate.diagnostics.fast;
+                assert_eq!(checks.exact, TooFewBands);
+                assert_eq!(checks.edges, TooFewBands);
+                assert_eq!(checks.color, TooFewBands);
+                assert_eq!(
+                    checks.interleaved_edges,
+                    if bias == 0 { Matched } else { TooFewBands }
+                );
+                assert_eq!(
+                    checks.interleaved_color,
+                    if bias == 0 { Skipped } else { Matched }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn clipping_the_search_window_does_not_make_a_repeating_marker_unique() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        // Both -97 and (period - 97) align the visible pattern. With longer
+        // periods the central rows can appear only once in the reference.
+        for period in [384, 480, 528, 552] {
+            let a = marked_grid(axis, 0, 768, Some(period));
+            let b = marked_grid(axis, 97, 768, Some(period));
+            for (reference, next) in [(&a, &b), (&b, &a)] {
+                let result = RegistrationSearch::new(reference, reference, next, axis, 460, 0.65)
+                    .fast_match(&mut Default::default());
+                assert!(result.is_none(), "{axis:?}, {period}, {result:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn indistinguishable_grid_offsets_cannot_win_by_shortlist_order() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        for step in [97, 139, 179, 201, 233, 275, 323, 379] {
+            for repeating in [false, true] {
+                let frame = |position| {
+                    let mut frame = marked_grid(axis, position, 768, None);
+                    if repeating {
+                        // Only the seven marker columns differ from the unique control.
+                        // Their 384-row period is invisible to the 64 proposal columns.
+                        for y in 0..768 {
+                            let row = y + position;
+                            for x in 0..7 {
+                                let index = match axis {
+                                    StitchAxis::Vertical => y * 1024 + x,
+                                    StitchAxis::Horizontal => x * 768 + y,
+                                };
+                                frame.pixels_mut()[index as usize] = ((row * 29) ^ (row / 3)) as u8;
+                            }
+                        }
+                    }
+                    frame
+                };
+                let first = frame(0);
+                let mut stitcher = crate::Stitcher::new(StitchOptions {
+                    axis,
+                    ..Default::default()
+                })
+                .unwrap();
+                stitcher.push(first.clone()).unwrap();
+                let decision = stitcher.push(frame(step)).unwrap().unwrap();
+                let diagnostics = decision.motion_diagnostics.unwrap();
+                if repeating {
+                    assert_eq!(decision.accepted_offset, None, "{axis:?} {step}");
+                    assert_eq!(decision.growth, 0);
+                    assert_eq!(diagnostics.stage, MotionStage::LowConfidence);
+                    for offset in [-(step as i32), 384 - step as i32] {
+                        assert!(
+                            diagnostics.ambiguous_offsets.contains(&offset),
+                            "{axis:?} {step} {diagnostics:?}"
+                        );
+                    }
+                    assert!(stitcher.finish().unwrap() == first);
+                } else {
+                    assert_eq!(decision.accepted_offset, Some(-(step as i32)));
+                    assert_eq!(diagnostics.stage, MotionStage::FastMatch);
+                    assert!(stitcher.finish().unwrap() == marked_grid(axis, 0, 768 + step, None));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_single_interior_marker_can_rule_out_many_periodic_rivals() {
+    let frame = |position| {
+        let mut frame = marked_grid(StitchAxis::Vertical, position, 768, Some(24));
+        for row in 0..768 {
+            // Neither the outer columns nor the common anchor sees this marker.
+            frame.pixels_mut()[row * 1024 + 87] =
+                ((row as u32 + position).wrapping_mul(0x9e37_79b9) >> 24) as u8;
+        }
+        frame
+    };
+    let first = frame(0);
+    let second = frame(49);
+    for (reference, next) in [(&first, &second), (&second, &first)] {
+        let search =
+            RegistrationSearch::new(reference, reference, next, StitchAxis::Vertical, 460, 0.65);
+        assert!(search.ambiguity().is_none());
+    }
+}
+
+#[test]
+fn a_single_repaint_cannot_hide_two_exact_overlaps_beyond_it() {
+    let mut reference = marked_grid(StitchAxis::Vertical, 0, 768, Some(24));
+    let incoming = marked_grid(StitchAxis::Vertical, 1, 768, Some(24));
+    // Each of the first 18 candidates contradicts the same reference pixel.
+    // The two remaining negative displacements exclude it entirely.
+    reference.pixels_mut()[410 * 1024 + 87] ^= 255;
+    let mut estimator =
+        VerticalMotionEstimator::new(reference.geometry(), Default::default()).unwrap();
+    let estimate = estimator
+        .estimate(&reference, &reference, &incoming)
+        .unwrap();
+    assert_eq!(estimate.outcome, crate::MotionOutcome::Indeterminate);
+    assert_eq!(estimate.diagnostics.stage, MotionStage::LowConfidence);
+    assert_eq!(estimate.diagnostics.fast.exact, crate::FastCheck::Ambiguous);
+    assert_eq!(estimate.diagnostics.ambiguous_offsets, [-433, -457]);
+}
+
+#[test]
+fn a_repeating_narrow_pane_has_two_credible_shifts() {
+    let frame = |position: u32| {
+        let mut pixels = vec![224; 256 * 256];
+        for y in 0..256 {
+            let value = ((y + position) % 192).wrapping_mul(0x9e37_79b9) >> 24;
+            let start = y as usize * 256 + 118;
+            pixels[start..start + 20].fill(value as u8);
+        }
+        Frame::new(256, 256, PixelFormat::Gray8, pixels).unwrap()
+    };
+    let first = frame(0);
+    let next = frame(81);
+    let mut estimator = VerticalMotionEstimator::new(first.geometry(), Default::default()).unwrap();
+    let estimate = estimator.estimate(&first, &first, &next).unwrap();
+    assert_eq!(estimate.diagnostics.ambiguous_offsets, [-81, 111]);
+    assert_eq!(estimate.diagnostics.fast.exact, crate::FastCheck::Ambiguous);
+    assert_eq!(estimate.outcome, crate::MotionOutcome::Indeterminate);
+}
+
+#[test]
+fn exact_rivals_need_texture_even_when_their_overlaps_are_disjoint() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let a = marked_grid(axis, 0, 768, Some(912));
+        let b = marked_grid(axis, 453, 768, Some(912));
+        for (reference, incoming, expected) in [(&a, &b, [-453, 459]), (&b, &a, [-459, 453])] {
+            let mut estimator = VerticalMotionEstimator::new_for_axis(
+                reference.geometry(),
+                axis,
+                Default::default(),
+            )
+            .unwrap();
+            let estimate = estimator.estimate(reference, reference, incoming).unwrap();
+            assert_eq!(estimate.diagnostics.ambiguous_offsets, expected);
+            assert_eq!(estimate.outcome, crate::MotionOutcome::Indeterminate);
+        }
+        // Both halves line up exactly, but one is blank. Only the textured
+        // overlap supplies evidence of a displacement.
+        let half = |upper: bool| {
+            let pixels = (0..256_u32)
+                .flat_map(|y| {
+                    (0..256_u32).map(move |x| {
+                        let row = if axis == StitchAxis::Vertical { y } else { x };
+                        if (row < 128) == upper {
+                            (row % 128) as u8
+                        } else {
+                            240
+                        }
+                    })
+                })
+                .collect();
+            Frame::new(256, 256, PixelFormat::Gray8, pixels).unwrap()
+        };
+        let reference = half(false);
+        let incoming = half(true);
+        let search = RegistrationSearch::new(&reference, &reference, &incoming, axis, 153, 0.65);
+        assert!(search.ambiguity().is_none());
+    }
+}
+
+#[test]
+fn exact_edges_match_over_a_stationary_gradient_without_features() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let frame = |position: u32, repeat: bool| {
+            let mut pixels = Vec::new();
+            for y in 0..288_u32 {
+                for x in 0..288_u32 {
+                    let (along, cross) = if axis == StitchAxis::Vertical {
+                        (y, x)
+                    } else {
+                        (x, y)
+                    };
+                    let row = along + position;
+                    // Every patch contains a background pixel whose shifted color
+                    // changes. The foreground and its immediate edges are unchanged.
+                    pixels.push(match row % 12 {
+                        0..=3 => {
+                            let seed = (row * 317 + cross).wrapping_mul(0x9e37_79b9);
+                            let value = if repeat {
+                                seed
+                            } else {
+                                (seed ^ (seed >> 16)).wrapping_mul(0x7feb_352d)
+                            };
+                            (value >> 25) as u8
+                        }
+                        7 => 225 + (along % 17) as u8,
+                        _ => 232,
+                    });
+                }
+            }
+            Frame::new(288, 288, PixelFormat::Gray8, pixels).unwrap()
+        };
+        // Nearly repeating foregrounds can match more than one displacement.
+        // A failed separation check must not open the more permissive retry.
+        let reference = frame(65, true);
+        let similar = frame(0, true);
+        let mut estimator =
+            VerticalMotionEstimator::new_for_axis(reference.geometry(), axis, Default::default())
+                .unwrap();
+        let ambiguous = estimator
+            .estimate(&reference, &reference, &similar)
+            .unwrap();
+        assert_eq!(
+            ambiguous.diagnostics.fast.edges,
+            crate::FastCheck::Ambiguous
+        );
+        assert_eq!(ambiguous.diagnostics.fast.color, crate::FastCheck::Skipped);
+        assert_eq!(
+            ambiguous.diagnostics.fast.interleaved_edges,
+            crate::FastCheck::Skipped
+        );
+        assert_eq!(
+            ambiguous.diagnostics.fast.interleaved_color,
+            crate::FastCheck::Skipped
+        );
+        assert_eq!(ambiguous.outcome, crate::MotionOutcome::Indeterminate);
+
+        let first = frame(0, false);
+        let second = frame(65, false);
+        for (a, b, shift) in [(&first, &second, -65), (&second, &first, 65)] {
+            let mut estimator =
+                VerticalMotionEstimator::new_for_axis(a.geometry(), axis, Default::default())
+                    .unwrap();
+            #[cfg(feature = "perf-instrumentation")]
+            crate::perf::reset();
+            let estimate = estimator.estimate(a, a, b).unwrap();
+            assert_eq!(estimate.offset(), Some(shift), "{axis:?} {estimate:?}");
+            assert_eq!(
+                estimate.diagnostics.fast.exact,
+                crate::FastCheck::TooFewBands
+            );
+            assert_eq!(estimate.diagnostics.fast.edges, crate::FastCheck::Matched);
+            assert_eq!(estimate.diagnostics.fast.color, crate::FastCheck::Skipped);
+            assert_eq!(
+                estimate.diagnostics.fast.interleaved_edges,
+                crate::FastCheck::Skipped
+            );
+            assert!(estimate.confidence >= 0.75);
+            #[cfg(feature = "perf-instrumentation")]
+            for stage in [
+                crate::perf::Stage::FeatureExtraction,
+                crate::perf::Stage::Grayscale,
+            ] {
+                assert_eq!(crate::perf::snapshot().calls[stage as usize], 0);
+            }
+        }
+    }
+}
+
 // Several short repeating labels in each column, with different periods across columns.
 // Matching a single cell or even a whole row of grid corners admits several displacements.
 fn table(axis: StitchAxis, extent: u32, scroll: u32) -> Frame {
@@ -92,6 +612,14 @@ fn pixel_verification_requires_a_unique_supported_displacement_in_range() {
             ..
         }
     ));
+    // The last raw input is only 25 pixels away. The window limit and offset
+    // apply to the active reference, which may be older after a rejection.
+    let fast = |limit| {
+        RegistrationSearch::new(&first, &second, &third, StitchAxis::Vertical, limit, 0.65)
+            .fast_match(&mut Default::default())
+    };
+    assert_eq!(fast(96).unwrap().offset(), Some(-96));
+    assert!(fast(95).is_none());
     let out_of_range = check(&first, &second, &third, 95);
     assert!(!matches!(out_of_range, Verified { .. }), "{out_of_range:?}");
     assert!(matches!(
@@ -111,6 +639,17 @@ fn pixel_verification_requires_a_unique_supported_displacement_in_range() {
     ));
     let animated = make_frame(71, 1000, 96..160);
     assert!(matches!(check(&first, &first, &animated, 120), Unavailable));
+    let mut split = second.clone();
+    for y in 0..viewport as usize {
+        let start = (y * viewport as usize) + viewport as usize / 2;
+        let end = (y + 1) * viewport as usize;
+        split.pixels_mut()[start..end].copy_from_slice(&third.pixels()[start..end]);
+    }
+    assert!(
+        RegistrationSearch::new(&first, &first, &split, StitchAxis::Vertical, 120, 0.65)
+            .fast_match(&mut Default::default())
+            .is_none()
+    );
     let mut noisy = second.clone();
     noisy.pixels_mut()[128 * viewport as usize..129 * viewport as usize].fill(255);
     assert!(matches!(
@@ -598,6 +1137,12 @@ fn competing_offsets_are_refined_inside_a_narrow_scrolling_pane() {
             .unwrap();
             let estimate = estimator.estimate(reference, reference, incoming).unwrap();
             assert_eq!(estimate.offset(), Some(truth), "{axis:?}: {estimate:?}");
+            assert_eq!(estimate.diagnostics.fast.color, crate::FastCheck::Matched);
+            assert_eq!(
+                estimate.diagnostics.fast.interleaved_edges,
+                crate::FastCheck::Skipped
+            );
+            assert_eq!(estimate.diagnostics.stage, MotionStage::FastMatch);
         }
     }
 }

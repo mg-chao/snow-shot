@@ -1173,6 +1173,37 @@ impl VerticalMotionEstimator {
             return Ok(MotionEstimate::no_motion(1.0, diagnostics));
         }
 
+        let primary_extent = self
+            .axis
+            .primary_extent(self.geometry.width, self.geometry.height);
+        let maximum_shift = (primary_extent as f32 * self.options.max_motion_ratio).floor() as i32;
+        let mut checks = crate::FastMatchDiagnostics::default();
+        let mut search = (maximum_shift > 0).then(|| {
+            RegistrationSearch::new(
+                motion_reference,
+                previous_raw,
+                incoming,
+                self.axis,
+                maximum_shift,
+                self.options.min_confidence,
+            )
+        });
+        if let Some(search) = &mut search {
+            // A new feature resolution or a truncated shortlist cannot disambiguate
+            // identical overlaps.
+            if let Some(offsets) = search.ambiguity() {
+                let mut diagnostics = MotionDiagnostics::at(MotionStage::LowConfidence);
+                diagnostics.ambiguous_offsets = offsets.to_vec();
+                diagnostics.fast.exact = crate::FastCheck::Ambiguous;
+                return Ok(self.rejected_estimate(false, 0.0, diagnostics));
+            }
+            if let Some(mut estimate) = search.fast_match(&mut checks) {
+                estimate.diagnostics.fast = checks;
+                self.scene_cut_streak = 0;
+                return Ok(estimate);
+            }
+        }
+
         // Composition may reconstruct precisely the last input. In that case
         // its prepared data is also valid for the new reference. Verify all RGB
         // pixels: fixed UI, animation, and repainted bands can break this equality.
@@ -1243,24 +1274,14 @@ impl VerticalMotionEstimator {
                 &mut cache.reference_features,
             )
         };
-        let primary_extent = self
-            .axis
-            .primary_extent(self.geometry.width, self.geometry.height);
-        let maximum_shift = (primary_extent as f32 * self.options.max_motion_ratio).floor() as i32;
-        // Registration samples native pixels independently of ORB and the similarity maps.
-        // Build its proposals while the feature and map workers have the same frames hot.
-        let prepare_search = || {
-            (maximum_shift > 0).then(|| {
+        // Complete any sampling the fast checks did not need, alongside the
+        // maps and features. Both resolutions reuse this frame pair's search.
+        let prepare_search = move || {
+            if let Some(search) = &mut search {
                 let _scope = crate::perf::Scope::new(crate::perf::Stage::CandidateScoring);
-                RegistrationSearch::new(
-                    motion_reference,
-                    previous_raw,
-                    incoming,
-                    self.axis,
-                    maximum_shift,
-                    self.options.min_confidence,
-                )
-            })
+                search.prepare_fallback();
+            }
+            search
         };
         let (maps, ((evidence, incoming_features), mut search)) =
             if self.parallel_work && self.sampling.reduced() {
@@ -1306,6 +1327,7 @@ impl VerticalMotionEstimator {
             evaluated = self.evaluate(&images, evidence, maximum_shift, search.as_mut());
         }
         cache.previous_raw = Some(Arc::new(incoming_gray));
+        evaluated.estimate.diagnostics.fast = checks;
         Ok(self.commit_evaluation(evaluated))
     }
 

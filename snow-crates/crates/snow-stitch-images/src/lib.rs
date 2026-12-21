@@ -27,8 +27,9 @@ use stitcher::stitch;
 pub use stitcher::{StitchResult, stitch_files, stitch_iter};
 pub use tiled_canvas::{CANVAS_TILE_SPAN, TiledCanvas, TiledCanvasSnapshot};
 pub use types::{
-    CandidateDiagnostics, MotionDiagnostics, MotionEstimate, MotionEstimatorOptions, MotionOutcome,
-    MotionStage, ReferenceMode, StitchAxis, StitchBranch, StitchOptions,
+    CandidateDiagnostics, FastCheck, FastMatchDiagnostics, MotionDiagnostics, MotionEstimate,
+    MotionEstimatorOptions, MotionOutcome, MotionStage, ReferenceMode, StitchAxis, StitchBranch,
+    StitchOptions,
 };
 
 #[cfg(all(test, target_arch = "aarch64"))]

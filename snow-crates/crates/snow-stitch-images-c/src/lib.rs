@@ -295,9 +295,8 @@ fn unmatched_reason(diagnostics: Option<&MotionDiagnostics>) -> SnowStitchUnmatc
         Some(MotionStage::SceneCut | MotionStage::SelectedNoMotion) => {
             SnowStitchUnmatchedReason::VerificationFailed
         }
-        Some(MotionStage::IdenticalInterior | MotionStage::Selected) | None => {
-            SnowStitchUnmatchedReason::VerificationFailed
-        }
+        Some(MotionStage::IdenticalInterior | MotionStage::FastMatch | MotionStage::Selected)
+        | None => SnowStitchUnmatchedReason::VerificationFailed,
     }
 }
 
@@ -836,9 +835,72 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
+    fn indistinguishable_rows_report_ambiguous_without_changing_the_viewport() {
+        let frame = |scroll: u32| {
+            let pixels = (0..256_u32)
+                .flat_map(|y| {
+                    (0..256_u32).flat_map(move |x| {
+                        let row = ((y + scroll) % 192).wrapping_mul(0x9e37_79b9);
+                        [(row >> 24) as u8, (row >> 16) as u8, x as u8, 255]
+                    })
+                })
+                .collect();
+            Frame::new(256, 256, PixelFormat::Rgba8, pixels).unwrap()
+        };
+        let mut session = StitchSession::new(&SnowStitchConfig::default()).unwrap();
+        session.push_frame(frame(0)).unwrap();
+        // Both -81 and +111 have a complete visible overlap.
+        let (outcome, viewport) = session.push_frame(frame(81)).unwrap();
+        assert!(matches!(outcome.event, SnowStitchFrameEvent::Unmatched));
+        assert!(matches!(
+            outcome.unmatched_reason,
+            SnowStitchUnmatchedReason::Ambiguous
+        ));
+        assert_eq!(
+            (viewport, outcome.added_rows, outcome.delta_rows),
+            (0, 0, 0)
+        );
+        assert_eq!((outcome.output_width, outcome.output_height), (256, 256));
+    }
+
+    #[test]
+    fn exact_match_reports_motion_and_pixel_coverage_without_feature_counts() {
+        let frame = |scroll: u32| {
+            let pixels = (0..256_u32)
+                .flat_map(|y| {
+                    (0..256_u32).flat_map(move |x| {
+                        let row = (y + scroll).wrapping_mul(0x9e37_79b9);
+                        [(row >> 24) as u8, (row >> 16) as u8, x as u8, 255]
+                    })
+                })
+                .collect();
+            Frame::new(256, 256, PixelFormat::Rgba8, pixels).unwrap()
+        };
+        let mut session = StitchSession::new(&SnowStitchConfig::default()).unwrap();
+        session.push_frame(frame(0)).unwrap();
+        let (outcome, viewport) = session.push_frame(frame(81)).unwrap();
+        assert!(matches!(
+            outcome.event,
+            SnowStitchFrameEvent::ExtendedBottom
+        ));
+        assert!(matches!(
+            outcome.unmatched_reason,
+            SnowStitchUnmatchedReason::None
+        ));
+        assert_eq!(
+            (viewport, outcome.added_rows, outcome.output_height),
+            (81, 81, 337)
+        );
+        assert_eq!(outcome.metrics.score, 1.0);
+        assert!(outcome.metrics.content_coverage > 0.0);
+        assert_eq!(outcome.metrics.feature_support, 0);
+    }
+
+    #[test]
     fn scene_cuts_do_not_report_fixed_content_classification() {
         let diagnostics = MotionDiagnostics {
             stage: MotionStage::SceneCut,
+            fast: Default::default(),
             reference_keypoints: 0,
             incoming_keypoints: 0,
             mutual_matches: 0,

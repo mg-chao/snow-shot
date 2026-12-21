@@ -240,6 +240,34 @@ fn main() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn baselines_without_fast_checks_preserve_the_complete_decision() {
+        let frame = |corner| {
+            let mut pixels = vec![42; 32 * 32];
+            pixels[0] = corner;
+            Frame::new(32, 32, snow_stitch_images::PixelFormat::Gray8, pixels).unwrap()
+        };
+        let mut stitcher = Stitcher::new(StitchOptions::default()).unwrap();
+        stitcher.push(frame(42)).unwrap();
+        let trace = vec![stitcher.push(frame(0)).unwrap().unwrap()];
+        let mut baseline = serde_json::to_value(&trace).unwrap();
+        let checks = baseline[0]["motion_diagnostics"]["fast"]
+            .as_object_mut()
+            .unwrap();
+        checks.remove("interleaved_edges").unwrap();
+        checks.remove("interleaved_color").unwrap();
+        let original: Vec<StitchDecision> = serde_json::from_value(baseline.clone()).unwrap();
+        assert_eq!(trace, original);
+
+        baseline[0]["motion_diagnostics"]
+            .as_object_mut()
+            .unwrap()
+            .remove("fast")
+            .unwrap();
+        let expected: Vec<StitchDecision> = serde_json::from_value(baseline).unwrap();
+        assert_eq!(trace, expected);
+    }
+
     fn directory(parent: &Path, name: &str) -> PathBuf {
         let path = parent.join(name);
         fs::create_dir_all(&path).unwrap();

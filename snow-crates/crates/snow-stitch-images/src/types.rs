@@ -85,6 +85,8 @@ pub enum MotionStage {
     SelectedNoMotion,
     LowConfidence,
     SceneCut,
+    /// Independently verified pixel match before feature extraction.
+    FastMatch,
     Selected,
 }
 
@@ -109,10 +111,43 @@ pub struct CandidateDiagnostics {
     pub score: f32,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "full-image-io"), derive(Serialize, Deserialize))]
+#[cfg_attr(any(test, feature = "full-image-io"), serde(rename_all = "kebab-case"))]
+pub enum FastCheck {
+    #[default]
+    Skipped,
+    NoCandidates,
+    TooFewBands,
+    ConflictingVotes,
+    VerificationFailed,
+    Ambiguous,
+    BudgetExceeded,
+    Matched,
+}
+
+/// Each check records why it deferred, even if a later check recovers the shift.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "full-image-io"), derive(Serialize, Deserialize))]
+pub struct FastMatchDiagnostics {
+    pub exact: FastCheck,
+    pub edges: FastCheck,
+    pub color: FastCheck,
+    /// Edge votes across both layouts after insufficient spatial support.
+    #[cfg_attr(any(test, feature = "full-image-io"), serde(default))]
+    pub interleaved_edges: FastCheck,
+    /// Color retry across both layouts, with the original per-channel limit.
+    #[cfg_attr(any(test, feature = "full-image-io"), serde(default))]
+    pub interleaved_color: FastCheck,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(any(test, feature = "full-image-io"), derive(Serialize, Deserialize))]
 pub struct MotionDiagnostics {
     pub stage: MotionStage,
+    // Corpus baselines recorded before fast matching ran none of these checks.
+    #[cfg_attr(any(test, feature = "full-image-io"), serde(default))]
+    pub fast: FastMatchDiagnostics,
     pub reference_keypoints: u32,
     pub incoming_keypoints: u32,
     pub mutual_matches: u32,
@@ -131,6 +166,7 @@ impl MotionDiagnostics {
     pub(crate) fn at(stage: MotionStage) -> Self {
         Self {
             stage,
+            fast: FastMatchDiagnostics::default(),
             reference_keypoints: 0,
             incoming_keypoints: 0,
             mutual_matches: 0,

@@ -13,7 +13,7 @@ use snow_stitch_images::{
 };
 
 const DEFAULT_SAMPLES: usize = 1;
-const REPORT_SCHEMA_VERSION: u32 = 1;
+const REPORT_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug)]
 struct Config {
@@ -327,6 +327,7 @@ fn motion_stage_label(frame: &FrameDiagnostic) -> String {
             MotionStage::SelectedNoMotion => "SelectedNoMotion".to_owned(),
             MotionStage::LowConfidence => "LowConfidence".to_owned(),
             MotionStage::SceneCut => "SceneCut".to_owned(),
+            MotionStage::FastMatch => "FastMatch".to_owned(),
             MotionStage::Selected => "Selected".to_owned(),
         })
         .unwrap_or_else(|| "None".to_owned())
@@ -435,7 +436,7 @@ fn run_end_to_end_samples(paths: &[PathBuf], sample_count: usize) -> Result<EndT
 
 fn write_csv(path: &Path, frames: &[FrameDiagnostic]) -> Result<()> {
     let mut output = String::from(
-        "input_index,file_name,compressed_bytes,width,height,pixel_format,decoded_bytes,decode_us,stitch_us,total_us,branch,motion_stage,confidence,accepted_offset,growth,canvas_height,reference_mode,reference_keypoints,incoming_keypoints,mutual_matches,candidate_count\n",
+        "input_index,file_name,compressed_bytes,width,height,pixel_format,decoded_bytes,decode_us,stitch_us,total_us,branch,motion_stage,confidence,accepted_offset,growth,canvas_height,reference_mode,reference_keypoints,incoming_keypoints,mutual_matches,candidate_count,fast_exact,fast_edges,fast_color,fast_interleaved_edges,fast_interleaved_color\n",
     );
     for frame in frames {
         let decision = frame.decision.as_ref();
@@ -474,8 +475,9 @@ fn write_csv(path: &Path, frames: &[FrameDiagnostic]) -> Result<()> {
         let candidate_count = diagnostics
             .map(|diagnostics| diagnostics.candidates.len())
             .unwrap_or(0);
+        let fast = diagnostics.map(|d| d.fast).unwrap_or_default();
         output.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{:?},{:?},{:?},{:?}\n",
             frame.input_index,
             frame.file_name,
             frame.compressed_bytes,
@@ -497,6 +499,11 @@ fn write_csv(path: &Path, frames: &[FrameDiagnostic]) -> Result<()> {
             incoming_keypoints,
             mutual_matches,
             candidate_count,
+            fast.exact,
+            fast.edges,
+            fast.color,
+            fast.interleaved_edges,
+            fast.interleaved_color,
         ));
     }
     fs::write(path, output)
@@ -583,6 +590,34 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_keeps_the_primary_and_interleaved_checks_separate() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let paths = ["a.png", "b.png"].map(|name| dir.path().join(name));
+        for (path, level) in paths.iter().zip([70, 76]) {
+            Frame::new(
+                256,
+                192,
+                snow_stitch_images::PixelFormat::Gray8,
+                vec![level; 256 * 192],
+            )?
+            .encode(path)?;
+        }
+        let report = run_diagnostics(&paths)?;
+        let path = dir.path().join("frames.csv");
+        write_csv(&path, &report.frames)?;
+        let csv = fs::read_to_string(path)?;
+        let mut lines = csv.lines();
+        let header = lines.next().unwrap();
+        assert!(header.ends_with(
+            "fast_exact,fast_edges,fast_color,fast_interleaved_edges,fast_interleaved_color"
+        ));
+        let row = lines.nth(1).unwrap();
+        assert_eq!(row.split(',').count(), header.split(',').count());
+        assert!(row.ends_with("TooFewBands,TooFewBands,Skipped,TooFewBands,Skipped"));
+        Ok(())
+    }
 
     #[test]
     fn timing_distribution_reports_percentiles() {

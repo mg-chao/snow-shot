@@ -1,5 +1,5 @@
 use super::*;
-use crate::{MotionStage, PixelFormat};
+use crate::{FastCheck, MotionStage, PixelFormat};
 use std::sync::Arc;
 
 fn texture(axis: StitchAxis, cross: u32, position: u32, format: PixelFormat, seed: u32) -> Frame {
@@ -114,6 +114,11 @@ fn cached_stitching_preserves_decisions_and_pixels_across_reference_transitions(
                         .as_ref()
                         .is_some_and(|m| m.stage == MotionStage::IdenticalInterior)
                 }));
+                assert!(actual.decisions.iter().any(|d| {
+                    d.motion_diagnostics
+                        .as_ref()
+                        .is_some_and(|m| m.stage == MotionStage::FastMatch)
+                }));
                 let mut streaming = Stitcher::new(options).unwrap();
                 for (index, input) in frames.iter().enumerate() {
                     if index == 3 {
@@ -128,6 +133,101 @@ fn cached_stitching_preserves_decisions_and_pixels_across_reference_transitions(
                 }
                 assert_eq!(streaming.finish().unwrap(), expected.image);
             }
+        }
+    }
+}
+
+#[test]
+fn exact_visible_color_match_ignores_alpha_and_resets_scene_cut_history() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let frame = |position| texture(axis, 320, position, PixelFormat::Rgba8, 0);
+        let first = frame(0);
+        let mut next = frame(64);
+        for pixel in next.pixels_mut().chunks_exact_mut(4) {
+            pixel[3] ^= 255;
+        }
+        let mut estimator =
+            VerticalMotionEstimator::new_for_axis(first.geometry(), axis, Default::default())
+                .unwrap();
+        estimator.restore_scene_cut_streak(2);
+        let result = estimator.estimate(&first, &first, &next).unwrap();
+        assert_eq!(result.offset(), Some(-64));
+        assert_eq!(result.diagnostics.stage, MotionStage::FastMatch);
+        assert_eq!(result.diagnostics.fast.exact, FastCheck::Matched);
+        assert_eq!(result.diagnostics.fast.edges, FastCheck::Skipped);
+        assert_eq!(estimator.scene_cut_streak(), 0);
+
+        // A difference in a visible channel at every pixel precludes an exact match.
+        for difference in [1, 3, 4, 7, 8, 9] {
+            let mut repainted = next.clone();
+            for pixel in repainted.pixels_mut().chunks_exact_mut(4) {
+                pixel[2] = if pixel[2] >= difference {
+                    pixel[2] - difference
+                } else {
+                    pixel[2] + difference
+                };
+            }
+            let result = estimator.estimate(&first, &first, &repainted).unwrap();
+            assert_ne!(result.diagnostics.fast.exact, FastCheck::Matched);
+            assert_ne!(result.diagnostics.fast.edges, FastCheck::Matched);
+            if difference <= 8 {
+                assert_eq!(result.diagnostics.fast.color, FastCheck::Matched);
+                assert_eq!(result.diagnostics.reference_keypoints, 0);
+            } else {
+                assert_ne!(result.diagnostics.stage, MotionStage::FastMatch);
+                assert!(result.diagnostics.reference_keypoints > 0);
+            }
+            assert_eq!(result.offset(), Some(-64));
+        }
+    }
+}
+
+#[test]
+fn an_exact_tie_advances_only_the_raw_input_and_recovery_uses_the_committed_reference() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        for format in [PixelFormat::Gray8, PixelFormat::Rgb8, PixelFormat::Rgba8] {
+            let frame = |position| texture(axis, 320, position, format, 0);
+            let initial = frame(0);
+            // Swapping the two halves admits both +128 and -128.
+            let mut tied = initial.clone();
+            let row_bytes = initial.width() as usize * format.channels() as usize;
+            match axis {
+                StitchAxis::Vertical => tied.pixels_mut().rotate_left(row_bytes * 128),
+                StitchAxis::Horizontal => {
+                    for row in tied.pixels_mut().chunks_exact_mut(row_bytes) {
+                        row.rotate_left(row_bytes / 2);
+                    }
+                }
+            }
+            let shared = Frame::from_shared_buffer(
+                tied.width(),
+                tied.height(),
+                format,
+                Arc::new(tied.into_buffer()),
+            )
+            .unwrap();
+            let mut stitcher = Stitcher::new(StitchOptions {
+                axis,
+                ..Default::default()
+            })
+            .unwrap();
+            stitcher.push(initial.clone()).unwrap();
+            let rejected = stitcher.push(shared).unwrap().unwrap();
+            assert_eq!(rejected.growth, 0);
+            assert_eq!(rejected.after.viewport_position, 0);
+            assert_eq!(rejected.motion, Some(crate::MotionOutcome::Indeterminate));
+            let diagnostics = rejected.motion_diagnostics.unwrap();
+            assert_eq!(diagnostics.ambiguous_offsets, [-128, 128]);
+            assert_eq!(diagnostics.stage, MotionStage::LowConfidence);
+            assert!(stitcher.image().unwrap() == initial);
+            let recovered = stitcher.push(frame(148)).unwrap().unwrap();
+            assert_eq!(recovered.previous_raw_index, 1);
+            assert_eq!(recovered.accepted_offset, Some(-148));
+            assert_eq!(recovered.growth, 148);
+            let reverse = stitcher.push(frame(52)).unwrap().unwrap();
+            assert_eq!(reverse.accepted_offset, Some(96));
+            assert_eq!(reverse.growth, 0);
+            assert_eq!(reverse.after.viewport_position, 52);
         }
     }
 }

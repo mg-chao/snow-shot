@@ -1,5 +1,7 @@
 //! Verify competing translations on native pixels sampled independently of the feature matches.
 
+mod ambiguity;
+mod fast;
 mod full_overlap;
 mod search;
 pub(super) use search::RegistrationSearch;
@@ -7,6 +9,7 @@ pub(super) use search::RegistrationSearch;
 use super::{
     Frame, INLIER_TOLERANCE, MAX_CANDIDATES, MIN_INLIER_TILES, MIN_RESIDUAL_GAIN, StitchAxis,
 };
+use rayon::prelude::*;
 
 // Sampling budgets apply to both axes and are independent of the screenshot layout.
 const PROPOSAL_COLUMNS: usize = 64;
@@ -42,7 +45,27 @@ struct View<'a> {
 }
 
 impl<'a> View<'a> {
+    #[cfg(test)]
     fn new(frame: &'a Frame, axis: StitchAxis) -> Self {
+        let mut view = Self::native_only(frame, axis);
+        view.sample();
+        view
+    }
+
+    fn sample(&mut self) {
+        let columns: [usize; PROPOSAL_COLUMNS] =
+            std::array::from_fn(|i| ((2 * i + 1) * self.width) / (2 * self.columns));
+        self.samples.clear();
+        self.samples.reserve_exact(self.height * self.columns);
+        for y in 0..self.height {
+            for &x in &columns[..self.columns] {
+                self.samples.push(self.native(y, x));
+            }
+        }
+    }
+
+    // The exact search and the independent verification grid read the original pixels.
+    fn native_only(frame: &'a Frame, axis: StitchAxis) -> Self {
         let frame_width = frame.width() as usize;
         let frame_height = frame.height() as usize;
         let channels = frame.pixel_format().channels() as usize;
@@ -51,7 +74,7 @@ impl<'a> View<'a> {
             StitchAxis::Vertical => (frame_height, frame_width, row_stride, channels),
             StitchAxis::Horizontal => (frame_width, frame_height, channels, row_stride),
         };
-        let mut view = Self {
+        Self {
             pixels: frame.pixels(),
             channels,
             along_stride,
@@ -60,12 +83,7 @@ impl<'a> View<'a> {
             width,
             columns: PROPOSAL_COLUMNS.min(width),
             samples: Vec::new(),
-        };
-        view.samples = (0..view.height)
-            .flat_map(|y| (0..view.columns).map(move |i| (y, i)))
-            .map(|(y, i)| view.native(y, ((2 * i + 1) * view.width) / (2 * view.columns)))
-            .collect();
-        view
+        }
     }
 
     fn native(&self, along: usize, cross: usize) -> Color {
@@ -77,6 +95,20 @@ impl<'a> View<'a> {
         }
     }
 
+    // A logical row is a physical column when scrolling horizontally.
+    fn same_row(&self, y: usize, other: &Self, r: usize) -> bool {
+        if self.cross_stride != self.channels {
+            return (0..self.width).all(|x| self.native(y, x) == other.native(r, x));
+        }
+        let a = &self.pixels[y * self.along_stride..(y + 1) * self.along_stride];
+        let b = &other.pixels[r * other.along_stride..(r + 1) * other.along_stride];
+        if self.channels == 4 {
+            crate::frame::rgba_visible_equal(a, b)
+        } else {
+            a == b
+        }
+    }
+
     // If two copies are visible, shifting this entire input by the difference
     // between two hypotheses gives identical predictions. A repaint visible only
     // in the longer overlap cannot provide evidence for the shorter displacement.
@@ -84,8 +116,7 @@ impl<'a> View<'a> {
         shift > 0
             && shift <= self.height / 2
             && (0..self.height - shift).all(|y| self.row(y) == self.row(y + shift))
-            && (0..self.height - shift)
-                .all(|y| (0..self.width).all(|x| self.native(y, x) == self.native(y + shift, x)))
+            && (0..self.height - shift).all(|y| self.same_row(y, self, y + shift))
     }
 
     fn pixel(&self, y: usize, x: usize, native: bool) -> Color {
@@ -133,11 +164,19 @@ fn pixel_proposals(reference: &View, incoming: &View, limit: i32) -> Vec<i32> {
     let lanes = LANES.min(reference.columns);
     let rows = incoming.height.saturating_sub(5);
     let vote_stride = (rows / 32).max(1);
-    for lane in 0..lanes {
-        let columns = lane * reference.columns / lanes..(lane + 1) * reference.columns / lanes;
-        let signatures: Vec<_> = (0..rows)
-            .map(|y| patch_signature(reference, y, columns.clone()))
-            .collect();
+    // Prepare independent lanes concurrently. Cast the votes in the original
+    // order so floating-point ties are independent of worker scheduling.
+    let signatures: Vec<_> = (0..lanes)
+        .into_par_iter()
+        .map(|lane| {
+            let columns = lane * reference.columns / lanes..(lane + 1) * reference.columns / lanes;
+            let signatures: Vec<_> = (0..rows)
+                .map(|y| patch_signature(reference, y, columns.clone()))
+                .collect();
+            (columns, signatures)
+        })
+        .collect();
+    for (columns, signatures) in signatures {
         for y in (0..rows).step_by(vote_stride) {
             let signature = patch_signature(incoming, y, columns.clone());
             if signature == 0 {
@@ -147,8 +186,12 @@ fn pixel_proposals(reference: &View, incoming: &View, limit: i32) -> Vec<i32> {
             let end = (y + limit as usize + 1).min(rows);
             let matches = || (start..end).filter(|&r| signatures[r] == signature);
             let n = matches().count();
+            if n == 0 {
+                continue;
+            }
+            let weight = 1.0 / n as f32;
             for r in matches() {
-                votes[y + limit as usize - r] += 1.0 / n as f32;
+                votes[y + limit as usize - r] += weight;
             }
         }
     }
@@ -333,6 +376,33 @@ impl OverlapResiduals {
         } else {
             self.separate_preference(other)
         }
+    }
+}
+
+// The same native measurement can fail the fast floor but pass the full search's
+// threshold. Cache measurements, never the accept/reject decision.
+#[derive(Default)]
+struct VerificationGrid {
+    fits: std::collections::BTreeMap<(i32, [i16; 3]), Fit>,
+}
+
+impl VerificationGrid {
+    fn verify(&mut self, pair: &Pair, offset: i32, bias: [i16; 3], threshold: f32) -> Option<&Fit> {
+        let fit = self
+            .fits
+            .entry((offset, bias))
+            .or_insert_with(|| pair.fit::<false>(offset, bias, FitGrid::Verification));
+        if fit.blocks < MIN_INLIER_TILES
+            || fit.supported_bands < MIN_SUPPORTED_BANDS
+            || 1.0 - fit.overlap.loss < threshold
+            || !(fit.dominant
+                || pair
+                    .fit::<true>(offset, [0; 3], FitGrid::Verification)
+                    .dominant)
+        {
+            return None;
+        }
+        Some(fit)
     }
 }
 
