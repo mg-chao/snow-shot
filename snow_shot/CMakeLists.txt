@@ -10655,10 +10655,12 @@ if(SNOW_SHOT_BUILD_TESTS)
     add_test(NAME snow-shot-account-tests COMMAND snow-shot-account-tests -platform offscreen)
     add_test(NAME snow-shot-account-website-links-tests
         COMMAND snow-shot-account-tests -platform offscreen --website-links-only)
+    add_test(NAME snow-shot-account-payment-tests
+        COMMAND snow-shot-account-tests -platform offscreen --payment-ui-only)
     add_test(NAME snow-shot-account-cancellation-tests
         COMMAND snow-shot-account-tests -platform offscreen --top-up-cancellation-only)
     set_tests_properties(snow-shot-account-tests snow-shot-account-website-links-tests
-        snow-shot-account-cancellation-tests
+        snow-shot-account-cancellation-tests snow-shot-account-payment-tests
         PROPERTIES LABELS "unit"
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     set_tests_properties(snow-shot-account-tests PROPERTIES TIMEOUT 90)

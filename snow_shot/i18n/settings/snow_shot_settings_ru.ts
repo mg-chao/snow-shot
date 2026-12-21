@@ -88,6 +88,10 @@
             <translation>Ошибка</translation>
         </message>
         <message>
+            <source>Get a new QR code</source>
+            <translation>Получить новый QR-код</translation>
+        </message>
+        <message>
             <source>I have read and agree to the %1 and %2</source>
             <translation>Я прочитал(а) и принимаю документы «%1» и «%2»</translation>
         </message>

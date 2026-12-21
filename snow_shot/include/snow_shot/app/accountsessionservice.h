@@ -45,6 +45,10 @@ class AccountPurchaseCoordinator final : public QObject {
     [[nodiscard]] bool cancelling() const {
         return m_cancelBusy;
     }
+    [[nodiscard]] bool canReplace() const;
+    [[nodiscard]] bool replacing() const {
+        return m_replaceBusy;
+    }
     [[nodiscard]] bool registration() const {
         return m_registration;
     }
@@ -69,6 +73,8 @@ class AccountPurchaseCoordinator final : public QObject {
     bool m_pollBusy = false;
     bool m_queryPlatform = false;
     bool m_cancelBusy = false;
+    bool m_replaceBusy = false;
+    bool m_recoverReplacement = false;
     bool m_autoClaim = true;
     bool m_claimBusy = false;
     qint64 m_serverOffsetMs = 0;
@@ -137,6 +143,7 @@ class AccountSessionService final : public QObject {
     void registerAccount(const QString& username, const QString& password,
                          const QString& confirmation, const QString& answer);
     void beginTopUp();
+    void replacePurchase();
     void refreshPurchase(bool queryPlatform = false);
     void refreshPreviousRegistration(const QString& requestId);
     void dismissPreviousRegistration(const QString& requestId);
@@ -171,6 +178,9 @@ class AccountSessionService final : public QObject {
     void refreshSession(std::function<void(bool)> completion, bool quiet = false);
     void acceptSession(const QJsonObject& session, bool sameAccountRefresh = false);
     void acceptPurchase(const QJsonObject& request, bool registration);
+    void mergePurchaseStatus(const QJsonObject& data);
+    void clearTopUps();
+    void pollPreviousTopUp();
     void retainPreviousRegistration();
     [[nodiscard]] qsizetype previousRegistrationIndex(const QString& requestId) const;
     [[nodiscard]] int purchasePollDelay() const;
@@ -182,6 +192,7 @@ class AccountSessionService final : public QObject {
     void pollPreviousRegistration();
     void queryPreviousRegistration(const QString& requestId, bool queryPlatform);
     void clearPurchase();
+    void resetPurchase();
     void claimRegistration();
     void resetRegistrationClaimRetry();
     void resetOrigin();
@@ -198,6 +209,8 @@ class AccountSessionService final : public QObject {
     Options m_options;
     AccountPurchaseCoordinator m_purchase;
     QElapsedTimer m_purchasePollElapsed;
+    QStringList m_previousTopUps;
+    QTimer m_previousTopUpPoll;
     QJsonArray m_previousRegistrations;
     QSet<QString> m_previousRegistrationQueries;
     QSet<QString> m_previousManualRefreshes;

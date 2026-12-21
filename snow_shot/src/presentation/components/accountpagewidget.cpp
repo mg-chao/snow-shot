@@ -426,6 +426,10 @@ AccountPageWidget::AccountPageWidget(AccountSessionService* service, QWidget* pa
     m_paid->setObjectName(QStringLiteral("accountRefreshPayment"));
     m_paid->setButtonStyle(AdButton::ButtonStyle::Solid);
     m_paid->setAccentRole(AdButton::AccentRole::Primary);
+    m_newCode = new AdButton(m_payment);
+    m_newCode->setObjectName(QStringLiteral("accountReplacePayment"));
+    m_newCode->setButtonStyle(AdButton::ButtonStyle::Outline);
+    m_newCode->setIconRef(adqt::icons::antd::outlined::Reload());
     m_dismiss = new AdButton(m_payment);
     m_dismiss->setObjectName(QStringLiteral("accountDismissPurchase"));
     m_signInInstead = new AdButton(m_payment);
@@ -436,15 +440,19 @@ AccountPageWidget::AccountPageWidget(AccountSessionService* service, QWidget* pa
     payment->addWidget(m_expiry);
     payment->addWidget(m_paymentHelp);
     payment->addWidget(m_paymentNotice);
-    auto* paymentActions = new QHBoxLayout;
-    paymentActions->setSpacing(
-        styles::ThemeManager::instance().themeColorScheme().metricAlias.paddingXS);
-    for (auto* button : {m_paid, m_dismiss, m_signInInstead})
+    const auto spacing = styles::ThemeManager::instance().themeColorScheme().metricAlias.paddingXS;
+    m_paymentActions = new QHBoxLayout;
+    m_paymentActions->setSpacing(spacing);
+    auto* retryActions = new QHBoxLayout;
+    retryActions->setSpacing(spacing);
+    for (auto* button : {m_paid, m_newCode, m_dismiss, m_signInInstead})
         button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    paymentActions->addWidget(m_paid, 1);
-    paymentActions->addWidget(m_dismiss, 1);
-    paymentActions->addWidget(m_signInInstead, 1);
-    payment->addLayout(paymentActions);
+    retryActions->addWidget(m_paid, 1);
+    retryActions->addWidget(m_newCode, 1);
+    m_paymentActions->addLayout(retryActions, 1);
+    m_paymentActions->addWidget(m_dismiss, 1);
+    m_paymentActions->addWidget(m_signInInstead, 1);
+    payment->addLayout(m_paymentActions);
     auto* paymentRow = new QHBoxLayout;
     paymentRow->setContentsMargins(0, 0, 0, 0);
     paymentRow->addStretch();
@@ -532,6 +540,7 @@ AccountPageWidget::AccountPageWidget(AccountSessionService* service, QWidget* pa
         });
         connect(m_topUp, &AdButton::clicked, m_service, &AccountSessionService::beginTopUp);
         connect(m_signOut, &AdButton::clicked, m_service, &AccountSessionService::signOut);
+        connect(m_newCode, &AdButton::clicked, m_service, &AccountSessionService::replacePurchase);
         connect(m_paid, &AdButton::clicked, this, [this] { m_service->refreshPurchase(true); });
         connect(m_dismiss, &AdButton::clicked, this, [this] {
             const auto& purchase = m_service->purchase();
@@ -685,6 +694,9 @@ void AccountPageWidget::retranslateUi() {
     m_topUp->setText(tr("Purchase credits"));
     m_signOut->setText(tr("Sign out"));
     m_paid->setText(tr("I've paid"));
+    m_paid->setAccessibleName(tr("I've paid"));
+    m_newCode->setText(tr("Get a new QR code"));
+    m_newCode->setAccessibleName(tr("Get a new QR code"));
     m_dismiss->setText(tr("Continue"));
     m_signInInstead->setText(tr("Sign in to an existing account"));
     m_historyTitle->setText(tr("Account transactions"));
@@ -704,7 +716,8 @@ void AccountPageWidget::retranslateUi() {
 void AccountPageWidget::updateState() {
     const bool signedIn = m_service && m_service->signedIn();
     const bool busy = m_service && m_service->busy();
-    const bool hasRequest = m_service && !m_service->purchase().request().isEmpty();
+    const bool hasRequest = m_service && (signedIn || m_service->purchase().registration()) &&
+                            !m_service->purchase().request().isEmpty();
     m_pageTitle->parentWidget()->setVisible(signedIn || hasRequest);
     const QString requestId =
         hasRequest ? m_service->purchase().request().value(QStringLiteral("request_id")).toString()
@@ -856,16 +869,22 @@ void AccountPageWidget::updateState() {
                    "be changed"));
         m_paymentNotice->setText(purchase.notice());
         m_paymentNotice->setVisible(!purchase.notice().isEmpty());
+        m_newCode->setVisible(purchase.canReplace() &&
+                              (purchase.registration() ? !signedIn : signedIn));
+        m_newCode->setEnabled(!busy && !purchase.replacing() && !purchase.cancelling() &&
+                              !purchase.queryingPlatform());
+        m_newCode->setBusy(purchase.replacing());
+        m_signInInstead->setEnabled(!purchase.replacing());
         m_paid->setVisible(purchase.canRefreshPayment());
         m_paid->setEnabled((purchase.registration() || signedIn) && !purchase.queryingPlatform() &&
-                           !purchase.cancelling());
+                           !purchase.cancelling() && !purchase.replacing());
         m_paid->setBusy(purchase.queryingPlatform());
         m_dismiss->setText(purchase.pending() ? tr("Cancel payment") : tr("Continue"));
         m_dismiss->setVisible(
             (!purchase.pending() || !purchase.registration()) &&
             !(m_showAuthWithPurchase && m_registration && purchase.shouldPollPayment()));
         m_dismiss->setEnabled((!purchase.pending() || purchase.registration() || signedIn) &&
-                              !purchase.cancelling());
+                              !purchase.cancelling() && !purchase.replacing());
         m_dismiss->setBusy(purchase.cancelling());
         m_signInInstead->setVisible(!signedIn && !m_showAuthWithPurchase);
     }
@@ -1103,6 +1122,24 @@ void AccountPageWidget::updateCompactGeometry() {
     m_transactionHeader->setVisible(contentWidth >= metric.fontSize * 42 &&
                                     !m_renderedTransactions.isEmpty());
     const int available = std::max(112, m_payment->width() - 2 * cardPadding);
+    const bool retry = !m_newCode->isHidden();
+    m_paymentActions->setDirection(retry ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    // AdButton draws one line. On narrow pages keep the payment actions together
+    // and preserve the full translated labels for tooltips and screen readers.
+    const auto half = (available - metric.paddingXS) / 2;
+    const auto fitAction = [retry, half](AdButton* button) {
+        const auto label = button->accessibleName();
+        button->setText(label);
+        const bool compact = retry && button->sizeHint().width() > half;
+        if (compact)
+            button->setText({});
+        button->setToolTip(compact ? label : QString());
+        return compact;
+    };
+    m_paid->setIconRef({});
+    if (fitAction(m_paid))
+        m_paid->setIconRef(adqt::icons::antd::outlined::Check());
+    fitAction(m_newCode);
     if (m_service && m_service->purchase().pending()) {
         m_dismiss->setText(tr("Cancel payment"));
         if (m_dismiss->sizeHint().width() > (available - metric.paddingXS) / 2)

@@ -88,6 +88,10 @@
             <translation>Failed</translation>
         </message>
         <message>
+            <source>Get a new QR code</source>
+            <translation>Get a new QR code</translation>
+        </message>
+        <message>
             <source>I have read and agree to the %1 and %2</source>
             <translation>I have read and agree to the %1 and %2</translation>
         </message>

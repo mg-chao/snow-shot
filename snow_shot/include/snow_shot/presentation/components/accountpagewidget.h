@@ -93,6 +93,8 @@ class AccountPageWidget final : public QWidget {
     QLabel* m_expiry = nullptr;
     QLabel* m_paymentHelp = nullptr;
     QLabel* m_paymentNotice = nullptr;
+    QBoxLayout* m_paymentActions = nullptr;
+    adqt::widgets::AdButton* m_newCode = nullptr;
     adqt::widgets::AdButton* m_paid = nullptr;
     adqt::widgets::AdButton* m_dismiss = nullptr;
     adqt::widgets::AdButton* m_signInInstead = nullptr;
