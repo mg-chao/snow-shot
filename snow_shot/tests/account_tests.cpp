@@ -96,6 +96,13 @@ class Api {
     int registrations = 0;
     int purchases = 0;
     int cancellations = 0;
+    int replacements = 0;
+    QJsonObject earlierTopUp;
+    QString replacePath;
+    bool replacementAuthorized = false;
+    bool holdReplacement = false;
+    QList<std::function<void()>> heldReplacements;
+    QJsonObject replacementResponse;
     int captchas = 0;
     int logins = 0;
     int accountReads = 0;
@@ -201,6 +208,15 @@ class Api {
                         data = purchase();
                         data.insert(QStringLiteral("registration_proof"),
                                     QStringLiteral("private-proof"));
+                    } else if (path.endsWith("/replace") && post) {
+                        ++replacements;
+                        replacePath = QString::fromUtf8(path);
+                        acceptsJpeg = headers.contains("\r\nx-snowshot-accept-jpeg: 1\r\n");
+                        const bool registration = path.startsWith("/api/v2/registration/");
+                        replacementAuthorized =
+                            registration ? headers.contains("x-registration-proof: private-proof")
+                                         : headers.contains("authorization: bearer desktop-access");
+                        data = replacementResponse;
                     } else if (path.endsWith("/claim")) {
                         ++claims;
                         proofSeen = headers.contains("x-registration-proof: private-proof");
@@ -231,7 +247,8 @@ class Api {
                             responseStatus = 503;
                         officialAuthSeen = headers.contains("authorization: bearer desktop-access");
                         manualQuery = manualQuery || (post && path.endsWith("/refresh"));
-                        data = purchase();
+                        data = !earlierTopUp.isEmpty() && path.endsWith("/purchase1") ? earlierTopUp
+                                                                                      : purchase();
                         data.insert(QStringLiteral("mini_program_code_data_url"), QJsonValue());
                     } else if (path == "/api/v2/auth/login") {
                         ++logins;
@@ -308,10 +325,13 @@ class Api {
                         if (!keepAlive)
                             socket->disconnectFromHost();
                     };
-                    if (holdRegistrationReplies && path == "/api/v2/registration/requests" && post)
+                    if (holdReplacement && path.endsWith("/replace"))
+                        heldReplacements.append(respond);
+                    else if (holdRegistrationReplies && path == "/api/v2/registration/requests" &&
+                             post)
                         heldRegistrationReplies.append(respond);
                     else if (holdPurchasePolls && path.startsWith("/api/v2/purchases/requests/") &&
-                             !path.endsWith("/cancel"))
+                             !path.endsWith("/cancel") && !path.endsWith("/replace"))
                         heldPurchasePolls.append(respond);
                     else if (holdTransactionReplies &&
                              path.startsWith("/api/v2/account/transactions"))
@@ -327,8 +347,26 @@ class Api {
         return QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
     }
     QJsonObject session() const {
-        return {{QStringLiteral("access_token"), QStringLiteral("desktop-access")},
+        return {{QStringLiteral("account_id"), QStringLiteral("desktop-user")},
+                {QStringLiteral("access_token"), QStringLiteral("desktop-access")},
                 {QStringLiteral("refresh_token"), QStringLiteral("desktop-refresh")}};
+    }
+    void prepareReplacement(bool registration) {
+        auto previous = purchase();
+        previous.remove(QStringLiteral("mini_program_code_data_url"));
+        if (registration) {
+            previous.insert(QStringLiteral("state"), QStringLiteral("expired"));
+            previous.insert(QStringLiteral("order_state"), QStringLiteral("payment_pending"));
+            registrationStatuses.insert(requestId, previous);
+        }
+        requestId = QStringLiteral("replacement-request");
+        orderId.clear();
+        state = QStringLiteral("awaiting_payment");
+        auto next = purchase();
+        if (registration)
+            next.insert(QStringLiteral("registration_proof"), QStringLiteral("replacement-proof"));
+        replacementResponse = {{QStringLiteral("previous"), previous},
+                               {QStringLiteral("replacement"), next}};
     }
     QJsonObject purchase() const {
         return {
@@ -930,6 +968,214 @@ void paymentActionsStayInOneRowAndDetailsAreCentered() {
     require(page.findChild<QLineEdit*>(QStringLiteral("accountUsername"))->isVisibleTo(&page) &&
                 !service.purchase().request().isEmpty(),
             "the regular sign-in action opens the existing-account form during payment");
+}
+
+void pendingPaymentCanGetNewCode(bool registration) {
+    using namespace adqt::widgets;
+    Api api;
+    auto config = options();
+    config.pollIntervalMs = 60000;
+    SnowShotApiClient client(api.origin());
+    AccountSessionService service(client, config);
+    AccountPageWidget page(&service);
+    page.resize(900, 640);
+    page.show();
+    if (!registration) {
+        service.signIn(QStringLiteral("TestUser"), QStringLiteral("long-password"));
+        await([&] { return service.signedIn(); });
+        service.beginTopUp();
+    } else {
+        service.registerAccount(QStringLiteral("TestUser"), QStringLiteral("long-password"),
+                                QStringLiteral("long-password"), QStringLiteral("abcd"));
+    }
+    await([&] { return !service.purchase().request().isEmpty(); });
+    auto* paid = page.findChild<AdButton*>(QStringLiteral("accountRefreshPayment"));
+    auto* replace = page.findChild<AdButton*>(QStringLiteral("accountReplacePayment"));
+    auto* qr = page.findChild<QLabel*>(QStringLiteral("accountMiniProgramCode"));
+    require(replace && replace->isHidden(), "no replacement before order issuance");
+    api.orderId = QStringLiteral("order1");
+    api.state = QStringLiteral("payment_pending");
+    service.refreshPurchase();
+    await([&] { return replace->isVisibleTo(&page); });
+    require(replace->text() == u"Get a new QR code" && qr->isHidden(),
+            "pending payment offers a retry");
+    auto checkLayout = [&] {
+        for (const int width : {900, 640, 400, 292, 260}) {
+            page.resize(width, 640);
+            QApplication::processEvents();
+            require(paid->geometry().top() == replace->geometry().top() &&
+                        paid->geometry().right() < replace->geometry().left() &&
+                        replace->parentWidget()->rect().contains(replace->geometry()) &&
+                        paid->parentWidget()->rect().contains(paid->geometry()),
+                    "new code stays to the right of payment confirmation");
+            require(replace->iconRef().isValid(), "retry keeps its icon at every width");
+            if (width >= 640)
+                require(replace->text() == replace->accessibleName(),
+                        "wide layouts show the complete label beside the retry icon");
+            require(
+                !replace->accessibleName().isEmpty() &&
+                    (!replace->text().isEmpty() || replace->toolTip() == replace->accessibleName()),
+                "narrow layouts preserve the new code action label");
+        }
+    };
+    checkLayout();
+    for (const auto* locale : {"zh_CN", "zh_TW", "ru"}) {
+        QTranslator translator;
+        require(translator.load(
+                    QStringLiteral(":/i18n/snow_shot_%1.qm").arg(QString::fromLatin1(locale))),
+                "load retry action translations");
+        QApplication::installTranslator(&translator);
+        QApplication::processEvents();
+        require(replace->accessibleName() != u"Get a new QR code", "new QR action retranslates");
+        if (QByteArray(locale) == "zh_CN")
+            require(replace->accessibleName() == u"重新获取二维码", "Chinese retry label");
+        checkLayout();
+        QApplication::removeTranslator(&translator);
+    }
+    const auto expected = registration
+                              ? QStringLiteral("/api/v2/registration/requests/request1/replace")
+                              : QStringLiteral("/api/v2/purchases/requests/purchase1/replace");
+    if (!registration) {
+        api.holdPurchasePolls = true;
+        service.refreshPurchase();
+        await([&] { return !api.heldPurchasePolls.isEmpty(); });
+    }
+    api.prepareReplacement(registration);
+    api.holdReplacement = true;
+    replace->click();
+    service.replacePurchase();
+    service.refreshPurchase(true);
+    service.cancelPurchase();
+    await([&] { return !api.heldReplacements.isEmpty(); });
+    require(!paid->isEnabled() && !replace->isEnabled() && api.replacePath == expected &&
+                api.replacementAuthorized && api.acceptsJpeg && api.cancellations == 0,
+            "one authorized replacement excludes manual refresh and cancellation");
+    api.heldReplacements.takeFirst()();
+    await([&] { return qr->isVisibleTo(&page); });
+    require(api.replacements == 1 && !qr->pixmap().isNull() && !service.purchase().replacing() &&
+                replace->isHidden() && service.purchase().remainingSeconds() > 0,
+            "one click shows the new code with a fresh countdown");
+    if (registration) {
+        const auto previous = service.previousRegistrations();
+        require(previous.size() == 1 &&
+                    previous.first().toObject().value(QStringLiteral("can_refresh")).toBool() &&
+                    !previous.first().toObject().contains(QStringLiteral("registration_proof")),
+                "old registration order remains privately queryable");
+        require(api.captchas == 0 && api.registrations == 1,
+                "replacement retains the existing draft");
+    } else {
+        api.holdPurchasePolls = false;
+        api.heldPurchasePolls.takeFirst()();
+    }
+    paid->click();
+    await([&] { return api.manualQuery && !service.purchase().polling(); });
+    require(service.purchase().request().value(QStringLiteral("request_id")) == api.requestId &&
+                qr->isVisibleTo(&page),
+            "the new payment survives stale polling and manual refresh");
+    if (!registration) {
+        service.signOut();
+        require(service.purchase().request().isEmpty(), "sign-out clears the owner's replacement");
+    }
+}
+
+void earlierTopUpUpdatesOnlyTheBalance() {
+    Api api;
+    SnowShotApiClient client(api.origin());
+    auto config = options();
+    config.pollIntervalMs = 80;
+    AccountSessionService service(client, config);
+    service.setAccountPageVisible(true);
+    service.signIn(QStringLiteral("TestUser"), QStringLiteral("long-password"));
+    await([&] { return !service.account().isEmpty(); });
+    api.state = QStringLiteral("payment_pending");
+    api.orderId = QStringLiteral("old-top-up");
+    service.beginTopUp();
+    await([&] { return service.purchase().canReplace(); });
+    api.earlierTopUp = api.purchase();
+    api.prepareReplacement(false);
+    service.replacePurchase();
+    await([&] {
+        return service.purchase().request().value(QStringLiteral("request_id")) == api.requestId;
+    });
+    await([&] { return api.transactionReads >= 2 && api.accountReads >= 2; });
+    const int reads = api.transactionReads;
+    api.balance = QStringLiteral("19800000000");
+    api.earlierTopUp.insert(QStringLiteral("state"), QStringLiteral("fulfilled"));
+    await([&] {
+        return service.account().value(QStringLiteral("available_credit_nano_yuan")) ==
+                   api.balance &&
+               api.transactionReads > reads;
+    });
+    require(service.purchase().request().value(QStringLiteral("request_id")) == api.requestId &&
+                service.purchase().request().value(QStringLiteral("state")).toString() ==
+                    u"awaiting_payment",
+            "earlier top-up settlement leaves the fresh code active");
+}
+
+void replacementRecoversAfterRestart() {
+    Api api;
+    QTemporaryDir secrets;
+    auto config = options();
+    config.persistSecrets = true;
+    config.secretDirectory = config.profileIdentity = secrets.path();
+    config.pollIntervalMs = 60000;
+    api.state = QStringLiteral("payment_pending");
+    api.orderId = QStringLiteral("order1");
+    {
+        SnowShotApiClient client(api.origin());
+        AccountSessionService service(client, config);
+        service.registerAccount(QStringLiteral("TestUser"), QStringLiteral("long-password"),
+                                QStringLiteral("long-password"), QStringLiteral("abcd"));
+        await([&] { return service.purchase().canReplace(); });
+        api.holdReplacement = true;
+        api.prepareReplacement(true);
+        service.replacePurchase();
+        await([&] { return !api.heldReplacements.isEmpty(); });
+    }
+    api.holdReplacement = false;
+    SnowShotApiClient client(api.origin());
+    AccountSessionService restored(client, config);
+    await([&] {
+        return restored.purchase().request().value(QStringLiteral("request_id")) == api.requestId;
+    });
+    require(api.replacements == 2 && restored.previousRegistrations().size() == 1 &&
+                api.replacePath == u"/api/v2/registration/requests/request1/replace",
+            "lost reply replays the original request and restores the successor");
+}
+
+void replacementFailureOrAlreadyPaid() {
+    Api api;
+    auto config = options();
+    config.pollIntervalMs = 60000;
+    SnowShotApiClient client(api.origin());
+    AccountSessionService service(client, config);
+    api.state = QStringLiteral("payment_pending");
+    api.orderId = QStringLiteral("order1");
+    service.registerAccount(QStringLiteral("TestUser"), QStringLiteral("long-password"),
+                            QStringLiteral("long-password"), QStringLiteral("abcd"));
+    await([&] { return service.purchase().canReplace(); });
+    api.failurePath = QStringLiteral("/api/v2/registration/requests/request1/replace");
+    api.failureStatus = 503;
+    api.failureCode = QStringLiteral("payments_unavailable");
+    service.replacePurchase();
+    await([&] { return !service.purchase().replacing(); });
+    require(!service.error().isEmpty() && service.purchase().canReplace(),
+            "failed retry keeps the prior order");
+    api.failurePath.clear();
+    api.state = QStringLiteral("fulfilled");
+    api.replacementResponse = {{QStringLiteral("previous"), api.purchase()}};
+    service.replacePurchase();
+    await([&] { return service.signedIn(); });
+    require(api.claims == 1 && service.purchase().request().isEmpty(),
+            "a payment that won the race claims the original registration");
+}
+
+void testPaymentReplacement() {
+    pendingPaymentCanGetNewCode(true);
+    pendingPaymentCanGetNewCode(false);
+    earlierTopUpUpdatesOnlyTheBalance();
+    replacementRecoversAfterRestart();
+    replacementFailureOrAlreadyPaid();
 }
 
 void jpegTopUpCodeIsDisplayed() {
@@ -2556,6 +2802,23 @@ void screenshots(const QString& directory) {
     await([&] { return !service.purchase().request().isEmpty(); });
     capture(QStringLiteral("payment-light"));
     narrow(QStringLiteral("payment"));
+    api.state = QStringLiteral("payment_pending");
+    api.orderId = QStringLiteral("pending-activation");
+    service.refreshPurchase();
+    await([&] { return service.purchase().canReplace(); });
+    capture(QStringLiteral("payment-retry"));
+    QTranslator retryTranslator;
+    require(retryTranslator.load(QStringLiteral(":/i18n/snow_shot_zh_CN.qm")),
+            "load Chinese payment preview");
+    QApplication::installTranslator(&retryTranslator);
+    page.resize(692, 612);
+    capture(QStringLiteral("payment-retry-zh_CN"));
+    QApplication::removeTranslator(&retryTranslator);
+    page.resize(900, 640);
+    api.state = QStringLiteral("awaiting_payment");
+    api.orderId.clear();
+    service.refreshPurchase();
+    await([&] { return !service.purchase().polling(); });
     theme.appearance = styles::ThemeAppearance::Dark;
     styles::ThemeManager::instance().setThemeStyleConfig(theme);
     capture(QStringLiteral("payment-dark"));
@@ -2694,6 +2957,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (arguments.contains(QStringLiteral("--payment-ui-only"))) {
+        testPaymentReplacement();
         registrationClaimRetriesWithoutDependingOnPaymentPolling();
         failedReplacementResumesDeferredOriginalClaim();
         registrationStopsPollingAfterProofRevocation(true);
@@ -2726,6 +2990,7 @@ int main(int argc, char** argv) {
     accountFormsAdvanceOneEditorPerTab();
     captchaImageDprProcesses();
     accountNavigationIsStandaloneAndFollowsGeneral();
+    testPaymentReplacement();
     registrationEnforcesPasswordLength();
     passwordInputsEnforceMaximumLength();
     registrationReconcilesBeyondExpiryAndClaims();

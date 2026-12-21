@@ -88,6 +88,10 @@
             <translation>失败</translation>
         </message>
         <message>
+            <source>Get a new QR code</source>
+            <translation>重新获取二维码</translation>
+        </message>
+        <message>
             <source>I have read and agree to the %1 and %2</source>
             <translation>我已阅读并同意%1和%2</translation>
         </message>

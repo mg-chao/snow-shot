@@ -116,6 +116,11 @@ AccountPurchaseCoordinator::AccountPurchaseCoordinator(QObject* parent) : QObjec
 bool AccountPurchaseCoordinator::pending() const {
     return continuingPurchase(m_request.value(QStringLiteral("state")).toString());
 }
+bool AccountPurchaseCoordinator::canReplace() const {
+    return m_request.value(QStringLiteral("state")).toString() == u"payment_pending" &&
+           !m_request.value(QStringLiteral("request_id")).toString().isEmpty() &&
+           (!m_registration || !m_proof.isEmpty());
+}
 bool AccountPurchaseCoordinator::canRefreshPayment() const {
     if (pending())
         return true;
@@ -167,6 +172,9 @@ AccountSessionService::AccountSessionService(SnowShotApiClient& client, Options 
             [this] { refreshPurchase(); });
     connect(&m_purchase, &AccountPurchaseCoordinator::changed, this,
             &AccountSessionService::changed);
+    m_previousTopUpPoll.setSingleShot(true);
+    connect(&m_previousTopUpPoll, &QTimer::timeout, this,
+            &AccountSessionService::pollPreviousTopUp);
     m_previousRegistrationPoll.setSingleShot(true);
     connect(&m_previousRegistrationPoll, &QTimer::timeout, this,
             &AccountSessionService::pollPreviousRegistration);
@@ -265,7 +273,8 @@ void AccountSessionService::send(const QByteArray& method, const QString& path,
     request.setRawHeader("Accept", "application/json");
     request.setRawHeader("Content-Type", "application/json");
     request.setRawHeader("X-Request-ID", requestId.toUtf8());
-    if (path == u"/registration/requests" || path == u"/purchases/requests")
+    if (path == u"/registration/requests" || path == u"/purchases/requests" ||
+        path.endsWith(u"/replace"))
         request.setRawHeader("X-SnowShot-Accept-Jpeg", "1");
     if (authenticated && !m_accessToken.isEmpty())
         request.setRawHeader("Authorization", "Bearer " + m_accessToken.toUtf8());
@@ -323,7 +332,6 @@ void AccountSessionService::send(const QByteArray& method, const QString& path,
 
 void AccountSessionService::resetOrigin() {
     const QString previousOrigin = m_origin;
-    resetRegistrationClaimRetry();
     ++m_generation;
     cancelSettingsSyncRequest();
     const auto replies = m_replies;
@@ -331,18 +339,14 @@ void AccountSessionService::resetOrigin() {
         reply->abort();
     m_refreshWaiters.clear();
     m_refreshing = m_busy = m_accountBusy = m_transactionsBusy = false;
-    m_purchase.m_poll.stop();
-    ++m_purchase.m_generation;
-    m_purchase.m_request = {};
+    resetPurchase();
+    m_previousTopUpPoll.stop();
+    m_previousTopUps.clear();
     m_previousRegistrations = {};
     m_previousRegistrationQueries.clear();
     m_previousManualRefreshes.clear();
     m_previousRegistrationPoll.stop();
     m_previousRegistrationCursor = 0;
-    m_purchase.m_proof.clear();
-    m_purchase.m_notice.clear();
-    m_purchase.m_pollBusy = m_purchase.m_queryPlatform = m_purchase.m_cancelBusy =
-        m_purchase.m_claimBusy = false;
     m_origin = m_client ? m_client->baseUrl() : QString();
     m_accountId.clear();
     m_accessToken.clear();
@@ -371,6 +375,14 @@ void AccountSessionService::resetOrigin() {
         m_purchase.m_registration = stored.value(QStringLiteral("registration")).toBool(true);
         m_purchase.m_autoClaim = stored.value(QStringLiteral("auto_claim")).toBool(false);
         m_previousRegistrations = stored.value(QStringLiteral("previous_registrations")).toArray();
+        m_purchase.m_recoverReplacement =
+            stored.value(QStringLiteral("replacing_purchase")).toBool();
+        if (!m_accountId.isEmpty()) {
+            for (const auto& id : stored.value(QStringLiteral("previous_top_ups")).toArray())
+                m_previousTopUps.append(id.toString());
+        } else if (!m_purchase.m_registration) {
+            clearTopUps();
+        }
     }
     if (!m_refreshToken.isEmpty()) {
         // A stored session expresses an existing account choice. Never race its
@@ -395,13 +407,16 @@ void AccountSessionService::resetOrigin() {
 void AccountSessionService::persist() {
     if (!m_options.persistSecrets || !m_secrets)
         return;
-    const QJsonObject state{{QStringLiteral("refresh_token"), m_refreshToken},
-                            {QStringLiteral("account_id"), m_accountId},
-                            {QStringLiteral("purchase"), m_purchase.m_request},
-                            {QStringLiteral("registration_proof"), m_purchase.m_proof},
-                            {QStringLiteral("registration"), m_purchase.m_registration},
-                            {QStringLiteral("auto_claim"), m_purchase.m_autoClaim},
-                            {QStringLiteral("previous_registrations"), m_previousRegistrations}};
+    const QJsonObject state{
+        {QStringLiteral("refresh_token"), m_refreshToken},
+        {QStringLiteral("account_id"), m_accountId},
+        {QStringLiteral("purchase"), m_purchase.m_request},
+        {QStringLiteral("replacing_purchase"), m_purchase.m_recoverReplacement},
+        {QStringLiteral("previous_top_ups"), QJsonArray::fromStringList(m_previousTopUps)},
+        {QStringLiteral("registration_proof"), m_purchase.m_proof},
+        {QStringLiteral("registration"), m_purchase.m_registration},
+        {QStringLiteral("auto_claim"), m_purchase.m_autoClaim},
+        {QStringLiteral("previous_registrations"), m_previousRegistrations}};
     if (m_secrets->write(QJsonDocument(state).toJson(QJsonDocument::Compact)))
         m_storageNotice.clear();
     else
@@ -430,6 +445,7 @@ void AccountSessionService::refreshSession(std::function<void(bool)> completion,
                  m_accessToken.clear();
                  m_refreshToken.clear();
                  m_accountId.clear();
+                 clearTopUps();
                  if (m_client)
                      m_client->setAccountAccessToken({});
                  m_accountRefresh.stop();
@@ -458,6 +474,10 @@ void AccountSessionService::acceptSession(const QJsonObject& session, bool sameA
     const QString accountId = session.value(QStringLiteral("account_id")).toString();
     if (!sameAccountRefresh || !accountId.isEmpty())
         m_accountId = accountId.size() <= 256 ? accountId : QString();
+    if (previousAccountId != m_accountId)
+        clearTopUps();
+    if (!m_previousTopUps.isEmpty() && !m_previousTopUpPoll.isActive())
+        m_previousTopUpPoll.start(0);
     m_accessToken = session.value(QStringLiteral("access_token")).toString();
     m_refreshToken = session.value(QStringLiteral("refresh_token")).toString();
     if (m_client)
@@ -512,7 +532,7 @@ void AccountSessionService::suppressAutomaticSignIn() {
 }
 
 void AccountSessionService::signIn(const QString& username, const QString& password) {
-    if (m_busy)
+    if (m_busy || m_purchase.replacing())
         return;
     clearError();
     if (username.trimmed().isEmpty())
@@ -580,6 +600,7 @@ void AccountSessionService::signOut() {
     m_accessToken.clear();
     m_refreshToken.clear();
     m_accountId.clear();
+    clearTopUps();
     m_account = {};
     m_transactions = {};
     m_nextCursor.clear();
@@ -703,6 +724,7 @@ void AccountSessionService::acceptPurchase(const QJsonObject& request, bool regi
     m_purchase.m_queryPlatform = false;
     m_purchase.m_cancelBusy = false;
     m_purchase.m_claimBusy = false;
+    m_purchase.m_replaceBusy = m_purchase.m_recoverReplacement = false;
     m_purchase.m_request = request;
     m_purchase.m_proof = request.value(QStringLiteral("registration_proof")).toString();
     m_purchase.m_request.remove(QStringLiteral("registration_proof"));
@@ -898,9 +920,135 @@ void AccountSessionService::queryPreviousRegistration(const QString& requestId,
         false, proof);
 }
 
-void AccountSessionService::refreshPurchase(bool queryPlatform) {
-    if (m_purchase.m_request.isEmpty() || m_purchase.m_cancelBusy)
+void AccountSessionService::mergePurchaseStatus(const QJsonObject& data) {
+    m_purchase.m_notice.clear();
+    m_purchase.m_failures = 0;
+    const auto serverTime = QDateTime::fromString(
+        data.value(QStringLiteral("server_time")).toString(), Qt::ISODateWithMs);
+    if (serverTime.isValid())
+        m_purchase.m_serverOffsetMs = QDateTime::currentDateTimeUtc().msecsTo(serverTime);
+    for (auto it = data.begin(); it != data.end(); ++it) {
+        if (it.key() == u"server_time")
+            continue;
+        if (m_purchase.m_registration && it.key() == u"username" && it.value().isNull())
+            continue;
+        if (it.key() != u"mini_program_code_data_url" || !it.value().isNull())
+            m_purchase.m_request.insert(it.key(), it.value());
+    }
+    if (data.value(QStringLiteral("state")).toString() == u"expired")
+        m_purchase.m_request.remove(QStringLiteral("mini_program_code_data_url"));
+}
+
+void AccountSessionService::replacePurchase() {
+    const bool registration = m_purchase.registration();
+    if (!m_purchase.canReplace() || m_purchase.replacing() || m_purchase.cancelling() ||
+        m_purchase.queryingPlatform() || m_busy || (registration ? signedIn() : !signedIn()))
         return;
+
+    const auto id = m_purchase.m_request.value(QStringLiteral("request_id")).toString();
+    const auto path = (registration ? QStringLiteral("/registration/requests/")
+                                    : QStringLiteral("/purchases/requests/")) +
+                      id + QStringLiteral("/replace");
+    // An older GET may still be in flight. Only the replacement may advance the current code.
+    const auto generation = ++m_purchase.m_generation;
+    m_purchase.m_poll.stop();
+    m_purchase.m_pollBusy = m_purchase.m_queryPlatform = false;
+    m_purchase.m_replaceBusy = true;
+    m_purchase.m_recoverReplacement = true;
+    m_error.clear();
+    persist();
+    emit changed();
+    send(
+        "POST", path, {},
+        [this, generation, registration, id](const QJsonObject& data, const RequestFailure& error) {
+            if (generation != m_purchase.m_generation)
+                return;
+            m_purchase.m_replaceBusy = false;
+            const auto previous = data.value(QStringLiteral("previous")).toObject();
+            const auto next = data.value(QStringLiteral("replacement")).toObject();
+            const auto nextId = next.value(QStringLiteral("request_id")).toString();
+            const auto nextState = next.value(QStringLiteral("state")).toString();
+            if (!error.isEmpty() || previous.value(QStringLiteral("request_id")).toString() != id ||
+                (!next.isEmpty() &&
+                 (nextId.isEmpty() || nextId == id || nextState.isEmpty() ||
+                  (registration &&
+                   next.value(QStringLiteral("registration_proof")).toString().isEmpty()) ||
+                  (nextState == u"awaiting_payment" &&
+                   next.value(QStringLiteral("mini_program_code_data_url"))
+                       .toString()
+                       .isEmpty())))) {
+                // A dropped reply can hide a successful commit. The original ID
+                // recovers that same operation, including after a restart.
+                m_purchase.m_recoverReplacement =
+                    error.status == 0 || error.status == 502 || error.status == 504;
+                m_purchase.m_failures = std::min(m_purchase.m_failures + 1, 4);
+                persist();
+                startPurchasePoll(purchasePollDelay());
+                fail(error.isEmpty() ? RequestFailure{QStringLiteral("request_failed"), 0} : error);
+                return;
+            }
+            m_purchase.m_recoverReplacement = false;
+            mergePurchaseStatus(previous);
+            if (!next.isEmpty()) {
+                if (!registration) {
+                    m_previousTopUps.append(id);
+                    if (!m_previousTopUpPoll.isActive())
+                        m_previousTopUpPoll.start(previousRegistrationPollDelay());
+                }
+                acceptPurchase(next, registration);
+            } else {
+                persist();
+                if (m_purchase.shouldPollPayment())
+                    startPurchasePoll(purchasePollDelay());
+                emit changed();
+            }
+            if (!registration)
+                refreshAccountAfterChange();
+            else if (m_purchase.m_request.value(QStringLiteral("state")).toString() == u"fulfilled")
+                claimRegistration();
+        },
+        !registration, m_purchase.m_proof);
+}
+
+void AccountSessionService::clearTopUps() {
+    m_previousTopUpPoll.stop();
+    m_previousTopUps.clear();
+    if (!m_purchase.registration())
+        resetPurchase();
+}
+
+void AccountSessionService::pollPreviousTopUp() {
+    if (!signedIn() || m_previousTopUps.isEmpty())
+        return;
+    const auto id = m_previousTopUps.first();
+    send(
+        "GET", QStringLiteral("/purchases/requests/") + id, {},
+        [this, id, owner = m_accountId](const QJsonObject& data, const RequestFailure& error) {
+            if (!signedIn() || owner != m_accountId || !m_previousTopUps.removeOne(id))
+                return;
+            const auto state = data.value(QStringLiteral("state")).toString();
+            if (error.status == 404 ||
+                (error.isEmpty() && data.value(QStringLiteral("request_id")).toString() == id &&
+                 !state.isEmpty() && !continuingPurchase(state))) {
+                persist();
+                refreshAccountAfterChange();
+            } else {
+                m_previousTopUps.append(id);
+            }
+            if (!m_previousTopUps.isEmpty())
+                m_previousTopUpPoll.start(previousRegistrationPollDelay());
+        },
+        true);
+}
+
+void AccountSessionService::refreshPurchase(bool queryPlatform) {
+    if (m_purchase.m_request.isEmpty() || m_purchase.m_cancelBusy || m_purchase.replacing())
+        return;
+    if (m_purchase.m_recoverReplacement && m_purchase.canReplace() &&
+        m_purchase.registration() != signedIn()) {
+        replacePurchase();
+        return;
+    }
     if (m_purchase.m_registration ? m_purchase.m_proof.isEmpty() : !signedIn())
         return;
     if (m_purchase.m_pollBusy) {
@@ -940,24 +1088,8 @@ void AccountSessionService::refreshPurchase(bool queryPlatform) {
                 fail(error);
                 m_purchase.m_failures = std::min(m_purchase.m_failures + 1, 4);
             } else {
-                m_purchase.m_notice.clear();
-                m_purchase.m_failures = 0;
-                const auto serverTime = QDateTime::fromString(
-                    data.value(QStringLiteral("server_time")).toString(), Qt::ISODateWithMs);
-                if (serverTime.isValid())
-                    m_purchase.m_serverOffsetMs =
-                        QDateTime::currentDateTimeUtc().msecsTo(serverTime);
                 const auto previousRequest = m_purchase.m_request;
-                for (auto it = data.begin(); it != data.end(); ++it) {
-                    if (it.key() == u"server_time")
-                        continue;
-                    if (m_purchase.m_registration && it.key() == u"username" && it.value().isNull())
-                        continue;
-                    if (it.key() != u"mini_program_code_data_url" || !it.value().isNull())
-                        m_purchase.m_request.insert(it.key(), it.value());
-                }
-                if (data.value(QStringLiteral("state")).toString() == u"expired")
-                    m_purchase.m_request.remove(QStringLiteral("mini_program_code_data_url"));
+                mergePurchaseStatus(data);
                 if (m_purchase.m_request != previousRequest || !m_storageNotice.isEmpty())
                     persist();
                 if (data.value(QStringLiteral("state")).toString() == u"fulfilled") {
@@ -1033,8 +1165,8 @@ void AccountSessionService::resetRegistrationClaimRetry() {
     m_registrationClaimFailures = 0;
 }
 void AccountSessionService::cancelPurchase() {
-    if (m_purchase.m_registration || !m_purchase.pending() || m_purchase.m_cancelBusy ||
-        !signedIn())
+    if (m_purchase.m_registration || !m_purchase.pending() || m_purchase.replacing() ||
+        m_purchase.m_cancelBusy || !signedIn())
         return;
     m_purchase.m_poll.stop();
     const quint64 purchaseGeneration = ++m_purchase.m_generation;
@@ -1088,9 +1220,15 @@ void AccountSessionService::dismissPurchase() {
     clearPurchase();
 }
 void AccountSessionService::clearPurchase() {
+    resetPurchase();
+    persist();
+    emit changed();
+}
+void AccountSessionService::resetPurchase() {
     resetRegistrationClaimRetry();
     m_purchase.m_poll.stop();
     ++m_purchase.m_generation;
+    m_purchase.m_replaceBusy = m_purchase.m_recoverReplacement = false;
     m_purchase.m_request = {};
     m_purchase.m_proof.clear();
     m_purchase.m_notice.clear();
@@ -1100,8 +1238,6 @@ void AccountSessionService::clearPurchase() {
     m_purchase.m_claimBusy = false;
     m_purchase.m_autoClaim = false;
     m_purchase.m_failures = 0;
-    persist();
-    emit changed();
 }
 void AccountSessionService::setAccountPageVisible(bool visible) {
     if (m_accountPageVisible == visible)
