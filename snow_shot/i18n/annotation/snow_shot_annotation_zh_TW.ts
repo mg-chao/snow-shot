@@ -1191,6 +1191,10 @@
             <translation>繼續錄製</translation>
         </message>
         <message>
+            <source>Reverse scroll direction</source>
+            <translation>反轉捲動方向</translation>
+        </message>
+        <message>
             <source>Roman numerals</source>
             <translation>羅馬數字</translation>
         </message>

@@ -132,9 +132,11 @@ class NumericSliderBinding final : public QObject {
         close();
         if (!guard)
             return;
-        const bool rowCountChanged = m_config.bottomRow.has_value() != config.bottomRow.has_value();
+        const bool rebuildContent =
+            m_config.bottomRow.has_value() != config.bottomRow.has_value() ||
+            m_config.createFooter || config.createFooter;
         m_config = config;
-        if (rowCountChanged && m_popup->contentWidget()) {
+        if (rebuildContent && m_popup->contentWidget()) {
             m_popup->setContentFactory([this] { return createContent(); });
             if (!guard)
                 return;
@@ -220,6 +222,9 @@ class NumericSliderBinding final : public QObject {
         createRow(m_primary, 0, *layout, content);
         if (m_config.bottomRow)
             createRow(m_bottom, 1, *layout, content);
+        if (m_config.createFooter)
+            layout->addWidget(m_config.createFooter(content), layout->rowCount(), 0, 1, 2,
+                              Qt::AlignLeft);
         refreshLabels();
         sync();
         auto* scope = new adqt::widgets::AdControlScaleScope(content, content);
@@ -344,8 +349,13 @@ class NumericSliderBinding final : public QObject {
             return true;
         if (watched == m_trigger) {
             const QPointer<NumericSliderBinding> guard(this);
-            if (type == QEvent::LanguageChange)
+            if (type == QEvent::LanguageChange) {
                 refreshLabels();
+                if (visible())
+                    m_popup->refreshPopupLayout();
+                if (!guard)
+                    return true;
+            }
             if (m_config.hoverChanged) {
                 if (snow_shot::presentation::pointerHoverPositionWithin(m_trigger, event))
                     setHover(true);

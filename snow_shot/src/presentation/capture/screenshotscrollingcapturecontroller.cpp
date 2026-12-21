@@ -994,6 +994,10 @@ void ScreenshotScrollingCaptureController::setImageEditingPaused(bool paused) {
     state.updatePausedState();
 }
 
+void ScreenshotScrollingCaptureController::setAutoScrollReversed(bool reversed) {
+    m_impl->autoScroller.setReversed(reversed);
+}
+
 void ScreenshotScrollingCaptureController::setAutoScrollIntervalMs(int milliseconds) {
     m_impl->autoScroller.setIntervalMs(milliseconds);
 }

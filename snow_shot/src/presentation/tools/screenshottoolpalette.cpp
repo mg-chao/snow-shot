@@ -289,12 +289,61 @@ adqt::icons::IconRef primaryIcon(const adqt::icons::IconRef& iconRef) {
     return snow_shot::presentation::icons::withPrimaryColor(iconRef, scheme.map.colorPrimary);
 }
 
+adqt::icons::IconRef autoScrollIntervalIcon(ScreenshotScrollingRecognitionMode mode,
+                                            bool reversed) {
+    if (mode == ScreenshotScrollingRecognitionMode::Horizontal) {
+        return reversed ? custom_outlined_icons::AutoScrollIntervalLeft()
+                        : custom_outlined_icons::AutoScrollIntervalRight();
+    }
+    return reversed ? custom_outlined_icons::AutoScrollIntervalUp()
+                    : custom_outlined_icons::AutoScrollIntervalDown();
+}
+
 QFrame* createPanel(QWidget* parent, const QString& objectName) {
     auto* panel = new ScreenshotToolbarPanel(parent);
     panel->setObjectName(objectName);
     panel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
     return panel;
+}
+
+QWidget* createRecordingOptionsContent(const QString& objectName = {}) {
+    // Only the trigger follows the toolbar size. Qt handles the popup's screen DPI.
+    auto* content = new QWidget;
+    content->setObjectName(objectName);
+    new adqt::widgets::AdControlScaleScope(content, content);
+    QFont font = content->font();
+    font.setPixelSize(14);
+    content->setFont(font);
+    auto* layout = new QVBoxLayout(content);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(8);
+    return content;
+}
+
+adqt::widgets::AdCheckbox* addRecordingCheckbox(QWidget* content, const QString& objectName) {
+    auto* checkbox = new adqt::widgets::AdCheckbox(content);
+    checkbox->setObjectName(objectName);
+    adqt::widgets::AdCheckbox::ComponentTokens tokens;
+    tokens.metrics.checkboxSize = 16;
+    tokens.metrics.labelPaddingInlineStart = 8;
+    tokens.metrics.textLineHeight = 22;
+    checkbox->setComponentTokens(tokens);
+    content->layout()->addWidget(checkbox);
+    return checkbox;
+}
+
+adqt::widgets::AdRadio* addRecordingRadio(QWidget* content, const QString& objectName) {
+    auto* radio = new adqt::widgets::AdRadio(content);
+    radio->setObjectName(objectName);
+    adqt::widgets::AdRadio::ComponentTokens tokens;
+    tokens.metrics.radioSize = 16;
+    tokens.metrics.dotSize = 8;
+    tokens.metrics.labelPaddingInlineStart = 8;
+    tokens.metrics.textLineHeight = 22;
+    radio->setComponentTokens(tokens);
+    content->layout()->addWidget(radio);
+    return radio;
 }
 
 int wheelVerticalDelta(const QWheelEvent* event) {
@@ -1407,7 +1456,7 @@ void ScreenshotToolPalette::commitControlScale(
         applyScaledToolbarMetrics();
     }
 
-    // Popovers use their own screen's DPI and share the toolbar's size setting.
+    // Tool groups use their own screen's DPI and share the toolbar's size setting.
     if (qFuzzyCompare(m_toolGroupPopoverScale, context.contentScale))
         return;
     m_toolGroupPopoverScale = context.contentScale;
@@ -2425,9 +2474,8 @@ void ScreenshotToolPalette::setScrollingScreenshotMode(bool enabled) {
         emit scrollingAutoScrollChanged(false);
     }
     if (enabled) {
+        m_scrollingAutoScrollReversed = false;
         setScrollingRecognitionMode(ScreenshotScrollingRecognitionMode::Vertical);
-    }
-    if (enabled) {
         setStyleToolbarVisible(false);
         setActiveTool(Tool::ScrollingScreenshot);
     } else if (m_activeTool == Tool::ScrollingScreenshot) {
@@ -2958,20 +3006,6 @@ void ScreenshotToolPalette::refreshRecordingMouseOptions() {
     m_recordHighlightCheckbox->setChecked(m_recordingMouseHighlightEnabled);
     m_recordClicksCheckbox->setChecked(m_recordingRecordMouseClicks);
     m_recordScrollingCheckbox->setChecked(m_recordingRecordMouseScrolling);
-    for (auto* checkbox : {m_recordHighlightCheckbox.data(), m_recordClicksCheckbox.data(),
-                           m_recordScrollingCheckbox.data()}) {
-        auto tokens = adqt::widgets::AdCheckbox::ComponentTokens{};
-        tokens.metrics.checkboxSize = scaledMetric(16);
-        tokens.metrics.labelPaddingInlineStart = scaledMetric(8);
-        tokens.metrics.textLineHeight = scaledMetric(22);
-        checkbox->setComponentTokens(tokens);
-        QFont textFont = font();
-        textFont.setPixelSize(scaledMetric(14));
-        checkbox->setFont(textFont);
-    }
-    if (auto* content = m_recordCursorPopover->contentWidget()) {
-        content->layout()->setSpacing(scaledMetric(8));
-    }
 }
 
 void ScreenshotToolPalette::refreshRecordingKeyboardOptions() {
@@ -2996,17 +3030,6 @@ void ScreenshotToolPalette::refreshRecordingKeyboardOptions() {
          {m_recordNumberKeysCheckbox.data(), m_recordLettersAndSymbolsCheckbox.data(),
           m_recordControlKeysCheckbox.data(), m_recordPreserveKeyboardShortcutsCheckbox.data()}) {
         checkbox->setAccessibleName(checkbox->text());
-        auto tokens = adqt::widgets::AdCheckbox::ComponentTokens{};
-        tokens.metrics.checkboxSize = scaledMetric(16);
-        tokens.metrics.labelPaddingInlineStart = scaledMetric(8);
-        tokens.metrics.textLineHeight = scaledMetric(22);
-        checkbox->setComponentTokens(tokens);
-        QFont textFont = font();
-        textFont.setPixelSize(scaledMetric(14));
-        checkbox->setFont(textFont);
-    }
-    if (auto* content = m_recordKeyboardPopover->contentWidget()) {
-        content->layout()->setSpacing(scaledMetric(8));
     }
 }
 
@@ -3015,22 +3038,14 @@ void ScreenshotToolPalette::refreshRecordingFollowMouseOptions() {
         !m_recordFollowMouseOptimizeFullScreenCheckbox) {
         return;
     }
-    const auto updateCheckbox = [this](adqt::widgets::AdCheckbox* checkbox, const QString& label,
-                                       const QString& description, bool checked) {
+    const auto updateCheckbox = [](adqt::widgets::AdCheckbox* checkbox, const QString& label,
+                                   const QString& description, bool checked) {
         const QSignalBlocker blocker(checkbox);
         checkbox->setText(label);
         checkbox->setAccessibleName(label);
         checkbox->setToolTip(description);
         checkbox->setAccessibleDescription(description);
         checkbox->setChecked(checked);
-        auto tokens = adqt::widgets::AdCheckbox::ComponentTokens{};
-        tokens.metrics.checkboxSize = scaledMetric(16);
-        tokens.metrics.labelPaddingInlineStart = scaledMetric(8);
-        tokens.metrics.textLineHeight = scaledMetric(22);
-        checkbox->setComponentTokens(tokens);
-        QFont textFont = font();
-        textFont.setPixelSize(scaledMetric(14));
-        checkbox->setFont(textFont);
     };
     updateCheckbox(m_recordFollowMouseSmoothMovementCheckbox, tr("Smooth movement"),
                    tr("Animate the recording area as it follows the cursor."),
@@ -3044,24 +3059,12 @@ void ScreenshotToolPalette::refreshRecordingFollowMouseOptions() {
         m_recordFollowMouseOptimizeFullScreenCheckbox, tr("Optimize full-screen recording"),
         tr("When recording a full monitor, capture the entire monitor under the cursor."),
         m_recordingFollowMouseOptimizeFullScreen);
-    if (auto* content = m_recordFollowMousePopover->contentWidget()) {
-        content->layout()->setSpacing(scaledMetric(8));
-    }
 }
 
 void ScreenshotToolPalette::refreshRecordingOptionRadio(adqt::widgets::AdRadio* radio,
                                                         const QString& label) {
     radio->setText(label);
     radio->setAccessibleName(label);
-    auto tokens = adqt::widgets::AdRadio::ComponentTokens{};
-    tokens.metrics.radioSize = scaledMetric(16);
-    tokens.metrics.dotSize = scaledMetric(8);
-    tokens.metrics.labelPaddingInlineStart = scaledMetric(8);
-    tokens.metrics.textLineHeight = scaledMetric(22);
-    radio->setComponentTokens(tokens);
-    QFont textFont = font();
-    textFont.setPixelSize(scaledMetric(14));
-    radio->setFont(textFont);
 }
 
 void ScreenshotToolPalette::refreshRecordingWebcamOptions() {
@@ -3070,7 +3073,6 @@ void ScreenshotToolPalette::refreshRecordingWebcamOptions() {
     }
     refreshRecordingOptionRadio(m_recordWebcamSquareRadio, tr("Square"));
     refreshRecordingOptionRadio(m_recordWebcamCircleRadio, tr("Circle"));
-    m_recordWebcamSquareRadio->parentWidget()->layout()->setSpacing(scaledMetric(8));
 }
 
 void ScreenshotToolPalette::refreshRecordingPostProcessingOptions() {
@@ -3083,9 +3085,6 @@ void ScreenshotToolPalette::refreshRecordingPostProcessingOptions() {
     refreshRecordingOptionRadio(m_recordPlaybackTimeRadio, tr("Show playback time"));
     m_recordProgressBarRadio->setChecked(!m_recordPlaybackTimeSelected);
     m_recordPlaybackTimeRadio->setChecked(m_recordPlaybackTimeSelected);
-    if (auto* content = m_recordPostProcessingPopover->contentWidget()) {
-        content->layout()->setSpacing(scaledMetric(8));
-    }
 }
 
 void ScreenshotToolPalette::refreshRecordingHighlightSwatch() {
@@ -3344,7 +3343,21 @@ ScreenshotScrollingRecognitionMode ScreenshotToolPalette::scrollingRecognitionMo
     return m_scrollingRecognitionMode;
 }
 
+void ScreenshotToolPalette::updateScrollingAutoScrollDirection() {
+    if (m_scrollingAutoScrollIntervalEditor) {
+        m_scrollingAutoScrollIntervalEditor->setIconRef(
+            autoScrollIntervalIcon(m_scrollingRecognitionMode, m_scrollingAutoScrollReversed));
+    }
+    if (m_scrollingReverseDirectionCheckbox) {
+        const QString label = tr("Reverse scroll direction");
+        m_scrollingReverseDirectionCheckbox->setText(label);
+        m_scrollingReverseDirectionCheckbox->setAccessibleName(label);
+        m_scrollingReverseDirectionCheckbox->setChecked(m_scrollingAutoScrollReversed);
+    }
+}
+
 void ScreenshotToolPalette::updateScrollingRecognitionButtons() {
+    updateScrollingAutoScrollDirection();
     if (m_scrollingSplitButton)
         m_scrollingSplitButton->setEnabled(!m_scrollingFileOnly);
     if (m_scrollingEditButton)
@@ -4256,7 +4269,6 @@ void ScreenshotToolPalette::applyScaledToolbarMetrics() {
                                                   styleButtonMetrics(m_physicalScale));
         m_recordKeyboardButton->setFocusPolicy(Qt::StrongFocus);
     }
-    refreshRecordingKeyboardOptions();
     if (m_recordPostProcessingButton != nullptr) {
         configureScreenshotToolPaletteStyleButton(m_recordPostProcessingButton, nullptr,
                                                   styleButtonMetrics(m_physicalScale));
@@ -4266,14 +4278,11 @@ void ScreenshotToolPalette::applyScaledToolbarMetrics() {
                                                   styleButtonMetrics(m_physicalScale));
         m_recordFollowMouseButton->setFocusPolicy(Qt::StrongFocus);
     }
-    refreshRecordingFollowMouseOptions();
     if (m_recordWebcamButton) {
         configureScreenshotToolPaletteStyleButton(m_recordWebcamButton, nullptr,
                                                   styleButtonMetrics(m_physicalScale));
         m_recordWebcamButton->setFocusPolicy(Qt::StrongFocus);
     }
-    refreshRecordingWebcamOptions();
-    refreshRecordingPostProcessingOptions();
     if (m_recordPreferencesButton != nullptr) {
         configureScreenshotToolPaletteStyleButton(m_recordPreferencesButton,
                                                   "Screen recording settings",
@@ -5044,6 +5053,7 @@ void ScreenshotToolPalette::changeEvent(QEvent* event) {
 void ScreenshotToolPalette::retranslateUi() {
     if (m_scrollingAutoScrollIntervalEditor != nullptr) {
         m_scrollingAutoScrollIntervalEditor->setValueSuffix(tr("ms", "Auto-scroll interval unit"));
+        updateScrollingAutoScrollDirection();
     }
     if (m_scrollingCaptureInterfaceCheckbox || m_copyAfterRecognitionCheckbox) {
         updateActionCheckboxMetrics();
@@ -7768,23 +7778,14 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
     m_recordCursorPopover->setPopupLayerMode(adqt::widgets::AdPopover::PopupLayerMode::QtTool);
     m_recordCursorPopover->setContentFactory(
         [this]() -> QWidget* {
-            auto* content = new QWidget;
-            content->setObjectName(QStringLiteral("screenRecordingCursorOptions"));
-            auto* options = new QVBoxLayout(content);
-            options->setContentsMargins(0, 0, 0, 0);
-            options->setSpacing(scaledMetric(8));
-            m_recordHighlightCheckbox = new adqt::widgets::AdCheckbox(content);
-            m_recordClicksCheckbox = new adqt::widgets::AdCheckbox(content);
-            m_recordScrollingCheckbox = new adqt::widgets::AdCheckbox(content);
-            m_recordHighlightCheckbox->setObjectName(
-                QStringLiteral("screenRecordingMouseHighlight"));
-            m_recordClicksCheckbox->setObjectName(
-                QStringLiteral("screenRecordingRecordMouseClicks"));
-            m_recordScrollingCheckbox->setObjectName(
-                QStringLiteral("screenRecordingRecordMouseScrolling"));
-            options->addWidget(m_recordHighlightCheckbox);
-            options->addWidget(m_recordClicksCheckbox);
-            options->addWidget(m_recordScrollingCheckbox);
+            auto* content =
+                createRecordingOptionsContent(QStringLiteral("screenRecordingCursorOptions"));
+            m_recordHighlightCheckbox =
+                addRecordingCheckbox(content, QStringLiteral("screenRecordingMouseHighlight"));
+            m_recordClicksCheckbox =
+                addRecordingCheckbox(content, QStringLiteral("screenRecordingRecordMouseClicks"));
+            m_recordScrollingCheckbox = addRecordingCheckbox(
+                content, QStringLiteral("screenRecordingRecordMouseScrolling"));
             refreshRecordingMouseOptions();
             connect(m_recordHighlightCheckbox, &QAbstractButton::toggled, this, [this](bool value) {
                 setRecordingMouseHighlightEnabled(value);
@@ -7816,27 +7817,16 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
     m_recordKeyboardPopover->setPopupLayerMode(adqt::widgets::AdPopover::PopupLayerMode::QtTool);
     m_recordKeyboardPopover->setContentFactory(
         [this]() -> QWidget* {
-            auto* content = new QWidget;
-            content->setObjectName(QStringLiteral("screenRecordingKeyboardOptions"));
-            auto* options = new QVBoxLayout(content);
-            options->setContentsMargins(0, 0, 0, 0);
-            options->setSpacing(scaledMetric(8));
-            m_recordNumberKeysCheckbox = new adqt::widgets::AdCheckbox(content);
-            m_recordLettersAndSymbolsCheckbox = new adqt::widgets::AdCheckbox(content);
-            m_recordControlKeysCheckbox = new adqt::widgets::AdCheckbox(content);
-            m_recordPreserveKeyboardShortcutsCheckbox = new adqt::widgets::AdCheckbox(content);
-            m_recordNumberKeysCheckbox->setObjectName(
-                QStringLiteral("screenRecordingRecordNumberKeys"));
-            m_recordLettersAndSymbolsCheckbox->setObjectName(
-                QStringLiteral("screenRecordingRecordLettersAndSymbols"));
-            m_recordControlKeysCheckbox->setObjectName(
-                QStringLiteral("screenRecordingRecordControlKeys"));
-            m_recordPreserveKeyboardShortcutsCheckbox->setObjectName(
-                QStringLiteral("screenRecordingPreserveKeyboardShortcuts"));
-            options->addWidget(m_recordNumberKeysCheckbox);
-            options->addWidget(m_recordLettersAndSymbolsCheckbox);
-            options->addWidget(m_recordControlKeysCheckbox);
-            options->addWidget(m_recordPreserveKeyboardShortcutsCheckbox);
+            auto* content =
+                createRecordingOptionsContent(QStringLiteral("screenRecordingKeyboardOptions"));
+            m_recordNumberKeysCheckbox =
+                addRecordingCheckbox(content, QStringLiteral("screenRecordingRecordNumberKeys"));
+            m_recordLettersAndSymbolsCheckbox = addRecordingCheckbox(
+                content, QStringLiteral("screenRecordingRecordLettersAndSymbols"));
+            m_recordControlKeysCheckbox =
+                addRecordingCheckbox(content, QStringLiteral("screenRecordingRecordControlKeys"));
+            m_recordPreserveKeyboardShortcutsCheckbox = addRecordingCheckbox(
+                content, QStringLiteral("screenRecordingPreserveKeyboardShortcuts"));
             refreshRecordingKeyboardOptions();
             connect(m_recordNumberKeysCheckbox, &QAbstractButton::toggled, this,
                     [this](bool value) {
@@ -7885,23 +7875,14 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
     m_recordFollowMousePopover->setPopupLayerMode(adqt::widgets::AdPopover::PopupLayerMode::QtTool);
     m_recordFollowMousePopover->setContentFactory(
         [this]() -> QWidget* {
-            auto* content = new QWidget;
-            content->setObjectName(QStringLiteral("screenRecordingFollowMouseOptions"));
-            auto* options = new QVBoxLayout(content);
-            options->setContentsMargins(0, 0, 0, 0);
-            options->setSpacing(scaledMetric(8));
-            m_recordFollowMouseSmoothMovementCheckbox = new adqt::widgets::AdCheckbox(content);
-            m_recordFollowMouseSmoothMovementCheckbox->setObjectName(
-                QStringLiteral("screenRecordingFollowMouseSmoothMovement"));
-            m_recordFollowMouseReduceJitterCheckbox = new adqt::widgets::AdCheckbox(content);
-            m_recordFollowMouseReduceJitterCheckbox->setObjectName(
-                QStringLiteral("screenRecordingFollowMouseReduceJitter"));
-            m_recordFollowMouseOptimizeFullScreenCheckbox = new adqt::widgets::AdCheckbox(content);
-            m_recordFollowMouseOptimizeFullScreenCheckbox->setObjectName(
-                QStringLiteral("screenRecordingFollowMouseOptimizeFullScreen"));
-            options->addWidget(m_recordFollowMouseSmoothMovementCheckbox);
-            options->addWidget(m_recordFollowMouseReduceJitterCheckbox);
-            options->addWidget(m_recordFollowMouseOptimizeFullScreenCheckbox);
+            auto* content =
+                createRecordingOptionsContent(QStringLiteral("screenRecordingFollowMouseOptions"));
+            m_recordFollowMouseSmoothMovementCheckbox = addRecordingCheckbox(
+                content, QStringLiteral("screenRecordingFollowMouseSmoothMovement"));
+            m_recordFollowMouseReduceJitterCheckbox = addRecordingCheckbox(
+                content, QStringLiteral("screenRecordingFollowMouseReduceJitter"));
+            m_recordFollowMouseOptimizeFullScreenCheckbox = addRecordingCheckbox(
+                content, QStringLiteral("screenRecordingFollowMouseOptimizeFullScreen"));
             refreshRecordingFollowMouseOptions();
             connect(m_recordFollowMouseSmoothMovementCheckbox, &QAbstractButton::toggled, this,
                     [this](bool enabled) {
@@ -7942,15 +7923,11 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
     m_recordWebcamPopover->setPopupLayerMode(adqt::widgets::AdPopover::PopupLayerMode::QtTool);
     m_recordWebcamPopover->setContentFactory(
         [this]() -> QWidget* {
-            auto* content = new QWidget;
-            auto* options = new QVBoxLayout(content);
-            options->setContentsMargins(0, 0, 0, 0);
-            m_recordWebcamSquareRadio = new adqt::widgets::AdRadio(content);
-            m_recordWebcamSquareRadio->setObjectName(QStringLiteral("screenRecordingWebcamSquare"));
-            m_recordWebcamCircleRadio = new adqt::widgets::AdRadio(content);
-            m_recordWebcamCircleRadio->setObjectName(QStringLiteral("screenRecordingWebcamCircle"));
-            options->addWidget(m_recordWebcamSquareRadio);
-            options->addWidget(m_recordWebcamCircleRadio);
+            auto* content = createRecordingOptionsContent();
+            m_recordWebcamSquareRadio =
+                addRecordingRadio(content, QStringLiteral("screenRecordingWebcamSquare"));
+            m_recordWebcamCircleRadio =
+                addRecordingRadio(content, QStringLiteral("screenRecordingWebcamCircle"));
             refreshRecordingWebcamOptions();
             setRecordingWebcamShape(m_recordingWebcamShape);
             connect(m_recordWebcamCircleRadio, &QAbstractButton::toggled, this,
@@ -7988,19 +7965,12 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
         adqt::widgets::AdPopover::PopupLayerMode::QtTool);
     m_recordPostProcessingPopover->setContentFactory(
         [this]() -> QWidget* {
-            auto* content = new QWidget;
-            content->setObjectName(QStringLiteral("screenRecordingPostProcessingOptions"));
-            auto* options = new QVBoxLayout(content);
-            options->setContentsMargins(0, 0, 0, 0);
-            options->setSpacing(scaledMetric(8));
-            m_recordProgressBarRadio = new adqt::widgets::AdRadio(content);
-            m_recordProgressBarRadio->setObjectName(
-                QStringLiteral("screenRecordingShowProgressBar"));
-            m_recordPlaybackTimeRadio = new adqt::widgets::AdRadio(content);
-            m_recordPlaybackTimeRadio->setObjectName(
-                QStringLiteral("screenRecordingShowPlaybackTime"));
-            options->addWidget(m_recordProgressBarRadio);
-            options->addWidget(m_recordPlaybackTimeRadio);
+            auto* content = createRecordingOptionsContent(
+                QStringLiteral("screenRecordingPostProcessingOptions"));
+            m_recordProgressBarRadio =
+                addRecordingRadio(content, QStringLiteral("screenRecordingShowProgressBar"));
+            m_recordPlaybackTimeRadio =
+                addRecordingRadio(content, QStringLiteral("screenRecordingShowPlaybackTime"));
             refreshRecordingPostProcessingOptions();
             connect(m_recordPlaybackTimeRadio, &QAbstractButton::toggled, this,
                     [this](bool checked) {
@@ -8700,6 +8670,7 @@ void ScreenshotToolPalette::clearSecondaryResourceBindings() {
     m_scrollingRecognitionControls = nullptr;
     m_scrollingAutoScrollButton = nullptr;
     m_scrollingAutoScrollIntervalEditor = nullptr;
+    m_scrollingReverseDirectionCheckbox = nullptr;
     m_scrollingCaptureInterfaceCheckbox = nullptr;
     m_scrollingVerticalButton = nullptr;
     m_scrollingHorizontalButton = nullptr;
@@ -10345,19 +10316,30 @@ void ScreenshotToolPalette::createScrollingRecognitionActionFamily() {
     layout->addWidget(m_scrollingAutoScrollButton);
     addStyleToolbarSpacing(layout, STYLE_ITEM_SPACING);
     m_scrollingAutoScrollIntervalEditor = createScreenshotToolPaletteIconNumericValueButton(
-        m_scrollingRecognitionControls, nullptr, custom_outlined_icons::AutoScrollInterval(),
-        m_scrollingAutoScrollIntervalMs, QStringLiteral("1000ms"),
-        actionButtonMetrics(m_physicalScale));
+        m_scrollingRecognitionControls, nullptr, {}, m_scrollingAutoScrollIntervalMs,
+        QStringLiteral("1000ms"), actionButtonMetrics(m_physicalScale));
     m_scrollingAutoScrollIntervalEditor->setObjectName(
         QStringLiteral("screenshotScrollingAutoScrollIntervalEditor"));
-    bindScreenshotToolPaletteNumericSlider(
-        m_scrollingAutoScrollIntervalEditor,
-        numericSliderConfig(
-            QT_TR_NOOP("Auto-scroll interval"), kScreenshotScrollingAutoScrollIntervalMinimum,
-            kScreenshotScrollingAutoScrollIntervalMaximum, [this](int milliseconds) {
-                setScrollingAutoScrollIntervalMs(milliseconds);
-                emit scrollingAutoScrollIntervalMsChanged(m_scrollingAutoScrollIntervalMs);
-            }));
+    auto intervalSlider = numericSliderConfig(
+        QT_TR_NOOP("Auto-scroll interval"), kScreenshotScrollingAutoScrollIntervalMinimum,
+        kScreenshotScrollingAutoScrollIntervalMaximum, [this](int milliseconds) {
+            setScrollingAutoScrollIntervalMs(milliseconds);
+            emit scrollingAutoScrollIntervalMsChanged(m_scrollingAutoScrollIntervalMs);
+        });
+    intervalSlider.createFooter = [this](QWidget* parent) {
+        auto* checkbox = new adqt::widgets::AdCheckbox(parent);
+        checkbox->setObjectName(QStringLiteral("screenshotScrollingReverseDirection"));
+        checkbox->setFocusPolicy(Qt::NoFocus);
+        m_scrollingReverseDirectionCheckbox = checkbox;
+        updateScrollingAutoScrollDirection();
+        connect(checkbox, &adqt::widgets::AdCheckbox::clicked, this, [this](bool checked) {
+            m_scrollingAutoScrollReversed = checked;
+            updateScrollingAutoScrollDirection();
+            emit scrollingAutoScrollReversedChanged(checked);
+        });
+        return checkbox;
+    };
+    bindScreenshotToolPaletteNumericSlider(m_scrollingAutoScrollIntervalEditor, intervalSlider);
     m_scrollingAutoScrollIntervalEditor->setValueSuffix(tr("ms", "Auto-scroll interval unit"));
     configureScreenshotToolPaletteScrollingIntervalEditor(m_scrollingAutoScrollIntervalEditor,
                                                           actionButtonMetrics(m_physicalScale));

@@ -24,9 +24,10 @@ class ScreenshotScrollingAutoScroller final : public QObject {
         m_timer.setTimerType(Qt::PreciseTimer);
         connect(&m_timer, &QTimer::timeout, this, [this]() {
             if (m_timer.isActive()) {
-                m_scrollStep(m_selection, m_mode == ScreenshotScrollingRecognitionMode::Horizontal
-                                              ? QPoint(120, 0)
-                                              : QPoint(0, -120));
+                const QPoint step = m_mode == ScreenshotScrollingRecognitionMode::Horizontal
+                                        ? QPoint(120, 0)
+                                        : QPoint(0, -120);
+                m_scrollStep(m_selection, m_reversed ? -step : step);
             }
         });
     }
@@ -43,6 +44,10 @@ class ScreenshotScrollingAutoScroller final : public QObject {
 
     void setMode(ScreenshotScrollingRecognitionMode mode) {
         m_mode = mode;
+    }
+
+    void setReversed(bool reversed) {
+        m_reversed = reversed;
     }
 
     void setIntervalMs(int milliseconds) {
@@ -66,6 +71,7 @@ class ScreenshotScrollingAutoScroller final : public QObject {
     void stop() {
         m_timer.stop();
         m_selection = {};
+        m_reversed = false;
         m_enabled = false;
         m_paused = false;
     }
@@ -85,6 +91,7 @@ class ScreenshotScrollingAutoScroller final : public QObject {
     ScrollStep m_scrollStep;
     QRect m_selection;
     ScreenshotScrollingRecognitionMode m_mode = ScreenshotScrollingRecognitionMode::Vertical;
+    bool m_reversed = false;
     bool m_enabled = false;
     bool m_paused = false;
 };

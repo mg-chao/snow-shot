@@ -210,17 +210,23 @@ int main(int argc, char** argv) {
     tick();
     require(steps == 1 && target == selection && delta == QPoint(0, -120),
             "vertical ticks must send one downward wheel notch to the physical selection");
+    const auto timerId = timer->id();
+    scroller.setReversed(true);
+    require(steps == 1 && timer->id() == timerId && timer->interval() == 450,
+            "reversing active scrolling must preserve the next scheduled tick");
     tick();
-    require(steps == 2, "each timeout must scroll exactly once");
+    require(steps == 2 && target == selection && delta == QPoint(0, 120),
+            "reversed vertical ticks must send one upward wheel notch");
     scroller.setMode(Mode::Horizontal);
     tick();
-    require(steps == 3 && delta == QPoint(120, 0),
-            "horizontal ticks must send one rightward horizontal wheel notch");
+    require(steps == 3 && delta == QPoint(-120, 0),
+            "switching axes must retain reversal and scroll left");
     scroller.setEnabled(false);
     tick();
     require(steps == 3 && !timer->isActive(), "deactivation must stop pending ticks");
     scroller.setEnabled(true);
     scroller.setPaused(true);
+    scroller.setReversed(false);
     scroller.setIntervalMs(550);
     require(timer->interval() == 550 && !timer->isActive(),
             "changing a paused interval must preserve the pause");
@@ -233,13 +239,14 @@ int main(int argc, char** argv) {
             "moving the selection must not resume paused scrolling");
     scroller.setPaused(false);
     tick();
-    require(steps == 4 && target == movedSelection,
-            "resume must preserve activation and target the moved selection");
+    require(steps == 4 && target == movedSelection && delta == QPoint(120, 0),
+            "clearing reversal while paused must resume rightward on the moved selection");
     scroller.setPaused(true);
     scroller.setEnabled(false);
     scroller.setPaused(false);
     tick();
     require(steps == 4, "resuming must not reactivate a disabled toggle");
+    scroller.setReversed(true);
     scroller.setEnabled(true);
     scroller.stop();
     tick();
@@ -248,5 +255,9 @@ int main(int argc, char** argv) {
     tick();
     require(steps == 4 && timer->interval() == 550,
             "capture restart must retain the interval without restoring activation");
+    scroller.setEnabled(true);
+    tick();
+    require(steps == 5 && delta == QPoint(120, 0),
+            "a new capture must start with the default direction");
     return 0;
 }

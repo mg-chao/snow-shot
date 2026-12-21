@@ -1191,6 +1191,10 @@
             <translation>Продолжить запись</translation>
         </message>
         <message>
+            <source>Reverse scroll direction</source>
+            <translation>Обратное направление прокрутки</translation>
+        </message>
+        <message>
             <source>Roman numerals</source>
             <translation>Римские цифры</translation>
         </message>

@@ -116,6 +116,10 @@ class RecordingToolbarCommands : public ScreenshotToolbarCommandSink {
         interval = milliseconds;
         ++intervalChanges;
     }
+    void setScrollingScreenshotAutoScrollReversed(bool reversed) override {
+        directionChanges.append(reversed);
+    }
+    QList<bool> directionChanges;
     int interval = 0;
     int scrollingRequests = 0;
     int scrollingImageSplits = 0;
@@ -464,6 +468,11 @@ void scrollingIntervalRestoresAndReachesCommands() {
         require(palette->scrollingAutoScrollIntervalMs() == 470,
                 "new captures must retain the selected interval");
         palette->setScrollingScreenshotMode(true);
+        emit palette->scrollingAutoScrollReversedChanged(true);
+        emit palette->scrollingAutoScrollReversedChanged(false);
+        require(commands.directionChanges == QList<bool>{true, false} &&
+                    commands.intervalChanges == 1,
+                "reverse direction changes must reach capture once without editing the interval");
         auto* splitButton = palette->findChild<QAbstractButton*>(
             QStringLiteral("screenshotScrollingImageSplittingButton"));
         require(splitButton != nullptr, "scrolling toolbar must expose Image Splitting");

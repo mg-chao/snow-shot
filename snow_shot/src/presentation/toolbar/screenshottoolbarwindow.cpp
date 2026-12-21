@@ -485,6 +485,9 @@ void ScreenshotToolbarWindow::connectScrollingScreenshotCommands(
             [this]() { m_commands.endScrollingSelectionMove(); });
     connect(&toolPalette, &ScreenshotToolPalette::scrollingAutoScrollChanged, this,
             [this](bool enabled) { m_commands.setScrollingScreenshotAutoScroll(enabled); });
+    connect(
+        &toolPalette, &ScreenshotToolPalette::scrollingAutoScrollReversedChanged, this,
+        [this](bool reversed) { m_commands.setScrollingScreenshotAutoScrollReversed(reversed); });
     connect(&toolPalette, &ScreenshotToolPalette::scrollingRecognitionModeChanged, this,
             [this](ScreenshotScrollingRecognitionMode mode) {
                 m_commands.setScrollingScreenshotRecognitionMode(mode);

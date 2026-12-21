@@ -455,9 +455,33 @@
     },
     {
       "variant": "outlined",
-      "symbol": "AutoScrollInterval",
-      "name": "auto-scroll-interval",
-      "source": "../src/presentation/components/icons/resources/auto-scroll-interval.svg",
+      "symbol": "AutoScrollIntervalDown",
+      "name": "auto-scroll-interval-down",
+      "source": "../src/presentation/components/icons/resources/auto-scroll-interval-down.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "AutoScrollIntervalLeft",
+      "name": "auto-scroll-interval-left",
+      "source": "../src/presentation/components/icons/resources/auto-scroll-interval-left.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "AutoScrollIntervalRight",
+      "name": "auto-scroll-interval-right",
+      "source": "../src/presentation/components/icons/resources/auto-scroll-interval-right.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "AutoScrollIntervalUp",
+      "name": "auto-scroll-interval-up",
+      "source": "../src/presentation/components/icons/resources/auto-scroll-interval-up.svg",
       "colorModel": "monochrome",
       "fit": "contain"
     },

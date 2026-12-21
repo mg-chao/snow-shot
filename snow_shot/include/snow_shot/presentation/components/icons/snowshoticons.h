@@ -96,7 +96,13 @@ ArrowheadTriangleOutlineStart(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef
 ArrowheadTriangleStart(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef AutoScroll(const adqt::icons::IconColors& colors = {});
-[[nodiscard]] adqt::icons::IconRef AutoScrollInterval(const adqt::icons::IconColors& colors = {});
+[[nodiscard]] adqt::icons::IconRef
+AutoScrollIntervalDown(const adqt::icons::IconColors& colors = {});
+[[nodiscard]] adqt::icons::IconRef
+AutoScrollIntervalLeft(const adqt::icons::IconColors& colors = {});
+[[nodiscard]] adqt::icons::IconRef
+AutoScrollIntervalRight(const adqt::icons::IconColors& colors = {});
+[[nodiscard]] adqt::icons::IconRef AutoScrollIntervalUp(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef Blur(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef BracketAnnotation(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef
