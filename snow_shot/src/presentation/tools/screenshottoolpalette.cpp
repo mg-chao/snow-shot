@@ -459,6 +459,7 @@ bool toolUsesStandardStyleToolbar(ScreenshotToolPalette::Tool tool) {
     case ScreenshotToolPalette::Tool::Eraser:
     case ScreenshotToolPalette::Tool::RectangleEraser:
     case ScreenshotToolPalette::Tool::BrushEraser:
+    case ScreenshotToolPalette::Tool::SmartEraser:
     case ScreenshotToolPalette::Tool::Watermark:
     case ScreenshotToolPalette::Tool::Text:
     case ScreenshotToolPalette::Tool::SequenceNumber:
@@ -517,6 +518,8 @@ ScreenshotToolPalette::Tool eraserToolFromSetting(const QString& value) {
         return ScreenshotToolPalette::Tool::RectangleEraser;
     if (value == QStringLiteral("brush-eraser"))
         return ScreenshotToolPalette::Tool::BrushEraser;
+    if (value == QStringLiteral("smart-eraser"))
+        return ScreenshotToolPalette::Tool::SmartEraser;
     return ScreenshotToolPalette::Tool::Eraser;
 }
 
@@ -525,6 +528,8 @@ QString eraserToolSetting(ScreenshotToolPalette::Tool tool) {
         return QStringLiteral("rectangle-eraser");
     if (tool == ScreenshotToolPalette::Tool::BrushEraser)
         return QStringLiteral("brush-eraser");
+    if (tool == ScreenshotToolPalette::Tool::SmartEraser)
+        return QStringLiteral("smart-eraser");
     return QStringLiteral("eraser");
 }
 
@@ -742,6 +747,7 @@ QString drawingToolItemId(ScreenshotToolPalette::Tool tool) {
     case ScreenshotToolPalette::Tool::Eraser:
     case ScreenshotToolPalette::Tool::RectangleEraser:
     case ScreenshotToolPalette::Tool::BrushEraser:
+    case ScreenshotToolPalette::Tool::SmartEraser:
         return QStringLiteral("eraser");
     case ScreenshotToolPalette::Tool::Watermark:
         return QStringLiteral("watermark");
@@ -2150,10 +2156,8 @@ bool ScreenshotToolPalette::prepareStyleControlsForActivation(Tool destinationTo
             sourceControls->findChild<QWidget*>(QStringLiteral("screenshotHighlightModeSelector")));
     }
 
-    const auto eraserVariant = [](Tool tool) {
-        return tool == Tool::Eraser || tool == Tool::RectangleEraser || tool == Tool::BrushEraser;
-    };
-    if (eraserVariant(sourceTool) && eraserVariant(destinationTool) && sourceControls != nullptr) {
+    if (isEraserVariant(sourceTool) && isEraserVariant(destinationTool) &&
+        sourceControls != nullptr) {
         m_styleControls->stageExternalStyleEditorWidget(
             sourceControls->findChild<QWidget*>(QStringLiteral("screenshotEraserModeSelector")));
     }
@@ -4767,7 +4771,7 @@ bool ScreenshotToolPalette::handleToolbarWheel(QWheelEvent* event, const QWidget
         event->accept();
         return true;
     }
-    if (m_activeTool == Tool::Eraser || m_activeTool == Tool::RectangleEraser)
+    if (m_activeTool && isEraserVariant(*m_activeTool) && m_activeTool != Tool::BrushEraser)
         return false;
     if (m_activeTool == Tool::BrushEraser) {
         static_cast<void>(stepBrushEraserStrokeWidth(direction));
@@ -5468,10 +5472,6 @@ ScreenshotToolPalette::Tool ScreenshotToolPalette::rememberedDrawingMode(Tool to
     const auto isHighlightVariant = [](Tool candidate) {
         return candidate == Tool::RectangleHighlight || candidate == Tool::BrushHighlight;
     };
-    const auto isEraserVariant = [](Tool candidate) {
-        return candidate == Tool::Eraser || candidate == Tool::RectangleEraser ||
-               candidate == Tool::BrushEraser;
-    };
     const auto isFilterVariant = [](Tool candidate) {
         return candidate == Tool::AutoFilter || candidate == Tool::RectangleFilter ||
                candidate == Tool::BrushFilter;
@@ -5501,9 +5501,7 @@ ScreenshotToolPalette::Tool ScreenshotToolPalette::rememberedDrawingMode(Tool to
 }
 
 void ScreenshotToolPalette::rememberDrawingMode(Tool tool) {
-    const bool eraserVariant =
-        tool == Tool::Eraser || tool == Tool::RectangleEraser || tool == Tool::BrushEraser;
-    if (eraserVariant) {
+    if (isEraserVariant(tool)) {
         if (m_lastEraserTool != tool) {
             m_lastEraserTool = tool;
             static_cast<void>(toolbar_settings::ScreenshotToolbarSettings().setLastEraserTool(
@@ -10584,8 +10582,7 @@ void ScreenshotToolPalette::createStyleFamily(Tool tool) {
         return host;
     };
 
-    if ((tool == Tool::Eraser || tool == Tool::RectangleEraser || tool == Tool::BrushEraser) &&
-        styleControlsForTool(tool) == nullptr) {
+    if (isEraserVariant(tool) && styleControlsForTool(tool) == nullptr) {
         const auto host = makeHost(m_eraserModeGroups);
         QWidget* controls = m_styleControls->buildEraserFamily(
             static_cast<int>(tool), m_rectangleStylePanel, host,
@@ -10607,7 +10604,7 @@ void ScreenshotToolPalette::createStyleFamily(Tool tool) {
             registerStyleFamily(controls, {Tool::BrushEraser});
         } else {
             m_eraserStyleControlsWidget = controls;
-            registerStyleFamily(controls, {Tool::Eraser, Tool::RectangleEraser});
+            registerStyleFamily(controls, {Tool::Eraser, Tool::RectangleEraser, Tool::SmartEraser});
         }
         return;
     }
@@ -11152,7 +11149,7 @@ QWidget* ScreenshotToolPalette::styleControlsForTool(Tool tool) const {
 bool ScreenshotToolPalette::setStyleControlsActive(Tool tool) {
     SNOW_SHOT_TOOLBAR_PERF_SCOPE("palette.set_style_controls_active");
     synchronizeFilterModeGroups(tool);
-    if (tool == Tool::Eraser || tool == Tool::RectangleEraser || tool == Tool::BrushEraser) {
+    if (isEraserVariant(tool)) {
         for (auto* group : m_eraserModeGroups)
             if (group != nullptr)
                 group->setCheckedId(static_cast<int>(tool));

@@ -113,7 +113,13 @@ class ScreenshotToolPalette final : public QWidget,
         SpeechBubble,
         Bracket,
         Document,
+        SmartEraser,
     };
+
+    [[nodiscard]] static constexpr bool isEraserVariant(Tool tool) {
+        return tool == Tool::Eraser || tool == Tool::RectangleEraser || tool == Tool::BrushEraser ||
+               tool == Tool::SmartEraser;
+    }
 
     enum class MoveToolPresentation {
         EditSelection,
@@ -598,6 +604,7 @@ class ScreenshotToolPalette final : public QWidget,
     void eraserRequested();
     void rectangleEraserRequested();
     void brushEraserRequested();
+    void smartEraserRequested();
     void filterRequested();
     void rectangleFilterRequested();
     void autoFilterRequested();

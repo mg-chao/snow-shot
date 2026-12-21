@@ -462,6 +462,7 @@ QVector<QByteArray> styleEditorRoles(ScreenshotToolPalette::Tool tool) {
     case Tool::Eraser:
     case Tool::RectangleEraser:
     case Tool::BrushEraser:
+    case Tool::SmartEraser:
         return {kRoleEraserMode, kRoleBrushWidth};
     case Tool::Watermark:
         return {kRoleForegroundColor, "watermark-text",       "watermark-font", kRoleTextEmphasis,
@@ -1244,6 +1245,7 @@ void ScreenshotToolPaletteStyleControls::parkStyleEditors(int tool, QWidget* con
     case Tool::Eraser:
     case Tool::RectangleEraser:
     case Tool::BrushEraser:
+    case Tool::SmartEraser:
         park(kRoleBrushWidth, kSignatureBrushWidth, m_brushEraserStrokeWidthEditor);
         break;
     case Tool::Watermark:
@@ -1349,6 +1351,7 @@ void ScreenshotToolPaletteStyleControls::restoreStyleEditors(int tool, QWidget* 
     case Tool::Eraser:
     case Tool::RectangleEraser:
     case Tool::BrushEraser:
+    case Tool::SmartEraser:
         restore(kRoleBrushWidth, m_brushEraserStrokeWidthEditor);
         break;
     case Tool::Watermark:
@@ -1503,8 +1506,7 @@ void ScreenshotToolPaletteStyleControls::prepareStyleReconcile(int sourceTool, i
     }
     if (shared(kRoleBrushWidth)) {
         using Tool = ScreenshotToolPalette::Tool;
-        if (source == Tool::Eraser || source == Tool::RectangleEraser ||
-            source == Tool::BrushEraser) {
+        if (ScreenshotToolPalette::isEraserVariant(source)) {
             stageComponent(kRoleBrushWidth, kSignatureBrushWidth, m_brushEraserStrokeWidthEditor);
         } else if (source == Tool::RectangleFilter || source == Tool::AutoFilter ||
                    source == Tool::BrushFilter) {
@@ -1733,6 +1735,7 @@ void ScreenshotToolPaletteStyleControls::stageDestinationStyleEditors(
     case Tool::Eraser:
     case Tool::RectangleEraser:
     case Tool::BrushEraser:
+    case Tool::SmartEraser:
         stageWidget(kRoleEraserMode);
         stageComponent(kRoleBrushWidth, kSignatureBrushWidth, m_brushEraserStrokeWidthEditor);
         break;
@@ -4743,6 +4746,8 @@ QWidget* ScreenshotToolPaletteStyleControls::buildEraserFamily(
          custom_outlined_icons::EraserTypeRectangle()},
         {static_cast<int>(Tool::BrushEraser), QStringLiteral("Brush eraser"),
          custom_outlined_icons::EraserTypeBrush()},
+        {static_cast<int>(Tool::SmartEraser), QStringLiteral("Smart erase"),
+         custom_outlined_icons::EraserTypeSmart()},
     };
     QWidget* selector = takeReusableWidget(kRoleEraserMode, kSignatureEraserMode, layout, controls);
     if (selector == nullptr && host.createModeSelector)
@@ -5870,8 +5875,7 @@ void ScreenshotToolPaletteStyleControls::discardBindingsExcept(int destinationTo
     const bool keepSequenceNumber = destination == Tool::SequenceNumber;
     const bool keepFilter = destination == Tool::RectangleFilter ||
                             destination == Tool::AutoFilter || destination == Tool::BrushFilter;
-    const bool keepEraser = destination == Tool::Eraser || destination == Tool::RectangleEraser ||
-                            destination == Tool::BrushEraser;
+    const bool keepEraser = ScreenshotToolPalette::isEraserVariant(destination);
     const bool keepWatermark = destination == Tool::Watermark;
 
     const auto resetUnless = [](bool keep, auto& editor) {

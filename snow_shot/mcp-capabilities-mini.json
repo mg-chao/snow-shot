@@ -249,6 +249,7 @@
         "AutoFilter": "AutoFilter",
         "RectangleEraser": "RectangleEraser",
         "BrushEraser": "BrushEraser",
+        "SmartEraser": "SmartEraser",
         "Magnifier": "Magnifier",
         "SpeechBubble": "SpeechBubble"
       }

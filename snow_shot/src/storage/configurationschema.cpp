@@ -705,7 +705,8 @@ constexpr SchemaString kSchemaStrings102[] = {u"table", u"qr"};
                                                                    std::size(kSchemaStrings102)};
 constexpr SchemaString kSchemaStrings103[] = {u"rectangle-filter", u"pen-filter", u"auto-filter"};
 constexpr SchemaAllowedValues kSchemaAllowed34 = {kSchemaStrings103, std::size(kSchemaStrings103)};
-constexpr SchemaString kSchemaStrings104[] = {u"eraser", u"rectangle-eraser", u"brush-eraser"};
+constexpr SchemaString kSchemaStrings104[] = {u"eraser", u"rectangle-eraser", u"brush-eraser",
+                                              u"smart-eraser"};
 constexpr SchemaAllowedValues kSchemaAllowed35 = {kSchemaStrings104, std::size(kSchemaStrings104)};
 constexpr SchemaString kSchemaStrings105[] = {u"rectangle-highlight", u"pen-highlight"};
 constexpr SchemaAllowedValues kSchemaAllowed36 = {kSchemaStrings105, std::size(kSchemaStrings105)};

@@ -10336,8 +10336,9 @@ void annotationShortcutCyclesPrimaryOptions() {
          {"Brush mosaic", "Rectangle mosaic", "Auto mosaic"},
          {SnowCanvasTool::PenFilter, SnowCanvasTool::RectangleFilter, SnowCanvasTool::AutoFilter}},
         {Tool::Eraser,
-         {"Element eraser", "Rectangle eraser", "Brush eraser"},
-         {SnowCanvasTool::Eraser, SnowCanvasTool::RectangleEraser, SnowCanvasTool::BrushEraser}},
+         {"Element eraser", "Rectangle eraser", "Brush eraser", "Smart erase"},
+         {SnowCanvasTool::Eraser, SnowCanvasTool::RectangleEraser, SnowCanvasTool::BrushEraser,
+          SnowCanvasTool::SmartEraser}},
     };
     for (const auto& cycle : cycles) {
         palette.setActiveTool(cycle.tool);
@@ -10846,7 +10847,8 @@ void modeSwitchesKeepStyleEditorsInPlace() {
             {"filter-mode", "filter-type", "brush-width", "filter-intensity", "filter-regions"});
         checkFamily({Tool::RectangleHighlight, Tool::BrushHighlight, Tool::RectangleHighlight},
                     {"highlight-mode", "highlight-color", "highlight-border", "brush-width"});
-        checkFamily({Tool::Eraser, Tool::RectangleEraser, Tool::BrushEraser, Tool::Eraser},
+        checkFamily({Tool::Eraser, Tool::RectangleEraser, Tool::BrushEraser, Tool::SmartEraser,
+                     Tool::Eraser},
                     {"eraser-mode", "brush-width"});
     }
 }
@@ -10863,7 +10865,8 @@ void eraserStyleToolbarHeightMatchesOtherTools() {
         palette.setActiveTool(Tool::Shape);
         palette.prepareForDisplay();
         const int shapeHeight = palette.stylePanel()->height();
-        for (Tool tool : {Tool::Eraser, Tool::RectangleEraser, Tool::BrushEraser}) {
+        for (Tool tool :
+             {Tool::Eraser, Tool::RectangleEraser, Tool::BrushEraser, Tool::SmartEraser}) {
             palette.setActiveTool(tool);
             palette.prepareForDisplay();
             require(
@@ -10923,8 +10926,8 @@ void eraserToolsExposeRememberedModesAndIndependentWidth() {
         return selector != nullptr ? selector->findChild<adqt::widgets::AdRadioButtonGroup*>()
                                    : nullptr;
     };
-    require(group() && group()->buttons().size() == 3 && palette.styleToolbarVisible(),
-            "eraser exposes exactly three secondary modes");
+    require(group() && group()->buttons().size() == 4 && palette.styleToolbarVisible(),
+            "eraser exposes four secondary modes");
     QPointer<adqt::widgets::AdButton> summary = palette.findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotBrushEraserStrokeWidthSummary"));
     require(summary && !summary->isEnabled(), "element eraser keeps the brush width disabled");
@@ -10995,6 +10998,133 @@ void eraserToolsExposeRememberedModesAndIndependentWidth() {
             "rejected brush style commits leave creation preferences unchanged");
 }
 
+void smartEraserKeepsMosaicIndependent() {
+    using Tool = ScreenshotToolPalette::Tool;
+    using Button = adqt::widgets::AdButton;
+    const snow_shot::storage::ScreenshotToolbarSettings settings;
+    const auto filterPreferences =
+        snow_shot::presentation::screenshotDrawingTools({QStringLiteral("rectangle-filter")});
+    require(filterPreferences.contains(SnowCanvasTool::SmartEraser) &&
+                filterPreferences.contains(SnowCanvasTool::RectangleFilter),
+            "both rectangular Smart erase entry points follow the same selection preferences");
+    const QString originalEraser = settings.lastEraserTool();
+    const QString originalFilter = settings.lastFilterTool();
+    const QString originalTool = settings.lastDrawingTool();
+    const auto cleanup = qScopeGuard([&] {
+        static_cast<void>(settings.setLastEraserTool(originalEraser));
+        static_cast<void>(settings.setLastFilterTool(originalFilter));
+        static_cast<void>(settings.setLastDrawingTool(originalTool));
+    });
+    require(settings.setLastEraserTool(QStringLiteral("brush-eraser")) &&
+                settings.setLastFilterTool(QStringLiteral("pen-filter")),
+            "start with independent brush modes");
+    ScreenshotToolPalette::Options options;
+    options.showEraserTool = true;
+    options.showFilterTool = true;
+    options.styleDefaults.penFilter.type = SnowCanvasFilterType::GaussianBlur;
+    options.styleDefaults.rectangleFilter.type = SnowCanvasFilterType::SmartErase;
+    ScreenshotToolPalette palette(options);
+    auto* eraser = qobject_cast<Button*>(controlWithTooltip(palette, "Eraser"));
+    auto* mosaic = qobject_cast<Button*>(controlWithTooltip(palette, "Mosaic"));
+    require(eraser && mosaic, "both entry points are present");
+    int requests = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::smartEraserRequested, [&] { ++requests; });
+    eraser->click();
+    auto* smart = qobject_cast<adqt::widgets::AdRadio*>(controlWithTooltip(palette, "Smart erase"));
+    require(smart && smart->accessibleName() == QStringLiteral("Smart erase") &&
+                !smart->icon().isNull(),
+            "Smart erase has an accessible icon button");
+    smart->click();
+    const auto checkSmart = [&] {
+        auto* selected =
+            qobject_cast<adqt::widgets::AdRadio*>(controlWithTooltip(palette, "Smart erase"));
+        auto* width =
+            palette.findChild<Button*>(QStringLiteral("screenshotBrushEraserStrokeWidthSummary"));
+        require(palette.activeTool() == Tool::SmartEraser && selected && selected->isChecked() &&
+                    eraser->accentRole() == Button::AccentRole::Primary &&
+                    mosaic->accentRole() == Button::AccentRole::Neutral && width &&
+                    !width->isEnabled(),
+                "Smart erase stays in Eraser with brush width disabled");
+    };
+    checkSmart();
+    require(requests == 1 && settings.lastDrawingTool() == QStringLiteral("eraser") &&
+                settings.lastEraserTool() == QStringLiteral("smart-eraser") &&
+                settings.lastFilterTool() == QStringLiteral("pen-filter"),
+            "one click selects Smart erase and remembers only the Eraser mode");
+    mosaic->click();
+    require(palette.activeTool() == Tool::BrushFilter &&
+                palette.creationStyleDefaults().penFilter.type ==
+                    SnowCanvasFilterType::GaussianBlur,
+            "Mosaic keeps its brush and effect");
+    eraser->click();
+    checkSmart();
+    require(settings.setLastFilterTool(QStringLiteral("rectangle-filter")),
+            "remember rectangle Mosaic");
+    mosaic->click();
+    require(palette.activeTool() == Tool::RectangleFilter &&
+                palette.creationStyleDefaults().rectangleFilter.type ==
+                    SnowCanvasFilterType::SmartErase,
+            "Mosaic remains distinct even with the same rectangle effect");
+    require(palette.activateDrawingShortcut(QStringLiteral("eraser")), "return via shortcut");
+    checkSmart();
+    ScreenshotToolPalette restored(options);
+    require(restored.activateDrawingShortcut(QStringLiteral("eraser")) &&
+                restored.activeTool() == Tool::SmartEraser,
+            "rebuilt toolbars restore Smart erase");
+}
+
+void smartEraserIconAndLabelFollowTheToolbar() {
+    using namespace snow_shot::presentation;
+    auto& language = LanguageManager::instance();
+    auto& theme = styles::ThemeManager::instance();
+    const auto originalLanguage = language.languagePreference();
+    const auto originalTheme = theme.themeMode();
+    const auto restore = qScopeGuard([&] {
+        static_cast<void>(language.setLanguage(originalLanguage));
+        theme.setThemeMode(originalTheme);
+        adqt::theme::ThemeManager::instance().applyTo(*qApp);
+    });
+    ScreenshotToolPalette::Options options;
+    options.showEraserTool = true;
+    ScreenshotToolPalette palette(options);
+    palette.setActiveTool(ScreenshotToolPalette::Tool::SmartEraser);
+    palette.show();
+    const auto smartButton = [&] {
+        auto* selector =
+            palette.findChild<QWidget*>(QStringLiteral("screenshotEraserModeSelector"));
+        auto* group =
+            selector ? selector->findChild<adqt::widgets::AdRadioButtonGroup*>() : nullptr;
+        return group ? group->button(static_cast<int>(ScreenshotToolPalette::Tool::SmartEraser))
+                     : nullptr;
+    };
+    for (const bool dark : {false, true}) {
+        theme.setThemeMode(dark ? styles::ThemeMode::Dark : styles::ThemeMode::Light);
+        adqt::theme::ThemeManager::instance().applyTo(*qApp);
+        QCoreApplication::processEvents();
+        const auto* button = smartButton();
+        require(button && button->isVisible() && button->isChecked() &&
+                    !button->icon().pixmap(button->iconSize(), QIcon::Normal, QIcon::On).isNull(),
+                "Smart erase renders in both toolbar themes");
+        if (const auto directory = qEnvironmentVariable("SNOW_ERASER_PREVIEW_DIR");
+            !directory.isEmpty()) {
+            const auto file =
+                dark ? QStringLiteral("eraser-dark.png") : QStringLiteral("eraser-light.png");
+            require(palette.stylePanel()->grab().save(QDir(directory).filePath(file)),
+                    "save the Eraser sub-toolbar preview");
+        }
+    }
+    for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                               QStringLiteral("ru"), QStringLiteral("en_US")}) {
+        require(language.setLanguage(locale), "load Smart erase translations");
+        QCoreApplication::processEvents();
+        auto* button = smartButton();
+        const auto label = QCoreApplication::translate("ScreenshotToolPalette", "Smart erase");
+        require(button && button->accessibleName() == label &&
+                    tooltipMatches(button->toolTip(), label),
+                "Smart erase tooltip and accessible name follow the Mosaic translation");
+    }
+}
+
 void recordingEraserActivationReturnsToExportSettings() {
     using Tool = ScreenshotToolPalette::Tool;
     const snow_shot::storage::ScreenshotToolbarSettings settings;
@@ -11016,7 +11146,8 @@ void recordingEraserActivationReturnsToExportSettings() {
     for (const auto& [tool, setting] :
          {std::pair{Tool::Eraser, QStringLiteral("eraser")},
           std::pair{Tool::RectangleEraser, QStringLiteral("rectangle-eraser")},
-          std::pair{Tool::BrushEraser, QStringLiteral("brush-eraser")}}) {
+          std::pair{Tool::BrushEraser, QStringLiteral("brush-eraser")},
+          std::pair{Tool::SmartEraser, QStringLiteral("smart-eraser")}}) {
         auto* selector =
             palette.findChild<QWidget*>(QStringLiteral("screenshotEraserModeSelector"));
         auto* group =
@@ -20118,7 +20249,7 @@ void eraserResetRemainsAvailableWithoutSelection() {
             "selection toolbar must end with Delete without a trailing separator");
     for (const auto tool :
          {ScreenshotToolPalette::Tool::Eraser, ScreenshotToolPalette::Tool::RectangleEraser,
-          ScreenshotToolPalette::Tool::BrushEraser}) {
+          ScreenshotToolPalette::Tool::BrushEraser, ScreenshotToolPalette::Tool::SmartEraser}) {
         palette.setActiveTool(tool);
         palette.prepareForDisplay();
         auto* controls = palette.stylePanel()->findChild<QWidget*>(
@@ -20154,13 +20285,17 @@ void eraserResetRemainsAvailableWithoutSelection() {
             require(widget == nullptr || widget->isHidden(),
                     "canvas reset must be the far-right visible eraser control");
         }
+        const int previous = resetCount;
         reset->click();
+        require(resetCount == previous + 1,
+                "each reset click should emit exactly one canvas reset command");
     }
-    require(resetCount == 3, "each reset click should emit exactly one canvas reset command");
+    const int beforeShortcut = resetCount;
     palette.setActiveTool(ScreenshotToolPalette::Tool::Select);
     require(palette.canActivateDrawingShortcut(QStringLiteral("reset_canvas")) &&
                 palette.activateDrawingShortcut(QStringLiteral("reset_canvas")) &&
-                resetCount == 4 && palette.activeTool() == ScreenshotToolPalette::Tool::Select,
+                resetCount == beforeShortcut + 1 &&
+                palette.activeTool() == ScreenshotToolPalette::Tool::Select,
             "canvas reset shortcut must work without selecting an eraser or changing tools");
     const snow_shot::storage::DrawingShortcutSettings settings;
     const auto original = settings.shortcuts(QStringLiteral("reset_canvas"));
@@ -23963,6 +24098,8 @@ int main(int argc, char** argv) try {
         eraserResetRemainsAvailableWithoutSelection();
         eraserStyleToolbarHeightMatchesOtherTools();
         eraserToolsExposeRememberedModesAndIndependentWidth();
+        smartEraserKeepsMosaicIndependent();
+        smartEraserIconAndLabelFollowTheToolbar();
         recordingEraserActivationReturnsToExportSettings();
         return 0;
     }
@@ -24511,6 +24648,8 @@ int main(int argc, char** argv) try {
     modeSwitchesKeepStyleEditorsInPlace();
     eraserStyleToolbarHeightMatchesOtherTools();
     eraserToolsExposeRememberedModesAndIndependentWidth();
+    smartEraserKeepsMosaicIndependent();
+    smartEraserIconAndLabelFollowTheToolbar();
     recordingEraserActivationReturnsToExportSettings();
     filterWidthTracksCreationDefaultsInEveryMode();
     filterEditorsRestoreValuesAfterToolSwitch();

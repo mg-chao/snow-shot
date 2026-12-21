@@ -3068,6 +3068,7 @@ void disconnectedRetiresWorkBeforeNestedShutdown() {
 void eraserDocuments(const QString& directory) {
     QImage image(100, 80, QImage::Format_ARGB32_Premultiplied);
     image.fill(QColor(20, 40, 70));
+    image.setPixelColor(85, 25, Qt::white);
     const QString path = QDir(directory).filePath(QStringLiteral("eraser-source.png"));
     require(image.save(path), "write eraser background");
     McpJobRegistry registry;
@@ -3126,8 +3127,8 @@ void eraserDocuments(const QString& directory) {
     require(before.pixelColor(10, 25) != image.pixelColor(10, 25) &&
                 before.pixelColor(70, 25) != image.pixelColor(70, 25),
             "annotation changes local and distant source pixels");
-    for (const QString& tool :
-         {QStringLiteral("rectangle_eraser"), QStringLiteral("brush_eraser")}) {
+    for (const QString& tool : {QStringLiteral("rectangle_eraser"), QStringLiteral("brush_eraser"),
+                                QStringLiteral("smart_eraser")}) {
         require(call(QStringLiteral("snow_shot_document_set_tool"),
                      {{QStringLiteral("tool"), tool}}, true)
                     .ok,
@@ -3147,10 +3148,12 @@ void eraserDocuments(const QString& directory) {
                      true);
             require(!invalid.ok, "brush MCP style rejects immutable opacity");
         }
-        const QJsonArray points = tool == QStringLiteral("rectangle_eraser")
-                                      ? QJsonArray{QJsonArray{5, 20}, QJsonArray{20, 35}}
-                                      : QJsonArray{QJsonArray{10, 20}, QJsonArray{10, 35}};
-        if (tool == QStringLiteral("rectangle_eraser")) {
+        const bool rectangle = tool != QStringLiteral("brush_eraser");
+        const bool smart = tool == QStringLiteral("smart_eraser");
+        const QJsonArray points = smart       ? QJsonArray{QJsonArray{80, 20}, QJsonArray{90, 35}}
+                                  : rectangle ? QJsonArray{QJsonArray{5, 20}, QJsonArray{20, 35}}
+                                              : QJsonArray{QJsonArray{10, 20}, QJsonArray{10, 35}};
+        if (rectangle) {
             require(!call(QStringLiteral("snow_shot_document_edit_elements"),
                           {{QStringLiteral("action"), QStringLiteral("erase_path")},
                            {QStringLiteral("points"), QJsonArray{QJsonArray{10, 25}}}},
@@ -3163,11 +3166,17 @@ void eraserDocuments(const QString& directory) {
                       {QStringLiteral("points"), points}},
                      true)
                     .ok,
-                "existing erase_path creates the active background eraser");
+                "erase_path uses the active eraser mode");
         const auto erased = render();
-        require(erased.pixelColor(10, 25) == image.pixelColor(10, 25) &&
-                    erased.pixelColor(70, 25) == before.pixelColor(70, 25),
-                "MCP eraser restores local background and preserves distant annotation");
+        if (smart) {
+            require(before.pixelColor(85, 25).red() > 200 && erased.pixelColor(85, 25).red() < 50,
+                    "Smart erase removes the white artifact from the source image");
+        } else {
+            require(erased.pixelColor(10, 25) == image.pixelColor(10, 25),
+                    "MCP eraser restores the original background");
+        }
+        require(erased.pixelColor(70, 25) == before.pixelColor(70, 25),
+                "MCP eraser preserves distant annotation");
         require(call(QStringLiteral("snow_shot_document_undo"), {}, true).ok,
                 "MCP eraser gesture is one undo transaction");
         require(render() == before, "undo restores complete annotation with original geometry");

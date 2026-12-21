@@ -2711,10 +2711,11 @@ void eraserWheelUsesBrushCreationWidthOnly() {
     require(handler.handleWheel(nullptr, wheelInput({0, 120})) && directions.size() == 2,
             "external drag consumes the wheel without changing brush eraser creation width");
     handler.setExternalDragActive(false);
-    for (const auto tool : {ScreenshotActiveTool::Eraser, ScreenshotActiveTool::RectangleEraser}) {
+    for (const auto tool : {ScreenshotActiveTool::Eraser, ScreenshotActiveTool::RectangleEraser,
+                            ScreenshotActiveTool::SmartEraser}) {
         interaction.setCanvasTool(tool);
         require(!handler.handleWheel(nullptr, wheelInput({0, 120})) && directions.size() == 2,
-                "element and rectangle erasers do not expose a brush width wheel editor");
+                "non-brush erasers do not expose a brush width wheel editor");
     }
     interaction.setCanvasTool(ScreenshotActiveTool::BrushEraser);
     interaction.enterScrollingCapture();
