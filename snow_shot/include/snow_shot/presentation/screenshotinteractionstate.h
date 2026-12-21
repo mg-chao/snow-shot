@@ -49,6 +49,7 @@ enum class ScreenshotActiveTool {
     SpeechBubble,
     Bracket,
     Document,
+    SmartEraser,
 };
 
 [[nodiscard]] constexpr std::optional<ScreenshotRecognitionMode>

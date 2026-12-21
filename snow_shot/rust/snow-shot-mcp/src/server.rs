@@ -664,7 +664,7 @@ mod tests {
             let values = tool.input_schema["$defs"][enumeration]["enum"]
                 .as_array()
                 .unwrap();
-            for id in ["eraser", "rectangle_eraser", "brush_eraser"] {
+            for id in ["eraser", "rectangle_eraser", "brush_eraser", "smart_eraser"] {
                 assert!(values.contains(&json!(id)), "{name}: {id}");
             }
         }

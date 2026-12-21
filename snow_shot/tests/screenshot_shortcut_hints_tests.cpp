@@ -101,6 +101,8 @@ void toolMatrixMatchesRequestedVisibility() {
             "rectangle-highlighter hint matrix changed");
     require(hintLines(ScreenshotActiveTool::RectangleFilter) == transformHints,
             "rectangle-filter hint matrix changed");
+    require(hintLines(ScreenshotActiveTool::SmartEraser) == transformHints,
+            "Smart erase uses the same rectangle gestures as Mosaic");
 
     const QString drawStraightLine =
         shortcutLine(QStringLiteral("Draw straight line"), {QStringLiteral("Shift")});

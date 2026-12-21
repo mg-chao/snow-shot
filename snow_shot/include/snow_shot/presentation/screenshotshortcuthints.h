@@ -470,6 +470,7 @@ screenshotShortcutHintRows(const ScreenshotShortcutHintContext& context) {
         append(autoAlign, !disabled(SnowCanvasTool::PenFilter));
         appendDelete(!disabled(SnowCanvasTool::PenFilter));
         break;
+    case ScreenshotActiveTool::SmartEraser:
     case ScreenshotActiveTool::RectangleFilter:
         append(maintainAspectRatio);
         append(fixedAngleRotation, !disabled(SnowCanvasTool::RectangleFilter));

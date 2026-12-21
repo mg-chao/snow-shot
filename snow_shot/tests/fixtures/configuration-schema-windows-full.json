@@ -4328,7 +4328,8 @@
       "allowedStringValues": [
         "eraser",
         "rectangle-eraser",
-        "brush-eraser"
+        "brush-eraser",
+        "smart-eraser"
       ],
       "defaultJsonType": 3,
       "defaultStringIsNull": false,

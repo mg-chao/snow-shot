@@ -133,6 +133,7 @@ BrushPressureSensitive(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef Duplicate(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef EraserTypeBrush(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef EraserTypeRectangle(const adqt::icons::IconColors& colors = {});
+[[nodiscard]] adqt::icons::IconRef EraserTypeSmart(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef Exit(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef ExpandHorizontal(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef ExpandVertical(const adqt::icons::IconColors& colors = {});

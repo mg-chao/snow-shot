@@ -142,6 +142,8 @@ inline QSet<SnowCanvasTool> screenshotDrawingTools(const QStringList& toolIds) {
         const auto it = toolsById.constFind(toolId);
         if (it != toolsById.cend()) {
             tools.insert(*it);
+            if (*it == SnowCanvasTool::RectangleFilter)
+                tools.insert(SnowCanvasTool::SmartEraser);
         }
     }
     return tools;

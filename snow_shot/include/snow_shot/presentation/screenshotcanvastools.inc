@@ -18,6 +18,7 @@ SNOW_SHOT_CANVAS_TOOL(eraserRequested, Eraser, Eraser, "eraser", "eraser")
 SNOW_SHOT_CANVAS_TOOL(rectangleEraserRequested, RectangleEraser, RectangleEraser, "",
                       "rectangle_eraser")
 SNOW_SHOT_CANVAS_TOOL(brushEraserRequested, BrushEraser, BrushEraser, "", "brush_eraser")
+SNOW_SHOT_CANVAS_TOOL(smartEraserRequested, SmartEraser, SmartEraser, "", "smart_eraser")
 SNOW_SHOT_CANVAS_TOOL(magnifierRequested, Magnifier, Magnifier, "magnifier", "magnifier")
 SNOW_SHOT_CANVAS_TOOL(spotlightRequested, Spotlight, Spotlight, "spotlight", "spotlight")
 SNOW_SHOT_CANVAS_TOOL(rectangleFilterRequested, RectangleFilter, RectangleFilter, "",

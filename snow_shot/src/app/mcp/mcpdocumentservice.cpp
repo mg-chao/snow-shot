@@ -675,6 +675,25 @@ class DocumentWorker final : public QObject {
             response.errorDetails.insert(QStringLiteral("state"), document.state());
             return {response, {}};
         }
+        // A headless document has no widget to reconstruct Smart erase regions. Use the
+        // original capture layers for each render, excluding cursor overlays and annotations.
+        bool preparedErase = false;
+        const auto prepareErase = [&](const QRectF& crop) {
+            const auto snapshot = document.runtime.smartEraseSnapshot();
+            if (snapshot.cacheKey().isEmpty())
+                return true;
+            QList<SnowCanvasBaseImageSource> donors;
+            for (const auto& source : std::as_const(document.sources))
+                donors.append({source.image, source.canvasRect});
+            preparedErase = document.runtime.prepareSmartEraseForExport(
+                snapshot, donors, crop, [&] { return canceled && canceled->load(); });
+            return preparedErase;
+        };
+        const auto releaseErase = qScopeGuard([&] {
+            // Resume tracking edits, undo, and redo after rendering the frozen snapshot.
+            if (preparedErase)
+                document.runtime.seedSmartEraseSnapshot({});
+        });
         if (method == QStringLiteral("snow_shot_document_pin")) {
             if (workObserved)
                 workObserved(document.id, QStringLiteral("render"));
@@ -694,6 +713,8 @@ class DocumentWorker final : public QObject {
                 pin.canvasTool = document.tool;
                 pin.recognitionResults = document.recognitionResults;
             }
+            if (moved && !prepareErase(pin.selection))
+                return {failure(request, QStringLiteral("output_failed")), {}};
             QImage image = renderScreenshotSelection(
                 moved ? &document.runtime : nullptr, pin.selection, pin.selection.size(), 1.0,
                 pin.resultStyle, document.renderSources(pin.selection, pin.selection.size()),
@@ -824,13 +845,14 @@ class DocumentWorker final : public QObject {
                         return {failure(request, QStringLiteral("invalid_parameters")), {}};
                     points.append(point);
                 }
-                const SnowCanvasTool eraserTool =
-                    document.tool == QStringLiteral("rectangle_eraser")
-                        ? SnowCanvasTool::RectangleEraser
-                    : document.tool == QStringLiteral("brush_eraser") ? SnowCanvasTool::BrushEraser
-                                                                      : SnowCanvasTool::Eraser;
-                if (eraserTool == SnowCanvasTool::RectangleEraser && points.size() != 2)
-                    return {failure(request, QStringLiteral("invalid_parameters")), {}};
+                auto eraserTool = mcpCanvasTools().value(document.tool);
+                if (eraserTool == SnowCanvasTool::RectangleEraser ||
+                    eraserTool == SnowCanvasTool::SmartEraser) {
+                    if (points.size() != 2)
+                        return {failure(request, QStringLiteral("invalid_parameters")), {}};
+                } else if (eraserTool != SnowCanvasTool::BrushEraser) {
+                    eraserTool = SnowCanvasTool::Eraser;
+                }
                 ok = editor.erasePath(points, eraserTool);
             } else if (action == QStringLiteral("delete_all"))
                 ok = editor.deleteAllElements();
@@ -890,6 +912,8 @@ class DocumentWorker final : public QObject {
             if (workObserved)
                 workObserved(document.id, QStringLiteral("render"));
             const QRectF sample(position, QSizeF(1, 1));
+            if (!prepareErase(sample))
+                return {failure(request, QStringLiteral("output_failed")), {}};
             const auto image = document.runtime.renderToImage(
                 sample, QSize(1, 1), document.renderSources(sample, QSize(1, 1)));
             if (image.isNull())
@@ -1038,6 +1062,8 @@ class DocumentWorker final : public QObject {
             const auto selection = document.selection.pixelSelection();
             if (workObserved)
                 workObserved(document.id, QStringLiteral("render"));
+            if (!prepareErase(selection))
+                return {failure(request, QStringLiteral("output_failed")), {}};
             auto image = document.runtime.renderToImage(
                 selection, selection.size(), document.renderSources(selection, selection.size()));
             if (image.isNull())
@@ -1067,6 +1093,8 @@ class DocumentWorker final : public QObject {
                             document.renderedCompaction == compaction;
         if (!cached && workObserved)
             workObserved(document.id, QStringLiteral("render"));
+        if (!cached && !prepareErase(selection))
+            return {failure(request, QStringLiteral("output_failed")), {}};
         QImage image = cached
                            ? document.rendered
                            : renderDocumentResult(document, size, scale, plan, includeBackground);

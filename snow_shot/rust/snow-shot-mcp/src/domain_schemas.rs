@@ -249,7 +249,8 @@ choices!(DocumentCanvasTool {
     Spotlight,
     AutoFilter,
     RectangleEraser,
-    BrushEraser
+    BrushEraser,
+    SmartEraser
 });
 input!(DocumentTool {
     tool: DocumentCanvasTool

@@ -28,6 +28,11 @@ inline void verifyEraserToolbarHost(ScreenshotToolPalette& palette, SnowCanvasWi
                 "host eraser modes expose the secondary selector");
         group->button(static_cast<int>(tool))->click();
     };
+    choose(Tool::SmartEraser);
+    require(canvas.canvasTool() == SnowCanvasTool::SmartEraser &&
+                palette.activeTool() == Tool::SmartEraser &&
+                settings.lastEraserTool() == QStringLiteral("smart-eraser"),
+            "Smart erase reaches the host without switching to Mosaic");
     const auto mouse = [&](QEvent::Type type, QPointF point, Qt::MouseButton button,
                            Qt::MouseButtons buttons) {
         QMouseEvent event(type, point, canvas.mapToGlobal(point), button, buttons, Qt::NoModifier);
@@ -148,9 +153,14 @@ inline void verifyEraserToolbarHost(ScreenshotToolPalette& palette, SnowCanvasWi
                 width + 1,
         "host canvas wheel applies and persists the independent brush eraser width");
     require(palette.activateDrawingShortcut(QStringLiteral("eraser")) &&
-                canvas.canvasTool() == SnowCanvasTool::Select &&
                 settings.lastEraserTool() == QStringLiteral("brush-eraser"),
-            "repeated eraser activation selects without losing the host mode");
+            "repeated eraser activation preserves the host mode");
+    if (palette.recordingExportSettingsVisible()) {
+        require(!palette.activeTool() && !canvas.interactionEnabled(),
+                "recording returns to Export settings when leaving Eraser");
+    } else {
+        require(canvas.canvasTool() == SnowCanvasTool::Select, "leaving Eraser returns to Select");
+    }
     require(palette.activateDrawingShortcut(QStringLiteral("eraser")) &&
                 canvas.canvasTool() == SnowCanvasTool::BrushEraser,
             "host eraser entry restores its last selected variant");

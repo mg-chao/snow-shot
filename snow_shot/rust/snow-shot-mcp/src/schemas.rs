@@ -115,6 +115,7 @@ enum CanvasTool {
     Html,
     RectangleEraser,
     BrushEraser,
+    SmartEraser,
 }
 #[derive(Deserialize, JsonSchema)]
 struct ToolInput {
@@ -1268,7 +1269,7 @@ mod tests {
             ("snow_shot_screenshot_set_tool", "session_id"),
             ("snow_shot_document_set_tool", "document_id"),
         ] {
-            for tool in ["eraser", "rectangle_eraser", "brush_eraser"] {
+            for tool in ["eraser", "rectangle_eraser", "brush_eraser", "smart_eraser"] {
                 let input = json!({owner:"owned","expected_revision":1,"tool":tool});
                 assert!(schema(name, Some(input.clone())).is_ok(), "{name}: {tool}");
                 let mut invalid = input;
@@ -1321,7 +1322,12 @@ mod tests {
                     "{name}: {style}"
                 );
             }
-            for target in ["eraser", "rectangle_eraser", "restore_background"] {
+            for target in [
+                "eraser",
+                "rectangle_eraser",
+                "smart_eraser",
+                "restore_background",
+            ] {
                 assert!(
                     schema(
                         name,
@@ -1363,7 +1369,7 @@ mod tests {
 
     #[test]
     fn eraser_pinned_payloads_reuse_the_document_contract() {
-        for tool in ["rectangle_eraser", "brush_eraser"] {
+        for tool in ["rectangle_eraser", "brush_eraser", "smart_eraser"] {
             assert!(
                 schema(
                     "snow_shot_pinned_edit",
