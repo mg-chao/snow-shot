@@ -26,11 +26,13 @@ std::uint8_t paeth(int left, int up, int corner) {
     const int a = std::abs(up - corner);
     const int b = std::abs(left - corner);
     const int c = std::abs(left + up - 2 * corner);
-    return static_cast<std::uint8_t>(a <= b && a <= c ? left : (b <= c ? up : corner));
+    return static_cast<std::uint8_t>(a <= std::min(b, c) ? left : (b <= c ? up : corner));
 }
 
 unsigned magnitude(int difference) {
-    return static_cast<unsigned>(std::abs(static_cast<int>(static_cast<std::int8_t>(difference))));
+    // The smaller of the two modulo-256 distances is the magnitude of
+    // the signed filter byte, including 128 for the midpoint.
+    return std::min(static_cast<std::uint8_t>(difference), static_cast<std::uint8_t>(-difference));
 }
 
 // Use the PNG adaptive filter's sum of signed byte magnitudes. Ties prefer

@@ -730,6 +730,37 @@ pub unsafe extern "C" fn snow_stitch_snapshot_copy_rows(
     }
 }
 
+#[unsafe(no_mangle)]
+/// # Safety
+/// `snapshot` must remain live during the call. `out_opaque` must point to
+/// writable storage for one byte.
+pub unsafe extern "C" fn snow_stitch_snapshot_rows_opaque(
+    snapshot: *const SnowStitchSnapshotImpl,
+    top: u32,
+    rows: u32,
+    out_opaque: *mut u8,
+) -> u8 {
+    if out_opaque.is_null() {
+        set_last_error("snapshot opacity output is null");
+        return 0;
+    }
+    let Some(snapshot) = (unsafe { snapshot.as_ref() }) else {
+        set_last_error("stitch snapshot is null");
+        return 0;
+    };
+    match snapshot.snapshot.canvas.rows_are_opaque(top, rows) {
+        Ok(opaque) => {
+            unsafe { *out_opaque = u8::from(opaque) };
+            clear_last_error();
+            1
+        }
+        Err(error) => {
+            set_last_error(error);
+            0
+        }
+    }
+}
+
 fn owned_image(image: Result<RgbaImage, impl ToString>) -> *mut SnowStitchOwnedImageImpl {
     match image {
         Ok(image) => {
@@ -1247,6 +1278,27 @@ mod tests {
         assert!(unsafe { snow_stitch_session_snapshot_axis(session, 1, 1) }.is_null());
         let scaled = unsafe { snow_stitch_session_render_scaled_axis(session, 0, 1, 1, 3) };
         unsafe { snow_stitch_session_destroy(session) };
+        let mut opaque = 42;
+        unsafe {
+            assert_eq!(
+                snow_stitch_snapshot_rows_opaque(ptr::null(), 0, 1, &mut opaque),
+                0
+            );
+            assert_eq!(
+                snow_stitch_snapshot_rows_opaque(slice, 0, 1, ptr::null_mut()),
+                0
+            );
+            assert_eq!(
+                snow_stitch_snapshot_rows_opaque(slice, 0, 2, &mut opaque),
+                0
+            );
+            assert_eq!(opaque, 42);
+            assert_eq!(
+                snow_stitch_snapshot_rows_opaque(slice, 0, 1, &mut opaque),
+                1
+            );
+            assert_eq!(opaque, 0);
+        }
         let mut copied = [0_u8; 24];
         assert_eq!(
             unsafe {

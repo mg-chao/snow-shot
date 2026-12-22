@@ -75,44 +75,14 @@ fn swap_scalar(bytes: &mut [u8]) {
 /// Copy packed pixels, exchanging red and blue in one pass.
 pub fn copy_swap_red_blue(source: &[u8], destination: &mut [u8]) {
     let length = source.len().min(destination.len());
-    let length = length - length % 4;
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        copy_swap_neon(source, destination, length);
+    let (input, tail) = source[..length].as_chunks::<4>();
+    let (output, remainder) = destination[..length].as_chunks_mut::<4>();
+    for (&[r, g, b, a], pixel) in input.iter().zip(output) {
+        *pixel = [b, g, r, a];
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    copy_swap_scalar(&source[..length], &mut destination[..length]);
-    if length < destination.len() && length < source.len() {
-        let tail = source.len().min(destination.len());
-        destination[length..tail].copy_from_slice(&source[length..tail]);
-    }
+    remainder.copy_from_slice(tail);
 }
 
-fn copy_swap_scalar(source: &[u8], destination: &mut [u8]) {
-    for (src, dst) in source.chunks_exact(4).zip(destination.chunks_exact_mut(4)) {
-        dst[0] = src[2];
-        dst[1] = src[1];
-        dst[2] = src[0];
-        dst[3] = src[3];
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-unsafe fn copy_swap_neon(source: &[u8], destination: &mut [u8], length: usize) {
-    use std::arch::aarch64::*;
-    let mut offset = 0;
-    while offset + 64 <= length {
-        unsafe {
-            let rgba = vld4q_u8(source.as_ptr().add(offset));
-            vst4q_u8(
-                destination.as_mut_ptr().add(offset),
-                uint8x16x4_t(rgba.2, rgba.1, rgba.0, rgba.3),
-            );
-        }
-        offset += 64;
-    }
-    copy_swap_scalar(&source[offset..length], &mut destination[offset..length]);
-}
 #[cfg(target_arch = "aarch64")]
 unsafe fn swap_neon(bytes: &mut [u8]) {
     use std::arch::aarch64::*;
@@ -177,6 +147,23 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn copy_swap_limits_the_write_to_available_bytes() {
+        let source: Vec<_> = (0..256).map(|i| (i * 37 + 13) as u8).collect();
+        for length in 0..=199 {
+            for (input, output) in [(length, length + 7), (length + 9, length)] {
+                let mut expected = [0xaa; 256];
+                let mut actual = expected;
+                let data = &source[3..3 + input];
+                expected[5..5 + length].copy_from_slice(&data[..length]);
+                swap_scalar(&mut expected[5..5 + length]);
+                copy_swap_red_blue(data, &mut actual[5..5 + output]);
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
     #[test]
     fn copy_swap_matches_copy_then_swap_including_tails() {
         for length in 0..200 {

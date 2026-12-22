@@ -34,40 +34,39 @@ pub(super) enum Layout {
 
 impl Layout {
     fn patches(self, view: &View) -> impl Iterator<Item = Patch> {
-        (0..BANDS).flat_map(move |band| self.band_patches(view, band))
+        (0..BANDS * LANES).filter_map(move |index| self.patch(view, index))
     }
 
-    fn band_patches(self, view: &View, band: usize) -> impl Iterator<Item = Patch> {
+    fn patch(self, view: &View, index: usize) -> Option<Patch> {
+        let band = index / LANES;
+        let lane = index % LANES;
         let rows = (view.height / BANDS).min(MAX_ROWS);
         let top = band * view.height / BANDS;
         let bottom = (band + 1) * view.height / BANDS;
-        (0..LANES).filter_map(move |lane| {
-            // Reverse the stagger in adjacent bands to sample different parts of a row.
-            let phase = if band.is_multiple_of(2) {
-                lane
-            } else {
-                LANES - 1 - lane
-            };
-            let sample = |phase, subcolumn| Patch {
-                band,
-                start: top + (bottom - top - rows) * (2 * phase + 1) / (2 * LANES),
-                rows,
-                columns: std::array::from_fn(|i| {
-                    ((lane * COLUMNS + i) * BANDS + subcolumn) * view.width
-                        / (LANES * COLUMNS * BANDS)
-                }),
-            };
-            let primary = sample(phase, band);
-            match self {
-                Self::Primary => Some(primary),
-                Self::Interleaved => {
-                    // Shift both phases by half a cycle within the same band and lane.
-                    // On small views rounding can reproduce the original patch exactly.
-                    let other = sample((phase + LANES / 2) % LANES, (band + BANDS / 2) % BANDS);
-                    (other != primary).then_some(other)
-                }
+        // Reverse the stagger in adjacent bands to sample different parts of a row.
+        let phase = if band.is_multiple_of(2) {
+            lane
+        } else {
+            LANES - 1 - lane
+        };
+        let sample = |phase, subcolumn| Patch {
+            band,
+            start: top + (bottom - top - rows) * (2 * phase + 1) / (2 * LANES),
+            rows,
+            columns: std::array::from_fn(|i| {
+                ((lane * COLUMNS + i) * BANDS + subcolumn) * view.width / (LANES * COLUMNS * BANDS)
+            }),
+        };
+        let primary = sample(phase, band);
+        match self {
+            Self::Primary => Some(primary),
+            Self::Interleaved => {
+                // Shift both phases by half a cycle within the same band and lane.
+                // On small views rounding can reproduce the original patch exactly.
+                let other = sample((phase + LANES / 2) % LANES, (band + BANDS / 2) % BANDS);
+                (other != primary).then_some(other)
             }
-        })
+        }
     }
 }
 
@@ -141,7 +140,9 @@ pub(super) fn has_exposure_rival(pair: &Pair, limit: i32, winner: i32) -> bool {
     false
 }
 
-fn patch_offsets(pair: &Pair, patch: &Patch) -> Option<(i32, Option<i32>)> {
+type Placements = (i32, Option<i32>);
+
+fn patch_offsets(pair: &Pair, patch: &Patch) -> Option<Placements> {
     let reference = &pair.reference;
     let Edge { dy, x, color, next } = changed_edges(pair, patch, 1).next()?;
     // Check uniqueness across the entire reference. A repeated row does not become
@@ -149,6 +150,9 @@ fn patch_offsets(pair: &Pair, patch: &Patch) -> Option<(i32, Option<i32>)> {
     // One changing component rules out most rows. The full patch comparison
     // still checks every visible channel, including both pixels of the edge.
     let channel = (0..3).find(|&c| color[c] != next[c])?;
+    // The same sampled columns are checked on every row of every placement.
+    // Both views use the same format and physical strides, also after a crop.
+    let columns = patch.columns.map(|x| x * reference.cross_stride);
     let anchor = dy * reference.along_stride + x * reference.cross_stride + channel;
     placements(
         patch.start,
@@ -157,18 +161,17 @@ fn patch_offsets(pair: &Pair, patch: &Patch) -> Option<(i32, Option<i32>)> {
             reference.pixels[i] == color[channel]
                 && reference.pixels[i + reference.along_stride] == next[channel]
                 && (0..patch.rows).all(|i| {
-                    patch.columns.iter().all(|&x| {
-                        reference.native(r + i, x) == pair.incoming.native(patch.start + i, x)
-                    })
+                    let a = (r + i) * reference.along_stride;
+                    let b = (patch.start + i) * pair.incoming.along_stride;
+                    columns
+                        .iter()
+                        .all(|&x| reference.color_at(a + x) == pair.incoming.color_at(b + x))
                 })
         }),
     )
 }
 
-fn placements(
-    start: usize,
-    mut matches: impl Iterator<Item = usize>,
-) -> Option<(i32, Option<i32>)> {
+fn placements(start: usize, mut matches: impl Iterator<Item = usize>) -> Option<Placements> {
     let shift = |r: usize| (start as i64 - r as i64) as i32;
     let first = shift(matches.next()?);
     let second = matches.next().map(shift);
@@ -210,11 +213,14 @@ impl EdgePatches {
     // a match. Both layouts contribute to the same set of spatial bands.
     pub(super) fn extend(&mut self, pair: &Pair, layout: Layout) -> bool {
         let previous = self.selected.len();
-        for patch in layout.patches(&pair.incoming) {
-            if let Some(edges) = select_edges(pair, &patch) {
-                self.bands |= 1 << patch.band;
-                self.selected.push(EdgePatch { patch, edges });
-            }
+        self.selected
+            .par_extend((0..BANDS * LANES).into_par_iter().filter_map(|index| {
+                let patch = layout.patch(&pair.incoming, index)?;
+                let edges = select_edges(pair, &patch)?;
+                Some(EdgePatch { patch, edges })
+            }));
+        for item in &self.selected[previous..] {
+            self.bands |= 1 << item.patch.band;
         }
         self.selected.len() > previous && self.bands.count_ones() >= MIN_SUPPORTED_BANDS as u32
     }
@@ -224,7 +230,7 @@ fn retry_offsets<const TOLERANCE: u8>(
     pair: &Pair,
     candidates: &[i32],
     selected: &EdgePatch,
-) -> Option<(i32, Option<i32>)> {
+) -> Option<Placements> {
     let Patch {
         start,
         rows,
@@ -273,7 +279,33 @@ struct Votes {
 }
 
 impl Votes {
-    fn add(&mut self, band: usize, (first, second): (i32, Option<i32>), limit: i32) {
+    // Patch cost varies with the number of plausible placements. Distribute
+    // the searches but reduce their votes in deterministic spatial order.
+    fn gather(
+        &mut self,
+        limit: i32,
+        count: usize,
+        find: impl Fn(usize) -> Option<(usize, Placements)> + Sync,
+    ) {
+        if rayon::current_num_threads() == 1 {
+            for (band, offsets) in (0..count).filter_map(find) {
+                self.add(band, offsets, limit);
+            }
+            return;
+        }
+        // Both layouts can reach the first retry together.
+        let mut matches = [None; 2 * BANDS * LANES];
+        let pending = &mut matches[..count];
+        pending
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(i, result)| *result = find(i));
+        for &(band, offsets) in pending.iter().flatten() {
+            self.add(band, offsets, limit);
+        }
+    }
+
+    fn add(&mut self, band: usize, (first, second): Placements, limit: i32) {
         for offset in [Some(first), second].into_iter().flatten() {
             if offset.unsigned_abs() > limit as u32 {
                 continue;
@@ -299,27 +331,11 @@ pub(super) fn exact(
     if view.height / BANDS < 8 || view.width < LANES * COLUMNS || limit <= 0 {
         return Err(FastCheck::Skipped);
     }
-    // Scan independent bands on the current pool, then vote in spatial order.
-    let mut matches = [[None; LANES]; BANDS];
-    let scan = |(band, slots): (usize, &mut [_; LANES])| {
-        for (slot, patch) in slots
-            .iter_mut()
-            .zip(Layout::Primary.band_patches(view, band))
-        {
-            *slot = patch_offsets(pair, &patch);
-        }
-    };
-    if rayon::current_num_threads() > 1 {
-        matches.par_iter_mut().enumerate().for_each(scan);
-    } else {
-        matches.iter_mut().enumerate().for_each(scan);
-    }
     let mut votes = Votes::default();
-    for (band, slots) in matches.into_iter().enumerate() {
-        for offsets in slots.into_iter().flatten() {
-            votes.add(band, offsets, limit);
-        }
-    }
+    votes.gather(limit, BANDS * LANES, |index| {
+        let patch = Layout::Primary.patch(view, index)?;
+        Some((patch.band, patch_offsets(pair, &patch)?))
+    });
     consensus(pair, threshold, verification, &votes)
 }
 
@@ -344,11 +360,14 @@ impl<const TOLERANCE: u8> Retry<TOLERANCE> {
         if !candidates.iter().any(|&d| d != 0) {
             return Err(FastCheck::NoCandidates);
         }
-        for item in &patches.selected[self.evaluated..] {
-            if let Some(offsets) = retry_offsets::<TOLERANCE>(pair, candidates, item) {
-                self.votes.add(item.patch.band, offsets, limit);
-            }
-        }
+        let pending = &patches.selected[self.evaluated..];
+        self.votes.gather(limit, pending.len(), |index| {
+            let item = &pending[index];
+            Some((
+                item.patch.band,
+                retry_offsets::<TOLERANCE>(pair, candidates, item)?,
+            ))
+        });
         self.evaluated = patches.selected.len();
         consensus(pair, threshold, verification, &self.votes)
     }
@@ -415,6 +434,55 @@ mod tests {
     use crate::{Frame, PixelFormat, StitchAxis};
 
     #[test]
+    fn exact_placements_check_every_visible_channel_with_both_strides() {
+        for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+            for format in [PixelFormat::Gray8, PixelFormat::Rgb8, PixelFormat::Rgba8] {
+                let channels = format.channels() as usize;
+                let frame = |shift: usize| {
+                    let mut data = Vec::new();
+                    for y in 0..151 {
+                        for x in 0..167 {
+                            let (row, col) = if axis == StitchAxis::Vertical {
+                                (y, x)
+                            } else {
+                                (x, y)
+                            };
+                            for c in 0..channels {
+                                data.push(if c == 3 {
+                                    shift as u8
+                                } else {
+                                    ((row + shift) * 37 + col * 11 + c * 13) as u8
+                                });
+                            }
+                        }
+                    }
+                    Frame::new(167, 151, format, data).unwrap()
+                };
+                let reference = frame(0);
+                let mut incoming = frame(3);
+                let view = View::native_only(&incoming, axis);
+                let patch = Layout::Primary.patch(&view, 3 * LANES + 2).unwrap();
+                let last = (patch.start + patch.rows - 1) * view.along_stride
+                    + patch.columns[COLUMNS - 1] * view.cross_stride;
+                let placements = |image: &Frame| {
+                    let pair = Pair {
+                        reference: View::native_only(&reference, axis),
+                        raw: View::native_only(&reference, axis),
+                        incoming: View::native_only(image, axis),
+                    };
+                    patch_offsets(&pair, &patch)
+                };
+                assert_eq!(placements(&incoming), Some((-3, None)));
+                for c in 0..channels.min(3) {
+                    incoming.pixels_mut()[last + c] ^= 1;
+                    assert!(placements(&incoming).is_none());
+                    incoming.pixels_mut()[last + c] ^= 1;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn interleaving_skips_duplicate_patches_at_minimum_resolution() {
         let width = LANES * COLUMNS;
         let height = BANDS * 8;
@@ -470,6 +538,56 @@ mod tests {
         }
         assert_eq!(retry.votes.total, 2 * 3 * LANES);
         assert!(verification.fits.is_empty());
+    }
+
+    #[test]
+    fn retries_preserve_both_layouts_in_one_pass_across_worker_counts() {
+        let frame = |position: u32| {
+            let pixels = (0..384)
+                .flat_map(|y| {
+                    (0..256).map(move |x| {
+                        let index = (y + position) * 256 + x;
+                        let mixed = index.wrapping_mul(0x9e37_79b9);
+                        ((mixed ^ (mixed >> 11)).wrapping_mul(0x85eb_ca6b) >> 24) as u8
+                    })
+                })
+                .collect();
+            Frame::new(256, 384, PixelFormat::Gray8, pixels).unwrap()
+        };
+        let a = frame(0);
+        let b = frame(13);
+        let pair = Pair {
+            reference: View::native_only(&a, StitchAxis::Vertical),
+            raw: View::native_only(&a, StitchAxis::Vertical),
+            incoming: View::native_only(&b, StitchAxis::Vertical),
+        };
+        let run = |workers| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let mut patches = EdgePatches::default();
+                    for layout in [Layout::Primary, Layout::Interleaved] {
+                        patches.extend(&pair, layout);
+                    }
+                    assert_eq!(patches.selected.len(), 2 * BANDS * LANES);
+                    let mut verification = VerificationGrid::default();
+                    let mut retry = Retry::<8>::default();
+                    let result =
+                        retry.evaluate(&pair, 128, 0.65, &mut verification, &[-13, 13], &patches);
+                    assert_eq!(retry.evaluated, patches.selected.len());
+                    let support: Vec<_> = retry
+                        .votes
+                        .offsets
+                        .into_iter()
+                        .map(|(offset, s)| (offset, s.patches, s.unique_bands, s.possible_bands))
+                        .collect();
+                    assert!(!support.is_empty());
+                    (result, support)
+                })
+        };
+        assert_eq!(run(1), run(4));
     }
 
     #[test]

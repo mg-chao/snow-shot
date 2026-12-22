@@ -177,6 +177,28 @@ impl TiledCanvas {
     fn make_tiles(&mut self, frame: &Frame, start: u32, end: u32) -> VecDeque<Arc<CanvasTile>> {
         let channels = self.channels();
         let source = frame.pixels();
+        // Initializing a session should not create a thread pool. Once
+        // scrolling, allocate and fill independent large row tiles together.
+        let stride = self.cross_extent as usize * channels;
+        let tile_bytes = CANVAS_TILE_SPAN as usize * stride;
+        if self.axis == StitchAxis::Vertical
+            && self.extent > 0
+            && end - start > CANVAS_TILE_SPAN
+            && tile_bytes >= snow_memory::MIN_PAGE_BUFFER_BYTES
+            && self.spare_tiles.is_empty()
+            && rayon::current_num_threads() > 1
+        {
+            use rayon::prelude::*;
+            return source[start as usize * stride..end as usize * stride]
+                .par_chunks(tile_bytes)
+                .map(|rows| {
+                    Arc::new(CanvasTile {
+                        pixels: RasterBuffer::from(rows),
+                        span: (rows.len() / stride) as u32,
+                    })
+                })
+                .collect();
+        }
         let mut tiles = VecDeque::new();
         let mut cursor = start;
         while cursor < end {
@@ -208,39 +230,36 @@ impl TiledCanvas {
         tiles
     }
 
-    // Vertical strips are contiguous. Compare from the growing edge so the
-    // work is independent of canvas length and includes all channels.
-    fn edge_matches_rows(&self, edge: CanvasEdge, frame: &Frame, start: u32, end: u32) -> bool {
-        if self.axis != StitchAxis::Vertical {
-            return false;
-        }
+    // Overlapping vertical rows are contiguous. Write owned tiles directly.
+    // Compare shared tiles first to avoid detaching an unchanged snapshot.
+    // The caller validated both complete ranges.
+    fn repaint_rows(&mut self, edge: CanvasEdge, frame: &Frame, start: u32, end: u32) {
         let stride = self.cross_extent as usize * self.channels();
         let mut remaining = &frame.pixels()[start as usize * stride..end as usize * stride];
-        let mut tiles = self.tiles.iter();
+        let mut tiles = self.tiles.iter_mut();
         while !remaining.is_empty() {
             let tile = match edge {
                 CanvasEdge::Start => tiles.next(),
                 CanvasEdge::End => tiles.next_back(),
-            };
-            let Some(tile) = tile else { return false };
-            let count = remaining.len().min(tile.pixels.len());
-            let (expected, rest) = match edge {
-                CanvasEdge::Start => remaining.split_at(count),
-                CanvasEdge::End => {
-                    let (rest, expected) = remaining.split_at(remaining.len() - count);
-                    (expected, rest)
-                }
-            };
-            let matches = match edge {
-                CanvasEdge::Start => tile.pixels.starts_with(expected),
-                CanvasEdge::End => tile.pixels.ends_with(expected),
-            };
-            if !matches {
-                return false;
             }
-            remaining = rest;
+            .expect("overlap lies inside the canvas");
+            let count = remaining.len().min(tile.pixels.len());
+            let (target, source) = match edge {
+                CanvasEdge::Start => (0, 0),
+                CanvasEdge::End => (tile.pixels.len() - count, remaining.len() - count),
+            };
+            let replacement = &remaining[source..source + count];
+            let range = target..target + count;
+            if let Some(owned) = Arc::get_mut(tile) {
+                owned.pixels[range].copy_from_slice(replacement);
+            } else if &tile.pixels[range.clone()] != replacement {
+                Arc::make_mut(tile).pixels[range].copy_from_slice(replacement);
+            }
+            remaining = match edge {
+                CanvasEdge::Start => &remaining[count..],
+                CanvasEdge::End => &remaining[..source],
+            };
         }
-        true
     }
 
     pub fn append_axis(&mut self, frame: &Frame, start: u32, end: u32) -> Result<(), StitchError> {
@@ -251,14 +270,14 @@ impl TiledCanvas {
         self.replace_edge(CanvasEdge::Start, frame, start..end, 0)
     }
 
-    /// Validate the entire edit before releasing any pixels. The removed
-    /// tiles can then be reused immediately for the replacement strip.
+    /// Validate the entire edit before changing pixels. Repaint overlapping
+    /// rows in place or recycle removed column tiles for the new strip.
     pub(crate) fn replace_edge(
         &mut self,
         edge: CanvasEdge,
         frame: &Frame,
         mut strip: std::ops::Range<u32>,
-        mut overlap: u32,
+        overlap: u32,
     ) -> Result<(), StitchError> {
         self.validate_axis_range(frame, strip.start, strip.end)?;
         let span = strip.end - strip.start;
@@ -274,22 +293,19 @@ impl TiledCanvas {
                     operation: "calculating tiled canvas extent",
                 })?;
         if overlap > 0 {
-            let start = match edge {
-                CanvasEdge::Start => strip.end - overlap,
-                CanvasEdge::End => strip.start,
-            };
-            if self.edge_matches_rows(edge, frame, start, start + overlap) {
-                match edge {
-                    CanvasEdge::Start => strip.end -= overlap,
-                    CanvasEdge::End => strip.start += overlap,
+            match (self.axis, edge) {
+                (StitchAxis::Vertical, CanvasEdge::Start) => {
+                    self.repaint_rows(edge, frame, strip.end - overlap, strip.end);
+                    strip.end -= overlap;
                 }
-                overlap = 0;
-            }
-        }
-        if overlap > 0 {
-            match edge {
-                CanvasEdge::Start => self.truncate_start(overlap)?,
-                CanvasEdge::End => self.truncate_end(self.extent - overlap)?,
+                (StitchAxis::Vertical, CanvasEdge::End) => {
+                    self.repaint_rows(edge, frame, strip.start, strip.start + overlap);
+                    strip.start += overlap;
+                }
+                (StitchAxis::Horizontal, CanvasEdge::Start) => self.truncate_start(overlap)?,
+                (StitchAxis::Horizontal, CanvasEdge::End) => {
+                    self.truncate_end(self.extent - overlap)?
+                }
             }
         }
         let mut tiles = self.make_tiles(frame, strip.start, strip.end);
@@ -690,18 +706,7 @@ impl TiledCanvasSnapshot {
         destination_stride: usize,
         destination: &mut [u8],
     ) -> Result<(), StitchError> {
-        let bottom = top.checked_add(rows).ok_or(StitchError::Arithmetic {
-            operation: "calculating snapshot row range",
-        })?;
-        if rows == 0 || bottom > self.height() {
-            return Err(StitchError::InvalidFrame {
-                message: format!(
-                    "snapshot row range {top}..{bottom} is outside image height {}",
-                    self.height()
-                ),
-            });
-        }
-
+        let range = self.row_range(top, rows)?;
         let channels = self.pixel_format.channels() as usize;
         let row_bytes =
             (self.width() as usize)
@@ -731,74 +736,121 @@ impl TiledCanvasSnapshot {
             });
         }
 
+        if row_bytes == 0 {
+            return Ok(());
+        }
+
+        self.visit_row_spans(range, |row, column_bytes, pixels| {
+            let start = row * destination_stride + column_bytes;
+            if destination_stride == row_bytes || self.axis == StitchAxis::Horizontal {
+                destination[start..start + pixels.len()].copy_from_slice(pixels);
+            } else {
+                for (i, line) in pixels.chunks_exact(row_bytes).enumerate() {
+                    let offset = start + i * destination_stride;
+                    destination[offset..offset + row_bytes].copy_from_slice(line);
+                }
+            }
+            true
+        });
+        Ok(())
+    }
+
+    /// Check only the selected pixels, without materializing a temporary raster.
+    pub fn rows_are_opaque(&self, top: u32, rows: u32) -> Result<bool, StitchError> {
+        let range = self.row_range(top, rows)?;
+        if self.pixel_format != PixelFormat::Rgba8 {
+            return Ok(true);
+        }
+        Ok(self.visit_row_spans(range, |_, _, bytes| {
+            // A bitwise AND retains every alpha bit only if all pixels are
+            // opaque. Bounded blocks permit vectorization and early exit.
+            bytes.as_chunks::<4>().0.chunks(256).all(|block| {
+                let mask = block
+                    .iter()
+                    .fold(u32::MAX, |all, &pixel| all & u32::from_le_bytes(pixel));
+                mask >> 24 == 255
+            })
+        }))
+    }
+
+    fn row_range(&self, top: u32, rows: u32) -> Result<std::ops::Range<u32>, StitchError> {
+        let bottom = top.checked_add(rows).ok_or(StitchError::Arithmetic {
+            operation: "calculating snapshot row range",
+        })?;
+        if rows == 0 || bottom > self.height() {
+            return Err(StitchError::InvalidFrame {
+                message: format!(
+                    "snapshot row range {top}..{bottom} is outside image height {}",
+                    self.height()
+                ),
+            });
+        }
+
+        Ok(top..bottom)
+    }
+
+    // A vertical tile contributes tightly packed rows. A horizontal tile
+    // contributes one span per row. Offsets are relative to the requested
+    // region. Stop as soon as the visitor returns false.
+    fn visit_row_spans(
+        &self,
+        rows: std::ops::Range<u32>,
+        mut visit: impl FnMut(usize, usize, &[u8]) -> bool,
+    ) -> bool {
+        let channels = self.pixel_format.channels() as usize;
         match self.axis {
             StitchAxis::Vertical => {
-                let global_start = self.start + top;
-                let global_end = global_start + rows;
-                let first_tile = self
-                    .tile_ends
-                    .partition_point(|&tile_end| tile_end <= global_start);
-                let mut tile_start = if first_tile == 0 {
+                let start = self.start + rows.start;
+                let end = self.start + rows.end;
+                let stride = self.cross_extent as usize * channels;
+                let first = self.tile_ends.partition_point(|&limit| limit <= start);
+                let mut tile_start = if first == 0 {
                     0
                 } else {
-                    self.tile_ends[first_tile - 1]
+                    self.tile_ends[first - 1]
                 };
-                for tile in self.tiles.range(first_tile..) {
+                for tile in self.tiles.range(first..) {
                     let tile_end = tile_start + tile.span;
-                    let copy_start = global_start.max(tile_start);
-                    let copy_end = global_end.min(tile_end);
-                    if copy_start < copy_end {
-                        let source_row = (copy_start - tile_start) as usize;
-                        let destination_row = (copy_start - global_start) as usize;
-                        let row_count = (copy_end - copy_start) as usize;
-                        if destination_stride == row_bytes {
-                            let source = source_row * row_bytes;
-                            let output = destination_row * destination_stride;
-                            let length = row_count * row_bytes;
-                            destination[output..output + length]
-                                .copy_from_slice(&tile.pixels[source..source + length]);
-                        } else {
-                            for row in 0..row_count {
-                                let source = (source_row + row) * row_bytes;
-                                let output = (destination_row + row) * destination_stride;
-                                destination[output..output + row_bytes]
-                                    .copy_from_slice(&tile.pixels[source..source + row_bytes]);
-                            }
-                        }
+                    let from = start.max(tile_start);
+                    let to = end.min(tile_end);
+                    let offset = (from - tile_start) as usize * stride;
+                    let length = (to - from) as usize * stride;
+                    if !visit(
+                        (from - start) as usize,
+                        0,
+                        &tile.pixels[offset..offset + length],
+                    ) {
+                        return false;
                     }
-                    tile_start = tile_end;
-                    if tile_start >= global_end {
+                    if tile_end >= end {
                         break;
                     }
+                    tile_start = tile_end;
                 }
             }
             StitchAxis::Horizontal => {
-                let mut tile_start = 0_u32;
+                // Snapshot slices already exclude whole tiles outside the crop.
+                let mut tile_start = 0;
                 for tile in &self.tiles {
                     let tile_end = tile_start + tile.span;
-                    let copy_start = self.start.max(tile_start);
-                    let copy_end = self.end.min(tile_end);
-                    if copy_start < copy_end {
-                        let local_column = (copy_start - tile_start) as usize;
-                        let output_column = (copy_start - self.start) as usize;
-                        let copy_bytes = (copy_end - copy_start) as usize * channels;
-                        let tile_row_bytes = tile.span as usize * channels;
-                        for row in 0..rows as usize {
-                            let source =
-                                (top as usize + row) * tile_row_bytes + local_column * channels;
-                            let output = row * destination_stride + output_column * channels;
-                            destination[output..output + copy_bytes]
-                                .copy_from_slice(&tile.pixels[source..source + copy_bytes]);
+                    let from = self.start.max(tile_start);
+                    let to = self.end.min(tile_end);
+                    let local = (from - tile_start) as usize * channels;
+                    let target = (from - self.start) as usize * channels;
+                    let length = (to - from) as usize * channels;
+                    let stride = tile.span as usize * channels;
+                    let data =
+                        &tile.pixels[rows.start as usize * stride..rows.end as usize * stride];
+                    for (row, line) in data.chunks_exact(stride).enumerate() {
+                        if !visit(row, target, &line[local..local + length]) {
+                            return false;
                         }
                     }
                     tile_start = tile_end;
-                    if tile_start >= self.end {
-                        break;
-                    }
                 }
             }
         }
-        Ok(())
+        true
     }
 
     pub fn render_scaled(&self, width: u32, height: u32) -> Result<Frame, StitchError> {
@@ -808,64 +860,72 @@ impl TiledCanvasSnapshot {
                 message: "scaled dimensions must be non-zero".to_owned(),
             });
         }
-        let channels = self.pixel_format.channels() as usize;
+        let length = Frame::buffer_len(width, height, PixelFormat::Rgba8)?;
+        let mut pixels = RasterBuffer::zeroed(length);
+        let output = pixels.as_mut_slice();
+        match self.pixel_format {
+            PixelFormat::Gray8 => self.scale_rows::<1>(width, height, output, |[v]| [v, v, v, 255]),
+            PixelFormat::Rgb8 => {
+                self.scale_rows::<3>(width, height, output, |[r, g, b]| [r, g, b, 255])
+            }
+            PixelFormat::Rgba8 => self.scale_rows::<4>(width, height, output, |pixel| pixel),
+        }
+        Frame::from_buffer(width, height, PixelFormat::Rgba8, pixels)
+    }
+
+    fn scale_rows<const N: usize>(
+        &self,
+        width: u32,
+        height: u32,
+        output: &mut [u8],
+        to_rgba: impl Fn([u8; N]) -> [u8; 4],
+    ) {
         let output_extent = self.axis.primary_extent(width, height) as usize;
         let mut tiles = self.tiles.iter();
         let mut tile = tiles.next().expect("non-empty snapshot has tiles");
         let mut tile_start = 0;
         // Nearest-neighbor coordinates are monotonic, so locate all sampled
         // rows/columns in one tile walk without assembling the source image.
-        let locations: Vec<_> = (0..output_extent)
-            .map(|position| {
-                let source =
-                    self.start as usize + position * self.axis_extent() as usize / output_extent;
-                while source >= tile_start + tile.span as usize {
-                    tile_start += tile.span as usize;
-                    tile = tiles.next().expect("sample lies inside snapshot");
+        let locations = (0..output_extent).map(|position| {
+            let source =
+                self.start as usize + position * self.axis_extent() as usize / output_extent;
+            while source >= tile_start + tile.span as usize {
+                tile_start += tile.span as usize;
+                tile = tiles.next().expect("sample lies inside snapshot");
+            }
+            (
+                tile.pixels.as_slice().as_chunks::<N>().0,
+                tile.span as usize,
+                source - tile_start,
+            )
+        });
+        let rows = output
+            .as_chunks_mut::<4>()
+            .0
+            .chunks_exact_mut(width as usize);
+        match self.axis {
+            StitchAxis::Vertical => {
+                let columns: Vec<_> = (0..width as usize)
+                    .map(|x| x * self.width() as usize / width as usize)
+                    .collect();
+                for (target, (source, _, y)) in rows.zip(locations) {
+                    let start = y * self.cross_extent as usize;
+                    let line = &source[start..start + self.cross_extent as usize];
+                    for (pixel, &x) in target.iter_mut().zip(&columns) {
+                        *pixel = to_rgba(line[x]);
+                    }
                 }
-                (
-                    tile.pixels.as_slice(),
-                    tile.span as usize,
-                    source - tile_start,
-                )
-            })
-            .collect();
-        let mut pixels = RasterBuffer::zeroed(width as usize * height as usize * 4);
-        let output = pixels.as_mut_slice();
-        for y in 0..height as usize {
-            let sy = y * self.height() as usize / height as usize;
-            for x in 0..width as usize {
-                let (source, source_offset) = match self.axis {
-                    StitchAxis::Vertical => {
-                        let (source, _, row) = locations[y];
-                        let sx = x * self.width() as usize / width as usize;
-                        (source, (row * self.cross_extent as usize + sx) * channels)
+            }
+            StitchAxis::Horizontal => {
+                let columns: Vec<_> = locations.collect();
+                for (y, target) in rows.enumerate() {
+                    let sy = y * self.height() as usize / height as usize;
+                    for (pixel, &(source, span, x)) in target.iter_mut().zip(&columns) {
+                        *pixel = to_rgba(source[sy * span + x]);
                     }
-                    StitchAxis::Horizontal => {
-                        let (source, span, column) = locations[x];
-                        (source, (sy * span + column) * channels)
-                    }
-                };
-                let source_pixel = &source[source_offset..source_offset + channels];
-                let target = &mut output[(y * width as usize + x) * 4..][..4];
-                match self.pixel_format {
-                    PixelFormat::Gray8 => target.copy_from_slice(&[
-                        source_pixel[0],
-                        source_pixel[0],
-                        source_pixel[0],
-                        255,
-                    ]),
-                    PixelFormat::Rgb8 => target.copy_from_slice(&[
-                        source_pixel[0],
-                        source_pixel[1],
-                        source_pixel[2],
-                        255,
-                    ]),
-                    PixelFormat::Rgba8 => target.copy_from_slice(source_pixel),
                 }
             }
         }
-        Frame::from_buffer(width, height, PixelFormat::Rgba8, pixels)
     }
 }
 
@@ -1128,20 +1188,90 @@ mod tests {
     }
 
     #[test]
-    fn edge_comparison_crosses_tiles_and_checks_every_channel() {
+    fn large_strips_preserve_tile_order_and_short_tail_across_worker_counts() {
+        let rows: Vec<_> = (0..CANVAS_TILE_SPAN * 5 + 19).collect();
+        let frame = axis_values_frame(StitchAxis::Vertical, 1024, &rows);
+        let midpoint = CANVAS_TILE_SPAN * 2 + 1;
+        let seed = frame.crop(0, midpoint, frame.width(), 7).unwrap();
+        let changed = axis_values_frame(
+            StitchAxis::Vertical,
+            frame.width(),
+            &rows.iter().copied().rev().collect::<Vec<_>>(),
+        );
+        for workers in [1, 4] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let mut canvas =
+                        TiledCanvas::new_from_frame(&seed, StitchAxis::Vertical).unwrap();
+                    canvas.prepend_axis(&frame, 0, midpoint).unwrap();
+                    canvas
+                        .append_axis(&frame, midpoint + 7, frame.height())
+                        .unwrap();
+                    require_tile_storage_bounds(&canvas);
+                    assert_eq!(canvas.materialize().unwrap(), frame);
+
+                    let extent = frame.height();
+                    let original = canvas.snapshot_axis(0, extent).unwrap();
+                    canvas
+                        .replace_edge(CanvasEdge::End, &changed, 0..extent, extent)
+                        .unwrap();
+                    let modified = canvas.snapshot_axis(0, extent).unwrap();
+                    canvas
+                        .replace_edge(CanvasEdge::Start, &frame, 0..extent, extent)
+                        .unwrap();
+                    assert_eq!(canvas.materialize().unwrap(), frame);
+                    assert_eq!(modified.materialize().unwrap(), changed);
+                    assert_eq!(original.materialize().unwrap(), frame);
+                });
+        }
+    }
+
+    #[test]
+    fn edge_repaints_cross_tiles_compare_all_channels_and_respect_leases() {
         let rows: Vec<_> = (0..CANVAS_TILE_SPAN * 3 + 11).collect();
         let frame = axis_values_frame(StitchAxis::Vertical, 3, &rows);
-        let canvas = TiledCanvas::new_from_frame(&frame, StitchAxis::Vertical).unwrap();
-        let end = frame.height();
         let start = CANVAS_TILE_SPAN - 1;
-        assert!(canvas.edge_matches_rows(CanvasEdge::End, &frame, start, end));
+        let end = frame.height();
         let mut altered = frame.clone();
         altered.pixels_mut()[(start as usize * 3) * 4 + 3] ^= 1;
-        assert!(!canvas.edge_matches_rows(CanvasEdge::End, &altered, start, end));
-        assert!(canvas.edge_matches_rows(CanvasEdge::End, &altered, start + 1, end));
-        assert!(canvas.edge_matches_rows(CanvasEdge::Start, &frame, 0, end - 1));
-        assert!(!canvas.edge_matches_rows(CanvasEdge::Start, &altered, 0, end - 1));
-        assert!(canvas.edge_matches_rows(CanvasEdge::Start, &altered, 0, start));
+        let mut canvas = TiledCanvas::new_from_frame(&frame, StitchAxis::Vertical).unwrap();
+        let snapshot = canvas.snapshot_axis(0, end).unwrap();
+        for (edge, strip) in [
+            (CanvasEdge::End, start + 1..end),
+            (CanvasEdge::Start, 0..start),
+        ] {
+            let overlap = strip.end - strip.start;
+            canvas.replace_edge(edge, &altered, strip, overlap).unwrap();
+            assert_eq!(canvas.materialize().unwrap(), frame);
+            assert!(
+                canvas
+                    .tiles
+                    .iter()
+                    .zip(&snapshot.tiles)
+                    .all(|(a, b)| Arc::ptr_eq(a, b))
+            );
+        }
+        for (edge, strip) in [
+            (CanvasEdge::End, start..end),
+            (CanvasEdge::Start, 0..end - 1),
+        ] {
+            let mut canvas = canvas.clone();
+            let overlap = strip.end - strip.start;
+            canvas.replace_edge(edge, &altered, strip, overlap).unwrap();
+            assert_eq!(canvas.materialize().unwrap(), altered);
+            assert_eq!(snapshot.materialize().unwrap(), frame);
+            assert_eq!(canvas.tiles.len(), snapshot.tiles.len());
+            for (i, (a, b)) in canvas.tiles.iter().zip(&snapshot.tiles).enumerate() {
+                assert_eq!(Arc::ptr_eq(a, b), i != 0);
+            }
+            let pointer = canvas.tiles[0].pixels.as_ptr();
+            canvas.replace_edge(edge, &frame, 0..end, end).unwrap();
+            assert_eq!(canvas.tiles[0].pixels.as_ptr(), pointer);
+            assert_eq!(canvas.materialize().unwrap(), frame);
+        }
     }
 
     #[test]
@@ -1493,6 +1623,59 @@ mod tests {
     }
 
     #[test]
+    fn opacity_checks_only_selected_rows_and_columns() {
+        for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+            let (w, h) = (521u32, 523u32);
+            let mut pixels = vec![255; (w * h * 4) as usize];
+            for (x, y) in [(0, 0), (256, 17), (518, 520), (520, 522)] {
+                pixels[((y * w + x) * 4 + 3) as usize] = 254;
+            }
+            let frame = Frame::new(w, h, PixelFormat::Rgba8, pixels).unwrap();
+            let canvas = TiledCanvas::new_for_axis(frame, axis).unwrap();
+            let trimmed = canvas.snapshot_axis(1, canvas.extent() - 2).unwrap();
+            let y = if axis == StitchAxis::Vertical { 16 } else { 17 };
+            assert!(trimmed.rows_are_opaque(0, y).unwrap());
+            assert!(!trimmed.rows_are_opaque(y, 1).unwrap());
+            assert!(trimmed.rows_are_opaque(y + 1, 502).unwrap());
+            assert!(!trimmed.rows_are_opaque(y + 1, 503).unwrap());
+            let narrow = trimmed.slice_axis(0, 255).unwrap();
+            assert_eq!(
+                narrow.rows_are_opaque(0, narrow.height()).unwrap(),
+                axis == StitchAxis::Horizontal
+            );
+            assert!(trimmed.rows_are_opaque(0, 0).is_err());
+            assert!(trimmed.rows_are_opaque(trimmed.height(), 1).is_err());
+            assert!(trimmed.rows_are_opaque(1, u32::MAX).is_err());
+        }
+        for format in [PixelFormat::Gray8, PixelFormat::Rgb8] {
+            let frame = Frame::new(2, 3, format, vec![0; 6 * format.channels() as usize]).unwrap();
+            let snapshot = TiledCanvas::new(frame)
+                .unwrap()
+                .snapshot_axis(0, 3)
+                .unwrap();
+            assert!(snapshot.rows_are_opaque(0, 3).unwrap());
+            assert!(snapshot.rows_are_opaque(1, 3).is_err());
+        }
+    }
+
+    #[test]
+    fn zero_width_strided_copy_validates_bounds_and_preserves_padding() {
+        let frame = Frame::new(0, 2, PixelFormat::Rgba8, Vec::new()).unwrap();
+        let canvas = TiledCanvas::new(frame).unwrap();
+        let snapshot = canvas.snapshot_axis(0, 2).unwrap();
+        let mut output = [0xee; 16];
+
+        assert!(snapshot.copy_rows_strided(1, 2, 8, &mut output).is_err());
+        assert!(
+            snapshot
+                .copy_rows_strided(0, 2, 8, &mut output[..7])
+                .is_err()
+        );
+        snapshot.copy_rows_strided(0, 2, 8, &mut output).unwrap();
+        assert_eq!(output, [0xee; 16]);
+    }
+
+    #[test]
     fn vertical_snapshot_copies_strided_rows_across_tiles() {
         let values: Vec<u8> = (0..=CANVAS_TILE_SPAN)
             .map(|row| (row % 251) as u8)
@@ -1615,6 +1798,10 @@ mod tests {
                 }
                 assert!(snapshot.render_scaled(0, 1).is_err());
                 assert!(snapshot.render_scaled(1, 0).is_err());
+                assert!(matches!(
+                    snapshot.render_scaled(u32::MAX, u32::MAX),
+                    Err(StitchError::Arithmetic { .. })
+                ));
             }
         }
     }

@@ -138,6 +138,10 @@ uint8_t snow_stitch_snapshot_info(const SnowStitchSnapshot* snapshot,
 uint8_t snow_stitch_snapshot_copy_rows(const SnowStitchSnapshot* snapshot, uint32_t top,
                                        uint32_t rows, size_t destination_stride,
                                        uint8_t* destination, size_t destination_len);
+/* On success, writes 1 if every selected alpha byte is 255, otherwise 0.
+ * A failed query returns 0 and leaves out_opaque unchanged. */
+uint8_t snow_stitch_snapshot_rows_opaque(const SnowStitchSnapshot* snapshot, uint32_t top,
+                                         uint32_t rows, uint8_t* out_opaque);
 SnowStitchOwnedImage* snow_stitch_snapshot_materialize(const SnowStitchSnapshot* snapshot);
 
 uint8_t snow_stitch_owned_image_info(const SnowStitchOwnedImage* image,
