@@ -58,6 +58,12 @@ impl Clone for TiledCanvas {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CanvasEdge {
+    Start,
+    End,
+}
+
 impl TiledCanvas {
     #[cfg(test)]
     fn new(frame: Frame) -> Result<Self, StitchError> {
@@ -168,13 +174,7 @@ impl TiledCanvas {
         }
     }
 
-    fn make_tiles(
-        &mut self,
-        frame: &Frame,
-        start: u32,
-        end: u32,
-    ) -> Result<VecDeque<Arc<CanvasTile>>, StitchError> {
-        self.validate_axis_range(frame, start, end)?;
+    fn make_tiles(&mut self, frame: &Frame, start: u32, end: u32) -> VecDeque<Arc<CanvasTile>> {
         let channels = self.channels();
         let source = frame.pixels();
         let mut tiles = VecDeque::new();
@@ -205,57 +205,101 @@ impl TiledCanvas {
             tiles.push_back(Arc::new(CanvasTile { pixels, span }));
             cursor += span;
         }
-        Ok(tiles)
+        tiles
     }
 
-    /// Whether the current canvas already contains the complete repaint overlap.
-    /// Walk from the bottom so the cost is independent of the accumulated height.
-    pub(crate) fn tail_matches_rows(&self, frame: &Frame, start: u32, end: u32) -> bool {
-        if self.axis != StitchAxis::Vertical || self.validate_axis_range(frame, start, end).is_err()
-        {
+    // Vertical strips are contiguous. Compare from the growing edge so the
+    // work is independent of canvas length and includes all channels.
+    fn edge_matches_rows(&self, edge: CanvasEdge, frame: &Frame, start: u32, end: u32) -> bool {
+        if self.axis != StitchAxis::Vertical {
             return false;
         }
         let stride = self.cross_extent as usize * self.channels();
         let mut remaining = &frame.pixels()[start as usize * stride..end as usize * stride];
-        for tile in self.tiles.iter().rev() {
-            if remaining.is_empty() {
-                break;
-            }
+        let mut tiles = self.tiles.iter();
+        while !remaining.is_empty() {
+            let tile = match edge {
+                CanvasEdge::Start => tiles.next(),
+                CanvasEdge::End => tiles.next_back(),
+            };
+            let Some(tile) = tile else { return false };
             let count = remaining.len().min(tile.pixels.len());
-            let (prefix, suffix) = remaining.split_at(remaining.len() - count);
-            if !tile.pixels.ends_with(suffix) {
+            let (expected, rest) = match edge {
+                CanvasEdge::Start => remaining.split_at(count),
+                CanvasEdge::End => {
+                    let (rest, expected) = remaining.split_at(remaining.len() - count);
+                    (expected, rest)
+                }
+            };
+            let matches = match edge {
+                CanvasEdge::Start => tile.pixels.starts_with(expected),
+                CanvasEdge::End => tile.pixels.ends_with(expected),
+            };
+            if !matches {
                 return false;
             }
-            remaining = prefix;
+            remaining = rest;
         }
-        remaining.is_empty()
+        true
     }
 
     pub fn append_axis(&mut self, frame: &Frame, start: u32, end: u32) -> Result<(), StitchError> {
-        self.validate_axis_range(frame, start, end)?;
-        let new_extent = self
-            .extent
-            .checked_add(end - start)
-            .ok_or(StitchError::Arithmetic {
-                operation: "calculating tiled canvas extent",
-            })?;
-        let mut tiles = self.make_tiles(frame, start, end)?;
-        self.tiles.append(&mut tiles);
-        self.extent = new_extent;
-        Ok(())
+        self.replace_edge(CanvasEdge::End, frame, start..end, 0)
     }
 
     pub fn prepend_axis(&mut self, frame: &Frame, start: u32, end: u32) -> Result<(), StitchError> {
-        self.validate_axis_range(frame, start, end)?;
-        let new_extent = self
-            .extent
-            .checked_add(end - start)
-            .ok_or(StitchError::Arithmetic {
-                operation: "calculating tiled canvas extent",
-            })?;
-        let mut tiles = self.make_tiles(frame, start, end)?;
-        while let Some(tile) = tiles.pop_back() {
-            self.tiles.push_front(tile);
+        self.replace_edge(CanvasEdge::Start, frame, start..end, 0)
+    }
+
+    /// Validate the entire edit before releasing any pixels. The removed
+    /// tiles can then be reused immediately for the replacement strip.
+    pub(crate) fn replace_edge(
+        &mut self,
+        edge: CanvasEdge,
+        frame: &Frame,
+        mut strip: std::ops::Range<u32>,
+        mut overlap: u32,
+    ) -> Result<(), StitchError> {
+        self.validate_axis_range(frame, strip.start, strip.end)?;
+        let span = strip.end - strip.start;
+        if overlap > span || overlap > self.extent {
+            return Err(StitchError::InvalidFrame {
+                message: "repaint overlap exceeds the strip or canvas".to_owned(),
+            });
+        }
+        let new_extent =
+            self.extent
+                .checked_add(span - overlap)
+                .ok_or(StitchError::Arithmetic {
+                    operation: "calculating tiled canvas extent",
+                })?;
+        if overlap > 0 {
+            let start = match edge {
+                CanvasEdge::Start => strip.end - overlap,
+                CanvasEdge::End => strip.start,
+            };
+            if self.edge_matches_rows(edge, frame, start, start + overlap) {
+                match edge {
+                    CanvasEdge::Start => strip.end -= overlap,
+                    CanvasEdge::End => strip.start += overlap,
+                }
+                overlap = 0;
+            }
+        }
+        if overlap > 0 {
+            match edge {
+                CanvasEdge::Start => self.truncate_start(overlap)?,
+                CanvasEdge::End => self.truncate_end(self.extent - overlap)?,
+            }
+        }
+        let mut tiles = self.make_tiles(frame, strip.start, strip.end);
+        match edge {
+            CanvasEdge::Start => {
+                while let Some(tile) = tiles.pop_back() {
+                    self.tiles.push_front(tile);
+                }
+            }
+            CanvasEdge::End => self.tiles.append(&mut tiles),
         }
         self.extent = new_extent;
         Ok(())
@@ -279,7 +323,7 @@ impl TiledCanvas {
                 continue;
             }
             let keep = last.span - remove;
-            self.slice_tile_in_place(false, 0, keep)?;
+            self.slice_tile_in_place(false, 0, keep);
             self.extent = new_extent;
         }
         if self.extent == 0 {
@@ -305,7 +349,7 @@ impl TiledCanvas {
                 self.recycle_tile(removed);
                 continue;
             }
-            self.slice_tile_in_place(true, remove, front.span)?;
+            self.slice_tile_in_place(true, remove, front.span);
             remove = 0;
         }
         self.extent -= span;
@@ -315,12 +359,7 @@ impl TiledCanvas {
         Ok(())
     }
 
-    fn slice_tile_in_place(
-        &mut self,
-        front: bool,
-        start: u32,
-        end: u32,
-    ) -> Result<(), StitchError> {
+    fn slice_tile_in_place(&mut self, front: bool, start: u32, end: u32) {
         let channels = self.channels();
         let selected = if front {
             self.tiles.front_mut()
@@ -352,7 +391,7 @@ impl TiledCanvas {
             }
             tile.pixels.truncate(length);
             tile.span = end - start;
-            return Ok(());
+            return;
         }
         let tile = if front {
             self.tiles.front()
@@ -360,7 +399,7 @@ impl TiledCanvas {
             self.tiles.back()
         }
         .expect("partially retained tile remains present");
-        let replacement = Arc::new(self.tile_slice(tile, start, end)?);
+        let replacement = Arc::new(self.tile_slice(tile, start, end));
         let selected = if front {
             self.tiles.front_mut()
         } else {
@@ -368,15 +407,9 @@ impl TiledCanvas {
         }
         .expect("partially retained tile remains present");
         *selected = replacement;
-        Ok(())
     }
 
-    fn tile_slice(
-        &self,
-        tile: &CanvasTile,
-        start: u32,
-        end: u32,
-    ) -> Result<CanvasTile, StitchError> {
+    fn tile_slice(&self, tile: &CanvasTile, start: u32, end: u32) -> CanvasTile {
         debug_assert!(start < end && end <= tile.span);
         let channels = self.channels();
         let pixels = match self.axis {
@@ -402,10 +435,10 @@ impl TiledCanvas {
                 pixels
             }
         };
-        Ok(CanvasTile {
+        CanvasTile {
             pixels,
             span: end - start,
-        })
+        }
     }
 
     pub fn materialize_axis(&self, start: u32, end: u32) -> Result<Frame, StitchError> {
@@ -1073,17 +1106,42 @@ mod tests {
     }
 
     #[test]
-    fn tail_comparison_crosses_tiles_and_checks_every_channel() {
+    fn invalid_repaint_keeps_both_edges_and_existing_snapshots_intact() {
+        for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+            let rows: Vec<_> = (0..CANVAS_TILE_SPAN * 2 + 3).collect();
+            let original = axis_values_frame(axis, 3, &rows);
+            let mut canvas = TiledCanvas::new_from_frame(&original, axis).unwrap();
+            let snapshot = canvas.snapshot_axis(0, canvas.extent()).unwrap();
+            let extent = canvas.extent();
+            for edge in [CanvasEdge::Start, CanvasEdge::End] {
+                for (strip, overlap) in [(0..extent + 1, extent), (0..1, 2)] {
+                    assert!(
+                        canvas
+                            .replace_edge(edge, &original, strip, overlap)
+                            .is_err()
+                    );
+                    assert_eq!(canvas.materialize().unwrap(), original);
+                }
+            }
+            assert_eq!(snapshot.materialize().unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn edge_comparison_crosses_tiles_and_checks_every_channel() {
         let rows: Vec<_> = (0..CANVAS_TILE_SPAN * 3 + 11).collect();
         let frame = axis_values_frame(StitchAxis::Vertical, 3, &rows);
         let canvas = TiledCanvas::new_from_frame(&frame, StitchAxis::Vertical).unwrap();
         let end = frame.height();
         let start = CANVAS_TILE_SPAN - 1;
-        assert!(canvas.tail_matches_rows(&frame, start, end));
+        assert!(canvas.edge_matches_rows(CanvasEdge::End, &frame, start, end));
         let mut altered = frame.clone();
         altered.pixels_mut()[(start as usize * 3) * 4 + 3] ^= 1;
-        assert!(!canvas.tail_matches_rows(&altered, start, end));
-        assert!(canvas.tail_matches_rows(&altered, start + 1, end));
+        assert!(!canvas.edge_matches_rows(CanvasEdge::End, &altered, start, end));
+        assert!(canvas.edge_matches_rows(CanvasEdge::End, &altered, start + 1, end));
+        assert!(canvas.edge_matches_rows(CanvasEdge::Start, &frame, 0, end - 1));
+        assert!(!canvas.edge_matches_rows(CanvasEdge::Start, &altered, 0, end - 1));
+        assert!(canvas.edge_matches_rows(CanvasEdge::Start, &altered, 0, start));
     }
 
     #[test]

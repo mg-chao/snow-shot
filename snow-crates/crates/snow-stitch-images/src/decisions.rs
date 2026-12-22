@@ -28,6 +28,5 @@ pub struct StitchDecision {
     pub after: StitchProgressState,
     pub growth: u32,
     pub canvas_band_height: Option<u32>,
-    pub synthetic_reference_band_height: Option<u32>,
     pub motion_diagnostics: Option<MotionDiagnostics>,
 }

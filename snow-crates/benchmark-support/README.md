@@ -10,6 +10,20 @@ cargo run --release --locked --no-default-features -p snow-stitch-images \
   stitch-reference-vertical 31
 ```
 
+The reference scenarios alternate positions inside a completed canvas. Each
+push checks the position and confirms the canvas stayed unchanged. The final
+comparison covers every output byte outside the timed section.
+
+| Scenario | Expected work per measured push |
+| --- | --- |
+| `stitch-reference-vertical`, `stitch-reference-horizontal` | Match consecutive captures without reading a canvas window |
+| `stitch-fallback-vertical`, `stitch-fallback-horizontal` | Alternate brightness by 16 levels to force one canvas window read |
+
+Append `-4k` to any scenario to exercise a 31.6 MiB viewport. The
+`pixel-registration` scope measures the pixel checks on each reference.
+`preparation` counts only materialized canvas windows. Reusing a cached
+window costs zero preparations. Scopes are inclusive and can overlap.
+
 ## Historical memory optimization comparison
 
 Compare `5aff3a15` (the merged main branch before memory optimization)
@@ -180,3 +194,48 @@ output is supplied, every run must reproduce the complete motion decisions;
 the first measured run also compares every decoded final pixel. Any difference
 fails the process. This verifies exact equivalence to the baseline, not absolute
 stitching accuracy or the correctness of movements already rejected by it.
+
+Corpus report schema 4 and `scroll_4_benchmark` schema 5 record the
+reference used for each decision and the canvas band actually repainted.
+Regenerate older baselines before comparing traces.
+`FastMatch` records verification before feature extraction and
+`Registered` records verification after pixel and feature proposals compete.
+Both report the measured overlap. Only feature scoring records candidate scores.
+The CSV separates `scored_feature_candidates` from `overlap_blocks`.
+
+### Replay order and reversals
+
+Use replay mode to measure a change that can legitimately move decisions
+between stages. The strict equivalence mode above remains available.
+
+```sh
+corpus_benchmark --replay all INPUT OUTPUT
+```
+
+- `straight` feeds each sequence forward and backward with fresh stitchers.
+- `alternating` starts at zero-based index `len / 2`, moves up first and changes
+  direction at every new endpoint. Five inputs give indices
+  `2 1 2 3 2 1 0 1 2 3 4`. Every intermediate frame goes through `push`.
+- `pairs` isolates the estimator on each adjacent pair in both directions.
+  Both reference inputs are the same raw frame. This excludes the stitcher's
+  choice of viewport or composed reference and all earlier decisions.
+- `all` runs all three modes. The alternating walk takes `len * (len - 1) / 2`
+  pushes after initialization. Only one sequence is decoded at a time.
+
+Each CSV row covers one step after initialization, including duplicates and
+rejections. `revisit` depends only on the input index having appeared earlier.
+`reference` identifies the comparison that produced the decision.
+`Viewport` uses the previous capture, including for duplicate checks.
+`CanvasWindow` uses committed pixels, which can be the seed capture.
+`Raw` identifies isolated pairs. A true `reversed` means the opposite view
+supplied a proposal that passed forward verification.
+The `ns` column measures the push or isolated estimate. The companion text
+file records output width, height and an FNV-1a checksum of the final pixels.
+
+Console counts describe accepted fast matches before placement checks.
+Compare signed offsets, viewport positions and growth with known source
+positions separately. After a rejection, measure displacement from the last
+committed position. Compare first visits and revisits separately, retaining
+all steps in their denominators. For timing, warm up both binaries and repeat
+under the same thread settings. Join on sequence, order and step to compare
+previously correct fast matches even if the new decision used a different stage.

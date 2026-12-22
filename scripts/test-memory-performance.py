@@ -386,7 +386,7 @@ class PlanTests(unittest.TestCase):
         examples = {path.stem: path for path in
                     (ROOT.parent / "snow-crates/crates").glob("*/examples/memory_*benchmark.rs")}
         rust_jobs = [job for job in plan["jobs"] if job["name"].startswith("rust-")]
-        self.assertEqual(len(rust_jobs), 17)
+        self.assertEqual(len(rust_jobs), 19)
         selected = {}
         for job in rust_jobs:
             command = job["commands"]["before"]
@@ -415,6 +415,8 @@ class PlanTests(unittest.TestCase):
             ("rust-capture-full-preserve", "preserve", "23"),
             ("rust-stitch-reference-vertical", "stitch-reference-vertical", "23"),
             ("rust-stitch-reference-horizontal", "stitch-reference-horizontal", "23"),
+            ("rust-stitch-fallback-vertical", "stitch-fallback-vertical", "23"),
+            ("rust-stitch-fallback-horizontal", "stitch-fallback-horizontal", "23"),
         ):
             before, after = jobs[name]["commands"].values()
             self.assertEqual(before[1:], [argument, samples])

@@ -11,7 +11,7 @@ use snow_stitch_images::{
 };
 use std::hint::black_box;
 
-fn texture(width: u32, height: u32, shift: u32) -> Frame {
+fn texture(width: u32, height: u32, shift: u32, brightness: u8) -> Frame {
     let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
     for y in 0..height {
         for x in 0..width {
@@ -19,7 +19,7 @@ fn texture(width: u32, height: u32, shift: u32) -> Frame {
                 (x / 4).wrapping_mul(0xc2b2_ae35) ^ ((y + shift) / 4).wrapping_mul(0x27d4_eb2d);
             value ^= value >> 16;
             value = value.wrapping_mul(0x7feb_352d);
-            let gray = (value >> 24) as u8;
+            let gray = ((value >> 24) as u8).saturating_add(brightness);
             pixels.extend_from_slice(&[gray, gray, gray, 255]);
         }
     }
@@ -54,7 +54,7 @@ fn main() {
         StitchAxis::Horizontal => (extent, height),
     };
     memory::phase(&scenario, "empty", canvas_width, canvas_height, 0);
-    let source = texture(width, height, 0);
+    let source = texture(width, height, 0, 0);
     let mut canvas = TiledCanvas::new_for_axis(source.clone(), axis).unwrap();
     while canvas.extent() < extent {
         let count = source_extent.min(extent - canvas.extent());
@@ -133,8 +133,9 @@ fn orb(scenario: &str, repetitions: usize) {
     let (width, height) = (1920, 1080);
     let logical_bytes = width as usize * height as usize * 4 * 2;
     memory::phase(scenario, "empty", width, height, 0);
-    let reference = texture(width, height, 0);
-    let incoming = texture(width, height, 64);
+    let reference = texture(width, height, 0, 0);
+    // Exceed the bounded color retry so this still measures feature extraction.
+    let incoming = texture(width, height, 64, 16);
     let mut estimator =
         VerticalMotionEstimator::new(reference.geometry(), MotionEstimatorOptions::default())
             .unwrap();
