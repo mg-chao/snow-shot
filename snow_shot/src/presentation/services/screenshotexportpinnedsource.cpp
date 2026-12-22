@@ -46,7 +46,7 @@ bool finiteRect(const QRectF& rect) {
 
 bool sharesNativePinnedBackground(const ScreenshotPinnedViewportExportSource& source,
                                   const QRectF& outputRect, const QSize& outputSize) {
-    return source.documentSession.isEmpty() && source.textAnnotations.empty() &&
+    return source.canvas.document.isEmpty() && source.textAnnotations.empty() &&
            !source.recognitionOverlay && source.presentationImage.isNull() &&
            outputRect == source.backgroundCanvasRect &&
            outputSize == source.backgroundImage.size() && outputRect.size() == QSizeF(outputSize) &&
@@ -84,7 +84,7 @@ std::optional<qint64> renderingBytes(const ScreenshotPinnedViewportExportSource&
         !addBytes(bytes,
                   std::max(qint64(8) * 1024 * 1024, qint64(plan.renderPixelSize.width()) * 4)))
         return std::nullopt;
-    const bool document = !source.documentSession.isEmpty();
+    const bool document = !source.canvas.document.isEmpty();
     // Drawing can coexist with a prepared backdrop and canvas compositor scratch.
     if (document)
         for (int index = 0; index < 3; ++index)
@@ -140,7 +140,7 @@ QImage renderPinnedBackground(const ScreenshotPinnedViewportExportSource& source
                               const QRectF& outputRect, const QSize& outputSize,
                               const std::function<bool()>& cancelled) {
     // An unchanged native backdrop can be read directly by the canvas exporter.
-    if (!source.documentSession.isEmpty() && source.textAnnotations.empty() &&
+    if (!source.canvas.document.isEmpty() && source.textAnnotations.empty() &&
         !source.recognitionOverlay && source.presentationImage.isNull() &&
         outputRect == source.backgroundCanvasRect && outputSize == source.backgroundImage.size())
         return source.backgroundImage;
@@ -225,7 +225,7 @@ screenshotPinnedViewportRenderPlan(const ScreenshotPinnedViewportExportSource& s
             // Region annotations render over the composed capture and may sample its full
             // backdrop. Keep that ordering until the renderer can request composed halos.
             plan.composeVisibleOnly =
-                source.documentSession.isEmpty() || !source.resultStyle.region;
+                source.canvas.document.isEmpty() || !source.resultStyle.region;
         } else {
             plan.renderCanvasRect = visible;
             plan.renderPixelSize = output;
@@ -233,7 +233,7 @@ screenshotPinnedViewportRenderPlan(const ScreenshotPinnedViewportExportSource& s
             plan.outputPixelRect = plan.resultLayout.outputRect;
         }
     }
-    if (plan.composeVisibleOnly && source.documentSession.isEmpty() &&
+    if (plan.composeVisibleOnly && source.canvas.document.isEmpty() &&
         source.textAnnotations.empty() && !source.recognitionOverlay &&
         source.presentationImage.isNull() &&
         !sharesNativePinnedBackground(source, plan.renderCanvasRect, plan.renderPixelSize)) {
@@ -261,7 +261,7 @@ QImage renderPinnedDrawing(const ScreenshotPinnedViewportExportSource& source,
                            const std::function<bool()>& cancelled) {
     SnowCanvasRuntime runtime(
         SnowCanvasRuntimeConfig{snow_shot::presentation::screenshotCanvasStyleDefaults()});
-    if (!runtime.isValid() || !runtime.restoreDocumentSession(source.documentSession) ||
+    if (!runtime.isValid() || !runtime.restoreRenderSnapshot(source.canvas) ||
         (cancelled && cancelled()))
         return {};
     QSize pixelSize = plan.renderPixelSize;
@@ -320,7 +320,7 @@ QImage renderPinnedViewport(const ScreenshotPinnedViewportExportSource& source,
          donors.front().canvasRect != source.backgroundCanvasRect ||
          !donors.front().coverage.isEmpty());
     const bool needsBackground =
-        source.documentSession.isEmpty() || !source.documentToCanvas.isIdentity() ||
+        source.canvas.document.isEmpty() || !source.documentToCanvas.isIdentity() ||
         source.resultStyle.region || separateBackdrop || !source.presentationImage.isNull();
     QImage background;
     if (needsBackground) {
@@ -337,7 +337,7 @@ QImage renderPinnedViewport(const ScreenshotPinnedViewportExportSource& source,
             return {};
     }
     QImage content;
-    if (source.documentSession.isEmpty()) {
+    if (source.canvas.document.isEmpty()) {
         content = std::move(background);
     } else if (source.resultStyle.region) {
         auto composed = ScreenshotResultCompositor::compose(background, source.resultStyle);

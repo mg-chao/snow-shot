@@ -1,3 +1,4 @@
+#include "snow_draw_qt/snow_canvas_export_types.h"
 #include "snow_draw_qt/snow_canvas_smart_erase.h"
 #include "snow_draw_qt/snow_canvas_image_source_types.h"
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTEXPORTARTIFACT_H
@@ -26,7 +27,7 @@ class ScreenshotExportArtifact;
 struct ScreenshotRecognitionImageSnapshot;
 
 struct ScreenshotPinnedViewportExportSource final {
-    QByteArray documentSession;
+    SnowCanvasRenderSnapshot canvas;
     QImage backgroundImage;
     QRectF backgroundCanvasRect;
     QSize contentPixelSize;

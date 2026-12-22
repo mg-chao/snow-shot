@@ -228,7 +228,8 @@ bool ImageEditingDocument::load(const ImageEditingSource& source) {
     // Restore builds and validates a replacement runtime before publishing it. A second
     // runtime and deep clone would duplicate the complete document and undo history.
     const bool restored =
-        !source.canvasSession.isEmpty()   ? m_runtime.restoreDocumentSession(source.canvasSession)
+        !source.canvasSession.isEmpty()
+            ? m_runtime.restoreRenderSnapshot({source.canvasSession, source.canvasFont})
         : !source.canvasHistory.isEmpty() ? m_runtime.restoreDocumentHistory(source.canvasHistory)
                                           : m_runtime.reset();
     if (!restored)
@@ -596,7 +597,8 @@ ScreenshotExportSource ImageEditingDocument::exportSource(QString* error) const 
     const auto content = checkpoint();
     const auto smartEraseKey = m_runtime.smartEraseSnapshot().cacheKey();
     if (m_exportCache.source.isValid() && m_exportCache.checkpoint == content &&
-        m_exportCache.smartEraseKey == smartEraseKey)
+        m_exportCache.smartEraseKey == smartEraseKey &&
+        m_exportCache.canvasFont == m_runtime.renderFont())
         return m_exportCache.source;
     m_exportCache = {};
     const auto source = snapshot();
@@ -610,7 +612,7 @@ ScreenshotExportSource ImageEditingDocument::exportSource(QString* error) const 
     // Retain one result only, and avoid keeping an additional tall-image raster between actions.
     constexpr qint64 maximumRetainedBytes = 64 * 1024 * 1024;
     if (qint64(m_image.width()) * m_image.height() <= maximumRetainedBytes / 4)
-        m_exportCache = {content, smartEraseKey, output};
+        m_exportCache = {content, smartEraseKey, source.canvasFont, output};
     return output;
 }
 
@@ -619,7 +621,9 @@ ImageEditingSource ImageEditingDocument::snapshot() const {
     result.image = m_image;
     result.originalFileName = m_originalFileName;
     result.canvasRect = bounds();
-    result.canvasSession = m_runtime.serializeDocumentSnapshot();
+    auto snapshot = m_runtime.captureRenderSnapshot();
+    result.canvasSession = std::move(snapshot.document);
+    result.canvasFont = std::move(snapshot.baseFont);
     if (result.canvasSession.isEmpty())
         result.error = QCoreApplication::translate(
             "ImageEditingWindow", "The editing content could not be prepared for export");

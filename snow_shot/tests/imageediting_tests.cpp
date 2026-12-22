@@ -2271,7 +2271,7 @@ void runImageEditingTests() {
         const auto marks = screenshotFormattedTextAnnotationSnapshot(
             annotations, *rendered->formattedDocument, QTransform::fromScale(1.5, 1.5) * toCanvas);
         ScreenshotPinnedViewportExportSource expectedSource{
-            original.canvasSession,
+            {original.canvasSession, original.canvasFont},
             ScreenshotResultCompositor::normalizeImage(rendered->image),
             record.contentCanvasRect,
             rendered->image.size(),
@@ -2846,9 +2846,13 @@ void runImageEditingTests() {
     const auto croppedAnnotations = annotationData(mixed.runtime());
     require(croppedAnnotations != annotations, "crop translates the preserved annotation");
     auto snap = mixed.snapshot();
-    auto artifact = std::make_shared<
-        ScreenshotExportArtifact>(ScreenshotExportSource::fromPinnedViewport(
-        {snap.canvasSession, snap.image, snap.canvasRect, snap.image.size(), {}, snap.smartErase}));
+    auto artifact = std::make_shared<ScreenshotExportArtifact>(
+        ScreenshotExportSource::fromPinnedViewport({{snap.canvasSession, snap.canvasFont},
+                                                    snap.image,
+                                                    snap.canvasRect,
+                                                    snap.image.size(),
+                                                    {},
+                                                    snap.smartErase}));
     QImage output;
     require(artifact->requestImage(&window, [&](auto result) { output = result.image; }),
             "export starts");
@@ -3093,9 +3097,12 @@ void runImageEditingTests() {
     auto rotated = readImageEditingPinned(pinRecord, renderPreparation);
     const auto transformed = ScreenshotResultCompositor::normalizeImage(snowCanvasTransformImage(
         original.image, pinRecord.imageTransform, Qt::SmoothTransformation));
-    ScreenshotPinnedViewportExportSource expectedPin{
-        pinRecord.canvasSession, transformed, pinRecord.contentCanvasRect,
-        transformed.size(),      {},          {}};
+    ScreenshotPinnedViewportExportSource expectedPin{{pinRecord.canvasSession, {}},
+                                                     transformed,
+                                                     pinRecord.contentCanvasRect,
+                                                     transformed.size(),
+                                                     {},
+                                                     {}};
     require(rotated.image == renderScreenshotPinnedViewport(expectedPin) &&
                 rotated.canvasSession.isEmpty() && rotated.flattened,
             "pinned transform and annotations bake into the shared rendering output");
@@ -3103,7 +3110,7 @@ void runImageEditingTests() {
     animation->firstFrame = original.image;
     pinRecord.animationSource = animation;
     pinRecord.image.fill(Qt::black);
-    expectedPin.documentSession.clear();
+    expectedPin.canvas = {};
     require(readImageEditingPinned(pinRecord, renderPreparation).image ==
                 renderScreenshotPinnedViewport(expectedPin),
             "closed animation uses first frame");

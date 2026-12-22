@@ -208,7 +208,7 @@ int main(int argc, char** argv) {
     ports.cancelCommand = [&] { ++commandGeneration; };
     ports.artifact = [&](qreal scale) {
         ScreenshotPinnedViewportExportSource source{
-            runtime.serializeDocumentSession(),
+            runtime.captureRenderSnapshot(),
             background.copy(selection.toAlignedRect()),
             selection,
             QSize(qRound(selection.width() * scale), qRound(selection.height() * scale)),

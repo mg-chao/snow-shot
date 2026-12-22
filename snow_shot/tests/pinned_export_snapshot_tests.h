@@ -796,7 +796,7 @@ void pinnedCapturedPresentationReplacesDonor() {
                  R"({"version":1,"operations":[{"type":"rectangle","bounds":[10,10,12,12],"style":{"stroke":[0,255,0,255],"fill":[0,255,0,255]}}]})")
              .isEmpty(),
         "captured presentation fixture contains a drawing annotation");
-    source.documentSession = runtime.serializeDocumentSnapshot();
+    source.canvas = runtime.captureRenderSnapshot();
     const auto annotated = renderScreenshotPinnedViewport(source);
     require(!annotated.isNull() && annotated.pixelColor(45, 20).alpha() == 0,
             "drawing over a captured presentation preserves its transparent regions");

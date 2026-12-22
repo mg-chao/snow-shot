@@ -253,13 +253,14 @@ QJsonObject run(const QString& name, QSize size, int annotations, bool filtered 
         timer.start();
         const auto snapshot = editor->document()->snapshot();
         snapshotMs += milliseconds(timer);
-        auto artifact = std::make_shared<ScreenshotExportArtifact>(
-            ScreenshotExportSource::fromPinnedViewport({snapshot.canvasSession,
-                                                        snapshot.image,
-                                                        snapshot.canvasRect,
-                                                        snapshot.image.size(),
-                                                        {},
-                                                        snapshot.smartErase}));
+        auto artifact =
+            std::make_shared<ScreenshotExportArtifact>(ScreenshotExportSource::fromPinnedViewport(
+                {{snapshot.canvasSession, snapshot.canvasFont},
+                 snapshot.image,
+                 snapshot.canvasRect,
+                 snapshot.image.size(),
+                 {},
+                 snapshot.smartErase}));
         bool completed = false, success = false;
         timer.start();
         require(artifact->requestImage(editor.get(),

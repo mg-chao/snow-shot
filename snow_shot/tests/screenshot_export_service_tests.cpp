@@ -413,6 +413,41 @@ void fractionalDpiExportsPreserveCapturePixels() {
     }
 }
 
+void selectionWorkerPreservesAngleTypography() {
+    const QSize size(600, 360);
+    const QRect frame(QPoint(), size);
+    ExportFixture fixture(false, size);
+    require(fixture.isValid(), "angle export fixture could not initialize");
+    SnowCanvasWidget canvas(fixture.runtime());
+    canvas.resize(size);
+    canvas.show();
+    QCoreApplication::processEvents();
+    require(canvas.setViewportCamera(300.0, 180.0, 1.0), "angle camera setup failed");
+    const auto annotation = QByteArrayLiteral(
+        R"({"version":1,"operations":[{"type":"angle","points":[[500,180],[300,180],[300,60]],"style":{"stroke_width":8}}]})");
+    require(!fixture.runtime().applyAnnotationTransaction(annotation).isEmpty(),
+            "create an angle with a large label");
+    const QList<CanvasExportSource> sources{{fixture.displaySnapshot(), frame}};
+    const auto original = fixture.runtime().renderToImage(frame, size, sources);
+    const QFont font = canvas.font();
+    QFont spaced = font;
+    spaced.setLetterSpacing(QFont::AbsoluteSpacing, 5.0);
+    canvas.setFont(spaced);
+    const auto preview = fixture.runtime().renderToImage(frame, size, sources);
+    require(!preview.isNull() && !hasSamePixels(original, preview),
+            "the preview font must affect the angle label");
+    const auto saved = waitForResult(
+        [&](QObject* receiver, auto callback) {
+            const bool scheduled =
+                fixture.service().requestSelectionResult(frame, {}, receiver, std::move(callback));
+            canvas.setFont(font);
+            return scheduled;
+        },
+        [](QImage image) { return image; });
+    require(hasSamePixels(saved, preview),
+            "the worker must use the angle label font captured with the selection");
+}
+
 void pinnedSelectionPreservesFiltersAfterUndoRedo() {
     for (const auto tool : {SnowCanvasTool::RectangleFilter, SnowCanvasTool::PenFilter}) {
         for (const auto type : {SnowCanvasFilterType::Mosaic, SnowCanvasFilterType::GaussianBlur,
@@ -1308,6 +1343,7 @@ int main(int argc, char** argv) {
     styledClipboardResultRetainsPngTransparency();
     selectionClipboardPreservesEffects();
     pinnedSelectionMaterializesCompositedImage();
+    selectionWorkerPreservesAngleTypography();
     pinnedSelectionPreservesFiltersAfterUndoRedo();
     std::cout << "All screenshot export service tests passed\n";
     return EXIT_SUCCESS;

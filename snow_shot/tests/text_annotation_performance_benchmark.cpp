@@ -268,7 +268,7 @@ void viewportExport() {
                  R"({"version":1,"operations":[{"type":"rectangle","bounds":[15,15,10,10],"style":{"fill":[0,0,255,255],"stroke":[0,0,0,0]}}]})")
              .isEmpty(),
         "prepare ordinary canvas drawing for the unannotated export benchmark");
-    source.documentSession = runtime.serializeDocumentSession();
+    source.canvas = runtime.captureRenderSnapshot();
     source.textAnnotations = {};
     source.visibleCanvasRect = QRectF(0, 0, 3840, 2160);
     const double unannotated = medianMilliseconds([&] {

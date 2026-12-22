@@ -231,9 +231,12 @@ ScreenshotExportSource imageEditingExportSource(const ImageEditingSource& source
     const qreal scale =
         source.canvasRect.width() > 0 ? source.image.width() / source.canvasRect.width() : 1.0;
     outputStyle = ScreenshotResultCompositor::scaledStyle(outputStyle, scale);
-    ScreenshotPinnedViewportExportSource viewport{source.canvasSession, source.image,
-                                                  source.canvasRect,    source.image.size(),
-                                                  outputStyle,          source.smartErase};
+    ScreenshotPinnedViewportExportSource viewport{{source.canvasSession, source.canvasFont},
+                                                  source.image,
+                                                  source.canvasRect,
+                                                  source.image.size(),
+                                                  outputStyle,
+                                                  source.smartErase};
     viewport.samplingSources = source.samplingSources;
     viewport.textAnnotations = source.textAnnotations;
     return ScreenshotExportSource::fromPinnedViewport(std::move(viewport));
