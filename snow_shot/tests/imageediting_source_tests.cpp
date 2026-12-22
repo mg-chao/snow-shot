@@ -820,7 +820,7 @@ void pinnedStyledCropsMatchFullRenderingWithTheirOriginalCoordinates() {
         const QSize pixels(qRound(record.contentCanvasRect.width() * scale),
                            qRound(record.contentCanvasRect.height() * scale));
         ScreenshotPinnedViewportExportSource full;
-        full.documentSession = record.canvasSession;
+        full.canvas = {record.canvasSession, {}};
         full.backgroundImage = oriented;
         full.backgroundCanvasRect = record.contentCanvasRect;
         full.contentPixelSize = pixels;
@@ -838,7 +838,7 @@ void pinnedStyledCropsMatchFullRenderingWithTheirOriginalCoordinates() {
             const QPoint drawingPixel(qRound((-6 - record.contentCanvasRect.left()) * sx),
                                       qRound((36 - record.contentCanvasRect.top()) * sy));
             auto pristine = full;
-            pristine.documentSession.clear();
+            pristine.canvas = {};
             const auto excluded = renderScreenshotPinnedViewport(pristine);
             const auto annotated = expected.pixelColor(drawingPixel - crop.topLeft());
             require(!excluded.isNull() && excluded.pixelColor(drawingPixel).alpha() == 0 &&

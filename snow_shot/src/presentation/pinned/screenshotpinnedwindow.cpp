@@ -6919,17 +6919,17 @@ bool ScreenshotPinnedWindow::copyHiddenTextSelection(bool closeAfter) {
     return true;
 }
 
-std::optional<QByteArray> ScreenshotPinnedWindow::exportDocumentSnapshot() const {
+std::optional<SnowCanvasRenderSnapshot> ScreenshotPinnedWindow::exportDocumentSnapshot() const {
     if (animatedImage() || !m_runtime.hasDocumentContent())
-        return QByteArray{};
+        return SnowCanvasRenderSnapshot{};
     // Pixel exports need committed content only. Restoring undo/redo history can fail
     // independently of that content, and accumulated edits can exceed the session limit.
-    auto document = m_runtime.serializeDocumentSnapshot();
-    if (document.isEmpty()) {
+    auto snapshot = m_runtime.captureRenderSnapshot();
+    if (snapshot.document.isEmpty()) {
         qWarning("Pinned image export preparation failed: stage=document_snapshot");
         return std::nullopt;
     }
-    return document;
+    return snapshot;
 }
 
 ScreenshotExportSource
@@ -6948,7 +6948,7 @@ ScreenshotPinnedWindow::cachedPinnedExportSource(ScreenshotPinnedViewportExportS
             auto document = exportDocumentSnapshot();
             if (!document)
                 return {};
-            request.documentSession = std::move(*document);
+            request.canvas = std::move(*document);
         }
         const auto plan = screenshotPinnedViewportRenderPlan(request);
         if (!plan)
@@ -6962,8 +6962,8 @@ ScreenshotPinnedWindow::cachedPinnedExportSource(ScreenshotPinnedViewportExportS
     QDataStream revisionStream(&revision, QIODevice::WriteOnly);
     revisionStream.setVersion(QDataStream::Qt_6_11);
     revisionStream << m_presentationGeneration << m_runtime.documentRevision()
-                   << m_textAnnotations.revision() << request.backgroundImage.cacheKey()
-                   << request.smartErase.cacheKey();
+                   << m_runtime.renderFont() << m_textAnnotations.revision()
+                   << request.backgroundImage.cacheKey() << request.smartErase.cacheKey();
     if (m_pinnedRenderCache && m_pinnedRenderCache->revision != revision)
         m_pinnedRenderCache.reset();
     QByteArray key;
@@ -6993,7 +6993,7 @@ ScreenshotPinnedWindow::cachedPinnedExportSource(ScreenshotPinnedViewportExportS
         auto document = exportDocumentSnapshot();
         if (!document)
             return {};
-        request.documentSession = std::move(*document);
+        request.canvas = std::move(*document);
         const auto plan = screenshotPinnedViewportRenderPlan(request);
         if (!plan)
             return {};
@@ -8427,7 +8427,7 @@ void ScreenshotPinnedWindow::printContent() {
                 {{QStringLiteral("request_kind"), QStringLiteral("pinned")},
                  {QStringLiteral("operation"), QString::number(replacement)},
                  {QStringLiteral("stage"), !snapshotSucceeded ? QStringLiteral("export_image")
-                                           : !printer ? QStringLiteral("service_destroyed")
+                                           : !printer         ? QStringLiteral("service_destroyed")
                                                       : QStringLiteral("service_rejected")}},
                 QtWarningMsg);
             finished({ScreenshotPrintService::Status::Failed,

@@ -128,8 +128,8 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
         if (!validator.isValid() || !validator.restoreDocumentSession(record.canvasSession))
             return prepared;
         if (validator.hasDocumentContent()) {
-            result.documentSession = validator.serializeDocumentSnapshot();
-            if (result.documentSession.isEmpty())
+            result.canvas = validator.captureRenderSnapshot();
+            if (result.canvas.document.isEmpty())
                 return prepared;
             result.documentToCanvas = geometry.displayedToCanvas;
             needsDrawingDonor =

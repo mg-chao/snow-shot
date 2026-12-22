@@ -26,6 +26,7 @@ struct ImageEditingSource {
     QSize pixelSize;
     QRectF canvasRect;
     QByteArray canvasSession;
+    QFont canvasFont;
     QByteArray canvasHistory;
     SnowCanvasSmartEraseSnapshot smartErase;
     QList<SnowCanvasBaseImageSource> samplingSources;
@@ -205,6 +206,7 @@ class ImageEditingDocument final : public QObject {
     struct ExportCache {
         QByteArray checkpoint;
         QByteArray smartEraseKey;
+        QFont canvasFont;
         ScreenshotExportSource source;
     };
     mutable ExportCache m_exportCache;

@@ -3530,8 +3530,8 @@ void pinnedTextAnnotationsExportBelowOrdinaryDrawingAndInsideCrop() {
     QObject receiver;
     for (const bool drawing : {false, true}) {
         for (const bool crop : {false, true}) {
-            ScreenshotPinnedViewportExportSource source{drawing ? runtime.serializeDocumentSession()
-                                                                : QByteArray{},
+            ScreenshotPinnedViewportExportSource source{drawing ? runtime.captureRenderSnapshot()
+                                                                : SnowCanvasRenderSnapshot{},
                                                         background,
                                                         QRectF(0, 0, 80, 60),
                                                         background.size(),
@@ -3595,7 +3595,7 @@ void pinnedTextAnnotationsProjectAtOutputResolutionAndKeepDonorsPristine() {
             for (const bool annotated : {false, true}) {
                 for (const qreal scale : {0.5, 1.0, 2.0}) {
                     ScreenshotPinnedViewportExportSource source{
-                        drawing ? runtime.serializeDocumentSession() : QByteArray{},
+                        drawing ? runtime.captureRenderSnapshot() : SnowCanvasRenderSnapshot{},
                         background,
                         canvas,
                         QSize(qRound(canvas.width() * scale), qRound(canvas.height() * scale)),
@@ -3673,7 +3673,7 @@ void backgroundOverlaysPreserveFilteringAndCancellation() {
             prepared = renderScreenshotTextAnnotations(prepared, full, marks);
             const auto expected = runtime.renderToImage(full, size, {{background, full}}, prepared);
             ScreenshotPinnedViewportExportSource source{
-                runtime.serializeDocumentSession(), background, full, size, {}, {}, 1};
+                runtime.captureRenderSnapshot(), background, full, size, {}, {}, 1};
             source.textAnnotations = marks;
             snow_canvas_export::resetDiagnosticsForCurrentThread();
             const auto actual = renderScreenshotPinnedViewport(source);
@@ -3720,8 +3720,8 @@ void styledPinnedTextAnnotationsKeepTheirFullSourceOrigin() {
     for (const bool drawing : {false, true}) {
         SnowCanvasRuntime runtime;
         for (const bool shaped : {false, true}) {
-            ScreenshotPinnedViewportExportSource source{drawing ? runtime.serializeDocumentSession()
-                                                                : QByteArray{},
+            ScreenshotPinnedViewportExportSource source{drawing ? runtime.captureRenderSnapshot()
+                                                                : SnowCanvasRenderSnapshot{},
                                                         background,
                                                         QRectF(0, 0, 80, 60),
                                                         background.size(),
@@ -3762,8 +3762,8 @@ void styledPinnedTextAnnotationsKeepTheirFullSourceOrigin() {
 
 void pinnedViewportSourceRendersExpectedPixels() {
     SnowCanvasRuntime runtime;
-    const QByteArray session = runtime.serializeDocumentSession();
-    require(!session.isEmpty(), "runtime session could not be serialized");
+    const auto session = runtime.captureRenderSnapshot();
+    require(!session.document.isEmpty(), "runtime session could not be serialized");
     QImage background(QSize(64, 48), QImage::Format_ARGB32_Premultiplied);
     background.fill(QColor(12, 24, 36, 255));
     ScreenshotPinnedViewportExportSource source{
@@ -3811,7 +3811,7 @@ void pinnedRegionExportPreservesGapAnnotations() {
                 style = ScreenshotResultCompositor::scaledStyle(style, scale);
                 const QSize pixels(qRound(120 * scale), qRound(80 * scale));
                 ScreenshotExportArtifact artifact(
-                    ScreenshotExportSource::fromPinnedViewport({runtime.serializeDocumentSession(),
+                    ScreenshotExportSource::fromPinnedViewport({runtime.captureRenderSnapshot(),
                                                                 background,
                                                                 QRectF(100, -70, 120, 80),
                                                                 pixels,
@@ -4208,7 +4208,7 @@ void pinnedViewportExportsReleaseImportedSnapshots() {
             QImage background(64, 48, QImage::Format_ARGB32_Premultiplied);
             background.fill(Qt::green);
             ScreenshotPinnedViewportExportSource source{
-                serializedDocument ? runtime.serializeDocumentSession() : QByteArray{},
+                serializedDocument ? runtime.captureRenderSnapshot() : SnowCanvasRenderSnapshot{},
                 std::move(background),
                 QRectF(0, 0, 64, 48),
                 QSize(64, 48),
