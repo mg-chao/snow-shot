@@ -14,7 +14,7 @@ pub enum Stage {
     CandidateScoring,
     Refinement,
     CanvasComposition,
-    ReferenceSynthesis,
+    PixelRegistration,
     PreviewScaling,
     PushTotal,
     Initialization,

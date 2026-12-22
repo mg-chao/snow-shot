@@ -126,7 +126,9 @@ def main():
             ("memory_transfer_benchmark", ("ocr-transfer",)),
             ("memory_overwrite_benchmark", ("overwrite", "preserve")),
             ("memory_reference_benchmark", ("stitch-reference-vertical",
-                                            "stitch-reference-horizontal")),
+                                            "stitch-reference-horizontal",
+                                            "stitch-fallback-vertical",
+                                            "stitch-fallback-horizontal")),
         ):
             paths = {label: rust[label] / binary for label in builds}
             for scenario in scenarios:

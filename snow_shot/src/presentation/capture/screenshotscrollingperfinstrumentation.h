@@ -61,7 +61,7 @@ inline constexpr auto rustStageNames = std::to_array<const char*>(
     {"rust.frame_freeze", "rust.duplicate_check", "rust.reference_preparation", "rust.grayscale",
      "rust.similarity_maps", "rust.feature_extraction", "rust.descriptor_matching",
      "rust.candidate_scoring", "rust.refinement", "rust.canvas_composition",
-     "rust.reference_synthesis", "rust.preview_scaling", "rust.push_total", "rust.initialization"});
+     "rust.pixel_registration", "rust.preview_scaling", "rust.push_total", "rust.initialization"});
 using Clock = std::chrono::steady_clock;
 inline qint64 now() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch())
