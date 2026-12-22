@@ -28,6 +28,9 @@ class ScreenshotAutoFilterController final : public QObject {
     ~ScreenshotAutoFilterController() override;
     void attachCanvas(SnowCanvasWidget* canvas);
     void validate();
+    // Suspend document writes, including results already queued for delivery.
+    // The host can validate again once the new image and history are stable.
+    void setSuspended(bool suspended);
     void resetSession();
     void refresh();
     bool available() const;
@@ -75,4 +78,5 @@ class ScreenshotAutoFilterController final : public QObject {
     qint64 m_flashUntil = 0;
     quint64 m_session = 0;
     bool m_busy = false;
+    bool m_suspended = false;
 };

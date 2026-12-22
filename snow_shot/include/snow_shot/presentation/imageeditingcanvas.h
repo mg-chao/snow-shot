@@ -37,7 +37,8 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
     bool stripDragActive() const {
         return m_stripDrag.has_value();
     }
-    bool cancelStripDrag();
+    bool cancelDrag();
+    void restoreModeCursor();
     bool undo() override;
     bool redo() override;
     std::function<void(ImageEditingStrip, QPoint)> stripRequested;
@@ -63,7 +64,7 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
         QSize imageSize;
         QPoint sample;
     };
-    void syncImage();
+    void syncImage(const QTransform& transform);
     void syncCamera(bool showZoomReadout = false);
     double actualSizeZoom() const;
     QPointF pixelAt(QPointF view) const;
@@ -82,7 +83,8 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
     Mode m_mode = Mode::Pan;
     QPointF m_center;
     double m_zoom = 1;
-    bool m_fitted = false;
+    enum class ViewMode { Initial, Fit, ActualSize, Manual };
+    ViewMode m_viewMode = ViewMode::Initial;
     bool m_panning = false;
     std::optional<QPointF> m_pointerView;
     std::optional<StripDrag> m_stripDrag;

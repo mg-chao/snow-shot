@@ -2,6 +2,7 @@
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
 #include "snow_shot/presentation/imageeditingmode.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include <QApplication>
 #include <QColorSpace>
 #include <QElapsedTimer>
@@ -9,7 +10,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QThread>
+#include <chrono>
 #include <cmath>
+#include <future>
+#include <memory>
 #include <stdexcept>
 
 namespace {
@@ -153,8 +157,8 @@ void expandedBoundsExcludeOriginalSamplingDonors() {
     ImageEditingDocument document;
     require(document.load(imported), "expansion fixture imports exterior sampling context");
     const ImageEditingStrip strip{ImageStripAxis::Rows, 20, 4};
-    require(document.applyStrip(ImageEditingDocument::prepareStrip(
-                document.stripRequest(strip, QPoint(2, 22)))) == SnowCanvasStripResult::Applied,
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                document.stripRequest(strip, QPoint(2, 22)))) == SnowCanvasImageEditResult::Applied,
             "transparent expansion overlaps the original exterior donor area");
     QList<CanvasExportSource> sources;
     for (const auto& layer : document.baseImageSources())
@@ -182,15 +186,18 @@ void cropHistoryPreservesPixelsAndCancellation() {
         require(document.crop(axis, 5, 11), "crop removes the requested strip");
         const auto cropped = document.image();
         const auto edited = document.checkpoint();
-        require(!document.applyHistoryTransition(document.historyTransition(false)) &&
+        require(document.applyEdit(document.historyTransition(false)) !=
+                        SnowCanvasImageEditResult::Applied &&
                     document.image() == cropped && document.checkpoint() == edited,
                 "unprepared raster history cannot advance the engine stack");
         for (int round = 0; round < 3; ++round) {
             for (const bool redo : {false, true}) {
                 const auto before = document.image();
                 auto cancelled = document.historyTransition(redo);
-                ImageEditingDocument::prepareHistoryTransition(cancelled, [] { return true; });
-                require(!document.applyHistoryTransition(std::move(cancelled)) &&
+                cancelled =
+                    ImageEditingDocument::prepareEdit(std::move(cancelled), [] { return true; });
+                require(document.applyEdit(std::move(cancelled)) !=
+                                SnowCanvasImageEditResult::Applied &&
                             document.image() == before,
                         "cancelled pixel preparation leaves mixed history untouched");
                 require(redo ? document.redo() : document.undo(),
@@ -271,8 +278,8 @@ void stripEditsMoveWholeAnnotations() {
                 imageStripExtent(strip.axis, document.image().size()) == extent + strip.offset &&
                 annotationSlots(document) == after;
         });
-        require(document.applyStrip(ImageEditingDocument::prepareStrip(
-                    document.stripRequest(strip, QPoint(8, 9)))) == SnowCanvasStripResult::Applied,
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(document.stripRequest(
+                    strip, QPoint(8, 9)))) == SnowCanvasImageEditResult::Applied,
                 "strip edit commits");
         require(publications == 1 && publishedPair,
                 "the first document notification sees both new dimensions and translated shapes");
@@ -317,19 +324,19 @@ void expansionKeepsNativePixelsAndRejectsStaleWork() {
                 ImageEditingStripSelection::fromDrag(mode, original.image.size(), extent, 0).edit();
             const QPoint sample = strip.rows() ? QPoint(9, extent - 1) : QPoint(extent - 1, 11);
             const auto prepared =
-                ImageEditingDocument::prepareStrip(document.stripRequest(strip, sample));
+                ImageEditingDocument::prepareEdit(document.stripRequest(strip, sample));
             require(document.load(original) &&
-                        document.applyStrip(prepared) != SnowCanvasStripResult::Applied &&
+                        document.applyEdit(prepared) != SnowCanvasImageEditResult::Applied &&
                         !document.dirty(),
                     "a replacement using the same image rejects the old worker result");
 
             const auto request = document.stripRequest(strip, sample);
-            require(document.applyStrip(ImageEditingDocument::prepareStrip(
-                        request, [] { return true; })) != SnowCanvasStripResult::Applied &&
+            require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                        request, [] { return true; })) != SnowCanvasImageEditResult::Applied &&
                         !document.dirty(),
                     "cancelled expansion has no content or history effect");
-            require(document.applyStrip(ImageEditingDocument::prepareStrip(request)) ==
-                        SnowCanvasStripResult::Applied,
+            require(document.applyEdit(ImageEditingDocument::prepareEdit(request)) ==
+                        SnowCanvasImageEditResult::Applied,
                     "a reverse drag can append a full image extent at the last boundary");
             const auto expanded = document.image();
             require(expanded.format() == format &&
@@ -340,7 +347,7 @@ void expansionKeepsNativePixelsAndRejectsStaleWork() {
             for (int y = 0; y < expanded.height(); ++y) {
                 for (int x = 0; x < expanded.width(); ++x) {
                     const int coord = strip.rows() ? y : x;
-                    const QPoint sourcePixel = coord < extent ? QPoint(x, y) : request.sample;
+                    const QPoint sourcePixel = coord < extent ? QPoint(x, y) : sample;
                     require(expanded.pixelColor(x, y) == original.image.pixelColor(sourcePixel),
                             "the entire inserted band equals the original sampled color and alpha");
                 }
@@ -423,6 +430,266 @@ QImage rendered(ScreenshotExportSource source) {
     return result.image;
 }
 
+using Transform = ImageEditingDocument::Transform;
+void transform(ImageEditingDocument& document, Transform operation) {
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                document.transformRequest(operation))) == SnowCanvasImageEditResult::Applied,
+            "commit prepared image transform");
+}
+
+void transformsRespectPixelAndCanvasCoordinates() {
+    auto original = source();
+    original.image = QImage(7, 5, QImage::Format_ARGB32);
+    original.canvasRect = QRectF(-8.5, 12.25, 14, 7.5);
+    for (int y = 0; y < original.image.height(); ++y)
+        for (int x = 0; x < original.image.width(); ++x)
+            original.image.setPixel(x, y, qRgba(11 * x, y * 9, x + y, x * y));
+    ImageEditingDocument document;
+    require(document.load(original), "open a non-square image at a fractional canvas origin");
+    const auto initial = document.checkpoint();
+    require(!document.hasTransform() &&
+                !ImageEditingDocument::prepareEdit(document.transformRequest(Transform::Reset))
+                     .prepared() &&
+                !document.runtime().canUndo(),
+            "reset at identity creates no history");
+    const auto frozen = document.exportSource();
+    transform(document, Transform::RotateClockwise);
+    require(document.hasTransform() && document.dirty() &&
+                document.bounds() == QRectF(-8.5, 12.25, 7.5, 14) &&
+                document.imagePixelAt({-7.0, 16.25}) == QPointF(1, 2) &&
+                document.image().size() == QSize(5, 7),
+            "a quarter turn swaps pixel scales and canvas extents");
+    const auto rotated = document.image();
+    const auto saved = document.checkpoint();
+    document.markExported(saved);
+    transform(document, Transform::FlipHorizontal);
+    for (int y = 0; y < original.image.height(); ++y) {
+        for (int x = 0; x < original.image.width(); ++x) {
+            const auto pixel = original.image.pixel(x, y);
+            require(rotated.pixel(4 - y, x) == pixel && document.image().pixel(y, x) == pixel,
+                    "a horizontal flip uses displayed axes and preserves straight alpha");
+        }
+    }
+    const auto reflected = document.image();
+    require(rendered(document.exportSource()) == reflected && rendered(frozen) == original.image,
+            "exports use transformed pixels and earlier snapshots stay immutable");
+    transform(document, Transform::Reset);
+    require(document.image() == original.image && document.bounds() == original.canvasRect &&
+                !document.hasTransform() && document.dirty(),
+            "reset removes the composed orientation");
+    require(document.undo() && document.image() == reflected && document.hasTransform() &&
+                document.undo() && document.image() == rotated && !document.dirty() &&
+                document.undo() && !document.hasTransform() && document.checkpoint() == initial &&
+                document.redo() && document.checkpoint() == saved && !document.dirty(),
+            "reset, flip, and turn each own one undo step with exact saved checkpoints");
+    transform(document, Transform::RotateCounterclockwise);
+    require(document.image() == original.image && !document.hasTransform() && !document.redo(),
+            "a new transform after undo abandons redo");
+    for (int i = 0; i < 4; ++i)
+        transform(document, Transform::RotateClockwise);
+    require(!document.hasTransform() && document.image() == original.image &&
+                document.checkpoint() == initial,
+            "four turns restore every pixel and the same content identity");
+    document.markExported(document.checkpoint());
+    transform(document, Transform::FlipVertical);
+    require(document.image().pixel(2, 0) == original.image.pixel(2, 4),
+            "vertical flip reverses rows");
+    transform(document, Transform::FlipVertical);
+    require(!document.hasTransform() && document.image() == original.image && !document.dirty(),
+            "two vertical flips restore every pixel without a spurious unsaved change");
+}
+
+void largeReplacedImagesReleaseOffTheOwnerThread() {
+    auto released = std::make_shared<std::promise<Qt::HANDLE>>();
+    auto done = released->get_future();
+    auto resource = std::shared_ptr<void>(
+        released.get(), [released](void*) { released->set_value(QThread::currentThreadId()); });
+    auto input = source();
+    input.image = QImage(1024, 512, QImage::Format_ARGB32);
+    input.image.fill(Qt::red);
+    input.image = snowCanvasRetainImage(input.image, std::move(resource));
+    input.canvasRect = input.image.rect();
+    ImageEditingDocument document;
+    require(document.load(input), "load a tracked large raster");
+    input.image = {};
+    transform(document, Transform::RotateClockwise);
+    require(done.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+                done.get() != QThread::currentThreadId(),
+            "the last reference to a replaced large raster retires on a worker");
+    require(document.undo() && document.image().size() == QSize(1024, 512) &&
+                document.image().pixelColor(0, 0) == QColor(Qt::red),
+            "undo reconstructs the image without retaining the released allocation");
+}
+
+void orientationsRestoreExactAnnotatedCheckpoints() {
+    auto original = source();
+    original.canvasRect = QRectF(-3.7, 5.1, 97.1, 101.2);
+    ImageEditingDocument document;
+    require(document.load(original), "fractional orientation fixture loads");
+    require(
+        !document.runtime()
+             .applyAnnotationTransaction(QByteArrayLiteral(
+                 R"({"version":1,"operations":[{"type":"rectangle","bounds":[10.1,12.1,20,20]},{"type":"freehand","points":[[15.1,3],[20,8],[41,13]]}]})"))
+             .isEmpty(),
+        "add fractional geometry and a stroke");
+    const auto saved = document.checkpoint();
+    document.markExported(saved);
+    transform(document, Transform::RotateClockwise);
+    const auto turned = document.checkpoint();
+    transform(document, Transform::Reset);
+    require(!document.dirty() && document.checkpoint() == saved, "reset restores exact geometry");
+    for (int i = 0; i < 4; ++i)
+        transform(document, Transform::RotateClockwise);
+    require(!document.dirty(), "four rotations restore fractional coordinates");
+    for (const auto flip : {Transform::FlipHorizontal, Transform::FlipVertical}) {
+        transform(document, flip);
+        transform(document, flip);
+        require(!document.dirty(), "involutions restore fractional coordinates");
+    }
+    transform(document, Transform::RotateClockwise);
+    require(document.checkpoint() == turned, "the same orientation has one content identity");
+    require(document.undo() && !document.dirty() && document.redo() &&
+                document.checkpoint() == turned,
+            "orientation history restores saved content");
+}
+
+void quarterTurnMasksRemainEditable() {
+    ImageEditingSource original;
+    original.image = QImage(100, 100, QImage::Format_ARGB32);
+    original.image.fill(Qt::white);
+    original.canvasRect = QRectF(0, 0, 100, 100);
+    for (auto operation : {Transform::RotateClockwise, Transform::RotateCounterclockwise,
+                           Transform::FlipVertical, Transform::FlipHorizontal}) {
+        ImageEditingDocument document;
+        require(
+            document.load(original) &&
+                !document.runtime()
+                     .applyAnnotationTransaction(QByteArrayLiteral(
+                         R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[40,30,20,40]}]})"))
+                     .isEmpty(),
+            "add a rectangular mask");
+        transform(document, operation);
+        const auto before = document.checkpoint();
+        require(document.crop(ImageStripAxis::Rows, 50, 53) && document.undo() &&
+                    document.checkpoint() == before,
+                "axis aligned mask supports crop and undo");
+    }
+}
+
+void transformsShareHistoryWithDrawingsAndStrips() {
+    auto original = source();
+    ImageEditingDocument document;
+    require(document.load(original) && document.crop(ImageStripAxis::Rows, 20, 24),
+            "crop before rotating");
+    const auto cropped = document.image();
+    const auto addRectangle = [&] {
+        require(
+            !document.runtime()
+                 .applyAnnotationTransaction(QByteArrayLiteral(
+                     R"({"version":1,"operations":[{"type":"rectangle","bounds":[-6,14,6,6],"style":{"fill":[255,0,0,255],"stroke":[0,0,0,0]}}]})"))
+                 .isEmpty(),
+            "add an editable rectangle");
+    };
+    auto stale =
+        ImageEditingDocument::prepareEdit(document.transformRequest(Transform::FlipHorizontal));
+    addRectangle();
+    const auto before = document.checkpoint();
+    const auto annotations = annotationSlots(document);
+    require(document.applyEdit(std::move(stale)) == SnowCanvasImageEditResult::Failed &&
+                document.checkpoint() == before && document.image() == cropped,
+            "a drawing change rejects pending orientation work");
+    const auto request = document.transformRequest(Transform::RotateClockwise);
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(request, [] { return true; })) ==
+                    SnowCanvasImageEditResult::Failed &&
+                document.checkpoint() == before,
+            "cancellation leaves both layers untouched");
+    transform(document, Transform::RotateClockwise);
+    const auto rotated = document.checkpoint();
+    const auto pixels = rendered(document.exportSource());
+    require(pixels.size() == QSize(20, 32) && pixels.pixelColor(14, 5) == QColor(Qt::red) &&
+                pixels.pixelColor(5, 5) != QColor(Qt::red) && annotationSlots(document).size() == 1,
+            "rotated export keeps the rectangle aligned and individually editable");
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.stripRequest(
+                {ImageStripAxis::Rows, 30, 3}, {1, 1}))) == SnowCanvasImageEditResult::Applied,
+            "an expansion uses the rotated axes");
+    addRectangle();
+    const auto expanded = document.checkpoint();
+    transform(document, Transform::Reset);
+    require(document.image().size() == QSize(35, 20) && annotationSlots(document).size() == 2 &&
+                !document.hasTransform(),
+            "reset retains the expansion and both drawings");
+    require(document.undo() && document.checkpoint() == expanded && document.hasTransform(),
+            "undo reset restores the expanded, rotated drawing");
+    require(document.undo() && document.undo() && document.checkpoint() == rotated,
+            "undo the second rectangle and expansion in order");
+    // Deleting the second rectangle can leave an unused trailing slot in session storage.
+    require(document.undo() && document.checkpoint() == before &&
+                annotationSlots(document).first() == annotations.first() &&
+                document.image() == cropped,
+            "undo rotation restores the original annotation and cropped pixels");
+    require(document.redo() && rendered(document.exportSource()) == pixels,
+            "redo reproduces the rotated annotated export");
+    const auto replaced =
+        ImageEditingDocument::prepareEdit(document.transformRequest(Transform::Reset));
+    require(document.load(original) && !document.hasTransform() &&
+                document.applyEdit(replaced) == SnowCanvasImageEditResult::Failed &&
+                !document.dirty(),
+            "replacement resets orientation and ignores work from the previous document");
+}
+
+void transformExteriorContextOnce() {
+    auto original = source();
+    QImage donor(64, 48, QImage::Format_ARGB32);
+    donor.fill(Qt::white);
+    donor.setPixelColor(1, 2, Qt::red);
+    original.samplingSources.append({donor, QRectF(-16, 0, 64, 48), {}, false});
+    ImageEditingDocument document;
+    require(document.load(original), "open exterior sampling sources");
+    const auto before = document.baseImageSources();
+    transform(document, Transform::RotateClockwise);
+    const auto after = document.baseImageSources();
+    require(before.size() == 5 && after.size() == 5 &&
+                after.first().image.pixelColor(45, 1) == QColor(Qt::red),
+            "the donor pixels rotate with their four exterior regions");
+    const QTransform map(0, 1, -1, 0, 28, 20);
+    for (qsizetype i = 0; i < 4; ++i) {
+        require(after[i].image.cacheKey() == after.first().image.cacheKey() &&
+                    after[i].canvasRect == map.mapRect(before[i].canvasRect) &&
+                    after[i].coverage == map.mapRect(before[i].coverage) &&
+                    !after[i].coverage.intersects(document.bounds()) && !after[i].smartEraseSource,
+                "shared sampling pixels, coverage and donor eligibility remain consistent");
+    }
+    require(document.undo() && document.baseImageSources().first().image == donor,
+            "undo restores the native exterior pixels");
+}
+
+void transformRestrictedMonochromeSource() {
+    for (const auto format : {QImage::Format_Mono, QImage::Format_MonoLSB}) {
+        ImageEditingSource original;
+        original.image = QImage(37, 23, format);
+        original.image.setColorTable({qRgb(25, 58, 70), qRgb(186, 197, 208)});
+        original.image.fill(0);
+        original.image.setPixel(1, 2, 1);
+        original.image.setPixel(14, 9, 1);
+        original.canvasRect = original.image.rect();
+        const auto donor = original.image;
+        restrictImageEditingSource(original, QRectF(4, 5, 20, 10));
+        ImageEditingDocument document;
+        require(document.load(original), "load a restricted monochrome image");
+        transform(document, Transform::RotateClockwise);
+        const auto sources = document.baseImageSources();
+        require(sources.size() == 5, "the crop retains all four exterior sampling regions");
+        const auto& rotated = sources.first().image;
+        require(rotated.size() == donor.size().transposed() && rotated.format() == format &&
+                    rotated.colorTable() == donor.colorTable() && rotated.pixelIndex(20, 1) == 1 &&
+                    document.image() == original.image.transformed(QTransform().rotate(90)),
+                "the visible image and packed sampling pixels rotate together");
+        require(document.undo() && document.image() == original.image &&
+                    document.baseImageSources().first().image == donor && !document.dirty(),
+                "undo restores the restricted image and original monochrome sampling pixels");
+    }
+}
+
 void expansionKeepsMosaicCoverageInExport(bool solid) {
     for (const auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
         ImageEditingSource original;
@@ -463,8 +730,8 @@ void expansionKeepsMosaicCoverageInExport(bool solid) {
         const auto before = rendered(document.exportSource());
         require(qGray(before.pixel(marker)) > 200, "the source pixel is concealed");
         const ImageEditingStrip edit{axis, 50, 20};
-        require(document.applyStrip(ImageEditingDocument::prepareStrip(
-                    document.stripRequest(edit))) == SnowCanvasStripResult::Applied,
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                    document.stripRequest(edit))) == SnowCanvasImageEditResult::Applied,
                 "insert through the mosaic");
         const QPoint moved = marker + (rows ? QPoint(0, 20) : QPoint(20, 0));
         const auto after = rendered(document.exportSource());
@@ -473,6 +740,13 @@ void expansionKeepsMosaicCoverageInExport(bool solid) {
         require(document.undo() && rendered(document.exportSource()) == before && document.redo() &&
                     rendered(document.exportSource()) == after,
                 "undo and redo restore the exact masked exports");
+        transform(document, Transform::RotateClockwise);
+        const QPoint rotatedMarker(after.height() - 1 - moved.y(), moved.x());
+        const auto rotated = rendered(document.exportSource());
+        require(document.image().pixelColor(rotatedMarker) == Qt::black &&
+                    qGray(rotated.pixel(rotatedMarker)) > 200 && document.undo() &&
+                    rendered(document.exportSource()) == after,
+                "rotation and undo keep the marker masked");
     }
 }
 
@@ -528,6 +802,13 @@ void runImageEditingDocumentTests() {
     samplingContextDoesNotRevealOriginalPixelsAfterCrop();
     expandedBoundsExcludeOriginalSamplingDonors();
     cropHistoryPreservesPixelsAndCancellation();
+    transformsRespectPixelAndCanvasCoordinates();
+    largeReplacedImagesReleaseOffTheOwnerThread();
+    orientationsRestoreExactAnnotatedCheckpoints();
+    quarterTurnMasksRemainEditable();
+    transformsShareHistoryWithDrawingsAndStrips();
+    transformExteriorContextOnce();
+    transformRestrictedMonochromeSource();
     stripEditsMoveWholeAnnotations();
     expansionKeepsNativePixelsAndRejectsStaleWork();
     contentCheckpointsFollowReplacementAndSavedRevisions();

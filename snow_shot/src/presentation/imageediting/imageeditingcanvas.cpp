@@ -40,7 +40,8 @@ ImageEditingCanvas::ImageEditingCanvas(ImageEditingDocument& document, QWidget* 
     setMode(Mode::Pan);
     m_zoomReadout->setObjectName(QStringLiteral("imageEditingZoom"));
     m_zoomReadout->layoutIn(rect());
-    connect(&document, &ImageEditingDocument::baseImageChanged, this, [this] { syncImage(); });
+    connect(&document, &ImageEditingDocument::baseImageChanged, this,
+            &ImageEditingCanvas::syncImage);
 }
 ImageEditingCanvas::~ImageEditingCanvas() {
     setCustomRenderer(nullptr);
@@ -50,18 +51,33 @@ void ImageEditingCanvas::setMode(Mode mode) {
     m_panning = false;
     m_mode = mode;
     setInteractionEnabled(mode == Mode::Draw);
-    setCursor(mode == Mode::Pan ? Qt::OpenHandCursor : Qt::CrossCursor);
+    restoreModeCursor();
     update();
 }
-void ImageEditingCanvas::syncImage() {
-    m_stripDrag.reset();
+void ImageEditingCanvas::restoreModeCursor() {
+    // Host gestures take precedence over tool cursors, including during engine refreshes.
+    constexpr auto host = SnowCanvasCursorLayer::Host;
+    if (m_panning)
+        setCursorForLayer(host, Qt::ClosedHandCursor);
+    else if (m_mode == Mode::Draw)
+        clearCursorForLayer(host);
+    else
+        setCursorForLayer(host, m_mode == Mode::Pan ? Qt::OpenHandCursor : Qt::CrossCursor);
+}
+void ImageEditingCanvas::syncImage(const QTransform& transform) {
+    cancelDrag();
     m_zoomReadout->dismiss();
     setContentClip(m_document.bounds());
     setDecorationRenderAreas({m_document.bounds(), m_document.bounds()});
-    if (!m_fitted)
+    if (m_viewMode == ViewMode::Initial ||
+        (m_viewMode == ViewMode::Fit && !transform.isIdentity())) {
         fit();
-    else
+    } else {
+        m_center = transform.map(m_center);
+        if (m_viewMode == ViewMode::ActualSize)
+            m_zoom = actualSizeZoom();
         syncCamera();
+    }
     update();
 }
 void ImageEditingCanvas::fit(bool showZoomReadout) {
@@ -71,13 +87,14 @@ void ImageEditingCanvas::fit(bool showZoomReadout) {
     m_center = bounds.center();
     m_zoom = std::min(std::max(1, width() - 48) / bounds.width(),
                       std::max(1, height() - 48) / bounds.height());
-    m_fitted = true;
+    m_viewMode = ViewMode::Fit;
     syncCamera(showZoomReadout);
 }
 void ImageEditingCanvas::actualSize() {
     if (m_document.bounds().isEmpty())
         return;
     m_zoom = actualSizeZoom();
+    m_viewMode = ViewMode::ActualSize;
     syncCamera(true);
 }
 double ImageEditingCanvas::actualSizeZoom() const {
@@ -117,7 +134,7 @@ bool ImageEditingCanvas::event(QEvent* event) {
     case QEvent::FocusOut:
     case QEvent::UngrabMouse:
     case QEvent::Hide:
-        cancelStripDrag();
+        cancelDrag();
         break;
     case QEvent::LanguageChange:
     case QEvent::FontChange:
@@ -137,7 +154,7 @@ void ImageEditingCanvas::mousePressEvent(QMouseEvent* event) {
         m_stripDrag.reset();
         m_panning = true;
         m_last = event->position();
-        setCursor(Qt::ClosedHandCursor);
+        restoreModeCursor();
         update(previous);
         event->accept();
         return;
@@ -163,6 +180,8 @@ void ImageEditingCanvas::mouseMoveEvent(QMouseEvent* event) {
     const auto previous = stripPreviewDamage();
     m_pointerView = event->position();
     if (m_panning) {
+        if (m_viewMode == ViewMode::Fit)
+            m_viewMode = ViewMode::Manual;
         m_center -= (event->position() - m_last) / m_zoom;
         m_last = event->position();
         syncCamera();
@@ -186,9 +205,7 @@ void ImageEditingCanvas::mouseReleaseEvent(QMouseEvent* event) {
     const auto previous = stripPreviewDamage();
     m_pointerView = event->position();
     if (m_panning) {
-        m_panning = false;
-        setCursor(m_mode == Mode::Pan ? Qt::OpenHandCursor : Qt::CrossCursor);
-        update(QRegion(previous) | stripPreviewDamage());
+        cancelDrag();
         event->accept();
         return;
     }
@@ -235,38 +252,43 @@ void ImageEditingCanvas::wheelEvent(QWheelEvent* event) {
     const auto anchor = canvasToViewTransform().inverted().map(event->position());
     const double steps = event->pixelDelta().isNull() ? event->angleDelta().y() / 120.0
                                                       : event->pixelDelta().y() / 50.0;
+    m_viewMode = ViewMode::Manual;
     m_zoom = std::clamp(m_zoom * std::pow(1.15, steps), 1e-9, 1e6);
     m_center = anchor - (event->position() - QPointF(width() / 2.0, height() / 2.0)) / m_zoom;
     syncCamera(true);
     event->accept();
 }
 void ImageEditingCanvas::keyPressEvent(QKeyEvent* event) {
-    if (snow_shot::shortcuts::commandKey(*event) == Qt::Key_Escape && cancelStripDrag()) {
+    if (snow_shot::shortcuts::commandKey(*event) == Qt::Key_Escape && cancelDrag()) {
         event->accept();
         return;
     }
     SnowCanvasWidget::keyPressEvent(event);
 }
-bool ImageEditingCanvas::cancelStripDrag() {
-    if (!m_stripDrag)
+bool ImageEditingCanvas::cancelDrag() {
+    if (!m_panning && !m_stripDrag)
         return false;
     const auto previous = stripPreviewDamage();
     m_stripDrag.reset();
+    if (m_panning) {
+        m_panning = false;
+        restoreModeCursor();
+    }
     update(QRegion(previous) | stripPreviewDamage());
     return true;
 }
 bool ImageEditingCanvas::undo() {
-    cancelStripDrag();
+    cancelDrag();
     return historyRequested ? historyRequested(false) : m_document.undo();
 }
 bool ImageEditingCanvas::redo() {
-    cancelStripDrag();
+    cancelDrag();
     return historyRequested ? historyRequested(true) : m_document.redo();
 }
 void ImageEditingCanvas::resizeEvent(QResizeEvent* event) {
     SnowCanvasWidget::resizeEvent(event);
     m_zoomReadout->layoutIn(rect());
-    if (!m_fitted)
+    if (m_viewMode == ViewMode::Initial)
         fit();
     else
         syncCamera();

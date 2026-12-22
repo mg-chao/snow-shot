@@ -748,6 +748,23 @@ void cropGuidesFollowPointerAndModeChanges() {
     verifyAtPointer();
 }
 
+void panReleasesTheCursorWhenMouseCaptureEnds() {
+    Fixture fixture;
+    auto& canvas = fixture.canvas;
+    const auto point = fixture.view({120, 80});
+    mouse(canvas, QEvent::MouseButtonPress, point, Qt::MiddleButton, Qt::MiddleButton);
+    canvas.setCursorForLayer(SnowCanvasCursorLayer::CanvasTool, Qt::IBeamCursor);
+    require(canvas.cursor().shape() == Qt::ClosedHandCursor,
+            "tool cursor updates cannot displace the active pan cursor");
+    QEvent ungrab(QEvent::UngrabMouse);
+    QApplication::sendEvent(&canvas, &ungrab);
+    require(canvas.cursor().shape() == Qt::IBeamCursor,
+            "losing mouse capture returns cursor control to the active drawing tool");
+    const auto center = canvas.center();
+    mouse(canvas, QEvent::MouseMove, point + QPointF(30, 16));
+    require(canvas.center() == center, "hovering after a lost mouse grab cannot pan the image");
+}
+
 void cropPreviewsRepaintOnlyTheirDamageAndCancelCleanly() {
     for (const auto mode :
          {ImageEditingCanvas::Mode::CropRows, ImageEditingCanvas::Mode::CropColumns}) {
@@ -909,6 +926,7 @@ void runImageEditingCanvasTests() {
     cropGuidesTrackRoundedImagePixels();
     cropGuidesRemainVisibleAtImageEdges();
     cropGuidesFollowPointerAndModeChanges();
+    panReleasesTheCursorWhenMouseCaptureEnds();
     cropPreviewsRepaintOnlyTheirDamageAndCancelCleanly();
     expansionPreviewFollowsTheDrag();
 }
