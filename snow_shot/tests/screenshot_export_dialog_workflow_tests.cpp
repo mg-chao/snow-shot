@@ -2618,7 +2618,27 @@ void overwriteRequiresConfirmation(QWidget& owner, const QTemporaryDir& temp) {
             "the ready save dialog must offer Save as its default action");
     pressEnter(Qt::Key_Return);
     auto* confirmation = child<AdModal>(content, "saveOverwriteModal");
-    require(confirmation->isOpen(), "normalized destination must trigger overwrite confirmation");
+    require(confirmation->isOpen() && confirmation->preset() == AdModal::Preset::Confirm &&
+                confirmation->mode() == AdModal::Mode::Window &&
+                confirmation->windowModality() == Qt::WindowModal &&
+                confirmation->ownerWindow() == content->window() &&
+                confirmation->text() ==
+                    QStringLiteral("Replace the existing file \"existing.png\"?"),
+            "Save must confirm the normalized destination in a modal owned by the save window");
+    modal->acceptButton()->click();
+    require(content->findChildren<AdModal*>(QStringLiteral("saveOverwriteModal")).size() == 1,
+            "repeated Save must not open a second overwrite confirmation");
+    ExportTestTranslator translator;
+    require(QApplication::installTranslator(&translator), "test translator unavailable");
+    flush();
+    require(confirmation->windowTitle() == QStringLiteral("Translated Replace file") &&
+                confirmation->text() ==
+                    QStringLiteral("Translated Replace the existing file \"existing.png\"?") &&
+                confirmation->acceptText() == QStringLiteral("Translated Replace") &&
+                confirmation->rejectText() == QStringLiteral("Translated Cancel"),
+            "the open overwrite confirmation must retranslate without losing the filename");
+    QApplication::removeTranslator(&translator);
+    flush();
     confirmation->rejectButton()->click();
     flush();
     require(modal->isOpen() && saved.isEmpty() &&
@@ -2628,9 +2648,9 @@ void overwriteRequiresConfirmation(QWidget& owner, const QTemporaryDir& temp) {
             "canceling overwrite must retain the form without persisting format options");
     require(existing.readAll() == QByteArray("existing"), "canceling overwrite modified the file");
     existing.close();
-    filename->setFocus();
-    require(filename->hasFocus(), "the file name field must receive keyboard focus");
+    require(filename->hasFocus(), "canceling overwrite must return focus to the file name field");
     pressEnter(Qt::Key_Enter, Qt::KeypadModifier);
+    flush();
     auto* replace = child<AdModal>(content, "saveOverwriteModal")->acceptButton();
     require(replace->hasFocus(), "overwrite confirmation must focus Replace");
     pressEnter(Qt::Key_Return);
