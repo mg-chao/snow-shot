@@ -1,15 +1,9 @@
-//! Repeated production motion-reference preparation while scrolling within an
-//! existing canvas. Input cloning remains in total latency; additional sample
-//! series expose each nonzero instrumented scope, including reference preparation.
-//! Scopes are inclusive wall times; overlapping scopes must not be summed.
+//! Contained motion from either the previous capture or a canvas window.
+//! The fallback fixture alternates exposure beyond the fast color tolerance.
+//! Input cloning remains in total latency. Instrumented scopes are inclusive.
 //!
-//! `cargo run --release -p snow-stitch-images --no-default-features
-//! --features perf-instrumentation --example memory_reference_benchmark --
-//! stitch-reference-vertical 31`
-//! Also supports stitch-reference-horizontal, stitch-reference-vertical-4k and
-//! stitch-reference-horizontal-4k. The 4K cases exercise a 31.6 MiB comparison
-//! viewport. For historical comparisons, use the fixture revision specified
-//! in `benchmark-support/README.md`.
+//! Run the release build with perf-instrumentation. The four scenarios below
+//! also accept a -4k suffix for a 31.6 MiB viewport.
 
 #[path = "../../../benchmark-support/memory.rs"]
 mod memory;
@@ -18,7 +12,7 @@ use snow_stitch_images::{
     Frame, PixelFormat, ReferenceMode, StitchAxis, StitchBranch, StitchOptions, Stitcher, perf,
 };
 
-fn texture(width: u32, height: u32, position: u32, axis: StitchAxis) -> Frame {
+fn texture(width: u32, height: u32, position: u32, axis: StitchAxis, exposure: u8) -> Frame {
     let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
     for y in 0..height {
         for x in 0..width {
@@ -30,7 +24,7 @@ fn texture(width: u32, height: u32, position: u32, axis: StitchAxis) -> Frame {
                 (cross / 4).wrapping_mul(0xc2b2_ae35) ^ (primary / 4).wrapping_mul(0x27d4_eb2d);
             value ^= value >> 16;
             value = value.wrapping_mul(0x7feb_352d);
-            let gray = (value >> 24) as u8;
+            let gray = ((value >> 24) as u8).saturating_add(exposure);
             pixels.extend_from_slice(&[gray, gray, gray, 255]);
         }
     }
@@ -46,12 +40,23 @@ fn full_checksum(bytes: &[u8]) -> u64 {
 
 fn main() {
     let (scenario, repetitions) = memory::arguments("stitch-reference-vertical");
-    let (width, height, axis) = match scenario.as_str() {
-        "stitch-reference-vertical" => (1024, 512, StitchAxis::Vertical),
-        "stitch-reference-horizontal" => (512, 1024, StitchAxis::Horizontal),
-        "stitch-reference-vertical-4k" => (3840, 2160, StitchAxis::Vertical),
-        "stitch-reference-horizontal-4k" => (2160, 3840, StitchAxis::Horizontal),
+    let name = scenario.strip_suffix("-4k").unwrap_or(&scenario);
+    let (axis, reference) = match name {
+        "stitch-reference-vertical" => (StitchAxis::Vertical, ReferenceMode::Viewport),
+        "stitch-reference-horizontal" => (StitchAxis::Horizontal, ReferenceMode::Viewport),
+        "stitch-fallback-vertical" => (StitchAxis::Vertical, ReferenceMode::CanvasWindow),
+        "stitch-fallback-horizontal" => (StitchAxis::Horizontal, ReferenceMode::CanvasWindow),
         _ => panic!("unknown reference scenario: {scenario}"),
+    };
+    let fallback = reference == ReferenceMode::CanvasWindow;
+    let (cross, extent) = if scenario.ends_with("-4k") {
+        (3840, 2160)
+    } else {
+        (1024, 512)
+    };
+    let (width, height) = match axis {
+        StitchAxis::Vertical => (cross, extent),
+        StitchAxis::Horizontal => (extent, cross),
     };
     const CONTAINED_POSITIONS: [u32; 4] = [32, 64, 48, 80];
     assert!(axis.primary_extent(width, height) > 128);
@@ -62,28 +67,27 @@ fn main() {
         ..StitchOptions::default()
     })
     .unwrap();
-    stitcher.push(texture(width, height, 0, axis)).unwrap();
+    stitcher.push(texture(width, height, 0, axis, 0)).unwrap();
     let boundary = stitcher
-        .push(texture(width, height, 128, axis))
+        .push(texture(width, height, 128, axis, 0))
         .unwrap()
         .unwrap();
     assert_eq!(boundary.branch, StitchBranch::Append);
-    assert!(
-        boundary
-            .accepted_offset
-            .is_some_and(|offset| (offset + 128).abs() <= 2)
-    );
+    assert_eq!(boundary.accepted_offset, Some(-128));
     let completed_dimensions = stitcher.image_dimensions().unwrap();
     let frames: Vec<_> = CONTAINED_POSITIONS
         .into_iter()
-        .map(|position| texture(width, height, position, axis))
+        .enumerate()
+        .map(|(index, position)| {
+            let exposure = if fallback && index % 2 == 0 { 16 } else { 0 };
+            texture(width, height, position, axis, exposure)
+        })
         .collect();
     // Establish contained motion before the measured three warm-up pushes.
-    // All measured positions remain well inside the completed canvas; samples
-    // therefore exercise repeated materialization without canvas growth.
-    for frame in &frames {
+    for (frame, position) in frames.iter().zip(CONTAINED_POSITIONS) {
         let decision = stitcher.push(frame.clone()).unwrap().unwrap();
         assert_eq!(decision.branch, StitchBranch::Contained);
+        assert_eq!(decision.after.viewport_position, i64::from(position));
         assert_eq!(stitcher.image_dimensions(), Some(completed_dimensions));
     }
     let expected_output = stitcher.image().unwrap();
@@ -91,12 +95,9 @@ fn main() {
         .wrapping_add(memory::checksum(expected_output.pixels()));
     let canvas_dimensions = stitcher.image_dimensions().unwrap();
     let viewport_bytes = width as usize * height as usize * 4;
-    // Four input fixtures, two live viewport frames, the live tiled canvas,
-    // and the independent retained validation output. This shared logical count
-    // deliberately excludes implementation scratch: the private comparison
-    // cache (one 31.6 MiB viewport at 4K), estimator internals and spare tiles are
-    // observed by RSS/allocator metrics rather than hidden in a fixed estimate.
-    let logical_bytes = viewport_bytes * (frames.len() + 2) + expected_output.pixels().len() * 2;
+    // Fixtures, previous raw input, canvas and independent validation
+    // output. Scratch storage is measured by the allocator and RSS counters.
+    let logical_bytes = viewport_bytes * (frames.len() + 1) + expected_output.pixels().len() * 2;
     memory::phase(&scenario, "setup", width, height, logical_bytes);
     let mut scopes = Vec::with_capacity(repetitions + 3);
     let mut next = 0;
@@ -109,10 +110,15 @@ fn main() {
         next += 1;
         let recorded = perf::snapshot();
         assert_eq!(decision.branch, StitchBranch::Contained);
-        assert_eq!(decision.reference_mode, ReferenceMode::CanvasWindow);
+        assert_eq!(decision.reference_mode, reference);
+        assert_eq!(
+            decision.after.viewport_position,
+            i64::from(CONTAINED_POSITIONS[(next - 1) % frames.len()])
+        );
+        assert_eq!(recorded.calls[perf::Stage::CanvasComposition as usize], 0);
         assert_eq!(
             recorded.calls[perf::Stage::ReferencePreparation as usize],
-            1
+            u64::from(fallback)
         );
         let diagnostics = decision.motion_diagnostics.as_ref().unwrap();
         let checksum = output_checksum
@@ -140,7 +146,7 @@ fn main() {
             (perf::Stage::CandidateScoring, "candidate-scoring"),
             (perf::Stage::Refinement, "refinement"),
             (perf::Stage::CanvasComposition, "canvas-composition"),
-            (perf::Stage::ReferenceSynthesis, "reference-synthesis"),
+            (perf::Stage::PixelRegistration, "pixel-registration"),
             (perf::Stage::PreviewScaling, "preview-scaling"),
             (perf::Stage::PushTotal, "push-total"),
             (perf::Stage::Initialization, "initialization"),
@@ -167,7 +173,7 @@ fn main() {
             "session",
             width,
             height,
-            viewport_bytes * 2 + canvas_bytes,
+            viewport_bytes + canvas_bytes,
         );
     }
     drop(stitcher);

@@ -14,7 +14,7 @@ fn rgba_visible_equal_scalar(left: &[u8], right: &[u8]) -> bool {
         .all(|(left, right)| left[..3] == right[..3])
 }
 
-fn rgba_visible_equal(left: &[u8], right: &[u8]) -> bool {
+pub(crate) fn rgba_visible_equal(left: &[u8], right: &[u8]) -> bool {
     debug_assert_eq!(left.len(), right.len());
     debug_assert_eq!(left.len() % 4, 0);
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -208,6 +208,7 @@ impl FramePixels {
         }
     }
 
+    #[cfg(test)]
     fn make_owned(&mut self) -> &mut RasterBuffer {
         if let Self::Shared(pixels) = self {
             *self = Self::Owned(RasterBuffer::from(pixels.as_ref()));
@@ -433,17 +434,9 @@ impl Frame {
         self.pixels.into_buffer()
     }
 
-    pub(crate) fn has_shared_pixels(&self) -> bool {
-        matches!(self.pixels, FramePixels::Shared(_))
-    }
-
+    #[cfg(test)]
     pub(crate) fn pixels_mut(&mut self) -> &mut RasterBuffer {
         self.pixels.make_owned()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_height(&mut self, height: u32) {
-        self.height = height;
     }
 
     pub fn row(&self, y: u32) -> Result<&[u8], StitchError> {
@@ -558,41 +551,6 @@ impl Frame {
                 )
             }),
         }
-    }
-
-    pub(crate) fn from_row_ranges(
-        width: u32,
-        pixel_format: PixelFormat,
-        ranges: &[(&Frame, std::ops::Range<u32>)],
-    ) -> Result<Self, StitchError> {
-        let height = ranges.iter().try_fold(0_u32, |total, (_, range)| {
-            total.checked_add(range.end.checked_sub(range.start)?)
-        });
-        let height = height.ok_or(StitchError::Arithmetic {
-            operation: "calculating composed height",
-        })?;
-        let capacity = Self::buffer_len(width, height, pixel_format)?;
-        let mut pixels = RasterBuffer::with_capacity(capacity);
-        for (frame, range) in ranges {
-            if frame.width != width
-                || frame.pixel_format != pixel_format
-                || range.end > frame.height
-            {
-                return Err(StitchError::CheckedCrop {
-                    x: 0,
-                    y: range.start,
-                    width,
-                    height: range.end.saturating_sub(range.start),
-                    image_width: frame.width,
-                    image_height: frame.height,
-                });
-            }
-            let row_len = frame.row_len()?;
-            let start = range.start as usize * row_len;
-            let end = range.end as usize * row_len;
-            pixels.extend_from_slice(&frame.pixels[start..end]);
-        }
-        Self::from_buffer(width, height, pixel_format, pixels)
     }
 
     fn row_len(&self) -> Result<usize, StitchError> {
