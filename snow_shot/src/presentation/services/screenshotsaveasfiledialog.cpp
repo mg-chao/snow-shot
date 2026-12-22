@@ -1,5 +1,6 @@
 #include "snow_shot/presentation/screenshotsaveasfiledialog.h"
 #include "snow_shot/presentation/components/modalwindow.h"
+#include "snow_shot/presentation/components/windowconfirmation.h"
 
 #include "snow_shot/presentation/components/actionpopupmenu.h"
 #include "snow_shot/presentation/components/pathinput.h"
@@ -210,7 +211,7 @@ class SaveContent final : public ImageExportEditor {
         updatePresentation();
     }
     void save() {
-        if (m_phase != Phase::Editing || !m_source.rows.isValid())
+        if (m_phase != Phase::Editing || !m_source.rows.isValid() || m_overwrite)
             return;
         commitDimensionEdit();
         m_state.directory = m_directory->text();
@@ -222,27 +223,21 @@ class SaveContent final : public ImageExportEditor {
         }
         const QString path = m_state.outputPath();
         if (QFileInfo::exists(path)) {
-            auto* confirm = new AdModal(this);
+            auto* confirm =
+                snow_shot::presentation::modal_window::createConfirmation(this, window());
             m_overwrite = confirm;
             confirm->setObjectName(QStringLiteral("saveOverwriteModal"));
-            confirm->setOwnerWindow(window());
-            confirm->setRenderContainer(window());
-            confirm->setWindowTitle(tr("Replace file"));
-            confirm->setText(
-                tr("Replace the existing file \"%1\"?").arg(QFileInfo(path).fileName()));
             confirm->setProperty("filename", QFileInfo(path).fileName());
-            confirm->setAcceptText(tr("Replace"));
-            confirm->setRejectText(tr("Cancel"));
-            confirm->setClosePolicy(AdModal::ClosePolicy::Manual);
-            connect(confirm, &AdModal::closeRequested, confirm,
-                    [this, confirm](AdModal::CloseReason reason) {
-                        if (reason == AdModal::CloseReason::OkAction) {
-                            confirm->accept();
-                            beginSave();
-                        } else
-                            confirm->reject();
-                    });
-            connect(confirm, &AdModal::finished, confirm, &QObject::deleteLater);
+            retranslateSecondary();
+            connect(confirm, &AdModal::finished, this, [this](AdModal::DialogCode code) {
+                m_overwrite.clear();
+                if (code == AdModal::DialogCode::Accepted) {
+                    beginSave();
+                } else if (isVisible()) {
+                    window()->activateWindow();
+                    m_filename->setFocus();
+                }
+            });
             confirm->open();
         } else
             beginSave();
