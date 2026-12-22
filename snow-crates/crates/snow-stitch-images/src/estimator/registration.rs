@@ -117,11 +117,16 @@ impl<'a> View<'a> {
     }
 
     fn native(&self, along: usize, cross: usize) -> Color {
-        let i = along * self.along_stride + cross * self.cross_stride;
+        self.color_at(along * self.along_stride + cross * self.cross_stride)
+    }
+
+    fn color_at(&self, i: usize) -> Color {
         if self.channels == 1 {
             [self.pixels[i]; 3]
         } else {
-            [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2]]
+            *self.pixels[i..]
+                .first_chunk::<3>()
+                .expect("complete color pixel")
         }
     }
 
@@ -356,6 +361,15 @@ struct Residual {
     change: u32,
 }
 
+// At most 16 samples of three signed channel differences per patch.
+// Even a gradient error of 510 per channel fits comfortably in i32.
+struct PatchFit {
+    residual: Residual,
+    gain: i32,
+    cross_gain: i32,
+}
+
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Fit {
     overlap: OverlapResiduals,
     error: f32,
@@ -535,6 +549,66 @@ impl Pair<'_> {
         .expect("an unrestricted fit always measures the full grid")
     }
 
+    #[inline]
+    fn measure_patch<const GRADIENT: bool, const NATIVE: bool>(
+        &self,
+        y: usize,
+        r: usize,
+        columns: std::ops::Range<usize>,
+        bias: [i16; 3],
+        same_raw: bool,
+    ) -> PatchFit {
+        let mut gain = 0;
+        let mut cross_gain = 0;
+        let mut aligned = 0u32;
+        let mut target_change = 0u32;
+        let mut source_change = 0u32;
+        let mut last = None;
+        for x in columns {
+            let x = if NATIVE {
+                verification_column(y, x, self.incoming.width)
+            } else {
+                x
+            };
+            let next = self.incoming.signal::<GRADIENT>(y, x, NATIVE);
+            let source_pixel = self.reference.signal::<GRADIENT>(r, x, NATIVE);
+            let moved = distance::<GRADIENT>(source_pixel, next, bias);
+            let stationary =
+                distance::<GRADIENT>(self.reference.signal::<GRADIENT>(y, x, NATIVE), next, bias);
+            let advantage = stationary as i32 - moved as i32;
+            gain += advantage;
+            if last.is_some_and(|v| v != next) {
+                cross_gain += advantage;
+            }
+            last = Some(next);
+            aligned += moved;
+            target_change += if same_raw {
+                stationary
+            } else {
+                distance::<GRADIENT>(self.raw.signal::<GRADIENT>(y, x, NATIVE), next, bias)
+            };
+            source_change += distance::<GRADIENT>(
+                if same_raw {
+                    source_pixel
+                } else {
+                    self.raw.signal::<GRADIENT>(r, x, NATIVE)
+                },
+                self.incoming.signal::<GRADIENT>(r, x, NATIVE),
+                bias,
+            );
+        }
+        // Limit the influence of the whole patch, including pixels that
+        // keep their old color but contradict a displacement of nearby text.
+        PatchFit {
+            residual: Residual {
+                aligned,
+                change: source_change.min(target_change),
+            },
+            gain,
+            cross_gain,
+        }
+    }
+
     fn fit_grid<const GRADIENT: bool, const NATIVE: bool, const BIASED: bool>(
         &self,
         offset: i32,
@@ -573,13 +647,10 @@ impl Pair<'_> {
         // For a committed capture, the reference and raw signals coincide.
         // Reuse the native reads and the distance to the stationary model.
         let same_raw = NATIVE && std::ptr::eq(self.raw.pixels, self.reference.pixels);
-        // Anchor the sampling grid in the incoming viewport, independently of the shift.
-        for (row, patches) in rows
-            .iter_mut()
-            .enumerate()
-            .take(overlap.end.div_ceil(stride))
-            .skip(overlap.start / stride)
-        {
+        // Anchor the grid in the incoming viewport, independently of the shift.
+        let range = overlap.start / stride..overlap.end.div_ceil(stride);
+        let columns = |lane: usize| lane * count / LANES..(lane + 1) * count / LANES;
+        let measure = |row: usize| {
             let start = row * stride;
             let y = if NATIVE {
                 let span = stride.min(height - start);
@@ -588,66 +659,48 @@ impl Pair<'_> {
                 start
             };
             if !overlap.contains(&y) {
-                continue;
+                return None;
             }
             let r = source(y, offset);
             if GRADIENT && (y == 0 || r == 0) {
-                continue;
+                return None;
             }
+            let patches: [_; LANES] = std::array::from_fn(|lane| {
+                self.measure_patch::<GRADIENT, NATIVE>(y, r, columns(lane), bias, same_raw)
+            });
+            Some((y, patches))
+        };
+        // Proposals already run in parallel. Keep exposure checks lazy so the
+        // residual bound can end the scan early. Collect native rows in grid
+        // order and reduce them identically across thread counts.
+        let measured = if NATIVE && !BIASED && rayon::current_num_threads() > 1 {
+            let results: Vec<_> = range
+                .clone()
+                .into_par_iter()
+                .with_min_len(16)
+                .map(measure)
+                .collect();
+            rayon::iter::Either::Left(results.into_iter())
+        } else {
+            rayon::iter::Either::Right(range.clone().map(measure))
+        };
+        for (row, result) in range.zip(measured) {
+            let Some((y, patches)) = result else {
+                continue;
+            };
             let band = (y - overlap.start) * LANES / overlap.len();
             let mut row_error = 0u64;
             let mut changed = false;
-            for (lane, patch) in patches.iter_mut().enumerate() {
-                let xs = lane * count / LANES..(lane + 1) * count / LANES;
+            for (lane, patch) in patches.into_iter().enumerate() {
                 let tile = y * LANES / height * LANES + lane;
-                let mut aligned = 0u32;
-                let mut target_change = 0u32;
-                let mut source_change = 0u32;
-                let mut last = None;
-                for x in xs.clone() {
-                    let x = if NATIVE {
-                        verification_column(y, x, width)
-                    } else {
-                        x
-                    };
-                    let next = self.incoming.signal::<GRADIENT>(y, x, NATIVE);
-                    let source_pixel = self.reference.signal::<GRADIENT>(r, x, NATIVE);
-                    let moved = distance::<GRADIENT>(source_pixel, next, bias);
-                    let stationary = distance::<GRADIENT>(
-                        self.reference.signal::<GRADIENT>(y, x, NATIVE),
-                        next,
-                        bias,
-                    );
-                    let advantage = i64::from(stationary) - i64::from(moved);
-                    gain[tile] += advantage;
-                    if last.is_some_and(|v| v != next) {
-                        cross_gain[tile] += advantage;
-                    }
-                    last = Some(next);
-                    aligned += moved;
-                    target_change += if same_raw {
-                        stationary
-                    } else {
-                        distance::<GRADIENT>(self.raw.signal::<GRADIENT>(y, x, NATIVE), next, bias)
-                    };
-                    source_change += distance::<GRADIENT>(
-                        if same_raw {
-                            source_pixel
-                        } else {
-                            self.raw.signal::<GRADIENT>(r, x, NATIVE)
-                        },
-                        self.incoming.signal::<GRADIENT>(r, x, NATIVE),
-                        bias,
-                    );
-                }
-                // Aggregate a patch before limiting its influence. Even pixels that
-                // keep their old colour can contradict a displacement of nearby text.
-                let change = source_change.min(target_change);
-                *patch = Residual { aligned, change };
+                gain[tile] += i64::from(patch.gain);
+                cross_gain[tile] += i64::from(patch.cross_gain);
+                let Residual { aligned, change } = patch.residual;
+                rows[row][lane] = patch.residual;
                 row_error += u64::from(aligned);
                 if change != 0 {
                     changed = true;
-                    samples += xs.len();
+                    samples += columns(lane).len();
                     observed_error += u64::from(aligned);
                     let loss = u64::from(aligned.min(change));
                     budget += u64::from(change);
@@ -725,6 +778,45 @@ impl Pair<'_> {
 mod tests {
     use super::*;
     use crate::PixelFormat;
+
+    #[test]
+    fn native_fits_are_independent_of_worker_count() {
+        let pool = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+        };
+        let serial = pool(1);
+        let parallel = pool(4);
+        for format in [PixelFormat::Gray8, PixelFormat::Rgb8, PixelFormat::Rgba8] {
+            let frame = |seed: usize| {
+                let pixels = (0..277 * 259 * format.channels() as usize)
+                    .map(|i| ((i * 73 + (i / 11) * seed) % 256) as u8)
+                    .collect();
+                Frame::new(277, 259, format, pixels).unwrap()
+            };
+            let [reference, raw, incoming] = [3, 17, 89].map(frame);
+            for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+                for previous in [&reference, &raw] {
+                    let pair = Pair {
+                        reference: View::native_only(&reference, axis),
+                        raw: View::native_only(previous, axis),
+                        incoming: View::native_only(&incoming, axis),
+                    };
+                    for offset in [-97, -1, 1, 63] {
+                        let measure = || {
+                            [
+                                pair.fit::<false>(offset, [0; 3], FitGrid::Verification),
+                                pair.fit::<true>(offset, [0; 3], FitGrid::Verification),
+                            ]
+                        };
+                        assert_eq!(serial.install(measure), parallel.install(measure));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn opposite_color_changes_cannot_vote_for_the_same_patch() {
