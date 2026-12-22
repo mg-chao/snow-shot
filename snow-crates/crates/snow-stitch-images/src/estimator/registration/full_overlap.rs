@@ -137,6 +137,35 @@ mod tests {
     use crate::{Frame, PixelFormat, StitchAxis, estimator::registration::FitGrid};
 
     #[test]
+    fn neighboring_shifts_require_a_distributed_native_preference() {
+        let texture = |x: u32, y: u32| {
+            let seed = x.wrapping_mul(0x85eb_ca6b) ^ y.wrapping_mul(0x27d4_eb2d);
+            ((seed ^ (seed >> 15)).wrapping_mul(0xc2b2_ae35) >> 24) as u8
+        };
+        let frame = |shift: &dyn Fn(u32) -> u32| {
+            let pixels = (0..288)
+                .flat_map(|y| (0..256).map(move |x| texture(x, y + shift(y))))
+                .collect();
+            Frame::new(256, 288, PixelFormat::Gray8, pixels).unwrap()
+        };
+        let reference = frame(&|_| 0);
+        for split in [64, 128, 192] {
+            let incoming = frame(&|y| if y < split { 31 } else { 32 });
+            let view = |frame| View::new(frame, StitchAxis::Vertical);
+            let pair = Pair {
+                reference: view(&reference),
+                raw: view(&reference),
+                incoming: view(&incoming),
+            };
+            let mut changes = ChangesByBias::new();
+            let a = pair.full_overlap(-31, [0; 3], &mut changes);
+            let b = pair.full_overlap(-32, [0; 3], &mut changes);
+            assert_eq!(a.neighboring_support(&b, 0..256) >= 0.75, split == 192);
+            assert_eq!(b.neighboring_support(&a, 0..256) >= 0.75, split == 64);
+        }
+    }
+
+    #[test]
     fn native_residuals_match_a_verification_grid_covering_every_pixel() {
         for format in [PixelFormat::Gray8, PixelFormat::Rgb8, PixelFormat::Rgba8] {
             let make = |seed: usize| {
@@ -147,20 +176,22 @@ mod tests {
             };
             let [reference, raw, incoming] = [1, 3, 17].map(make);
             for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
-                let pair = Pair {
-                    reference: View::new(&reference, axis),
-                    raw: View::new(&raw, axis),
-                    incoming: View::new(&incoming, axis),
-                };
-                let mut changes = ChangesByBias::new();
-                for offset in [-19, -1, 0, 8, 17] {
-                    for bias in [[0; 3], [23, -13, 47], [-255, 255, 1]] {
-                        assert_eq!(
-                            pair.full_overlap(offset, bias, &mut changes),
-                            pair.fit::<false>(offset, bias, FitGrid::Verification)
-                                .overlap,
-                            "{format:?}, {axis:?}, {offset}, {bias:?}"
-                        );
+                for previous in [&raw, &reference] {
+                    let pair = Pair {
+                        reference: View::new(&reference, axis),
+                        raw: View::new(previous, axis),
+                        incoming: View::new(&incoming, axis),
+                    };
+                    let mut changes = ChangesByBias::new();
+                    for offset in [-19, -1, 0, 8, 17] {
+                        for bias in [[0; 3], [23, -13, 47], [-255, 255, 1]] {
+                            assert_eq!(
+                                pair.full_overlap(offset, bias, &mut changes),
+                                pair.fit::<false>(offset, bias, FitGrid::Verification)
+                                    .overlap,
+                                "{format:?}, {axis:?}, {offset}, {bias:?}"
+                            );
+                        }
                     }
                 }
             }

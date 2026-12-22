@@ -38,6 +38,7 @@ impl VerifiedOverlap {
 pub(super) struct VerifiedMatch {
     pub(super) overlap: VerifiedOverlap,
     confidence: f32,
+    cross_supported: bool,
 }
 
 impl VerifiedMatch {
@@ -51,6 +52,7 @@ impl VerifiedMatch {
                 residual_gain,
             },
             confidence: confidence.min(residual_gain),
+            cross_supported: fit.cross_supported,
         }
     }
 
@@ -120,6 +122,15 @@ impl<'a> View<'a> {
             [self.pixels[i]; 3]
         } else {
             [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2]]
+        }
+    }
+
+    fn rows(&self, rows: std::ops::Range<usize>) -> Self {
+        Self {
+            pixels: &self.pixels[rows.start * self.along_stride..],
+            height: rows.len(),
+            samples: Vec::new(),
+            ..*self
         }
     }
 
@@ -351,6 +362,8 @@ struct Fit {
     blocks: u32,
     supported_bands: usize,
     dominant: bool,
+    cross_supported: bool,
+    scrolling_pane: bool,
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
@@ -385,19 +398,57 @@ impl OverlapResiduals {
         }
     }
 
-    fn preference(&self, other: &Self) -> f32 {
+    fn advantages(&self, other: &Self, rows: std::ops::Range<usize>) -> (u64, u64) {
         let mut better = 0u64;
         let mut worse = 0u64;
-        for (a, b) in self.rows.iter().flatten().zip(other.rows.iter().flatten()) {
+        for (a, b) in self.rows[rows.clone()]
+            .iter()
+            .flatten()
+            .zip(other.rows[rows].iter().flatten())
+        {
             // Both alignments must be observable at these incoming coordinates.
             let change = a.change.min(b.change);
             better += u64::from(b.aligned.saturating_sub(a.aligned).min(change));
             worse += u64::from(a.aligned.saturating_sub(b.aligned).min(change));
         }
+        (better, worse)
+    }
+
+    fn preference(&self, other: &Self) -> f32 {
+        let (better, worse) = self.advantages(other, 0..self.rows.len());
         if better == worse {
             return 0.0;
         }
         (better as f32 - worse as f32) / better.max(worse) as f32
+    }
+
+    // Rasterization can round the same translation differently in different
+    // regions. Only resolve a one-pixel tie if the native pixels still prefer
+    // the proposed shift after removing its single most favorable band.
+    fn neighboring_support(&self, other: &Self, shared: std::ops::Range<usize>) -> f32 {
+        let boundary = |i| shared.start + shared.len() * i / LANES;
+        let bands: [_; LANES] =
+            std::array::from_fn(|i| self.advantages(other, boundary(i)..boundary(i + 1)));
+        let mut advantage = 0_i64;
+        let mut strongest = 0_i64;
+        let mut total = 0;
+        for (better, worse) in bands {
+            let net = better as i64 - worse as i64;
+            advantage += net;
+            strongest = strongest.max(net);
+            total += better.max(worse);
+        }
+        if advantage <= strongest {
+            return 0.0;
+        }
+        let minimum = total.div_ceil(4 * LANES as u64);
+        let votes = bands
+            .into_iter()
+            .filter(|&(better, worse)| {
+                better >= minimum && better as f32 * (1.0 - MIN_RESIDUAL_GAIN) >= worse as f32
+            })
+            .count();
+        votes as f32 / LANES as f32
     }
 
     fn separate_preference(&self, other: &Self) -> f32 {
@@ -431,18 +482,31 @@ impl OverlapResiduals {
 #[derive(Default)]
 struct VerificationGrid {
     fits: std::collections::BTreeMap<(i32, [i16; 3]), Fit>,
+    allow_pane: bool,
+    rivals: Vec<i32>,
 }
 
 impl VerificationGrid {
     fn verify(&mut self, pair: &Pair, offset: i32, bias: [i16; 3], threshold: f32) -> Option<&Fit> {
-        let fit = self
-            .fits
-            .entry((offset, bias))
-            .or_insert_with(|| pair.fit::<false>(offset, bias, FitGrid::Verification));
+        use std::collections::btree_map::Entry;
+        let fit = match self.fits.entry((offset, bias)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                // Never cache a partial measurement. A later search may
+                // require the same shift at a lower confidence threshold.
+                let fit = if bias == [0; 3] {
+                    pair.fit::<false>(offset, bias, FitGrid::Verification)
+                } else {
+                    pair.fit_grid::<false, true, true>(offset, bias, threshold)?
+                };
+                entry.insert(fit)
+            }
+        };
         if fit.blocks < MIN_INLIER_TILES
             || fit.supported_bands < MIN_SUPPORTED_BANDS
             || 1.0 - fit.overlap.loss < threshold
             || !(fit.dominant
+                || (self.allow_pane && fit.scrolling_pane)
                 || pair
                     .fit::<true>(offset, [0; 3], FitGrid::Verification)
                     .dominant)
@@ -457,18 +521,26 @@ impl Pair<'_> {
     fn fit<const GRADIENT: bool>(&self, offset: i32, bias: [i16; 3], grid: FitGrid) -> Fit {
         let apply_exposure = !GRADIENT && bias != [0; 3];
         match (grid, apply_exposure) {
-            (FitGrid::Proposal, false) => self.fit_grid::<GRADIENT, false, false>(offset, bias),
-            (FitGrid::Proposal, true) => self.fit_grid::<GRADIENT, false, true>(offset, bias),
-            (FitGrid::Verification, false) => self.fit_grid::<GRADIENT, true, false>(offset, bias),
-            (FitGrid::Verification, true) => self.fit_grid::<GRADIENT, true, true>(offset, bias),
+            (FitGrid::Proposal, false) => {
+                self.fit_grid::<GRADIENT, false, false>(offset, bias, 0.0)
+            }
+            (FitGrid::Proposal, true) => self.fit_grid::<GRADIENT, false, true>(offset, bias, 0.0),
+            (FitGrid::Verification, false) => {
+                self.fit_grid::<GRADIENT, true, false>(offset, bias, 0.0)
+            }
+            (FitGrid::Verification, true) => {
+                self.fit_grid::<GRADIENT, true, true>(offset, bias, 0.0)
+            }
         }
+        .expect("an unrestricted fit always measures the full grid")
     }
 
     fn fit_grid<const GRADIENT: bool, const NATIVE: bool, const BIASED: bool>(
         &self,
         offset: i32,
         bias: [i16; 3],
-    ) -> Fit {
+        threshold: f32,
+    ) -> Option<Fit> {
         let height = self.incoming.height;
         let width = self.incoming.width;
         let (count, stride) = if NATIVE {
@@ -483,6 +555,9 @@ impl Pair<'_> {
         let mut rows = vec![[Residual::default(); LANES]; height.div_ceil(stride)];
         let mut stripe_residual = [0_u64; LANES];
         let mut band_gain = [0_u64; LANES];
+        let mut residual = 0u64;
+        let mut budget = 0u64;
+        let mut exact_rows = [0usize; LANES];
         let mut absolute = 0u64;
         let mut worst_row = 0u64;
         let mut observed_error = 0u64;
@@ -495,6 +570,9 @@ impl Pair<'_> {
         let mut cross_gain = [0_i64; LANES * LANES];
         let mut occupied = 0u64;
         let overlap = overlap(height, offset);
+        // For a committed capture, the reference and raw signals coincide.
+        // Reuse the native reads and the distance to the stationary model.
+        let same_raw = NATIVE && std::ptr::eq(self.raw.pixels, self.reference.pixels);
         // Anchor the sampling grid in the incoming viewport, independently of the shift.
         for (row, patches) in rows
             .iter_mut()
@@ -518,6 +596,7 @@ impl Pair<'_> {
             }
             let band = (y - overlap.start) * LANES / overlap.len();
             let mut row_error = 0u64;
+            let mut changed = false;
             for (lane, patch) in patches.iter_mut().enumerate() {
                 let xs = lane * count / LANES..(lane + 1) * count / LANES;
                 let tile = y * LANES / height * LANES + lane;
@@ -532,11 +611,8 @@ impl Pair<'_> {
                         x
                     };
                     let next = self.incoming.signal::<GRADIENT>(y, x, NATIVE);
-                    let moved = distance::<GRADIENT>(
-                        self.reference.signal::<GRADIENT>(r, x, NATIVE),
-                        next,
-                        bias,
-                    );
+                    let source_pixel = self.reference.signal::<GRADIENT>(r, x, NATIVE);
+                    let moved = distance::<GRADIENT>(source_pixel, next, bias);
                     let stationary = distance::<GRADIENT>(
                         self.reference.signal::<GRADIENT>(y, x, NATIVE),
                         next,
@@ -549,10 +625,17 @@ impl Pair<'_> {
                     }
                     last = Some(next);
                     aligned += moved;
-                    target_change +=
-                        distance::<GRADIENT>(self.raw.signal::<GRADIENT>(y, x, NATIVE), next, bias);
+                    target_change += if same_raw {
+                        stationary
+                    } else {
+                        distance::<GRADIENT>(self.raw.signal::<GRADIENT>(y, x, NATIVE), next, bias)
+                    };
                     source_change += distance::<GRADIENT>(
-                        self.raw.signal::<GRADIENT>(r, x, NATIVE),
+                        if same_raw {
+                            source_pixel
+                        } else {
+                            self.raw.signal::<GRADIENT>(r, x, NATIVE)
+                        },
                         self.incoming.signal::<GRADIENT>(r, x, NATIVE),
                         bias,
                     );
@@ -563,9 +646,12 @@ impl Pair<'_> {
                 *patch = Residual { aligned, change };
                 row_error += u64::from(aligned);
                 if change != 0 {
+                    changed = true;
                     samples += xs.len();
                     observed_error += u64::from(aligned);
                     let loss = u64::from(aligned.min(change));
+                    budget += u64::from(change);
+                    residual += loss;
                     stripe_residual[band] += loss;
                     band_gain[band] += u64::from(change) - loss;
                     if aligned < change {
@@ -574,29 +660,64 @@ impl Pair<'_> {
                 }
             }
             absolute += row_error;
+            if NATIVE && changed && row_error == 0 {
+                exact_rows[band] += 1;
+            }
             worst_row = worst_row.max(row_error);
+            // Bound the best possible gain of an exposure rival. Even
+            // perfect remaining samples add at most 3 * 255 each to the
+            // change budget and cannot remove residual already observed.
+            if NATIVE && BIASED && threshold > 0.0 {
+                let remaining = overlap.end.div_ceil(stride) - row - 1;
+                let maximum = budget + (remaining * count) as u64 * 765;
+                if 1.0 - residual as f32 / (maximum.max(1) as f32) < threshold {
+                    return None;
+                }
+            }
         }
-        let residual: u64 = stripe_residual.iter().sum();
-        let explained: u64 = band_gain.iter().sum();
-        let budget = residual + explained;
-        // A few stray pixels should not count as another band of scroll evidence.
+        let explained = budget - residual;
+        // Dense pictures must not drown out thin strokes in other bands.
+        // Count a changed row only once, and only if every native sample
+        // across its full width aligned, including the unchanged patches.
         let minimum_band_gain = explained.div_ceil(4 * LANES as u64).max(1);
         let supported_bands = band_gain
             .iter()
-            .filter(|&&gain| gain >= minimum_band_gain)
+            .zip(exact_rows)
+            .filter(|&(&gain, rows)| gain >= minimum_band_gain || rows >= MIN_SUPPORTED_BANDS)
             .count();
-        Fit {
+        let cross_support = cross_gain.iter().map(|v| v.signum()).sum::<i64>();
+        let dominant = gain.iter().map(|v| v.signum()).sum::<i64>() > 0 && cross_support >= 0;
+        // A fixed, textured sidebar can outvote a full-height scrolling pane.
+        // Require neighboring lanes with changes, motion and cross-axis detail
+        // all supporting the shift over three quarters of the viewport.
+        let scrolling_pane = NATIVE && !dominant && {
+            let mut lanes = 0_u32;
+            for lane in 0..LANES {
+                let supporting = (lane..LANES * LANES)
+                    .step_by(LANES)
+                    .filter(|&tile| {
+                        occupied & (1 << tile) != 0 && gain[tile] > 0 && cross_gain[tile] > 0
+                    })
+                    .count();
+                if supporting * 4 >= 3 * LANES {
+                    lanes |= 1 << lane;
+                }
+            }
+            lanes & (lanes >> 1) != 0
+        };
+        Some(Fit {
             overlap: OverlapResiduals::new(rows, stripe_residual, budget, absolute, worst_row),
             error: if samples == 0 {
                 1.0
             } else {
                 observed_error as f32 / (765.0 * samples as f32)
             },
-            dominant: gain.iter().map(|v| v.signum()).sum::<i64>() > 0
-                && cross_gain.iter().map(|v| v.signum()).sum::<i64>() >= 0,
+            dominant,
+            cross_supported: cross_support > 0 || scrolling_pane,
+            scrolling_pane,
             blocks: occupied.count_ones(),
             supported_bands,
-        }
+        })
     }
 }
 

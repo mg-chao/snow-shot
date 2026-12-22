@@ -13,7 +13,7 @@ use snow_stitch_images::{
 };
 
 const DEFAULT_SAMPLES: usize = 1;
-const REPORT_SCHEMA_VERSION: u32 = 3;
+const REPORT_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug)]
 struct Config {
@@ -425,7 +425,7 @@ fn run_end_to_end_samples(paths: &[PathBuf], sample_count: usize) -> Result<EndT
 
 fn write_csv(path: &Path, frames: &[FrameDiagnostic]) -> Result<()> {
     let mut output = String::from(
-        "input_index,file_name,compressed_bytes,width,height,pixel_format,decoded_bytes,decode_us,stitch_us,total_us,branch,motion_stage,confidence,accepted_offset,growth,canvas_height,reference_mode,reference_keypoints,incoming_keypoints,mutual_matches,scored_feature_candidates,overlap_blocks,fast_exact,fast_edges,fast_color,fast_interleaved_edges,fast_interleaved_color\n",
+        "input_index,file_name,compressed_bytes,width,height,pixel_format,decoded_bytes,decode_us,stitch_us,total_us,branch,motion_stage,confidence,accepted_offset,growth,canvas_height,reference_mode,reference_keypoints,incoming_keypoints,mutual_matches,scored_feature_candidates,overlap_blocks,fast_viewport,fast_reversed,fast_exact,fast_edges,fast_color,fast_interleaved_edges,fast_interleaved_color\n",
     );
     for frame in frames {
         let decision = frame.decision.as_ref();
@@ -461,7 +461,7 @@ fn write_csv(path: &Path, frames: &[FrameDiagnostic]) -> Result<()> {
         };
         let fast = diagnostics.map(|d| d.fast).unwrap_or_default();
         output.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{:?},{:?},{:?},{:?}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{:?},{:?},{:?},{:?}\n",
             frame.input_index,
             frame.file_name,
             frame.compressed_bytes,
@@ -484,6 +484,8 @@ fn write_csv(path: &Path, frames: &[FrameDiagnostic]) -> Result<()> {
             mutual_matches,
             feature_count,
             blocks,
+            fast.viewport,
+            fast.reversed,
             fast.exact,
             fast.edges,
             fast.color,
@@ -596,11 +598,11 @@ mod tests {
         let mut lines = csv.lines();
         let header = lines.next().unwrap();
         assert!(header.ends_with(
-            "fast_exact,fast_edges,fast_color,fast_interleaved_edges,fast_interleaved_color"
+            "fast_viewport,fast_reversed,fast_exact,fast_edges,fast_color,fast_interleaved_edges,fast_interleaved_color"
         ));
         let row = lines.nth(1).unwrap();
         assert_eq!(row.split(',').count(), header.split(',').count());
-        assert!(row.ends_with("TooFewBands,TooFewBands,Skipped,TooFewBands,Skipped"));
+        assert!(row.ends_with("false,false,TooFewBands,TooFewBands,Skipped,TooFewBands,Skipped"));
         Ok(())
     }
 

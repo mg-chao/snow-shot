@@ -151,6 +151,10 @@ pub enum FastCheck {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "full-image-io"), derive(Serialize, Deserialize))]
 pub struct FastMatchDiagnostics {
+    /// The winning match used the raw capture at the committed position.
+    pub viewport: bool,
+    /// Proposed from the opposite view and verified in the requested direction.
+    pub reversed: bool,
     pub exact: FastCheck,
     pub edges: FastCheck,
     pub color: FastCheck,

@@ -6,7 +6,7 @@ use crate::{
     Frame, MotionEstimate, MotionOutcome, ReferenceMode, StitchAxis, StitchBranch, StitchDecision,
     StitchError, StitchOptions, StitchProgressState, TiledCanvas, VerticalMotionEstimator,
     ViewportState, band_height,
-    estimator::{EstimationCache, validate_estimator_options},
+    estimator::{EstimationCache, match_viewport, validate_estimator_options},
 };
 
 #[cfg(any(test, feature = "full-image-io"))]
@@ -190,6 +190,7 @@ struct StitchAccumulator {
     canvas: TiledCanvas,
     previous_raw: Frame,
     previous_raw_index: usize,
+    previous_at_position: bool,
     synthetic_reference: Frame,
     reference_mode: ReferenceMode,
     loaded_canvas_window: Option<i64>,
@@ -230,6 +231,7 @@ impl StitchAccumulator {
             canvas: TiledCanvas::new_from_frame(&first, options.axis)?,
             previous_raw: first.clone(),
             previous_raw_index: 0,
+            previous_at_position: true,
             synthetic_reference: first,
             reference_mode: ReferenceMode::Synthetic,
             loaded_canvas_window: None,
@@ -264,6 +266,7 @@ impl StitchAccumulator {
     }
 
     fn prepare_comparison_reference(&mut self) -> Result<(), StitchError> {
+        let _perf = crate::perf::Scope::new(crate::perf::Stage::ReferencePreparation);
         match self.reference_mode {
             ReferenceMode::Synthetic => Ok(()),
             ReferenceMode::CanvasWindow => {
@@ -328,15 +331,25 @@ impl StitchAccumulator {
                 .ok_or(StitchError::Arithmetic {
                     operation: "incrementing processed-frame count",
                 })?;
-        let reference_perf = crate::perf::Scope::new(crate::perf::Stage::ReferencePreparation);
-        self.prepare_comparison_reference()?;
-        reference_perf.finish();
-        let estimate = estimator(
-            &self.synthetic_reference,
-            &self.previous_raw,
-            &incoming,
-            &mut self.estimation_cache,
-        )?;
+        // A rejected input advances the raw stream but not the canvas. In that
+        // case only the committed reference can give a usable displacement.
+        let viewport = if self.previous_at_position {
+            match_viewport(&self.previous_raw, &incoming, self.options)
+        } else {
+            None
+        };
+        let direct = viewport.is_some();
+        let estimate = if let Some(estimate) = viewport {
+            estimate
+        } else {
+            self.prepare_comparison_reference()?;
+            estimator(
+                &self.synthetic_reference,
+                &self.previous_raw,
+                &incoming,
+                &mut self.estimation_cache,
+            )?
+        };
 
         let maximum_shift = self.viewport_extent as f32 * self.options.estimator.max_motion_ratio;
         let accepted_offset = match estimate.outcome {
@@ -351,6 +364,7 @@ impl StitchAccumulator {
         };
         let Some(offset) = accepted_offset else {
             self.processed_count = processed_count;
+            self.previous_at_position = false;
             self.previous_raw = incoming;
             self.previous_raw_index = index;
             let after = self.snapshot()?;
@@ -379,6 +393,11 @@ impl StitchAccumulator {
             StitchAxis::Horizontal => (extent, self.canvas.height()),
         };
         check_output_pixels(width, height, self.max_output_pixels)?;
+        // Contained motion does not need to read the canvas at all. When
+        // leaving the covered area, synthesize from the last committed window.
+        if direct && transition.growth != 0 {
+            self.prepare_comparison_reference()?;
+        }
         self.processed_count = processed_count;
         self.accepted_count =
             self.accepted_count
@@ -386,7 +405,12 @@ impl StitchAccumulator {
                 .ok_or(StitchError::Arithmetic {
                     operation: "incrementing accepted-motion count",
                 })?;
-        self.estimation_cache.invalidate_reference();
+        if direct {
+            self.estimation_cache = EstimationCache::default();
+        } else {
+            self.estimation_cache.invalidate_reference();
+        }
+        self.previous_at_position = true;
         self.previous_raw = incoming;
         self.previous_raw_index = index;
         // Every accepted movement changes the loaded position or composes a

@@ -11,12 +11,12 @@ use super::{
 };
 use crate::FastCheck;
 
-const BANDS: usize = 12;
+pub(super) const BANDS: usize = 12;
 const COLUMNS: usize = 16;
 const MAX_ROWS: usize = 40;
 // Both the fraction of agreeing patches and the independent verification must
 // clear this floor, even when the full search permits weaker matches.
-const MIN_AGREEMENT: f32 = 0.75;
+pub(super) const MIN_AGREEMENT: f32 = 0.75;
 
 #[derive(PartialEq, Eq)]
 struct Patch {
@@ -374,6 +374,16 @@ fn consensus(
         return Err(FastCheck::TooFewBands);
     }
     if (winner.patches as f32) < votes.total as f32 * MIN_AGREEMENT {
+        // A different sampling direction can resolve a split vote, but it
+        // must account for plausible rivals from the original view too.
+        for (&shift, support) in &votes.offsets {
+            if support.possible_bands.count_ones() > 1 {
+                if verification.rivals.len() >= MAX_CANDIDATES {
+                    return Err(FastCheck::BudgetExceeded);
+                }
+                verification.rivals.push(shift);
+            }
+        }
         return Err(FastCheck::ConflictingVotes);
     }
     let fit = verification

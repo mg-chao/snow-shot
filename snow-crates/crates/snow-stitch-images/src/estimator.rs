@@ -747,6 +747,34 @@ impl EstimationCache {
     }
 }
 
+/// Use consecutive captures only when the preceding raw pixels are known to
+/// represent the committed position. A composite can mix fixed controls and
+/// different background colors from several older viewports.
+pub(crate) fn match_viewport(
+    previous: &Frame,
+    incoming: &Frame,
+    options: crate::StitchOptions,
+) -> Option<MotionEstimate> {
+    let extent = options
+        .axis
+        .primary_extent(previous.width(), previous.height());
+    let limit = (extent as f32 * options.estimator.max_motion_ratio) as i32;
+    if limit == 0 || previous.visible_interior_pixels_equal(incoming) {
+        return None;
+    }
+    let mut search = RegistrationSearch::new(
+        previous,
+        previous,
+        incoming,
+        options.axis,
+        limit,
+        options.estimator.min_confidence,
+    );
+    let mut diagnostics = MotionDiagnostics::at(MotionStage::FastMatch);
+    let matched = search.viewport_match(&mut diagnostics.fast)?;
+    Some(matched.estimate(diagnostics))
+}
+
 pub struct VerticalMotionEstimator {
     geometry: Geometry,
     axis: StitchAxis,

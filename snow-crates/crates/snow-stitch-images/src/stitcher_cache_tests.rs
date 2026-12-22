@@ -247,6 +247,7 @@ fn an_exact_tie_advances_only_the_raw_input_and_recovery_uses_the_committed_refe
             assert_eq!(recovered.previous_raw_index, 1);
             assert_eq!(recovered.accepted_offset, Some(-148));
             assert_eq!(recovered.growth, 148);
+            assert!(!recovered.motion_diagnostics.unwrap().fast.viewport);
             let reverse = stitcher.push(frame(52)).unwrap().unwrap();
             assert_eq!(reverse.accepted_offset, Some(96));
             assert_eq!(reverse.growth, 0);

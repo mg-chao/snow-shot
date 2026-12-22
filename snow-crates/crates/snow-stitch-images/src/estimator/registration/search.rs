@@ -116,6 +116,10 @@ impl<'a> RegistrationSearch<'a> {
             raw: View::native_only(previous, axis),
             incoming: View::native_only(incoming, axis),
         };
+        Self::from_pair(pair, maximum_shift, min_confidence)
+    }
+
+    fn from_pair(pair: Pair<'a>, maximum_shift: i32, min_confidence: f32) -> Self {
         let limit = maximum_shift.min(pair.incoming.height.saturating_sub(1) as i32);
         Self {
             pair,
@@ -131,6 +135,122 @@ impl<'a> RegistrationSearch<'a> {
 
     pub(in crate::estimator) fn ambiguity(&self) -> Option<[i32; 2]> {
         ambiguity::check(&self.pair.reference, &self.pair.incoming, self.limit)
+    }
+
+    // Only remove identical outer rows. A sparse label may be the only thing
+    // distinguishing two periods, so sampling a few columns is insufficient.
+    fn moving_span(&self) -> std::ops::Range<usize> {
+        let a = &self.pair.reference;
+        let b = &self.pair.incoming;
+        let full = 0..a.height;
+        let mut rows = full.clone();
+        let Some(first) = rows.find(|&y| !a.same_row(y, b, y)) else {
+            return full;
+        };
+        let last = rows.rfind(|&y| !a.same_row(y, b, y)).unwrap_or(first);
+        // Keep the original sampling grid if the margins cost less than a
+        // band of evidence. Also avoid promoting a localized animation.
+        let extent = last + 1 - first;
+        if a.height - extent < a.height.div_ceil(fast::BANDS) || extent < a.height.div_ceil(2) {
+            return full;
+        }
+        first..last + 1
+    }
+
+    pub(in crate::estimator) fn viewport_match(
+        &mut self,
+        checks: &mut FastMatchDiagnostics,
+    ) -> Option<VerifiedMatch> {
+        if self.ambiguity().is_some() {
+            return None;
+        }
+        let span = self.moving_span();
+        let trimmed = span.len() != self.pair.incoming.height;
+        if trimmed {
+            for v in [
+                &mut self.pair.reference,
+                &mut self.pair.raw,
+                &mut self.pair.incoming,
+            ] {
+                *v = v.rows(span.clone());
+            }
+            self.limit = self.limit.min((span.len() - 1) as i32);
+            if self.ambiguity().is_some() {
+                return None;
+            }
+        }
+        // A narrow pane must span the original viewport. Cropping first
+        // could make a small animated panel look like a scrolling page.
+        self.verification.allow_pane = !trimmed;
+        let verified = self.match_either_direction(checks)?;
+        if trimmed && !verified.cross_supported {
+            return None;
+        }
+        checks.viewport = true;
+        Some(verified)
+    }
+
+    fn match_either_direction(
+        &mut self,
+        checks: &mut FastMatchDiagnostics,
+    ) -> Option<VerifiedMatch> {
+        if let Some(verified) = self.fast_match(checks) {
+            return Some(verified);
+        }
+        // Reversing the pair changes which patches are sampled. A candidate
+        // found from the other end must also pass forward verification.
+        if checks.exact == FastCheck::Skipped
+            || [
+                checks.exact,
+                checks.edges,
+                checks.color,
+                checks.interleaved_edges,
+                checks.interleaved_color,
+            ]
+            .iter()
+            .any(|check| {
+                matches!(
+                    check,
+                    FastCheck::Ambiguous
+                        | FastCheck::BudgetExceeded
+                        | FastCheck::VerificationFailed
+                )
+            })
+        {
+            return None;
+        }
+        let rows = 0..self.pair.incoming.height;
+        let mut reverse = Self::from_pair(
+            Pair {
+                reference: self.pair.incoming.rows(rows.clone()),
+                raw: self.pair.incoming.rows(rows.clone()),
+                incoming: self.pair.reference.rows(rows),
+            },
+            self.limit,
+            self.threshold,
+        );
+        reverse.verification.allow_pane = self.verification.allow_pane;
+        let mut backward = FastMatchDiagnostics::default();
+        let candidate = reverse.fast_match(&mut backward)?;
+        let offset = -candidate.overlap.offset;
+        let threshold = self.threshold.max(fast::MIN_AGREEMENT);
+        let rivals = std::mem::take(&mut self.verification.rivals);
+        let fit = self
+            .verification
+            .verify(&self.pair, offset, [0; 3], threshold)?;
+        let mut confidence = candidate.confidence;
+        for rival in rivals.into_iter().filter(|&other| other != offset) {
+            let other = self.pair.fit::<false>(rival, [0; 3], FitGrid::Verification);
+            confidence = confidence.min(fit.overlap.preference(&other.overlap));
+            if confidence < threshold {
+                return None;
+            }
+        }
+        let verified = VerifiedMatch::new(offset, fit, confidence);
+        let matched = self.confirm(verified).ok()?;
+        *checks = backward;
+        checks.reversed = true;
+        Some(matched)
     }
 
     fn prepare_proposals(&mut self) {
@@ -315,7 +435,25 @@ impl<'a> RegistrationSearch<'a> {
             }) {
                 ambiguous.push(fit.offset);
             } else if eligible(fit) {
-                let separation = best.compare(fit, pair, &mut self.changes, threshold);
+                let mut separation = best.compare(fit, pair, &mut self.changes, threshold);
+                // Only corroborate the elected displacement. Exact aliases,
+                // different periods and exposure changes remain ambiguous.
+                if separation.abs() < threshold
+                    && delta == 1
+                    && best.bias == [0; 3]
+                    && fit.bias == [0; 3]
+                    && best.offset.signum() == fit.offset.signum()
+                {
+                    let a = super::overlap(pair.incoming.height, best.offset);
+                    let b = super::overlap(pair.incoming.height, fit.offset);
+                    let shared = a.start.max(b.start)..a.end.min(b.end);
+                    let support = best
+                        .full(pair, &mut self.changes)
+                        .neighboring_support(fit.full(pair, &mut self.changes), shared);
+                    if support >= fast::MIN_AGREEMENT {
+                        separation = support;
+                    }
+                }
                 confidence = confidence.min(separation);
                 if separation < threshold {
                     ambiguous.push(fit.offset);
@@ -340,6 +478,22 @@ impl<'a> RegistrationSearch<'a> {
 mod tests {
     use super::*;
     use crate::PixelFormat;
+
+    #[test]
+    fn only_substantial_fixed_controls_change_the_sampling_grid() {
+        let frame = |active: std::ops::Range<usize>| {
+            let pixels = (0..192 * 128)
+                .map(|i| u8::from(active.contains(&(i / 128)) && i % 128 == 127))
+                .collect();
+            Frame::new(128, 192, PixelFormat::Gray8, pixels).unwrap()
+        };
+        let a = frame(0..0);
+        for (active, span) in [(4..188, 0..192), (32..160, 32..160), (80..112, 0..192)] {
+            let b = frame(active);
+            let search = RegistrationSearch::new(&a, &a, &b, StitchAxis::Vertical, 96, 0.65);
+            assert_eq!(search.moving_span(), span);
+        }
+    }
 
     #[test]
     fn fast_and_full_search_share_data_but_apply_their_own_thresholds() {
@@ -380,6 +534,41 @@ mod tests {
         assert_eq!(search.pixel_offsets.as_ref().unwrap().as_ptr(), allocated);
         assert_eq!(search.verification.fits.len(), 2);
         assert_eq!(search.verification.fits[&(-24, [9; 3])].error, 0.0);
+    }
+
+    #[test]
+    fn a_pruned_exposure_rival_can_still_pass_at_its_exact_gain() {
+        let make = |start: u32, bias: u8| {
+            let pixels = (0..256 * 160)
+                .map(|i| {
+                    let seed = (i + start * 160).wrapping_mul(0x9e37_79b9);
+                    ((seed >> 24) as u8).saturating_add(bias)
+                })
+                .collect();
+            Frame::new(160, 256, PixelFormat::Gray8, pixels).unwrap()
+        };
+        let a = make(0, 0);
+        let b = make(19, 12);
+        for (reference, incoming, offset, bias) in [(&a, &b, -19, 11), (&b, &a, 19, -11)] {
+            let mut search = RegistrationSearch::new(
+                reference,
+                reference,
+                incoming,
+                StitchAxis::Vertical,
+                100,
+                0.65,
+            );
+            let pair = &search.pair;
+            let grid = &mut search.verification;
+            let bias = [bias; 3];
+            let full = pair.fit::<false>(offset, bias, FitGrid::Verification);
+            let gain = 1.0 - full.overlap.loss;
+            assert!(gain > 0.9 && gain < 1.0);
+            assert!(grid.verify(pair, offset, bias, 1.0).is_none());
+            assert!(grid.fits.is_empty());
+            let measured = grid.verify(pair, offset, bias, gain).unwrap();
+            assert_eq!(measured.overlap, full.overlap);
+        }
     }
 
     #[test]

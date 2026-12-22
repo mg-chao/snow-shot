@@ -731,6 +731,184 @@ fn pixel_verification_requires_a_unique_supported_displacement_in_range() {
 }
 
 #[test]
+fn sparse_row_labels_survive_a_dense_highlight_and_reversals() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let view = |start: u32, extent| {
+            gray_view(axis, 1024, extent, |x, y| {
+                let row = y + start;
+                if x >= 16 && !(288..352).contains(&row) {
+                    return 245;
+                }
+                let seed = row.wrapping_mul(0x27d4_eb2d) ^ x.wrapping_mul(0x85eb_ca6b);
+                ((seed ^ (seed >> 15)).wrapping_mul(0xc2b2_ae35) >> 24) as u8
+            })
+        };
+        let positions = [96, 52, 96, 153, 96, 52, 0, 52, 96, 153, 201];
+        let frames = positions.map(|position| view(position, 640));
+        let options = StitchOptions {
+            axis,
+            record_decisions: true,
+            ..Default::default()
+        };
+        let result = stitch(&frames, options).unwrap();
+        for (decision, pair) in result.decisions.iter().zip(positions.windows(2)) {
+            assert_eq!(
+                decision.accepted_offset,
+                Some(pair[0] as i32 - pair[1] as i32)
+            );
+            let diagnostics = decision.motion_diagnostics.as_ref().unwrap();
+            assert_eq!(
+                diagnostics.stage,
+                MotionStage::FastMatch,
+                "{axis:?} {pair:?}"
+            );
+            assert!(diagnostics.fast.viewport);
+        }
+        assert!(result.image == view(0, 841), "{axis:?}");
+    }
+}
+
+#[test]
+fn reversing_a_sparse_proposal_still_verifies_the_requested_displacement() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let view = |position: u32| {
+            gray_view(axis, 384, 384, |x, y| {
+                // Only the first four primary bands sample this column. The
+                // top two leave the overlap in one direction. Keep contrast
+                // below the edge retry's floor so only exact matches vote.
+                if x != 3 {
+                    return 240;
+                }
+                let hash = (y + position).wrapping_mul(0x27d4_eb2d);
+                200 + ((hash ^ (hash >> 15)).wrapping_mul(0xc2b2_ae35) >> 28) as u8
+            })
+        };
+        let options = StitchOptions {
+            axis,
+            ..Default::default()
+        };
+        for (from, to) in [(0, 64), (64, 0)] {
+            let motion = match_viewport(&view(from), &view(to), options).unwrap();
+            let expected = from as i32 - to as i32;
+            assert_eq!(motion.offset(), Some(expected));
+            assert_eq!(motion.diagnostics.fast.reversed, expected > 0);
+            let MotionEvidence::Verified(overlap) = motion.diagnostics.evidence else {
+                panic!("missing native verification");
+            };
+            assert_eq!(overlap.offset, expected);
+            assert_eq!(overlap.alignment_error, 0.0);
+        }
+    }
+}
+
+#[test]
+fn opposing_panes_cannot_win_by_reversing_the_samples() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let view = |reversed| {
+            gray_view(axis, 384, 384, |x, y| {
+                let row = if (x < 192) == reversed { y + 48 } else { y };
+                let seed = row.wrapping_mul(0x27d4_eb2d) ^ x.wrapping_mul(0x85eb_ca6b);
+                ((seed ^ (seed >> 15)).wrapping_mul(0xc2b2_ae35) >> 24) as u8
+            })
+        };
+        let options = StitchOptions {
+            axis,
+            ..Default::default()
+        };
+        let a = view(false);
+        let b = view(true);
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            assert!(match_viewport(from, to, options).is_none());
+        }
+    }
+}
+
+#[test]
+fn a_scrolling_pane_must_extend_across_the_viewport_to_outvote_fixed_panels() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let view = |position, active: std::ops::Range<u32>| {
+            gray_view(axis, 512, 512, |x, y| {
+                let row = if (128..256).contains(&x) && active.contains(&y) {
+                    y + position
+                } else {
+                    y
+                };
+                let seed = row.wrapping_mul(0x27d4_eb2d) ^ x.wrapping_mul(0x85eb_ca6b);
+                ((seed ^ (seed >> 15)).wrapping_mul(0xc2b2_ae35) >> 24) as u8
+            })
+        };
+        let options = StitchOptions {
+            axis,
+            ..Default::default()
+        };
+        let initial = view(0, 0..512);
+        let scrolled = view(48, 0..512);
+        for (from, to, expected) in [(&initial, &scrolled, -48), (&scrolled, &initial, 48)] {
+            let motion = match_viewport(from, to, options).unwrap();
+            assert_eq!(motion.offset(), Some(expected));
+        }
+        assert!(match_viewport(&initial, &view(48, 160..352), options).is_none());
+        assert!(match_viewport(&initial, &view(48, 112..400), options).is_none());
+    }
+}
+
+#[test]
+fn reversing_inside_a_list_with_fixed_controls_preserves_fast_matches() {
+    for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+        let view = |position: u32| {
+            gray_view(axis, 384, 512, |x, y| {
+                // Most of the viewport is stationary. Repeated separators alone
+                // cannot identify a row, and its label covers only a few columns.
+                let row = if !(112..432).contains(&y) {
+                    y
+                } else {
+                    let row = y + position;
+                    if row.is_multiple_of(32) {
+                        return 180;
+                    }
+                    if x >= 136 || row % 32 >= 24 {
+                        return 248;
+                    }
+                    row
+                };
+                let seed = row.wrapping_mul(0x27d4_eb2d) ^ x.wrapping_mul(0x85eb_ca6b);
+                ((seed ^ (seed >> 15)).wrapping_mul(0xc2b2_ae35) >> 24) as u8
+            })
+        };
+        for positions in [
+            &[0, 51, 98, 160, 207][..],
+            &[207, 160, 98, 51, 0],
+            &[98, 51, 98, 160, 98, 51, 0, 51, 98, 160, 207],
+        ] {
+            let mut stream = crate::Stitcher::new(StitchOptions {
+                axis,
+                ..Default::default()
+            })
+            .unwrap();
+            let mut low = positions[0];
+            let mut high = low;
+            stream.push(view(low)).unwrap();
+            for pair in positions.windows(2) {
+                let [from, to] = [pair[0], pair[1]];
+                let decision = stream.push(view(to)).unwrap().unwrap();
+                let growth = low.saturating_sub(to) + to.saturating_sub(high);
+                low = low.min(to);
+                high = high.max(to);
+                assert_eq!(decision.accepted_offset, Some(from as i32 - to as i32));
+                assert_eq!(decision.growth, growth);
+                assert_eq!(decision.after.viewport_position, i64::from(to - low));
+                let diagnostics = decision.motion_diagnostics.unwrap();
+                assert_eq!(
+                    diagnostics.stage,
+                    MotionStage::FastMatch,
+                    "{axis:?} {pair:?}: {diagnostics:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn repeated_table_cells_stitch_to_the_source_in_both_directions() {
     for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
         for positions in [[0, 187, 408, 577], [577, 408, 187, 0]] {

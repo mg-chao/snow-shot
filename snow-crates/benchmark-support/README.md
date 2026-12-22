@@ -181,9 +181,45 @@ the first measured run also compares every decoded final pixel. Any difference
 fails the process. This verifies exact equivalence to the baseline, not absolute
 stitching accuracy or the correctness of movements already rejected by it.
 
-Corpus report schema 2 and `scroll_4_benchmark` schema 3 distinguish verified
-pixel overlap from feature scores. Regenerate older baselines before comparing
-traces. `FastMatch` records verification before feature extraction and
+Corpus report schema 3 and `scroll_4_benchmark` schema 4 identify matches
+against a committed raw viewport and proposals from the opposite image.
+Regenerate older baselines before comparing traces.
+`FastMatch` records verification before feature extraction and
 `Registered` records verification after pixel and feature proposals compete.
 Both report the measured overlap. Only feature scoring records candidate scores.
 The CSV separates `scored_feature_candidates` from `overlap_blocks`.
+
+### Replay order and reversals
+
+Use replay mode to measure a change that can legitimately move decisions
+between stages. The strict equivalence mode above remains available.
+
+```sh
+corpus_benchmark --replay all INPUT OUTPUT
+```
+
+- `straight` feeds each sequence forward and backward with fresh stitchers.
+- `alternating` starts at zero-based index `len / 2`, moves up first and changes
+  direction at every new endpoint. Five inputs give indices
+  `2 1 2 3 2 1 0 1 2 3 4`. Every intermediate frame goes through `push`.
+- `pairs` isolates the estimator on each adjacent pair in both directions.
+  Both reference inputs are the same raw frame. This excludes the stitcher's
+  choice of viewport or composed reference and all earlier decisions.
+- `all` runs all three modes. The alternating walk takes `len * (len - 1) / 2`
+  pushes after initialization. Only one sequence is decoded at a time.
+
+Each CSV row covers one step after initialization, including duplicates and
+rejections. `revisit` depends only on the input index having appeared earlier.
+`reference` is the committed reference mode before the step. A true `viewport`
+means the match used the raw frame at that position. A true `reversed` means
+the opposite view supplied the proposal, which passed forward verification.
+The `ns` column measures the push or isolated estimate. The companion text
+file records output width, height and an FNV-1a checksum of the final pixels.
+
+Console counts describe accepted fast matches before placement checks.
+Compare signed offsets, viewport positions and growth with known source
+positions separately. After a rejection, measure displacement from the last
+committed position. Compare first visits and revisits separately, retaining
+all steps in their denominators. For timing, warm up both binaries and repeat
+under the same thread settings. Join on sequence, order and step to compare
+previously correct fast matches even if the new decision used a different stage.
