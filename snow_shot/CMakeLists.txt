@@ -2088,6 +2088,8 @@ set(SNOW_SHOT_IMAGE_EDITING_SOURCES
     include/snow_shot/presentation/imageeditingstrip.h
     include/snow_shot/presentation/imageeditingwindow.h
     src/presentation/imageediting/imageeditingdocument.cpp
+    src/presentation/imageediting/imageeditcontroller.cpp
+    src/presentation/imageediting/imageeditcontroller.h
     src/presentation/imageediting/imageeditingexportcontroller.cpp
     src/presentation/imageediting/imageeditingexportcontroller.h
     src/presentation/imageediting/imageeditingsource.cpp

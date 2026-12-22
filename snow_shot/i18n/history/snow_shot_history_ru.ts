@@ -231,6 +231,26 @@
             <translation>Не удалось прочитать выбранные файлы изображений. Повторите попытку</translation>
         </message>
         <message>
+            <source>Flip horizontally</source>
+            <translation>Отразить по горизонтали</translation>
+        </message>
+        <message>
+            <source>Flip vertically</source>
+            <translation>Отразить по вертикали</translation>
+        </message>
+        <message>
+            <source>Reset transform</source>
+            <translation>Сбросить преобразование</translation>
+        </message>
+        <message>
+            <source>Rotate clockwise by 90°</source>
+            <translation>Повернуть на 90° по часовой стрелке</translation>
+        </message>
+        <message>
+            <source>Rotate counterclockwise by 90°</source>
+            <translation>Повернуть на 90° против часовой стрелки</translation>
+        </message>
+        <message>
             <source>The editing content could not be prepared for export</source>
             <translation>Не удалось подготовить содержимое для экспорта</translation>
         </message>
@@ -247,12 +267,12 @@
             <translation>Не удалось загрузить изображение</translation>
         </message>
         <message>
-            <source>The image is too large or there is not enough memory to load it</source>
-            <translation>Изображение слишком большое или не хватает памяти для его загрузки</translation>
+            <source>The image edit could not be applied</source>
+            <translation>Не удалось применить изменения к изображению</translation>
         </message>
         <message>
-            <source>The strip edit could not be applied</source>
-            <translation>Не удалось изменить полосу изображения</translation>
+            <source>The image is too large or there is not enough memory to load it</source>
+            <translation>Изображение слишком большое или не хватает памяти для его загрузки</translation>
         </message>
     </context>
     <context>

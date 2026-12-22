@@ -240,6 +240,20 @@ void runImageEditingSmartEraseTests() {
     const auto ready = original.snapshot();
     require(!ready.smartErase.cacheKey().isEmpty(), "pin import tracks newly created erasures");
 
+    ImageEditingDocument rotated;
+    require(rotated.load(ready) &&
+                rotated.applyEdit(ImageEditingDocument::prepareEdit(
+                    rotated.transformRequest(ImageEditingDocument::Transform::RotateClockwise))) ==
+                    SnowCanvasImageEditResult::Applied,
+            "rotate a completed erasure");
+    const auto output = exportImage(rotated.exportSource());
+    require(output.succeeded() && output.image.size() == QSize(64, 96) &&
+                output.image.pixelColor(31, 32) == QColor(Qt::white) &&
+                output.image.pixelColor(31, 64) == QColor(Qt::black),
+            "the erasure follows its rotated source without covering the unedited marker");
+    require(rotated.undo(), "undo a transform with an erasure");
+    until([&] { return render(rotated).pixelColor(32, 32) == QColor(Qt::white); });
+
     ImageEditingDocument imported;
     require(imported.load(ready), "import completed live pin erasures");
     require(imported.runtime().smartEraseSnapshot().cacheKey() == ready.smartErase.cacheKey() &&

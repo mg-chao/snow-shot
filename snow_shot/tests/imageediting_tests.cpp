@@ -7,6 +7,7 @@
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/presentation/imageeditingwindow.h"
 #include "snow_shot/presentation/imageeditingcanvas.h"
+#include "snow_shot/presentation/screenshotautofiltercontroller.h"
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
 #include "snow_shot/presentation/screenshottoolpalettehost.h"
@@ -50,6 +51,8 @@
 #include <QLabel>
 #include <QPainter>
 #include "widgets/button.h"
+#include "widgets/divider.h"
+#include <QLayout>
 #include "widgets/color_picker.h"
 #include "icon_renderer.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
@@ -142,10 +145,17 @@ class PreviewLayoutObserver final : public QObject {
   public:
     int hidden = 0;
     int resized = 0;
+    int moved = 0;
+    int enabledChanges = 0;
     bool eventFilter(QObject*, QEvent* event) override {
         hidden += event->type() == QEvent::Hide;
         resized += event->type() == QEvent::Resize;
+        moved += event->type() == QEvent::Move;
+        enabledChanges += event->type() == QEvent::EnabledChange;
         return false;
+    }
+    bool steady() const {
+        return !hidden && !resized && !moved && !enabledChanges;
     }
 };
 void verifyLoadingFeedback(snow_shot::presentation::ImageEditingSource original) {
@@ -418,6 +428,13 @@ void mouse(QWidget* widget, QEvent::Type type, QPointF position, Qt::MouseButton
                       Qt::NoModifier);
     QApplication::sendEvent(widget, &event);
 }
+void sendStandardShortcut(QWidget* widget, QKeySequence::StandardKey command) {
+    const auto combination = QKeySequence::keyBindings(command).first()[0];
+    for (const auto type : {QEvent::ShortcutOverride, QEvent::KeyPress, QEvent::KeyRelease}) {
+        PhysicalKeyEvent event(type, combination.key(), combination.keyboardModifiers());
+        QApplication::sendEvent(widget, &event);
+    }
+}
 void verifyLinearPreviewScaling() {
     using namespace snow_shot::presentation;
     ImageEditingDocument document;
@@ -669,6 +686,9 @@ void verifyRecognitionOverlayViewport() {
     require(sampledColor() == QColor(Qt::green),
             "the shared background painter places the worker crop at its canvas coordinates");
     window.palette()->showOriginalImageRequested(true);
+    auto* rotate =
+        canvas->findChild<adqt::widgets::AdButton*>(QStringLiteral("imageEditingRotateClockwise"));
+    require(rotate && !rotate->isEnabled(), "recognition previews cannot mutate image orientation");
     require(!view->boxSelectionEnabled() && sampledColor() == QColor(Qt::blue),
             "the original-image action hides the text and filtered background");
     window.palette()->showOriginalImageRequested(false);
@@ -889,14 +909,33 @@ void verifyCanvasToolbar(snow_shot::presentation::ImageEditingSource original) {
                 toolbar->isVisible() && fit && actual && fit->parentWidget() == toolbar &&
                 actual->parentWidget() == toolbar,
             "zoom actions float together over the image canvas");
+    auto* clockwise = toolbar->findChild<AdButton*>(QStringLiteral("imageEditingRotateClockwise"));
+    auto* counter =
+        toolbar->findChild<AdButton*>(QStringLiteral("imageEditingRotateCounterclockwise"));
+    auto* horizontal = toolbar->findChild<AdButton*>(QStringLiteral("imageEditingFlipHorizontal"));
+    auto* vertical = toolbar->findChild<AdButton*>(QStringLiteral("imageEditingFlipVertical"));
+    auto* reset = toolbar->findChild<AdButton*>(QStringLiteral("imageEditingResetTransform"));
+    auto* divider = toolbar->findChild<adqt::widgets::AdDivider*>();
+    require(clockwise && counter && horizontal && vertical && reset && divider &&
+                divider->orientation() == adqt::widgets::AdDivider::Orientation::Vertical &&
+                toolbar->layout()->count() == 8 && toolbar->layout()->indexOf(clockwise) == 0 &&
+                toolbar->layout()->indexOf(counter) == 1 &&
+                toolbar->layout()->indexOf(horizontal) == 2 &&
+                toolbar->layout()->indexOf(vertical) == 3 &&
+                toolbar->layout()->indexOf(reset) == 4 &&
+                toolbar->layout()->indexOf(divider) == 5 && toolbar->layout()->indexOf(fit) == 6 &&
+                toolbar->layout()->indexOf(actual) == 7 && !reset->isEnabled(),
+            "the stitching transform group precedes a vertical separator and the two zoom actions");
     require(fit->text().isEmpty() && fit->iconRef().isValid() && fit->size() == QSize(32, 32) &&
                 fit->toolTip() == QStringLiteral("Fit image to window") &&
                 actual->text().isEmpty() && actual->iconRef().isValid() &&
                 actual->size() == fit->size() &&
                 actual->toolTip() == QStringLiteral("View at actual size (100%)"),
             "zoom actions use the same button size as other preview toolbars");
-    for (auto* action : {fit, actual})
-        require(action->buttonStyle() == AdButton::ButtonStyle::Text &&
+    for (auto* action : {clockwise, counter, horizontal, vertical, reset, fit, actual})
+        require(action->size() == fit->size() && action->iconRef().isValid() &&
+                    action->text().isEmpty() && !action->toolTip().isEmpty() &&
+                    action->buttonStyle() == AdButton::ButtonStyle::Text &&
                     action->sizeClass() == AdButton::SizeClass::Medium &&
                     action->iconSize() == QSize(18, 18) &&
                     action->focusPolicy() == Qt::StrongFocus &&
@@ -964,6 +1003,13 @@ void verifyCanvasToolbar(snow_shot::presentation::ImageEditingSource original) {
     QApplication::installTranslator(&translator);
     QApplication::processEvents();
     require(fit->toolTip() == QStringLiteral("[translated] Fit image to window") &&
+                clockwise->toolTip() == QStringLiteral("[translated] Rotate clockwise by 90°") &&
+                clockwise->accessibleName() == clockwise->toolTip() &&
+                counter->accessibleName() ==
+                    QStringLiteral("[translated] Rotate counterclockwise by 90°") &&
+                horizontal->accessibleName() == QStringLiteral("[translated] Flip horizontally") &&
+                vertical->accessibleName() == QStringLiteral("[translated] Flip vertically") &&
+                reset->accessibleName() == QStringLiteral("[translated] Reset transform") &&
                 fit->accessibleName() == fit->toolTip() &&
                 actual->toolTip() == QStringLiteral("[translated] View at actual size (100%)") &&
                 actual->accessibleName() == actual->toolTip() && actual->text().isEmpty() &&
@@ -976,9 +1022,249 @@ void verifyCanvasToolbar(snow_shot::presentation::ImageEditingSource original) {
     if (!qEnvironmentVariableIsEmpty("SNOW_IMAGE_EDITING_ZOOM_SCREENSHOT"))
         require(editor->grab().save(qEnvironmentVariable("SNOW_IMAGE_EDITING_ZOOM_SCREENSHOT")),
                 "save floating zoom toolbar visual inspection artifact");
+    auto& document = *window.document();
+    const auto invoke = [&](AdButton* button) {
+        const auto state = document.baseState();
+        require(button->isEnabled(), "transform action available");
+        button->click();
+        awaitCondition([&] { return document.baseState() != state; },
+                       "toolbar transform publishes the new image");
+        requireAnchored();
+    };
+    fit->click();
+    invoke(clockwise);
+    require(document.image().size() == original.image.size().transposed() &&
+                document.image().pixel(0, 0) ==
+                    original.image.pixel(0, original.image.height() - 1) &&
+                reset->isEnabled() && canvas->center() == document.bounds().center() &&
+                qFuzzyCompare(canvas->zoom(),
+                              std::min((canvas->width() - 48) / document.bounds().width(),
+                                       (canvas->height() - 48) / document.bounds().height())),
+            "clockwise rotation refits the new bounds");
+    invoke(counter);
+    require(!reset->isEnabled() && document.image() == original.image,
+            "the opposite rotation restores the original orientation");
+    actual->click();
+    const auto zoom = canvas->zoom();
+    const QPointF anchor(142, 181);
+    mouse(canvas, QEvent::MouseButtonPress, anchor, Qt::MiddleButton, Qt::MiddleButton);
+    mouse(canvas, QEvent::MouseMove, anchor + QPointF(2, 1), Qt::NoButton, Qt::MiddleButton);
+    mouse(canvas, QEvent::MouseButtonRelease, anchor + QPointF(2, 1), Qt::MiddleButton,
+          Qt::NoButton);
+    const auto center = canvas->center();
+    invoke(horizontal);
+    require(qFuzzyCompare(canvas->zoom(), zoom) &&
+                canvas->center() ==
+                    QPointF(2 * document.bounds().center().x() - center.x(), center.y()) &&
+                document.image().pixel(0, 0) == original.image.pixel(original.image.width() - 1, 0),
+            "manual view follows the same detail across a horizontal flip");
+    invoke(vertical);
+    const auto flipped = document.image();
+    require(flipped.pixel(0, 0) ==
+                original.image.pixel(original.image.width() - 1, original.image.height() - 1),
+            "vertical flip inverts the displayed rows");
+    invoke(reset);
+    const auto resetState = document.baseState();
+    require(!reset->isEnabled() && document.image() == original.image && canvas->undo(),
+            "reset is undoable from the canvas");
+    awaitCondition([&] { return document.baseState() != resetState; }, "undo reset");
+    require(reset->isEnabled() && document.image() == flipped && canvas->redo(),
+            "redo reset from the canvas");
+    require(!clockwise->isEnabled() && !reset->isEnabled(),
+            "transform actions wait for raster redo");
+    awaitCondition([&] { return document.baseState() == resetState; }, "redo reset");
+    require(clockwise->isEnabled() && !reset->isEnabled() && document.image() == original.image,
+            "redo restored exact initial pixels");
     window.shutdown();
     require(!toolbar->isVisible(), "closing the editor hides the canvas zoom toolbar");
 }
+void verifyQueuedTransforms() {
+    using namespace snow_shot::presentation;
+    using adqt::widgets::AdButton;
+    const auto original = source();
+    QList<QImage> published;
+    ImageEditingWindow window;
+    window.present(original);
+    QApplication::processEvents();
+    auto* canvas = window.canvas();
+    auto* toolbar = canvas->findChild<QWidget*>(QStringLiteral("imageEditingCanvasToolbar"));
+    auto* floating = window.palette()->window();
+    auto* right = canvas->findChild<AdButton*>(QStringLiteral("imageEditingRotateClockwise"));
+    auto* flip = canvas->findChild<AdButton*>(QStringLiteral("imageEditingFlipHorizontal"));
+    auto* reset = canvas->findChild<AdButton*>(QStringLiteral("imageEditingResetTransform"));
+    auto* crop = floating->findChild<AdButton*>(QStringLiteral("imageEditingCropRows"));
+    require(toolbar && right && flip && reset && crop, "editor has both sets of controls");
+    PreviewLayoutObserver observer;
+    toolbar->installEventFilter(&observer);
+    floating->installEventFilter(&observer);
+    auto& document = *window.document();
+    QObject::connect(&document, &ImageEditingDocument::baseImageChanged, &window,
+                     [&] { published.append(document.image()); });
+    const auto click = [](AdButton* button, QEvent::Type press = QEvent::MouseButtonPress) {
+        const auto center = button->rect().center();
+        mouse(button, press, center, Qt::LeftButton, Qt::LeftButton);
+        mouse(button, QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);
+    };
+
+    // Worker completions are delivered on the GUI thread. Send the whole burst before
+    // processing events so even a tiny fixture exercises the pending state deterministically.
+    click(right);
+    click(right, QEvent::MouseButtonDblClick);
+    require(published.isEmpty() && window.dirty() && right->isEnabled() && reset->isEnabled() &&
+                floating->isEnabled() && !statusMessage(window),
+            "a second turn and Reset are available immediately without loading feedback");
+    const auto center = canvas->center();
+    const auto tool = canvas->canvasTool();
+    click(crop);
+    window.palette()->shapeRequested();
+    mouse(canvas, QEvent::MouseButtonPress, {10, 10}, Qt::MiddleButton, Qt::MiddleButton);
+    mouse(canvas, QEvent::MouseMove, {30, 30}, Qt::NoButton, Qt::MiddleButton);
+    mouse(canvas, QEvent::MouseButtonRelease, {30, 30}, Qt::MiddleButton, Qt::NoButton);
+    require(!crop->isChecked() && canvas->mode() == ImageEditingMode::Pan &&
+                canvas->canvasTool() == tool && canvas->center() == center && !canvas->undo(),
+            "pending turns guard the canvas and drawing palette without dimming them");
+    awaitCondition([&] { return published.size() == 2; }, "each click publishes one rotation");
+    const auto turned = original.image.transformed(QTransform().rotate(90));
+    require(published.first() == turned &&
+                document.image() == original.image.transformed(QTransform().rotate(180)) &&
+                !statusMessage(window) && canvas->undo(),
+            "a double click turns the image 180 degrees and permits Undo");
+    require(!right->isEnabled() && !flip->isEnabled() && !reset->isEnabled(),
+            "transform actions cannot accept clicks during raster undo");
+    awaitCondition([&] { return document.image() == turned; }, "one Undo removes one turn");
+    require(right->isEnabled() && reset->isEnabled(), "actions recover after raster undo");
+    reset->click();
+    awaitCondition([&] { return document.image() == original.image; }, "reset to initial pixels");
+
+    published.clear();
+    right->click();
+    flip->click();
+    reset->click();
+    require(!reset->isEnabled() && !canvas->undo() && !canvas->redo(),
+            "Reset reflects the queued orientation and history waits for the queue");
+    PreviewLayoutObserver resetObserver;
+    reset->installEventFilter(&resetObserver);
+    awaitCondition([&] { return published.size() == 3; }, "all three transforms complete");
+    require(published[0] == turned && published[1] == turned.flipped(Qt::Horizontal) &&
+                published[2] == original.image && !reset->isEnabled() &&
+                !resetObserver.enabledChanges && observer.steady(),
+            "rotate, flip and reset use the preceding result without either toolbar flashing");
+
+    // Make the in-flight request stale without replacing the image or cancelling the job.
+    right->click();
+    right->click();
+    require(!document.runtime()
+                 .applyAnnotationTransaction(
+                     R"({"version":1,"operations":[{"type":"rectangle","bounds":[-19,16,2,2]}]})")
+                 .isEmpty(),
+            "change the document revision before publication");
+    awaitCondition([&] { return statusMessage(window) != nullptr; }, "report the failed edit");
+    require(document.image() == original.image && !reset->isEnabled(),
+            "a failed transform discards its queued orientation");
+    flip->click();
+    awaitCondition([&] { return document.image() == original.image.flipped(Qt::Horizontal); },
+                   "new input works after a failure without replaying stale clicks");
+
+    canvas->stripRequested({ImageStripAxis::Rows, 1, -1}, {});
+    require(!right->isEnabled() && !flip->isEnabled() && !reset->isEnabled(),
+            "strip jobs temporarily disable every transform action");
+    awaitCondition([&] { return document.image().height() == original.image.height() - 1; },
+                   "strip edit completes");
+    require(right->isEnabled() && flip->isEnabled() && reset->isEnabled(),
+            "strip completion restores actions for the current orientation");
+
+    ImageEditingWindow other;
+    other.present(original);
+    QApplication::processEvents();
+    const auto beforeClose = document.baseState();
+    right->click();
+    reset->click();
+    auto* otherCrop =
+        other.palette()->mainPanel()->findChild<AdButton*>(QStringLiteral("imageEditingCropRows"));
+    require(otherCrop, "second editor exposes its own crop control");
+    click(otherCrop);
+    require(other.canvas()->mode() == ImageEditingMode::CropRows,
+            "pending transforms do not block another editor's input");
+    window.shutdown();
+    QApplication::processEvents();
+    require(document.baseState() == beforeClose && !window.palette()->signalsBlocked(),
+            "shutdown cancels pending edits and releases the input guard");
+}
+void verifyTransformsDuringAutoFilterDetection() {
+    using namespace snow_shot::presentation;
+    const auto original = source();
+    QList<QImage> published;
+    bool detectedDuringEdit = false;
+    ImageEditingWindow window;
+    window.present(original);
+    QApplication::processEvents();
+    auto* canvas = window.canvas();
+    auto* detector = window.findChild<ScreenshotAutoFilterController*>();
+    auto* turn =
+        canvas->findChild<adqt::widgets::AdButton*>(QStringLiteral("imageEditingRotateClockwise"));
+    window.palette()->autoFilterRequested();
+    require(turn && detector && detector->detecting(), "start Auto Mosaic before rotating");
+
+    auto& document = *window.document();
+    QObject::connect(&document, &ImageEditingDocument::baseImageChanged, &window, [&] {
+        published.append(document.image());
+        if (detector->detecting() || canvas->autoFilterRegions())
+            detectedDuringEdit = true;
+    });
+    // Hold GUI delivery of all worker results until both rotations have been requested.
+    turn->click();
+    turn->click();
+    detector->validate();
+    require(!detector->detecting(), "detection stays suspended throughout the rotation queue");
+    awaitCondition([&] { return canvas->autoFilterRegions().has_value(); },
+                   "Auto Mosaic resumes on the final image");
+    const auto turned = original.image.transformed(QTransform().rotate(90));
+    require(!detectedDuringEdit && published.size() == 2 && published.first() == turned &&
+                published.last() == original.image.transformed(QTransform().rotate(180)) &&
+                canvas->autoFilterRegions()->sourceBounds == document.bounds() &&
+                !statusMessage(window),
+            "both rotations publish before the new detection result");
+
+    require(canvas->undo() && !canvas->autoFilterRegions(), "undo the detection result");
+    detector->validate();
+    require(detector->detecting() && canvas->undo(), "undo a rotation during detection");
+    awaitCondition([&] { return document.image() == turned; }, "undo restores the first rotation");
+    require(!detector->detecting() && !canvas->autoFilterRegions() && document.runtime().canRedo(),
+            "automatic detection cannot replace the redo branch");
+    window.shutdown();
+}
+
+void verifyRasterUndoEndsPan() {
+    using namespace snow_shot::presentation;
+    const auto original = source();
+    ImageEditingWindow window;
+    window.present(original);
+    auto* canvas = window.canvas();
+    canvas->window()->activateWindow();
+    canvas->setFocus();
+    QApplication::processEvents();
+    auto* turn =
+        canvas->findChild<adqt::widgets::AdButton*>(QStringLiteral("imageEditingRotateClockwise"));
+    require(turn, "the editor exposes clockwise rotation");
+    turn->click();
+    awaitCondition([&] { return window.document()->hasTransform(); }, "rotate before panning");
+    mouse(canvas, QEvent::MouseButtonPress, {10, 10}, Qt::MiddleButton, Qt::MiddleButton);
+    mouse(canvas, QEvent::MouseMove, {30, 30}, Qt::NoButton, Qt::MiddleButton);
+    require(canvas->cursor().shape() == Qt::ClosedHandCursor, "middle drag starts a pan");
+    sendStandardShortcut(canvas, QKeySequence::Undo);
+    require(!turn->isEnabled(), "keyboard Undo is waiting for the raster");
+    require(canvas->cursor().shape() == Qt::OpenHandCursor, "Undo immediately ends the active pan");
+    mouse(canvas, QEvent::MouseButtonRelease, {30, 30}, Qt::MiddleButton, Qt::NoButton);
+    awaitCondition([&] { return window.document()->image() == original.image; },
+                   "keyboard Undo restores the original image");
+    const auto center = canvas->center();
+    mouse(canvas, QEvent::MouseMove, {120, 120}, Qt::NoButton, Qt::NoButton);
+    require(canvas->center() == center, "a release during Undo ends panning");
+    require(canvas->cursor().shape() == Qt::OpenHandCursor,
+            "the idle pan cursor survives Undo and the next hover");
+    window.shutdown();
+}
+
 void verifyCropToolHighlight(snow_shot::presentation::ImageEditingWindow& window) {
     using namespace snow_shot::presentation;
     using adqt::widgets::AdButton;
@@ -1355,18 +1641,10 @@ void verifyRecognitionHistoryShortcuts() {
         QApplication::processEvents();
         require(text->hasFocus() && session->textDraft() == edited,
                 "typed result receives image editor keyboard commands");
-        const auto shortcut = [&](QKeySequence::StandardKey command) {
-            const auto combination = QKeySequence::keyBindings(command).first()[0];
-            for (const auto type :
-                 {QEvent::ShortcutOverride, QEvent::KeyPress, QEvent::KeyRelease}) {
-                PhysicalKeyEvent event(type, combination.key(), combination.keyboardModifiers());
-                QApplication::sendEvent(text, &event);
-            }
-        };
-        shortcut(QKeySequence::Undo);
+        sendStandardShortcut(text, QKeySequence::Undo);
         require(session->textDraft() == baseline,
                 "keyboard Undo reaches the image editor result history");
-        shortcut(QKeySequence::Redo);
+        sendStandardShortcut(text, QKeySequence::Redo);
         require(session->textDraft() == edited,
                 "keyboard Redo reaches the image editor result history");
         window.shutdown();
@@ -1771,6 +2049,11 @@ void verifyExpansionToolbarAndHistory() {
 
     auto* canvas = window.canvas();
     auto* document = window.document();
+    PreviewLayoutObserver observer;
+    auto* toolbar = canvas->findChild<QWidget*>(QStringLiteral("imageEditingCanvasToolbar"));
+    require(toolbar, "strip tools share the canvas with the transform bar");
+    toolbar->installEventFilter(&observer);
+    window.palette()->window()->installEventFilter(&observer);
     const auto dragPoint = [&](QPointF pixel) {
         return canvas->canvasToViewTransform().map(original.canvasRect.topLeft() +
                                                    QPointF(pixel.x() / 2, pixel.y() / 2));
@@ -1849,6 +2132,7 @@ void verifyExpansionToolbarAndHistory() {
         require(sharedCanvas.undo(), "shared canvas undo uses the same strip history path");
         awaitCondition([&] { return document->image() == original.image; },
                        "canvas undo restores the original raster");
+        require(observer.steady(), "expansion and raster history leave both toolbars steady");
     }
     window.shutdown();
 }
@@ -2234,6 +2518,9 @@ void runImageEditingTests() {
         return;
     const auto original = source();
     verifyCanvasToolbar(original);
+    verifyQueuedTransforms();
+    verifyTransformsDuringAutoFilterDetection();
+    verifyRasterUndoEndsPan();
     verifyLoadingFeedback(original);
     verifyRecognitionFeedback(original);
     verifyRecognitionOverlayViewport();
@@ -2502,9 +2789,9 @@ void runImageEditingTests() {
                    "crop maps zoomed and panned drag to rounded source pixels");
     require(window.document()->undo() && window.document()->image() == original.image,
             "one undo restores the raster after the crop gesture");
-    const auto cancelledCrop = ImageEditingDocument::prepareStrip(
+    const auto cancelledCrop = ImageEditingDocument::prepareEdit(
         window.document()->stripRequest({ImageStripAxis::Rows, 1, -4}), [] { return true; });
-    require(window.document()->applyStrip(cancelledCrop) != SnowCanvasStripResult::Applied &&
+    require(window.document()->applyEdit(cancelledCrop) != SnowCanvasImageEditResult::Applied &&
                 !window.dirty(),
             "cancelled crop preserves pixels history and checkpoint");
     window.canvas()->fit();

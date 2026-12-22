@@ -99,6 +99,11 @@ void saveWorkflow(bool custom, const QTemporaryDir& directory, bool showResult =
         initial.image.setPixelColor(0, 0, QColor(71, 93, 118, 59));
     window.present(initial);
     require(window.document()->crop(Axis::Rows, 2, 4), "save fixture has unsaved image changes");
+    require(window.document()->applyEdit(
+                ImageEditingDocument::prepareEdit(window.document()->transformRequest(
+                    ImageEditingDocument::Transform::RotateCounterclockwise))) ==
+                SnowCanvasImageEditResult::Applied,
+            "save includes a rotated crop");
     int exports = 0;
     bool succeeded = false;
     QObject::connect(&window, &ImageEditingWindow::exportFinished, &window, [&](bool success) {
@@ -327,6 +332,10 @@ void standardImageCopyFollowsFilePreferenceAndInvocationOrder() {
     });
     window.palette()->copyRequested();
     require(window.document()->crop(ImageEditingDocument::CropAxis::Columns, 2, 6) &&
+                window.document()->applyEdit(
+                    ImageEditingDocument::prepareEdit(window.document()->transformRequest(
+                        ImageEditingDocument::Transform::RotateClockwise))) ==
+                    SnowCanvasImageEditResult::Applied &&
                 settings.setCopyImageFileToClipboard(false),
             "change image and file preference while the older copy is pending");
     window.palette()->copyRequested();

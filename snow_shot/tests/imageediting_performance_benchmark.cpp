@@ -13,11 +13,13 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QThreadPool>
 #include <QWheelEvent>
 #include <QMouseEvent>
 #include <iostream>
 #include <stdexcept>
 #include <algorithm>
+#include <utility>
 
 using namespace snow_shot::presentation;
 namespace {
@@ -45,9 +47,9 @@ QJsonObject measureExpansion(const QString& name, QSize size, ImageStripAxis axi
     QElapsedTimer timer;
     for (int pass = 0; pass < repetitions; ++pass) {
         timer.start();
-        require(document.applyStrip(ImageEditingDocument::prepareStrip(
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(
                     document.stripRequest(strip, QPoint(size.width() / 2, size.height() / 2)))) ==
-                    SnowCanvasStripResult::Applied,
+                    SnowCanvasImageEditResult::Applied,
                 "prepare and commit an expansion");
         expandMs += milliseconds(timer);
         timer.restart();
@@ -68,32 +70,111 @@ QJsonObject measureExpansion(const QString& name, QSize size, ImageStripAxis axi
         {QStringLiteral("redo_mean_ms"), redoMs / repetitions}};
 }
 
+void addAnnotations(SnowCanvasRuntime& runtime, QSize size, int count, int strokePoints = 0) {
+    QJsonArray operations;
+    for (int i = 0; i < count; ++i) {
+        if (strokePoints) {
+            QJsonArray points;
+            for (int k = 0; k < strokePoints; ++k)
+                points.append(QJsonArray{k % 1000, i * 2 + (k % 13)});
+            operations.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("freehand")},
+                                          {QStringLiteral("points"), points}});
+        } else {
+            operations.append(QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("rectangle")},
+                {QStringLiteral("bounds"), QJsonArray{(i * 31) % (size.width() - 100),
+                                                      (i * 53) % (size.height() - 100), 80, 50}}});
+        }
+        if (operations.size() == (strokePoints ? 8 : 100) || i + 1 == count) {
+            const auto payload =
+                QJsonDocument(QJsonObject{{QStringLiteral("version"), 1},
+                                          {QStringLiteral("operations"), operations}})
+                    .toJson(QJsonDocument::Compact);
+            require(!runtime.applyAnnotationTransaction(payload).isEmpty(), "annotation fixture");
+            operations = {};
+        }
+    }
+}
+
+QJsonObject measureTransforms(const QString& name, QSize size, int count = 0,
+                              int strokePoints = 0) {
+    using Transform = ImageEditingDocument::Transform;
+    ImageEditingSource source;
+    source.image = QImage(size, QImage::Format_ARGB32);
+    source.image.fill(QColor(230, 240, 250, 160));
+    source.image.setPixelColor(0, 0, QColor(12, 34, 56, 78));
+    source.canvasRect = QRectF(QPointF(), size);
+    ImageEditingDocument document;
+    require(document.load(source), "transform benchmark image opens");
+    addAnnotations(document.runtime(), size, count, strokePoints);
+    const auto initial = document.checkpoint();
+    double ownerMs = 0;
+    double prepareMs = 0;
+    const auto perform = [&](Transform operation) {
+        QElapsedTimer timer;
+        timer.start();
+        auto request = document.transformRequest(operation);
+        const double requested = milliseconds(timer);
+        auto edit = ImageEditingDocument::prepareEdit(std::move(request));
+        const double prepared = milliseconds(timer);
+        require(document.applyEdit(std::move(edit)) == SnowCanvasImageEditResult::Applied,
+                "prepare and commit transform");
+        const double total = milliseconds(timer);
+        ownerMs += requested + (total - prepared);
+        prepareMs += prepared - requested;
+        return total;
+    };
+    perform(Transform::RotateClockwise);
+    const auto firstOwnerMs = ownerMs;
+    perform(Transform::Reset);
+    ownerMs = prepareMs = 0;
+    // Compare quiescent footprints, excluding any mapped raster still retiring.
+    QThreadPool::globalInstance()->waitForDone();
+    const auto before = snow::test_support::memorySnapshot();
+    constexpr int repetitions = 6;
+    double rotateMs = 0;
+    double flipMs = 0;
+    double resetMs = 0;
+    double undoMs = 0;
+    double redoMs = 0;
+    QElapsedTimer timer;
+    for (int pass = 0; pass < repetitions; ++pass) {
+        rotateMs += perform(Transform::RotateClockwise);
+        flipMs += perform(Transform::FlipHorizontal);
+        resetMs += perform(Transform::Reset);
+        timer.start();
+        require(document.undo(), "undo reset");
+        undoMs += milliseconds(timer);
+        timer.restart();
+        require(document.redo(), "redo reset");
+        redoMs += milliseconds(timer);
+    }
+    QThreadPool::globalInstance()->waitForDone();
+    const auto after = snow::test_support::memorySnapshot();
+    require(document.image() == source.image && !document.hasTransform() &&
+                document.checkpoint() == initial,
+            "repeated rotations, flips and resets round trip");
+    return {{QStringLiteral("fixture"), name},
+            {QStringLiteral("first_owner_ms"), firstOwnerMs},
+            {QStringLiteral("owner_mean_ms"), ownerMs / (3 * repetitions)},
+            {QStringLiteral("prepare_mean_ms"), prepareMs / (3 * repetitions)},
+            {QStringLiteral("rotate_mean_ms"), rotateMs / repetitions},
+            {QStringLiteral("flip_mean_ms"), flipMs / repetitions},
+            {QStringLiteral("reset_mean_ms"), resetMs / repetitions},
+            {QStringLiteral("undo_mean_ms"), undoMs / repetitions},
+            {QStringLiteral("redo_mean_ms"), redoMs / repetitions},
+            {QStringLiteral("peak_resident_bytes"), qint64(after.peakResidentBytes)},
+            {QStringLiteral("retained_private_bytes_delta"),
+             qint64(after.footprintBytes) - qint64(before.footprintBytes)}};
+}
+
 QJsonObject run(const QString& name, QSize size, int annotations, bool filtered = false) {
     ImageEditingSource source;
     source.image = QImage(size, QImage::Format_ARGB32_Premultiplied);
     source.image.fill(QColor(230, 240, 250, 160));
     source.canvasRect = QRectF(QPointF(), size);
     SnowCanvasRuntime runtime;
-    if (annotations) {
-        QJsonArray operations;
-        for (int i = 0; i < annotations; ++i) {
-            operations.append(QJsonObject{
-                {QStringLiteral("type"), QStringLiteral("rectangle")},
-                {QStringLiteral("bounds"), QJsonArray{(i * 31) % (size.width() - 100),
-                                                      (i * 53) % (size.height() - 100), 80, 50}}});
-            if (operations.size() == 100 || i + 1 == annotations) {
-                require(
-                    !runtime
-                         .applyAnnotationTransaction(
-                             QJsonDocument(QJsonObject{{QStringLiteral("version"), 1},
-                                                       {QStringLiteral("operations"), operations}})
-                                 .toJson())
-                         .isEmpty(),
-                    "annotation fixture");
-                operations = {};
-            }
-        }
-    }
+    addAnnotations(runtime, size, annotations);
     if (filtered) {
         require(
             !runtime
@@ -234,7 +315,14 @@ int main(int argc, char** argv) {
         return 1;
     try {
         QJsonArray report;
-        if (QApplication::arguments().contains(QStringLiteral("--expansion-only"))) {
+        if (QApplication::arguments().contains(QStringLiteral("--transforms-only"))) {
+            report.append(measureTransforms(QStringLiteral("4k"), QSize(3840, 2160)));
+            report.append(measureTransforms(QStringLiteral("tall"), QSize(2160, 16000)));
+            report.append(
+                measureTransforms(QStringLiteral("8000-rectangles"), QSize(2000, 2000), 8000));
+            report.append(measureTransforms(QStringLiteral("100-long-strokes"), QSize(2000, 2000),
+                                            100, 2000));
+        } else if (QApplication::arguments().contains(QStringLiteral("--expansion-only"))) {
             for (const auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
                 report.append(measureExpansion(QStringLiteral("4k"), QSize(3840, 2160), axis));
                 report.append(measureExpansion(QStringLiteral("tall"), QSize(2160, 16000), axis));

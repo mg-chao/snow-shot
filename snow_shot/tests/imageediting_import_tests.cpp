@@ -142,10 +142,23 @@ void stripRastersRetainTheirBudget(const QString& path) {
                     usage() == baseline + 2 * expandedBytes,
                 "crop accounts for its removed band as well as the remaining raster");
         int checks = 0;
-        auto cancelled = ImageEditingDocument::prepareStrip(
+        auto cancelled = ImageEditingDocument::prepareEdit(
             document->stripRequest({ImageStripAxis::Rows, 0, 1}), [&] { return ++checks == 3; });
-        require(cancelled.result.isNull() && usage() == baseline + 2 * expandedBytes,
+        require(!cancelled.prepared() && usage() == baseline + 2 * expandedBytes,
                 "cancellation during raster preparation releases its reservation");
+        const auto cropBytes = document->image().sizeInBytes();
+        const auto beforeTurns = document->checkpoint();
+        for (int i = 0; i < 4; ++i) {
+            auto request =
+                document->transformRequest(ImageEditingDocument::Transform::RotateClockwise);
+            require(document->applyEdit(ImageEditingDocument::prepareEdit(std::move(request))) ==
+                            SnowCanvasImageEditResult::Applied &&
+                        usage() == baseline + 2 * expandedBytes - cropBytes +
+                                       document->image().sizeInBytes(),
+                    "each turn retains only the current raster, crop band and exported snapshot");
+        }
+        require(document->checkpoint() == beforeTurns,
+                "a full turn restores the saved pixel identity of the crop");
         window.shutdown();
     }
     awaitCondition([&] { return usage() == baseline + retained.sizeInBytes(); },
@@ -443,6 +456,27 @@ void supersededFilesAndChooserLifetime(const QString& first, const QString& seco
     loaded(window);
     require(window.document()->image().size() == QSize(60, 50),
             "superseded file completion cannot replace the newer image");
+    auto* rotate =
+        window.canvas()->findChild<AdButton*>(QStringLiteral("imageEditingRotateClockwise"));
+    require(rotate && rotate->isEnabled(), "an imported image enables rotation");
+    rotate->click();
+    rotate->click();
+    require(rotate->isEnabled() && window.dirty() && !window.document()->hasTransform(),
+            "the editor accepts another rotation before the first one is published");
+    window.presentFile(first);
+    require(window.loading() && !rotate->isEnabled(),
+            "replacing the image keeps transforms disabled while loading");
+    loaded(window);
+    require(rotate->isEnabled() && window.document()->image().size() == QSize(100, 80) &&
+                !window.document()->hasTransform() && !window.document()->runtime().canUndo() &&
+                !window.dirty(),
+            "cancelled and queued rotations cannot change the replacement or its history");
+    rotate->click();
+    awaitCondition([&] { return window.document()->hasTransform(); },
+                   "the replacement accepts new transforms");
+    require(window.document()->image().size() == QSize(80, 100) &&
+                window.document()->baseState() == 1,
+            "only the replacement's own rotation is applied");
     window.shutdown();
 
     ImageEditingWindowCoordinator pending({});

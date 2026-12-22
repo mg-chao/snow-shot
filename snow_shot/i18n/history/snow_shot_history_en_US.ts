@@ -231,6 +231,26 @@
             <translation>Could not read the selected image files. Please try again</translation>
         </message>
         <message>
+            <source>Flip horizontally</source>
+            <translation>Flip horizontally</translation>
+        </message>
+        <message>
+            <source>Flip vertically</source>
+            <translation>Flip vertically</translation>
+        </message>
+        <message>
+            <source>Reset transform</source>
+            <translation>Reset transform</translation>
+        </message>
+        <message>
+            <source>Rotate clockwise by 90°</source>
+            <translation>Rotate clockwise by 90°</translation>
+        </message>
+        <message>
+            <source>Rotate counterclockwise by 90°</source>
+            <translation>Rotate counterclockwise by 90°</translation>
+        </message>
+        <message>
             <source>The editing content could not be prepared for export</source>
             <translation>The editing content could not be prepared for export</translation>
         </message>
@@ -247,12 +267,12 @@
             <translation>The image could not be loaded</translation>
         </message>
         <message>
-            <source>The image is too large or there is not enough memory to load it</source>
-            <translation>The image is too large or there is not enough memory to load it</translation>
+            <source>The image edit could not be applied</source>
+            <translation>The image edit could not be applied</translation>
         </message>
         <message>
-            <source>The strip edit could not be applied</source>
-            <translation>The strip edit could not be applied</translation>
+            <source>The image is too large or there is not enough memory to load it</source>
+            <translation>The image is too large or there is not enough memory to load it</translation>
         </message>
     </context>
     <context>

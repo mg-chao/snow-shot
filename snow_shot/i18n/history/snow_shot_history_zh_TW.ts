@@ -231,6 +231,26 @@
             <translation>無法讀取選取的影像檔案，請重試</translation>
         </message>
         <message>
+            <source>Flip horizontally</source>
+            <translation>水平翻轉</translation>
+        </message>
+        <message>
+            <source>Flip vertically</source>
+            <translation>垂直翻轉</translation>
+        </message>
+        <message>
+            <source>Reset transform</source>
+            <translation>重設變換</translation>
+        </message>
+        <message>
+            <source>Rotate clockwise by 90°</source>
+            <translation>順時針旋轉 90°</translation>
+        </message>
+        <message>
+            <source>Rotate counterclockwise by 90°</source>
+            <translation>逆時針旋轉 90°</translation>
+        </message>
+        <message>
             <source>The editing content could not be prepared for export</source>
             <translation>無法準備要匯出的編輯內容</translation>
         </message>
@@ -247,12 +267,12 @@
             <translation>無法載入影像</translation>
         </message>
         <message>
-            <source>The image is too large or there is not enough memory to load it</source>
-            <translation>影像過大，或記憶體不足，無法載入</translation>
+            <source>The image edit could not be applied</source>
+            <translation>無法套用影像編輯</translation>
         </message>
         <message>
-            <source>The strip edit could not be applied</source>
-            <translation>無法套用條帶編輯</translation>
+            <source>The image is too large or there is not enough memory to load it</source>
+            <translation>影像過大，或記憶體不足，無法載入</translation>
         </message>
     </context>
     <context>

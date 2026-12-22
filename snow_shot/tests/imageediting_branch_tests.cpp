@@ -162,6 +162,47 @@ void reachableSessionsPreserveDraftsAndSavedCheckpoints() {
     window.shutdown();
 }
 
+void equivalentOrientationsShareRecognition() {
+    using Transform = ImageEditingDocument::Transform;
+    DeferredOcr provider;
+    ImageEditingWindow window(
+        {[&] { return ScreenshotPinnedRecognitionProviders{&provider, nullptr, nullptr}; }});
+    window.present(source());
+    auto& document = *window.document();
+    const auto transform = [&](Transform operation) {
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                    document.transformRequest(operation))) == SnowCanvasImageEditResult::Applied,
+                "orientation commits");
+    };
+    window.palette()->ocrRequested();
+    const QPointer<Session> original = window.recognition();
+    window.palette()->textEditRequested();
+    original->setTextDraft(QStringLiteral("Keep this draft"));
+    window.palette()->moveRequested();
+    transform(Transform::RotateClockwise);
+    window.palette()->ocrRequested();
+    provider.complete(presentation(document.bounds()));
+    const QPointer<Session> rotated = window.recognition();
+    require(rotated && rotated != original, "different pixels have a separate session");
+    window.palette()->moveRequested();
+    transform(Transform::Reset);
+    window.palette()->ocrRequested();
+    require(window.recognition() == original && provider.pending.size() == 1 &&
+                original->textDraft() == QStringLiteral("Keep this draft") && window.dirty(),
+            "reset recovers the original draft without running OCR again");
+    window.palette()->moveRequested();
+    transform(Transform::RotateClockwise);
+    window.palette()->ocrRequested();
+    require(window.recognition() == rotated && provider.pending.size() == 1,
+            "returning to the same nonidentity orientation reuses OCR");
+    window.palette()->moveRequested();
+    require(document.undo(), "undo back to initial content");
+    transform(Transform::FlipVertical);
+    drainEvents();
+    require(original && rotated, "discarding a duplicate redo token retains reachable drafts");
+    window.shutdown();
+}
+
 void abandonedBranchesReleaseRecognition(bool cropFork) {
     DeferredOcr provider;
     ImageEditingWindow window(
@@ -172,7 +213,7 @@ void abandonedBranchesReleaseRecognition(bool cropFork) {
     copyCurrent(window);
     window.palette()->moveRequested();
     require(window.document()->crop(Axis::Rows, 4, 8), "abandoned-session fixture crops rows");
-    const auto abandonedState = window.document()->baseState();
+    const auto abandonedState = window.document()->rasterKey();
     window.palette()->ocrRequested();
     auto result = presentation(window.document()->bounds());
     const std::weak_ptr<ScreenshotOcrPresentation> backing = result;
@@ -194,7 +235,7 @@ void abandonedBranchesReleaseRecognition(bool cropFork) {
                 "new annotation replaces the redo branch");
     }
     require(!window.document()->runtime().canRedo() &&
-                !window.document()->retainsBaseHistoryState(abandonedState),
+                !window.document()->retainsRaster(abandonedState),
             "a new edit makes the previous cropped image unreachable");
     awaitCondition([&] { return !abandoned && backing.expired(); },
                    "discarded crop recognition releases its controller and cached backing");
@@ -265,6 +306,7 @@ void replacementRetiresSessionsOnlyAfterSuccessfulLoad() {
 
 void runImageEditingBranchTests() {
     reachableSessionsPreserveDraftsAndSavedCheckpoints();
+    equivalentOrientationsShareRecognition();
     abandonedBranchesReleaseRecognition(true);
     abandonedBranchesReleaseRecognition(false);
     replacementRetiresSessionsOnlyAfterSuccessfulLoad();

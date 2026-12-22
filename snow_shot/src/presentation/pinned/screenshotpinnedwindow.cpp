@@ -8949,13 +8949,11 @@ bool ScreenshotPinnedWindow::applyImageTransform(const QTransform& transform, in
         return false;
     // Change the drawing axes only on an actual image operation. Restored documents
     // already use the display orientation persisted with their pin.
-    const auto linear = [](const QTransform& t) {
-        return QTransform(t.m11(), t.m12(), t.m21(), t.m22(), 0, 0);
-    };
-    const QTransform axes = linear(m_imageTransform).inverted() * linear(transform);
-    const QPointF offset =
-        m_backgroundCanvasRect.topLeft() - axes.mapRect(m_backgroundCanvasRect).topLeft();
-    const auto reorient = axes * QTransform::fromTranslate(offset.x(), offset.y());
+    const auto current = SnowCanvasOrientation::fromTransform(m_imageTransform);
+    const auto target = SnowCanvasOrientation::fromTransform(transform);
+    if (!current || !target)
+        return false;
+    const auto reorient = current->inverted().then(*target).anchored(m_backgroundCanvasRect);
     const QRectF displayedCanvas = reorient.mapRect(m_backgroundCanvasRect);
     if (!m_runtime.reorientDocument(
             reorient, [&] { return commitImageTransformGeometry(transform, quarterTurns); }))

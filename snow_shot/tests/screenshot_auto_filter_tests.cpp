@@ -137,6 +137,40 @@ void races() {
     require(f.canvas.autoFilterRegions()->sourceBounds.x() == 0 && !f.controller.available(),
             "selection change accepts original result as stale");
 }
+void suspensionRejectsStaleResultsAndReentrantValidation() {
+    Fixture f;
+    f.activate();
+    auto stale = std::move(f.completion);
+    int finished = 0;
+    QObject::connect(&f.controller, &ScreenshotAutoFilterController::detectionFinished,
+                     &f.controller, [&] {
+                         ++finished;
+                         f.controller.validate();
+                     });
+    f.controller.setSuspended(true);
+    f.controller.setSuspended(true);
+    f.activate();
+    require(f.runs == 1 && finished == 1 && !f.controller.detecting() &&
+                !f.canvas.autoFilterRegions() && !f.canvas.canvasHistoryState().canUndo,
+            "suspension cancels once and rejects reentrant validation");
+    f.controller.setSuspended(false);
+    require(f.runs == 1, "the host decides whether to retry after resuming");
+    f.controller.validate();
+    stale({}, {});
+    require(f.controller.detecting() && finished == 1 && !f.canvas.autoFilterRegions(),
+            "a stale result cannot commit or finish the replacement detection");
+    f.complete();
+    require(f.runs == 2 && finished == 2 && f.controller.available(),
+            "explicit validation resumes detection");
+    f.controller.setSuspended(true);
+    f.controller.fillCategory(QStringLiteral("text"));
+    require(f.controller.available() && f.fills() == 0,
+            "suspension preserves existing regions and blocks new fills");
+    f.controller.setSuspended(false);
+    f.controller.fillCategory(QStringLiteral("text"));
+    require(f.fills() == 1 && f.runs == 2, "resume reuses existing regions");
+}
+
 void emptyFailureAndDisposal() {
     Fixture f;
     f.activate();
@@ -468,6 +502,7 @@ int main(int argc, char** argv) {
     QApplication application(argc, argv);
     lifecycle();
     races();
+    suspensionRejectsStaleResultsAndReentrantValidation();
     emptyFailureAndDisposal();
     everyDetectionReleasesItsWorkflow();
     reentrantAvailabilityKeepsReplacementDetectionBusy();

@@ -283,8 +283,14 @@ void snapshotAndCheckpoints() {
     window.present(original);
     require(window.document()->crop(Axis::Rows, 3, 9), "crop rows before pinning");
     addAnnotation(window);
+    require(window.document()->applyEdit(
+                ImageEditingDocument::prepareEdit(window.document()->transformRequest(
+                    ImageEditingDocument::Transform::RotateClockwise))) ==
+                SnowCanvasImageEditResult::Applied,
+            "rotate the cropped drawings before pinning");
     const QImage expected = rendered(window);
-    require(expected.pixelColor(35, 40).red() == 255 && expected.pixelColor(0, 0).alpha() == 0,
+    require(expected.size() == QSize(154, 240) && expected.pixelColor(113, 35).red() == 255 &&
+                expected.pixelColor(0, 0).alpha() == 0,
             "pin fixture contains an annotation and transparent pixels");
     window.canvas()->actualSize();
     int exports = 0;
