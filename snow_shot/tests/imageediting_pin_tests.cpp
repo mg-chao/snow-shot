@@ -501,7 +501,7 @@ void failureAndLifetime() {
     Exporter exporter(nullptr, &owner, sink.services().pin);
     int failures = 0;
     exporter.start(Exporter::Operation::Pin, ScreenshotExportSource{}, &owner, nullptr,
-                   [&](bool success, const QString&) {
+                   [&](bool success, const ImageEditingError&) {
                        require(!success, "invalid image pin fails rendering");
                        ++failures;
                    });

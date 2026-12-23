@@ -61,13 +61,9 @@ class ImageEditingWindow final : public QObject {
   private:
     friend class ImageEditingWindowCoordinator;
     void presentRecordSource(ImageEditingRecordSource source, quint64 generation);
-    void presentFileImage(ImageEditingSource source,
-                          std::shared_ptr<ImageStitchingImportReservation> reservation,
-                          bool rejected);
     void loadImportedImage(QStringList paths,
                            std::optional<ScreenshotClipboardContentSnapshot> snapshot,
-                           std::shared_ptr<ImageStitchingImportReservation> reservation,
-                           bool reservationRejected);
+                           std::shared_ptr<ImageStitchingImportReservation> reservation);
     bool preparePendingEdits(bool requireCanvasCommit = false);
     struct Impl;
     std::unique_ptr<Impl> m_impl;

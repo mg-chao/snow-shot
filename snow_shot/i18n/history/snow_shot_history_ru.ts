@@ -213,69 +213,6 @@
         </message>
     </context>
     <context>
-        <name>ImageEditingWindow</name>
-        <message>
-            <source>%1 px</source>
-            <translation>%1 px</translation>
-        </message>
-        <message>
-            <source>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</source>
-            <translation>Разрешите Snow Shot доступ к Finder в разделе «Системные настройки &gt; Конфиденциальность и безопасность &gt; Автоматизация», затем повторите попытку</translation>
-        </message>
-        <message>
-            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
-            <translation>Выберите полосу, которая не пересекает повёрнутую мозаику или мозаику, нанесённую кистью</translation>
-        </message>
-        <message>
-            <source>Could not read the selected image files. Please try again</source>
-            <translation>Не удалось прочитать выбранные файлы изображений. Повторите попытку</translation>
-        </message>
-        <message>
-            <source>Flip horizontally</source>
-            <translation>Отразить по горизонтали</translation>
-        </message>
-        <message>
-            <source>Flip vertically</source>
-            <translation>Отразить по вертикали</translation>
-        </message>
-        <message>
-            <source>Reset transform</source>
-            <translation>Сбросить преобразование</translation>
-        </message>
-        <message>
-            <source>Rotate clockwise by 90°</source>
-            <translation>Повернуть на 90° по часовой стрелке</translation>
-        </message>
-        <message>
-            <source>Rotate counterclockwise by 90°</source>
-            <translation>Повернуть на 90° против часовой стрелки</translation>
-        </message>
-        <message>
-            <source>The editing content could not be prepared for export</source>
-            <translation>Не удалось подготовить содержимое для экспорта</translation>
-        </message>
-        <message>
-            <source>The file manager is unavailable. Open it and try again</source>
-            <translation>Файловый менеджер недоступен. Откройте его и повторите попытку</translation>
-        </message>
-        <message>
-            <source>The file manager took too long to return the selected files. Please try again</source>
-            <translation>Файловый менеджер слишком долго не возвращал выбранные файлы. Повторите попытку</translation>
-        </message>
-        <message>
-            <source>The image could not be loaded</source>
-            <translation>Не удалось загрузить изображение</translation>
-        </message>
-        <message>
-            <source>The image edit could not be applied</source>
-            <translation>Не удалось применить изменения к изображению</translation>
-        </message>
-        <message>
-            <source>The image is too large or there is not enough memory to load it</source>
-            <translation>Изображение слишком большое или не хватает памяти для его загрузки</translation>
-        </message>
-    </context>
-    <context>
         <name>ImageSplitDocument</name>
         <message>
             <source>Choose a split direction</source>
@@ -2510,6 +2447,10 @@ Files:
             <translation>Не удаётся захватить текущее содержимое окна</translation>
         </message>
         <message>
+            <source>The image could not be loaded</source>
+            <translation>Не удалось загрузить изображение</translation>
+        </message>
+        <message>
             <source>The new content could not be loaded</source>
             <translation>Не удалось загрузить новое содержимое</translation>
         </message>
@@ -2628,6 +2569,10 @@ Files:
     <context>
         <name>snow_shot::presentation::ImageEditingWindow</name>
         <message>
+            <source>%1 px</source>
+            <translation>%1 px</translation>
+        </message>
+        <message>
             <source>Add images</source>
             <translation>Добавить изображения</translation>
         </message>
@@ -2636,12 +2581,24 @@ Files:
             <translation>Добавьте изображения, чтобы начать редактирование</translation>
         </message>
         <message>
+            <source>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</source>
+            <translation>Разрешите Snow Shot доступ к Finder в разделе «Системные настройки &gt; Конфиденциальность и безопасность &gt; Автоматизация», затем повторите попытку</translation>
+        </message>
+        <message>
+            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
+            <translation>Выберите полосу, которая не пересекает повёрнутую мозаику или мозаику, нанесённую кистью</translation>
+        </message>
+        <message>
             <source>Configure cloud upload before uploading an image</source>
             <translation>Настройте загрузку в облако перед загрузкой изображения</translation>
         </message>
         <message>
             <source>Continue editing</source>
             <translation>Продолжить редактирование</translation>
+        </message>
+        <message>
+            <source>Could not read the selected image files. Please try again</source>
+            <translation>Не удалось прочитать выбранные файлы изображений. Повторите попытку</translation>
         </message>
         <message>
             <source>Discard changes</source>
@@ -2676,6 +2633,14 @@ Files:
             <translation>Вписать изображение в окно</translation>
         </message>
         <message>
+            <source>Flip horizontally</source>
+            <translation>Отразить по горизонтали</translation>
+        </message>
+        <message>
+            <source>Flip vertically</source>
+            <translation>Отразить по вертикали</translation>
+        </message>
+        <message>
             <source>Image editing</source>
             <translation>Редактирование изображения</translation>
         </message>
@@ -2700,12 +2665,40 @@ Files:
             <translation>Печать недоступна</translation>
         </message>
         <message>
+            <source>Reset transform</source>
+            <translation>Сбросить преобразование</translation>
+        </message>
+        <message>
+            <source>Rotate clockwise by 90°</source>
+            <translation>Повернуть на 90° по часовой стрелке</translation>
+        </message>
+        <message>
+            <source>Rotate counterclockwise by 90°</source>
+            <translation>Повернуть на 90° против часовой стрелки</translation>
+        </message>
+        <message>
             <source>Save as file</source>
             <translation>Сохранить как файл</translation>
         </message>
         <message>
+            <source>The editing content could not be prepared for export</source>
+            <translation>Не удалось подготовить содержимое для экспорта</translation>
+        </message>
+        <message>
+            <source>The file manager is unavailable. Open it and try again</source>
+            <translation>Файловый менеджер недоступен. Откройте его и повторите попытку</translation>
+        </message>
+        <message>
+            <source>The file manager took too long to return the selected files. Please try again</source>
+            <translation>Файловый менеджер слишком долго не возвращал выбранные файлы. Повторите попытку</translation>
+        </message>
+        <message>
             <source>The image could not be loaded</source>
             <translation>Не удалось загрузить изображение</translation>
+        </message>
+        <message>
+            <source>The image edit could not be applied</source>
+            <translation>Не удалось применить изменения к изображению</translation>
         </message>
         <message>
             <source>The image is too large or there is not enough memory to load it</source>

@@ -262,7 +262,7 @@ void startHistoryImageDrag(ScreenshotPinnedDragExport& drag, HistoryExportEntrie
                 std::shared_ptr<ScreenshotExportArtifact> artifact;
                 if (source.error.isEmpty() && source.source.isValid())
                     artifact = std::make_shared<ScreenshotExportArtifact>(std::move(source.source));
-                ready(std::move(artifact), std::move(source.error));
+                ready(std::move(artifact), source.error.text());
             };
             if (const auto* records = std::get_if<QVector<storage::CaptureHistoryRecord>>(&entries))
                 return requestImageEditingRecord(receiver, records->at(index), std::move(loaded));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "snow_shot/presentation/imageeditingerror.h"
 #include "snow_shot/presentation/screenshotclouduploadservice.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
 #include "snow_shot/presentation/screenshotrecognitionfileexport.h"
@@ -29,7 +30,7 @@ class ImageEditingExportController final : public QObject {
         std::optional<ScreenshotCloudUploadOptions> file;
         QDateTime requestedAt;
     };
-    using Completion = std::function<void(bool, QString)>;
+    using Completion = std::function<void(bool, ImageEditingError)>;
     using Pin = std::function<bool(QImage, std::function<void(bool)>)>;
 
     explicit ImageEditingExportController(ScreenshotPrintService* printing, QObject* parent,

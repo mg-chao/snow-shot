@@ -213,69 +213,6 @@
         </message>
     </context>
     <context>
-        <name>ImageEditingWindow</name>
-        <message>
-            <source>%1 px</source>
-            <translation>%1 px</translation>
-        </message>
-        <message>
-            <source>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</source>
-            <translation>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</translation>
-        </message>
-        <message>
-            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
-            <translation>Choose a strip that does not cross a brush mosaic or a rotated mosaic</translation>
-        </message>
-        <message>
-            <source>Could not read the selected image files. Please try again</source>
-            <translation>Could not read the selected image files. Please try again</translation>
-        </message>
-        <message>
-            <source>Flip horizontally</source>
-            <translation>Flip horizontally</translation>
-        </message>
-        <message>
-            <source>Flip vertically</source>
-            <translation>Flip vertically</translation>
-        </message>
-        <message>
-            <source>Reset transform</source>
-            <translation>Reset transform</translation>
-        </message>
-        <message>
-            <source>Rotate clockwise by 90°</source>
-            <translation>Rotate clockwise by 90°</translation>
-        </message>
-        <message>
-            <source>Rotate counterclockwise by 90°</source>
-            <translation>Rotate counterclockwise by 90°</translation>
-        </message>
-        <message>
-            <source>The editing content could not be prepared for export</source>
-            <translation>The editing content could not be prepared for export</translation>
-        </message>
-        <message>
-            <source>The file manager is unavailable. Open it and try again</source>
-            <translation>The file manager is unavailable. Open it and try again</translation>
-        </message>
-        <message>
-            <source>The file manager took too long to return the selected files. Please try again</source>
-            <translation>The file manager took too long to return the selected files. Please try again</translation>
-        </message>
-        <message>
-            <source>The image could not be loaded</source>
-            <translation>The image could not be loaded</translation>
-        </message>
-        <message>
-            <source>The image edit could not be applied</source>
-            <translation>The image edit could not be applied</translation>
-        </message>
-        <message>
-            <source>The image is too large or there is not enough memory to load it</source>
-            <translation>The image is too large or there is not enough memory to load it</translation>
-        </message>
-    </context>
-    <context>
         <name>ImageSplitDocument</name>
         <message>
             <source>Choose a split direction</source>
@@ -2499,6 +2436,10 @@ Files:
             <translation>The current window content cannot be captured</translation>
         </message>
         <message>
+            <source>The image could not be loaded</source>
+            <translation>The image could not be loaded</translation>
+        </message>
+        <message>
             <source>The new content could not be loaded</source>
             <translation>The new content could not be loaded</translation>
         </message>
@@ -2617,6 +2558,10 @@ Files:
     <context>
         <name>snow_shot::presentation::ImageEditingWindow</name>
         <message>
+            <source>%1 px</source>
+            <translation>%1 px</translation>
+        </message>
+        <message>
             <source>Add images</source>
             <translation>Add images</translation>
         </message>
@@ -2625,12 +2570,24 @@ Files:
             <translation>Add images to start image editing</translation>
         </message>
         <message>
+            <source>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</source>
+            <translation>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</translation>
+        </message>
+        <message>
+            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
+            <translation>Choose a strip that does not cross a brush mosaic or a rotated mosaic</translation>
+        </message>
+        <message>
             <source>Configure cloud upload before uploading an image</source>
             <translation>Configure cloud upload before uploading an image</translation>
         </message>
         <message>
             <source>Continue editing</source>
             <translation>Continue editing</translation>
+        </message>
+        <message>
+            <source>Could not read the selected image files. Please try again</source>
+            <translation>Could not read the selected image files. Please try again</translation>
         </message>
         <message>
             <source>Discard changes</source>
@@ -2665,6 +2622,14 @@ Files:
             <translation>Fit image to window</translation>
         </message>
         <message>
+            <source>Flip horizontally</source>
+            <translation>Flip horizontally</translation>
+        </message>
+        <message>
+            <source>Flip vertically</source>
+            <translation>Flip vertically</translation>
+        </message>
+        <message>
             <source>Image editing</source>
             <translation>Image editing</translation>
         </message>
@@ -2689,12 +2654,40 @@ Files:
             <translation>Printing is unavailable</translation>
         </message>
         <message>
+            <source>Reset transform</source>
+            <translation>Reset transform</translation>
+        </message>
+        <message>
+            <source>Rotate clockwise by 90°</source>
+            <translation>Rotate clockwise by 90°</translation>
+        </message>
+        <message>
+            <source>Rotate counterclockwise by 90°</source>
+            <translation>Rotate counterclockwise by 90°</translation>
+        </message>
+        <message>
             <source>Save as file</source>
             <translation>Save as file</translation>
         </message>
         <message>
+            <source>The editing content could not be prepared for export</source>
+            <translation>The editing content could not be prepared for export</translation>
+        </message>
+        <message>
+            <source>The file manager is unavailable. Open it and try again</source>
+            <translation>The file manager is unavailable. Open it and try again</translation>
+        </message>
+        <message>
+            <source>The file manager took too long to return the selected files. Please try again</source>
+            <translation>The file manager took too long to return the selected files. Please try again</translation>
+        </message>
+        <message>
             <source>The image could not be loaded</source>
             <translation>The image could not be loaded</translation>
+        </message>
+        <message>
+            <source>The image edit could not be applied</source>
+            <translation>The image edit could not be applied</translation>
         </message>
         <message>
             <source>The image is too large or there is not enough memory to load it</source>

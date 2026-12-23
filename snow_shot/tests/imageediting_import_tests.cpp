@@ -381,11 +381,13 @@ void failedSelectionsAndClose(const QString& first) {
             auto& languages = LanguageManager::instance();
             require(languages.setLanguage(QStringLiteral("zh_CN")), "translate selection failure");
             QApplication::processEvents();
-            require(status(*window)->content() ==
-                        QCoreApplication::translate(
-                            "ImageEditingWindow",
-                            "Could not read the selected image files. Please try again"),
-                    "selection error follows runtime language changes");
+            const auto translated =
+                ImageEditingWindow::tr("Could not read the selected image files. Please try again");
+            require(
+                status(*window) && status(*window)->content() == translated &&
+                    translated !=
+                        QStringLiteral("Could not read the selected image files. Please try again"),
+                "selection error follows runtime language changes");
             require(languages.setLanguage(QStringLiteral("en_US")), "restore language");
         }
         drop(*window, {first});
@@ -715,8 +717,34 @@ void toolbarDropOpensInlineImage() {
     const auto windows = coordinator.windows();
     require(windows.size() == 1, "an inline toolbar drop opens an editor");
     loaded(*windows.first());
-    require(windows.first()->document()->image().size() == pixels.size(),
-            "the image editor imports the dropped inline pixels");
+    const auto& imported = windows.first()->document()->image();
+    require(imported.size() == pixels.size() && imported.devicePixelRatio() == 1 &&
+                imported.colorSpace() == pixels.colorSpace() && pixels.devicePixelRatio() == 2,
+            "the dropped image keeps physical pixels and profile without changing the source");
+}
+
+void rejectedDropRetranslates() {
+    ImageEditingWindowCoordinator coordinator({});
+    ScreenshotClipboardContentSnapshot rejected;
+    rejected.detachedImage = clipboardImage();
+    coordinator.presentDroppedImage(std::move(rejected), {});
+    require(coordinator.windows().size() == 1, "a rejected drop still opens an editor");
+    auto* window = coordinator.windows().first().data();
+    const auto english =
+        QStringLiteral("The image is too large or there is not enough memory to load it");
+    require(status(*window) && status(*window)->content() == english,
+            "a rejected import shows a distinct memory error");
+    auto& languages = LanguageManager::instance();
+    require(languages.setLanguage(QStringLiteral("ru")), "translate rejected import");
+    QApplication::processEvents();
+    const auto translated =
+        ImageEditingWindow::tr("The image is too large or there is not enough memory to load it");
+    require(translated != english && status(*window) && status(*window)->content() == translated,
+            "a rejected import retains the specific error after a language change");
+    require(languages.setLanguage(QStringLiteral("en_US")), "restore the editor language");
+    QApplication::processEvents();
+    require(status(*window) && status(*window)->content() == english,
+            "a rejected import restores its original English error");
 }
 } // namespace
 
@@ -743,6 +771,7 @@ void runImageEditingImportTests() {
     emptyAndChooser(first, second);
     selectionAndDrop(first, second, broken, folder);
     toolbarDropOpensInlineImage();
+    rejectedDropRetranslates();
     failedSelectionsAndClose(first);
     importedWindowsParticipateInUpdateHandoff(first, second);
     supersededFilesAndChooserLifetime(first, second);

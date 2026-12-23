@@ -6,7 +6,6 @@
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include <snow/memory/pixel_buffer.h>
 #include <QtConcurrentRun>
-#include <QCoreApplication>
 #include <QPointer>
 #include <QSet>
 #include <cstring>
@@ -218,8 +217,8 @@ ImageEditingDocument::ImageEditingDocument(QObject* parent)
 }
 
 bool ImageEditingDocument::load(const ImageEditingSource& source) {
-    if (m_publishingImageEdit || source.image.isNull() || !source.canvasRect.isValid() ||
-        source.resultStyle)
+    if (m_publishingImageEdit || !source.error.isEmpty() || source.image.isNull() ||
+        !source.canvasRect.isValid() || source.resultStyle)
         return false;
     QImage image = source.image.depth() < 8 ? source.image.convertToFormat(QImage::Format_ARGB32)
                                             : source.image;
@@ -585,9 +584,9 @@ void ImageEditingDocument::releaseDerivedCaches() {
     m_runtime.clearRenderState(SnowCanvasRenderCacheScope::Runtime);
 }
 
-ScreenshotExportSource ImageEditingDocument::exportSource(QString* error) const {
+ScreenshotExportSource ImageEditingDocument::exportSource(ImageEditingError* error) const {
     if (error)
-        error->clear();
+        *error = {};
     if (m_image.isNull())
         return {};
     if (!m_runtime.hasDocumentContent()) {
@@ -625,8 +624,7 @@ ImageEditingSource ImageEditingDocument::snapshot() const {
     result.canvasSession = std::move(snapshot.document);
     result.canvasFont = std::move(snapshot.baseFont);
     if (result.canvasSession.isEmpty())
-        result.error = QCoreApplication::translate(
-            "ImageEditingWindow", "The editing content could not be prepared for export");
+        result.error = ImageEditingError::ExportPreparationFailed;
     result.smartErase = m_runtime.smartEraseSnapshot();
     result.samplingSources = baseImageSources();
     return result;

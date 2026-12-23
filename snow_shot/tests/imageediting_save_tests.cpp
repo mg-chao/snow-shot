@@ -45,6 +45,7 @@ namespace {
 using adqt::widgets::AdLineEdit;
 using adqt::widgets::AdModal;
 using snow_shot::presentation::ImageEditingDocument;
+using snow_shot::presentation::ImageEditingError;
 using snow_shot::presentation::ImageEditingSource;
 using snow_shot::presentation::ImageEditingWindow;
 using snow_shot::presentation::ImageEditingWindowCoordinator;
@@ -375,11 +376,11 @@ void standardImageCopyFollowsFilePreferenceAndInvocationOrder() {
         });
     auto* clipboard = QApplication::clipboard();
     earlier.startCopy(delayed, {Clipboard::reservePublication(clipboard), {}, {}}, &owner,
-                      [&](bool success, const QString&) { earlierResult = success; });
+                      [&](bool success, const ImageEditingError&) { earlierResult = success; });
     awaitCondition([&] { return bool(releaseEarlier); }, "delay the earlier image source");
     later.startCopy(ScreenshotExportSource::fromImage(expected),
                     {Clipboard::reservePublication(clipboard), {}, {}}, &owner,
-                    [&](bool success, const QString&) { laterResult = success; });
+                    [&](bool success, const ImageEditingError&) { laterResult = success; });
     awaitCondition([&] { return laterResult.has_value(); }, "newer copy finishes first");
     releaseEarlier(source().image);
     awaitCondition([&] { return earlierResult.has_value(); }, "older copy finishes last");
@@ -878,7 +879,7 @@ void recognitionOverwriteCompletesOnce(const QTemporaryDir& directory) {
     writeExistingResult(path);
     int completions = 0;
     bool succeeded = false;
-    const auto complete = [&](bool success, QString) {
+    const auto complete = [&](bool success, ImageEditingError) {
         ++completions;
         succeeded = success;
     };
@@ -924,8 +925,8 @@ void recognitionOverwriteMayLoseOwner(const QTemporaryDir& directory) {
                                                         : QStringLiteral("cancel-overwrite.txt"));
         writeExistingResult(path);
         int completions = 0;
-        QPointer<QFileDialog> dialog =
-            startRecognitionSave(controller, owner.get(), [&](bool, QString) { ++completions; });
+        QPointer<QFileDialog> dialog = startRecognitionSave(
+            controller, owner.get(), [&](bool, ImageEditingError) { ++completions; });
         QPointer<QMessageBox> decision = chooseRecognitionDestination(dialog, owner.get(), path);
         if (destroy)
             owner.reset();
@@ -947,7 +948,7 @@ void recognitionAcceptanceMayCancel(const QTemporaryDir& directory) {
     writeExistingResult(path);
     int completions = 0;
     QPointer<QFileDialog> dialog =
-        startRecognitionSave(controller, &owner, [&](bool, QString) { ++completions; });
+        startRecognitionSave(controller, &owner, [&](bool, ImageEditingError) { ++completions; });
     QObject::connect(dialog, &QDialog::accepted, &lifetime, [&] { controller.cancel(); });
     dialog->selectFile(path);
     require(QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection),
