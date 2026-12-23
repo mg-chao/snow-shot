@@ -5400,6 +5400,7 @@ void historicalReselectionRestoresToolAfterManualConfirmation() {
 
     class ReadySelector final : public ScreenshotSelectorServicePort {
       public:
+        void discardInitialResult() override {}
         bool ready() const override {
             return true;
         }
@@ -6684,31 +6685,114 @@ void startupInputWaitsForRevealAndIgnoresSyntheticEvents() {
     require(handler.acceptInput(), "external drags must continue receiving input before reveal");
 }
 
+namespace {
+class InputSelector final : public ScreenshotSelectorServicePort {
+  public:
+    bool available = true;
+    int requests = 0;
+    int discarded = 0;
+    QPoint lastPoint;
+    bool ready() const override {
+        return available;
+    }
+    bool refreshInFlight() const override {
+        return false;
+    }
+    bool startRefresh(const QVector<std::uintptr_t>&) override {
+        return true;
+    }
+    bool requestHitTest(const QPoint& point, ScreenshotSelectorHitTestMode) override {
+        ++requests;
+        lastPoint = point;
+        return true;
+    }
+    void discardInitialResult() override {
+        ++discarded;
+    }
+};
+
+class NoOverlayExclusions final : public ScreenshotOverlayExclusionPort {
+  public:
+    QVector<std::uintptr_t> excludedHwnds(const ScreenshotDisplaySession&) const override {
+        return {};
+    }
+};
+} // namespace
+
+void smartPressSurvivesLateSelectorCallbacks() {
+    InputSelector selector;
+    NoOverlayExclusions exclusions;
+    ScreenshotCaptureState capture;
+    capture.sessionId = 1;
+    capture.sessionState = ScreenshotSessionState::OverlayVisible;
+    ScreenshotDisplaySession displays;
+    displays.appendDisplay(display(QStringLiteral("screen"), QStringLiteral("screen"),
+                                   QRect(0, 0, 300, 300), solidImage(QSize(300, 300), Qt::white)));
+    ScreenshotGeometryMapper geometry;
+    geometry.rebuild(displays);
+    ScreenshotSelectionModel selection;
+    ScreenshotIntelligentSelectionModel intelligent;
+    intelligent.beginCaptureSession(snow_shot::SmartSelectionMode::Window);
+    ScreenshotInteractionState interaction;
+    interaction.enterOverlayVisible(true);
+    ScreenshotSelectorWorkflow workflow({capture,
+                                         selector,
+                                         exclusions,
+                                         displays,
+                                         geometry,
+                                         interaction,
+                                         selection,
+                                         intelligent,
+                                         {}});
+    ScreenshotOverlayInputActions actions;
+    actions.requestUiSelectorHitTestOnDisplay = [&](const QPoint& point, quint32 id) {
+        require(workflow.requestHitTest(point, id), "only a ready selector should be queried");
+    };
+    ScreenshotOverlayInputHandler handler(
+        {capture, interaction, selection, intelligent, geometry, displays, actions});
+    const QPoint origin(20, 30);
+    const QRect target(10, 10, 100, 100);
+    require(workflow.updateSelectionAt(origin), "initial smart query must be admitted");
+    handler.handleMousePress(nullptr, origin);
+    workflow.handleInitialResult(true, {QRectF(target)});
+    require(intelligent.pressActive() && !selection.hasPixelSelection() && selector.discarded == 1,
+            "a late result must leave the press frozen and release its duplicate target");
+    handler.handleMouseRelease(nullptr, origin);
+    require(selector.requests == 2 && selector.lastPoint == origin && !intelligent.pressActive() &&
+                !selection.hasPixelSelection(),
+            "an empty click must retry the original position without confirming unseen pixels");
+    workflow.handleInitialResult(true, {QRectF(target)});
+    handler.handleMousePress(nullptr, origin);
+    handler.handleMouseRelease(nullptr, origin);
+    require(interaction.movingSelection() && selection.pixelSelection() == target,
+            "the next stationary click must confirm the recovered preview");
+
+    for (bool drag : {false, true}) {
+        workflow.clearSelection();
+        interaction.enterOverlayVisible(true);
+        capture.sessionState = ScreenshotSessionState::OverlayVisible;
+        selector.available = false;
+        handler.handleMousePress(nullptr, origin);
+        workflow.handleRefreshFinished(false);
+        require(interaction.manualSelecting() && handler.selectionPointerActive(),
+                "falling back to manual selection must preserve the pending press");
+        const QPoint end = drag ? QPoint(120, 170) : origin;
+        if (drag) {
+            handler.handleMouseMove(nullptr, end);
+            require(interaction.dragging() && selection.pixelSelection() == QRect(origin, end),
+                    "a delayed manual drag must use the original press as its anchor");
+        }
+        handler.handleMouseRelease(nullptr, end);
+        require(!handler.selectionPointerActive() && interaction.movingSelection() == drag &&
+                    selection.pixelSelection() == (drag ? QRect(origin, end) : QRect()) &&
+                    selector.requests == 2,
+                "manual fallback must finish a drag or clear an empty press without retrying");
+    }
+}
+
 void rectangularRegionOperationsUseSmartSelection() {
-    class Selector final : public ScreenshotSelectorServicePort {
-      public:
-        bool available = true;
-        int requests = 0;
-        bool ready() const override {
-            return available;
-        }
-        bool refreshInFlight() const override {
-            return false;
-        }
-        bool startRefresh(const QVector<std::uintptr_t>&) override {
-            return true;
-        }
-        bool requestHitTest(const QPoint&, ScreenshotSelectorHitTestMode) override {
-            ++requests;
-            return true;
-        }
-    } selector;
-    class Exclusions final : public ScreenshotOverlayExclusionPort {
-      public:
-        QVector<std::uintptr_t> excludedHwnds(const ScreenshotDisplaySession&) const override {
-            return {};
-        }
-    } exclusions;
+    InputSelector selector;
+    NoOverlayExclusions exclusions;
     ScreenshotCaptureState capture;
     ScreenshotDisplaySession displays;
     displays.appendDisplay(display(QStringLiteral("smart-regions"), QStringLiteral("smart-regions"),
@@ -8680,6 +8764,11 @@ int main(int argc, char** argv) {
     }
     if (QCoreApplication::arguments().contains(QStringLiteral("--smart-selection-wheel-only"))) {
         smartSelectionWheelAccumulatesMovement();
+        storage::ApplicationStorage::instance().shutdown();
+        return 0;
+    }
+    if (QCoreApplication::arguments().contains(QStringLiteral("--smart-selection-press-only"))) {
+        smartPressSurvivesLateSelectorCallbacks();
         storage::ApplicationStorage::instance().shutdown();
         return 0;
     }

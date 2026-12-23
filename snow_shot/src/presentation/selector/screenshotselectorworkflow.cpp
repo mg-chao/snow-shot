@@ -68,7 +68,9 @@ void ScreenshotSelectorWorkflow::handleRefreshFinished(bool ok) {
     if (!ok) {
         if (m_context.interaction.intelligentSelecting() && !m_context.interaction.dragging()) {
             m_context.interaction.returnToSelectionMode(false);
-            m_context.intelligentSelection.clearTransientState();
+            // The overlay may already be interactive. The pointer owns the frozen
+            // candidate and drag origin until release, even if hover becomes unavailable.
+            m_context.intelligentSelection.clearHitPath();
             if (m_context.presentation.updateOverlayState)
                 m_context.presentation.updateOverlayState();
             if (m_context.presentation.smartSelectionResultReady &&
@@ -140,8 +142,10 @@ void ScreenshotSelectorWorkflow::handleInitialResult(bool ok, const QVector<QRec
         m_context.selection.regionType() == ScreenshotRegionType::Rectangle &&
         m_context.interaction.intelligentSelecting()) {
         bool selectionChanged = false;
-        // The overlay may already be interactive when the initial query arrives.
-        if (ok && !m_context.intelligentSelection.pressActive()) {
+        if (m_context.intelligentSelection.pressActive()) {
+            // An unconfirmed release requests the target again, possibly at the same pixel.
+            m_context.selectorService.discardInitialResult();
+        } else if (ok) {
             SNOW_SHOT_CAPTURE_PERF_SCOPE("selector.chain_apply_hit_path");
             selectionChanged = applyHitPath(hitRects, displayId);
         }

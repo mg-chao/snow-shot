@@ -671,8 +671,10 @@ void ScreenshotCaptureWorkflow::showCapturePresentationWhenReady(quint64 session
     // View generations protect individual windows, not this workflow's continuation.
     if (sessionId != m_state.sessionId)
         return;
+#ifdef Q_OS_WIN
     SNOW_SHOT_CAPTURE_PERF_FLUSH_COMPOSITION();
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.composited");
+#endif
     SNOW_SHOT_CAPTURE_PERF_FINISH(true);
     m_startup->phase = ScreenshotStartupContext::Phase::Revealed;
     if (m_startMode != StartMode::ExternalDrag && !m_state.presentationSuppressed &&

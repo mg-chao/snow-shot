@@ -570,9 +570,14 @@ void ScreenshotOverlayInputHandler::handleMouseMove(ScreenshotOverlayWindow* ove
         m_context.actions.updateColorPickerForOverlay(overlay, localPosition);
         return;
     }
+    // A smart press can outlive the selector refresh that enabled it.
+    if (m_context.intelligentSelection.pressActive()) {
+        updateIntelligentSelectionPress(overlay, virtualPositionForOverlay(overlay, localPosition));
+        return;
+    }
     if (m_context.interaction.intelligentSelecting()) {
-        const QPointF virtualPosition = virtualPositionForOverlay(overlay, localPosition);
-        handleIntelligentSelectionMove(overlay, localPosition, virtualPosition);
+        requestIntelligentSelectionHitTest(virtualPositionForOverlay(overlay, localPosition));
+        m_context.actions.updateColorPickerForOverlay(overlay, localPosition);
         return;
     }
 
@@ -585,22 +590,15 @@ void ScreenshotOverlayInputHandler::handleMouseMove(ScreenshotOverlayWindow* ove
     updateSelectionDrag(virtualPosition);
 }
 
-void ScreenshotOverlayInputHandler::handleIntelligentSelectionMove(ScreenshotOverlayWindow* overlay,
-                                                                   const QPointF& localPosition,
-                                                                   const QPointF& virtualPosition) {
-    if (m_context.intelligentSelection.pressActive()) {
-        if (m_context.intelligentSelection.shouldStartManualDrag(
-                virtualPosition, QApplication::startDragDistance())) {
-            const QPointF pressPosition = m_context.intelligentSelection.pressPosition();
-            m_context.intelligentSelection.clearPress();
-            beginSelectionDrag(overlay, pressPosition, ScreenshotSelectionDragMode::Marquee);
-            updateSelectionDrag(virtualPosition);
-        }
+void ScreenshotOverlayInputHandler::updateIntelligentSelectionPress(
+    ScreenshotOverlayWindow* overlay, const QPointF& virtualPosition) {
+    if (!m_context.intelligentSelection.shouldStartManualDrag(virtualPosition,
+                                                              QApplication::startDragDistance()))
         return;
-    }
-
-    requestIntelligentSelectionHitTest(virtualPosition);
-    m_context.actions.updateColorPickerForOverlay(overlay, localPosition);
+    const QPointF pressPosition = m_context.intelligentSelection.pressPosition();
+    m_context.intelligentSelection.clearPress();
+    beginSelectionDrag(overlay, pressPosition, ScreenshotSelectionDragMode::Marquee);
+    updateSelectionDrag(virtualPosition);
 }
 
 void ScreenshotOverlayInputHandler::handleHoverMove(ScreenshotOverlayWindow* overlay,
@@ -722,7 +720,7 @@ void ScreenshotOverlayInputHandler::handleMouseRelease(ScreenshotOverlayWindow* 
         }
         return;
     }
-    if (m_context.interaction.intelligentSelecting()) {
+    if (m_context.intelligentSelection.pressActive()) {
         handleIntelligentSelectionRelease(virtualPosition);
         return;
     }
@@ -735,10 +733,6 @@ void ScreenshotOverlayInputHandler::handleMouseRelease(ScreenshotOverlayWindow* 
 
 void ScreenshotOverlayInputHandler::handleIntelligentSelectionRelease(
     const QPointF& virtualPosition) {
-    if (!m_context.intelligentSelection.pressActive()) {
-        return;
-    }
-
     const QRectF pressSelection = m_context.intelligentSelection.takePressSelection();
     if (pressSelection.isValid() && !pressSelection.isEmpty() &&
         pressSelection.contains(virtualPosition)) {
@@ -747,7 +741,8 @@ void ScreenshotOverlayInputHandler::handleIntelligentSelectionRelease(
         return;
     }
 
-    requestIntelligentSelectionHitTest(virtualPosition);
+    if (m_context.interaction.intelligentSelecting())
+        requestIntelligentSelectionHitTest(virtualPosition);
 }
 
 void ScreenshotOverlayInputHandler::finishSelectionDrag(ScreenshotOverlayWindow* overlay,

@@ -1792,6 +1792,7 @@ void capturedImagePlacementFollowsNormalizedCanvasGeometry() {
 void selectorRefreshOnlyBorrowsDisplayGeometry() {
     class Service final : public ScreenshotSelectorServicePort {
       public:
+        void discardInitialResult() override {}
         QVector<CapturedDisplayModel> snapshot;
         bool startRefreshWithDisplays(const QVector<std::uintptr_t>& excluded,
                                       const QVector<CapturedDisplayModel>& displays) override {
@@ -1870,6 +1871,7 @@ void selectorRefreshOnlyBorrowsDisplayGeometry() {
 void phasedWorkflowOnlySignalsInitialReadinessOnce() {
     class Service final : public ScreenshotSelectorServicePort {
       public:
+        void discardInitialResult() override {}
         bool ready() const override {
             return true;
         }
@@ -2985,6 +2987,7 @@ void startupDisplayIdentityMatchesByNameRectOrNativeId() {
 void injectedLayoutRefreshDoesNotFallBackToEnumeration() {
     class Service final : public ScreenshotSelectorServicePort {
       public:
+        void discardInitialResult() override {}
         int enumerated = 0;
         bool ready() const override {
             return false;

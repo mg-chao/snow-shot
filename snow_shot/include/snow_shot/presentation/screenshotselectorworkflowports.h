@@ -68,6 +68,8 @@ class ScreenshotSelectorServicePort {
     [[nodiscard]] virtual bool startRefresh(const QVector<std::uintptr_t>& excludedHwnds) = 0;
     [[nodiscard]] virtual bool requestHitTest(const QPoint& physicalPoint,
                                               ScreenshotSelectorHitTestMode mode) = 0;
+    // A result skipped by the consumer must not suppress a later request at the same point.
+    virtual void discardInitialResult() = 0;
 };
 
 class ScreenshotOverlayExclusionPort {

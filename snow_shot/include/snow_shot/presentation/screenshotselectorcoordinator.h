@@ -35,6 +35,7 @@ class ScreenshotSelectorCoordinator final : public QObject, public ScreenshotSel
 
     void resetRequests();
     void resetHitTestState();
+    void discardInitialResult() override;
     void releaseCache();
     void destroyService();
 

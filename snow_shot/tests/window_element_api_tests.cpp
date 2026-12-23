@@ -673,6 +673,9 @@ void phasedSchedulingPreservesLatestPendingAndInitialCadence() {
                     coordinator.hitTestInFlight() &&
                         submissions.last().query.x == expectedPendingXAtPresentation,
                     "the newest pending native query must start before synchronous presentation");
+                coordinator.discardInitialResult();
+                require(coordinator.hitTestInFlight(),
+                        "discarding the preceding result must preserve the newer query");
             }
             ++initialCount;
         });
@@ -778,6 +781,43 @@ void phasedSchedulingPreservesLatestPendingAndInitialCadence() {
         invalidations == invalidationsBeforeMovement,
         "foreground movement with no submitted refinement must not access the refinement queue");
     coordinator.releaseCache();
+    automaticReply = true;
+}
+
+void discardedInitialResultAllowsSameTargetRetry() {
+    automaticReply = false;
+    submissions.clear();
+    refinements.clear();
+    qint64 now = 0;
+    ScreenshotSelectorCoordinator coordinator(nullptr, [&] { return now; });
+    int results = 0;
+    QObject::connect(&coordinator, &ScreenshotSelectorCoordinator::initialResultReady, &coordinator,
+                     [&] {
+                         if (++results == 1)
+                             coordinator.discardInitialResult();
+                     });
+    require(coordinator.startRefresh({}), "discard fixture refresh failed");
+    QCoreApplication::sendPostedEvents();
+    const auto request = [&] {
+        require(coordinator.requestHitTest({5, 5}, ScreenshotSelectorHitTestMode::WindowSubElement),
+                "discard fixture query failed");
+    };
+    request();
+    const Submission original = submissions.last();
+    now = 200;
+    deliver(original);
+    QCoreApplication::sendPostedEvents();
+    require(results == 1 && refinements.isEmpty(), "discarded paths must not start refinement");
+    request();
+    request();
+    require(submissions.size() == 2 &&
+                submissions.last().query.generation != original.query.generation,
+            "a discarded target must allow one fresh query at the same position");
+    deliver(submissions.last(), SNOW_UI_SELECTOR_INITIAL, SNOW_UI_SELECTOR_COMPLETE);
+    QCoreApplication::sendPostedEvents();
+    request();
+    require(results == 2 && submissions.size() == 2,
+            "the accepted retry must restore duplicate suppression");
     automaticReply = true;
 }
 
@@ -1204,6 +1244,7 @@ int main(int argc, char** argv) {
     smartSelectionChangesPreserveActiveFrozenGeometry();
     diagnosticEnvironmentOverridesRemainAvailable();
     phasedSchedulingPreservesLatestPendingAndInitialCadence();
+    discardedInitialResultAllowsSameTargetRetry();
     queryAdmissionFailuresPreserveDeliveryOrderAndResetFreshness();
     presentationRefreshInvalidatesTrailingPermissionAndRefinement();
     permissionFallbackIsAppliedAndWarningIsThrottled();
