@@ -1,4 +1,4 @@
-use crate::backend::{CaptureBackend, CaptureBackendKind, MonitorCapturer};
+use crate::backend::{CaptureBackend, CaptureBackendKind, MonitorCapturer, PendingFrame};
 use crate::error::{CaptureError, CaptureResult};
 use crate::frame::{CapturePixelFormat, Frame};
 use crate::region::{MonitorGeometry, MonitorLayout};
@@ -27,6 +27,7 @@ pub(crate) fn map_error(error: MacError) -> CaptureError {
         }
         MacError::TargetUnavailable => CaptureError::MonitorLost,
         MacError::Timeout | MacError::Inactive => CaptureError::Timeout,
+        MacError::StartupTimeout => CaptureError::FirstFrameTimeout,
         MacError::Canceled => CaptureError::Canceled,
         MacError::UnsupportedOs | MacError::Unsupported(_) => {
             CaptureError::BackendUnavailable(error.to_string())
@@ -196,12 +197,15 @@ fn target_info(target: &CaptureTarget) -> CaptureResult<CaptureTargetInfo> {
     let transform =
         snow_macos::desktop::inspect(&native_config(target, &CaptureOptions::default())?)
             .map_err(map_error)?;
-    Ok(CaptureTargetInfo {
+    Ok(transform_info(transform))
+}
+fn transform_info(transform: DesktopTransform) -> CaptureTargetInfo {
+    CaptureTargetInfo {
         origin_x: transform.source.x.round() as i32,
         origin_y: transform.source.y.round() as i32,
         width: transform.output.width,
         height: transform.output.height,
-    })
+    }
 }
 struct MacCapturer {
     session: DesktopSession,
@@ -237,15 +241,10 @@ impl MacCapturer {
 }
 impl MonitorCapturer for MacCapturer {
     fn retained_target_info(&self) -> Option<CaptureTargetInfo> {
-        self.options.live_window_fps.map(|_| {
-            let transform = self.session.transform();
-            CaptureTargetInfo {
-                origin_x: transform.source.x.round() as i32,
-                origin_y: transform.source.y.round() as i32,
-                width: transform.output.width,
-                height: transform.output.height,
-            }
-        })
+        (self.options.workload == CaptureWorkload::Continuous
+            && (matches!(self.session.config().target, DesktopTarget::Region(_))
+                || self.session.config().persistent_window))
+            .then(|| transform_info(self.session.transform()))
     }
     fn set_cancellation(&mut self, token: snow_core::cancellation::CancellationToken) {
         self.session.set_cancellation(token);
@@ -274,18 +273,21 @@ impl MonitorCapturer for MacCapturer {
         CaptureBackendKind::ScreenCaptureKit
     }
     fn capture(&mut self, reuse: Option<Frame>) -> CaptureResult<Frame> {
-        let native = if self.options.workload == CaptureWorkload::Continuous {
+        self.capture_pending(reuse)?.into_frame()
+    }
+    fn capture_pending(&mut self, reuse: Option<Frame>) -> CaptureResult<PendingFrame> {
+        let (native, startup) = if self.options.workload == CaptureWorkload::Continuous {
             loop {
-                match self
+                let (event, startup) = self
                     .session
-                    .next_event(Duration::from_millis(20))
-                    .map_err(map_error)?
-                {
-                    DesktopEvent::Frame(frame) => break frame,
+                    .next_cpu_event(Duration::from_millis(20))
+                    .map_err(map_error)?;
+                match event {
+                    DesktopEvent::Frame(frame) => break (frame, startup),
                     DesktopEvent::Configuration { transform, .. } => {
                         if self.transform != transform {
                             self.transform = transform;
-                            if self.options.live_window_fps.is_none() {
+                            if !self.session.config().persistent_window {
                                 return Err(CaptureError::ResolutionChanged(
                                     transform.output.width,
                                     transform.output.height,
@@ -296,7 +298,7 @@ impl MonitorCapturer for MacCapturer {
                 }
             }
         } else {
-            self.session.snapshot().map_err(map_error)?
+            (self.session.snapshot().map_err(map_error)?, None)
         };
         let swap = self.options.output_pixel_format == CapturePixelFormat::Rgba8;
         let size = native.image.size();
@@ -367,7 +369,7 @@ impl MonitorCapturer for MacCapturer {
         frame.metadata.backend_kind = CaptureBackendKind::ScreenCaptureKit;
         frame.metadata.is_duplicate = native.duplicate;
         self.cached_frame = native.duplicate.then(|| frame.clone());
-        Ok(frame)
+        Ok(PendingFrame { frame, startup })
     }
     fn release_capture_access(&mut self) {
         self.session.release_capture_access();
@@ -417,6 +419,20 @@ fn copy_cpu_pixels(cpu: &snow_media::CpuFrame, frame: &mut Frame) -> CaptureResu
 #[cfg(test)]
 mod tuning_tests {
     use super::*;
+
+    #[test]
+    fn only_poll_timeouts_and_temporary_inactivity_are_retryable() {
+        assert!(map_error(MacError::Timeout).is_retryable());
+        assert!(map_error(MacError::Inactive).is_retryable());
+        assert!(!map_error(MacError::StreamStopped).is_retryable());
+        let timeout = map_error(MacError::StartupTimeout);
+        assert!(!timeout.is_retryable());
+        assert_eq!(
+            timeout.first_frame_timeout_kind(),
+            Some(crate::error::FirstFrameTimeoutKind::Exhausted)
+        );
+    }
+
     #[test]
     fn live_window_native_config_is_opt_in_and_retains_native_dimensions() {
         let target = CaptureTarget::Window(WindowId::from_macos_id(42));

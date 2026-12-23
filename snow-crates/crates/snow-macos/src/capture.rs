@@ -1,4 +1,6 @@
-use crate::{MacError, MacResult, content::desktop_rect, deadline::Deadline};
+use crate::{
+    MacError, MacResult, content::desktop_rect, deadline::Deadline, startup::StreamStatus,
+};
 use block2::RcBlock;
 use crossbeam_channel::{Receiver, Sender};
 use dispatch2::{DispatchQueue, DispatchRetained};
@@ -439,10 +441,13 @@ fn screenshot_prepared(
 }
 
 struct OutputState {
+    startup: crate::startup::StartupTrace,
+    first_sample: OnceLock<()>,
+    first_complete: OnceLock<()>,
     frames: Sender<NativeFrame>,
     discard: Receiver<NativeFrame>,
     errors: Sender<MacError>,
-    terminal: OnceLock<MacError>,
+    status: Arc<StreamStatus>,
     closed: AtomicBool,
     cancellation: crate::CancellationToken,
     dropped: AtomicU64,
@@ -451,16 +456,29 @@ struct OutputState {
 }
 
 impl OutputState {
+    fn start_completed(&self, result: MacResult<()>, stop_late_stream: impl FnOnce()) {
+        let failed = result.is_err();
+        if let Err(error) = result {
+            // Native completion may follow the first GPU delivery.
+            self.fail(error);
+        } else if self.closed.load(Ordering::Acquire) {
+            stop_late_stream();
+        }
+        self.startup.record(c"start_completed", i64::from(failed));
+    }
+
     // The first terminal failure is sticky and has priority over lossy video
     // observations and coalesced inactive notifications. This is also the wakeup
     // path for a blocked consumer; a full error queue already provides a wakeup.
     fn fail(&self, error: MacError) {
-        let _ = self.terminal.set(error.clone());
+        // Never store a retryable observation on a permanently closed stream.
+        let error = match error {
+            MacError::Inactive | MacError::Timeout => MacError::StreamStopped,
+            other => other,
+        };
+        self.status.fail(error.clone());
         self.closed.store(true, Ordering::Release);
         let _ = self.errors.try_send(error);
-    }
-    fn check_terminal(&self) -> MacResult<()> {
-        self.terminal.get().cloned().map_or(Ok(()), Err)
     }
 }
 
@@ -475,9 +493,19 @@ define_class!(
         unsafe fn receive(&self, _stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
             let state = self.ivars();
             if kind != SCStreamOutputType::Screen || state.closed.load(Ordering::Acquire) || state.cancellation.is_canceled() { return; }
-            match frame_status(sample) {
-                Some(status) if status == SCFrameStatus::Complete => {},
-                Some(status) if status == SCFrameStatus::Blank || status == SCFrameStatus::Suspended || status == SCFrameStatus::Stopped => {
+            let status = frame_status(sample);
+            state.first_sample.get_or_init(|| {
+                state.startup.record(c"first_sample", status.map_or(-1, |s| s.0 as i64));
+            });
+            match status {
+                Some(status) if status == SCFrameStatus::Complete => {
+                    state.first_complete.get_or_init(|| state.startup.record(c"first_complete", 0));
+                },
+                Some(SCFrameStatus::Stopped) => {
+                    state.fail(MacError::StreamStopped);
+                    return;
+                },
+                Some(status) if status == SCFrameStatus::Blank || status == SCFrameStatus::Suspended => {
                     state.observation_generation.fetch_add(1, Ordering::AcqRel);
                     let _ = state.discard.try_recv();
                     let _ = state.errors.try_send(MacError::Inactive);
@@ -558,6 +586,10 @@ pub struct VideoStream {
 unsafe impl Send for VideoStream {}
 
 impl VideoStream {
+    pub(crate) fn status(&self) -> Arc<StreamStatus> {
+        self.output.ivars().status.clone()
+    }
+
     /// Wait without consuming a frame, error, or cancellation signal. The
     /// caller drains every ready stream through `next_frame`, which owns the
     /// generation and terminal-state checks.
@@ -575,26 +607,55 @@ impl VideoStream {
     }
 
     pub fn start(options: &CaptureConfig) -> MacResult<Self> {
-        Self::start_with(options, None)
+        let deadline = Deadline::new(options.timeout)?;
+        let startup = crate::startup::StartupTrace::new();
+        let content = crate::content::shareable_content_cancelable_filtered(
+            deadline,
+            &options.cancellation,
+            false,
+        )?;
+        let stream = Self::begin(options, &content, deadline, startup)?;
+        // Readiness uses the same bounded channels as steady-state capture.
+        // Leave the observation for the caller of next_frame.
+        if !wait_for_observations(
+            [(
+                &stream.frames,
+                &stream.errors,
+                options.cancellation.receiver(),
+            )],
+            deadline.remaining()?,
+        ) {
+            return Err(MacError::Timeout);
+        }
+        if options.cancellation.is_canceled() {
+            return Err(MacError::Canceled);
+        }
+        stream.output.ivars().status.check()?;
+        Ok(stream)
     }
-    pub(crate) fn start_with(
+    pub(crate) fn begin(
         options: &CaptureConfig,
-        content: Option<&objc2_screen_capture_kit::SCShareableContent>,
+        content: &SCShareableContent,
+        deadline: Deadline,
+        startup: crate::startup::StartupTrace,
     ) -> MacResult<Self> {
-        let deadline = crate::deadline::Deadline::new(options.timeout)?;
-        let prepared = match content {
-            Some(content) => prepare_with(options, content)?,
-            None => prepare(options)?,
-        };
+        if options.cancellation.is_canceled() {
+            return Err(MacError::Canceled);
+        }
+        deadline.remaining()?;
+        let prepared = prepare_with(options, content)?;
         let (tx, source_frames) = crossbeam_channel::bounded(1);
         let (delivery, frames) = crossbeam_channel::bounded(1);
         let (done, worker_done) = crossbeam_channel::bounded(1);
         let (error_tx, errors) = crossbeam_channel::bounded(1);
         let state = Arc::new(OutputState {
+            startup,
+            first_sample: OnceLock::new(),
+            first_complete: OnceLock::new(),
             frames: tx,
             discard: source_frames.clone(),
             errors: error_tx,
-            terminal: OnceLock::new(),
+            status: Arc::default(),
             closed: AtomicBool::new(false),
             cancellation: options.cancellation.clone(),
             dropped: AtomicU64::new(0),
@@ -641,42 +702,30 @@ impl VideoStream {
             timeout: options.timeout,
             config: prepared.config,
         };
-        let (tx, rx) = crossbeam_channel::bounded(1);
         let pending_stream = result.stream.clone();
         let pending_state = result.output.ivars().clone();
         let completion = RcBlock::new(move |error: *mut NSError| {
-            let status = unsafe {
-                error
-                    .as_ref()
-                    .map_or(Ok(()), |e| Err(MacError::from_native(e)))
-            };
-            // A start completion may arrive after the waiter timed out and dropped
-            // the session. Stop again here: the earlier stop may have preceded start.
-            let canceled = pending_state.closed.load(Ordering::Acquire);
-            if tx.try_send(status).is_err() || canceled {
-                pending_state.closed.store(true, Ordering::Release);
-                unsafe {
-                    pending_stream.stopCaptureWithCompletionHandler(None);
-                }
-            }
+            let result =
+                unsafe { error.as_ref() }.map_or(Ok(()), |error| Err(MacError::from_native(error)));
+            pending_state.start_completed(result, || unsafe {
+                pending_stream.stopCaptureWithCompletionHandler(None);
+            });
         });
+        startup.record(c"start_requested", 0);
         unsafe {
             result
                 .stream
                 .startCaptureWithCompletionHandler(Some(&completion));
         }
-        options
-            .cancellation
-            .wait_for(&rx, deadline.remaining()?)??;
         Ok(result)
     }
     pub fn next_frame(&self, timeout: Duration) -> MacResult<NativeFrame> {
         if self.output.ivars().cancellation.is_canceled() {
             return Err(MacError::Canceled);
         }
-        self.output.ivars().check_terminal()?;
+        self.output.ivars().status.check()?;
         if let Ok(error) = self.errors.try_recv() {
-            self.output.ivars().check_terminal()?;
+            self.output.ivars().status.check()?;
             return Err(error);
         }
         if self.output.ivars().closed.load(Ordering::Acquire) {
@@ -685,11 +734,11 @@ impl VideoStream {
         crossbeam_channel::select_biased! {
             recv(self.output.ivars().cancellation.receiver()) -> _ => Err(MacError::Canceled),
             recv(self.errors) -> error => {
-                self.output.ivars().check_terminal()?;
+                self.output.ivars().status.check()?;
                 Err(error.unwrap_or(MacError::Canceled))
             },
             recv(self.frames) -> frame => frame.map_err(|_| MacError::Canceled).and_then(|frame| {
-                self.output.ivars().check_terminal()?;
+                self.output.ivars().status.check()?;
                 if self.output.ivars().cancellation.is_canceled() { return Err(MacError::Canceled); }
                 if frame.observation_generation == self.output.ivars().observation_generation.load(Ordering::Acquire) { Ok(frame) } else { Err(MacError::Inactive) }
             }),
@@ -786,9 +835,9 @@ impl VideoStream {
     pub fn dropped_frames(&self) -> u64 {
         self.output.ivars().dropped.load(Ordering::Relaxed)
     }
-    pub fn stop(&mut self) -> MacResult<()> {
+    fn request_stop(&mut self) -> Option<Receiver<MacResult<()>>> {
         if std::mem::replace(&mut self.stop_requested, true) {
-            return Ok(());
+            return None;
         }
         self.output.ivars().closed.store(true, Ordering::Release);
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -805,8 +854,44 @@ impl VideoStream {
                 .stopCaptureWithCompletionHandler(Some(&completion));
         }
         while self.frames.try_recv().is_ok() {}
-        rx.recv_timeout(self.timeout)
-            .map_err(|_| MacError::Timeout)?
+        Some(rx)
+    }
+
+    fn finish_stop(
+        &mut self,
+        stopped: Receiver<MacResult<()>>,
+        deadline: Deadline,
+    ) -> MacResult<()> {
+        let result = stopped
+            .recv_timeout(deadline.remaining()?)
+            .map_err(|_| MacError::Timeout)?;
+        if self.worker_done.recv_timeout(deadline.remaining()?).is_ok()
+            && let Some(worker) = self.worker.take()
+        {
+            let _ = worker.join();
+        }
+        result
+    }
+
+    pub fn stop(&mut self) -> MacResult<()> {
+        if let Some(stopped) = self.request_stop() {
+            self.finish_stop(stopped, Deadline::new(self.timeout)?)?;
+        }
+        Ok(())
+    }
+
+    /// Stop all displays before waiting for any of them. A partial open or
+    /// cancellation cannot add a fresh shutdown timeout per producer. A late
+    /// callback and the Metal worker own their state and observe 'closed'.
+    pub(crate) fn retire(streams: &mut Vec<Self>, deadline: Deadline) {
+        let pending: Vec<_> = streams.iter_mut().map(Self::request_stop).collect();
+        for (mut stream, stopped) in streams.drain(..).zip(pending) {
+            if let Some(stopped) = stopped
+                && !stream.output.ivars().cancellation.is_canceled()
+            {
+                let _ = stream.finish_stop(stopped, deadline);
+            }
+        }
     }
 }
 
@@ -831,9 +916,13 @@ mod readiness_tests {
     fn any_display_can_wake_capture_without_consuming_its_observation() {
         let (first_tx, first) = crossbeam_channel::bounded::<u8>(1);
         let (second_tx, second) = crossbeam_channel::bounded::<u8>(1);
-        let (error_tx, errors) = crossbeam_channel::bounded::<u8>(1);
+        let (_first_error_tx, first_errors) = crossbeam_channel::bounded::<u8>(1);
+        let (error_tx, second_errors) = crossbeam_channel::bounded::<u8>(1);
         let (cancel_tx, canceled) = crossbeam_channel::bounded::<()>(1);
-        let streams = [(&first, &errors, &canceled), (&second, &errors, &canceled)];
+        let streams = [
+            (&first, &first_errors, &canceled),
+            (&second, &second_errors, &canceled),
+        ];
         assert!(!wait_for_observations(streams, Duration::ZERO));
         second_tx.send(2).unwrap();
         assert!(wait_for_observations(streams, Duration::ZERO));
@@ -844,21 +933,18 @@ mod readiness_tests {
         assert_eq!(first.try_recv(), Ok(1));
         error_tx.send(3).unwrap();
         assert!(wait_for_observations(streams, Duration::ZERO));
-        assert_eq!(errors.try_recv(), Ok(3));
+        assert_eq!(second_errors.try_recv(), Ok(3));
         drop(cancel_tx);
         assert!(wait_for_observations(streams, Duration::ZERO));
     }
 }
 impl Drop for VideoStream {
     fn drop(&mut self) {
-        let _ = self.stop();
-        if self.worker_done.recv_timeout(self.timeout).is_ok()
-            && let Some(worker) = self.worker.take()
-        {
-            let _ = worker.join();
+        if self.output.ivars().cancellation.is_canceled() {
+            self.request_stop();
+        } else {
+            let _ = self.stop();
         }
-        // A stalled native render can outlive the deadline; its owned state
-        // remains valid, and closed prevents it from publishing late output.
     }
 }
 
@@ -877,6 +963,7 @@ fn copy_frames(
     )> = None;
     // A failed blit must not be retried in front of Core Image on every frame.
     let mut blit = true;
+    let mut first_delivery = true;
     while !state.closed.load(Ordering::Acquire) && !state.cancellation.is_canceled() {
         let Ok(mut frame) = source.recv_timeout(Duration::from_millis(20)) else {
             continue;
@@ -938,12 +1025,16 @@ fn copy_frames(
         match copied {
             Ok(image) => {
                 frame.image = image;
-                if !state.closed.load(Ordering::Acquire)
-                    && !state.cancellation.is_canceled()
-                    && frame.observation_generation
-                        == state.observation_generation.load(Ordering::Acquire)
+                if state.closed.load(Ordering::Acquire)
+                    || state.cancellation.is_canceled()
+                    || frame.observation_generation
+                        != state.observation_generation.load(Ordering::Acquire)
                 {
-                    let _ = delivery.try_send(frame);
+                    continue;
+                }
+                if delivery.try_send(frame).is_ok() && first_delivery {
+                    first_delivery = false;
+                    state.startup.record(c"first_gpu_delivery", 0);
                 }
             }
             Err(MacError::Timeout) => {
@@ -1012,31 +1103,87 @@ mod tests {
         assert!(!excluded_window_is_exception(false, true));
         assert!(!excluded_window_is_exception(true, true));
     }
-    #[test]
-    fn terminal_error_survives_saturated_control_queue_and_remains_sticky() {
+    fn output_fixture() -> (OutputState, Receiver<MacError>) {
         let (frames, discard) = crossbeam_channel::bounded(1);
         let (errors, receiver) = crossbeam_channel::bounded(1);
         let state = OutputState {
+            startup: crate::startup::StartupTrace::new(),
+            first_sample: OnceLock::new(),
+            first_complete: OnceLock::new(),
             frames,
             discard,
             errors,
-            terminal: OnceLock::new(),
+            status: Arc::default(),
             closed: AtomicBool::new(false),
             cancellation: Default::default(),
             dropped: AtomicU64::new(0),
             color: ColorDescription::SRGB,
             observation_generation: AtomicU64::new(0),
         };
+        (state, receiver)
+    }
+
+    #[test]
+    fn late_start_failure_is_terminal_even_if_a_display_is_ready() {
+        let (state, errors) = output_fixture();
+        let (delivery, frames) = crossbeam_channel::bounded(1);
+        delivery.try_send(1).unwrap();
+        assert!(wait_for_observations(
+            [(&frames, &errors, state.cancellation.receiver())],
+            Duration::ZERO
+        ));
+        // The picture has already left the channel and the consumer is
+        // processing it when the second producer reports its startup error.
+        assert_eq!(frames.try_recv(), Ok(1));
+        let (other, _) = output_fixture();
+        let startup =
+            crate::startup::CaptureStartup::new(Duration::from_secs(5), state.cancellation.clone())
+                .unwrap()
+                .with_sources([other.status.clone(), state.status.clone()].into_iter());
+        startup.remaining().unwrap();
+        state.start_completed(Err(MacError::Inactive), || panic!("failed stream"));
+        assert!(matches!(startup.remaining(), Err(MacError::StreamStopped)));
+        assert!(matches!(
+            startup.commit(|| panic!("failed producer must prevent publication")),
+            Err(MacError::StreamStopped)
+        ));
+        assert!(matches!(errors.try_recv(), Ok(MacError::StreamStopped)));
+        assert!(matches!(state.status.check(), Err(MacError::StreamStopped)));
+        assert!(state.closed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn temporary_inactivity_does_not_close_a_live_stream() {
+        let (state, errors) = output_fixture();
+        state.start_completed(Ok(()), || panic!("live stream"));
+        state.errors.try_send(MacError::Inactive).unwrap();
+        assert!(matches!(errors.try_recv(), Ok(MacError::Inactive)));
+        state.status.check().unwrap();
+        assert!(!state.closed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn delayed_start_after_close_stops_the_native_producer() {
+        let (state, _) = output_fixture();
+        state.closed.store(true, Ordering::Release);
+        let mut stopped = false;
+        state.start_completed(Ok(()), || stopped = true);
+        assert!(stopped);
+    }
+
+    #[test]
+    fn terminal_error_survives_saturated_control_queue_and_remains_sticky() {
+        let (state, receiver) = output_fixture();
         state.errors.try_send(MacError::Inactive).unwrap();
         state.fail(MacError::PermissionDenied);
         assert!(matches!(receiver.try_recv(), Ok(MacError::Inactive)));
         assert!(matches!(
-            state.check_terminal(),
+            state.status.check(),
             Err(MacError::PermissionDenied)
         ));
         state.fail(MacError::Canceled);
         assert!(matches!(
-            state.check_terminal(),
+            state.status.check(),
             Err(MacError::PermissionDenied)
         ));
         assert!(state.closed.load(Ordering::Acquire));

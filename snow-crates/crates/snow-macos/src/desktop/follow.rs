@@ -60,7 +60,7 @@ pub(super) fn capture_config(config: &DesktopConfig, display: &DisplayInfo) -> C
 impl FollowState {
     pub fn new(
         config: &DesktopConfig,
-        plan: &Plan,
+        nominal_output: PixelSize,
         topology: u64,
         content: &SCShareableContent,
     ) -> MacResult<(Self, DesktopTransform)> {
@@ -72,14 +72,7 @@ impl FollowState {
             nominal.x + nominal.width * 0.5,
             nominal.y + nominal.height * 0.5,
         ));
-        Self::from_layout(
-            config,
-            nominal,
-            plan.transform.output,
-            displays,
-            topology,
-            point,
-        )
+        Self::from_layout(config, nominal, nominal_output, displays, topology, point)
     }
 
     fn from_layout(
@@ -307,8 +300,9 @@ impl FollowState {
                     if session_cancellation.is_canceled() {
                         return Err(MacError::Canceled);
                     }
+                    let deadline = crate::deadline::Deadline::new(worker_config.timeout)?;
                     let content = content::shareable_content_with_required_windows(
-                        worker_config.timeout,
+                        deadline.remaining()?,
                         &worker_config.cancellation,
                         &required,
                     )?;
@@ -318,11 +312,13 @@ impl FollowState {
                         .find(|display| super::follow_policy::contains(display.bounds, cursor))
                         .cloned()
                         .ok_or(MacError::TargetUnavailable)?;
-                    let stream = VideoStream::start_with(
+                    let stream = VideoStream::begin(
                         &capture_config(&worker_config, &display),
-                        Some(&content),
+                        &content,
+                        deadline,
+                        crate::startup::StartupTrace::new(),
                     )?;
-                    let frame = stream.next_frame(worker_config.timeout)?;
+                    let frame = stream.next_frame(deadline.remaining()?)?;
                     if session_cancellation.is_canceled()
                         || worker_config.cancellation.is_canceled()
                     {

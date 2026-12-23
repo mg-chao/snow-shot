@@ -12,7 +12,9 @@ use snow_core::recording_clock::RecordingClock;
 use snow_macos::{
     MacError,
     compositor::{Layer, RecordingCompositor, RecordingRevisions, RgbaOverlay},
-    desktop::{DesktopConfig, DesktopEvent, DesktopFrame, DesktopSession},
+    desktop::{
+        DesktopConfig, DesktopEvent, DesktopFrame, DesktopSession, InitialFrame, PreparedDesktop,
+    },
 };
 use snow_media::{
     ColorDescription, DynamicRange, PixelFormat,
@@ -38,7 +40,6 @@ use video::VideoOutput;
 pub struct NativeRecordingConfig {
     pub playback_source: bool,
     pub animation_source: bool,
-    pub capture: DesktopConfig,
     pub output: PixelSize,
     pub output_path: PathBuf,
     pub fps: u32,
@@ -61,7 +62,8 @@ pub struct NativeRecordingReport {
     pub cpu_readbacks: u64,
 }
 pub struct NativeRecordingSession {
-    config: NativeRecordingConfig,
+    output: PixelSize,
+    webcam_config: Option<snow_webcam::Config>,
     effects: Option<Effects>,
     webcam: snow_recording_effects::webcam::WebcamOverlay,
     _webcam_capture: crate::webcam::CaptureLease,
@@ -108,6 +110,9 @@ pub(crate) fn native_error(error: MacError) -> ScreenRecorderError {
         MacError::Canceled => {
             ScreenRecorderError::Capture(snow_capture::error::CaptureError::Canceled)
         }
+        MacError::StartupTimeout => {
+            ScreenRecorderError::Capture(snow_capture::error::CaptureError::FirstFrameTimeout)
+        }
         MacError::Timeout => {
             ScreenRecorderError::Capture(snow_capture::error::CaptureError::Timeout)
         }
@@ -119,45 +124,33 @@ pub(crate) fn native_error(error: MacError) -> ScreenRecorderError {
         other => ScreenRecorderError::Capture(snow_capture::error::CaptureError::platform(other)),
     }
 }
-impl NativeRecordingSession {
-    pub fn start(config: NativeRecordingConfig) -> Result<Self> {
-        Self::start_with_controls(config, AudioControlHandle::new())
-    }
-    pub fn start_with_controls(
-        mut config: NativeRecordingConfig,
-        audio_control: AudioControlHandle,
-    ) -> Result<Self> {
-        if let Some(webcam) = &config.webcam {
+impl NativeRecordingConfig {
+    fn validate(&self, capture: &DesktopConfig) -> Result<()> {
+        if let Some(webcam) = &self.webcam {
             webcam
                 .style
                 .validate()
                 .map_err(ScreenRecorderError::InvalidConfig)?;
         }
-        // Draw the pointer above both the camera and the highlight tint.
-        config.capture.cursor = overlay_cursor_mode(
-            config.capture.cursor,
-            config.effects.highlight_rgba[3] != 0 || config.webcam.is_some(),
-        );
-        if config.capture.cancellation.is_canceled() {
+        if capture.cancellation.is_canceled() {
             return Err(native_error(MacError::Canceled));
         }
-        if config.fps == 0
-            || config.fps > 240
-            || (config.format.requires_even_dimensions()
-                && !config.animation_source
-                && (!config.output.width.is_multiple_of(2)
-                    || !config.output.height.is_multiple_of(2)))
+        if self.fps == 0
+            || self.fps > 240
+            || (self.format.requires_even_dimensions()
+                && !self.animation_source
+                && (!self.output.width.is_multiple_of(2) || !self.output.height.is_multiple_of(2)))
         {
             return Err(ScreenRecorderError::InvalidConfig(
                 "recording requires 1..240 fps and even output dimensions".into(),
             ));
         }
-        if config.capture.dynamic_range == DynamicRange::Hdr {
+        if capture.dynamic_range == DynamicRange::Hdr {
             return Err(ScreenRecorderError::UnsupportedFeature(
                 "HDR recording is unsupported".into(),
             ));
         }
-        if config
+        if self
             .audio
             .as_ref()
             .is_some_and(|audio| audio.microphone.enabled && audio.microphone.required)
@@ -167,19 +160,38 @@ impl NativeRecordingSession {
                 crate::MediaPermission::Microphone,
             ));
         }
+        Ok(())
+    }
+}
+
+impl NativeRecordingSession {
+    pub fn start(mut capture: DesktopConfig, config: NativeRecordingConfig) -> Result<Self> {
+        config.validate(&capture)?;
+        capture.opaque = true;
+        let capture = PreparedDesktop::new(capture)
+            .and_then(|prepared| prepared.open(config.output))
+            .map_err(native_error)?;
+        Self::start_prepared(config, capture, AudioControlHandle::new(), |_| {})
+    }
+
+    fn start_prepared(
+        config: NativeRecordingConfig,
+        mut capture: DesktopSession,
+        audio_control: AudioControlHandle,
+        publish: impl FnOnce(&mut Self),
+    ) -> Result<Self> {
+        // Draw the pointer above both the camera and the highlight tint.
+        let cursor = overlay_cursor_mode(
+            capture.config().cursor,
+            config.effects.highlight_rgba[3] != 0 || config.webcam.is_some(),
+        );
         if config.effects.show_keyboard {
             snow_macos::text::prepare_keyboard_layout();
         }
-        config.capture.opaque = true;
-        if config.capture.follow_mouse {
-            // Produce the fixed recording canvas directly on GPU. A panning
-            // viewport must not resize once at native scale and again at export size.
-            config.capture.output = Some(config.output);
-        }
-        let capture = DesktopSession::new(config.capture.clone()).map_err(native_error)?;
+        capture.set_cursor(cursor).map_err(native_error)?;
         let encode_config = StreamingEncoderConfig {
             loop_animated_images: config.loop_animated_images,
-            output_path: config.output_path.clone(),
+            output_path: config.output_path,
             format: config.format,
             width: config.output.width,
             height: config.output.height,
@@ -210,33 +222,36 @@ impl NativeRecordingSession {
             config.playback_source,
             config.animation_source,
         )?;
-        encoder.retain_failed_output();
+        let mixer = config
+            .audio
+            .as_ref()
+            .map(|a| LiveAudioMixer::new(a.system.enabled, a.microphone.enabled));
         let audio = config
             .audio
-            .clone()
             .map(|mut audio| {
-                audio.cancellation = config.capture.cancellation.clone();
+                audio.cancellation = capture.config().cancellation.clone();
                 audio.system.output_format = snow_audio_recorder::AudioFormat::new(48_000, 2);
                 audio.microphone.output_format = snow_audio_recorder::AudioFormat::new(48_000, 2);
                 AudioSession::new()?.start_streaming_with_controls(audio, audio_control.clone())
             })
             .transpose()?;
-        let mixer = config
-            .audio
-            .as_ref()
-            .map(|a| LiveAudioMixer::new(a.system.enabled, a.microphone.enabled));
         let mouse_effects_fps = crate::mouse_position::effective_fps(
             config.effects.mouse_effects_fps,
-            config.capture.fps,
+            capture.config().fps,
             config.fps,
         );
-        let effects = Effects::new(
-            config.effects.clone(),
-            config.output,
-            config.capture.cursor,
-            mouse_effects_fps,
-        )?;
-        // Startup (including audio-device initialization) is outside the recording timeline.
+        let effects = Effects::new(config.effects, config.output, cursor, mouse_effects_fps)?;
+        // Audio devices may already be producing packets. The mixer clips them to
+        // the same active interval used by video, webcam and input effects.
+        let InitialFrame {
+            frame,
+            configurations: geometry_changes,
+            startup,
+        } = capture.first_frame().map_err(native_error)?;
+        let trace = startup.trace();
+        encoder
+            .on_first_video_packet(move |pts| trace.record(c"first_mux_pts_ms", pts.unwrap_or(-1)));
+        let (video_schedule, first) = VideoSchedule::start(config.fps, frame);
         let clock = RecordingClock::new(Instant::now());
         if let Some(audio) = &audio {
             audio.follow_recording_clock(&clock);
@@ -246,13 +261,14 @@ impl NativeRecordingSession {
         }
         let webcam_capture =
             crate::webcam::CaptureLease::with_options(config.webcam.as_ref(), config.fps);
-        Ok(Self {
+        let mut session = Self {
             webcam: Default::default(),
             _webcam_capture: webcam_capture,
             effects,
-            video_schedule: VideoSchedule::new(config.fps),
+            video_schedule,
             last_composition: None,
-            config,
+            output: config.output,
+            webcam_config: config.webcam,
             capture,
             compositor: None,
             encoder,
@@ -264,15 +280,34 @@ impl NativeRecordingSession {
             interrupted: false,
             accepted_transform: None,
             accepted_follow_sample: None,
-            geometry_changes: 0,
+            geometry_changes,
             interruptions: 0,
             cpu_readbacks: 0,
             stop_boundary: None,
-        })
+        };
+        // No other slot or viewport can be published until the encoder accepts zero.
+        loop {
+            startup.remaining().map_err(native_error)?;
+            if session.submit(&first)? {
+                break;
+            }
+            session.encoder.poll_native_packets()?;
+            startup
+                .wait_to_retry(Duration::from_millis(2))
+                .map_err(native_error)?;
+        }
+        startup
+            .commit(|| {
+                session.encoder.retain_failed_output();
+                publish(&mut session);
+            })
+            .map_err(native_error)?;
+        trace.record(c"first_accepted_pts_ms", first.slot.at.as_millis() as i64);
+        Ok(session)
     }
     pub(crate) fn preserve_failure(&mut self, error: ScreenRecorderError) -> ScreenRecorderError {
         self.effects.take();
-        if self.config.capture.cancellation.is_canceled() {
+        if self.capture.config().cancellation.is_canceled() {
             return ScreenRecorderError::ExportCanceled;
         }
         crate::capture_failure::preserve(&mut self.encoder, &self.clock, Instant::now(), error)
@@ -295,7 +330,7 @@ impl NativeRecordingSession {
     pub(super) fn pause_capture_at(&mut self, at: Instant) {
         if !self.paused {
             self.paused = true;
-            if let Some(webcam) = &self.config.webcam {
+            if let Some(webcam) = &self.webcam_config {
                 webcam.source.set_recording_active(false);
             }
             if let Some(mixer) = &mut self.mixer {
@@ -319,7 +354,7 @@ impl NativeRecordingSession {
     pub(super) fn resume_capture(&mut self, at: Instant) {
         if self.paused {
             self.paused = false;
-            if let Some(webcam) = &self.config.webcam {
+            if let Some(webcam) = &self.webcam_config {
                 webcam.source.set_recording_active(true);
             }
             if let Some(effects) = &self.effects {
@@ -350,7 +385,7 @@ impl NativeRecordingSession {
     }
     /// Returns true when an accepted frame supplies a new viewport for the host.
     pub fn step(&mut self, timeout: Duration) -> Result<bool> {
-        if self.config.capture.cancellation.is_canceled() {
+        if self.capture.config().cancellation.is_canceled() {
             return Err(native_error(MacError::Canceled));
         }
         self.drain_audio(false)?;
@@ -374,13 +409,12 @@ impl NativeRecordingSession {
                 self.geometry_changes += 1;
                 return Ok(false);
             }
-            Ok(DesktopEvent::Frame(frame)) => {
-                if !frame.duplicate && self.clock.is_active_at(frame.acquired_at) {
-                    Some((self.clock.active_elapsed_duration(frame.acquired_at), frame))
-                } else {
-                    None
-                }
-            }
+            Ok(DesktopEvent::Frame(frame)) => self.video_schedule.observation(
+                &self.clock,
+                frame.acquired_at,
+                frame.duplicate,
+                frame,
+            ),
             Err(MacError::Timeout) => None,
             Err(MacError::Inactive) => {
                 self.clear_video();
@@ -404,32 +438,30 @@ impl NativeRecordingSession {
             .video_schedule
             .poll(self.clock.active_elapsed_duration(now), observation)
         {
-            Some(frame) => self.submit(frame),
+            Some(frame) => self.submit(&frame),
             None => Ok(false),
         }
     }
-    fn submit(&mut self, scheduled: ScheduledFrame<DesktopFrame>) -> Result<bool> {
-        let ScheduledFrame {
-            frame,
-            revision,
-            slot,
-        } = scheduled;
+    fn submit(&mut self, scheduled: &ScheduledFrame<DesktopFrame>) -> Result<bool> {
+        let frame = &scheduled.frame;
+        let revision = scheduled.revision;
+        let slot = scheduled.slot;
         self.interrupted = false;
         let pts = slot.pts;
         let size = frame.image.size();
-        let destination = aspect_fit(size, self.config.output)
+        let destination = aspect_fit(size, self.output)
             .map_err(|e| ScreenRecorderError::InvalidConfig(e.to_string()))?;
         if let Some(effects) = &mut self.effects
             && effects.draw(&self.clock, frame.transform, destination, slot.at)?
         {
             self.interruptions += 1;
         }
-        if let Some(webcam) = &self.config.webcam {
+        if let Some(webcam) = &self.webcam_config {
             let sample = webcam.source.recording_snapshot(&self.clock, slot.at);
             self.webcam.prepare(
                 sample.frame.as_deref(),
                 webcam.style,
-                (self.config.output.width, self.config.output.height),
+                (self.output.width, self.output.height),
             );
         }
         let webcam =
@@ -467,7 +499,7 @@ impl NativeRecordingSession {
         let output_format = PixelFormat::Bgra8;
         let image = if can_skip_composition(
             (size, frame.image.format(), frame.image.color()),
-            self.config.output,
+            self.output,
             output_format,
             destination,
             overlays.is_empty() && highlight.is_empty() && webcam.is_none(),
@@ -479,7 +511,7 @@ impl NativeRecordingSession {
         } else {
             if self.compositor.is_none() {
                 self.compositor = Some(
-                    RecordingCompositor::new(self.config.output, output_format, 4)
+                    RecordingCompositor::new(self.output, output_format, 4)
                         .map_err(native_error)?,
                 );
             }
@@ -503,7 +535,7 @@ impl NativeRecordingSession {
                 Err(error) => return Err(native_error(error)),
             }
         };
-        if self.config.capture.cancellation.is_canceled() {
+        if self.capture.config().cancellation.is_canceled() {
             return Err(native_error(MacError::Canceled));
         }
         if !self
@@ -523,7 +555,7 @@ impl NativeRecordingSession {
     }
     fn prepare_finish(&mut self, stop: Instant) -> Result<u64> {
         self.effects.take();
-        if self.config.capture.cancellation.is_canceled() {
+        if self.capture.config().cancellation.is_canceled() {
             return Err(native_error(MacError::Canceled));
         }
         self.clock.controller().mark_pause(stop);
@@ -539,7 +571,7 @@ impl NativeRecordingSession {
                 }
             }
         }
-        if self.config.capture.cancellation.is_canceled() {
+        if self.capture.config().cancellation.is_canceled() {
             return Err(native_error(MacError::Canceled));
         }
         self.drain_audio(true)?;
@@ -566,7 +598,7 @@ impl NativeRecordingSession {
             .map_err(|error| self.preserve_failure(error))?;
         let encoder = self
             .encoder
-            .finish_at_duration_ms_cancelable(end, &self.config.capture.cancellation)?;
+            .finish_at_duration_ms_cancelable(end, &self.capture.config().cancellation)?;
         Ok(NativeRecordingReport {
             encoder,
             geometry_changes: self.geometry_changes,
@@ -641,6 +673,72 @@ mod tests {
         for cursor in [Hidden, Separate] {
             assert_eq!(overlay_cursor_mode(cursor, true), cursor);
             assert_eq!(overlay_cursor_mode(cursor, false), cursor);
+        }
+    }
+
+    #[test]
+    fn delayed_first_picture_and_audio_start_together_in_the_unedited_export() {
+        use ffmpeg_next::{Rescale, format, media::Type};
+        use snow_audio_recorder::{AudioFormat, AudioPacket, AudioSourceKind};
+        use snow_core::timestamp::{StreamTimestamp, TickFormat};
+        use snow_recording_export::clip::{ClipExportOptions, ClipSource};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("capture.mp4");
+        let mut config = StreamingEncoderConfig::mp4(path.clone(), 16, 16, 30);
+        config.audio = crate::RecordingAudioMode::Mixed.tracks(true, false, 160);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        encoder.on_first_video_packet(move |pts| tx.send(pts).unwrap());
+
+        // The device is active during the simulated 4.7 second capture startup.
+        // Only PCM after the first usable picture belongs to the resulting movie.
+        let requested = Instant::now() - Duration::from_secs(6);
+        let first_picture = requested + Duration::from_millis(4700);
+        let clock = RecordingClock::new(first_picture);
+        let (_, first) = VideoSchedule::start(config.fps, [128; 16 * 16 * 4]);
+        encoder
+            .push_rgba_frame_at_pts(first.slot.pts, &first.frame)
+            .unwrap();
+        let mut mixer = LiveAudioMixer::new(true, false);
+        for end in [
+            requested + Duration::from_millis(100),
+            first_picture + Duration::from_millis(100),
+        ] {
+            let packet = AudioPacket {
+                source: AudioSourceKind::System,
+                format: AudioFormat::new(48_000, 2),
+                frames: 4800,
+                data: vec![1500; 9600],
+                metadata: snow_audio_recorder::AudioPacketMetadata {
+                    stream_timestamp: Some(StreamTimestamp {
+                        instant: end,
+                        raw_os_ticks: None,
+                        tick_format: TickFormat::Hns100,
+                    }),
+                    ..Default::default()
+                },
+            };
+            process_audio_event(AudioEvent::Packet(packet), &clock, Some(&mut mixer));
+        }
+        mixer
+            .emit_ready(Duration::from_millis(100), true, &mut encoder)
+            .unwrap();
+        let report = encoder.finish_at_duration_ms(100).unwrap();
+        assert_eq!(report.encoded_audio_frames, 4800);
+        assert_eq!(rx.try_recv().unwrap(), Some(0));
+
+        let clip = ClipSource::open(&path, config).unwrap();
+        let full = clip.range(0, clip.frame_count()).unwrap();
+        assert!(ClipExportOptions::default().can_reuse_source(&clip, full));
+        let exported = directory.path().join("export.mp4");
+        clip.export(full, &exported, &CancellationToken::default(), |_| {})
+            .unwrap();
+        let input = format::input(&exported).unwrap();
+        for kind in [Type::Video, Type::Audio] {
+            let track = input.streams().best(kind).unwrap();
+            assert_eq!(track.start_time(), 0);
+            assert_eq!(track.duration().rescale(track.time_base(), (1, 1000)), 100);
         }
     }
 

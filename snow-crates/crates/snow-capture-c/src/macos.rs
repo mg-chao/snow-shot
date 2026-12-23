@@ -10,6 +10,13 @@ use std::{
     time::Duration,
 };
 
+#[unsafe(no_mangle)]
+pub extern "C" fn snow_capture_macos_set_startup_callback(
+    callback: Option<snow_macos::startup::Callback>,
+) {
+    snow_macos::startup::set_callback(callback);
+}
+
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnowMacStatus {
@@ -21,6 +28,8 @@ pub enum SnowMacStatus {
     Timeout = 5,
     Canceled = 6,
     Interrupted = 7,
+    StreamStopped = 8,
+    StartupTimeout = 9,
     Internal = 255,
 }
 fn status(error: MacError) -> SnowMacStatus {
@@ -33,8 +42,10 @@ fn status(error: MacError) -> SnowMacStatus {
         MacError::UnsupportedOs | MacError::Unsupported(_) => SnowMacStatus::Unsupported,
         MacError::InvalidConfig(_) => SnowMacStatus::InvalidArgument,
         MacError::Timeout => SnowMacStatus::Timeout,
+        MacError::StartupTimeout => SnowMacStatus::StartupTimeout,
         MacError::Canceled => SnowMacStatus::Canceled,
         MacError::Inactive => SnowMacStatus::Interrupted,
+        MacError::StreamStopped => SnowMacStatus::StreamStopped,
         _ => SnowMacStatus::Internal,
     }
 }
@@ -298,6 +309,20 @@ pub extern "C" fn snow_capture_macos_permission_check() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_termination_is_distinct_from_temporary_observation_loss() {
+        assert_eq!(status(MacError::Timeout), SnowMacStatus::Timeout);
+        assert_eq!(status(MacError::Inactive), SnowMacStatus::Interrupted);
+        assert_eq!(
+            status(MacError::StreamStopped),
+            SnowMacStatus::StreamStopped
+        );
+        assert_eq!(
+            status(MacError::StartupTimeout),
+            SnowMacStatus::StartupTimeout
+        );
+    }
 
     #[test]
     fn live_window_uses_native_sdr_without_cursor() {

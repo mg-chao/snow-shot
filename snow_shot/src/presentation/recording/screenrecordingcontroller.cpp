@@ -59,6 +59,9 @@
 
 #include "snow_capture.h"
 #include "snow_recording.h"
+#ifdef Q_OS_MACOS
+#include "snow_recording_macos.h"
+#endif
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_draw_qt/snow_canvas_runtime.h"
 #include <QJsonArray>
@@ -88,6 +91,7 @@
 #include <chrono>
 #include <cstdint>
 #include <future>
+#include <stop_token>
 #include <thread>
 #include <memory>
 #include <optional>
@@ -169,6 +173,21 @@ struct RecordingSessionDeleter {
     }
 };
 using RecordingSessionHandle = std::unique_ptr<SnowRecordingSession, RecordingSessionDeleter>;
+
+bool startNativeSession(SnowRecordingSession* session, std::stop_token stop) {
+#ifdef Q_OS_MACOS
+    // The Rust worker exclusively borrows the session during start. Only an
+    // independent cancellation token may cross back to the GUI thread.
+    const std::unique_ptr<SnowMacRecordingCancellation,
+                          decltype(&snow_recording_macos_cancellation_destroy)>
+        token(snow_recording_macos_cancellation(session),
+              snow_recording_macos_cancellation_destroy);
+    const std::stop_callback cancel(stop, [&] { snow_recording_macos_cancel(token.get()); });
+#else
+    Q_UNUSED(stop);
+#endif
+    return snow_recording_session_start(session) != 0;
+}
 
 struct StartAttemptResult {
     RecordingSessionHandle session;
@@ -566,6 +585,8 @@ struct ScreenRecordingController::Impl {
         durationTimer.stop();
         finalizationPollTimer.stop();
         startPollTimer.stop();
+        if (startFuture.valid())
+            startCancellation.request_stop();
         countdownTimer.stop();
         std::future<std::pair<quint64, QSize>> pendingDimensions;
 #ifdef Q_OS_MACOS
@@ -1857,6 +1878,7 @@ struct ScreenRecordingController::Impl {
             // Session creation blocks on capture, audio, hooks, and encoder
             // initialization; keep it off the GUI thread so the busy state can
             // paint. The FFI error string is thread-local, so it is read here.
+            startCancellation = std::stop_source{};
             startFuture = std::async(
                 std::launch::async,
                 snow_shot::runtime::trackRuntimeWork(
@@ -1864,6 +1886,7 @@ struct ScreenRecordingController::Impl {
                      outputTimestamp, context, extension, keyboard, keyboardFont, requestedPath,
                      previewRetirement, postProcess = sessionPlayback.enabled(),
                      webcamLease = config.webcam_source ? webcam : nullptr,
+                     stop = startCancellation.get_token(),
                      areaHistory = pendingAreaHistory]() mutable -> StartAttemptResult {
                         Q_UNUSED(webcamLease);
                         if (previewRetirement.valid())
@@ -1929,10 +1952,12 @@ struct ScreenRecordingController::Impl {
                             snow_recording_session_create_direct(&config, &created);
                         result.session.reset(created);
                         if (createResult != SNOW_RECORDING_RESULT_OK || result.session == nullptr ||
-                            snow_recording_session_start(result.session.get()) == 0) {
+                            !startNativeSession(result.session.get(), stop)) {
                             result.failure = recordingFailure();
                             return result;
                         }
+                        // Native startup decides whether publication beat cancellation.
+                        // A later stop request cannot undo a successful start.
                         if (areaHistory) {
                             areaHistory->started.store(true);
                             QMetaObject::invokeMethod(
@@ -2437,8 +2462,10 @@ struct ScreenRecordingController::Impl {
         if (startFuture.valid() && uiSession != nullptr) {
             discardPendingStart =
                 snow_shot::storage::RecordingSettings().deleteFilesOnRecordingClose();
-            if (discardPendingStart)
+            if (discardPendingStart) {
+                startCancellation.request_stop();
                 setCaptureActivity(false);
+            }
         }
         if (recordingSession != nullptr && !sessionStatus.busy() &&
             snow_shot::storage::RecordingSettings().deleteFilesOnRecordingClose()) {
@@ -3304,6 +3331,7 @@ struct ScreenRecordingController::Impl {
     QString postProcessingEffect = QStringLiteral("progress_bar");
     int progressBarSize = 12;
     QColor progressBarColor{22, 119, 255};
+    std::stop_source startCancellation{std::nostopstate};
     std::future<StartAttemptResult> startFuture;
     std::shared_ptr<RecordingAreaHistoryCommit> pendingAreaHistory;
     qsizetype areaHistoryIndex = -1;

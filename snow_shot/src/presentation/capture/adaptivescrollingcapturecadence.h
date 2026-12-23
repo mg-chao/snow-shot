@@ -34,7 +34,6 @@ class AdaptiveScrollingCaptureCadence final {
 
     void reset() {
         m_captureCostMilliseconds = 0.0;
-        m_captureLatestMilliseconds = 0.0;
         m_stitchCostMilliseconds = 0.0;
         m_stitchLatestMilliseconds = 0.0;
         m_targetFps = static_cast<double>(m_config.initialFps);
@@ -42,8 +41,9 @@ class AdaptiveScrollingCaptureCadence final {
         m_lastDroppedFrames = 0;
     }
 
-    void recordCapture(Duration duration) {
-        updateCost(duration, m_captureCostMilliseconds, m_captureLatestMilliseconds);
+    // The source already averages capture time across delivered frames.
+    void recordCaptureAverage(Duration duration) {
+        m_captureCostMilliseconds = milliseconds(duration);
         updateTarget();
     }
 
@@ -76,12 +76,12 @@ class AdaptiveScrollingCaptureCadence final {
     }
 
     [[nodiscard]] LimitingStage limitingStage() const {
-        const double captureCost = std::max(m_captureCostMilliseconds, m_captureLatestMilliseconds);
         const double stitchCost = std::max(m_stitchCostMilliseconds, m_stitchLatestMilliseconds);
-        if (captureCost <= 0.0 && stitchCost <= 0.0) {
+        if (m_captureCostMilliseconds <= 0.0 && stitchCost <= 0.0) {
             return LimitingStage::Warmup;
         }
-        return captureCost >= stitchCost ? LimitingStage::Capture : LimitingStage::Stitch;
+        return m_captureCostMilliseconds >= stitchCost ? LimitingStage::Capture
+                                                       : LimitingStage::Stitch;
     }
 
     [[nodiscard]] double fps() const {
@@ -94,7 +94,7 @@ class AdaptiveScrollingCaptureCadence final {
 
     [[nodiscard]] double sustainableFps() const {
         const double stageCostMilliseconds =
-            std::max(std::max(m_captureCostMilliseconds, m_captureLatestMilliseconds),
+            std::max(m_captureCostMilliseconds,
                      std::max(m_stitchCostMilliseconds, m_stitchLatestMilliseconds));
         if (stageCostMilliseconds <= 0.0) {
             return static_cast<double>(m_config.maximumFps);
@@ -128,7 +128,7 @@ class AdaptiveScrollingCaptureCadence final {
     }
 
     [[nodiscard]] bool hasPerformanceSample() const {
-        return m_captureLatestMilliseconds > 0.0 || m_stitchLatestMilliseconds > 0.0;
+        return m_captureCostMilliseconds > 0.0 || m_stitchLatestMilliseconds > 0.0;
     }
 
     static double milliseconds(Duration duration) {
@@ -169,7 +169,6 @@ class AdaptiveScrollingCaptureCadence final {
 
     AdaptiveScrollingCaptureCadenceConfig m_config;
     double m_captureCostMilliseconds = 0.0;
-    double m_captureLatestMilliseconds = 0.0;
     double m_stitchCostMilliseconds = 0.0;
     double m_stitchLatestMilliseconds = 0.0;
     double m_targetFps = 30.0;

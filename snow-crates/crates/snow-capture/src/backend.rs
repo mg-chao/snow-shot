@@ -169,13 +169,53 @@ impl Default for CaptureSampleMetadata {
     }
 }
 
+/// A first picture is still fallible until the consumer publishes it. Keep
+/// that one-use permission out of cloneable frame metadata and recycled pixels.
+#[must_use]
+pub(crate) struct PendingFrame {
+    pub frame: Frame,
+    #[cfg(windows)]
+    pub startup: Option<crate::first_frame::FirstFrameDeadline>,
+    #[cfg(target_os = "macos")]
+    pub startup: Option<snow_macos::startup::CaptureStartup>,
+}
+
+impl From<Frame> for PendingFrame {
+    fn from(frame: Frame) -> Self {
+        Self {
+            frame,
+            #[cfg(any(windows, target_os = "macos"))]
+            startup: None,
+        }
+    }
+}
+
+impl PendingFrame {
+    pub fn publish<T>(self, publish: impl FnOnce(Frame) -> T) -> CaptureResult<T> {
+        #[cfg(windows)]
+        if let Some(deadline) = self.startup {
+            return deadline.publish(|| publish(self.frame));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(startup) = self.startup {
+            return startup
+                .commit(|| publish(self.frame))
+                .map_err(crate::platform::macos::map_error);
+        }
+        Ok(publish(self.frame))
+    }
+
+    pub fn into_frame(self) -> CaptureResult<Frame> {
+        self.publish(std::convert::identity)
+    }
+}
+
 pub(crate) trait MonitorCapturer: Send {
     #[cfg(windows)]
     fn set_acquisition(&mut self, _acquisition: crate::first_frame::Acquisition) {}
 
-    /// Persistent native windows may retain verified geometry while desktop
-    /// discovery omits them (for example during minimization). The default
-    /// keeps ordinary snapshot and recording inspection policies unchanged.
+    /// Geometry already resolved by a continuous producer for stream preparation.
+    /// Only persistent windows also use it for explicit inspection during minimization.
     fn retained_target_info(&self) -> Option<crate::CaptureTargetInfo> {
         None
     }
@@ -228,6 +268,11 @@ pub(crate) trait MonitorCapturer: Send {
     }
 
     fn capture(&mut self, reuse: Option<Frame>) -> CaptureResult<Frame>;
+
+    /// Native streams can defer committing the first picture until delivery.
+    fn capture_pending(&mut self, reuse: Option<Frame>) -> CaptureResult<PendingFrame> {
+        self.capture(reuse).map(PendingFrame::from)
+    }
 
     /// Capture a frame with an explicit hint about whether `reuse`
     /// contains the previous output from this same capture target.

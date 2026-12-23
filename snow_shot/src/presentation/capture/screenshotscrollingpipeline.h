@@ -64,6 +64,8 @@ struct ScrollingPipelineFrame {
     bool fatalError = false;
     CaptureFailure::Kind failureKind = CaptureFailure::Kind::Other;
     int event = -1;
+    // Pausing retires the source while already dispatched stitches still commit.
+    bool confirmsCurrentSource = false;
     // No update for duplicate, unmatched or failed frames.
     std::optional<ScreenshotScrollingPreviewUpdate> preview;
     scrolling_perf::FrameTrace trace;

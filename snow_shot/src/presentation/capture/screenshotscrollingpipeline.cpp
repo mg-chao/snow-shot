@@ -573,6 +573,7 @@ class ScreenshotScrollingCaptureProducer final : public QObject {
                AdaptiveScrollCadence::Config config) {
         reset(generation);
         m_viewport = viewport;
+        m_waitingForFirstFrame = true;
         m_cadence = AdaptiveScrollCadence(config);
         logScrollingEvent("scrolling.source_initializing", generation,
                           {{QStringLiteral("width"), viewport.width()},
@@ -619,7 +620,7 @@ class ScreenshotScrollingCaptureProducer final : public QObject {
         m_cadence.recordStitch(duration);
         const auto stats = m_source->stats();
         if (stats.captureLatencyNs) {
-            m_cadence.recordCapture(std::chrono::nanoseconds(stats.captureLatencyNs));
+            m_cadence.recordCaptureAverage(std::chrono::nanoseconds(stats.captureLatencyNs));
         }
         m_cadence.recordStreamPressure(stats.bufferedFrames, stats.droppedFrames);
         m_source->setTargetFps(static_cast<int>(std::lround(m_cadence.fps())));
@@ -703,7 +704,9 @@ class ScreenshotScrollingCaptureProducer final : public QObject {
                            source.image.format() == QImage::Format_RGBA8888 &&
                            source.image.bytesPerLine() == m_viewport.width() * 4;
         SNOW_SCROLL_TRACE(trace, trace->queueDepth = m_mailbox->pendingDepth());
-        if (!valid || source.duplicate) {
+        // Duplicates refer to the producer's history. The bounded queue may have
+        // dropped the original before the stitcher saw anything from this source.
+        if (!valid || (source.duplicate && !m_waitingForFirstFrame)) {
             if (!valid) {
                 if (++m_diagnostics.invalid == 1) {
                     logScrollingEvent(
@@ -722,6 +725,7 @@ class ScreenshotScrollingCaptureProducer final : public QObject {
             SNOW_SCROLL_TRACE(trace, trace->disposition = !valid ? "invalid" : "duplicate");
             return;
         }
+        m_waitingForFirstFrame = false;
         ++m_diagnostics.accepted;
         OwnedScrollFrame owned(std::move(source.image));
         owned.trace = trace;
@@ -743,6 +747,7 @@ class ScreenshotScrollingCaptureProducer final : public QObject {
     std::unique_ptr<ScrollingFrameSource> m_source;
     snow_shot::runtime::RuntimeActivityLease m_sourceActivity;
     QSize m_viewport;
+    bool m_waitingForFirstFrame = false;
     ScrollingCaptureDiagnostics m_diagnostics;
     quint64 m_generation = 0;
     AdaptiveScrollCadence m_cadence;
@@ -851,27 +856,32 @@ struct ScreenshotScrollingPipeline::Impl {
         const QPointer<QObject> delivery(deliveryContext.get());
         QMetaObject::invokeMethod(
             worker,
-            snow_shot::runtime::trackRuntimeWork([receiver, delivery, target = worker,
-                                                  value = next->generation, frame,
-                                                  trace]() mutable {
-                SNOW_SCROLL_TRACE(trace,
-                                  trace->record(scrolling_perf::Stage::WorkerDispatch,
-                                                scrolling_perf::now() - trace->dispatchedAt));
-                const auto started = ScrollClock::now();
-                auto result = target->process(value, frame->release(), trace);
-                result.processingDuration = ScrollClock::now() - started;
-                SNOW_SCROLL_TRACE(trace, trace->completedAt = scrolling_perf::now());
-                if (!delivery)
-                    return;
-                QMetaObject::invokeMethod(
-                    delivery,
-                    snow_shot::runtime::trackRuntimeWork(
-                        [receiver, delivery, result = std::move(result)]() mutable {
-                            if (delivery)
-                                receiver->m_impl->handleFrame(std::move(result));
-                        }),
-                    Qt::QueuedConnection);
-            }),
+            snow_shot::runtime::trackRuntimeWork(
+                [receiver, delivery, target = worker, value = next->generation,
+                 revision = controlRevision, frame, trace]() mutable {
+                    SNOW_SCROLL_TRACE(trace,
+                                      trace->record(scrolling_perf::Stage::WorkerDispatch,
+                                                    scrolling_perf::now() - trace->dispatchedAt));
+                    const auto started = ScrollClock::now();
+                    auto result = target->process(value, frame->release(), trace);
+                    result.processingDuration = ScrollClock::now() - started;
+                    SNOW_SCROLL_TRACE(trace, trace->completedAt = scrolling_perf::now());
+                    if (!delivery)
+                        return;
+                    QMetaObject::invokeMethod(
+                        delivery,
+                        snow_shot::runtime::trackRuntimeWork(
+                            [receiver, delivery, revision, result = std::move(result)]() mutable {
+                                if (!delivery)
+                                    return;
+                                auto& impl = *receiver->m_impl;
+                                result.confirmsCurrentSource =
+                                    impl.active && impl.controlRevision == revision &&
+                                    result.event >= 0 && !result.fatalError;
+                                impl.handleFrame(std::move(result));
+                            }),
+                        Qt::QueuedConnection);
+                }),
             Qt::QueuedConnection);
     }
     void handleFrame(ScrollingPipelineFrame result) {

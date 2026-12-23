@@ -773,6 +773,36 @@ pub unsafe extern "C" fn snow_recording_session_destroy(session: *mut SnowRecord
     drop(unsafe { Box::from_raw(session) });
 }
 
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+pub extern "C" fn snow_recording_macos_cancellation(
+    session: *const SnowRecordingSessionImpl,
+) -> *mut snow_macos::CancellationToken {
+    recording_session_ref(session)
+        .and_then(|session| session.recording.as_ref())
+        .map_or(ptr::null_mut(), |recording| {
+            Box::into_raw(Box::new(recording.cancellation()))
+        })
+}
+
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_recording_macos_cancel(token: *const snow_macos::CancellationToken) {
+    if let Some(token) = unsafe { token.as_ref() } {
+        token.cancel();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_recording_macos_cancellation_destroy(
+    token: *mut snow_macos::CancellationToken,
+) {
+    if !token.is_null() {
+        drop(unsafe { Box::from_raw(token) });
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn snow_recording_session_start(session: *mut SnowRecordingSessionImpl) -> u8 {
     let Some(session) = recording_session_mut(session) else {
@@ -2474,6 +2504,32 @@ mod tests {
             SnowRecordingResult::InvalidArgument
         );
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn canceled_start_cannot_publish_a_session() {
+        let _guard = SESSION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let output = CString::new("canceled.mp4").unwrap();
+        let mut config = direct_config(&output);
+        config.capture_backend = 0;
+        let mut session = ptr::null_mut();
+        assert_eq!(
+            unsafe { snow_recording_session_create_direct(&config, &mut session) },
+            SnowRecordingResult::Ok
+        );
+        let token = snow_recording_macos_cancellation(session);
+        assert!(!token.is_null());
+        unsafe { snow_recording_macos_cancel(token) };
+        assert_eq!(snow_recording_session_start(session), 0);
+        unsafe {
+            snow_recording_session_destroy(session);
+            // The GUI's token can safely outlive the worker's exclusive session.
+            snow_recording_macos_cancel(token);
+            snow_recording_macos_cancellation_destroy(token);
+        }
+    }
+
     #[test]
     fn recording_session_live_count_tracks_create_and_destroy_exactly_once() {
         let _guard = SESSION_TEST_LOCK

@@ -26,8 +26,10 @@
 
 #include "widgets/platform_compatibility.h"
 #include "widgets/checkbox.h"
+#include "widgets/button.h"
 #include "widgets/modal.h"
 
+#include <atomic>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDir>
@@ -73,6 +75,9 @@ using ScrollingMode = ScreenshotScrollingRecognitionMode;
 enum class SecondDisplayCanvas { None, Pixels, Points };
 
 struct ScrollingSources {
+    std::atomic_bool holdFrame{false};
+    std::atomic_bool duplicate{false};
+
     void add(QRect rect) {
         const std::lock_guard lock(mutex);
         requests.append(rect);
@@ -90,7 +95,8 @@ struct ScrollingSources {
 
 class FixtureScrollingSource final : public snow_shot::capture_detail::ScrollingFrameSource {
   public:
-    explicit FixtureScrollingSource(QSize size) : frame(size, QImage::Format_RGBA8888) {
+    explicit FixtureScrollingSource(QSize size, std::shared_ptr<ScrollingSources> sources = {})
+        : frame(size, QImage::Format_RGBA8888), source(std::move(sources)) {
         frame.fill(Qt::blue);
     }
     explicit FixtureScrollingSource(snow_shot::CaptureFailure error) : failure(std::move(error)) {}
@@ -99,10 +105,11 @@ class FixtureScrollingSource final : public snow_shot::capture_detail::Scrolling
         using Event = snow_shot::capture_detail::ScrollingSourceEvent;
         if (failure.failed())
             return {Event::Kind::Error, {}, failure};
-        if (!frame.isNull()) {
+        if (!frame.isNull() && (!source || !source->holdFrame)) {
             Event event;
             event.kind = Event::Kind::Frame;
             event.frame.image = std::exchange(frame, {});
+            event.frame.duplicate = source && source->duplicate;
             return event;
         }
         QThread::msleep(2);
@@ -117,6 +124,7 @@ class FixtureScrollingSource final : public snow_shot::capture_detail::Scrolling
 
   private:
     QImage frame;
+    std::shared_ptr<ScrollingSources> source;
     snow_shot::CaptureFailure failure;
 };
 
@@ -146,7 +154,7 @@ prepareScrollingSelection(ScreenshotController& controller, QRect selection,
     }
     Access::setScrollingSource(controller, [sources](QRect rect) {
         sources->add(rect);
-        return std::make_unique<FixtureScrollingSource>(rect.size());
+        return std::make_unique<FixtureScrollingSource>(rect.size(), sources);
     });
     return Access::presentSelection(controller);
 }
@@ -183,6 +191,99 @@ void waitForScrollingFrame(const ScreenshotController& controller) {
         QThread::msleep(1);
     }
     require(ready(), "the fixture must stitch the first frame");
+}
+
+void scrollingWaitsForUsableResult() {
+    ScreenshotController controller;
+    auto& commands = Access::commands(controller);
+    const auto sources = std::make_shared<ScrollingSources>();
+    prepareScrollingSelection(controller, QRect(180, 90, 160, 140), sources);
+    sources->holdFrame = true;
+    commands.startScrollingScreenshot();
+    auto* palette = Access::toolbar(controller)->palette();
+    auto* copy =
+        palette->findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotCopyButton"));
+    const auto checkPreparing = [&] {
+        const auto actions =
+            controller.mcpState().value(QStringLiteral("available_actions")).toObject();
+        const auto enabled = [&](const QString& action) {
+            return actions.value(action).toObject().value(QStringLiteral("enabled")).toBool();
+        };
+        require(Access::interaction(controller).scrollingCapture() && copy && copy->busy() &&
+                    !copy->isEnabled(),
+                "Copy shows progress while the first frame is pending");
+        require(!enabled(QStringLiteral("export")) && !enabled(QStringLiteral("scroll_once")),
+                "automation must not advertise a pending result");
+        require(controller.handleActiveScreenshotShortcut(
+                    snow_shot::presentation::GlobalShortcutAction::ScreenshotCopy) &&
+                    !Access::exportActive(controller),
+                "the active screenshot must consume global Copy without starting an export");
+        require(!commands.invoke(&ScreenshotToolbarCommandSink::copySelectionToClipboard) &&
+                    !commands.invoke(&ScreenshotToolbarCommandSink::saveSelectionToFile) &&
+                    !palette->activateScreenshotShortcut(QStringLiteral("copy_to_clipboard")) &&
+                    !palette->activateScreenshotShortcut(QStringLiteral("quick_save")),
+                "commands and shortcuts must wait for a stitched frame");
+    };
+    checkPreparing();
+    // A full native queue may have evicted the only nonduplicate frame.
+    // The fixture sends one observation, then the desktop stays static.
+    sources->duplicate = true;
+    sources->holdFrame = false;
+    waitForScrollingFrame(controller);
+    require(copy->isEnabled() && !copy->busy() &&
+                palette->canActivateScreenshotShortcut(QStringLiteral("copy_to_clipboard")) &&
+                palette->canActivateScreenshotShortcut(QStringLiteral("save_as_file")),
+            "a duplicate first observation must enable image and file actions");
+    const auto actionEnabled = [&](const QString& action) {
+        return controller.mcpState()
+            .value(QStringLiteral("available_actions"))
+            .toObject()
+            .value(action)
+            .toObject()
+            .value(QStringLiteral("enabled"))
+            .toBool();
+    };
+    const auto revision = scrollingState(controller).value(QStringLiteral("content_revision"));
+    require(actionEnabled(QStringLiteral("scroll_once")), "an active source accepts scroll input");
+    sources->holdFrame = true;
+    moveScrollingViewport(controller, QPoint(0, 20));
+    require(actionEnabled(QStringLiteral("export")) &&
+                !actionEnabled(QStringLiteral("scroll_once")),
+            "reopening the source preserves the export and suspends scroll input");
+    sources->holdFrame = false;
+    QElapsedTimer resumeDeadline;
+    resumeDeadline.start();
+    while (!actionEnabled(QStringLiteral("scroll_once")) && resumeDeadline.elapsed() < 5000) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    require(sources->selectionHistory().size() == 2 &&
+                actionEnabled(QStringLiteral("scroll_once")) &&
+                scrollingState(controller).value(QStringLiteral("content_revision")) == revision,
+            "a duplicate first observation resumes scrolling without changing the export");
+    sources->duplicate = false;
+    sources->holdFrame = true;
+    palette->setScrollingRecognitionMode(ScrollingMode::Horizontal);
+    checkPreparing();
+    require(palette->activateScreenshotShortcut(QStringLiteral("scrolling_screenshot")) &&
+                !Access::interaction(controller).scrollingCapture() &&
+                palette->canActivateScreenshotShortcut(QStringLiteral("copy_to_clipboard")),
+            "leaving a pending capture restores the ordinary selection");
+
+    sources->holdFrame = false;
+    commands.startScrollingScreenshot();
+    waitForScrollingFrame(controller);
+    require(controller.handleActiveScreenshotShortcut(
+                snow_shot::presentation::GlobalShortcutAction::ScreenshotCopy) &&
+                Access::exportActive(controller),
+            "the copy shortcut must export a ready result after a canceled start");
+    QElapsedTimer deadline;
+    deadline.start();
+    while (Access::exportActive(controller) && deadline.elapsed() < 5000) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    require(!Access::exportActive(controller), "the scrolling copy must finish");
 }
 
 adqt::widgets::AdModal* scrollingPrompt(ScreenshotController& controller) {
@@ -324,11 +425,15 @@ void scrollingInterfacePromptChoices(const QString& devicePath) {
                     QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot"), true,
                     ConfigurationWriteOrigin::Remote) &&
                     checkbox->isChecked() &&
+                    !toolbar->palette()->canActivateScreenshotShortcut(
+                        QStringLiteral("copy_to_clipboard")) &&
                     !scrollingState(controller).value(QStringLiteral("ready")).toBool(),
                 "a synced change must update the checkbox and reset the live result");
         waitForScrollingFrame(controller);
-        require(sources->selectionHistory().size() == 2,
-                "the synced change must reopen the same capture once");
+        require(sources->selectionHistory().size() == 2 &&
+                    toolbar->palette()->canActivateScreenshotShortcut(
+                        QStringLiteral("copy_to_clipboard")),
+                "the synced change must reopen the same capture once and restore Copy");
     }
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
@@ -1319,6 +1424,7 @@ int runScreenshotControllerLifetimeTests(int argc, char** argv) {
 
     if (application.arguments().contains(QStringLiteral("--scrolling-interface-tests"))) {
         scrollingInterfacePromptChoices(temporary.path());
+        scrollingWaitsForUsableResult();
         scrollingPreservesEditableRegions(QRect(300, 200, 100, 90));
         // A contained target leaves a rectangular outline while retaining two editable regions.
         scrollingPreservesEditableRegions(QRect(90, 110, 30, 40));

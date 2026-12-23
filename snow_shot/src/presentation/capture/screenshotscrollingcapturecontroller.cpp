@@ -101,11 +101,13 @@ struct ScreenshotScrollingCaptureController::Impl {
           }) {
         previewWatchdog.setSingleShot(true);
         QObject::connect(&previewWatchdog, &QTimer::timeout, &owner, [this] {
-            if (active && !exportPaused && !movement.active() && !previewReceived) {
+            if (active && !exportPaused && !movement.active() && !sourceReady) {
                 logScrollingEvent(
                     "scrolling.preview_timeout", generation,
                     {{QStringLiteral("duration_ms"), previewClock.elapsed()},
-                     {QStringLiteral("stage"), QStringLiteral("waiting_for_first_preview")}},
+                     {QStringLiteral("stage"), latestOutputSize.isEmpty()
+                                                   ? QStringLiteral("waiting_for_first_preview")
+                                                   : QStringLiteral("waiting_for_resumed_source")}},
                     QtWarningMsg);
                 logPreparation();
             }
@@ -137,7 +139,7 @@ struct ScreenshotScrollingCaptureController::Impl {
     }
 
     void watchPreview() {
-        previewReceived = false;
+        sourceReady = false;
         previewClock.start();
         previewWatchdog.start(5000);
     }
@@ -327,7 +329,7 @@ struct ScreenshotScrollingCaptureController::Impl {
 
     void resetResult() {
         previewWatchdog.stop();
-        previewReceived = false;
+        sourceReady = false;
         autoScroller.setPaused(true);
         ++pauseTransition;
         capturePaused = false;
@@ -350,7 +352,7 @@ struct ScreenshotScrollingCaptureController::Impl {
             snow_shot::diagnostics::logEvent(
                 QStringLiteral("snow_shot.scrolling"), QStringLiteral("scrolling.stopped"),
                 {{QStringLiteral("operation"), QString::number(generation)},
-                 {QStringLiteral("preview_received"), previewReceived},
+                 {QStringLiteral("preview_received"), !latestOutputSize.isEmpty()},
                  {QStringLiteral("duration_ms"),
                   previewClock.isValid() ? previewClock.elapsed() : 0},
                  {QStringLiteral("width"), latestOutputSize.width()},
@@ -473,10 +475,11 @@ struct ScreenshotScrollingCaptureController::Impl {
         previewWatchdog.stop();
         logScrollingEvent("scrolling.failed", generation,
                           {{QStringLiteral("stage"), QStringLiteral("capture_or_stitch")},
-                           {QStringLiteral("preview_received"), previewReceived}},
+                           {QStringLiteral("preview_received"), !latestOutputSize.isEmpty()}},
                           QtWarningMsg);
         if (!error.silent())
             qWarning("Scrolling capture stream failed: %s", qUtf8Printable(error.detail));
+        sourceReady = false;
         autoScroller.setPaused(true);
         ++generation;
         snapshotRequest.cancel();
@@ -503,9 +506,27 @@ struct ScreenshotScrollingCaptureController::Impl {
                                {QStringLiteral("scrolling stitching failed"), result.failureKind});
             return;
         }
-        if (!result.preview)
-            return;
-        const auto& preview = *result.preview;
+        const bool changed = result.preview && result.preview->patch;
+        if (result.preview)
+            applyPreview(*result.preview);
+
+        // A covered or duplicate observation can confirm the replacement
+        // source without changing the stitched image or its cached export.
+        const bool becameReady = !sourceReady && result.confirmsCurrentSource &&
+                                 !shouldPauseCapture() && !trimmedSize().isEmpty();
+        if (becameReady) {
+            sourceReady = true;
+            previewWatchdog.stop();
+            autoScroller.setPaused(false);
+        }
+        if (changed || becameReady) {
+            refreshHoverEligibility();
+            emit owner.stateChanged();
+        }
+    }
+
+    void applyPreview(const ScreenshotScrollingPreviewUpdate& preview) {
+        const bool firstPreview = latestOutputSize.isEmpty();
         if (preview.patch) {
             ++contentRevision;
             trimRange = trimRange.afterStitch(mode, latestOutputSize, preview,
@@ -518,17 +539,13 @@ struct ScreenshotScrollingCaptureController::Impl {
         if (!preview.patch)
             return;
 
-        if (!previewReceived) {
-            previewReceived = true;
-            previewWatchdog.stop();
+        if (firstPreview) {
             auto fields = thumbnailHost ? thumbnailHost->scrollingDiagnostics() : QJsonObject{};
             fields.insert(QStringLiteral("duration_ms"), previewClock.elapsed());
             fields.insert(QStringLiteral("width"), preview.sourceSize.width());
             fields.insert(QStringLiteral("height"), preview.sourceSize.height());
             logScrollingEvent("scrolling.first_preview", generation, fields);
         }
-        refreshHoverEligibility();
-        emit owner.stateChanged();
         cachedSnapshot = {};
         cachedSnapshotTop = -1;
         cachedSnapshotBottom = -1;
@@ -707,6 +724,14 @@ struct ScreenshotScrollingCaptureController::Impl {
         return exportCapturePaused() || movement.active() || hoverPaused;
     }
 
+    QString scrollBlockReason() const {
+        if (trimmedSize().isEmpty())
+            return QStringLiteral("scrolling_not_ready");
+        if (autoScrollEnabled || shouldPauseCapture())
+            return QStringLiteral("busy");
+        return sourceReady ? QString{} : QStringLiteral("scrolling_not_ready");
+    }
+
     void refreshHoverEligibility() {
         hoverPreview.setEnabled(active && !exportCapturePaused() && !movement.active() &&
                                     !latestOutputSize.isEmpty() &&
@@ -757,7 +782,6 @@ struct ScreenshotScrollingCaptureController::Impl {
                                 cadenceConfig);
                 pipelineInitialized = true;
                 capturePaused = false;
-                autoScroller.setPaused(false);
             },
             [this, session = generation] {
                 return active && generation == session && !pipelineInitialized &&
@@ -777,10 +801,8 @@ struct ScreenshotScrollingCaptureController::Impl {
             return;
         capturePaused = paused;
         const quint64 transition = ++pauseTransition;
-        if (paused)
-            previewWatchdog.stop();
-        else if (!previewReceived)
-            watchPreview();
+        sourceReady = false;
+        previewWatchdog.stop();
         autoScroller.setPaused(true);
         if (paused) {
             pipeline->pause(generation, std::move(acknowledged));
@@ -788,9 +810,9 @@ struct ScreenshotScrollingCaptureController::Impl {
             QTimer::singleShot(0, &owner, [this, transition, session = generation] {
                 afterPresentationClear(
                     [this] {
+                        watchPreview();
                         pipeline->resume(generation, viewportPixelSize, sourceFactory(),
                                          cadenceConfig);
-                        autoScroller.setPaused(false);
                     },
                     [this, transition, session] {
                         return active && generation == session && pauseTransition == transition &&
@@ -846,7 +868,7 @@ struct ScreenshotScrollingCaptureController::Impl {
     quint32 lastScrollError = 0;
     QTimer previewWatchdog;
     QElapsedTimer previewClock;
-    bool previewReceived = false;
+    bool sourceReady = false;
     bool exportPaused = false;
     bool imageEditingPaused = false;
     bool autoScrollEnabled = false;
@@ -1045,7 +1067,7 @@ QJsonObject ScreenshotScrollingCaptureController::state() const {
                                      ? QStringLiteral("horizontal")
                                      : QStringLiteral("vertical")},
         {QStringLiteral("auto_scroll"), s.autoScrollEnabled},
-        {QStringLiteral("ready"), !s.latestOutputSize.isEmpty()},
+        {QStringLiteral("ready"), !s.trimmedSize().isEmpty()},
         {QStringLiteral("content_revision"), static_cast<qint64>(s.contentRevision)},
         {QStringLiteral("width"), s.latestOutputSize.width()},
         {QStringLiteral("height"), s.latestOutputSize.height()},
@@ -1068,6 +1090,10 @@ bool ScreenshotScrollingCaptureController::moveSelection(QPoint offset) {
     s.endSelectionMove();
     return true;
 }
+bool ScreenshotScrollingCaptureController::canScrollOnce() const {
+    return m_impl->scrollBlockReason().isEmpty();
+}
+
 QJsonObject ScreenshotScrollingCaptureController::scrollOnce(const QString& direction,
                                                              QString* error) {
     const auto& s = *m_impl;
@@ -1076,12 +1102,8 @@ QJsonObject ScreenshotScrollingCaptureController::scrollOnce(const QString& dire
         *error = QStringLiteral("invalid_direction");
         return {};
     }
-    if (!s.active || s.latestOutputSize.isEmpty()) {
-        *error = QStringLiteral("scrolling_not_ready");
-        return {};
-    }
-    if (s.autoScrollEnabled || s.exportCapturePaused() || s.movement.active() || s.hoverPaused) {
-        *error = QStringLiteral("busy");
+    if (auto reason = s.scrollBlockReason(); !reason.isEmpty()) {
+        *error = std::move(reason);
         return {};
     }
     if (!snow_shot::platform::screenshotScrollPermission()) {

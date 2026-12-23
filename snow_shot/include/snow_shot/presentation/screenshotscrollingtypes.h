@@ -19,6 +19,9 @@ inline constexpr qint64 kScreenshotScrollingMaximumInteractivePixels = 8LL * 384
            qint64(size.width()) * size.height() > kScreenshotScrollingMaximumInteractivePixels;
 }
 
+// The ordinary selection and a usable scrolling result both support interactive actions.
+enum class ScreenshotImageAvailability { Interactive, Preparing, FileOnly };
+
 enum class ScreenshotScrollingRecognitionMode {
     Vertical,
     Horizontal,

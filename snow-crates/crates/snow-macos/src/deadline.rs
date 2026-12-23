@@ -15,6 +15,10 @@ impl Deadline {
             .map(Self)
             .ok_or_else(|| MacError::InvalidConfig("deadline overflow".into()))
     }
+    pub(crate) fn expired() -> Self {
+        Self(Instant::now())
+    }
+
     pub fn remaining(self) -> MacResult<Duration> {
         self.remaining_at(Instant::now())
     }
