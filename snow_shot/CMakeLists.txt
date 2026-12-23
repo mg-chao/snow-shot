@@ -5215,7 +5215,10 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-smart-selection-wheel-tests
         COMMAND snow-shot-screenshot-history-tests --smart-selection-wheel-only -platform offscreen)
-    set_tests_properties(snow-shot-smart-selection-wheel-tests PROPERTIES LABELS "unit" TIMEOUT 60
+    add_test(NAME snow-shot-smart-selection-press-tests
+        COMMAND snow-shot-screenshot-history-tests --smart-selection-press-only -platform offscreen)
+    set_tests_properties(snow-shot-smart-selection-wheel-tests snow-shot-smart-selection-press-tests
+        PROPERTIES LABELS "unit" TIMEOUT 60
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     snow_shot_import_offscreen_platform(snow-shot-screenshot-history-tests)
     add_test(NAME snow-shot-select-all-screens-shortcut-tests
@@ -11960,6 +11963,14 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
 endif()
 
 if(APPLE AND SNOW_APPS_BUILD_BENCHMARKS)
+    # Only the workflow's reveal milestones are needed to interpret the display probes.
+    set_property(SOURCE
+        src/app/main.cpp
+        src/presentation/capture/screenshotcaptureworkflow.cpp
+        src/presentation/capture/screenshotcaptureperfinstrumentation.cpp
+        APPEND PROPERTY COMPILE_DEFINITIONS
+        "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,snow_shot>:SNOW_SHOT_CAPTURE_PERF_INSTRUMENTATION=1>"
+    )
     set_property(SOURCE
         src/app/main.cpp
         src/presentation/capture/screenshotcaptureworkflow.cpp
@@ -12008,6 +12019,13 @@ if(APPLE AND SNOW_APPS_BUILD_BENCHMARKS)
         set_tests_properties(snow-shot-macos-screenshot-clipboard-publication-tests
             PROPERTIES LABELS "unit;macos" TIMEOUT 10)
     endif()
+endif()
+
+if(SNOW_SHOT_BUILD_TESTS AND TARGET snow-shot-capture-startup-performance-benchmark)
+    add_test(NAME snow-shot-capture-startup-reveal-tests
+        COMMAND snow-shot-capture-startup-performance-benchmark --self-test)
+    set_tests_properties(snow-shot-capture-startup-reveal-tests PROPERTIES LABELS "unit" TIMEOUT 10
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()
 
 snow_shot_add_translations(snow_shot)

@@ -98,6 +98,13 @@ void ScreenshotSelectorCoordinator::resetHitTestState() {
     m_pendingHitTestMode = ScreenshotSelectorHitTestMode::Window;
 }
 
+void ScreenshotSelectorCoordinator::discardInitialResult() {
+    // handleResult dispatches the newest pointer before presenting the preceding result.
+    // A newer query still owns its target and may finish after the button is released.
+    if (!m_hitTestInFlight)
+        resetHitTestState();
+}
+
 void ScreenshotSelectorCoordinator::releaseCache() {
     resetRequests();
     m_lastExcludedHwnds.clear();

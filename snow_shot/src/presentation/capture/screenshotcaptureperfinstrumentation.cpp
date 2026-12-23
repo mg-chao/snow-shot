@@ -10,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QThread>
 
+#ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -18,6 +19,7 @@
 #endif
 #include <windows.h>
 #include <dwmapi.h>
+#endif
 
 namespace snow_shot::presentation::capture_perf {
 namespace {
@@ -114,7 +116,9 @@ void counter(const char* name, qint64 value) {
         activeSink->recordCounter(name, value);
 }
 void flushDesktopComposition() {
+#ifdef Q_OS_WIN
     static_cast<void>(DwmFlush());
+#endif
 }
 Scope::~Scope() {
     const qint64 elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(

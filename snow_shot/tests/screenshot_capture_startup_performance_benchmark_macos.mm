@@ -4,6 +4,8 @@
 #import <Carbon/Carbon.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
+#include "screenshot_capture_reveal.h"
+
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
@@ -34,6 +36,9 @@
 #include <vector>
 
 namespace {
+using capture_startup::OverlayFrame;
+using capture_startup::RevealExpectation;
+
 constexpr CGEventFlags shortcutModifiers =
     kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
 constexpr CGKeyCode shortcutKey = kVK_ANSI_9;
@@ -262,6 +267,14 @@ bool selectionMatches(const Pixels& actual, const Pixels& desktop, bool smartSel
             return false;
     }
     return true;
+}
+
+OverlayFrame classifyOverlay(const Pixels& actual, const Pixels& desktop) {
+    if (selectionMatches(actual, desktop, true))
+        return OverlayFrame::Selected;
+    if (selectionMatches(actual, desktop, false))
+        return OverlayFrame::Masked;
+    return OverlayFrame::Invalid;
 }
 
 QJsonArray jsonPixels(const Pixels& pixels) {
@@ -622,7 +635,57 @@ struct DisplayObservation {
     Frame first;
     std::optional<Pixels> changed;
     bool complete = false;
+    bool lateSelection = false;
+
+    void verify(FrameQueue& queue, RevealExpectation expectation) {
+        auto previous = first.pixels;
+        auto mask = classifyOverlay(previous, desktop.pixels);
+        complete = expectation.acceptsFirst(mask);
+        while (auto later = nextFrame(queue, first.displayTime)) {
+            if (desktopMatches(later->pixels, previous))
+                continue;
+            const auto nextMask = classifyOverlay(later->pixels, desktop.pixels);
+            if (!expectation.allowsChange(mask, nextMask)) {
+                changed = later->pixels;
+                break;
+            }
+            lateSelection = true;
+            previous = later->pixels;
+            mask = nextMask;
+        }
+    }
 };
+
+int testDisplayObservation() {
+    Pixels desktop;
+    desktop.fill({200, 160, 120});
+    Pixels masked;
+    masked.fill({100, 80, 60});
+    auto selected = masked;
+    std::copy_n(desktop.begin(), 4, selected.begin());
+    const auto observe = [&](RevealExpectation expectation, const Pixels& last) {
+        FrameQueue queue;
+        queue.frames = {{2, masked}, {3, selected}, {4, last}};
+        DisplayObservation observation;
+        observation.desktop = {0, desktop};
+        observation.first = {1, masked};
+        observation.verify(queue, expectation);
+        return observation;
+    };
+    const auto late = observe({true, true}, selected);
+    require(late.complete && late.lateSelection && !late.changed,
+            "a timed-out target may appear once over the captured desktop");
+    require(!observe({true, false}, selected).complete,
+            "a fast selector must highlight the target immediately");
+    require(observe({false, true}, selected).changed.has_value(),
+            "a timeout must not authorize a highlight on a secondary display");
+    auto changed = selected;
+    changed.back() = desktop.back();
+    require(observe({true, true}, masked).changed.has_value() &&
+                observe({true, true}, changed).changed.has_value(),
+            "the highlight and frozen background must remain stable after late selection");
+    return 0;
+}
 
 void writeConfig(const QString& directory, const QString& mode, Target target,
                  const QString& history) {
@@ -746,11 +809,13 @@ int run(const QCommandLineParser& parser) {
         const bool insidePair = launch % 4 == 1 || launch % 4 == 2;
         const bool candidate = compare && (insidePair != ((launch / 4) % 2 != 0));
         const auto arm = candidate ? QStringLiteral("candidate") : QStringLiteral("baseline");
-        if (candidate && !compareSetting.isEmpty()) {
-            auto environment = QProcessEnvironment::systemEnvironment();
+        auto environment = QProcessEnvironment::systemEnvironment();
+        if (candidate && !compareSetting.isEmpty())
             environment.insert(compareSetting.left(separator), compareSetting.mid(separator + 1));
-            child.setProcessEnvironment(environment);
-        }
+        const auto tracePath = profile.filePath(QStringLiteral("capture-%1.jsonl").arg(launch));
+        if (target == Target::Overlay && smartSelection)
+            environment.insert(QStringLiteral("SNOW_SHOT_CAPTURE_PERF_TRACE"), tracePath);
+        child.setProcessEnvironment(environment);
         child.start(candidate && !candidatePath.isEmpty() ? candidatePath : appPath,
                     {QStringLiteral("--autostart"), QStringLiteral("--e2e-instance-id=") + id});
         const auto stop = qScopeGuard([&] {
@@ -848,22 +913,26 @@ int run(const QCommandLineParser& parser) {
                             return !desktopMatches(pixels, observation.desktop.pixels);
                         },
                         "Screenshot overlay did not reach a display");
-                    observation.complete =
-                        selectionMatches(observation.first.pixels, observation.desktop.pixels,
-                                         index == preferred && smartSelection);
                 }
                 // Verify that each overlay remains frozen as its desktop changes underneath.
                 for (size_t index = 0; index < displays.size(); ++index)
                     displays[index]->fixture.recolor(palette + static_cast<int>(index) + 2);
                 settle(70);
+                // A comparison binary without tracing keeps the strict first-frame contract.
+                bool expired = false;
+                if (smartSelection && QFile::exists(tracePath)) {
+                    require(waitUntil(3500,
+                                      [&] {
+                                          return capture_startup::traceLineCount(tracePath) >
+                                                 capture;
+                                      }),
+                            "Capture trace sample timed out");
+                    expired = capture_startup::selectionWaitExpired(
+                        capture_startup::readTraceLine(tracePath, capture + 1));
+                }
                 for (size_t index = 0; index < displays.size(); ++index) {
-                    auto& observation = observations[index];
-                    auto& queue = displays[index]->observer->queue;
-                    while (auto later = nextFrame(queue, observation.first.displayTime)) {
-                        if (!observation.changed &&
-                            !desktopMatches(later->pixels, observation.first.pixels))
-                            observation.changed = later->pixels;
-                    }
+                    observations[index].verify(displays[index]->observer->queue,
+                                               {index == preferred && smartSelection, expired});
                 }
                 const bool complete =
                     std::ranges::all_of(observations, &DisplayObservation::complete);
@@ -891,6 +960,8 @@ int run(const QCommandLineParser& parser) {
                     {QStringLiteral("capture_peak_footprint_bytes"), capturePeak.footprint},
                     {QStringLiteral("process_peak_footprint_bytes"), capturePeak.peakFootprint},
                     {QStringLiteral("first_frame_ok"), complete && frozen},
+                    {QStringLiteral("selection_wait_expired"), expired},
+                    {QStringLiteral("reveal_late_selection"), selected.lateSelection},
                     {QStringLiteral("selection_and_capture_ok"), complete},
                     {QStringLiteral("frozen_ok"), frozen},
                     {QStringLiteral("changed_pixels"),
@@ -948,6 +1019,8 @@ int main(int argc, char** argv) {
         parser.setApplicationDescription(QStringLiteral(
             "Native macOS screenshot startup benchmark using WindowServer display timestamps"));
         parser.addHelpOption();
+        parser.addOption(
+            {QStringLiteral("self-test"), QStringLiteral("Run display probe self-tests.")});
         parser.addOption({QStringLiteral("app"), QStringLiteral("Deployed Snow Shot executable."),
                           QStringLiteral("path")});
         parser.addOption({QStringLiteral("compare-app"),
@@ -982,6 +1055,8 @@ int main(int argc, char** argv) {
         parser.addOption(testClipboard);
         parser.process(app);
         try {
+            if (parser.isSet(QStringLiteral("self-test")))
+                return testDisplayObservation();
             if (parser.isSet(testClipboard))
                 return testClipboardPublication();
             return run(parser);

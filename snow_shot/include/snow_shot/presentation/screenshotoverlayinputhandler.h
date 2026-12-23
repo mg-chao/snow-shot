@@ -248,9 +248,8 @@ class ScreenshotOverlayInputHandler final {
                             ScreenshotSelectionDragMode dragMode,
                             const std::optional<QPointF>& latestEnd = std::nullopt);
     void handleIntelligentSelectionPress(const QPointF& virtualPosition);
-    void handleIntelligentSelectionMove(ScreenshotOverlayWindow* overlay,
-                                        const QPointF& localPosition,
-                                        const QPointF& virtualPosition);
+    void updateIntelligentSelectionPress(ScreenshotOverlayWindow* overlay,
+                                         const QPointF& virtualPosition);
     void handleHoverMove(ScreenshotOverlayWindow* overlay, const QPointF& localPosition);
     void updateGuideLines(ScreenshotOverlayWindow* overlay, const QPointF& localPosition) const;
     void updateSelectionDrag(const QPointF& virtualPosition);
