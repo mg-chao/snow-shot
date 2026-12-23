@@ -1571,7 +1571,8 @@ pinnedRenderedEditingSource(ScreenshotPinnedWindow& window) {
     require(artifact->requestImage(&window,
                                    [&](ScreenshotExportImageResult result) {
                                        source.image = std::move(result.image);
-                                       source.error = std::move(result.error);
+                                       source.error = snow_shot::presentation::ImageEditingError(
+                                           std::move(result.error));
                                        complete = true;
                                    }),
             "start rendering the pin editor baseline");

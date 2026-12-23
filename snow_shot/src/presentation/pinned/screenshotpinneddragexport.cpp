@@ -20,7 +20,7 @@ QString queueError() {
 }
 
 QString loadError() {
-    return QCoreApplication::translate("ImageEditingWindow", "The image could not be loaded");
+    return QCoreApplication::translate("ScreenshotPinnedWindow", "The image could not be loaded");
 }
 
 screenshot_pinned_drag_export::FileRetention* retainedDragFiles() {

@@ -117,17 +117,31 @@ QJsonObject annotationData(const SnowCanvasRuntime& runtime) {
     data.remove(QStringLiteral("revision"));
     return data;
 }
-class EditorTranslator final : public QTranslator {
+class EditorCatalog final {
   public:
-    bool isEmpty() const override {
-        return false;
+    explicit EditorCatalog(const QString& locale) {
+        if (!m_translator.load(QStringLiteral(":/i18n/snow_shot_%1.qm").arg(locale)) ||
+            !QApplication::installTranslator(&m_translator))
+            throw std::runtime_error(
+                QStringLiteral("Could not install the %1 catalog").arg(locale).toStdString());
     }
-    QString translate(const char* context, const char* text, const char*, int) const override {
-        return (QByteArray(context).contains("ImageEditingWindow") ||
-                QByteArray(context) == "ScreenshotToolPalette")
-                   ? QStringLiteral("[translated] ") + QString::fromUtf8(text)
-                   : QString{};
+    ~EditorCatalog() {
+        QApplication::removeTranslator(&m_translator);
     }
+    QString text(const char* source,
+                 const QMetaObject& context =
+                     snow_shot::presentation::ImageEditingWindow::staticMetaObject) const {
+        const auto translated = m_translator.translate(context.className(), source);
+        if (translated.isEmpty() || translated == QString::fromUtf8(source))
+            throw std::runtime_error(QStringLiteral("Missing %1 translation for %2 in %3")
+                                         .arg(m_translator.language(), QString::fromUtf8(source),
+                                              QString::fromLatin1(context.className()))
+                                         .toStdString());
+        return translated;
+    }
+
+  private:
+    QTranslator m_translator;
 };
 adqt::widgets::AdMessageHandle* editorMessage(snow_shot::presentation::ImageEditingWindow& window,
                                               const QString& key) {
@@ -140,6 +154,23 @@ adqt::widgets::AdMessageHandle* editorMessage(snow_shot::presentation::ImageEdit
 }
 adqt::widgets::AdMessageHandle* statusMessage(snow_shot::presentation::ImageEditingWindow& window) {
     return editorMessage(window, QStringLiteral("imageEditingStatus"));
+}
+void verifyStatusTranslation(snow_shot::presentation::ImageEditingWindow& window,
+                             const char* source) {
+    QPointer handle = statusMessage(window);
+    require(handle && handle->content() == QString::fromUtf8(source),
+            "the editor starts with the expected English status");
+    {
+        EditorCatalog catalog(QStringLiteral("ru"));
+        QApplication::processEvents();
+        require(handle && handle == statusMessage(window) &&
+                    handle->content() == catalog.text(source),
+                "language changes update the active editor status in place");
+    }
+    QApplication::processEvents();
+    require(handle && handle == statusMessage(window) &&
+                handle->content() == QString::fromUtf8(source),
+            "removing the translator restores the original status");
 }
 class PreviewLayoutObserver final : public QObject {
   public:
@@ -190,13 +221,14 @@ void verifyLoadingFeedback(snow_shot::presentation::ImageEditingSource original)
                 loading->content() == QStringLiteral("Loading image…") &&
                 loading->noticeWidget()->window() == editor,
             "image loading shows a window-scoped loading message");
-    EditorTranslator translator;
-    QApplication::installTranslator(&translator);
-    QEvent languageChange(QEvent::LanguageChange);
-    QApplication::sendEvent(surface, &languageChange);
-    require(loading->content() == QStringLiteral("[translated] Loading image…"),
-            "loading message retranslates without changing layout");
-    QApplication::removeTranslator(&translator);
+    {
+        EditorCatalog catalog(QStringLiteral("zh_CN"));
+        // Deliver only the language event while the asynchronous load is still pending.
+        QEvent languageChange(QEvent::LanguageChange);
+        QApplication::sendEvent(surface, &languageChange);
+        require(loading && loading->content() == catalog.text("Loading image…"),
+                "loading message retranslates without changing layout");
+    }
     awaitCondition([&] { return complete; }, "layered image finishes loading");
     QApplication::processEvents();
     require(success && !statusMessage(window) && window.canvas()->isEnabled() &&
@@ -218,6 +250,13 @@ void verifyLoadingFeedback(snow_shot::presentation::ImageEditingSource original)
                     statusMessage(window)->type() == AdMessage::Type::Error &&
                     window.canvas()->isEnabled() && toolbar->isEnabled(),
                 "loading errors replace the spinner and restore editing");
+        verifyStatusTranslation(window, "The image could not be loaded");
+        statusMessage(window)->close();
+        {
+            EditorCatalog catalog(QStringLiteral("zh_TW"));
+            QApplication::processEvents();
+            require(!statusMessage(window), "a language change cannot reopen a dismissed error");
+        }
         window.present(original);
         require(!statusMessage(window), "successful retry clears previous loading errors");
     }
@@ -237,13 +276,18 @@ void verifyLoadingFeedback(snow_shot::presentation::ImageEditingSource original)
     require(success && !statusMessage(window) && window.canvas()->isEnabled() &&
                 toolbar->isEnabled(),
             "asynchronous composited loading dismisses its spinner without an annotation notice");
+    // A detailed upstream error can coincide with an English source string.
+    const auto detail = QStringLiteral("The image could not be loaded");
     ImageEditingSource failure;
-    failure.error = QStringLiteral("Detailed source error");
-    window.present(failure);
-    QEvent errorLanguageChange(QEvent::LanguageChange);
-    QApplication::sendEvent(surface, &errorLanguageChange);
-    require(statusMessage(window) && statusMessage(window)->content() == failure.error,
-            "source error details survive retranslation");
+    failure.error = ImageEditingError(detail);
+    window.present(completeImageEditingComposite(std::move(failure), {}));
+    {
+        EditorCatalog catalog(QStringLiteral("ru"));
+        QApplication::processEvents();
+        require(statusMessage(window) && statusMessage(window)->content() == detail,
+                "upstream diagnostics are not classified by their wording");
+    }
+    QApplication::processEvents();
     window.present(layered);
     window.present(original);
     QApplication::processEvents();
@@ -787,11 +831,11 @@ void verifyRecognitionFeedback(snow_shot::presentation::ImageEditingSource origi
     require(!statusMessage(window),
             "recognition fixture opens a composited image without a notice");
     ImageEditingSource failedSource;
-    failedSource.error = QStringLiteral("Image source fixture failed");
+    failedSource.error = ImageEditingError(QStringLiteral("Image source fixture failed"));
     window.present(failedSource);
     QPointer<adqt::widgets::AdMessageHandle> imageError = statusMessage(window);
     require(imageError && imageError->type() == AdMessage::Type::Error &&
-                imageError->content() == failedSource.error,
+                imageError->content() == QStringLiteral("Image source fixture failed"),
             "recognition fixture retains an unrelated image load error");
     window.palette()->ocrRequested();
     QPointer<adqt::widgets::AdMessageHandle> progress = editorMessage(window, recognitionKey);
@@ -999,24 +1043,43 @@ void verifyCanvasToolbar(snow_shot::presentation::ImageEditingSource original) {
         require(canvas->center() == fittedCenter,
                 "floating toolbar background gestures cannot pan the image");
     }
-    EditorTranslator translator;
-    QApplication::installTranslator(&translator);
-    QApplication::processEvents();
-    require(fit->toolTip() == QStringLiteral("[translated] Fit image to window") &&
-                clockwise->toolTip() == QStringLiteral("[translated] Rotate clockwise by 90°") &&
-                clockwise->accessibleName() == clockwise->toolTip() &&
-                counter->accessibleName() ==
-                    QStringLiteral("[translated] Rotate counterclockwise by 90°") &&
-                horizontal->accessibleName() == QStringLiteral("[translated] Flip horizontally") &&
-                vertical->accessibleName() == QStringLiteral("[translated] Flip vertically") &&
-                reset->accessibleName() == QStringLiteral("[translated] Reset transform") &&
-                fit->accessibleName() == fit->toolTip() &&
-                actual->toolTip() == QStringLiteral("[translated] View at actual size (100%)") &&
-                actual->accessibleName() == actual->toolTip() && actual->text().isEmpty() &&
-                actual->size() == fit->size(),
-            "floating zoom labels retranslate while icon buttons retain their compact size");
-    requireAnchored();
-    QApplication::removeTranslator(&translator);
+    const struct {
+        AdButton* button;
+        const char* source;
+    } toolbarLabels[] = {
+        {clockwise, "Rotate clockwise by 90°"},
+        {counter, "Rotate counterclockwise by 90°"},
+        {horizontal, "Flip horizontally"},
+        {vertical, "Flip vertically"},
+        {reset, "Reset transform"},
+        {fit, "Fit image to window"},
+        {actual, "View at actual size (100%)"},
+    };
+    const auto checkLabel = [](const AdButton* button, const QString& expected,
+                               const QString& locale) {
+        if (button->toolTip() != expected || button->accessibleName() != expected ||
+            !button->text().isEmpty() || button->size() != QSize(32, 32))
+            throw std::runtime_error(
+                QStringLiteral("Incorrect %1 label or geometry for %2 (expected %3, tooltip %4, "
+                               "accessible name %5)")
+                    .arg(locale, button->objectName(), expected, button->toolTip(),
+                         button->accessibleName())
+                    .toStdString());
+    };
+    for (const auto& locale :
+         {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"), QStringLiteral("ru")}) {
+        {
+            EditorCatalog catalog(locale);
+            QApplication::processEvents();
+            for (const auto& label : toolbarLabels)
+                checkLabel(label.button, catalog.text(label.source), locale);
+            requireAnchored();
+        }
+        QApplication::processEvents();
+        for (const auto& label : toolbarLabels)
+            checkLabel(label.button, QString::fromUtf8(label.source), QStringLiteral("en_US"));
+        requireAnchored();
+    }
     editor->resize(900, 600);
     QApplication::processEvents();
     if (!qEnvironmentVariableIsEmpty("SNOW_IMAGE_EDITING_ZOOM_SCREENSHOT"))
@@ -1159,6 +1222,7 @@ void verifyQueuedTransforms() {
                  .isEmpty(),
             "change the document revision before publication");
     awaitCondition([&] { return statusMessage(window) != nullptr; }, "report the failed edit");
+    verifyStatusTranslation(window, "The image edit could not be applied");
     require(document.image() == original.image && !reset->isEnabled(),
             "a failed transform discards its queued orientation");
     flip->click();
@@ -2038,13 +2102,14 @@ void verifyExpansionToolbarAndHistory() {
                 !columnIcon.isNull() && rowIcon != columnIcon,
             "the outlined row and column icons render distinctly at toolbar size");
 
-    EditorTranslator translator;
-    QApplication::installTranslator(&translator);
-    QApplication::processEvents();
-    require(rows->accessibleName() == QStringLiteral("[translated] Vertical expansion") &&
-                columns->accessibleName() == QStringLiteral("[translated] Horizontal expansion"),
-            "expansion accessible names update on a live language change");
-    QApplication::removeTranslator(&translator);
+    {
+        EditorCatalog catalog(QStringLiteral("zh_TW"));
+        QApplication::processEvents();
+        const auto& context = ScreenshotToolPalette::staticMetaObject;
+        require(rows->accessibleName() == catalog.text("Vertical expansion", context) &&
+                    columns->accessibleName() == catalog.text("Horizontal expansion", context),
+                "expansion accessible names update on a live language change");
+    }
     QApplication::processEvents();
 
     auto* canvas = window.canvas();
@@ -2766,13 +2831,15 @@ void runImageEditingTests() {
                 window.canvas()->zoom() == scaleBeforeFlags,
             "window controls preserve document widgets and drawing camera");
     requireWindowControls();
-    EditorTranslator translator;
-    QApplication::installTranslator(&translator);
-    QApplication::processEvents();
-    require(rowButton->accessibleName() == QStringLiteral("[translated] Vertical crop") &&
-                rowButton->toolTip() == rowButton->accessibleName() && rowButton->text().isEmpty(),
-            "open editor retranslates at runtime");
-    QApplication::removeTranslator(&translator);
+    {
+        EditorCatalog catalog(QStringLiteral("zh_CN"));
+        QApplication::processEvents();
+        require(rowButton->accessibleName() ==
+                        catalog.text("Vertical crop", ScreenshotToolPalette::staticMetaObject) &&
+                    rowButton->toolTip() == rowButton->accessibleName() &&
+                    rowButton->text().isEmpty(),
+                "open editor retranslates at runtime");
+    }
     QApplication::processEvents();
     require(rowButton->accessibleName() == QStringLiteral("Vertical crop"),
             "runtime language restored");
@@ -3237,6 +3304,7 @@ void runImageEditingTests() {
     require(statusMessage(outputs) &&
                 statusMessage(outputs)->type() == adqt::widgets::AdMessage::Type::Error,
             "failed image export replaces the spinner with an error message");
+    verifyStatusTranslation(outputs, "Configure cloud upload before uploading an image");
     outputs.palette()->quickSaveRequested();
     awaitCondition([&] { return outputCount == 6; }, "drawing Quick Save completes");
     require(outputSucceeded && !outputs.dirty() && outputs.modal()->isOpen(),

@@ -242,7 +242,8 @@ void appearanceSurvivesHistoryEditing() {
     require(published.storage.success, "history fixture without a composite publishes");
     const auto revision = repository->recordsSnapshot().revision;
     const auto failed = readImageEditingHistory(*repository, published.record);
-    require(failed.image.isNull() && !failed.error.isEmpty() && failed.canvasHistory.isEmpty(),
+    require(failed.image.isNull() && failed.error == ImageEditingError::LoadFailed &&
+                failed.canvasHistory.isEmpty(),
             "missing appearance composite fails without exposing raw excluded pixels");
     require(repository->recordsSnapshot().revision == revision,
             "failed appearance import never removes the source record");
@@ -524,7 +525,7 @@ void pinnedAppearanceSurvivesEditing() {
             "plain pin annotations also become the independent editor's rendered base");
     record.image = {};
     const auto invalid = readImageEditingPinned(record, preparation);
-    require(invalid.image.isNull() && !invalid.error.isEmpty(),
+    require(invalid.image.isNull() && invalid.error == ImageEditingError::LoadFailed,
             "a missing composed pin image cannot be replaced by its drawing session");
 }
 

@@ -43,6 +43,10 @@ void rejectedReplacementPreservesDocument() {
     const auto checkpoint = document.checkpoint();
     const auto image = document.image();
     const auto history = document.runtime().serializeDocumentSession();
+    auto failed = original;
+    failed.error = ImageEditingError::ImageTooLarge;
+    require(!document.load(failed) && document.checkpoint() == checkpoint,
+            "a failed source cannot replace the document even if it contains pixels");
     for (const bool session : {false, true}) {
         auto invalid = original;
         if (session)

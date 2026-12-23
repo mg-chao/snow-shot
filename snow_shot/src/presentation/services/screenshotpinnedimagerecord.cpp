@@ -18,12 +18,13 @@
 namespace snow_shot::presentation {
 namespace {
 QString loadError() {
-    return QCoreApplication::translate("ImageEditingWindow", "The image could not be loaded");
+    return QCoreApplication::translate("ScreenshotPinnedWindow", "The image could not be loaded");
 }
 
 struct PreparedPinnedImage final {
     ScreenshotPinnedViewportExportSource viewport;
     ScreenshotPinnedImageSnapshot snapshot;
+    bool ready = false;
 };
 
 PreparedPinnedImage
@@ -38,7 +39,6 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
     snapshot.label = record.id;
     snapshot.originalFileName = record.originalFileName;
     snapshot.createdUtc = record.createdUtc;
-    snapshot.error = loadError();
     const auto stopped = [&] { return cancelled && cancelled(); };
     if (stopped())
         return prepared;
@@ -255,8 +255,7 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
             return prepared;
         result.recognitionOverlay = std::move(overlay);
     }
-    if (!stopped())
-        snapshot.error.clear();
+    prepared.ready = !stopped();
     return prepared;
 }
 } // namespace
@@ -268,9 +267,11 @@ readScreenshotPinnedImageSnapshot(storage::PinnedWindowRecord record,
                                   ScreenshotClipboardContentReader::AllocationCheck allocate) {
     auto prepared = preparePinnedImageRecord(std::move(record), preparation, cancelled, allocate,
                                              ScreenshotPinnedRenderMode::WindowAppearance);
-    if (prepared.snapshot.error.isEmpty())
+    if (prepared.ready)
         prepared.snapshot.source =
             ScreenshotExportSource::fromPinnedViewport(std::move(prepared.viewport));
+    else
+        prepared.snapshot.error = loadError();
     return std::move(prepared.snapshot);
 }
 
@@ -280,8 +281,8 @@ ScreenshotExportImageResult renderScreenshotPinnedImageRecord(
     ScreenshotClipboardContentReader::AllocationCheck allocate, ScreenshotPinnedRenderMode mode) {
     auto prepared =
         preparePinnedImageRecord(std::move(record), preparation, cancelled, allocate, mode);
-    if (!prepared.snapshot.error.isEmpty())
-        return {{}, std::move(prepared.snapshot.error)};
+    if (!prepared.ready)
+        return {{}, loadError()};
     auto image = renderScreenshotPinnedViewport(prepared.viewport, cancelled);
     return image.isNull() ? ScreenshotExportImageResult{{}, loadError()}
                           : ScreenshotExportImageResult{std::move(image), {}};

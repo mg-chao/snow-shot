@@ -213,69 +213,6 @@
         </message>
     </context>
     <context>
-        <name>ImageEditingWindow</name>
-        <message>
-            <source>%1 px</source>
-            <translation>%1 像素</translation>
-        </message>
-        <message>
-            <source>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</source>
-            <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 自动化”中允许 Snow Shot 访问访达，然后重试</translation>
-        </message>
-        <message>
-            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
-            <translation>请选择与画笔马赛克或旋转后的马赛克不相交的条带</translation>
-        </message>
-        <message>
-            <source>Could not read the selected image files. Please try again</source>
-            <translation>无法读取选中的图像文件，请重试</translation>
-        </message>
-        <message>
-            <source>Flip horizontally</source>
-            <translation>水平翻转</translation>
-        </message>
-        <message>
-            <source>Flip vertically</source>
-            <translation>垂直翻转</translation>
-        </message>
-        <message>
-            <source>Reset transform</source>
-            <translation>重置变换</translation>
-        </message>
-        <message>
-            <source>Rotate clockwise by 90°</source>
-            <translation>顺时针旋转 90°</translation>
-        </message>
-        <message>
-            <source>Rotate counterclockwise by 90°</source>
-            <translation>逆时针旋转 90°</translation>
-        </message>
-        <message>
-            <source>The editing content could not be prepared for export</source>
-            <translation>无法准备要导出的编辑内容</translation>
-        </message>
-        <message>
-            <source>The file manager is unavailable. Open it and try again</source>
-            <translation>文件管理器不可用，请打开后重试</translation>
-        </message>
-        <message>
-            <source>The file manager took too long to return the selected files. Please try again</source>
-            <translation>文件管理器返回选中文件的时间过长，请重试</translation>
-        </message>
-        <message>
-            <source>The image could not be loaded</source>
-            <translation>无法加载图像</translation>
-        </message>
-        <message>
-            <source>The image edit could not be applied</source>
-            <translation>无法应用图像编辑</translation>
-        </message>
-        <message>
-            <source>The image is too large or there is not enough memory to load it</source>
-            <translation>图像过大，或内存不足，无法加载</translation>
-        </message>
-    </context>
-    <context>
         <name>ImageSplitDocument</name>
         <message>
             <source>Choose a split direction</source>
@@ -2488,6 +2425,10 @@ Files:
             <translation>无法捕获窗口的当前内容</translation>
         </message>
         <message>
+            <source>The image could not be loaded</source>
+            <translation>无法加载图像</translation>
+        </message>
+        <message>
             <source>The new content could not be loaded</source>
             <translation>无法加载新内容</translation>
         </message>
@@ -2606,6 +2547,10 @@ Files:
     <context>
         <name>snow_shot::presentation::ImageEditingWindow</name>
         <message>
+            <source>%1 px</source>
+            <translation>%1 像素</translation>
+        </message>
+        <message>
             <source>Add images</source>
             <translation>添加图像</translation>
         </message>
@@ -2614,12 +2559,24 @@ Files:
             <translation>添加图像以开始图像编辑</translation>
         </message>
         <message>
+            <source>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</source>
+            <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 自动化”中允许 Snow Shot 访问访达，然后重试</translation>
+        </message>
+        <message>
+            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
+            <translation>请选择与画笔马赛克或旋转后的马赛克不相交的条带</translation>
+        </message>
+        <message>
             <source>Configure cloud upload before uploading an image</source>
             <translation>上传图像前请先配置云上传</translation>
         </message>
         <message>
             <source>Continue editing</source>
             <translation>继续编辑</translation>
+        </message>
+        <message>
+            <source>Could not read the selected image files. Please try again</source>
+            <translation>无法读取选中的图像文件，请重试</translation>
         </message>
         <message>
             <source>Discard changes</source>
@@ -2654,6 +2611,14 @@ Files:
             <translation>适应窗口</translation>
         </message>
         <message>
+            <source>Flip horizontally</source>
+            <translation>水平翻转</translation>
+        </message>
+        <message>
+            <source>Flip vertically</source>
+            <translation>垂直翻转</translation>
+        </message>
+        <message>
             <source>Image editing</source>
             <translation>图像编辑</translation>
         </message>
@@ -2678,12 +2643,40 @@ Files:
             <translation>打印功能不可用</translation>
         </message>
         <message>
+            <source>Reset transform</source>
+            <translation>重置变换</translation>
+        </message>
+        <message>
+            <source>Rotate clockwise by 90°</source>
+            <translation>顺时针旋转 90°</translation>
+        </message>
+        <message>
+            <source>Rotate counterclockwise by 90°</source>
+            <translation>逆时针旋转 90°</translation>
+        </message>
+        <message>
             <source>Save as file</source>
             <translation>保存为文件</translation>
         </message>
         <message>
+            <source>The editing content could not be prepared for export</source>
+            <translation>无法准备要导出的编辑内容</translation>
+        </message>
+        <message>
+            <source>The file manager is unavailable. Open it and try again</source>
+            <translation>文件管理器不可用，请打开后重试</translation>
+        </message>
+        <message>
+            <source>The file manager took too long to return the selected files. Please try again</source>
+            <translation>文件管理器返回选中文件的时间过长，请重试</translation>
+        </message>
+        <message>
             <source>The image could not be loaded</source>
             <translation>无法加载图像</translation>
+        </message>
+        <message>
+            <source>The image edit could not be applied</source>
+            <translation>无法应用图像编辑</translation>
         </message>
         <message>
             <source>The image is too large or there is not enough memory to load it</source>

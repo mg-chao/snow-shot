@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "imageeditingexportcontroller.h"
+#include "snow_shot/presentation/imageeditingwindow.h"
 #include "../services/screenshotprintinteractionguard.h"
 #include "snow_shot/presentation/screenshotairdropservice.h"
 #include "snow_shot/presentation/screenshotclouduploadservice.h"
@@ -83,7 +84,7 @@ struct ImageEditingExportController::Impl {
         return request;
     }
 
-    void finish(QPointer<Request> request, bool success, QString error = {}) {
+    void finish(QPointer<Request> request, bool success, ImageEditingError error = {}) {
         if (!current(request))
             return;
         activeRequest(request->operation).clear();
@@ -96,9 +97,7 @@ struct ImageEditingExportController::Impl {
     }
 
     void startFailed(QPointer<Request> request) {
-        finish(request, false,
-               QCoreApplication::translate("snow_shot::presentation::ImageEditingWindow",
-                                           "Export could not be started"));
+        finish(request, false, ImageEditingError::ExportStartFailed);
     }
 
     void publishCopy(QPointer<Request> request, std::unique_ptr<QMimeData> mime,
@@ -107,7 +106,7 @@ struct ImageEditingExportController::Impl {
         auto handle = ScreenshotClipboardService::publishMimeData(
             QApplication::clipboard(), request, std::move(mime), publication,
             [this, request](auto result) {
-                finish(request, result.published(), result.errorString());
+                finish(request, result.published(), ImageEditingError(result.errorString()));
             });
         if (!lifetime || !current(request))
             return;
@@ -129,13 +128,14 @@ struct ImageEditingExportController::Impl {
                 return;
             }
             if (!result.succeeded()) {
-                finish(request, false, result.error);
+                finish(request, false, ImageEditingError(std::move(result.error)));
                 return;
             }
             request->clipboard = ScreenshotClipboardService::commit(
                 QApplication::clipboard(), request, std::move(result.payload), publication,
                 [this, request](auto committed) {
-                    finish(request, committed.published(), committed.errorString());
+                    finish(request, committed.published(),
+                           ImageEditingError(committed.errorString()));
                 });
             if (!request->clipboard.isValid())
                 startFailed(request);
@@ -158,12 +158,10 @@ struct ImageEditingExportController::Impl {
                 if (result.succeeded() && operation == Operation::Save)
                     static_cast<void>(storage::ScreenshotSettings().setLastManualSaveDirectory(
                         QFileInfo(path).absolutePath()));
-                finish(request, result.succeeded(), result.error);
+                finish(request, result.succeeded(), ImageEditingError(result.error));
             });
         if (!request->job.isValid())
-            finish(request, false,
-                   QCoreApplication::translate("snow_shot::presentation::ImageEditingWindow",
-                                               "Export could not be started"));
+            startFailed(request);
     }
     void confirmOverwrite(QPointer<Request> request, const QStringList& paths,
                           std::function<void()> write) {
@@ -259,9 +257,7 @@ struct ImageEditingExportController::Impl {
             write({});
             return;
         }
-        auto* dialog = new QFileDialog(
-            owner, QCoreApplication::translate("snow_shot::presentation::ImageEditingWindow",
-                                               "Save as file"));
+        auto* dialog = new QFileDialog(owner, ImageEditingWindow::tr("Save as file"));
         request->dialog = dialog;
         dialog->setObjectName(QStringLiteral("imageEditingRecognitionSaveDialog"));
         dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -305,7 +301,7 @@ struct ImageEditingExportController::Impl {
         request->artifact = std::make_shared<ScreenshotExportArtifact>(std::move(source));
         const auto artifact = request->artifact;
         const auto done = [this, request](auto result) {
-            finish(request, result.succeeded(), result.error);
+            finish(request, result.succeeded(), ImageEditingError(result.error));
         };
         switch (operation) {
         case Operation::Pin: {
@@ -315,17 +311,17 @@ struct ImageEditingExportController::Impl {
                         return;
                     [[maybe_unused]] const auto rendering = request->artifact;
                     if (!result.succeeded()) {
-                        lifetime->m_impl->finish(request, false, result.error);
+                        lifetime->m_impl->finish(request, false,
+                                                 ImageEditingError(std::move(result.error)));
                         return;
                     }
                     const auto finish = [lifetime, request](bool success) {
-                        if (lifetime && request)
-                            lifetime->m_impl->finish(
-                                request, success,
-                                success ? QString{}
-                                        : QCoreApplication::translate(
-                                              "snow_shot::presentation::ImageEditingWindow",
-                                              "Export could not be started"));
+                        if (!lifetime || !request)
+                            return;
+                        if (success)
+                            lifetime->m_impl->finish(request, true);
+                        else
+                            lifetime->m_impl->startFailed(request);
                     };
                     // Keep the callback alive if a synchronous completion destroys the editor.
                     const auto handler = lifetime->m_impl->pin;
@@ -333,10 +329,7 @@ struct ImageEditingExportController::Impl {
                         finish(false);
                 })) {
                 if (lifetime)
-                    lifetime->m_impl->finish(
-                        request, false,
-                        QCoreApplication::translate("snow_shot::presentation::ImageEditingWindow",
-                                                    "Export could not be started"));
+                    lifetime->m_impl->startFailed(request);
             }
             break;
         }
@@ -348,27 +341,19 @@ struct ImageEditingExportController::Impl {
                         request, owner, artifact, {},
                         [this, request](bool saved) { finish(request, saved); }, stackingOwner,
                         Qt::WindowModal))
-                    finish(
-                        request, false,
-                        QCoreApplication::translate("snow_shot::presentation::ImageEditingWindow",
-                                                    "Export could not be started"));
+                    startFailed(request);
             } else {
                 const auto save = ScreenshotManualSaveService::open(request, owner, artifact, done);
                 if (!request || active != request)
                     return;
                 request->save = save;
                 if (!save.isValid())
-                    finish(
-                        request, false,
-                        QCoreApplication::translate("snow_shot::presentation::ImageEditingWindow",
-                                                    "Export could not be started"));
+                    startFailed(request);
             }
             break;
         case Operation::QuickSave:
             if (!artifact->requestQuickSave(request, done))
-                finish(request, false,
-                       QCoreApplication::translate("snow_shot::presentation::ImageEditingWindow",
-                                                   "Export could not be started"));
+                startFailed(request);
             break;
         case Operation::Print:
             if (!artifact->requestImage(request, [this, request,
@@ -376,7 +361,7 @@ struct ImageEditingExportController::Impl {
                     if (!request || active != request)
                         return;
                     if (!result.succeeded()) {
-                        finish(request, false, result.error);
+                        finish(request, false, ImageEditingError(std::move(result.error)));
                         return;
                     }
                     auto& service = printing ? *printing : ScreenshotPrintService::shared();
@@ -385,16 +370,11 @@ struct ImageEditingExportController::Impl {
                             [this, request](auto printed) {
                                 finish(request,
                                        printed.status == ScreenshotPrintService::Status::Submitted,
-                                       printed.error);
+                                       ImageEditingError(std::move(printed.error)));
                             }))
-                        finish(request, false,
-                               QCoreApplication::translate(
-                                   "snow_shot::presentation::ImageEditingWindow",
-                                   "Printing is unavailable"));
+                        finish(request, false, ImageEditingError::PrintingUnavailable);
                 }))
-                finish(request, false,
-                       QCoreApplication::translate("snow_shot::presentation::ImageEditingWindow",
-                                                   "Export could not be started"));
+                startFailed(request);
             break;
         case Operation::AirDrop: {
             request->interaction = std::make_unique<ScreenshotPrintInteractionGuard>(
@@ -407,7 +387,7 @@ struct ImageEditingExportController::Impl {
                     if (!current(request))
                         return;
                     if (!result.succeeded()) {
-                        finish(request, false, result.error);
+                        finish(request, false, ImageEditingError(std::move(result.error)));
                         return;
                     }
                     auto& service = airDrop ? *airDrop : Service::shared();
@@ -415,12 +395,9 @@ struct ImageEditingExportController::Impl {
                                             filename, [this, request](Service::Result shared) {
                                                 finish(request,
                                                        shared.status == Service::Status::Shared,
-                                                       shared.error);
+                                                       ImageEditingError(std::move(shared.error)));
                                             })) {
-                        finish(request, false,
-                               QCoreApplication::translate(
-                                   "ScreenshotAirDropService",
-                                   "The image could not be prepared for AirDrop"));
+                        finish(request, false, ImageEditingError::AirDropPreparationFailed);
                     }
                 }))
                 startFailed(request);
@@ -429,10 +406,7 @@ struct ImageEditingExportController::Impl {
         case Operation::Upload: {
             const auto config = ScreenshotCloudUploadService::configuration();
             if (!config) {
-                finish(request, false,
-                       QCoreApplication::translate(
-                           "snow_shot::presentation::ImageEditingWindow",
-                           "Configure cloud upload before uploading an image"));
+                finish(request, false, ImageEditingError::UploadNotConfigured);
                 break;
             }
             request->upload = ScreenshotCloudUploadService::upload(
@@ -446,7 +420,7 @@ struct ImageEditingExportController::Impl {
                     if (success)
                         QApplication::clipboard()->setText(result.url.toString());
                     if (lifetime)
-                        finish(request, success, result.error);
+                        finish(request, success, ImageEditingError(std::move(result.error)));
                 });
             break;
         }
@@ -502,7 +476,7 @@ bool ImageEditingExportController::startCopy(CopyContent content, CopyOptions op
             return;
         auto& impl = *self->m_impl;
         if (!mime || !ScreenshotClipboardService::publicationCurrent(options.publication)) {
-            impl.finish(request, false, std::move(error));
+            impl.finish(request, false, ImageEditingError(std::move(error)));
         } else if (mime->hasImage()) {
             impl.copyImage(
                 request,
@@ -514,9 +488,7 @@ bool ImageEditingExportController::startCopy(CopyContent content, CopyOptions op
     };
     const bool accepted = std::get<PrepareCopy>(content)(request, std::move(prepared));
     if (!accepted && self && d.current(request))
-        d.finish(request, false,
-                 QCoreApplication::translate("snow_shot::presentation::ImageEditingWindow",
-                                             "No recognition result is available to export"));
+        d.finish(request, false, ImageEditingError::NoRecognitionResult);
     return accepted;
 }
 void ImageEditingExportController::cancelCopy() {

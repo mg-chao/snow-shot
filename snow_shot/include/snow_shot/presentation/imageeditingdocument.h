@@ -2,6 +2,7 @@
 #pragma once
 
 #include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_shot/presentation/imageeditingerror.h"
 #include "snow_shot/presentation/imageeditingstrip.h"
 #include "snow_shot/presentation/screenshotrecognitionresults.h"
 #include "snow_shot/presentation/screenshotimagesource.h"
@@ -32,7 +33,7 @@ struct ImageEditingSource {
     QList<SnowCanvasBaseImageSource> samplingSources;
     ScreenshotRecognitionResults recognition;
     QString originalFileName;
-    QString error;
+    ImageEditingError error;
     bool flattened = false;
     // A pending pin appearance is composed before importing into a rectangular document.
     std::optional<ScreenshotResultStyle> resultStyle;
@@ -50,7 +51,7 @@ ImageEditingSource readImageEditingPinned(storage::PinnedWindowRecord record,
 struct ImageEditingRecordSource {
     ScreenshotExportSource source;
     QString originalFileName;
-    QString error;
+    ImageEditingError error;
 };
 
 using ImageEditingRecordReady = std::function<void(ImageEditingRecordSource)>;
@@ -165,7 +166,7 @@ class ImageEditingDocument final : public QObject {
     bool dirty() const;
     void markExported(QByteArray checkpoint);
     ImageEditingSource snapshot() const;
-    ScreenshotExportSource exportSource(QString* error = nullptr) const;
+    ScreenshotExportSource exportSource(ImageEditingError* error = nullptr) const;
     // Discard reproducible data without touching undo history or the saved revision.
     void releaseDerivedCaches();
 

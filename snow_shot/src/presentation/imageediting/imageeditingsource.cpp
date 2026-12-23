@@ -6,7 +6,6 @@
 #include "snow_shot/presentation/screenshotimagesource.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include <QColorSpace>
-#include <QCoreApplication>
 #include <QPointer>
 #include <QTimer>
 #include <algorithm>
@@ -15,10 +14,6 @@
 
 namespace snow_shot::presentation {
 namespace {
-QString loadError() {
-    return QCoreApplication::translate("ImageEditingWindow", "The image could not be loaded");
-}
-
 qint64 historyDecodeWorkingBytes(const storage::CaptureHistoryRecord& record) {
     if (!record.result)
         return 0;
@@ -48,7 +43,7 @@ ScreenshotExportJobHandle requestStoredEditingRecord(QObject& receiver, Read rea
             // An unsuccessful reservation is retried by the coordinator when the bytes are free.
             if (loaded.image.isNull() || !loaded.error.isEmpty())
                 return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Source,
-                                                           std::move(loaded.error));
+                                                           {});
             *result = std::move(loaded);
             return ScreenshotExportTaskResult{};
         },
@@ -58,18 +53,14 @@ ScreenshotExportJobHandle requestStoredEditingRecord(QObject& receiver, Read rea
                        std::move(result->originalFileName),
                        {}});
             } else {
-                ready({{},
-                       {},
-                       task.failureStage == ScreenshotExportFailureStage::Source &&
-                               !task.error.isEmpty()
-                           ? std::move(task.error)
-                           : loadError()});
+                ready({{}, {}, ImageEditingError::LoadFailed});
             }
         },
         workingBytes);
     if (!job.isValid()) {
-        QTimer::singleShot(0, &receiver,
-                           [ready = std::move(ready)] { ready({{}, {}, loadError()}); });
+        QTimer::singleShot(0, &receiver, [ready = std::move(ready)] {
+            ready({{}, {}, ImageEditingError::LoadFailed});
+        });
     }
     return job;
 }
@@ -119,7 +110,7 @@ void restrictImageEditingSource(ImageEditingSource& source, const QRectF& visibl
             source.image =
                 renderScreenshotTextAnnotations(source.image, full, source.textAnnotations);
             if (source.image.isNull()) {
-                source.error = loadError();
+                source.error = ImageEditingError::LoadFailed;
                 return;
             }
             source.textAnnotations = {};
@@ -156,7 +147,6 @@ ImageEditingSource readImageEditingPinned(storage::PinnedWindowRecord record,
                                                       ScreenshotPinnedRenderMode::SourceResolution);
     ImageEditingSource result;
     result.originalFileName = name;
-    result.error = std::move(rendered.error);
     return completeImageEditingComposite(std::move(result), std::move(rendered.image));
 }
 
@@ -196,12 +186,13 @@ ScreenshotExportJobHandle requestImageEditingRecord(QObject& receiver,
              ready = std::move(ready)](ScreenshotPinnedImageSnapshot snapshot) mutable {
                 if (!guard)
                     return;
-                if (snapshot.error.isEmpty() && !snapshot.source.isValid())
-                    snapshot.error = loadError();
                 QTimer::singleShot(
                     0, guard, [ready = std::move(ready), snapshot = std::move(snapshot)]() mutable {
+                        ImageEditingError error(std::move(snapshot.error));
+                        if (error.isEmpty() && !snapshot.source.isValid())
+                            error = ImageEditingError::LoadFailed;
                         ready({std::move(snapshot.source), std::move(snapshot.originalFileName),
-                               std::move(snapshot.error)});
+                               std::move(error)});
                     });
             },
             ScreenshotPinnedRenderMode::SourceResolution);
@@ -255,8 +246,8 @@ ImageEditingSource completeImageEditingComposite(ImageEditingSource source, QIma
     source.resultStyle.reset();
     source.textAnnotations = {};
     source.flattened = true;
-    if (source.image.isNull())
-        source.error = loadError();
+    if (source.image.isNull() && source.error.isEmpty())
+        source.error = ImageEditingError::LoadFailed;
     return source;
 }
 } // namespace snow_shot::presentation

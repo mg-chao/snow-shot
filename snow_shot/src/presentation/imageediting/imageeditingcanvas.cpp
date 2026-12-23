@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingcanvas.h"
+#include "snow_shot/presentation/imageeditingwindow.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/canvastexteditingpreferences.h"
 #include "snow_shot/presentation/screenshotcanvasrenderer.h"
 #include "snow_draw_qt/snow_canvas_overlay_style.h"
 #include <QPainter>
-#include <QCoreApplication>
 #include <QFontMetricsF>
 #include <QMouseEvent>
 #include <QEnterEvent>
@@ -20,7 +20,7 @@
 namespace snow_shot::presentation {
 namespace {
 QString stripDistance(int pixels) {
-    return QCoreApplication::translate("ImageEditingWindow", "%1 px").arg(pixels);
+    return ImageEditingWindow::tr("%1 px").arg(pixels);
 }
 
 // Matches the drawing engine's Auto Filter success fill.
