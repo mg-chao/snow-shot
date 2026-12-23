@@ -110,6 +110,10 @@
             <translation>影像編輯</translation>
         </message>
         <message>
+            <source>Last screenshot selection</source>
+            <translation>上一次截圖的選取範圍</translation>
+        </message>
+        <message>
             <source>Loading preview…</source>
             <translation>正在載入預覽…</translation>
         </message>
@@ -1916,6 +1920,10 @@ Files:
         <message>
             <source>Image editing</source>
             <translation>影像編輯</translation>
+        </message>
+        <message>
+            <source>Last screenshot selection</source>
+            <translation>上一次截圖的選取範圍</translation>
         </message>
         <message>
             <source>No matching screenshots</source>

@@ -122,7 +122,7 @@ historySelectionPinPlacement(const snow_shot::storage::CaptureHistoryRecord& rec
     if (!historyRecordSupportsSelectionPin(record)) {
         return {};
     }
-    auto displays = currentHistoryPinDisplaySession();
+    auto displays = currentCaptureDisplaySession();
     ScreenshotGeometryMapper geometry;
     geometry.rebuild(displays);
     return historySelectionPinPlacement(record, displays, geometry);
@@ -150,7 +150,7 @@ historyPinDisplaySession(const QList<QScreen*>& screens,
     return session;
 }
 
-ScreenshotDisplaySession currentHistoryPinDisplaySession() {
+ScreenshotDisplaySession currentCaptureDisplaySession() {
     return historyPinDisplaySession(QGuiApplication::screens(), [](const QScreen& screen) {
         return snow_shot::platform::windows::nativeMonitorRect(screen);
     });

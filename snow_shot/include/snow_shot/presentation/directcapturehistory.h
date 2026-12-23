@@ -5,8 +5,10 @@
 #include "snow_shot/storage/capturehistorytypes.h"
 
 namespace snow_shot::presentation {
+[[nodiscard]] std::optional<storage::CaptureHistoryRecord>
+directCaptureHistoryMetadata(const DirectCaptureHistory& history);
 [[nodiscard]] storage::CaptureHistoryDraft
-directCaptureHistoryDraft(const DirectCaptureRequest& request, const DirectCaptureFrame& frame,
+directCaptureHistoryDraft(const DirectCaptureHistory& history,
                           std::optional<storage::PreparedPngImage> png = {});
-}
+} // namespace snow_shot::presentation
 #endif

@@ -435,7 +435,7 @@ void directCaptureHistoryUsesTheEditorCoordinateSystem() {
             request.historyMode = snow_shot::storage::CaptureHistoryMode::Full;
             request.target = target;
             request.requestedAt = QDateTime::currentDateTimeUtc();
-            auto draft = directCaptureHistoryDraft(request, captured);
+            auto draft = directCaptureHistoryDraft({request, captured});
             if (storedFormat == 1) {
                 // Reproduce complete sessions written with absolute desktop coordinates.
                 draft.canvasBounds.translate(geometry.canvasOrigin());

@@ -40,6 +40,12 @@ struct ScreenshotSelectionParams {
     // Selection geometry is absolute; result geometry is relative to the crop origin.
     [[nodiscard]] ScreenshotResultStyle resultStyle() const;
 
+    void translate(const QPoint& offset) {
+        selection.translate(offset);
+        if (region)
+            region->translate(offset);
+    }
+
     [[nodiscard]] int effectWidth() const {
         return borderType == ScreenshotSelectionBorderType::Border ? borderWidth : shadowWidth;
     }

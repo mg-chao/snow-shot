@@ -378,6 +378,33 @@ int main() {
                 "window PNG must preserve straight colors and alpha");
     }
     require(leases == 0, "premultiplied image lease leaked");
+    {
+        DirectCaptureRequest repeat;
+        repeat.target = DirectCaptureTarget::PreviousSelection;
+        repeat.window = 123;
+        const auto before = targetCaptures;
+        const auto desktops = desktopCaptures;
+        require(captureDirectTarget(repeat).isValid() && capturedWindow == 123 &&
+                    targetCaptures == before + 1 && desktopCaptures == desktops &&
+                    repeat.screenshotType() ==
+                        snow_shot::storage::ScreenshotType::RepeatLastCapture,
+                "an absent selection must use window acquisition with the repeat scenario");
+        repeat.previousSelection.emplace().selection = QRect(0, 0, 1, 1);
+        repeat.monitorName = QStringLiteral("device-B");
+        require(captureDirectTarget(repeat).displays.size() == 1 && capturedWindow == 0 &&
+                    targetCaptures == before + 2 && desktopCaptures == desktops,
+                "a local crop should acquire only the owning monitor");
+        repeat.monitorName.clear();
+        repeat.previousSelection->selection = QRect(-1, 0, 2, 1);
+        require(captureDirectTarget(repeat).displays.size() == 2 && targetCaptures == before + 2 &&
+                    desktopCaptures == desktops + 1,
+                "a spanning crop must use one desktop snapshot");
+        repeat.historyMode = snow_shot::storage::CaptureHistoryMode::Full;
+        repeat.monitorName = QStringLiteral("device-B");
+        require(captureDirectTarget(repeat).displays.size() == 2 && targetCaptures == before + 2 &&
+                    desktopCaptures == desktops + 2,
+                "full history and the repeat crop must share one capture");
+    }
     for (const auto mode : {snow_shot::storage::CaptureHistoryMode::Full,
                             snow_shot::storage::CaptureHistoryMode::ResultsOnly,
                             snow_shot::storage::CaptureHistoryMode::Disabled}) {

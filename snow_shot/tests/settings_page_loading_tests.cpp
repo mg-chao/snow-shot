@@ -1322,6 +1322,40 @@ void fontPreviewAndFiltering(const settings::SettingsRegistry& registry,
             "resetting General settings visibly selects System default");
 }
 
+void verifyScreenshotScenarios(adqt::widgets::AdSelect& select, const QString& key, auto enabled) {
+    namespace storage = snow_shot::storage;
+    const storage::ScreenshotSettings preferences;
+    const auto options = select.options();
+    const QStringList labels{QStringLiteral("Normal screenshot"), QStringLiteral("Current monitor"),
+                             QStringLiteral("Focused window"),
+                             QStringLiteral("Last screenshot selection")};
+    const QStringList ids{QStringLiteral("normal_screenshot"), QStringLiteral("current_monitor"),
+                          QStringLiteral("focused_window"), QStringLiteral("repeat_last_capture")};
+    const storage::ScreenshotType types[]{
+        storage::ScreenshotType::Normal, storage::ScreenshotType::CurrentMonitor,
+        storage::ScreenshotType::FocusedWindow, storage::ScreenshotType::RepeatLastCapture};
+    require(options.size() == ids.size(), "the menu must offer every screenshot scenario");
+    for (int i = 0; i < ids.size(); ++i)
+        require(options[i].value == ids[i] && options[i].label == labels[i],
+                "capture scenarios must match screenshot modes in order");
+    for (int mask = 0; mask < (1 << ids.size()); ++mask) {
+        QVariantList selected;
+        for (int i = 0; i < ids.size(); ++i) {
+            if (mask & (1 << i))
+                selected.append(ids[i]);
+        }
+        select.setCurrentValues(selected);
+        drainEvents();
+        require(select.currentValues() == selected &&
+                    storage::ApplicationStorage::instance().configuration().value(key) ==
+                        QJsonArray::fromVariantList(selected),
+                "capture scenarios must persist independently");
+        for (int i = 0; i < ids.size(); ++i)
+            require((preferences.*enabled)(types[i]) == bool(mask & (1 << i)),
+                    "each screenshot type must use its own preference");
+    }
+}
+
 void cursorScenarioSelection(const settings::SettingsRegistry& registry,
                              settings::SettingsRuntimeSession& session) {
     namespace storage = snow_shot::storage;
@@ -1333,32 +1367,8 @@ void cursorScenarioSelection(const settings::SettingsRegistry& registry,
     require(select && select->currentValues().isEmpty() &&
                 select->placeholder() == QStringLiteral("Select scenarios"),
             "cursor default must show an empty scenario dropdown");
-    const auto options = select->options();
-    const QStringList labels{QStringLiteral("Normal screenshot"), QStringLiteral("Current monitor"),
-                             QStringLiteral("Focused window")};
-    const QStringList ids{QStringLiteral("normal_screenshot"), QStringLiteral("current_monitor"),
-                          QStringLiteral("focused_window")};
-    const storage::ScreenshotType types[]{storage::ScreenshotType::Normal,
-                                          storage::ScreenshotType::CurrentMonitor,
-                                          storage::ScreenshotType::FocusedWindow};
-    require(options.size() == 3, "cursor menu must have three options");
-    for (int mask = 0; mask < 8; ++mask) {
-        QVariantList selected;
-        for (int i = 0; i < 3; ++i) {
-            require(options[i].value == ids[i] && options[i].label == labels[i],
-                    "cursor scenarios must match screenshot modes in order");
-            if (mask & (1 << i))
-                selected.append(ids[i]);
-        }
-        select->setCurrentValues(selected);
-        drainEvents();
-        require(storage::ApplicationStorage::instance().configuration().value(QStringLiteral(
-                    "screenshot/capture_cursor")) == QJsonArray::fromVariantList(selected),
-                "cursor scenario choices must persist independently");
-        for (int i = 0; i < 3; ++i)
-            require(storage::ScreenshotSettings().showCursor(types[i]) == bool(mask & (1 << i)),
-                    "each screenshot type must use its own default");
-    }
+    verifyScreenshotScenarios(*select, QStringLiteral("screenshot/capture_cursor"),
+                              &storage::ScreenshotSettings::showCursor);
     require(session.reset(settings::SettingsSectionReset::ScreenshotCaptureBehavior),
             "reset cursor preferences");
     drainEvents();
@@ -1380,45 +1390,32 @@ void shutterSoundSelection(const settings::SettingsRegistry& registry,
     auto* exportToggle = page.findChild<adqt::widgets::AdSwitch*>(
         settings::generatedObjectName(QStringLiteral("settings-control"), exportId));
     require(exportToggle && !exportToggle->isChecked(), "export shutter sound defaults off");
-    const QString direct = QStringLiteral("direct_capture");
-    const QString normal = QStringLiteral("normal_screenshot");
-    require(select && select->currentValues() == QVariantList{direct},
-            "only focused-window and current-display capture should default to audible");
-    const auto options = select->options();
-    require(options.size() == 2 && options[0].value == direct &&
-                options[0].label == QStringLiteral("Focused window and current display") &&
-                options[1].value == normal &&
-                options[1].label == QStringLiteral("Normal screenshot"),
-            "the shutter sound menu must offer the two capture targets in order");
+    const QString monitor = QStringLiteral("current_monitor");
+    const QVariantList defaults{monitor, QStringLiteral("focused_window"),
+                                QStringLiteral("repeat_last_capture")};
+    require(select && select->currentValues() == defaults,
+            "only the three direct capture scenarios should default to audible");
+    verifyScreenshotScenarios(*select, key,
+                              &snow_shot::storage::ScreenshotSettings::shutterSoundEnabled);
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
-    const auto selectAndCheck = [&](const QVariantList& targets) {
-        select->setCurrentValues(targets);
-        drainEvents();
-        require(select->currentValues() == targets && !session.state(id).busy &&
-                    storage.configuration().value(key) == QJsonArray::fromVariantList(targets),
-                "the shutter sound editor must persist exactly the selected capture targets");
-    };
-    selectAndCheck({direct, normal});
-    selectAndCheck({normal});
-    selectAndCheck({});
+    select->setCurrentValues({monitor});
     exportToggle->click();
     drainEvents();
-    require(exportToggle->isChecked() && storage.configuration().value(exportKey) == true &&
-                storage.flushNow().success,
+    require(!session.state(id).busy && exportToggle->isChecked() &&
+                storage.configuration().value(exportKey) == true && storage.flushNow().success,
             "the export sound toggle persists independently of the enabled scenarios");
     const snow_shot::storage::ConfigurationStore reloaded(
         QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")), true,
         false);
-    require(reloaded.value(key) == QJsonArray{} && reloaded.value(exportKey) == true,
+    require(reloaded.value(key) == QJsonArray{monitor} && reloaded.value(exportKey) == true,
             "the scenario selection and export toggle must survive reload");
-    selectAndCheck({normal});
     require(session.reset(settings::SettingsSectionReset::ScreenshotCapture) &&
-                select->currentValues() == QVariantList{normal} && exportToggle->isChecked(),
+                select->currentValues() == QVariantList{monitor} && exportToggle->isChecked(),
             "resetting capture compatibility preserves the shutter sound settings");
     require(session.reset(settings::SettingsSectionReset::ScreenshotSettings),
             "reset screenshot interaction preferences");
     drainEvents();
-    require(select->currentValues() == QVariantList{direct} && !exportToggle->isChecked(),
+    require(select->currentValues() == defaults && !exportToggle->isChecked(),
             "resetting screenshot interaction restores the default shutter sound settings");
 }
 

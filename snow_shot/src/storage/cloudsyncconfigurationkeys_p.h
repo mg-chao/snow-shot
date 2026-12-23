@@ -186,6 +186,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "global_shortcuts/screenshot_quick_save",
     "global_shortcuts/screenshot_full_screen",
     "global_shortcuts/screenshot_focused_window",
+    "global_shortcuts/screenshot_repeat_last_capture",
     "global_shortcuts/open_capture_history",
     "global_shortcuts/pin_clipboard_content",
     "global_shortcuts/pin_selected_files",

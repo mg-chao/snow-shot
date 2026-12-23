@@ -1,8 +1,36 @@
 #include "snow_shot/presentation/screenshotselectioncomposition.h"
+#include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 #include "screenshotclipboardperfinstrumentation.h"
 #include "../pinned/screenshotpintoperfinstrumentation.h"
 
 #include <QColorSpace>
+
+std::shared_ptr<const ScreenshotLayoutCompactionPlan>
+screenshotSelectionExportPlan(const ScreenshotResultStyle& style,
+                              const ScreenshotSelectionRenderSpec& spec,
+                              ScreenshotLayoutCompaction compaction) {
+    return ScreenshotResultCompositor::layoutCompactionForContent(spec.pixelSize, style, compaction,
+                                                                  spec.scale);
+}
+
+bool validScreenshotSelectionExportSize(
+    const ScreenshotResultStyle& style, const ScreenshotSelectionRenderSpec& spec,
+    const std::shared_ptr<const ScreenshotLayoutCompactionPlan>& plan) {
+    if (!spec.isValid() || (plan && !plan->isValid()))
+        return false;
+    const auto size = plan ? plan->outputSize : spec.pixelSize;
+    const auto layout = ScreenshotResultCompositor::layoutForContent(
+        size, ScreenshotResultCompositor::scaledStyle(style, spec.scale));
+    return layout.isValid() && qint64(layout.outputRect.width()) * layout.outputRect.height() <=
+                                   screenshot_selection_background::kMaximumRasterPixels;
+}
+
+void resetScreenshotSelectionRenderCaches(const ScreenshotResultStyle& style) {
+    ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
+    resetScreenshotLayoutCompactionCache();
+    if (style.region)
+        style.region->clearDerivedCache();
+}
 
 QImage renderScreenshotSelection(SnowCanvasRuntime* runtime, const QRect& selection,
                                  const QSize& pixelSize, qreal scale,

@@ -461,6 +461,10 @@
             <translation>Height (points)</translation>
         </message>
         <message>
+            <source>Last selection</source>
+            <translation>Last selection</translation>
+        </message>
+        <message>
             <source>Lock aspect ratio</source>
             <translation>Lock aspect ratio</translation>
         </message>
@@ -475,10 +479,6 @@
         <message>
             <source>Preset name</source>
             <translation>Preset name</translation>
-        </message>
-        <message>
-            <source>Previous selection</source>
-            <translation>Previous selection</translation>
         </message>
         <message>
             <source>Quick set</source>
@@ -603,6 +603,10 @@
             <translation>Height</translation>
         </message>
         <message>
+            <source>Last selection</source>
+            <translation>Last selection</translation>
+        </message>
+        <message>
             <source>Lock selection aspect ratio</source>
             <translation>Lock selection aspect ratio</translation>
         </message>
@@ -613,10 +617,6 @@
         <message>
             <source>Pixels</source>
             <translation>Pixels</translation>
-        </message>
-        <message>
-            <source>Previous selection</source>
-            <translation>Previous selection</translation>
         </message>
         <message>
             <source>Selection aspect ratio</source>

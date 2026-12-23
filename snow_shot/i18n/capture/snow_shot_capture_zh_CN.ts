@@ -461,6 +461,10 @@
             <translation>高度（点）</translation>
         </message>
         <message>
+            <source>Last selection</source>
+            <translation>上一次选区</translation>
+        </message>
+        <message>
             <source>Lock aspect ratio</source>
             <translation>锁定宽高比</translation>
         </message>
@@ -475,10 +479,6 @@
         <message>
             <source>Preset name</source>
             <translation>预设名称</translation>
-        </message>
-        <message>
-            <source>Previous selection</source>
-            <translation>上一个选区</translation>
         </message>
         <message>
             <source>Quick set</source>
@@ -603,6 +603,10 @@
             <translation>高度</translation>
         </message>
         <message>
+            <source>Last selection</source>
+            <translation>上一次选区</translation>
+        </message>
+        <message>
             <source>Lock selection aspect ratio</source>
             <translation>锁定选区宽高比</translation>
         </message>
@@ -613,10 +617,6 @@
         <message>
             <source>Pixels</source>
             <translation>像素</translation>
-        </message>
-        <message>
-            <source>Previous selection</source>
-            <translation>上一个选区</translation>
         </message>
         <message>
             <source>Selection aspect ratio</source>

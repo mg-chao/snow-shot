@@ -75,13 +75,16 @@ struct Fixture {
             copied = std::move(done);
             return acceptCopy;
         },
-        [this](const auto&, const auto& result, auto done) {
+        [this](std::shared_ptr<const DirectCaptureHistory> history, auto done) {
+            require(history && workflow.pendingHistory() == history.get(),
+                    "history publication must use the confirmed copy's snapshot");
             events << "history";
-            output = result.image;
+            output = history->frame.image;
             recorded = std::move(done);
             return acceptHistory;
         },
         [this](const QString&, bool warning) {
+            require(!workflow.pendingHistory(), "failed history must be gone before notification");
             events << (warning ? "warning" : "error");
             if (stopOnReport)
                 workflow.shutdown();
@@ -96,7 +99,8 @@ struct Fixture {
 };
 
 void shutterPlaysImmediatelyForEveryRequest() {
-    for (auto target : {DirectCaptureTarget::FocusedWindow, DirectCaptureTarget::CurrentMonitor}) {
+    for (auto target : {DirectCaptureTarget::FocusedWindow, DirectCaptureTarget::CurrentMonitor,
+                        DirectCaptureTarget::PreviousSelection}) {
         Fixture f;
         DirectCaptureRequest request;
         request.target = target;
@@ -119,7 +123,8 @@ void shutterPlaysImmediatelyForEveryRequest() {
 }
 
 void shutterPreferenceAppliesToEachRequest() {
-    for (auto target : {DirectCaptureTarget::FocusedWindow, DirectCaptureTarget::CurrentMonitor}) {
+    for (auto target : {DirectCaptureTarget::FocusedWindow, DirectCaptureTarget::CurrentMonitor,
+                        DirectCaptureTarget::PreviousSelection}) {
         Fixture f;
         DirectCaptureRequest request;
         request.target = target;
@@ -213,7 +218,8 @@ void outputsKeepRawPixelsAndProcessEveryRequest() {
 
 void tasksRequireAConfirmedCopy() {
     for (const auto target :
-         {DirectCaptureTarget::FocusedWindow, DirectCaptureTarget::CurrentMonitor}) {
+         {DirectCaptureTarget::FocusedWindow, DirectCaptureTarget::CurrentMonitor,
+          DirectCaptureTarget::PreviousSelection}) {
         for (int outcome = 0; outcome < 4; ++outcome) {
             Fixture f;
             DirectCaptureRequest request;
@@ -224,17 +230,55 @@ void tasksRequireAConfirmedCopy() {
             f.workflow.enqueue(request);
             f.workflow.enqueue({});
             f.acquired(frame());
+            require(!f.workflow.pendingHistory(), "an unconfirmed copy became a repeat target");
             const bool published = outcome == 3;
             if (f.acceptCopy)
                 f.copied(published, outcome == 1 ? QStringLiteral("clipboard error") : QString{});
-            require(f.events.count("tasks") == int(published) &&
+            require(bool(f.workflow.pendingHistory()) == published &&
+                        f.events.count("tasks") == int(published) &&
                         f.events.count("history") == int(published),
                     "rejection, failure and supersession must skip post-copy work");
             if (published)
                 f.recorded({});
+            require(!f.workflow.pendingHistory(), "completed history remained pending");
             QCoreApplication::processEvents();
             require(f.requests.size() == 2, "post-copy work stalled the next capture");
         }
+    }
+}
+
+void pendingHistoryFollowsTheConfirmedCopy() {
+    using snow_shot::storage::CaptureHistoryMode;
+    for (const auto mode : {CaptureHistoryMode::Disabled, CaptureHistoryMode::ResultsOnly,
+                            CaptureHistoryMode::Full}) {
+        Fixture f;
+        DirectCaptureRequest request;
+        request.historyMode = mode;
+        QString pendingId;
+        request.afterCopy = [&](const DirectCaptureFrame& copied) {
+            const auto* history = f.workflow.pendingHistory();
+            require(bool(history) == (mode != CaptureHistoryMode::Disabled),
+                    "only copies with history enabled should be visible to follow-up tasks");
+            if (history) {
+                pendingId = history->id;
+                require(!pendingId.isEmpty() &&
+                            history->frame.sourceBounds() == copied.sourceBounds(),
+                        "a post-copy task must see the confirmed capture's identity and area");
+            }
+        };
+        f.workflow.enqueue(request);
+        f.acquired(frame());
+        f.copied(true, {});
+        if (mode == CaptureHistoryMode::Disabled) {
+            require(!f.workflow.pendingHistory() && !f.recorded, "disabled history leaked a copy");
+            continue;
+        }
+        f.workflow.enqueue({});
+        require(f.workflow.pendingHistory() && f.workflow.pendingHistory()->id == pendingId,
+                "queueing another request must keep the confirmed copy until publication ends");
+        f.workflow.shutdown();
+        f.recorded({});
+        require(!f.workflow.pendingHistory(), "shutdown retained the pending capture");
     }
 }
 
@@ -396,6 +440,24 @@ void windowNamesResolveAfterAcquisitionForTheQueuedTarget() {
     f.acquired({});
     require(nameLookup.calls == 2 && f.copyRequests.size() == 3,
             "failed capture must skip export naming and clipboard output");
+
+    DirectCaptureRequest repeat;
+    repeat.target = DirectCaptureTarget::PreviousSelection;
+    repeat.filenameFormat = QStringLiteral("{WN}");
+    repeat.previousSelection.emplace().selection = QRect(-90, 10, 40, 30);
+    f.workflow.enqueue(repeat);
+    repeat.previousSelection.reset();
+    repeat.window = 123;
+    f.workflow.enqueue(repeat);
+    f.acquired(frame());
+    require(nameLookup.calls == 3 && nameLookup.point == QPointF(-70, 25),
+            "repeat export names must use the saved area center");
+    f.copied(true, {});
+    QCoreApplication::processEvents();
+    f.acquired(frame());
+    require(nameLookup.calls == 4 && nameLookup.window == 123,
+            "the fallback must name the window selected when repeat was invoked");
+    f.copied(true, {});
 }
 
 void shutdownDuringNotificationsStopsOutputs() {
@@ -436,6 +498,7 @@ int main(int argc, char** argv) {
     shutterPreferenceAppliesToEachRequest();
     outputsKeepRawPixelsAndProcessEveryRequest();
     tasksRequireAConfirmedCopy();
+    pendingHistoryFollowsTheConfirmedCopy();
     fileCopyHistoryFailureAndLateCallbacks();
     rejectedOperationsFinishAndDestroyedReceiversIgnoreResults();
     queuedRequestsRetainTargetsAndOutputSettings();

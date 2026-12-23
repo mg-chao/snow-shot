@@ -242,22 +242,24 @@ void screenshotSoundPersistsAndResets(settings::BuiltInSettingsBackend& backend,
         settings::SettingsMultiSelectBinding::ScreenshotShutterSoundNotification;
     constexpr auto exportBinding =
         settings::SettingsSwitchBinding::ScreenshotPlayShutterSoundOnExport;
-    const QVariantList defaults{QStringLiteral("direct_capture")};
-    const QVariantList normal{QStringLiteral("normal_screenshot")};
+    const QVariantList defaults{QStringLiteral("current_monitor"), QStringLiteral("focused_window"),
+                                QStringLiteral("repeat_last_capture")};
+    const QVariantList selected{QStringLiteral("normal_screenshot"),
+                                QStringLiteral("focused_window")};
     require(backend.multiSelectValue(binding) == defaults && !backend.switchValue(exportBinding) &&
-                backend.applyMultiSelectValue(binding, normal) &&
+                backend.applyMultiSelectValue(binding, selected) &&
                 backend.applySwitchValue(exportBinding, true),
-            "Mini shutter sound defaults to direct capture and supports export timing");
+            "Mini defaults to all direct captures and supports independent shutter settings");
     require(storage::ApplicationStorage::instance().configuration().flushNow().success,
             "Mini shutter sound setting must be flushable");
     storage::ConfigurationStore reloaded(configurationPath, true, true, 60000);
     require(reloaded.value(QStringLiteral("screenshot/shutter_sound_notification"))
                         .toVariant()
-                        .toList() == normal &&
+                        .toList() == selected &&
                 reloaded.value(QStringLiteral("screenshot/play_shutter_sound_on_export")) == true,
             "Mini shutter sound settings must survive a reload");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotCapture) &&
-                backend.multiSelectValue(binding) == normal && backend.switchValue(exportBinding),
+                backend.multiSelectValue(binding) == selected && backend.switchValue(exportBinding),
             "Mini system screenshot reset must preserve the shutter sound settings");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotSettings) &&
                 backend.multiSelectValue(binding) == defaults &&

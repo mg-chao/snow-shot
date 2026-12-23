@@ -29,6 +29,7 @@ enum class CaptureHistorySource {
     PinnedToScreen,
     CurrentMonitor,
     FocusedWindow,
+    RepeatLastCapture,
     OpenedInImageEditing,
 };
 
@@ -190,6 +191,29 @@ struct CaptureHistoryRecord {
                first.cursorAvailable == second.cursorAvailable;
     }
 };
+
+// Pending selections and persisted records share the same identity and desktop mapping.
+[[nodiscard]] inline CaptureHistoryRecord captureHistoryMetadata(const CaptureHistoryDraft& draft) {
+    CaptureHistoryRecord record;
+    record.contentKind = draft.contentKind;
+    record.id = draft.id;
+    record.createdUtc = draft.createdUtc;
+    record.canvasBounds = draft.canvasBounds;
+    record.selection = draft.selection;
+    record.source = draft.source;
+    record.scrolling = draft.scrolling;
+    record.desktopGeometry = draft.desktopGeometry;
+    record.cursorVisible = draft.cursorVisible;
+    record.cursorAvailable = draft.cursorAvailable;
+    record.canvasBytes = draft.canvasHistory.size();
+    return record;
+}
+
+[[nodiscard]] inline bool captureHistoryNewestFirst(const CaptureHistoryRecord& first,
+                                                    const CaptureHistoryRecord& second) {
+    return first.createdUtc != second.createdUtc ? first.createdUtc > second.createdUtc
+                                                 : first.id < second.id;
+}
 
 struct CaptureHistoryDisplayAsset {
     QString recordId;

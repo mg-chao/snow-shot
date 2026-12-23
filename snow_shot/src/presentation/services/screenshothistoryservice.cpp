@@ -82,8 +82,8 @@ bool structurallyValidCanvasPayload(const QByteArray& payload) {
 }
 
 std::optional<ScreenshotSelectionParams>
-selectionForRestore(const snow_shot::storage::CaptureHistoryRecord& record,
-                    const ScreenshotSelectionRestoreTarget& target) {
+selectionInTargetCanvas(const snow_shot::storage::CaptureHistoryRecord& record,
+                        const ScreenshotSelectionRestoreTarget& target) {
     using snow_shot::storage::CaptureHistoryContentKind;
     using snow_shot::storage::CaptureHistorySource;
     if (record.contentKind == CaptureHistoryContentKind::Image || target.bounds.isEmpty()) {
@@ -127,10 +127,15 @@ selectionForRestore(const snow_shot::storage::CaptureHistoryRecord& record,
         y > maximum - params.selection.height() + 1) {
         return std::nullopt;
     }
-    params.selection.moveTopLeft(QPoint(static_cast<int>(x), static_cast<int>(y)));
-    if (params.region)
-        params.region->translate(QPoint(static_cast<int>(dx), static_cast<int>(dy)));
-    return clampScreenshotSelectionParamsForRestore(params, target.bounds);
+    params.translate(QPoint(static_cast<int>(dx), static_cast<int>(dy)));
+    return params;
+}
+
+std::optional<ScreenshotSelectionParams>
+selectionForRestore(const snow_shot::storage::CaptureHistoryRecord& record,
+                    const ScreenshotSelectionRestoreTarget& target) {
+    const auto params = selectionInTargetCanvas(record, target);
+    return params ? clampScreenshotSelectionParamsForRestore(*params, target.bounds) : std::nullopt;
 }
 
 snow_shot::storage::CaptureHistoryDraft storageDraft(const ScreenshotHistoryEntry& entry) {
@@ -176,18 +181,7 @@ snow_shot::storage::CaptureHistoryDraft storageDraft(const ScreenshotHistoryEntr
 
 snow_shot::storage::CaptureHistoryRecord
 placeholderRecord(const snow_shot::storage::CaptureHistoryDraft& draft) {
-    snow_shot::storage::CaptureHistoryRecord record;
-    record.contentKind = draft.contentKind;
-    record.id = draft.id;
-    record.createdUtc = draft.createdUtc;
-    record.canvasBounds = draft.canvasBounds;
-    record.selection = draft.selection;
-    record.source = draft.source;
-    record.scrolling = draft.scrolling;
-    record.desktopGeometry = draft.desktopGeometry;
-    record.cursorVisible = draft.cursorVisible;
-    record.cursorAvailable = draft.cursorAvailable;
-    record.canvasBytes = draft.canvasHistory.size();
+    auto record = snow_shot::storage::captureHistoryMetadata(draft);
     if (draft.resultImage.has_value() || draft.preparedResultImage.has_value()) {
         const QSize resultSize = draft.preparedResultImage.has_value()
                                      ? draft.preparedResultImage->pixelSize()
@@ -700,6 +694,56 @@ bool ScreenshotHistoryService::presentTransientEntry(const ScreenshotHistoryEntr
     return applyEntry(imported);
 }
 
+ScreenshotSelectionRestoreTarget
+ScreenshotSelectionRestoreTarget::fromDisplays(const ScreenshotDisplaySession& displays,
+                                               const ScreenshotGeometryMapper& geometry) {
+    ScreenshotSelectionRestoreTarget target;
+    target.bounds = ScreenshotHalfOpenRect::fromRectF(geometry.canvasBounds()).toAlignedQRect();
+    target.canvasOrigin = geometry.canvasOrigin();
+    displays.forEachActiveDisplay([&](qsizetype, const CapturedDisplayModel& display) {
+        target.canvasUsesPoints = display.canvasUsesPoints;
+    });
+    return target;
+}
+
+std::optional<ScreenshotSelectionParams> ScreenshotHistoryService::selectionForRepeatCapture(
+    const ScreenshotDisplaySession& displays, const ScreenshotGeometryMapper& geometry,
+    const std::optional<snow_shot::storage::CaptureHistoryRecord>& pendingDirectCapture) {
+    using snow_shot::storage::captureHistoryNewestFirst;
+    refreshMetadata();
+    const auto saved = std::find_if(m_entries.cbegin(), m_entries.cend(), [](const auto& record) {
+        return record.contentKind != snow_shot::storage::CaptureHistoryContentKind::Image;
+    });
+    // Direct writes are serialized. Compare the one confirmed copy with editor writes
+    // and saved history without inserting it into the editor's navigation list.
+    const auto* latest = saved == m_entries.cend() ? nullptr : &*saved;
+    if (pendingDirectCapture &&
+        (!latest || captureHistoryNewestFirst(*pendingDirectCapture, *latest))) {
+        latest = &*pendingDirectCapture;
+    }
+    // The editor can restore legacy canvas coordinates for the user to adjust. An
+    // unattended capture needs the original desktop position of the latest selection.
+    if (!latest || !latest->desktopGeometry)
+        return std::nullopt;
+
+    const auto target = ScreenshotSelectionRestoreTarget::fromDisplays(displays, geometry);
+    const auto params = selectionInTargetCanvas(*latest, target);
+    if (!params || params->selection.isEmpty())
+        return std::nullopt;
+    // Test the original area before restore can move a rectangle onto another display.
+    // A disconnected selection must not silently pick an older history entry.
+    QRegion visible;
+    displays.forEachActiveDisplay(
+        [&](qsizetype, const CapturedDisplayModel& display) { visible += display.canvasRect; });
+    if (!visible.intersects(params->selection) ||
+        (params->region && params->region->intersected(visible).isEmpty()))
+        return std::nullopt;
+    auto selection = clampScreenshotSelectionParamsForRestore(*params, target.bounds);
+    if (selection)
+        selection->translate(target.canvasOrigin);
+    return selection;
+}
+
 std::optional<ScreenshotSelectionParams>
 ScreenshotHistoryService::latestSelectionParams(const ScreenshotSelectionRestoreTarget& target) {
     refreshMetadata();
@@ -1006,10 +1050,7 @@ void ScreenshotHistoryService::refreshMetadata() {
                                    }),
                     refreshed.end());
     m_unreadableEntries = std::move(retainedUnreadable);
-    std::sort(refreshed.begin(), refreshed.end(), [](const auto& first, const auto& second) {
-        return first.createdUtc != second.createdUtc ? first.createdUtc > second.createdUtc
-                                                     : first.id < second.id;
-    });
+    std::sort(refreshed.begin(), refreshed.end(), snow_shot::storage::captureHistoryNewestFirst);
     m_entries = std::move(refreshed);
     if (!m_selectionNavigationId.isEmpty() &&
         std::none_of(m_entries.cbegin(), m_entries.cend(),

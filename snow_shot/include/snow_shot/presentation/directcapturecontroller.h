@@ -2,11 +2,15 @@
 #define SNOW_SHOT_PRESENTATION_DIRECTCAPTURECONTROLLER_H
 
 #include "snow_shot/presentation/directcaptureworkflow.h"
+#include "snow_shot/storage/capturehistorytypes.h"
 #include <QObject>
 #include <QImage>
 #include <QJsonObject>
 #include <functional>
 #include <memory>
+
+struct ScreenshotClipboardContent;
+Q_MOC_INCLUDE("snow_shot/presentation/screenshotclipboardcontent.h")
 
 namespace snow_shot::presentation {
 class DirectCaptureControllerTestAccess;
@@ -18,6 +22,8 @@ class DirectCaptureController final : public QObject {
     ~DirectCaptureController() override;
     void captureFocusedWindow();
     void captureCurrentMonitor();
+    [[nodiscard]] std::optional<storage::CaptureHistoryRecord> pendingHistoryRecord() const;
+    void repeatLastCapture(std::optional<ScreenshotSelectionParams> selection);
     void shutdown();
     void cancelMcpCapture();
     // Admission can run on native capture threads and must be thread-safe.
@@ -29,7 +35,7 @@ class DirectCaptureController final : public QObject {
     [[nodiscard]] bool blocksApplicationUpdate() const;
 
   signals:
-    void pinRequested(const QImage& image, const QRect& logicalBounds);
+    void pinRequested(const ScreenshotClipboardContent& content, const QRect& logicalBounds);
     void captureActivityChanged(const QString& source, bool active);
     void operationFailed(const QString& message, bool warning);
 

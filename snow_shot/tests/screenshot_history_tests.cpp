@@ -641,7 +641,7 @@ void directImagesPersistWithoutTouchingTheEditor(
     targetRequest.historyMode = storage::CaptureHistoryMode::ResultsOnly;
     auto targetFrame = frame;
     targetFrame.displays.clear();
-    const auto resultOnly = directCaptureHistoryDraft(targetRequest, targetFrame);
+    const auto resultOnly = directCaptureHistoryDraft({targetRequest, targetFrame});
     require(resultOnly.contentKind == storage::CaptureHistoryContentKind::ResultOnly &&
                 resultOnly.displays.isEmpty() && resultOnly.canvasHistory.isEmpty() &&
                 resultOnly.desktopGeometry &&
@@ -652,12 +652,11 @@ void directImagesPersistWithoutTouchingTheEditor(
     {
         auto repository = storage::makeCaptureHistoryRepository(root);
         auto draft = directCaptureHistoryDraft(
-            request, frame, storage::PreparedPngImage::fromBytes(image.size(), png));
+            {request, frame}, storage::PreparedPngImage::fromBytes(image.size(), png));
         const QImage scaled = solidImage(QSize(20, 10), qRgb(24, 50, 70));
         const auto scaledDraft = directCaptureHistoryDraft(
-            request, frame,
-            storage::PreparedPngImage::fromBytes(scaled.size(),
-                                                 snow_shot::image_codec::encodePng(scaled, 9)));
+            {request, frame}, storage::PreparedPngImage::fromBytes(
+                                  scaled.size(), snow_shot::image_codec::encodePng(scaled, 9)));
         require(!scaledDraft.resultImage && scaledDraft.preparedResultImage &&
                     scaledDraft.preparedResultImage->pixelSize() == scaled.size() &&
                     scaledDraft.displays.front().image == image && frame.isValid(),
@@ -675,7 +674,7 @@ void directImagesPersistWithoutTouchingTheEditor(
                                                std::pair{ScreenshotCompressionLevel::Medium, 6},
                                                std::pair{ScreenshotCompressionLevel::High, 9}}) {
             request.historyDisplayCompressionLevel = setting;
-            require(directCaptureHistoryDraft(request, frame).displayPngCompressionLevel ==
+            require(directCaptureHistoryDraft({request, frame}).displayPngCompressionLevel ==
                         expected,
                     "direct capture must map each history display compression setting");
         }
@@ -863,7 +862,8 @@ void snapshotsRetainTheLiveDesktopGeometry() {
         frame.logicalBounds = points ? QRect(-1920, -1080, 100, 60) : QRect();
         frame.displays.push_back({frame.image, frame.physicalBounds, QStringLiteral("A"),
                                   QStringLiteral("Display A"), frame.logicalBounds});
-        const auto draft = snow_shot::presentation::directCaptureHistoryDraft(request, frame);
+        frame.displays.front().backingScale = points ? 2.0 : 1.0;
+        const auto draft = snow_shot::presentation::directCaptureHistoryDraft({request, frame});
         require(draft.desktopGeometry == expected && draft.selection.rectangle.topLeft().isNull() &&
                     draft.selection.rectangle.size() == (points ? QSize(100, 60) : QSize(200, 120)),
                 "direct capture must record the desktop origin in the selection's units");
@@ -913,7 +913,7 @@ void explicitHistoryEditSeesExternalPublications(const QString& root) {
                              {}};
     const QImage desktop = solidImage(QSize(200, 120), qRgb(40, 50, 60));
     frame.displays.push_back({desktop, desktop.rect(), frame.identity, frame.identity});
-    const auto published = repository->publish(directCaptureHistoryDraft(request, frame)).get();
+    const auto published = repository->publish(directCaptureHistoryDraft({request, frame})).get();
     require(published.storage.success, "external history publication failed");
     require(history.navigateToRecord(published.record.id),
             "Edit ignored a direct capture published after the editor was constructed");
@@ -959,7 +959,7 @@ void directCaptureRetainsTheWholeDesktop(const QString& root) {
         QString id;
         {
             auto repository = storage::makeCaptureHistoryRepository(directory);
-            auto draft = directCaptureHistoryDraft(request, frame);
+            auto draft = directCaptureHistoryDraft({request, frame});
             require(draft.desktopGeometry &&
                         draft.desktopGeometry->canvasOrigin == QPoint(-100, -20) &&
                         !draft.desktopGeometry->canvasUsesPoints,
@@ -1031,7 +1031,7 @@ void directCaptureRetainsTheWholeDesktop(const QString& root) {
     DirectCaptureFrame incomplete;
     incomplete.image = capturedDisplays.front().image;
     incomplete.physicalBounds = capturedDisplays.front().physicalBounds;
-    require(directCaptureHistoryDraft(request, incomplete).id.isEmpty(),
+    require(directCaptureHistoryDraft({request, incomplete}).id.isEmpty(),
             "direct history accepted a capture without its desktop images");
 }
 
@@ -1938,7 +1938,31 @@ void selectionHistoryUsesPendingMetadataAndDropsFailedWrites(const QString& root
         require(gateChanged.wait_for(lock, std::chrono::seconds(5), [&]() { return entered; }),
                 "pending selection publication did not reach its gate");
     }
+    ScreenshotGeometryMapper geometry;
+    geometry.rebuild(fixture.displays);
+    auto native = expected;
+    native.translate(target.canvasOrigin);
+    using namespace snow_shot::presentation;
+    DirectCaptureHistory direct;
+    direct.request.historyMode = storage::CaptureHistoryMode::ResultsOnly;
+    direct.request.target = DirectCaptureTarget::FocusedWindow;
+    direct.frame.image = solidImage(QSize(30, 20), qRgb(30, 40, 50));
+    direct.frame.physicalBounds = QRect(QPoint(50, 40), direct.frame.image.size());
+    const auto repeatWithDirectCopy = [&](int order) {
+        direct.request.requestedAt = fixture.started.addMSecs(order);
+        return fixture.history->selectionForRepeatCapture(fixture.displays, geometry,
+                                                          directCaptureHistoryMetadata(direct));
+    };
+    const auto newerCopy = repeatWithDirectCopy(1);
+    require(newerCopy && newerCopy->selection == direct.frame.physicalBounds &&
+                repeatWithDirectCopy(-1) == native,
+            "Repeat must order pending editor and direct captures by capture time");
+    direct.frame.physicalBounds.moveLeft(500);
+    require(!repeatWithDirectCopy(1),
+            "an off-screen pending copy must not expose an older editor selection");
     require(fixture.repository->records().isEmpty() &&
+                fixture.history->selectionForRepeatCapture(fixture.displays, geometry,
+                                                           std::nullopt) == native &&
                 fixture.history->latestSelectionParams(target) == expected &&
                 fixture.history->browsePreviousSelection(target, apply) &&
                 fixture.selection.params(fixture.bounds) == expected,
@@ -1974,8 +1998,68 @@ void selectionHistoryUsesPendingMetadataAndDropsFailedWrites(const QString& root
             "reloaded history must restore the same authoritative region as pending metadata");
 }
 
+void repeatCaptureUsesTheLatestAreaBeforeClamping(const QString& root) {
+    SelectionHistoryFixture fixture(root);
+    ScreenshotDisplaySession screens;
+    screens.appendDisplay(display(QStringLiteral("left"), {}, QRect(-100, 0, 100, 100), {}));
+    screens.appendDisplay(display(QStringLiteral("right"), {}, QRect(50, 0, 100, 100), {}));
+    ScreenshotGeometryMapper geometry;
+    geometry.rebuild(screens);
+    const auto repeat = [&] {
+        return fixture.history->selectionForRepeatCapture(screens, geometry, std::nullopt);
+    };
+    const auto target = ScreenshotSelectionRestoreTarget::fromDisplays(screens, geometry);
+    require(!repeat(), "empty history must select the focused-window fallback");
+
+    auto params = selectionHistoryParams(QRect(10, 15, 40, 25), 4, 6, Qt::black);
+    const auto save = [&](QPoint origin, int order) {
+        auto saved = fixture.entry(params, order);
+        saved.desktopGeometry = storage::CaptureHistoryDesktopGeometry{origin, false};
+        fixture.commit(std::move(saved));
+    };
+    save(QPoint(-120, 0), 0);
+    const auto clamped = repeat();
+    require(clamped && clamped->selection == QRect(-100, 15, 40, 25) && clamped->shadowWidth == 6 &&
+                clamped->radius == 4,
+            "partial rectangles must use restore's size-preserving clamp in desktop coordinates");
+    params.region = QRegion(params.selection).subtracted(QRect(25, 20, 5, 5));
+    save(QPoint(-120, 0), 1);
+    auto clipped = fixture.history->latestSelectionParams(target);
+    require(clipped.has_value(), "a partially visible region must remain restorable");
+    clipped->translate(target.canvasOrigin);
+    require(repeat() == clipped && clipped->selection == QRect(-100, 15, 30, 25) &&
+                !clipped->region->contains(QPoint(-94, 21)),
+            "repeat must preserve the clipped shape and its holes at a negative desktop origin");
+
+    save(QPoint(300, 0), 2);
+    require(!repeat() && fixture.history->latestSelectionParams(target).has_value(),
+            "a disconnected shape must fall back to the window instead of an older selection");
+    params.region.reset();
+    save(QPoint(300, 0), 3);
+    require(!repeat() && fixture.history->latestSelectionParams(target).has_value(),
+            "reject fully off-screen rectangles before the editor can move them into view");
+    save(QPoint(-10, 0), 4);
+    require(!repeat(), "a rectangle in the gap between displays is entirely off-screen");
+    save(QPoint(50, 0), 5);
+    const auto latest = repeat();
+    require(latest && latest->selection == QRect(60, 15, 40, 25),
+            "a newer selection replaces the fallback");
+    auto incompatible = fixture.entry(params, 6);
+    incompatible.desktopGeometry = storage::CaptureHistoryDesktopGeometry{{}, true};
+    fixture.commit(std::move(incompatible));
+    require(!repeat(), "incompatible desktop units must not expose an older repeat target");
+    auto legacy = fixture.entry(params, 7);
+    legacy.desktopGeometry.reset();
+    fixture.commit(std::move(legacy));
+    require(!repeat() && fixture.history->latestSelectionParams(target) == params,
+            "only interactive restore may reuse canvas coordinates without a desktop origin");
+    require(fixture.repository->requestClear().get().success && !repeat(),
+            "clearing history must remove the repeat target");
+}
+
 void selectionHistoryBrowserTests(const QString& root) {
     const QDir directory(root);
+    repeatCaptureUsesTheLatestAreaBeforeClamping(directory.filePath(QStringLiteral("repeat")));
     selectionHistoryBrowsesRegionsAndEffects(directory.filePath(QStringLiteral("regions")));
     selectionHistoryRestartsAfterEditsAndModeChanges(directory.filePath(QStringLiteral("edits")));
     resultsOnlySelectionAndNavigation(directory.filePath(QStringLiteral("results-only")));
@@ -6343,11 +6427,11 @@ void unrelatedGlobalShortcutsLeaveScreenshotToolsUntouched() {
     for (const auto action :
          {GlobalAction::Screenshot, GlobalAction::ScreenshotDelay,
           GlobalAction::ScreenshotFullScreen, GlobalAction::ScreenshotFocusedWindow,
-          GlobalAction::OpenScreenRecordingFolder, GlobalAction::OpenCaptureHistory,
-          GlobalAction::OpenSettings, GlobalAction::PinClipboardContent,
-          GlobalAction::TranslateSelectedText, GlobalAction::PinSelectedFiles,
-          GlobalAction::RestoreLastClosedWindows, GlobalAction::ToggleGlobalShortcuts,
-          GlobalAction::ToggleDisableOnFocusedFullscreenWindow,
+          GlobalAction::ScreenshotRepeatLastCapture, GlobalAction::OpenScreenRecordingFolder,
+          GlobalAction::OpenCaptureHistory, GlobalAction::OpenSettings,
+          GlobalAction::PinClipboardContent, GlobalAction::TranslateSelectedText,
+          GlobalAction::PinSelectedFiles, GlobalAction::RestoreLastClosedWindows,
+          GlobalAction::ToggleGlobalShortcuts, GlobalAction::ToggleDisableOnFocusedFullscreenWindow,
           GlobalAction::OpenPinToScreenManagement, GlobalAction::GlobalCanvas,
           GlobalAction::SwitchWindowGroup})
         require(!shortcuts.handleGlobalScreenshotShortcut(action, true) && activations == 0 &&

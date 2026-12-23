@@ -50,7 +50,7 @@ historyPinDisplaySession(const QList<QScreen*>& screens,
 
 // Current desktop in capture coordinates. Empty when that coordinate space cannot be
 // built. Does not touch a live screenshot session.
-[[nodiscard]] ScreenshotDisplaySession currentHistoryPinDisplaySession();
+[[nodiscard]] ScreenshotDisplaySession currentCaptureDisplaySession();
 } // namespace snow_shot::presentation
 
 #endif // SNOW_SHOT_PRESENTATION_HISTORYPINPLACEMENT_H

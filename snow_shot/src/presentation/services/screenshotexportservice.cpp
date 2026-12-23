@@ -11,7 +11,6 @@
 #include "snow_shot/presentation/screenshotresultcompositor.h"
 #include "snow_shot/presentation/screenshotselectioncomposition.h"
 #include "snow_shot/presentation/screenshotselectionpin.h"
-#include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 
 #include "screenshotclipboardperfinstrumentation.h"
 #include "../pinned/screenshotpintoperfinstrumentation.h"
@@ -31,24 +30,6 @@
 namespace {
 using LayoutPlan = std::shared_ptr<const ScreenshotLayoutCompactionPlan>;
 
-LayoutPlan exportLayoutPlan(const ScreenshotResultStyle& style,
-                            const ScreenshotSelectionRenderSpec& spec,
-                            ScreenshotLayoutCompaction compaction) {
-    return ScreenshotResultCompositor::layoutCompactionForContent(spec.pixelSize, style, compaction,
-                                                                  spec.scale);
-}
-
-bool validExportSize(const ScreenshotResultStyle& style, const ScreenshotSelectionRenderSpec& spec,
-                     const LayoutPlan& plan) {
-    if (!spec.isValid() || (plan && !plan->isValid()))
-        return false;
-    const auto size = plan ? plan->outputSize : spec.pixelSize;
-    const auto layout = ScreenshotResultCompositor::layoutForContent(
-        size, ScreenshotResultCompositor::scaledStyle(style, spec.scale));
-    return layout.isValid() &&
-           qint64(layout.outputRect.width()) * layout.outputRect.height() <= 100000000;
-}
-
 class ScreenshotExportWorker final : public QObject {
   public:
     QImage renderSelection(const SnowCanvasRenderSnapshot& snapshot,
@@ -64,10 +45,7 @@ class ScreenshotExportWorker final : public QObject {
                 // An invalid runtime must not retain the previous export's document.
                 m_runtime.reset();
             }
-            ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
-            resetScreenshotLayoutCompactionCache();
-            if (style.region)
-                style.region->clearDerivedCache();
+            resetScreenshotSelectionRenderCaches(style);
         });
         // The pin trace needs the export baseline even though these stages are
         // shared with the clipboard-copy flows; the sink drops records whenever
@@ -200,8 +178,8 @@ ScreenshotExportService::freezeSelectionResult(const QRect& selection,
     auto spec = screenshotSelectionRenderSpec(m_context.displaySession, selection);
     spec.scale *= scale;
     spec.pixelSize = screenshotSelectionRenderedPixelSize(selection.size(), spec.scale);
-    const auto plan = exportLayoutPlan(style, spec, compaction);
-    if (!validExportSize(style, spec, plan))
+    const auto plan = screenshotSelectionExportPlan(style, spec, compaction);
+    if (!validScreenshotSelectionExportSize(style, spec, plan))
         return {};
     QList<CanvasExportSource> sources;
     {
@@ -301,8 +279,8 @@ bool ScreenshotExportService::requestSelectionClipboard(const QRect& selection,
         snapshot = m_context.runtime.captureRenderSnapshot();
     }
     const auto spec = screenshotSelectionRenderSpec(m_context.displaySession, selection);
-    const auto plan = exportLayoutPlan(style, spec, compaction);
-    if (!validExportSize(style, spec, plan))
+    const auto plan = screenshotSelectionExportPlan(style, spec, compaction);
+    if (!validScreenshotSelectionExportSize(style, spec, plan))
         return false;
     QList<CanvasExportSource> sources;
     {
@@ -453,8 +431,9 @@ ScreenshotExportService::PinnedSelectionRender ScreenshotExportService::freezePi
         }
     }
 
-    const auto plan = exportLayoutPlan(request.resultStyle, renderSpec, request.layoutCompaction);
-    if (!validExportSize(request.resultStyle, renderSpec, plan))
+    const auto plan =
+        screenshotSelectionExportPlan(request.resultStyle, renderSpec, request.layoutCompaction);
+    if (!validScreenshotSelectionExportSize(request.resultStyle, renderSpec, plan))
         return {};
     const QPointer<ScreenshotExportWorker> worker(static_cast<ScreenshotExportWorker*>(m_worker));
     return [worker, snapshot = std::move(snapshot), smartErase = std::move(smartErase),

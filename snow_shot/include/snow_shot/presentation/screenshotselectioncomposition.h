@@ -1,9 +1,21 @@
 #pragma once
 
 #include "snow_shot/presentation/screenshotselectionbackground.h"
+#include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_draw_qt/snow_canvas_runtime.h"
 
 #include <utility>
+
+[[nodiscard]] std::shared_ptr<const ScreenshotLayoutCompactionPlan>
+screenshotSelectionExportPlan(const ScreenshotResultStyle& style,
+                              const ScreenshotSelectionRenderSpec& spec,
+                              ScreenshotLayoutCompaction compaction);
+
+[[nodiscard]] bool validScreenshotSelectionExportSize(
+    const ScreenshotResultStyle& style, const ScreenshotSelectionRenderSpec& spec,
+    const std::shared_ptr<const ScreenshotLayoutCompactionPlan>& plan);
+
+void resetScreenshotSelectionRenderCaches(const ScreenshotResultStyle& style);
 
 // Pass a null runtime to render only the background for an editable pin.
 // The returned raster includes the selection mask, background and effects.
