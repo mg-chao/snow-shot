@@ -3,7 +3,12 @@
 #include <qt_windows.h>
 #include <shellapi.h>
 
+struct ITaskSettings;
+
 namespace snow_shot::platform::windows::detail {
+
+// Returns true only when the definition needs to be written back to Task Scheduler.
+[[nodiscard]] bool ensureStartupTaskPriority(ITaskSettings& settings);
 
 inline SHELLEXECUTEINFOW administratorHelperLaunchInfo(const wchar_t* executable,
                                                        const wchar_t* arguments) {

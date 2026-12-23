@@ -9,6 +9,9 @@
 #include "snow_shot/presentation/screenshotselectorworkflow.h"
 #include "snow_shot/presentation/screenshottoolbarpresentationstatefactory.h"
 
+#include <QCoreApplication>
+#include <QEventLoop>
+#include <QTimer>
 #include <QVector>
 
 #include <array>
@@ -1457,7 +1460,7 @@ void capturedOverlayWaitsForImageAndSelectionInEitherOrder() {
             runtime.deliverResult(result);
         }
         require(runtime.showOverlayCalls == 0,
-                "neither the image nor the selection alone may show or warm the overlay");
+                "before the deadline both the image and the selection are required");
         workflow.handleInitialSmartSelectionResolved(state.sessionId + 1);
         require(runtime.showOverlayCalls == 0,
                 "a different session's selection must not release the reveal gate");
@@ -1475,6 +1478,57 @@ void capturedOverlayWaitsForImageAndSelectionInEitherOrder() {
         require(runtime.showOverlayCalls == 1 && runtime.capturedImageShowCalls == 1,
                 "duplicate readiness callbacks must not reveal or repaint the frame again");
     }
+}
+
+void initialSelectionWaitIsBounded() {
+    ScreenshotCaptureState state;
+    ScreenshotDisplaySession displays;
+    ScreenshotGeometryMapper geometry;
+    ScreenshotInteractionState interaction;
+    ScreenshotSelectionModel selection;
+    ScreenshotIntelligentSelectionModel intelligent;
+    CaptureRuntime runtime;
+    runtime.acceptSelectorHitTest = true;
+    int presentations = 0;
+    QEventLoop loop;
+    ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
+                                             interaction, selection, intelligent, {}};
+    context.presentation.capturePresented = [&] {
+        ++presentations;
+        loop.quit();
+    };
+    ScreenshotCaptureWorkflow workflow(std::move(context));
+    workflow.startCapture();
+    const auto firstSession = state.sessionId;
+    auto frame = displays.displayAt(0);
+    frame.image = QImage(64, 48, QImage::Format_RGB32);
+    frame.image.fill(Qt::blue);
+    runtime.deliverResult(successfulResult(firstSession, frame));
+    require(runtime.showOverlayCalls == 0, "a pending selector gets time to complete");
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    loop.exec();
+    require(runtime.capturedImageShowCalls == 1 && presentations == 1 &&
+                displays.startup->phase == ScreenshotStartupContext::Phase::Revealed &&
+                interaction.intelligentSelecting(),
+            "a stalled selector must allow a captured frame while keeping smart selection active");
+    workflow.handleInitialSmartSelectionResolved(firstSession);
+    require(runtime.showOverlayCalls == 1 && presentations == 1,
+            "a late selection must not repeat presentation");
+
+    workflow.startCapture();
+    const auto cancelledSession = state.sessionId;
+    runtime.deliverResult(successfulResult(cancelledSession, frame));
+    workflow.cancelCapture();
+    workflow.startCapture();
+    workflow.handleInitialSmartSelectionResolved(cancelledSession);
+    // Let the initial wait expire while the new desktop image is still outstanding.
+    QTimer::singleShot(250, Qt::PreciseTimer, &loop, &QEventLoop::quit);
+    loop.exec();
+    require(runtime.showOverlayCalls == 1 && presentations == 1 && state.captureInProgress,
+            "expiry must neither revive a cancelled capture nor show a blank overlay");
+    runtime.deliverResult(successfulResult(state.sessionId, frame));
+    require(runtime.capturedImageShowCalls == 2 && presentations == 2,
+            "late pixels must reveal immediately without a second selection wait");
 }
 
 void overlayCaptureDispatchesSelectionBeforePreparingToolbar() {
@@ -1908,11 +1962,13 @@ void phasedWorkflowOnlySignalsInitialReadinessOnce() {
     require(updates == 3 && intelligent.currentSelection() == child && intelligent.index() == 1,
             "refinement must retain new levels without preparing an unchanged explicit selection");
     intelligent.beginPress(QPointF(5, 5), child);
+    workflow.handleInitialResult(true, {physical(bounds)}, 1);
     workflow.handleRefinement(
         {physical(leaf), physical(child), physical(parent), physical(bounds)});
     workflow.handleRefinement({physical(bounds)}, 1, true);
-    require(updates == 3 && intelligent.takePressSelection() == child,
-            "press must suppress late refinement");
+    require(updates == 3 && intelligent.currentSelection() == child &&
+                intelligent.takePressSelection() == child,
+            "press must suppress late initial results and refinement");
     interaction.confirmSelection();
     workflow.handleRefinement(
         {physical(leaf), physical(child), physical(parent), physical(bounds)});
@@ -3102,7 +3158,8 @@ void focusLifecycleBracketsPresentation() {
     }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    QCoreApplication application(argc, argv);
     focusLifecycleBracketsPresentation();
     reentrantCancellationCannotRetireOrReplaceTheSameSessionTwice();
     exportCompletionDuringRetirementWaitsForConsumers();
@@ -3149,6 +3206,7 @@ int main() {
     capturePresentedRunsAfterCapturedOverlayIsShown();
     presentationCallbacksCannotContinueIntoAnotherSession();
     capturedOverlayWaitsForImageAndSelectionInEitherOrder();
+    initialSelectionWaitIsBounded();
     overlayCaptureDispatchesSelectionBeforePreparingToolbar();
     overlayCaptureDoesNotShowWarmSurfaceAfterCaptureDispatch();
     backingStorePreparationRequiresValidatedVisibleCapture();

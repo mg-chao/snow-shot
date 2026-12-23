@@ -17,6 +17,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 #if defined(Q_OS_WIN) || defined(_WIN32)
@@ -30,6 +31,13 @@
 #endif
 
 namespace {
+// Allow one foreground selector query (QueryControl::foreground) in parallel with capture.
+constexpr auto kInitialSelectionWait = std::chrono::milliseconds(168);
+
+bool hasGuiApplication() {
+    return qobject_cast<QGuiApplication*>(QCoreApplication::instance()) != nullptr;
+}
+
 QString captureFailedMessage() {
     return QCoreApplication::translate("ScreenshotController", "The screen could not be captured");
 }
@@ -38,11 +46,18 @@ QString captureFailedMessage() {
 ScreenshotCaptureWorkflow::ScreenshotCaptureWorkflow(ScreenshotCaptureWorkflowContext context)
     : m_startup(std::make_shared<ScreenshotStartupContext>()), m_context(std::move(context)),
       m_state(m_context.state) {
+    m_initialSelectionWait.setSingleShot(true);
+    m_initialSelectionWait.setTimerType(Qt::PreciseTimer);
+    m_initialSelectionWait.callOnTimeout([this] {
+        SNOW_SHOT_CAPTURE_PERF_MILESTONE("selector.initial_wait_expired");
+        showCapturePresentationWhenReady(m_state.sessionId);
+    });
     m_context.runtime.setEventSink(this);
     m_context.displaySession.startup = m_startup;
 }
 
 ScreenshotCaptureWorkflow::~ScreenshotCaptureWorkflow() {
+    m_initialSelectionWait.stop();
     completeRecapture(false);
     m_context.runtime.setEventSink(nullptr);
     m_context.displaySession.startup.reset();
@@ -168,12 +183,12 @@ bool ScreenshotCaptureWorkflow::recaptureInProgress() const {
 }
 
 void ScreenshotCaptureWorkflow::handleInitialSmartSelectionResolved(quint64 sessionId) {
-    if (sessionId != m_state.sessionId || m_initialSmartSelectionPendingSessionId != sessionId) {
+    if (sessionId != m_state.sessionId || !m_initialSelectionWait.isActive()) {
         return;
     }
 
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("selector.initial_resolved");
-    m_initialSmartSelectionResolvedSessionId = sessionId;
+    m_initialSelectionWait.stop();
     showCapturePresentationWhenReady(sessionId);
 }
 
@@ -269,8 +284,7 @@ void ScreenshotCaptureWorkflow::endCapture(ScreenshotCaptureEndReason reason,
 void ScreenshotCaptureWorkflow::clearCapturePresentationReadiness() {
     m_preparedPresentationSessionId = 0;
     m_capturedPresentationSessionId = 0;
-    m_initialSmartSelectionPendingSessionId = 0;
-    m_initialSmartSelectionResolvedSessionId = 0;
+    m_initialSelectionWait.stop();
     m_visiblePresentationSessionId = 0;
 }
 
@@ -512,7 +526,7 @@ void ScreenshotCaptureWorkflow::finishCapturePreparation(const ScreenshotCapture
                                             });
             if (found == result.displays.cend() || attached.contains(display.stableId) ||
                 !startupFrameMatchesDisplay(display, *found) ||
-                (QGuiApplication::instance() &&
+                (hasGuiApplication() &&
                  (!display.screen || display.screen->geometry() != display.logicalRect))) {
                 layoutMatches = false;
                 return;
@@ -621,12 +635,11 @@ void ScreenshotCaptureWorkflow::showCapturePresentationWhenReady(quint64 session
         !m_context.displaySession.hasActiveDisplays()) {
         return;
     }
-    if (m_initialSmartSelectionPendingSessionId == sessionId &&
-        m_initialSmartSelectionResolvedSessionId != sessionId) {
+    if (m_initialSelectionWait.isActive()) {
         return;
     }
 
-    if (QGuiApplication::instance() &&
+    if (hasGuiApplication() &&
         std::any_of(
             m_startup->qtDisplays.cbegin(), m_startup->qtDisplays.cend(), [](const auto& d) {
                 return !d.screen || d.screen->geometry() != d.logicalRect ||
@@ -644,9 +657,8 @@ void ScreenshotCaptureWorkflow::showCapturePresentationWhenReady(quint64 session
     }
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.reveal_begin");
 
-    // The desktop frame and initial smart-selection result have both arrived.
-    // Reveal only this complete first frame, avoiding a visible selection jump
-    // while keeping capture and selection work fully asynchronous.
+    // Give fast selections a stable first frame. After the deadline the selector can
+    // still update the visible overlay through its normal hover path.
     // A global-mouse drag is already in progress when this frame arrives, so
     // reveal it frame-paced: the first paint runs as a queued update instead of
     // a synchronous commit, letting paced drag updates interleave ahead of it.
@@ -724,12 +736,13 @@ void ScreenshotCaptureWorkflow::enterOverlaySelectionModeAtCursor() {
     }
 
     if (!m_context.runtime.selectorHitTestInFlight()) {
-        m_initialSmartSelectionPendingSessionId = m_state.sessionId;
-        if (m_context.runtime.updateSelectorSelectionAt(m_startup->physicalPosition)) {
-            return;
+        const quint64 sessionId = m_state.sessionId;
+        m_initialSelectionWait.start(kInitialSelectionWait);
+        if (!m_context.runtime.updateSelectorSelectionAt(m_startup->physicalPosition) &&
+            sessionId == m_state.sessionId) {
+            m_initialSelectionWait.stop();
+            showCapturePresentationWhenReady(sessionId);
         }
-        m_initialSmartSelectionPendingSessionId = 0;
-        showCapturePresentationWhenReady(m_state.sessionId);
     }
 }
 
@@ -739,7 +752,7 @@ void ScreenshotCaptureWorkflow::handleLayoutReady(const ScreenshotCaptureLayout&
     const auto matched = matchStartupDisplays(
         m_startup->qtDisplays, m_startup->qtDisplaySlots, layout.displays,
         [](const CapturedDisplayModel& qt) {
-            if (QGuiApplication::instance() == nullptr)
+            if (!hasGuiApplication())
                 return true;
             return qt.screen && qt.screen->geometry() == qt.logicalRect &&
                    ScreenshotGeometryMapper::physicalRectForScreen(*qt.screen) == qt.physicalRect;
@@ -827,9 +840,8 @@ void ScreenshotCaptureWorkflow::handleLayoutRefreshed(quint64 refreshId, bool ok
 
 void ScreenshotCaptureWorkflow::prewarmOverlayPool() {
     SNOW_SHOT_PIN_PERF_SCOPE("cleanup.prewarm_overlay_pool");
-    const int screenCount = std::max(1, QGuiApplication::instance() != nullptr
-                                            ? static_cast<int>(QGuiApplication::screens().size())
-                                            : 0);
+    const int screenCount =
+        std::max(1, hasGuiApplication() ? static_cast<int>(QGuiApplication::screens().size()) : 0);
     m_context.runtime.prewarmDisplayPool(m_context.displaySession, screenCount);
 }
 

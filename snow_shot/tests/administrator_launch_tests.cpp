@@ -4,6 +4,9 @@
 #include "../src/platform/windows/administratorlaunch_p.h"
 #include <aclapi.h>
 #include <sddl.h>
+#include <taskschd.h>
+#include <wrl/client.h>
+#include <QScopeGuard>
 #endif
 #include <QTranslator>
 #include <QUuid>
@@ -237,6 +240,32 @@ void translations() {
     QCoreApplication::removeTranslator(&translator);
 }
 #ifdef Q_OS_WIN
+void elevatedStartupUsesInteractivePriority() {
+    using Microsoft::WRL::ComPtr;
+    require(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize COM");
+    const auto uninitialize = qScopeGuard([] { CoUninitialize(); });
+    // NewTask creates an in-memory definition. Never register a task on the test machine.
+    ComPtr<ITaskService> service;
+    ComPtr<ITaskDefinition> definition;
+    ComPtr<ITaskSettings> settings;
+    require(SUCCEEDED(CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS(&service))) &&
+                SUCCEEDED(service->NewTask(0, &definition)) &&
+                SUCCEEDED(definition->get_Settings(&settings)),
+            "create a local startup task definition");
+    require(SUCCEEDED(settings->put_Priority(7)) && SUCCEEDED(settings->put_Enabled(VARIANT_FALSE)),
+            "prepare a disabled background task");
+    require(detail::ensureStartupTaskPriority(*settings.Get()),
+            "an existing background definition must be updated");
+    int priority = 0;
+    VARIANT_BOOL enabled = VARIANT_TRUE;
+    require(SUCCEEDED(settings->get_Priority(&priority)) && priority == 4 &&
+                SUCCEEDED(settings->get_Enabled(&enabled)) && enabled == VARIANT_FALSE,
+            "priority 4 must preserve the existing task settings");
+    require(!detail::ensureStartupTaskPriority(*settings.Get()),
+            "subsequent launches must not rewrite an up-to-date task");
+}
+
 void administratorRestartWindowVisibility() {
     const auto info =
         detail::administratorHelperLaunchInfo(L"snow_shot.exe", L"--administrator-helper 1 pipe");
@@ -395,6 +424,7 @@ int main(int argc, char** argv) {
         accountIdentity();
         translations();
 #ifdef Q_OS_WIN
+        elevatedStartupUsesInteractivePriority();
         administratorRestartWindowVisibility();
 #endif
         startupRunValueReconciliation();

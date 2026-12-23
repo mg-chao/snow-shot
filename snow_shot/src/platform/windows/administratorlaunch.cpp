@@ -143,6 +143,26 @@ QString taskName(const QString& executable, const QString& sid) {
                  QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex().left(24)));
 }
 struct Tasks {
+    struct StartupTask {
+        ComPtr<IRegisteredTask> registration;
+        ComPtr<ITaskDefinition> definition;
+
+        QString xml() const {
+            BSTR value = nullptr;
+            check(registration->get_Xml(&value));
+            const QString result = QString::fromWCharArray(value);
+            SysFreeString(value);
+            return result;
+        }
+        QString securityDescriptor() const {
+            BSTR value = nullptr;
+            check(registration->GetSecurityDescriptor(DACL_SECURITY_INFORMATION, &value));
+            const QString result = QString::fromWCharArray(value);
+            SysFreeString(value);
+            return result;
+        }
+    };
+
     ComApartment apartment;
     ComPtr<ITaskService> service;
     ComPtr<ITaskFolder> folder;
@@ -155,16 +175,15 @@ struct Tasks {
         check(service->Connect(_variant_t(), _variant_t(), _variant_t(), _variant_t()));
         check(service->GetFolder(_bstr_t(L"\\"), &folder));
     }
-    ComPtr<IRegisteredTask> current() {
+    std::optional<StartupTask> current() {
         ComPtr<IRegisteredTask> task;
         const HRESULT result = folder->GetTask(_bstr_t(name.toStdWString().c_str()), &task);
         if (result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
             return {};
         check(result);
-        validate(task.Get());
-        return task;
+        return validate(task);
     }
-    void validate(IRegisteredTask* task) {
+    StartupTask validate(const ComPtr<IRegisteredTask>& task) {
         ComPtr<ITaskDefinition> definition;
         check(task->get_Definition(&definition));
         ComPtr<IPrincipal> principal;
@@ -199,30 +218,11 @@ struct Tasks {
             arguments != QStringLiteral("--autostart"))
             throw std::runtime_error(
                 QT_TRANSLATE_NOOP("AdministratorLaunch", "Startup task target mismatch"));
+        return {task, definition};
     }
     void remove() {
         if (current())
             check(folder->DeleteTask(_bstr_t(name.toStdWString().c_str()), 0));
-    }
-    QString xml() {
-        auto task = current();
-        if (!task)
-            return {};
-        BSTR value = nullptr;
-        check(task->get_Xml(&value));
-        const QString result = QString::fromWCharArray(value);
-        SysFreeString(value);
-        return result;
-    }
-    QString securityDescriptor() {
-        auto task = current();
-        if (!task)
-            return {};
-        BSTR value = nullptr;
-        check(task->GetSecurityDescriptor(DACL_SECURITY_INFORMATION, &value));
-        const QString result = QString::fromWCharArray(value);
-        SysFreeString(value);
-        return result;
     }
     void restoreXml(const QString& xml, const QString& security) {
         ComPtr<IRegisteredTask> task;
@@ -230,6 +230,24 @@ struct Tasks {
             _bstr_t(name.toStdWString().c_str()), _bstr_t(xml.toStdWString().c_str()), TASK_CREATE,
             _variant_t(sid.toStdWString().c_str()), _variant_t(), TASK_LOGON_INTERACTIVE_TOKEN,
             _variant_t(security.toStdWString().c_str()), &task));
+    }
+    void registerDefinition(ITaskDefinition* definition, LONG flags, const QString& security) {
+        ComPtr<IRegisteredTask> task;
+        check(folder->RegisterTaskDefinition(_bstr_t(name.toStdWString().c_str()), definition,
+                                             flags, _variant_t(sid.toStdWString().c_str()),
+                                             _variant_t(), TASK_LOGON_INTERACTIVE_TOKEN,
+                                             _variant_t(security.toStdWString().c_str()), &task));
+    }
+    void reconcilePriority(const StartupTask& task) {
+        ComPtr<ITaskSettings> settings;
+        check(task.definition->get_Settings(&settings));
+        if (!detail::ensureStartupTaskPriority(*settings.Get()))
+            return;
+        // Update only the validated definition. Keep its ACL and never launch it on update.
+        registerDefinition(task.definition.Get(),
+                           TASK_UPDATE | TASK_DONT_ADD_PRINCIPAL_ACE |
+                               TASK_IGNORE_REGISTRATION_TRIGGERS,
+                           task.securityDescriptor());
     }
     void create() {
         ComPtr<ITaskDefinition> definition;
@@ -241,6 +259,7 @@ struct Tasks {
         check(principal->put_RunLevel(TASK_RUNLEVEL_HIGHEST));
         ComPtr<ITaskSettings> settings;
         check(definition->get_Settings(&settings));
+        static_cast<void>(detail::ensureStartupTaskPriority(*settings.Get()));
         check(settings->put_DisallowStartIfOnBatteries(VARIANT_FALSE));
         check(settings->put_StopIfGoingOnBatteries(VARIANT_FALSE));
         check(settings->put_ExecutionTimeLimit(_bstr_t(L"PT0S")));
@@ -262,14 +281,8 @@ struct Tasks {
         check(exec->put_Arguments(_bstr_t(L"--autostart")));
         check(exec->put_WorkingDirectory(
             _bstr_t(QFileInfo(executable).absolutePath().toStdWString().c_str())));
-        ComPtr<IRegisteredTask> task;
-        check(folder->RegisterTaskDefinition(
-            _bstr_t(name.toStdWString().c_str()), definition.Get(), TASK_CREATE,
-            _variant_t(sid.toStdWString().c_str()), _variant_t(), TASK_LOGON_INTERACTIVE_TOKEN,
-            _variant_t((QStringLiteral("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;") + sid + u')')
-                           .toStdWString()
-                           .c_str()),
-            &task));
+        registerDefinition(definition.Get(), TASK_CREATE,
+                           QStringLiteral("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;") + sid + u')');
     }
 };
 QString journalPath() {
@@ -286,8 +299,10 @@ struct RegistrationTransaction {
     RegistrationTransaction() {
         if (!registry.valid)
             throw std::runtime_error(registry.error.toStdString());
-        taskXml = tasks.xml();
-        taskSecurity = tasks.securityDescriptor();
+        if (const auto task = tasks.current()) {
+            taskXml = task->xml();
+            taskSecurity = task->securityDescriptor();
+        }
     }
     void begin() {
         if (QFile::exists(journalPath()))
@@ -511,6 +526,19 @@ int finishAdministratorHandoff(QLocalSocket& socket, HANDLE parent, bool restart
 }
 #endif
 } // namespace
+
+#ifdef Q_OS_WIN
+bool detail::ensureStartupTaskPriority(ITaskSettings& settings) {
+    // Level 4 gives interactive tasks normal memory priority. The default (7) is background.
+    constexpr int interactivePriority = 4;
+    int priority = 0;
+    check(settings.get_Priority(&priority));
+    if (priority == interactivePriority)
+        return false;
+    check(settings.put_Priority(interactivePriority));
+    return true;
+}
+#endif
 
 QString canonicalAccountSid(const QString& accountOrSid) {
 #ifdef Q_OS_WIN
@@ -842,7 +870,7 @@ AdministratorResult reconcileStartupMode(StartupMode mode) {
 #ifdef Q_OS_WIN
     try {
         Tasks tasks;
-        const bool task = static_cast<bool>(tasks.current());
+        const auto task = tasks.current();
         if (QFile::exists(journalPath()))
             return failure(text(QT_TRANSLATE_NOOP(
                 "AdministratorLaunch", "An interrupted startup change needs administrator "
@@ -851,10 +879,14 @@ AdministratorResult reconcileStartupMode(StartupMode mode) {
             QString error;
             if (!AutoStartRegistration::setEnabled(false, &error))
                 return failure(error);
-            return task ? AdministratorResult{true, false, {}}
-                        : failure(text(QT_TRANSLATE_NOOP(
-                              "AdministratorLaunch", "Elevated auto-start needs repair. Turn "
-                                                     "launch as administrator off and on again")));
+            if (!task)
+                return failure(text(QT_TRANSLATE_NOOP("AdministratorLaunch",
+                                                      "Elevated auto-start needs repair. Turn "
+                                                      "launch as administrator off and on again")));
+            // A normal manual launch cannot update an elevated task. Its next logon can.
+            if (administratorState().elevated)
+                tasks.reconcilePriority(*task);
+            return {true, false, {}};
         }
         if (task)
             return failure(text(QT_TRANSLATE_NOOP("AdministratorLaunch",
@@ -920,9 +952,9 @@ static AdministratorResult updateInstallationStartup(const QString& root,
             if (tasks.sid.isEmpty() || candidate != taskName(tasks.executable, tasks.sid))
                 continue;
             tasks.name = candidate;
-            tasks.validate(task.Get());
-            const QString previousXml = tasks.xml();
-            const QString previousSecurity = tasks.securityDescriptor();
+            const auto previousTask = tasks.validate(task);
+            const QString previousXml = previousTask.xml();
+            const QString previousSecurity = previousTask.securityDescriptor();
             const QString previousExecutable = tasks.executable;
             if (!replacementRoot.isEmpty()) {
                 tasks.executable =

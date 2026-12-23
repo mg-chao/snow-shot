@@ -140,7 +140,8 @@ void ScreenshotSelectorWorkflow::handleInitialResult(bool ok, const QVector<QRec
         m_context.selection.regionType() == ScreenshotRegionType::Rectangle &&
         m_context.interaction.intelligentSelecting()) {
         bool selectionChanged = false;
-        if (ok) {
+        // The overlay may already be interactive when the initial query arrives.
+        if (ok && !m_context.intelligentSelection.pressActive()) {
             SNOW_SHOT_CAPTURE_PERF_SCOPE("selector.chain_apply_hit_path");
             selectionChanged = applyHitPath(hitRects, displayId);
         }
