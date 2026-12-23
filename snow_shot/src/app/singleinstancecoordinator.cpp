@@ -1,5 +1,7 @@
 #include "snow_shot/app/singleinstancecoordinator.h"
 #include "snow_shot/app/distribution.h"
+#include "snow_shot/app/edition.h"
+#include "../storage/storagedirectoryutils_p.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -38,21 +40,22 @@ QString instanceIdentity() {
         QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex().left(24));
 }
 
-QString runtimeDirectory() {
-    QString path = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    if (path.trimmed().isEmpty()) {
-        path = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
-    }
-    return QDir::cleanPath(path);
-}
-
 QString primaryLockPath(const QString& identity) {
-    return QDir(runtimeDirectory())
-        .filePath(QStringLiteral("snow-shot-") + identity + QStringLiteral(".lock"));
+    // Reserve ownership before storage selection, and keep it in place during data moves.
+    const bool storeManaged = distribution::isStoreManaged();
+    const QString root =
+        storeManaged ? distribution::writableDataDirectory()
+                     : QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (root.isEmpty() || !QDir::isAbsolutePath(root))
+        return {};
+    const QString directory =
+        storeManaged ? QString(storage::kDeviceStateDirectory) : edition::registryName();
+    return QDir(root).filePath(directory + QStringLiteral("/runtime/snow-shot-") + identity +
+                               QStringLiteral(".lock"));
 }
 
 std::unique_ptr<QLockFile> makePrimaryLock(const QString& path) {
-    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+    if (path.isEmpty() || !QDir().mkpath(QFileInfo(path).absolutePath()))
         return {};
     auto lock = std::make_unique<QLockFile>(path);
     lock->setStaleLockTime(0);
@@ -121,7 +124,7 @@ SingleInstanceCoordinator::SingleInstanceCoordinator(PrimaryReservation reservat
     const QString identity = instanceIdentity();
     m_legacyServerName = QStringLiteral("snow-shot-") + identity;
     m_receiptServerName = m_legacyServerName + QStringLiteral("-v2");
-    m_lockFilePath = primaryLockPath(identity);
+    m_lockFilePath = m_lock ? m_lock->fileName() : primaryLockPath(identity);
 }
 
 SingleInstanceCoordinator::~SingleInstanceCoordinator() {

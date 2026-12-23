@@ -1,4 +1,6 @@
 #include "snow_shot/app/singleinstancecoordinator.h"
+#include "snow_shot/app/distribution.h"
+#include "snow_shot/app/edition.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -13,6 +15,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -65,6 +68,32 @@ QLocalServer* launchServer(single_instance::SingleInstanceCoordinator& primary,
             return server;
     require(false, "primary exposes the expected launch protocol endpoint");
     return nullptr;
+}
+
+void lockFilesFollowStartupAndShutdown(
+    single_instance::SingleInstanceCoordinator::PrimaryReservation reservation) {
+    const QString directory =
+        single_instance::distribution::isStoreManaged()
+            ? QDir(single_instance::distribution::writableDataDirectory())
+                  .filePath(QStringLiteral(".snow-shot-device-state/runtime"))
+            : QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
+                  .filePath(single_instance::edition::registryName() + QStringLiteral("/runtime"));
+    const single_instance::SingleInstanceCoordinator probe;
+    const QString path = probe.lockFilePath();
+    const QString startup = path + QStringLiteral(".startup");
+    require(QFileInfo(path).absolutePath() == directory,
+            "the instance lock belongs in the edition's local runtime directory");
+    require(reservation && reservation.ownership->fileName() == path && reservation.startup &&
+                reservation.startup->fileName() == startup && QFile::exists(path) &&
+                QFile::exists(startup),
+            "early reservation and later launches agree on both lock paths");
+    {
+        single_instance::SingleInstanceCoordinator primary(std::move(reservation));
+        primary.finishPrimaryStartup();
+        require(QFile::exists(path) && !QFile::exists(startup),
+                "finishing startup removes only the startup marker");
+    }
+    require(!QFile::exists(path), "normal shutdown releases the instance lock");
 }
 
 void forwardingToLegacyPrimaryDispatchesOnce() {
@@ -730,10 +759,11 @@ void pipeRejectsAnonymousClients() {
 } // namespace
 
 int main(int argc, char** argv) {
+    QStandardPaths::setTestModeEnabled(true);
     QCoreApplication::setOrganizationName(QStringLiteral("SnowShotTests"));
     QCoreApplication::setApplicationName(QStringLiteral("single-instance-coordinator"));
     single_instance::SingleInstanceCoordinator::PrimaryReservation reservation;
-    if (argc == 3 && QByteArray(argv[1]) == "--single-instance-stale-owner") {
+    if (argc == 1 || (argc == 3 && QByteArray(argv[1]) == "--single-instance-stale-owner")) {
         reservation = single_instance::SingleInstanceCoordinator::reservePrimaryLock();
         require(reservation && reservation.ownership->isLocked(),
                 "reserve primary startup before creating the application and its IPC servers");
@@ -842,6 +872,7 @@ int main(int argc, char** argv) {
         return EXIT_SUCCESS;
     }
 
+    lockFilesFollowStartupAndShutdown(std::move(reservation));
 #ifdef Q_OS_WIN
     pipeRejectsAnonymousClients();
     forwardingWaitsForSlowPrimary();

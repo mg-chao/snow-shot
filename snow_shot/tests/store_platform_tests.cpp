@@ -1,5 +1,6 @@
 #include "shell_context_menu_test_registry.h"
 #include "snow_shot/app/distribution.h"
+#include "snow_shot/app/singleinstancecoordinator.h"
 #include "snow_shot/platform/windows/administratorlaunch.h"
 #include "snow_shot/platform/windows/autostartregistration.h"
 #include "snow_shot/platform/windows/packagedcontextmenupreference.h"
@@ -11,6 +12,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <cstdlib>
 #include <iostream>
@@ -24,22 +26,46 @@ void require(bool value, const char* message) {
     }
 }
 
+void requireLockDirectoryUnavailable() {
+    using namespace snow_shot::app;
+    SingleInstanceCoordinator unavailable;
+    require(!SingleInstanceCoordinator::reservePrimaryLock() &&
+                unavailable.acquireOrForward({}).outcome == SingleInstanceOutcome::Failed,
+            "unavailable package storage cannot redirect either lock attempt elsewhere");
+}
+
 void storageChangesPreservePackageState() {
     QTemporaryDir fixture;
+    const auto previousLocal = qgetenv("LOCALAPPDATA");
+    const auto restoreLocal = qScopeGuard([&] {
+        if (previousLocal.isNull())
+            qunsetenv("LOCALAPPDATA");
+        else
+            qputenv("LOCALAPPDATA", previousLocal);
+    });
+    require(fixture.isValid() && qputenv("LOCALAPPDATA", fixture.path().toUtf8()),
+            "isolate package state in a temporary directory");
     snow_shot::storage::StorageDirectoryChangeOptions move;
-    move.source = fixture.filePath(QStringLiteral("LocalState"));
+    move.source = snow_shot::app::distribution::writableDataDirectory();
+    require(move.source.startsWith(fixture.path() + u'/'), "use the isolated LocalState");
     move.destination = fixture.filePath(QStringLiteral("custom"));
     move.paths.defaultDirectory = move.source;
     move.paths.executableDirectory = fixture.filePath(QStringLiteral("package/bin"));
     const QDir local(move.source);
     const QDir custom(move.destination);
+    move.paths.deviceStateDirectory = local.filePath(QStringLiteral(".snow-shot-device-state"));
+    auto locks = snow_shot::app::SingleInstanceCoordinator::reservePrimaryLock();
+    require(locks && locks.startup &&
+                QFileInfo(locks.ownership->fileName()).absolutePath() ==
+                    QDir(move.paths.deviceStateDirectory).filePath(QStringLiteral("runtime")),
+            "Store locks use a new runtime folder inside local device state");
     const QStringList retained{QStringLiteral("context-menu-enabled"),
                                QStringLiteral("mcp/snow-shot-mcp.json"),
                                QStringLiteral("cache/clipboard/item")};
     for (const auto& name : retained + QStringList{QStringLiteral("config.json")}) {
         QFile file(local.filePath(name));
-        require(fixture.isValid() && QDir().mkpath(QFileInfo(file).absolutePath()) &&
-                    file.open(QIODevice::WriteOnly) && file.write("1") == 1,
+        require(QDir().mkpath(QFileInfo(file).absolutePath()) && file.open(QIODevice::WriteOnly) &&
+                    file.write("1") == 1,
                 "create LocalState fixture");
     }
     require(snow_shot::storage::changeStorageDirectory(move).success &&
@@ -53,6 +79,15 @@ void storageChangesPreservePackageState() {
             "Store data returns to LocalState alongside the package's runtime files");
     for (const auto& name : retained)
         require(local.exists(name), "return to default preserves package state");
+    require(QFile::exists(locks.ownership->fileName()) && QFile::exists(locks.startup->fileName()),
+            "both instance locks survive moving storage out of and back into LocalState");
+    locks = {};
+
+    require(qputenv("LOCALAPPDATA", local.filePath(QStringLiteral("config.json")).toUtf8()),
+            "use an existing file to block runtime directory creation");
+    requireLockDirectoryUnavailable();
+    require(qunsetenv("LOCALAPPDATA"), "simulate missing package storage");
+    requireLockDirectoryUnavailable();
 }
 } // namespace
 

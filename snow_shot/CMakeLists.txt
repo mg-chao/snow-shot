@@ -1247,6 +1247,8 @@ if(SNOW_SHOT_BUILD_TESTS)
     if(WIN32)
         add_executable(snow-shot-store-platform-tests
             tests/store_platform_tests.cpp
+            include/snow_shot/app/singleinstancecoordinator.h
+            src/app/singleinstancecoordinator.cpp
             src/storage/storagedirectorychange.cpp
             src/platform/windows/autostartregistration.cpp
             src/platform/windows/shellcontextmenuregistration.cpp
