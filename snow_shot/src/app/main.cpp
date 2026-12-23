@@ -17,6 +17,7 @@
 #ifdef Q_OS_WIN
 #include "snow_shot/platform/windows/processpowerqos.h"
 #include "snow_shot/platform/windows/shellbatchfile.h"
+#include "snow_shot/runtime/memoryoptimizationcontroller.h"
 #endif
 #include "snow_shot/app/distribution.h"
 #include "snow_shot/platform/windows/shellcontextmenuregistration.h"
@@ -676,6 +677,7 @@ int main(int argc, char* argv[]) {
     auto& applicationStorage = snow_shot::storage::ApplicationStorage::instance();
     static_cast<void>(snow_shot::platform::windows::applyProcessPowerQoS(
         applicationStorage.configuration().value(QStringLiteral("system/power_qos")).toString()));
+    snow_shot::runtime::applyHighestProcessMemoryPriority();
 #endif
     QApplication::setQuitOnLastWindowClosed(false);
 #ifndef Q_OS_MACOS

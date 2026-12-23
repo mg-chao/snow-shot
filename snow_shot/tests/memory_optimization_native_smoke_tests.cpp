@@ -43,7 +43,24 @@ std::size_t residentSampleCount(void* allocation) {
         pages, [](const auto& page) { return page.VirtualAttributes.Valid != 0; }));
 }
 
+ULONG processMemoryPriority() {
+    MEMORY_PRIORITY_INFORMATION priority{};
+    require(GetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, &priority,
+                                  sizeof(priority)) != FALSE,
+            "query the child's process memory priority");
+    return priority.MemoryPriority;
+}
+
 int runChild() {
+    MEMORY_PRIORITY_INFORMATION lowPriority{MEMORY_PRIORITY_LOW};
+    require(SetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, &lowPriority,
+                                  sizeof(lowPriority)) != FALSE &&
+                processMemoryPriority() == MEMORY_PRIORITY_LOW,
+            "start the child with reduced memory priority");
+    runtime::applyHighestProcessMemoryPriority();
+    require(processMemoryPriority() == MEMORY_PRIORITY_NORMAL,
+            "restore the highest supported Windows process memory priority");
+
     auto options = runtime::nativeMemoryOptimizationOptions();
     require(options.sample && options.trim && options.lowMemory,
             "the Windows production memory callbacks must be available");
@@ -77,6 +94,8 @@ int runChild() {
     require(trimmed.succeeded && trimmed.error == 0 && after.has_value(),
             "optimize the heap and sample the isolated child");
     const auto residentAfter = residentSampleCount(data);
+    require(processMemoryPriority() == MEMORY_PRIORITY_NORMAL,
+            "heap optimization must preserve process memory priority");
     // The OS can evict pages independently under memory pressure. Allow some
     // sampling drift while checking for a forced working-set drop when memory is available.
     if (pressureBefore == false && options.lowMemory() == false) {
