@@ -4058,6 +4058,52 @@ void screenshotToolbarUsesCanonicalOrderAndSectionSeparators() {
             "Arrow and Line grouping should not introduce an internal separator");
 }
 
+void pinHoverDoesNotSurviveCaptureEnd() {
+    ScreenshotToolPalette::Options options;
+    options.actions = ScreenshotToolPalette::PinAction;
+    options.enableStyleToolbar = false;
+    ScreenshotToolPalette palette(options);
+    palette.resize(palette.contentSizeHint());
+    palette.show();
+    auto* pin = mainActionToolbarButtons(palette).value(0);
+    require(pin && pin->isVisible() &&
+                pin->property("screenshotToolbarItemId") == QStringLiteral("pin-to-screen"),
+            "the visible toolbar trigger must execute Pin to screen");
+    QObject::connect(&palette, &ScreenshotToolPalette::pinRequested, &palette, [&] {
+        palette.releaseCapturePopups();
+        palette.hide();
+    });
+
+    const QPoint point = pin->mapTo(&palette, pin->rect().center());
+    const auto enterPin = [&] {
+        QEnterEvent enter(point, point, palette.mapToGlobal(point));
+        QApplication::sendEvent(palette.windowHandle(), &enter);
+    };
+    const QColor idle = buttonBackgroundSample(*pin);
+    enterPin();
+    const QColor hovered = buttonBackgroundSample(*pin);
+    require(hovered != idle, "entering Pin must highlight the visible trigger");
+    if (auto* popover = popoverForTrigger(pin))
+        popover->show();
+    const QPoint global = palette.mapToGlobal(point);
+    QMouseEvent press(QEvent::MouseButtonPress, point, global, Qt::LeftButton, Qt::LeftButton,
+                      Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, point, global, Qt::LeftButton, Qt::NoButton,
+                        Qt::NoModifier);
+    QApplication::sendEvent(palette.windowHandle(), &press);
+    QApplication::sendEvent(palette.windowHandle(), &release);
+    require(palette.isHidden(), "pinning must end the capture");
+
+    // Closing the group popup can queue an Enter for the toolbar that arrives after Hide.
+    enterPin();
+    palette.move(palette.pos() + QPoint(0, palette.height()));
+    palette.show();
+    require(buttonBackgroundSample(*pin) == idle,
+            "the next capture must paint Pin without the previous hover highlight");
+    enterPin();
+    require(buttonBackgroundSample(*pin) == hovered, "Pin must respond to a new hover after reuse");
+}
+
 void groupedToolbarHoverSwitchesWithVisibleTooltips() {
     adqt::widgets::AdTooltip::installApplicationTooltips();
     const QPoint previousCursor = QCursor::pos();
@@ -24251,6 +24297,7 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--popover-hover-switching-only"))) {
+        pinHoverDoesNotSurviveCaptureEnd();
         groupedToolbarHoverSwitchesWithVisibleTooltips();
         return 0;
     }
@@ -24604,6 +24651,7 @@ int main(int argc, char** argv) try {
     screenshotResultActionsFollowCustomLayout();
     screenshotToolbarUsesCanonicalOrderAndSectionSeparators();
     moveToolPresentationUsesTheOwningShortcutScope();
+    pinHoverDoesNotSurviveCaptureEnd();
     groupedToolbarHoverSwitchesWithVisibleTooltips();
     groupedDrawingOptionsShowShortcutTooltips();
     groupedActionOptionsShowShortcutTooltips();

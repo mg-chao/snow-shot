@@ -547,7 +547,14 @@ void ordinaryControlUsesQtState() {
   control.show();
   paint();
   require(!observed, "retained controls must not carry hover into a new visible session");
+  host.hide();
   QApplication::sendEvent(&control, &enter);
+  host.show();
+  paint();
+  require(!observed, "an enter delivered while the parent is hidden must not restore hover");
+  QApplication::sendEvent(&control, &enter);
+  paint();
+  require(observed, "a fresh enter must still hover the reused control");
   control.setEnabled(false);
   paint();
   require(!observed, "disabled control styles must not retain hover");
