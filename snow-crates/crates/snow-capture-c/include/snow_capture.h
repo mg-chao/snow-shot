@@ -346,6 +346,7 @@ typedef struct SnowCaptureStreamStats {
     double current_fps;
     uint32_t target_fps;
     uint32_t buffer_fill;
+    /* Averaged per-frame capture cost, excluding the first read after opening. */
     uint64_t capture_latency_ns;
 } SnowCaptureStreamStats;
 

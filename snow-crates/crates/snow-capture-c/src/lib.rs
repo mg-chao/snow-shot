@@ -1727,20 +1727,33 @@ fn window_stream_backend() -> CaptureBackendKind {
     }
 }
 
+// Keep capture errors typed through both session discovery and worker startup.
+fn create_stream(
+    open: impl FnOnce() -> Result<SnowCaptureStreamImpl, CaptureFailure>,
+) -> *mut SnowCaptureStreamImpl {
+    match open() {
+        Ok(stream) => {
+            clear_last_error();
+            Box::into_raw(Box::new(stream))
+        }
+        Err(error) => {
+            set_capture_failure(error);
+            ptr::null_mut()
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn snow_capture_stream_create_window(
     config: *const SnowCaptureWindowStreamConfig,
 ) -> *mut SnowCaptureStreamImpl {
-    let result = (|| -> Result<_, CaptureFailure> {
+    create_stream(|| {
         let config = unsafe { read_window_stream_config(config) }?;
         let system = CaptureSystem::builder()
             .with_backend_kind(window_stream_backend())
-            .build()
-            .map_err(|error| error.to_string())?;
+            .build()?;
         let target = CaptureTarget::Window(native_window_id(config.window_id)?);
-        let session = system
-            .open_session(target.clone(), window_stream_options(config)?)
-            .map_err(|error| error.to_string())?;
+        let session = system.open_session(target.clone(), window_stream_options(config)?)?;
         let stream = CaptureStream::spawn(
             session,
             CaptureStreamConfig {
@@ -1759,17 +1772,7 @@ pub unsafe extern "C" fn snow_capture_stream_create_window(
             origin_y: 0,
             window_target: Some((system, target)),
         })
-    })();
-    match result {
-        Ok(stream) => {
-            clear_last_error();
-            Box::into_raw(Box::new(stream))
-        }
-        Err(error) => {
-            set_capture_failure(error);
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 fn stream_window_geometry(
@@ -1833,93 +1836,41 @@ pub unsafe extern "C" fn snow_capture_stream_frame_window_geometry(
 pub unsafe extern "C" fn snow_capture_stream_create_region(
     config: *const SnowCaptureStreamConfig,
 ) -> *mut SnowCaptureStreamImpl {
-    let config = match unsafe { read_stream_config(config) } {
-        Ok(config) => config,
-        Err(error) => {
-            set_last_error(error);
-            return ptr::null_mut();
-        }
-    };
-    let region = match CaptureRegion::new(config.x, config.y, config.width, config.height) {
-        Ok(region) => region,
-        Err(error) => {
-            set_last_error(error);
-            return ptr::null_mut();
-        }
-    };
-    let output_pixel_format = match parse_pixel_format(config.pixel_format) {
-        Ok(format) => format,
-        Err(error) => {
-            set_last_error(error);
-            return ptr::null_mut();
-        }
-    };
-    let wgc_update_mode = match parse_wgc_update_mode(config.wgc_update_mode) {
-        Ok(mode) => mode,
-        Err(error) => {
-            set_last_error(error);
-            return ptr::null_mut();
-        }
-    };
-    let capture_backend = match parse_capture_backend(config.capture_backend) {
-        Ok(backend) => backend,
-        Err(error) => {
-            set_last_error(error);
-            return ptr::null_mut();
-        }
-    };
-    let options = match unsafe {
-        apply_exclusions(
-            stream_capture_options(config, output_pixel_format, wgc_update_mode),
-            config.exclusions,
-        )
-    } {
-        Ok(options) => options,
-        Err(error) => {
-            set_last_error(error);
-            return ptr::null_mut();
-        }
-    };
-    let system = match CaptureSystem::builder()
-        .with_backend_kind(capture_backend)
-        .build()
-    {
-        Ok(system) => system,
-        Err(error) => {
-            set_last_error(error);
-            return ptr::null_mut();
-        }
-    };
-    let session = match system.open_session(CaptureTarget::Region(region), options) {
-        Ok(session) => session,
-        Err(error) => {
-            set_last_error(error);
-            return ptr::null_mut();
-        }
-    };
-    let stream_config = CaptureStreamConfig {
-        target_fps: config.target_fps,
-        buffer_depth: config.buffer_depth as usize,
-        max_consecutive_errors: config.max_consecutive_errors as usize,
-        adaptive_fps: config.adaptive_fps != 0,
-        min_fps: config.min_fps,
-        pause_on_resolution_change: false,
-        include_cursor: config.include_cursor != 0,
-    };
-    let stream = match CaptureStream::spawn(session, stream_config) {
-        Ok(stream) => stream,
-        Err(error) => {
-            set_capture_failure(error.into());
-            return ptr::null_mut();
-        }
-    };
-    clear_last_error();
-    Box::into_raw(Box::new(SnowCaptureStreamImpl {
-        stream,
-        origin_x: config.x,
-        origin_y: config.y,
-        window_target: None,
-    }))
+    create_stream(|| {
+        let config = unsafe { read_stream_config(config) }?;
+        let region = CaptureRegion::new(config.x, config.y, config.width, config.height)?;
+        let output_pixel_format = parse_pixel_format(config.pixel_format)?;
+        let wgc_update_mode = parse_wgc_update_mode(config.wgc_update_mode)?;
+        let capture_backend = parse_capture_backend(config.capture_backend)?;
+        let options = unsafe {
+            apply_exclusions(
+                stream_capture_options(config, output_pixel_format, wgc_update_mode),
+                config.exclusions,
+            )
+        }?;
+        let system = CaptureSystem::builder()
+            .with_backend_kind(capture_backend)
+            .build()?;
+        let session = system.open_session(CaptureTarget::Region(region), options)?;
+        let stream = CaptureStream::spawn(
+            session,
+            CaptureStreamConfig {
+                target_fps: config.target_fps,
+                buffer_depth: config.buffer_depth as usize,
+                max_consecutive_errors: config.max_consecutive_errors as usize,
+                adaptive_fps: config.adaptive_fps != 0,
+                min_fps: config.min_fps,
+                pause_on_resolution_change: false,
+                include_cursor: config.include_cursor != 0,
+            },
+        )?;
+        Ok(SnowCaptureStreamImpl {
+            stream,
+            origin_x: config.x,
+            origin_y: config.y,
+            window_target: None,
+        })
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -2266,6 +2217,22 @@ pub mod macos;
 mod tests {
 
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stream_creation_preserves_discovery_timeout_status() {
+        let stream = create_stream(|| Err(CaptureError::FirstFrameTimeout.into()));
+        assert!(stream.is_null());
+        assert_eq!(
+            snow_capture_last_error_status(),
+            SnowCaptureErrorStatus::FirstFrameTimeout
+        );
+        assert!(unsafe { snow_capture_stream_create_region(ptr::null()) }.is_null());
+        assert_eq!(
+            snow_capture_last_error_status(),
+            SnowCaptureErrorStatus::Other
+        );
+    }
 
     #[test]
     fn first_frame_timeout_status_lasts_until_the_next_ffi_result() {

@@ -17,6 +17,10 @@ pub enum MacError {
     InvalidConfig(String),
     #[error("capture operation timed out")]
     Timeout,
+    #[error("capture startup deadline expired before the first picture was published")]
+    StartupTimeout,
+    #[error("the native capture stream stopped")]
+    StreamStopped,
     #[error("capture operation was canceled")]
     Canceled,
     #[error("capture source is inactive")]
@@ -41,7 +45,7 @@ impl MacError {
                 }
                 Code::UserStopped => Self::Canceled,
                 Code::FailedApplicationConnectionInterrupted | Code::SystemStoppedStream => {
-                    Self::Inactive
+                    Self::StreamStopped
                 }
                 _ => Self::Native {
                     domain,

@@ -1,7 +1,10 @@
 //! Capture observations and output deadlines have independent ownership.
-use std::time::Duration;
+use snow_core::recording_clock::RecordingClock;
+use std::time::{Duration, Instant};
 
 use crate::output_schedule::{OutputSchedule, OutputSlot};
+
+const FIRST_REVISION: u64 = 1;
 
 pub(super) struct ScheduledFrame<T> {
     pub frame: T,
@@ -11,28 +14,62 @@ pub(super) struct ScheduledFrame<T> {
 
 pub(super) struct VideoSchedule<T> {
     output: OutputSchedule,
-    // Retain the latest due slot until the first image is emitted.
-    initial_slot: Option<OutputSlot>,
     pending: Option<(Duration, u64, T)>,
     current: Option<(u64, T)>,
     revision: u64,
 }
 
 impl<T: Clone> VideoSchedule<T> {
-    pub fn new(fps: u32) -> Self {
+    /// There is no output timeline before the first usable picture. Hand slot
+    /// zero to the caller separately so backpressure cannot advance its PTS.
+    pub fn start(fps: u32, frame: T) -> (Self, ScheduledFrame<T>) {
         let mut output = OutputSchedule::new(fps);
-        let initial_slot = output.poll(Duration::ZERO);
-        Self {
-            output,
-            initial_slot,
-            pending: None,
-            current: None,
-            revision: 0,
-        }
+        let first = ScheduledFrame {
+            slot: output.poll(Duration::ZERO).expect("slot zero is due"),
+            revision: FIRST_REVISION,
+            frame: frame.clone(),
+        };
+        (
+            Self {
+                output,
+                pending: None,
+                current: Some((first.revision, frame)),
+                revision: first.revision,
+            },
+            first,
+        )
     }
 
     pub fn wait(&self, elapsed: Duration, limit: Duration) -> Duration {
         self.output.wait(elapsed).min(limit)
+    }
+
+    /// A newer picture can already be in the GPU queue when the initial
+    /// composition establishes time zero. It belongs to the next output slot,
+    /// even if the desktop never changes again. Clearing the schedule on a
+    /// pause or interruption permanently closes this startup window.
+    pub fn observation(
+        &self,
+        clock: &RecordingClock,
+        acquired_at: Instant,
+        duplicate: bool,
+        frame: T,
+    ) -> Option<(Duration, T)> {
+        if duplicate {
+            return None;
+        }
+        if clock.is_active_at(acquired_at) {
+            return Some((clock.active_elapsed_duration(acquired_at), frame));
+        }
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(revision, _)| *revision == FIRST_REVISION)
+            && acquired_at < clock.started_at()
+        {
+            return Some((Duration::ZERO, frame));
+        }
+        None
     }
 
     /// Admit an observation and select the latest due output slot together.
@@ -40,18 +77,12 @@ impl<T: Clone> VideoSchedule<T> {
     /// this slot is selected before a newer, future image can supersede it.
     /// Between slots only the newest observation can affect a later output, so
     /// the producer keeps capacity without retaining a queue of native leases.
-    /// The first image uses the latest due slot immediately, including when an
-    /// empty poll has already consumed that slot's deadline.
     pub fn poll(
         &mut self,
         elapsed: Duration,
         observation: Option<(Duration, T)>,
     ) -> Option<ScheduledFrame<T>> {
-        let mut slot = self.output.poll(elapsed);
-        if let Some(initial_slot) = self.initial_slot.as_mut() {
-            *initial_slot = slot.unwrap_or(*initial_slot);
-            slot = Some(*initial_slot);
-        }
+        let slot = self.output.poll(elapsed);
         if self
             .pending
             .as_ref()
@@ -66,7 +97,7 @@ impl<T: Clone> VideoSchedule<T> {
                 .revision
                 .checked_add(1)
                 .expect("capture revision overflow");
-            if self.initial_slot.is_some() || slot.is_some_and(|slot| at <= slot.at) {
+            if slot.is_some_and(|slot| at <= slot.at) {
                 self.current = Some((self.revision, frame));
             } else {
                 self.pending = Some((at, self.revision, frame));
@@ -74,7 +105,6 @@ impl<T: Clone> VideoSchedule<T> {
         }
         let slot = slot?;
         let (revision, frame) = self.current.as_ref()?;
-        self.initial_slot = None;
         Some(ScheduledFrame {
             frame: frame.clone(),
             revision: *revision,
@@ -95,34 +125,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_capture_is_available_before_the_next_output_deadline() {
+    fn a_change_during_initial_composition_survives_a_static_desktop() {
+        let acquired = Instant::now();
+        let origin = acquired + Duration::from_millis(20);
+        let clock = RecordingClock::new(origin);
+        let (mut schedule, first) = VideoSchedule::start(30, "A");
+        assert_eq!((first.slot.pts, first.frame), (0, "A"));
+        let b = acquired + Duration::from_millis(15);
+        let next = schedule.observation(&clock, b, false, "B");
+        assert!(schedule.poll(Duration::from_millis(5), next).is_none());
+        for n in 1..=4 {
+            let duplicate = schedule.observation(&clock, b, true, "B");
+            assert!(duplicate.is_none());
+            let frame = schedule
+                .poll(Duration::from_millis(n * 34), duplicate)
+                .unwrap();
+            assert_eq!((frame.slot.pts, frame.frame, frame.revision), (n, "B", 2));
+        }
+    }
+
+    #[test]
+    fn preorigin_admission_never_includes_a_pause_or_reopens_after_clear() {
+        let origin = Instant::now();
+        let clock = RecordingClock::new(origin);
+        let (mut schedule, _) = VideoSchedule::start(30, "A");
+        let paused = origin + Duration::from_millis(5);
+        clock.controller().mark_pause(paused);
+        clock
+            .controller()
+            .mark_resume(paused + Duration::from_secs(1));
+        assert!(
+            schedule
+                .observation(&clock, paused, false, "paused")
+                .is_none()
+        );
+        schedule.clear();
+        assert!(
+            schedule
+                .observation(&clock, origin - Duration::from_millis(1), false, "old")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn first_picture_owns_zero_and_is_never_replayed_after_a_stall() {
         for fps in [1, 30, 60, 240] {
-            for at_ms in [10, 2510] {
-                for empty_polls in [false, true] {
-                    let mut schedule = VideoSchedule::new(fps);
-                    let at = Duration::from_millis(at_ms);
-                    if empty_polls {
-                        for earlier in [Duration::ZERO, at - Duration::from_millis(1)] {
-                            assert!(schedule.poll(earlier, None).is_none());
-                        }
-                    }
-                    let first = schedule
-                        .poll(at, Some((at, "desktop")))
-                        .expect("a short recording must retain its first captured image");
-                    assert_eq!(first.frame, "desktop");
-                    assert_eq!(first.revision, 1);
-                    assert_eq!(first.slot.pts, at_ms * u64::from(fps) / 1000);
-                    assert!(schedule.poll(at, None).is_none(), "PTS must not repeat");
-                }
-            }
+            let (mut schedule, first) = VideoSchedule::start(fps, "desktop");
+            assert_eq!(
+                (first.frame, first.revision, first.slot.pts),
+                ("desktop", 1, 0)
+            );
+            assert_eq!(first.slot.at, Duration::ZERO);
+            assert!(schedule.poll(Duration::ZERO, None).is_none());
+            let elapsed = Duration::from_millis(2510);
+            let held = schedule.poll(elapsed, None).unwrap();
+            assert_eq!(held.slot.pts, 2510 * u64::from(fps) / 1000);
+            assert_eq!(held.revision, first.revision);
+            assert!(schedule.poll(elapsed, None).is_none());
         }
     }
 
     #[test]
     fn captures_after_the_initial_image_still_wait_for_their_output_deadline() {
-        let mut schedule = VideoSchedule::new(1);
-        let first_at = Duration::from_millis(10);
-        let first = schedule.poll(first_at, Some((first_at, 1))).unwrap();
+        let (mut schedule, first) = VideoSchedule::start(1, 1);
         assert_eq!((first.frame, first.slot.pts), (1, 0));
         let changed_at = Duration::from_millis(20);
         assert!(schedule.poll(changed_at, Some((changed_at, 2))).is_none());
@@ -135,13 +200,8 @@ mod tests {
     }
 
     #[test]
-    fn clearing_images_preserves_initial_admission_without_reopening_emitted_slots() {
-        let mut schedule = VideoSchedule::new(1);
-        assert!(schedule.poll(Duration::ZERO, None).is_none());
-        schedule.clear();
-        let first_at = Duration::from_millis(10);
-        let first = schedule.poll(first_at, Some((first_at, 1))).unwrap();
-        assert_eq!((first.frame, first.slot.pts), (1, 0));
+    fn clearing_images_does_not_reopen_slot_zero() {
+        let (mut schedule, _) = VideoSchedule::start(1, 1);
         let pending_at = Duration::from_millis(20);
         assert!(schedule.poll(pending_at, Some((pending_at, 2))).is_none());
         schedule.clear();
@@ -157,12 +217,11 @@ mod tests {
     #[test]
     fn static_capture_drives_every_output_deadline_without_twenty_millisecond_polling() {
         for fps in [30, 60, 120, 144, 240] {
-            let mut schedule = VideoSchedule::new(fps);
+            let (mut schedule, first) = VideoSchedule::start(fps, "desktop");
             let mut now = Duration::ZERO;
-            let mut output = Vec::new();
-            let mut observation = Some((Duration::ZERO, "desktop"));
+            let mut output = vec![first.slot.pts];
             while now < Duration::from_secs(1) {
-                if let Some(frame) = schedule.poll(now, observation.take()) {
+                if let Some(frame) = schedule.poll(now, None) {
                     assert_eq!(frame.frame, "desktop");
                     assert_eq!(frame.revision, 1);
                     output.push(frame.slot.pts);
@@ -177,14 +236,7 @@ mod tests {
 
     #[test]
     fn new_captures_wait_for_their_slot_and_held_frames_keep_their_revision() {
-        let mut schedule = VideoSchedule::new(60);
-        assert_eq!(
-            schedule
-                .poll(Duration::ZERO, Some((Duration::ZERO, 1)))
-                .unwrap()
-                .frame,
-            1
-        );
+        let (mut schedule, _) = VideoSchedule::start(60, 1);
         assert_eq!(
             schedule
                 .poll(
@@ -212,8 +264,7 @@ mod tests {
 
     #[test]
     fn overload_selects_latest_due_image_and_never_replays_missed_slots() {
-        let mut schedule = VideoSchedule::new(60);
-        schedule.poll(Duration::ZERO, Some((Duration::ZERO, 0)));
+        let (mut schedule, _) = VideoSchedule::start(60, 0);
         schedule.poll(
             Duration::from_millis(5),
             Some((Duration::from_millis(5), 1)),
@@ -230,10 +281,7 @@ mod tests {
 
     #[test]
     fn interruption_discards_old_and_pending_images_without_resetting_pts() {
-        let mut schedule = VideoSchedule::new(60);
-        schedule
-            .poll(Duration::ZERO, Some((Duration::ZERO, 1)))
-            .unwrap();
+        let (mut schedule, _) = VideoSchedule::start(60, 1);
         schedule.poll(
             Duration::from_millis(10),
             Some((Duration::from_millis(10), 2)),
@@ -254,8 +302,7 @@ mod tests {
 
     #[test]
     fn due_capture_survives_a_newer_capture_after_the_output_boundary() {
-        let mut schedule = VideoSchedule::new(60);
-        schedule.poll(Duration::ZERO, Some((Duration::ZERO, 0)));
+        let (mut schedule, _) = VideoSchedule::start(60, 0);
         assert!(
             schedule
                 .poll(
@@ -289,10 +336,12 @@ mod tests {
         let mut producer =
             snow_macos::compositor::Compositor::new(size, snow_media::PixelFormat::Bgra8, 4)
                 .unwrap();
-        let mut schedule = VideoSchedule::new(1);
-        let mut latest_capture = None;
-        let mut output = Vec::new();
-        for milliseconds in 0..=3000 {
+        let initial = producer.compose(&[], true).unwrap();
+        let (mut schedule, first) = VideoSchedule::start(1, (17, initial));
+        let mut latest_capture = Some(first.frame.0);
+        let mut output = vec![(first.slot.pts, first.frame.0, first.revision)];
+        drop(first);
+        for milliseconds in 18..=3000 {
             let now = Duration::from_millis(milliseconds);
             let observation = if milliseconds > 0 && milliseconds < 2000 && milliseconds % 17 == 0 {
                 let image = producer.compose(&[], true).unwrap();

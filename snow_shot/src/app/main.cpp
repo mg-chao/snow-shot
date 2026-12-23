@@ -67,6 +67,7 @@ int runMcpApplicationLifecycleTests(int argc, char** argv);
 int runMcpSourceResolverTests(int argc, char** argv);
 #endif
 #ifdef Q_OS_MACOS
+#include "snow_capture_macos.h"
 #include "snow_recording_macos.h"
 #include "snow_shot/diagnostics/microphonediagnostics.h"
 #include "snow_shot/platform/macos/loginitemservice.h"
@@ -445,6 +446,9 @@ int main(int argc, char* argv[]) {
             snow_capture_set_backend_attempt_callback(nullptr);
             snow_capture_set_first_frame_timeout_callback(nullptr);
 #endif
+#ifdef Q_OS_MACOS
+            snow_capture_macos_set_startup_callback(nullptr);
+#endif
             snow_shot::diagnostics::stopFfmpegDiagnostics();
             snow_shot::diagnostics::DiagnosticsService::instance().shutdown();
         }
@@ -600,6 +604,18 @@ int main(int argc, char* argv[]) {
         snow_shot::diagnostics::captureFirstFrameTimeoutCallback);
 #endif
 #ifdef Q_OS_MACOS
+    snow_capture_macos_set_startup_callback([](const char* stage, uint64_t operation,
+                                               uint32_t attempt, uint32_t source,
+                                               uint64_t durationMs, int64_t value) {
+        snow_shot::diagnostics::logEvent(
+            QStringLiteral("snow_shot.capture"), QStringLiteral("macos.capture_startup"),
+            {{QStringLiteral("stage"), QString::fromLatin1(stage)},
+             {QStringLiteral("operation"), QString::number(operation)},
+             {QStringLiteral("attempt"), static_cast<qint64>(attempt)},
+             {QStringLiteral("source_index"), static_cast<qint64>(source)},
+             {QStringLiteral("duration_ms"), static_cast<qint64>(durationMs)},
+             {QStringLiteral("code"), static_cast<qint64>(value)}});
+    });
     snow_recording_macos_set_microphone_diagnostic_callback(
         snow_shot::diagnostics::recordMicrophoneFailure);
 #endif

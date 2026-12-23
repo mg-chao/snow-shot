@@ -122,7 +122,7 @@ fn main() {
                 let mut config = DesktopConfig::new(DesktopTarget::PrimaryDisplay);
                 config.opaque = true;
                 let started = std::time::Instant::now();
-                let mut session = DesktopSession::new(config)?;
+                let mut session = DesktopSession::new_for_snapshots(config)?;
                 setup.push(started.elapsed().as_secs_f64() * 1000.0);
                 let started = std::time::Instant::now();
                 std::hint::black_box(session.snapshot()?);

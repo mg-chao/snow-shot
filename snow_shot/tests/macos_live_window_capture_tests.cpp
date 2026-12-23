@@ -118,9 +118,12 @@ int main() {
         require(!first.isNull() && second == first && readbacks == 1 &&
                     first.pixelColor(0, 0) == QColor(128, 64, 32, 128),
                 "Image actions share one readback and convert premultiplied pixels correctly.");
-        nextStatus = SNOW_MAC_TARGET_UNAVAILABLE;
-        NativeCaptureFrame missing;
-        require(!capture->receive(&missing), "A missing source remains a real capture failure.");
+        for (const auto status :
+             {SNOW_MAC_TARGET_UNAVAILABLE, SNOW_MAC_STREAM_STOPPED, SNOW_MAC_STARTUP_TIMEOUT}) {
+            nextStatus = status;
+            NativeCaptureFrame missing;
+            require(!capture->receive(&missing), "A terminal native error ends capture.");
+        }
         capture->cancel();
         capture.reset();
         require(cancellations == 1 && destroys == 1 && frames == 1,

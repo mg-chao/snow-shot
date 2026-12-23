@@ -55,15 +55,19 @@ impl AudioWorker {
         });
         let stream = open_sources(session, config, &controls, &changes, &self.cancellation)?;
         let mut encoder = AudioOnlyEncoder::create(&config.streaming_config())?;
-        encoder.retain_failed_output();
         let clock = RecordingClock::new(Instant::now());
         stream.follow_recording_clock(&clock);
         *self.control_clock.lock().unwrap_or_else(|e| e.into_inner()) = Some(clock.clone());
         let mut mixer = LiveAudioMixer::new(config.enable_system_audio, config.enable_microphone);
         let mixed = config.audio_mode == RecordingAudioMode::Mixed;
-        self.state
-            .store(state_to_u8(RecordingState::Running), Ordering::Release);
-        let _ = ready.send(());
+        self.cancellation
+            .commit(|| {
+                encoder.retain_failed_output();
+                self.state
+                    .store(state_to_u8(RecordingState::Running), Ordering::Release);
+                let _ = ready.send(());
+            })
+            .map_err(|_| ScreenRecorderError::ExportCanceled)?;
         let mut device_error = None;
         let mut paused = false;
         let tick = crossbeam_channel::tick(Duration::from_millis(AUDIO_SLOT_MS));

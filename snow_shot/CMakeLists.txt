@@ -9506,6 +9506,12 @@ if(SNOW_SHOT_BUILD_TESTS)
         target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
             "snow_recording_session_${_operation}=test_recording_session_${_operation}")
     endforeach()
+    if(APPLE)
+        foreach(_operation cancellation cancel cancellation_destroy)
+            target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
+                "snow_recording_macos_${_operation}=test_recording_macos_${_operation}")
+        endforeach()
+    endif()
     foreach(_operation create cancel destroy set_gain set_metering take_levels)
         target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
             "snow_recording_audio_monitor_${_operation}=test_recording_audio_monitor_${_operation}")

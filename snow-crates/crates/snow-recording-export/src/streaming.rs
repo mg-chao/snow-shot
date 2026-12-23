@@ -739,6 +739,7 @@ pub struct StreamingEncoder {
     stream_index: usize,
     stream_time_base: ffmpeg::Rational,
     last_video_mux_dts: Option<i64>,
+    first_packet: Option<Box<dyn FnOnce(Option<i64>) + Send>>,
     conversion: Conversion,
     #[cfg(target_os = "macos")]
     input: VideoInput,
@@ -1319,6 +1320,7 @@ impl StreamingEncoder {
             stream_index,
             stream_time_base,
             last_video_mux_dts: None,
+            first_packet: None,
             conversion,
             #[cfg(target_os = "macos")]
             input,
@@ -2177,9 +2179,23 @@ impl StreamingEncoder {
                     _ => RecordingExportError::Export(message),
                 });
             }
+            if let Some(notify) = self.first_packet.take() {
+                use ffmpeg::Rescale;
+                notify(
+                    mux_timing
+                        .pts
+                        .map(|pts| pts.rescale(self.stream_time_base, (1, 1000))),
+                );
+            }
             self.last_video_mux_dts = mux_timing.dts;
             self.report.video_packets += 1;
         }
+    }
+
+    /// Observe the first video PTS in milliseconds after the muxer accepts it,
+    /// including encoders that delay the first packet until finalization.
+    pub fn on_first_video_packet(&mut self, notify: impl FnOnce(Option<i64>) + Send + 'static) {
+        self.first_packet = Some(Box::new(notify));
     }
 
     /// Preserve a native recording's staging media if final muxing fails.

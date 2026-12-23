@@ -58,6 +58,9 @@
 #include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/platform/screenshotwindownames.h"
 #include "snow_recording.h"
+#ifdef Q_OS_MACOS
+#include "snow_recording_macos.h"
+#endif
 #include "widgets/button.h"
 #include "widgets/detail/window_modality.h"
 #include "antd_icons.h"
@@ -319,6 +322,9 @@ std::shared_future<void> sessionDestroyGate;
 std::atomic<bool> sessionDestroyEntered = false;
 std::shared_future<void> sessionCreateGate;
 std::atomic<bool> sessionCreateEntered = false;
+#ifdef Q_OS_MACOS
+std::atomic<int> startupCancellations = 0;
+#endif
 std::atomic<bool> observeFollowAreaVisibility = false;
 std::atomic<bool> observedFollowAreaVisible = false;
 std::atomic<bool> observedFollowAreaTransparent = false;
@@ -857,6 +863,9 @@ void recordingDeleteOnCloseTests(const QString& directory) {
             const QString output =
                 QDir(directory).filePath(QStringLiteral("starting-%1.mp4").arg(++fixture));
             const int beforeExports = exports, beforeDestroyed = destroyedSessions;
+#ifdef Q_OS_MACOS
+            const int beforeCancellations = startupCancellations;
+#endif
             auto controller = std::make_unique<ScreenRecordingController>(testEffectsSource);
             std::promise<void> releaseStart, releaseDestroy;
             sessionCreateGate = releaseStart.get_future().share();
@@ -884,6 +893,10 @@ void recordingDeleteOnCloseTests(const QString& directory) {
                 return enabled ? sessionDestroyEntered.load() : destroyedSessions > beforeDestroyed;
             });
             sessionCreateGate = {};
+#ifdef Q_OS_MACOS
+            require(startupCancellations == beforeCancellations + (enabled ? 1 : 0),
+                    "only discard cancels native acquisition before its first picture");
+#endif
             if (enabled) {
                 controller.reset();
                 requireMemoryAdmissionBlocked(
@@ -4360,6 +4373,21 @@ void snow_recording_session_destroy(SnowRecordingSession* recording) {
     if (completion)
         completion->set_value();
 }
+#ifdef Q_OS_MACOS
+struct SnowMacRecordingCancellation {
+    mutable std::atomic_bool canceled{false};
+};
+SnowMacRecordingCancellation* snow_recording_macos_cancellation(const SnowRecordingSession*) {
+    return new SnowMacRecordingCancellation;
+}
+void snow_recording_macos_cancel(const SnowMacRecordingCancellation* token) {
+    if (token && !token->canceled.exchange(true))
+        ++startupCancellations;
+}
+void snow_recording_macos_cancellation_destroy(SnowMacRecordingCancellation* token) {
+    delete token;
+}
+#endif
 uint8_t snow_recording_session_start(SnowRecordingSession*) {
     ++starts;
     return failStartOperation ? 0 : 1;
@@ -10479,7 +10507,13 @@ void recordingAreaHistoryTests() {
     }
     require(settings.setStartDelaySeconds(0), "disable countdown");
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    {
+    // The backend can either honor cancellation or finish publishing before
+    // it observes the request. The controller must preserve the native result.
+    for (const bool canceled : {true, false}) {
+        std::promise<void> destroyed;
+        auto finished = destroyed.get_future();
+        nextSessionDestroyCompleted = &destroyed;
+        failStartOperation = canceled;
         std::promise<void> releaseStart;
         sessionCreateGate = releaseStart.get_future().share();
         sessionCreateEntered = false;
@@ -10493,9 +10527,16 @@ void recordingAreaHistoryTests() {
                 "pending backend startup freezes navigation and has not saved history yet");
         controller.reset();
         releaseStart.set_value();
-        wait([&] { return history.entries().size() == 7; });
-        require(history.entries().last().rectangle == current,
-                "a successful start after controller destruction still commits its selected area");
+        wait([&] {
+            return finished.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        });
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        require(history.entries().size() == (canceled ? 6 : 7),
+                "only successful starts commit history after controller destruction");
+        if (!canceled)
+            require(history.entries().last().rectangle == current,
+                    "the successful start commits its original selected area");
+        failStartOperation = false;
         sessionCreateGate = {};
     }
     {

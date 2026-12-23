@@ -14,10 +14,10 @@ fn main() -> anyhow::Result<()> {
 
     anyhow::ensure!(!cfg!(debug_assertions), "use a performance Release build");
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (config, duration) = benchmark::parse_args(&args)?;
+    let (capture, config, duration) = benchmark::parse_args(&args)?;
     let worker = std::thread::spawn(move || -> anyhow::Result<()> {
         let requested_fps = config.fps;
-        let mut recording = NativeRecordingSession::start(config)?;
+        let mut recording = NativeRecordingSession::start(capture, config)?;
         let start = Instant::now();
         while start.elapsed() < duration {
             recording.step(Duration::from_millis(20))?;
@@ -50,7 +50,9 @@ mod benchmark {
     use snow_recording_runtime::macos::NativeRecordingConfig;
     use std::{path::PathBuf, time::Duration};
 
-    pub(super) fn parse_args(args: &[String]) -> Result<(NativeRecordingConfig, Duration)> {
+    pub(super) fn parse_args(
+        args: &[String],
+    ) -> Result<(DesktopConfig, NativeRecordingConfig, Duration)> {
         let [window_id, output, width, height, fps, seconds] = args else {
             bail!("supply WINDOW_ID OUTPUT WIDTH HEIGHT FPS SECONDS");
         };
@@ -78,7 +80,6 @@ mod benchmark {
                 speed: VideoEncodingSpeed::VeryFast,
             },
             effects: Default::default(),
-            capture,
             output: PixelSize::new(width.parse()?, height.parse()?)?,
             output_path,
             fps,
@@ -86,15 +87,15 @@ mod benchmark {
             execution: ExportExecutionMode::SoftwareOnly,
             audio: None,
         };
-        Ok((config, Duration::from_secs(seconds.parse()?)))
+        Ok((capture, config, Duration::from_secs(seconds.parse()?)))
     }
 
     #[test]
     fn requested_rate_drives_both_window_capture_and_output() {
         for fps in [10, 120] {
             let args = ["42", "test.apng", "640", "360", &fps.to_string(), "5"].map(str::to_owned);
-            let (config, _) = parse_args(&args).unwrap();
-            assert_eq!(config.capture.fps, fps);
+            let (capture, config, _) = parse_args(&args).unwrap();
+            assert_eq!(capture.fps, fps);
             assert_eq!(config.fps, fps);
         }
     }

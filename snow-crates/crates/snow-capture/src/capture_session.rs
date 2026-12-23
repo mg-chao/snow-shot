@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 use crate::CaptureTarget;
 use crate::backend::{
     self, CaptureBackend, CaptureBlitRegion, CaptureMode, CaptureSampleMetadata, MonitorCapturer,
-    SnapshotOperation,
+    PendingFrame, SnapshotOperation,
 };
 use crate::error::{CaptureError, CaptureResult};
 #[cfg(windows)]
@@ -1098,11 +1098,17 @@ impl CaptureSession {
     fn prepare_target_resources(&mut self) -> CaptureResult<CaptureTargetInfo> {
         #[cfg(windows)]
         self.config.acquisition.check()?;
-        let target_info = self.inspect_target(&self.target)?;
         if let Some(native) = &mut self.native {
+            // The session already resolved the stream's initial transform. A subsequent
+            // topology change is delivered as a configuration event by the native producer.
+            let info = match native.retained_target_info() {
+                Some(info) => info,
+                None => inspect_target_from_backend(&self.backend, &self.target)?,
+            };
             native.prewarm_environment()?;
-            return Ok(target_info);
+            return Ok(info);
         }
+        let target_info = self.inspect_target(&self.target)?;
         match self.target.clone() {
             CaptureTarget::PrimaryMonitor | CaptureTarget::Monitor(_) => {
                 let monitor = self.resolve_monitor_target()?;
@@ -1393,6 +1399,24 @@ impl CaptureSession {
                 Err(error)
             }
         }
+    }
+
+    pub(crate) fn capture_stream_frame(
+        &mut self,
+        reuse: Option<Frame>,
+        include_cursor: bool,
+    ) -> CaptureResult<(PendingFrame, Option<CursorAttachOutcome>)> {
+        #[cfg(target_os = "macos")]
+        if let Some(native) = &mut self.native {
+            native.set_cursor_visible(include_cursor)?;
+            return self.capture_native(reuse).map(|frame| (frame, None));
+        }
+        let (frame, cursor) = if include_cursor {
+            self.capture_with_cursor(reuse)?
+        } else {
+            (self.capture_frame(reuse)?, None)
+        };
+        Ok((frame.into(), cursor))
     }
 
     pub(crate) fn capture_with_cursor(
@@ -1817,28 +1841,33 @@ impl CaptureSession {
         self.config.acquisition = acquisition;
     }
 
+    fn capture_native(&mut self, reuse: Option<Frame>) -> CaptureResult<PendingFrame> {
+        if self.config.pending_screen_color_transform.is_some()
+            || !matches!(
+                self.config.windows.color_correction,
+                crate::color_effect::ColorCorrection::Disabled
+                    | crate::color_effect::ColorCorrection::Snapshot(None)
+            )
+        {
+            return Err(CaptureError::BackendUnavailable(
+                "Windows Magnifier correction is unsupported by this native backend".into(),
+            ));
+        }
+        let native = self.native.as_deref_mut().expect("native capture target");
+        let mut pending = native.capture_pending(reuse)?;
+        self.sequence = self.sequence.wrapping_add(1);
+        pending.frame.metadata.sequence = self.sequence;
+        pending.frame.metadata.backend_kind = native.backend_kind();
+        Ok(pending)
+    }
+
     fn do_capture_inner(&mut self, reuse: Option<Frame>) -> CaptureResult<Frame> {
         #[cfg(windows)]
         if self.config.mode == CaptureMode::Continuous {
             self.config.acquisition.check()?;
         }
-        if let Some(native) = &mut self.native {
-            if self.config.pending_screen_color_transform.is_some()
-                || !matches!(
-                    self.config.windows.color_correction,
-                    crate::color_effect::ColorCorrection::Disabled
-                        | crate::color_effect::ColorCorrection::Snapshot(None)
-                )
-            {
-                return Err(CaptureError::BackendUnavailable(
-                    "Windows Magnifier correction is unsupported by this native backend".into(),
-                ));
-            }
-            let mut frame = native.capture(reuse)?;
-            self.sequence = self.sequence.wrapping_add(1);
-            frame.metadata.sequence = self.sequence;
-            frame.metadata.backend_kind = native.backend_kind();
-            return Ok(frame);
+        if self.native.is_some() {
+            return self.capture_native(reuse)?.into_frame();
         }
         let pending = self.config.pending_screen_color_transform.is_some();
         let transform = if pending {

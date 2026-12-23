@@ -5,6 +5,15 @@
 extern "C" {
 #endif
 
+/* Shared ScreenCaptureKit stream startup and first video timestamps. The
+ * stage is a static ASCII identifier, value is stage-specific numeric metadata.
+ * Delivery runs on a serial diagnostics queue. Pass NULL to drain and disconnect
+ * before shutdown. Do not change registration from the callback. */
+typedef void (*SnowMacCaptureDiagnosticCallback)(const char* stage, uint64_t operation,
+                                                 uint32_t attempt, uint32_t source,
+                                                 uint64_t duration_ms, int64_t value);
+void snow_capture_macos_set_startup_callback(SnowMacCaptureDiagnosticCallback);
+
 /* macOS 15+. Blocking calls belong on a worker thread while the host runs its
  * main run loop. They fail explicitly if invoked on the main thread.
  * Every output lease must be released. Lease clones survive stream destruction.
@@ -21,6 +30,10 @@ typedef enum SnowMacStatus {
     SNOW_MAC_TIMEOUT = 5,
     SNOW_MAC_CANCELED = 6,
     SNOW_MAC_INTERRUPTED = 7,
+    /* Both conditions below end this stream. Only TIMEOUT and INTERRUPTED
+     * can be retried on the same producer. */
+    SNOW_MAC_STREAM_STOPPED = 8,
+    SNOW_MAC_STARTUP_TIMEOUT = 9,
     SNOW_MAC_INTERNAL = 255
 } SnowMacStatus;
 

@@ -425,7 +425,7 @@ class ScreenshotToolPalette final : public QWidget,
     void setImageEditingMode(snow_shot::presentation::ImageEditingMode mode);
     void setScrollingScreenshotMode(bool enabled);
     [[nodiscard]] bool scrollingScreenshotMode() const;
-    void setScrollingFileOnly(bool fileOnly);
+    void setImageAvailability(ScreenshotImageAvailability availability);
     void setScrollingRecognitionMode(ScreenshotScrollingRecognitionMode mode);
     [[nodiscard]] ScreenshotScrollingRecognitionMode scrollingRecognitionMode() const;
     SnowCanvasShapeStyle rectangleStyle() const;
@@ -1301,7 +1301,7 @@ class ScreenshotToolPalette final : public QWidget,
     bool m_selectionOpacityAvailable = false;
     bool m_selectionActionAvailabilityInitialized = false;
     bool m_scrollingScreenshotMode = false;
-    bool m_scrollingFileOnly = false;
+    ScreenshotImageAvailability m_imageAvailability = ScreenshotImageAvailability::Interactive;
     bool m_scrollingCaptureInterface = true;
     int m_scrollingAutoScrollIntervalMs = kScreenshotScrollingAutoScrollIntervalDefault;
     IconNumericValuePreviewButton* m_scrollingAutoScrollIntervalEditor = nullptr;

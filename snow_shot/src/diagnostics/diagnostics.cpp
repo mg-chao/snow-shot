@@ -790,6 +790,8 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                                            QStringLiteral("request_kind"),
                                            QStringLiteral("duration_ms"),
                                            QStringLiteral("attempt_group_id"),
+                                           QStringLiteral("attempt"),
+                                           QStringLiteral("source_index"),
                                            QStringLiteral("hresult"),
                                            QStringLiteral("code"),
                                            QStringLiteral("status"),

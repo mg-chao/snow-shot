@@ -50,7 +50,6 @@ fn main() {
                     keyboard: None,
                     ..Default::default()
                 },
-                capture,
                 output: snow_media::geometry::PixelSize::new(1280, 720)?,
                 output_path: path.into(),
                 fps: 30,
@@ -68,7 +67,7 @@ fn main() {
                 },
                 audio,
             };
-            let mut recording = NativeRecordingSession::start(config)?;
+            let mut recording = NativeRecordingSession::start(capture, config)?;
             let begin = Instant::now();
             let mut paused = false;
             let mut resumed = false;

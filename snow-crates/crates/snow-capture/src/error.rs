@@ -49,6 +49,9 @@ pub enum CaptureError {
     #[cfg(windows)]
     FirstFrameTimeout(Arc<crate::first_frame::FirstFrameTimeout>),
 
+    #[cfg(target_os = "macos")]
+    FirstFrameTimeout,
+
     UnsupportedFormat(String),
 
     BufferOverflow,
@@ -105,6 +108,8 @@ impl CaptureError {
             | Self::ResolutionChanged(_, _) => CaptureErrorClass::Transient,
             #[cfg(windows)]
             Self::FirstFrameTimeout(_) => CaptureErrorClass::Fatal,
+            #[cfg(target_os = "macos")]
+            Self::FirstFrameTimeout => CaptureErrorClass::Fatal,
             Self::Canceled | Self::PermissionDenied | Self::BufferOverflow | Self::Platform(_) => {
                 CaptureErrorClass::Fatal
             }
@@ -119,6 +124,8 @@ impl CaptureError {
         match self {
             #[cfg(windows)]
             Self::FirstFrameTimeout(timeout) => Some(timeout.kind),
+            #[cfg(target_os = "macos")]
+            Self::FirstFrameTimeout => Some(FirstFrameTimeoutKind::Exhausted),
             _ => None,
         }
     }
@@ -161,6 +168,8 @@ impl fmt::Display for CaptureError {
             Self::FirstFrameTimeout(_) => {
                 write!(f, "failed to acquire desktop frame within timeout")
             }
+            #[cfg(target_os = "macos")]
+            Self::FirstFrameTimeout => write!(f, "capture startup deadline expired"),
             Self::UnsupportedFormat(fmt_name) => {
                 write!(f, "unsupported desktop texture format: {fmt_name}")
             }

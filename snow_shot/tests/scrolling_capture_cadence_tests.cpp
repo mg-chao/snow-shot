@@ -24,12 +24,12 @@ void startsAtTheWarmupRate() {
 void ratesNeverExceedTheConfiguredBounds() {
     Cadence cadence;
     cadence.reset();
-    cadence.recordCapture(5ms);
+    cadence.recordCaptureAverage(5ms);
     cadence.recordStitch(5ms);
     require(cadence.fps() <= 30.0, "cadence must never exceed 30 fps");
     require(cadence.fps() >= 29.9, "fast healthy work should reach the 30 fps cap");
 
-    cadence.recordCapture(2s);
+    cadence.recordCaptureAverage(2s);
     require(cadence.fps() >= 1.0, "cadence must never fall below 1 fps");
     require(cadence.fps() <= 1.01, "slow capture must clamp to the 1 fps floor");
 }
@@ -38,7 +38,7 @@ void customMaximumFpsIsHonored() {
     Cadence cadence(Cadence::Config{});
     cadence.setMaximumFps(30);
     require(cadence.maximumFps() == 30, "custom maximum FPS must be retained");
-    cadence.recordCapture(5ms);
+    cadence.recordCaptureAverage(5ms);
     cadence.recordStitch(5ms);
     require(cadence.fps() >= 29.9 && cadence.fps() <= 30.0,
             "healthy work must reach the custom FPS ceiling");
@@ -62,7 +62,7 @@ void invalidConfigurationFallsBackToSafeBounds() {
 void slowerPipelineStageSetsTheSustainableRate() {
     Cadence cadence;
     cadence.reset();
-    cadence.recordCapture(200ms);
+    cadence.recordCaptureAverage(200ms);
     cadence.recordStitch(40ms);
     require(cadence.fps() > 3.9 && cadence.fps() < 4.1,
             "a 200 ms capture stage with headroom should cap at 4 fps");
@@ -74,14 +74,23 @@ void slowerPipelineStageSetsTheSustainableRate() {
             "the stitch stage should be reported as the throughput limiter");
 }
 
+void captureCostUsesTheSourceAverageOnce() {
+    Cadence cadence;
+    cadence.recordCaptureAverage(200ms);
+    cadence.recordCaptureAverage(5ms);
+    require(cadence.sustainableFps() == 30.0,
+            "a recovered source must not carry a second capture moving average");
+    require(cadence.fps() == 4.0, "recovery still waits for sustained capacity");
+}
+
 void fasterSamplesRecoverCapacityGradually() {
     Cadence cadence;
     cadence.reset();
-    cadence.recordCapture(200ms);
+    cadence.recordCaptureAverage(200ms);
     require(cadence.fps() > 3.9 && cadence.fps() < 4.1, "slow work must lower rate");
 
     for (int sample = 0; sample < 120; ++sample) {
-        cadence.recordCapture(5ms);
+        cadence.recordCaptureAverage(5ms);
     }
     require(cadence.fps() >= 29.0,
             "sustained faster samples must recover the available machine capacity");
@@ -114,7 +123,7 @@ void droppedFramesReduceRateImmediately() {
 void resetDiscardsPreviousSessionState() {
     Cadence cadence;
     cadence.reset();
-    cadence.recordCapture(1s);
+    cadence.recordCaptureAverage(1s);
     cadence.recordStitch(1s);
     cadence.reset();
     require(cadence.fps() > 29.9 && cadence.fps() < 30.1,
@@ -129,6 +138,7 @@ int main() {
     scrollingCadenceHasAThirtyFpsHardCap();
     invalidConfigurationFallsBackToSafeBounds();
     slowerPipelineStageSetsTheSustainableRate();
+    captureCostUsesTheSourceAverageOnce();
     fasterSamplesRecoverCapacityGradually();
     streamPressureReducesRateImmediately();
     droppedFramesReduceRateImmediately();
