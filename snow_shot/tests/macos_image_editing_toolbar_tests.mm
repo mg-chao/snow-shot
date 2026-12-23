@@ -8,6 +8,7 @@
 
 #include <QAbstractEventDispatcher>
 #include <QApplication>
+#include <QCursor>
 #include <QEventLoop>
 #include <QScopedValueRollback>
 #include <QTimer>
@@ -126,9 +127,19 @@ void requireToolbarCursor(QWidget& toolbar, QWidget& preview,
     auto* focus = QApplication::focusWidget();
     const auto canvasPoint = preview.mapToGlobal(QPoint(100, 100));
     macPostMove(canvasPoint);
-    require(QTest::qWaitFor([] { return NSCursor.currentCursor == NSCursor.openHandCursor; }),
+    require(QTest::qWaitFor([&] {
+                return QCursor::pos() == canvasPoint &&
+                       macWindowReceivesPoint(&preview, canvasPoint) &&
+                       NSCursor.currentCursor == NSCursor.openHandCursor;
+            }),
             "the editor canvas must show the pan cursor before entering the toolbar");
-    const auto point = button->mapToGlobal(button->rect().center());
+    const auto buttonCenter = [&] { return button->mapToGlobal(button->rect().center()); };
+    require(QTest::qWaitFor([&] {
+                return toolbar.windowHandle()->isExposed() &&
+                       macWindowReceivesPoint(&toolbar, buttonCenter());
+            }),
+            "the toolbar must be above the preview at the crop button");
+    const auto point = buttonCenter();
     macPostMove(point);
     require(QTest::qWaitFor(
                 [&] { return button->underMouse() && macWindowReceivesPoint(&toolbar, point); }),

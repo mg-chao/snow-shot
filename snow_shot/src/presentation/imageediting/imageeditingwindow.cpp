@@ -2115,7 +2115,7 @@ void ImageEditingWindow::shutdown() {
     if (!lifetime)
         return;
     d.floating->cancelDrag();
-    d.floating->hide();
+    d.floating->hideForSurfaceRelease();
     if (!lifetime)
         return;
     d.cancelColorSampling();

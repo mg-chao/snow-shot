@@ -18,6 +18,7 @@
 #include "snow_shot/platform/windows/windowchrome.h"
 #ifdef Q_OS_MACOS
 #include "snow_shot/platform/screenshotnative.h"
+#include <unistd.h>
 #endif
 #include <QGuiApplication>
 #include <QImage>
@@ -45,8 +46,15 @@ constexpr int kScrollingThumbnailGap = 8;
 constexpr int kScrollingThumbnailMargin = 8;
 constexpr auto kHistoryLoadingMessageKey = "screenshot-history-loading";
 constexpr qsizetype kBackingStorePreparationSliceBytes = 1024 * 1024;
-// A conservative stride also covers platforms with larger (for example, 16 KiB) pages.
-constexpr qsizetype kBackingStorePreparationPageBytes = 4096;
+
+qsizetype backingStorePageBytes() {
+#ifdef Q_OS_MACOS
+    static const qsizetype pageBytes = getpagesize();
+    return pageBytes;
+#else
+    return 4096;
+#endif
+}
 
 int scrollingThumbnailMaximumExtent(ScreenshotScrollingRecognitionMode mode, const QRect& bounds,
                                     const QRect& anchor) {
@@ -77,6 +85,11 @@ QPoint scrollingThumbnailPosition(ScreenshotScrollingRecognitionMode mode, const
 }
 
 QEvent::Type backingStorePreparationEventType() {
+    static const auto type = static_cast<QEvent::Type>(QEvent::registerEventType());
+    return type;
+}
+
+QEvent::Type nativePrewarmEventType() {
     static const auto type = static_cast<QEvent::Type>(QEvent::registerEventType());
     return type;
 }
@@ -757,8 +770,9 @@ void ScreenshotOverlayWindow::continueBackingStorePreparation(quint64 generation
         volatile uchar* pixels = image->bits();
         if (pixels != nullptr && sliceBytes > 0) {
             quint64 pageWrites = 0;
+            const qsizetype pageBytes = backingStorePageBytes();
             for (qsizetype offset = m_backingStorePreparationNextByte; offset < sliceEnd;
-                 offset += kBackingStorePreparationPageBytes) {
+                 offset += pageBytes) {
                 pixels[offset] = 0;
                 ++pageWrites;
             }
@@ -875,10 +889,7 @@ void ScreenshotOverlayWindow::hideForCaptureEnd() {
         m_canvas->setInteractionEnabled(false);
         m_canvas->setUpdatesEnabled(false);
     }
-#ifdef Q_OS_MACOS
-    snow_shot::platform::retireScreenshotWindowPresentation(this);
-#endif
-    hide();
+    m_windowPresentation.hideForRelease();
 }
 
 void ScreenshotOverlayWindow::prepareForSurfaceRelease() {
@@ -895,18 +906,36 @@ void ScreenshotOverlayWindow::prepareForSurfaceRelease() {
 
 void ScreenshotOverlayWindow::releasePresentationBuffers() {
     prepareForSurfaceRelease();
-    if (!snow_shot::platform::tryReleaseHiddenWindowBuffers(
-            *this, snow_shot::platform::WindowFrameSource::QtBackingStore))
+    if (!m_windowPresentation.tryReleaseBuffers())
         destroy(true, true);
 }
 
 void ScreenshotOverlayWindow::releaseNativeSurface() {
     prepareForSurfaceRelease();
-    if (internalWinId())
+    if (internalWinId() || testAttribute(Qt::WA_WState_Created))
         destroy(true, true);
 }
 
+void ScreenshotOverlayWindow::prewarmNativeSurface() {
+    // A reveal can reserve the whole display group before this event runs.
+    // Enable reservations now and defer only creation of the native handle.
+    if (m_presentationState == PresentationState::Prewarming)
+        return;
+    prepareForSurfaceRestore();
+    if (!internalWinId()) {
+        m_presentationState = PresentationState::Prewarming;
+        QCoreApplication::postEvent(this, new QEvent(nativePrewarmEventType()),
+                                    Qt::LowEventPriority);
+    }
+}
+
 void ScreenshotOverlayWindow::restoreNativeSurface() {
+    prepareForSurfaceRestore();
+    if (!internalWinId())
+        static_cast<void>(winId());
+}
+
+void ScreenshotOverlayWindow::prepareForSurfaceRestore() {
     // A queued reveal may own a presentation even while the widget is hidden.
     if (!isHidden() || m_presentationState == PresentationState::Active)
         hide();
@@ -920,10 +949,8 @@ void ScreenshotOverlayWindow::restoreNativeSurface() {
         m_canvas->setUpdatesEnabled(true);
     }
 
-    if (!internalWinId()) {
+    if (!internalWinId())
         initializeScreenshotSurface();
-        static_cast<void>(winId());
-    }
 }
 
 void ScreenshotOverlayWindow::initializeScreenshotSurface() {
@@ -953,6 +980,15 @@ void ScreenshotOverlayWindow::initializeScreenshotSurface() {
 }
 
 bool ScreenshotOverlayWindow::event(QEvent* event) {
+    if (event && event->type() == nativePrewarmEventType()) {
+        // Capture, retirement and eviction all supersede the queued request.
+        if (m_presentationState == PresentationState::Prewarming) {
+            m_presentationState = PresentationState::Ready;
+            if (isHidden() && !internalWinId())
+                static_cast<void>(winId());
+        }
+        return true;
+    }
     if (event != nullptr && forwardCanvasInputEvent(event)) {
         return true;
     }
@@ -985,6 +1021,9 @@ bool ScreenshotOverlayWindow::event(QEvent* event) {
         updateScrollingResultPreviewReadout();
     }
     if (event != nullptr && event->type() == QEvent::Show) {
+        // A Show filter can already have hidden or replaced this surface.
+        if (isHidden())
+            return QWidget::event(event);
         updateScrollingInputTransparency();
     }
     if (event != nullptr && m_scrollingThumbnail != nullptr) {
@@ -1009,7 +1048,9 @@ bool ScreenshotOverlayWindow::event(QEvent* event) {
 #ifdef Q_OS_MACOS
     if (event != nullptr && event->type() == QEvent::Show) {
         const bool handled = QWidget::event(event);
-        snow_shot::platform::configureScreenshotOverlayWindow(this);
+        // Registering a layer without a handle would create another window.
+        if (isVisible() && internalWinId())
+            snow_shot::platform::configureScreenshotOverlayWindow(this);
         return handled;
     }
 #endif

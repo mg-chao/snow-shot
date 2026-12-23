@@ -45,7 +45,7 @@ struct ScreenshotCaptureWorkflowContext {
     ScreenshotSelectionModel& selection;
     ScreenshotIntelligentSelectionModel& intelligentSelection;
     ScreenshotCapturePresentationCallbacks presentation;
-    std::function<void(ScreenshotCaptureEndReason)> captureTerminated;
+    std::function<void(ScreenshotCaptureEndReason)> captureTerminated{};
     std::function<snow_shot::SmartSelectionMode()> smartSelectionMode = []() {
         return snow_shot::SmartSelectionMode::WindowSubElement;
     };

@@ -299,17 +299,20 @@ void ScreenshotFloatingToolPaletteWindow::prepareForDisplay() {
     }
 }
 
+void ScreenshotFloatingToolPaletteWindow::hideForSurfaceRelease() {
+    m_windowPresentation.hideForRelease();
+}
+
 void ScreenshotFloatingToolPaletteWindow::prepareForSurfaceRelease() {
     endKeyboardFocusInteraction();
     cancelDrag();
-    hide();
+    hideForSurfaceRelease();
     resetPhysicalSizeInvariant();
 }
 
 void ScreenshotFloatingToolPaletteWindow::releasePresentationBuffers() {
     prepareForSurfaceRelease();
-    if (!snow_shot::platform::tryReleaseHiddenWindowBuffers(
-            *this, snow_shot::platform::WindowFrameSource::QtBackingStore))
+    if (!m_windowPresentation.tryReleaseBuffers())
         destroy(true, true);
 }
 

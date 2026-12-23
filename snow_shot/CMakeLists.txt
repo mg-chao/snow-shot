@@ -5562,6 +5562,11 @@ if(SNOW_SHOT_BUILD_TESTS)
             COMMAND snow-shot-screenshot-canvas-renderer-tests --window-shadow-only -platform cocoa)
         set_tests_properties(snow-shot-macos-overlay-window-shadow-native-tests PROPERTIES
             LABELS "interactive;macos" RUN_SERIAL TRUE TIMEOUT 30)
+        add_test(NAME snow-shot-macos-overlay-retirement-native-tests
+            COMMAND snow-shot-screenshot-canvas-renderer-tests --overlay-native-surface-retirement
+                -platform cocoa)
+        set_tests_properties(snow-shot-macos-overlay-retirement-native-tests PROPERTIES
+            LABELS "interactive;macos" RUN_SERIAL TRUE TIMEOUT 30)
         add_test(NAME snow-shot-macos-overlay-boundary-input-native-tests
             COMMAND snow-shot-screenshot-canvas-renderer-tests --overlay-boundary-input -platform cocoa)
         set_tests_properties(snow-shot-macos-overlay-boundary-input-native-tests PROPERTIES
@@ -8269,7 +8274,8 @@ if(SNOW_SHOT_BUILD_TESTS)
     )
     add_test(NAME snow-shot-toolbar-presentation-buffers-tests
         COMMAND snow-shot-floating-toolbar-drag-tests --native-surface-lifecycle-only -platform offscreen)
-    set_tests_properties(snow-shot-toolbar-presentation-buffers-tests PROPERTIES LABELS "unit")
+    set_tests_properties(snow-shot-toolbar-presentation-buffers-tests PROPERTIES
+        LABELS "unit" SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 60)
     if(WIN32)
         target_link_libraries(snow-shot-floating-toolbar-drag-tests PRIVATE
             comctl32
@@ -8280,6 +8286,10 @@ if(SNOW_SHOT_BUILD_TESTS)
             ../cmake/test-support/macos_native_input.mm)
         target_link_libraries(snow-shot-floating-toolbar-drag-tests PRIVATE "-framework AppKit")
         target_include_directories(snow-shot-floating-toolbar-drag-tests PRIVATE ../cmake/test-support)
+        add_test(NAME snow-shot-macos-toolbar-retirement-native-tests
+            COMMAND snow-shot-floating-toolbar-drag-tests --native-surface-lifecycle-only -platform cocoa)
+        set_tests_properties(snow-shot-macos-toolbar-retirement-native-tests PROPERTIES
+            LABELS "interactive;macos" SNOW_TEST_CROSS_PLATFORM TRUE RUN_SERIAL TRUE TIMEOUT 60)
         add_test(NAME snow-shot-macos-toolbar-shadow-input-tests
             COMMAND snow-shot-floating-toolbar-drag-tests --macos-shadow-input-only -platform cocoa)
         set_tests_properties(snow-shot-macos-toolbar-shadow-input-tests PROPERTIES
@@ -8640,6 +8650,12 @@ if(SNOW_SHOT_BUILD_TESTS)
                 "${SNOW_SHOT_CAPTURE_CRATES_DIR}/crates/snow-capture-c/include")
             target_link_libraries(snow-shot-backing-store-startup-benchmark PRIVATE
                 snow-shot-selection-presentation-runtime snow_capture_c)
+
+            add_executable(snow-shot-macos-window-reclamation-benchmark EXCLUDE_FROM_ALL
+                tests/macos_window_reclamation_benchmark.mm)
+            target_link_libraries(snow-shot-macos-window-reclamation-benchmark PRIVATE
+                snow-shot-selection-presentation-runtime snow_shot_original_image_preview
+                "-framework AppKit" "-framework QuartzCore" "-framework IOSurface")
         endif()
         add_executable(snow-shot-selection-presentation-benchmark
             tests/screenshot_selection_presentation_performance_benchmark.cpp)
@@ -13144,6 +13160,7 @@ endif()
 add_library(snow_shot_window_presentation STATIC src/platform/windowpresentation.cpp)
 target_include_directories(snow_shot_window_presentation PUBLIC include)
 target_link_libraries(snow_shot_window_presentation PUBLIC Qt6::Widgets)
+snow_shot_link_macos_window_platform(snow_shot_window_presentation)
 if(WIN32)
     target_link_libraries(snow_shot_window_presentation PRIVATE user32)
 endif()
@@ -13390,7 +13407,7 @@ if(APPLE AND SNOW_SHOT_BUILD_TESTS)
     snow_shot_link_macos_window_platform(snow-shot-macos-screenshot-window-release-tests)
     target_include_directories(snow-shot-macos-screenshot-window-release-tests PRIVATE include)
     target_link_libraries(snow-shot-macos-screenshot-window-release-tests PRIVATE Qt6::Widgets
-        "-framework AppKit" "-framework QuartzCore" "-framework IOSurface")
+        snow_shot_window_presentation "-framework AppKit" "-framework QuartzCore" "-framework IOSurface")
     add_test(NAME snow-shot-macos-screenshot-window-release-tests
         COMMAND snow-shot-macos-screenshot-window-release-tests -platform offscreen)
     set_tests_properties(snow-shot-macos-screenshot-window-release-tests PROPERTIES

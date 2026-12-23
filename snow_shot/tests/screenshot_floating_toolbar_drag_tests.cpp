@@ -23,6 +23,7 @@
 #include <QApplication>
 #include <QBackingStore>
 #include <QCoreApplication>
+#include <QtCore/qtestsupport_core.h>
 #include <QCursor>
 #include <QDir>
 #include <QElapsedTimer>
@@ -2222,13 +2223,20 @@ void toolbarNativeSurfaceCanBeRetiredAndRestored() {
     ScreenshotToolbarWindow window(commands);
     window.setOwnerWindow(&owner);
     window.prepareForDisplay();
+    const auto hasFrame = [&] {
+        return window.isVisible() && window.windowHandle() && window.windowHandle()->isExposed() &&
+               window.backingStore() && !window.backingStore()->size().isEmpty();
+    };
     window.show();
-    settleQueuedRefreshes();
-    require(window.internalWinId() != 0 && window.testAttribute(Qt::WA_WState_Created),
-            "toolbar lifecycle test must begin with a live native surface");
+    require(QTest::qWaitFor(hasFrame) && window.internalWinId() != 0 &&
+                window.testAttribute(Qt::WA_WState_Created),
+            "toolbar lifecycle test must begin with a painted native surface");
 
     ScreenshotToolPalette* const palette = window.palette();
     const WId id = window.internalWinId();
+    window.hideForSurfaceRelease();
+    require(window.isHidden() && window.updatesEnabled() && window.internalWinId() == id,
+            "capture end must hide the toolbar before deferred buffer release");
     window.releasePresentationBuffers();
     window.releasePresentationBuffers();
     require(window.isHidden() && window.palette() == palette,
@@ -2238,13 +2246,15 @@ void toolbarNativeSurfaceCanBeRetiredAndRestored() {
         require(window.internalWinId() == id && window.backingStore() &&
                     window.backingStore()->size() == QSize(0, 0),
                 "a reusable raster toolbar must release its buffers without replacing its window");
+    } else if (QGuiApplication::platformName() == QStringLiteral("cocoa")) {
+        require(!window.internalWinId() && !window.backingStore(),
+                "a previously shown Cocoa toolbar must release every backing buffer");
     }
     window.restoreNativeSurface();
     window.prepareForDisplay();
     window.show();
-    settleQueuedRefreshes();
-    require(window.isVisible() && window.backingStore() &&
-                !window.backingStore()->size().isEmpty() && window.palette() == palette,
+    // Cocoa can expose the new window after the posted layout work has drained.
+    require(QTest::qWaitFor(hasFrame) && window.palette() == palette,
             "showing the same toolbar geometry must restore its backing store");
     window.releaseNativeSurface();
     require(window.palette() == palette,
@@ -2273,7 +2283,10 @@ void toolbarNativeSurfaceCanBeRetiredAndRestored() {
 
 void prewarmedToolbarSurfaceStaysHiddenUntilShown() {
     NoOpToolbarCommands commands;
-    QWidget owner;
+    class OverlayOwner final : public QWidget {
+      public:
+        using QWidget::destroy;
+    } owner;
     owner.setWindowFlags(Qt::FramelessWindowHint | Qt::Tool);
     owner.resize(640, 360);
     settleQueuedRefreshes();
@@ -2288,10 +2301,31 @@ void prewarmedToolbarSurfaceStaysHiddenUntilShown() {
             "a prewarmed toolbar must hold a live native surface");
     require(!window.isVisible(),
             "attaching and preparing a hidden toolbar must keep it hidden until it is shown");
+    const QPointer<QWindow> prewarmed = window.windowHandle();
+    window.releasePresentationBuffers();
+    require(prewarmed && prewarmed == window.windowHandle() &&
+                window.backingStore()->size().isEmpty(),
+            "cancelling before reveal must keep the toolbar's empty native window");
+    window.restoreNativeSurface();
+    require(prewarmed && prewarmed == window.windowHandle(),
+            "a cancelled capture with a live owner must reuse the toolbar window");
+
+    // Destroying the owner can also destroy its native child. The toolbar widget
+    // must reattach to the new owner whether its native window survived or not.
+    owner.destroy();
+    require(!owner.internalWinId(), "the overlay owner must lose its native surface");
+    static_cast<void>(owner.winId());
+    window.restoreNativeSurface();
+    window.setOwnerWindow(&owner);
+    window.prepareForDisplay();
+    require(window.isHidden() && window.windowHandle() &&
+                window.windowHandle()->transientParent() == owner.windowHandle(),
+            "the toolbar must follow its recreated owner before reveal");
 #if defined(Q_OS_WIN) || defined(_WIN32)
-    require(GetWindow(toNativeHwnd(window.internalWinId()), GW_OWNER) ==
-                toNativeHwnd(owner.internalWinId()),
-            "a prewarmed toolbar must be natively owned by its overlay while hidden");
+    if (QGuiApplication::platformName() == QStringLiteral("windows"))
+        require(GetWindow(toNativeHwnd(window.internalWinId()), GW_OWNER) ==
+                    toNativeHwnd(owner.internalWinId()),
+                "a prewarmed toolbar must be natively owned by its overlay while hidden");
 #endif
 
     owner.show();
@@ -3424,6 +3458,7 @@ int main(int argc, char* argv[]) {
         }
         if (app.arguments().contains(QStringLiteral("--native-surface-lifecycle-only"))) {
             toolbarNativeSurfaceCanBeRetiredAndRestored();
+            prewarmedToolbarSurfaceStaysHiddenUntilShown();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--prewarm-lifecycle-only"))) {

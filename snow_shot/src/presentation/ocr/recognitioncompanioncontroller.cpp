@@ -334,7 +334,7 @@ void RecognitionCompanionController::dismiss() {
     auto* preview = m_preview.data();
     m_preview = nullptr;
     preview->removeEventFilter(&m_owner);
-    preview->hide();
+    preview->clear();
     preview->deleteLater();
 }
 

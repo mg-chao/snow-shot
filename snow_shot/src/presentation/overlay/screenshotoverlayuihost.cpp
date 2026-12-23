@@ -770,7 +770,7 @@ void ScreenshotOverlayUiHost::hideForCaptureEnd() {
     }
     // The maintenance pass resets both controls together after concealment.
     if (m_toolbar)
-        m_toolbar->hide();
+        m_toolbar->hideForSurfaceRelease();
     if (m_selectionToolbar)
         m_selectionToolbar->hide();
     hideShortcutHints();

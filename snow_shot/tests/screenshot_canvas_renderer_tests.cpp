@@ -94,6 +94,7 @@
 #endif
 #ifdef Q_OS_MACOS
 #include "macos_native_input.h"
+#include <unistd.h>
 #endif
 
 #include <algorithm>
@@ -8770,20 +8771,69 @@ void overlayPoolPrewarmRestoresRetainedNativeSurfaces() {
     require(first->internalWinId() == firstId && second->internalWinId() == 0,
             "the pool must handle retained and destroyed windows together");
 
-    pool.prewarmDisplayPool(displaySession, 2);
+    pool.prepareDisplayPoolForCapture(displaySession, 2);
 
     require(displaySession.overlayAt(0) == first && displaySession.overlayAt(1) == second,
-            "re-prewarming must retain the pooled overlay object graph");
+            "capture must retain the pooled overlay objects");
     require(first->internalWinId() == firstId && second->internalWinId() != 0,
-            "re-prewarming must only recreate missing windows");
+            "capture must synchronously recreate only missing windows");
     require(!first->isVisible() && !second->isVisible() && first->updatesEnabled() &&
                 second->updatesEnabled(),
-            "re-prewarmed overlays must remain hidden and update-ready");
+            "overlays acquired for capture must remain hidden and update-ready");
 
+    second->releaseNativeSurface();
+    pool.prewarmDisplayPool(displaySession, 2);
+    pool.prewarmDisplayPool(displaySession, 2);
+#ifdef Q_OS_MACOS
+    require(!second->internalWinId() && !second->backingStore(),
+            "prewarming on macOS must let close finish before replacing a retired window");
+#else
+    require(second->internalWinId(), "prewarming must restore the window synchronously");
+#endif
+    QCoreApplication::sendPostedEvents(second);
+    require(second->internalWinId() && second->isHidden() && second->updatesEnabled() &&
+                second->backingStore()->size().isEmpty(),
+            "prewarming must rebuild a hidden window without raster pixels");
+
+    // A queued reveal can reserve the whole group before the pool is replenished.
+    second->releaseNativeSurface();
+    second->prewarmNativeSurface();
+    quint64 reservation = 0;
+    QMetaObject::invokeMethod(
+        second,
+        [&] {
+            require(!second->internalWinId(), "capture work must outrank native prewarming");
+            reservation = second->beginPresentation();
+        },
+        Qt::QueuedConnection);
+    QCoreApplication::sendPostedEvents(second);
+    require(reservation && second->isPresentationCurrent(reservation) && !second->internalWinId(),
+            "a queued prewarm must yield to a pending reveal without touching the window");
+
+    second->releaseNativeSurface();
+    second->prewarmNativeSurface();
+    pool.prepareDisplayPoolForCapture(displaySession, 2);
+    const auto acquired = second->beginPresentation();
+    second->show();
+    const auto shown = second->presentationGeneration();
+    QCoreApplication::sendPostedEvents(second);
+    require(acquired && second->isVisible() && second->isPresentationCurrent(shown),
+            "a stale prewarm must not hide or retire the next capture");
+
+    second->releaseNativeSurface();
+    second->prewarmNativeSurface();
+    second->releasePresentationBuffers();
+    QCoreApplication::sendPostedEvents(second);
+    require(!second->internalWinId(), "a later retirement must cancel a pending restore");
+    second->prewarmNativeSurface();
     first->releasePresentationBuffers();
     pool.destroyDisplayPool(displaySession);
     require(first->internalWinId() == 0 && second->internalWinId() == 0,
             "pool eviction must synchronously destroy even a retired window");
+    QPointer<ScreenshotOverlayWindow> retiring = second;
+    QCoreApplication::sendPostedEvents(second);
+    require(!retiring || !retiring->internalWinId(),
+            "pending work cannot recreate the window of an evicted overlay");
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
@@ -8809,6 +8859,95 @@ void finishHiddenBackingStorePreparation(ScreenshotOverlayWindow& overlay) {
     }
     require(!overlay.isBackingStorePreparationPendingForTesting(),
             "bounded hidden backing-store preparation must eventually finish");
+}
+
+void overlaySurfaceHistorySurvivesPreparationCancellation() {
+    NoopOverlayEventSink sink;
+    SnowCanvasRuntime runtime;
+    ScreenshotOverlayWindow overlay(sink, new SnowCanvasWidget(runtime));
+    overlay.resize(720, 480);
+    overlay.restoreNativeSurface();
+    const QPointer<QWindow> original = overlay.windowHandle();
+    for (int slices : {0, 1, 2}) {
+        overlay.prepareBackingStore();
+        if (slices == 1) {
+            QCoreApplication::sendPostedEvents(&overlay);
+            require(overlay.isBackingStorePreparationPendingForTesting(),
+                    "the first slice must leave more work queued");
+            overlay.resize(721, 480);
+        } else if (slices == 2) {
+            finishHiddenBackingStorePreparation(overlay);
+        }
+        overlay.hideForCaptureEnd();
+        overlay.releasePresentationBuffers();
+        overlay.releasePresentationBuffers();
+        QCoreApplication::sendPostedEvents(&overlay);
+        require(original && original == overlay.windowHandle() && overlay.isHidden() &&
+                    !overlay.updatesEnabled() && overlay.backingStore()->size().isEmpty(),
+                "cancellation must release all hidden preparation without replacing the window");
+        overlay.restoreNativeSurface();
+    }
+
+    // A temporary hide and a fresh preparation do not remove old front or spare buffers.
+    overlay.showPreparedFrame();
+    QApplication::processEvents();
+    require(overlay.isVisible(), "a reused prepared surface must support a normal reveal");
+    overlay.hide();
+    overlay.prepareBackingStore();
+    finishHiddenBackingStorePreparation(overlay);
+    overlay.releasePresentationBuffers();
+    if (QGuiApplication::platformName() == QStringLiteral("cocoa"))
+        require(!original && !overlay.internalWinId() && !overlay.backingStore(),
+                "a previously shown Cocoa window must release the entire swap chain");
+
+    overlay.restoreNativeSurface();
+    const QPointer<QWindow> fresh = overlay.windowHandle();
+    overlay.releasePresentationBuffers();
+    require(fresh && fresh == overlay.windowHandle(),
+            "a new unpublished window must not inherit the retired surface's history");
+    overlay.releaseNativeSurface();
+    require(!fresh && !overlay.internalWinId(),
+            "terminal eviction must also destroy an unpublished window");
+}
+
+void cancelledShowDoesNotRecreateRetiredSurface() {
+    class RetireOnShow final : public QObject {
+      public:
+        bool prewarm = false;
+
+      protected:
+        bool eventFilter(QObject* watched, QEvent* event) override {
+            if (event->type() == QEvent::Show) {
+                watched->removeEventFilter(this);
+                auto& overlay = *static_cast<ScreenshotOverlayWindow*>(watched);
+                overlay.releaseNativeSurface();
+                if (prewarm)
+                    overlay.prewarmNativeSurface();
+            }
+            return false;
+        }
+    };
+
+    for (bool prewarm : {false, true}) {
+        NoopOverlayEventSink sink;
+        SnowCanvasRuntime runtime;
+        ScreenshotOverlayWindow overlay(sink, new SnowCanvasWidget(runtime));
+        overlay.setCaptureGeometry(QRect(32, 32, 160, 100));
+        overlay.restoreNativeSurface();
+        const QPointer<QWindow> original = overlay.windowHandle();
+        require(original, "the cancelled reveal must start with a native window");
+
+        RetireOnShow filter;
+        filter.prewarm = prewarm;
+        overlay.installEventFilter(&filter);
+        const auto generation = overlay.beginPresentation();
+        require(!overlay.showPreparedFrameForPresentation(generation, true) && !original &&
+                    overlay.isHidden() && !overlay.windowHandle() && !overlay.internalWinId(),
+                "a cancelled Show must not recreate a retired native surface");
+        QCoreApplication::sendPostedEvents(&overlay);
+        require(overlay.isHidden() && (overlay.internalWinId() != 0) == prewarm,
+                "only an explicit prewarm may restore the hidden window");
+    }
 }
 
 void cancelledRevealKeepsPooledWindowHidden() {
@@ -9014,9 +9153,15 @@ void overlayBackingStorePreparationStaysHiddenAndBounded() {
     store->endPaint();
     require(matchesNativePixelSize,
             "hidden preparation must allocate physical pixels at the overlay's current DPR");
-    require(prepared.completedPreparations == 1 && prepared.pageTouchSlices > 1 &&
+    require(overlay.hasValidFullPreparationSampleForTesting() && prepared.pageTouchSlices > 1 &&
                 prepared.touchedBytes == expectedBytes && prepared.maximumSliceBytes <= 1024 * 1024,
             "hidden preparation must cover the final partial page and stay bounded per slice");
+#ifdef Q_OS_MACOS
+    const auto pageBytes = static_cast<quint64>(getpagesize());
+    require(prepared.pageWrites ==
+                (expectedBytes + pageBytes - 1) / pageBytes + prepared.pageTouchSlices,
+            "each slice must touch one byte per system page and its last byte");
+#endif
     require(!overlay.isVisible() && probe.shows == 0 && probe.paints == 0 &&
                 overlay.screenshotRendererForTesting()->contentRevision() == initialRevision,
             "preparing pixels must neither show the overlay nor render screenshot content");
@@ -9085,10 +9230,16 @@ void overlayBackingStorePreparationCancelsObsoleteWork() {
     verifyCanceled();
 
     for (const auto type : {QEvent::DevicePixelRatioChange, QEvent::ScreenChangeInternal}) {
+        overlay.resetBackingStorePreparationCountersForTesting();
         startPartialPreparation();
         QEvent changed(type);
         QApplication::sendEvent(&overlay, &changed);
         verifyCanceled();
+        const auto canceled = overlay.backingStorePreparationCountersForTesting();
+        require(canceled.pageTouchSlices == 1 && canceled.canceledPreparations == 1 &&
+                    overlay.backingStore() && overlay.backingStore()->size() == overlay.size() &&
+                    !overlay.hasValidFullPreparationSampleForTesting(),
+                "a full-sized store canceled after one slice must not count as fully prepared");
     }
     startPartialPreparation();
     QImage screenshot(1025, 768, QImage::Format_ARGB32_Premultiplied);
@@ -9113,6 +9264,8 @@ void overlayBackingStorePreparationCancelsObsoleteWork() {
     require(overlay.backingStorePreparationCountersForTesting().allocationRequests ==
                 beforeRelease.allocationRequests + 1,
             "restored native surfaces must receive fresh backing-store preparation");
+    require(!overlay.hasValidFullPreparationSampleForTesting(),
+            "a successful retry must not erase cancellations in the same sample");
 
     SnowCanvasRuntime destroyedRuntime;
     auto destroyed = std::make_unique<ScreenshotOverlayWindow>(
@@ -9142,8 +9295,10 @@ void overlayBackingStorePreparationModesUseTheSameSurface() {
     overlay.prepareBackingStore();
     finishHiddenBackingStorePreparation(overlay);
     const auto allocationOnly = overlay.backingStorePreparationCountersForTesting();
-    require(allocationOnly.allocationRequests == 1 && allocationOnly.completedPreparations == 1 &&
-                allocationOnly.pageTouchSlices == 0 && allocationOnly.touchedBytes == 0 &&
+    require(!overlay.hasValidFullPreparationSampleForTesting() &&
+                allocationOnly.allocationRequests == 1 &&
+                allocationOnly.completedPreparations == 1 && allocationOnly.pageTouchSlices == 0 &&
+                allocationOnly.touchedBytes == 0 &&
                 overlay.backingStore()->size() == overlay.size() && !overlay.isVisible(),
             "allocation-only comparison must prepare native storage without page writes");
 }
@@ -11798,6 +11953,11 @@ int main(int argc, char** argv) {
     if (application.arguments().contains(QStringLiteral("--overlay-native-surface-retirement"))) {
         overlayNativeSurfaceIsReleasedBeforeDeferredObjectDeletion();
         overlayNativeSurfaceRetirementPreservesReusableRenderState();
+#ifdef Q_OS_MACOS
+        overlayPoolPrewarmRestoresRetainedNativeSurfaces();
+        overlaySurfaceHistorySurvivesPreparationCancellation();
+        cancelledShowDoesNotRecreateRetiredSurface();
+#endif
 #ifdef Q_OS_WIN
         if (QGuiApplication::platformName() == QStringLiteral("windows")) {
             cancelledRevealKeepsPooledWindowHidden();
@@ -11827,6 +11987,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--overlay-backing-store-only"))) {
+        overlaySurfaceHistorySurvivesPreparationCancellation();
+        cancelledShowDoesNotRecreateRetiredSurface();
         cancelledRevealKeepsPooledWindowHidden();
         overlayReusesWindowWithFreshPixels();
         overlayBackingStorePreparationStaysHiddenAndBounded();

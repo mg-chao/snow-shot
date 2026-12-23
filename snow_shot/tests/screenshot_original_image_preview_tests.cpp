@@ -2339,9 +2339,11 @@ void settleMacNative() {
 }
 
 bool macWindowIsAbove(NSWindow* higher, NSWindow* lower) {
-    NSArray<NSWindow*>* const windows = NSApp.orderedWindows;
-    const NSUInteger higherIndex = [windows indexOfObjectIdenticalTo:higher];
-    const NSUInteger lowerIndex = [windows indexOfObjectIdenticalTo:lower];
+    // AppKit's orderedWindows can omit both Qt tool panels in an inactive app.
+    // Query the actual front-to-back order of the process's visible windows.
+    NSArray<NSNumber*>* const windows = [NSWindow windowNumbersWithOptions:0];
+    const NSUInteger higherIndex = [windows indexOfObject:@(higher.windowNumber)];
+    const NSUInteger lowerIndex = [windows indexOfObject:@(lower.windowNumber)];
     return higherIndex != NSNotFound && lowerIndex != NSNotFound && higherIndex < lowerIndex;
 }
 
@@ -2566,6 +2568,7 @@ void macSiblingStackingPreservesActivationAndVisibility() {
         settleMacNative();
         siblingNative.level = previewNative.level;
         [previewNative orderWindow:NSWindowAbove relativeTo:siblingNative.windowNumber];
+        settleMacNative();
         require(macWindowIsAbove(previewNative, siblingNative),
                 "the Cocoa overlap fixture must begin with reversed same-band order");
         const BOOL active = [NSApp isActive];
@@ -2602,6 +2605,23 @@ void macSiblingStackingPreservesActivationAndVisibility() {
                         generation &&
                     [NSApp isActive] == active && NSApp.keyWindow == keyWindow,
                 "Cocoa restoration must reuse pixels and retain passive sibling ordering");
+
+        const QPointer<QWindow> previous = preview.windowHandle();
+        preview.suspend();
+        require(!previous && !preview.internalWinId() && !preview.backingStore() &&
+                    ![NSApp isActive] && NSApp.keyWindow == keyWindow,
+                "suspending a comparison must release its window without taking focus");
+        const QColor fresh = staysOnTop ? Qt::magenta : Qt::cyan;
+        state.image.fill(fresh);
+        require(preview.present(state), "recreating a suspended Cocoa comparison failed");
+        settleMacNative();
+        previewNative = macNativeWindow(preview);
+        require(previewNative && previewNative.visible && previewNative.level == previewLevel &&
+                    preview.windowHandle()->transientParent() == owner.windowHandle() &&
+                    macWindowIsAbove(siblingNative, previewNative) &&
+                    preview.grab().toImage().pixelColor(3, 3) == fresh && ![NSApp isActive] &&
+                    NSApp.keyWindow == keyWindow,
+                "a recreated comparison must restore its owner, order and fresh pixels passively");
         sibling.hide();
         preview.refreshStacking();
         settleMacNative();
@@ -2618,6 +2638,12 @@ void macSiblingStackingPreservesActivationAndVisibility() {
 
 int main(int argc, char** argv) {
     for (int index = 1; index < argc; ++index) {
+#ifdef Q_OS_MACOS
+        // Keep Qt from activating this command-line test at launch. The passive
+        // comparison must work while another application owns the foreground.
+        if (QByteArray(argv[index]) == QByteArrayLiteral("--native-only"))
+            qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
+#endif
         if (QByteArray(argv[index]) == QByteArrayLiteral("--mixed-dpi-only")) {
             qputenv("QT_SCALE_FACTOR", "1");
             qputenv("QT_SCREEN_SCALE_FACTORS", "retina=2;external=1;secondary=2");

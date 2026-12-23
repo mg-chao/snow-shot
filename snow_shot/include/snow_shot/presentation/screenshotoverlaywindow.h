@@ -3,6 +3,7 @@
 
 #include "snow_shot/presentation/mouseoperationinput.h"
 #include "snow_shot/presentation/screenshotscrollingtypes.h"
+#include "snow_shot/platform/windowpresentation.h"
 
 #include <QColor>
 #include <QJsonObject>
@@ -130,6 +131,11 @@ class ScreenshotOverlayWindow final : public QWidget {
     [[nodiscard]] ScreenshotBackingStorePreparationCounters
     backingStorePreparationCountersForTesting() const;
     [[nodiscard]] bool isBackingStorePreparationPendingForTesting() const;
+    [[nodiscard]] bool hasValidFullPreparationSampleForTesting() const {
+        const auto& counters = m_backingStorePreparationCounters;
+        return m_backingStorePreparationComplete && counters.completedPreparations == 1 &&
+               counters.canceledPreparations == 0 && counters.touchedBytes > 0;
+    }
 #endif
     // Allocate hidden raster pixels and fault in their pages in bounded event-loop slices.
     // Preparation never paints the screenshot, shows the window, or flushes its store.
@@ -151,6 +157,8 @@ class ScreenshotOverlayWindow final : public QWidget {
     void releasePresentationBuffers();
     // Pool eviction must also destroy the native window before deferred deletion.
     void releaseNativeSurface();
+    // Low-priority prewarming lets input run before rebuilding a retired native window.
+    void prewarmNativeSurface();
     // Enable painting and create a native window only if one is missing.
     void restoreNativeSurface();
 
@@ -188,6 +196,7 @@ class ScreenshotOverlayWindow final : public QWidget {
     void updateScrollingResultPreviewReadout();
     void retirePresentation();
     void prepareForSurfaceRelease();
+    void prepareForSurfaceRestore();
     void continueBackingStorePreparation(quint64 generation);
     void postBackingStorePreparation();
 
@@ -210,10 +219,11 @@ class ScreenshotOverlayWindow final : public QWidget {
     bool m_canvasContentWasVisible = true;
     bool m_canvasClearBackgroundWasEnabled = true;
     bool m_canvasInteractionWasEnabled = true;
-    enum class PresentationState { Ready, Active, Retired };
+    enum class PresentationState { Ready, Prewarming, Active, Retired };
     PresentationState m_presentationState = PresentationState::Ready;
     quint64 m_presentationGeneration = 0;
     bool m_showingPreparedFrame = false;
+    snow_shot::platform::RasterWindowPresentation m_windowPresentation{*this};
     quint64 m_backingStorePreparationGeneration = 0;
     QSize m_backingStorePreparationSize;
     QPointer<QScreen> m_backingStorePreparationScreen;

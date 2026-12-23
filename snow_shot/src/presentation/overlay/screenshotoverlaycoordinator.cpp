@@ -93,7 +93,7 @@ bool ScreenshotOverlayCoordinator::preparePreCaptureOverlayWindows(
     const int prewarmCount = screenCount > std::numeric_limits<int>::max()
                                  ? std::numeric_limits<int>::max()
                                  : static_cast<int>(screenCount);
-    m_overlayPool.prewarmDisplayPool(displaySession, prewarmCount);
+    m_overlayPool.prepareDisplayPoolForCapture(displaySession, prewarmCount);
     for (qsizetype index = 0; index < displaySession.size(); ++index) {
         CapturedDisplayModel& display = displaySession.displayAt(index);
         if (index >= screenCount) {
