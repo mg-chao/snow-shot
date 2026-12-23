@@ -7,6 +7,7 @@
 
 #include "snow_shot/presentation/screenshotstartupcontext.h"
 #include <QCursor>
+#include <QTimer>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -26,8 +27,8 @@ enum class ScreenshotCaptureEndReason { Cancel, Export, Restart, Shutdown };
 struct ScreenshotCapturePresentationCallbacks {
     std::function<void()> updateOverlayState;
     std::function<void()> updateColorPicker;
-    // Session readiness after captured pixels + initial selection join and visible reveal
-    // (or silent readiness). This is not a compositor/worker completion acknowledgement.
+    // Session readiness after visible reveal (or silent readiness). The first frame always
+    // has captured pixels, but smart selection may still be running after its wait expires.
     // Presentation callbacks are synchronous and may cancel or replace the session.
     std::function<void()> capturePresented;
     std::function<void()> beforeCapturePresented = []() {};
@@ -135,8 +136,7 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
     ScreenshotCaptureState& m_state;
     quint64 m_preparedPresentationSessionId = 0;
     quint64 m_capturedPresentationSessionId = 0;
-    quint64 m_initialSmartSelectionPendingSessionId = 0;
-    quint64 m_initialSmartSelectionResolvedSessionId = 0;
+    QTimer m_initialSelectionWait;
     quint64 m_visiblePresentationSessionId = 0;
     std::optional<quint64> m_deferredExportGeneration;
     bool m_recaptureInProgress = false;
