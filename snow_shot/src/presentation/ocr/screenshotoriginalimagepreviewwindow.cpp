@@ -302,7 +302,7 @@ void ScreenshotOriginalImagePreviewWindow::clear() {
     endDrag();
     hideScaleReadout();
     m_wheelSteps.reset();
-    hide();
+    snow_shot::platform::hideWindowForSurfaceRelease(*this);
     m_state = {};
     m_placement = {};
     *m_frame = {};

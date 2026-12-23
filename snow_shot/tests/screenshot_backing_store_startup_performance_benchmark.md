@@ -8,12 +8,16 @@ the cost recurs even when the overlay keeps its native window.
 On Windows, a pooled overlay discards its layered frame while hidden and resizes its Qt
 backing store to zero. The next capture can prepare the same window at its existing geometry.
 If the layer cannot be reset safely, Qt destroys the native surface and prewarming recreates it.
-On Cocoa, resizing alone defers allocation changes until painting. The benchmark below covers
-the Cocoa path, which clears the compositor frame before hiding and destroys the native surface.
+On Cocoa, resizing alone defers allocation changes until painting. The benchmark below
+covers displayed overlays, which clear the compositor frame before hiding and destroy
+the native surface. The [window reclamation benchmark](macos_window_reclamation_benchmark.md)
+also covers cancellation before display, where the window can be reused.
 
 After capture dispatch and native/Qt layout validation, the visible-capture workflow now asks
 each active overlay to prepare its hidden backing store. A low-priority event allocates the
-store and writes one byte per 4 KiB, covering at most 1 MiB of pixel storage per dispatch.
+store and touches each page, covering at most 1 MiB of pixel storage per dispatch.
+macOS uses the system page size, including 16 KiB pages on Apple Silicon. The other
+platforms retain the 4 KiB stride. Each slice also touches its final byte.
 Subsequent slices reacquire the paint device inside a matched `beginPaint`/`endPaint` pair.
 There is no screenshot render, window show, backing-store flush, or extra image buffer during
 preparation. Capture results outrank preparation events and cancel unfinished work. Geometry,
@@ -63,10 +67,11 @@ ScreenCaptureKit FFI and image lease wrapper (72 captures).
 
 ## Results: 2026-10-11
 
-Measured on macOS 27.0.1 arm64, Qt 6.12.0, DPR 2, using the installed Cocoa plugin and the
-Release performance preset. These are final-run medians for the reused overlay after native
-surface destruction, with 12 samples per mode/cell. The disabled mode turns off preparation
-in the same current-source binary; it does not substitute archived code or a modified plugin.
+Measured on macOS 27.0.1 arm64, Qt 6.12.0, DPR 2, using the installed Cocoa plugin, the
+original 4 KiB stride and the Release performance preset. These are medians for the
+reused overlay after native surface destruction, with 12 samples per mode/cell.
+The disabled mode turns off preparation in the same binary. All modes use the
+same source revision and plugin.
 
 | Case / metric | Disabled | Allocation only | Page preparation |
 | --- | ---: | ---: | ---: |

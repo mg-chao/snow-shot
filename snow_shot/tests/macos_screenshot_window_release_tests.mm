@@ -1,10 +1,12 @@
 #include "snow_shot/platform/screenshotnative.h"
+#include "snow_shot/platform/windowpresentation.h"
 
 #import <AppKit/AppKit.h>
 #import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 
 #include <QApplication>
+#include <QBackingStore>
 #include <QColor>
 #include <QEvent>
 #include <QEventLoop>
@@ -170,13 +172,8 @@ QByteArray ownedUnmappedMemory() {
 }
 
 void requireNoRetainedCompositorFrame() {
-    QByteArray retained;
-    waitFor(
-        [&] {
-            retained = ownedUnmappedMemory();
-            return retained.isEmpty();
-        },
-        "a retired native window must not retain an owned-unmapped compositor frame");
+    waitFor([] { return ownedUnmappedMemory().isEmpty(); },
+            "a retired native window must not retain an owned-unmapped compositor frame");
 }
 
 void requirePaintedPixels(CALayer* layer, const QColor& expected) {
@@ -193,6 +190,113 @@ void requirePaintedPixels(CALayer* layer, const QColor& expected) {
     require(IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, nullptr) == 0,
             "the presented screenshot surface must unlock");
     require(actual == expected, "surface reuse must present the new screenshot's pixels");
+}
+
+void unpublishedRasterRequiresAnUnusedWindow() {
+    using namespace snow_shot::platform;
+    ScreenshotSurface surface;
+    const bool cocoa = QGuiApplication::platformName() == QStringLiteral("cocoa");
+    RasterWindowPresentation history(surface);
+    const auto id = surface.winId();
+    auto* store = surface.backingStore();
+    require(id && store, "the raster fixture must have a native window and backing store");
+    RasterWindowPresentation lateObserver(surface);
+    QEvent idChange(QEvent::WinIdChange);
+    QCoreApplication::sendEvent(&surface, &idChange);
+    if (cocoa)
+        require(!lateObserver.tryReleaseBuffers(),
+                "an unknown window must not qualify even if its store has no size");
+    require(history.tryReleaseBuffers() && surface.internalWinId() == id,
+            "a newly created hidden window must be reusable");
+    store->resize(surface.size());
+    store->beginPaint({});
+    store->endPaint();
+    if (cocoa) {
+        require(!lateObserver.tryReleaseBuffers() && store->size() == surface.size(),
+                "finding an existing allocation cannot prove that it was never flushed");
+        store->setStaticContents(surface.rect());
+        require(!history.tryReleaseBuffers() && store->size() == surface.size(),
+                "Cocoa must decline reuse before changing a store with static contents");
+        store->setStaticContents({});
+    }
+    require(history.tryReleaseBuffers() && surface.internalWinId() == id && store->size().isEmpty(),
+            "hidden raster preparation must release its allocation in place");
+
+    surface.show();
+    hideWindowForSurfaceRelease(surface);
+    if (cocoa)
+        require(!history.tryReleaseBuffers(),
+                "an empty store cannot prove a shown surface is reusable");
+    surface.releaseNativeSurface();
+    require(surface.winId(), "the fixture must recreate its window");
+    require(history.tryReleaseBuffers(), "a recreated window must start with its own history");
+    // A filter installed later can consume the widget events. The QWindow
+    // still becomes visible and must lose its eligibility independently.
+    class ConsumeVisibility final : public QObject {
+        bool eventFilter(QObject*, QEvent* event) override {
+            return event->type() == QEvent::Show || event->type() == QEvent::Hide;
+        }
+    } consumeVisibility;
+    surface.installEventFilter(&consumeVisibility);
+    surface.windowHandle()->show();
+    require(surface.windowHandle()->isVisible(), "the native window must have been shown");
+    hideWindowForSurfaceRelease(surface);
+    QCoreApplication::sendEvent(&surface, &idChange);
+    if (cocoa)
+        require(!history.tryReleaseBuffers(),
+                "another ID change on the same window cannot undo a native show");
+    surface.releaseNativeSurface();
+}
+
+void toolWindowsDetachBeforeRelease() {
+    using namespace snow_shot::platform;
+    ScreenshotSurface surface;
+    hideWindowForSurfaceRelease(surface);
+    require(!surface.internalWinId(), "retiring a hidden tool must not create a surface");
+    const bool cocoa = QGuiApplication::platformName() == QStringLiteral("cocoa");
+    if (cocoa)
+        requireNoRetainedCompositorFrame();
+    for (bool enabled : {true, false}) {
+        @autoreleasepool {
+            surface.setUpdatesEnabled(true);
+            const int previous = surface.paints;
+            surface.show();
+            surface.repaint();
+            waitFor([&] { return surface.paints > previous; }, "a restored tool must paint");
+            const auto id = surface.internalWinId();
+            NSView* view = cocoa ? reinterpret_cast<NSView*>(id) : nil;
+            // Cover both a fully committed frame and an immediate close after
+            // the first paint, before the presentation layer has caught up.
+            if (cocoa && enabled)
+                waitFor(
+                    [&] {
+                        CALayer* layer = presentedSurfaceLayer(view.layer);
+                        return surface.windowHandle()->isExposed() && layer &&
+                               layer.presentationLayer.contents == layer.contents;
+                    },
+                    "a tool must publish pixels before retirement");
+            surface.setUpdatesEnabled(enabled);
+            const int paints = surface.paints;
+            surface.update();
+            hideWindowForSurfaceRelease(surface);
+            hideWindowForSurfaceRelease(surface);
+            QCoreApplication::sendPostedEvents(&surface, QEvent::UpdateRequest);
+            require(
+                surface.internalWinId() == id && surface.isHidden() &&
+                    surface.updatesEnabled() == enabled && surface.paints == paints,
+                "early hide must preserve the tool's surface and update policy without repaint");
+            if (cocoa) {
+                require(presentationIsEmpty(view.layer), "the hidden tool must detach its pixels");
+                require(
+                    !tryReleaseHiddenWindowBuffers(surface, WindowFrameSource::QtBackingStore) &&
+                        !tryReleaseHiddenWindowBuffers(surface, WindowFrameSource::Native),
+                    "published Cocoa frames still need complete native retirement");
+            }
+            surface.releaseNativeSurface();
+        }
+        if (cocoa)
+            requireNoRetainedCompositorFrame();
+    }
 }
 
 void retainedNativeWindowsDoNotRetainPresentation() {
@@ -270,7 +374,15 @@ void retainedNativeWindowsDoNotRetainPresentation() {
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(false);
-    retirementDoesNotMaterializeSurfaces();
+    // Each fixture owns its AppKit objects. Drain them before the next show
+    // so vmmap cannot attribute a previous window's frame to a later fixture.
+    @autoreleasepool {
+        retirementDoesNotMaterializeSurfaces();
+    }
+    @autoreleasepool {
+        unpublishedRasterRequiresAnUnusedWindow();
+    }
+    toolWindowsDetachBeforeRelease();
     if (QGuiApplication::platformName() == QStringLiteral("cocoa"))
         retainedNativeWindowsDoNotRetainPresentation();
     std::cout << "macOS screenshot window release tests passed\n";

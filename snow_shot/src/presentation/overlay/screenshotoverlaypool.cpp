@@ -19,7 +19,24 @@ ScreenshotOverlayPool::ScreenshotOverlayPool(
       m_callbacks(std::move(callbacks)) {}
 
 void ScreenshotOverlayPool::prewarmDisplayPool(ScreenshotDisplaySession& displaySession,
-                                               int displayCount) {
+                                               int displayCount) const {
+    // Recreating a Cocoa window can cost as much as closing it. Let input run
+    // first when replenishing a retained slot. New slots are always ready now.
+#ifdef Q_OS_MACOS
+    constexpr auto restore = Restore::LowPriority;
+#else
+    constexpr auto restore = Restore::Immediate;
+#endif
+    prepareDisplayPool(displaySession, displayCount, restore);
+}
+
+void ScreenshotOverlayPool::prepareDisplayPoolForCapture(ScreenshotDisplaySession& displaySession,
+                                                         int displayCount) const {
+    prepareDisplayPool(displaySession, displayCount, Restore::Immediate);
+}
+
+void ScreenshotOverlayPool::prepareDisplayPool(ScreenshotDisplaySession& displaySession,
+                                               int displayCount, Restore restore) const {
     if (displayCount <= 0) {
         return;
     }
@@ -33,12 +50,15 @@ void ScreenshotOverlayPool::prewarmDisplayPool(ScreenshotDisplaySession& display
         displaySession.appendDisplay();
     }
 
-    // Retained overlays may have released their native surfaces at the end of
-    // the previous capture. Prewarming must restore both retained and new slots.
-    for (qsizetype index = 0; index < targetDisplayCount; ++index) {
-        static_cast<void>(displaySession.ensureOverlayAt(
-            index, [this](ScreenshotOverlayWindow* overlay) { return ensureOverlay(overlay); }));
-    }
+    const auto prepare = [this, restore](ScreenshotOverlayWindow* overlay) {
+        if (overlay && restore == Restore::LowPriority) {
+            overlay->prewarmNativeSurface();
+            return overlay;
+        }
+        return ensureOverlay(overlay);
+    };
+    for (qsizetype index = 0; index < targetDisplayCount; ++index)
+        static_cast<void>(displaySession.ensureOverlayAt(index, prepare));
 }
 
 void ScreenshotOverlayPool::clearDisplays(ScreenshotDisplaySession& displaySession) const {

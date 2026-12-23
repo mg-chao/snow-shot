@@ -746,6 +746,10 @@ Memory pressure notifications shorten the idle wait after the initial startup
 grace. Logs report macOS physical footprint (including compressed memory) and
 allocator-reported released bytes separately.
 
+Windows and macOS also release raster buffers when a capture ends or a reusable
+window closes. The [native window reclamation benchmark](snow_shot/tests/macos_window_reclamation_benchmark.md)
+compares Cocoa teardown and reuse separately from idle heap trimming.
+
 Focused checks:
 
 ```sh
