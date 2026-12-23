@@ -75,6 +75,10 @@ class MemoryOptimizationController final : public QObject {
     bool m_stopped = false;
 };
 
+#ifdef Q_OS_WIN
+void applyHighestProcessMemoryPriority();
+#endif
+
 // Copies of native options retain the pressure-notification backend.
 [[nodiscard]] MemoryOptimizationController::Options nativeMemoryOptimizationOptions();
 [[nodiscard]] bool currentProcessOwnsForegroundWindow();

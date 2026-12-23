@@ -64,6 +64,16 @@ class WindowsMemoryBackend final {
     std::optional<std::chrono::steady_clock::time_point> m_lastError;
 };
 } // namespace
+
+void applyHighestProcessMemoryPriority() {
+    // NORMAL is the highest priority supported by Win32, even for background launches.
+    MEMORY_PRIORITY_INFORMATION priority{MEMORY_PRIORITY_NORMAL};
+    if (!SetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, &priority,
+                               sizeof(priority))) {
+        const auto error = GetLastError();
+        qWarning() << "Failed to set process memory priority:" << error;
+    }
+}
 #endif
 
 MemoryOptimizationController::Options nativeMemoryOptimizationOptions() {
