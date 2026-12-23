@@ -1094,6 +1094,17 @@ void emptyStateRemainsVisibleAfterFilteringEmptyHistory() {
                 badge->text() == QStringLiteral("Image editing"),
             "the Image editing filter displays the matching history entry and source label");
 
+    nonMatchingRecord.id = QStringLiteral("repeat-record");
+    nonMatchingRecord.source = storage::CaptureHistorySource::RepeatLastCapture;
+    dataSource.setRecords({nonMatchingRecord});
+    page.refresh();
+    sourceFilter->setCurrentValues({QStringLiteral("repeat-last-capture")});
+    flushEvents();
+    badge = page.findChild<QLabel*>(QStringLiteral("screenshotHistorySourceBadge"));
+    require(!title->isVisible() && badge && badge->isVisible() &&
+                badge->text() == QStringLiteral("Last screenshot selection"),
+            "the repeat filter must find captures by their own source");
+
     dataSource.setRecords({});
     page.refresh();
     flushEvents();

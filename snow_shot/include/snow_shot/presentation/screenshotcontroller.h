@@ -12,10 +12,14 @@ Q_MOC_INCLUDE("snow_shot/presentation/screenshotpinnedimagesnapshot.h")
 Q_MOC_INCLUDE("snow_shot/presentation/imagesplitwindow.h")
 
 #include <memory>
+#include <optional>
 #include <functional>
 
 namespace snow_shot::platform {
 struct SelectedFileTarget;
+}
+namespace snow_shot::storage {
+struct CaptureHistoryRecord;
 }
 namespace snow_shot::presentation {
 struct GlobalMouseDragKeys;
@@ -36,6 +40,7 @@ struct ScreenshotPinnedImageSnapshot;
 struct ScreenshotClipboardContent;
 struct ScreenshotClipboardContentSnapshot;
 struct ScreenshotHistoryEntry;
+struct ScreenshotSelectionParams;
 struct ScreenshotPinnedSelectionRequest;
 
 class ScreenshotController : public QObject {
@@ -140,6 +145,9 @@ class ScreenshotController : public QObject {
                                       std::function<void(bool)> completion);
     [[nodiscard]] bool mcpPresentDocument(ScreenshotHistoryEntry entry,
                                           std::function<void(bool)> completion);
+    [[nodiscard]] std::optional<ScreenshotSelectionParams> selectionForRepeatCapture(
+        const std::optional<snow_shot::storage::CaptureHistoryRecord>& pendingDirectCapture) const;
+    void pinDirectCapture(const ScreenshotClipboardContent& content, const QRect& logicalBounds);
 
   public slots:
     void prewarmResources();
@@ -160,7 +168,6 @@ class ScreenshotController : public QObject {
     void startOrStopScreenRecordingAndCopy();
     void openScreenRecordingFolder();
     void editHistoryRecord(const QString& recordId);
-    void pinDirectCapture(const QImage& image, const QRect& logicalBounds);
     void pinHistoryRecord(const QString& recordId);
     void pinClipboardContentToScreen();
     void pinSelectedFilesToScreen();

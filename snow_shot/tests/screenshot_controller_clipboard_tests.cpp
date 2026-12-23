@@ -25,8 +25,11 @@
 #include "snow_shot/presentation/mainwindow.h"
 #include "snow_shot/presentation/pinnedgeometry.h"
 #include "snow_shot/presentation/pinnedwindowgroupmanager.h"
+#include "snow_shot/presentation/screenshotclipboardcontent.h"
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
 #include "snow_shot/presentation/screenshotcontroller.h"
+#include "snow_shot/presentation/screenshotdisplaysession.h"
+#include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshothistoryservice.h"
 #include "snow_shot/presentation/screenshotocrcontroller.h"
 #include "snow_shot/presentation/screenshotocrrecognitionservice.h"
@@ -3480,7 +3483,9 @@ void directCapturePinsReadyPixels(ScreenshotController& controller) {
     require(fit.valid && fit.initialWindowSize == source.size(),
             "direct capture fixture must fit at its native size");
 
-    controller.pinDirectCapture(source, screen->geometry());
+    ScreenshotClipboardContent content;
+    content.image = source;
+    controller.pinDirectCapture(content, screen->geometry());
     const auto topLevels = QApplication::topLevelWidgets();
     require(std::any_of(topLevels.cbegin(), topLevels.cend(),
                         [](const QWidget* widget) {
@@ -5170,7 +5175,8 @@ void screenshotShutterSoundTiming() {
     selection.selection = QRect(10, 12, 80, 50);
     for (const bool normalSelected : {false, true}) {
         for (const bool onExport : {false, true}) {
-            QStringList targets{QStringLiteral("direct_capture")};
+            QStringList targets{QStringLiteral("current_monitor"),
+                                QStringLiteral("focused_window")};
             if (normalSelected)
                 targets.append(QStringLiteral("normal_screenshot"));
             require(settings.setShutterSoundTargets(targets) &&
@@ -7030,7 +7036,7 @@ void directHistoryCursorCanBeToggled() {
         frame.cursor = display.cursor;
         frame.cursor.pixelRect.translate(-frame.physicalBounds.topLeft());
         const auto saved = storageService.captureHistory()
-                               .publish(directCaptureHistoryDraft(request, frame))
+                               .publish(directCaptureHistoryDraft({request, frame}))
                                .get();
         require(saved.storage.success, "save editable direct capture");
         const auto original = storageService.captureHistory().loadResultImage(saved.record);
@@ -7140,6 +7146,313 @@ void directCursorScenarios() {
             "screenshot state exposes only current visibility and availability");
 }
 
+void repeatCaptureOnlyNeedsNeighboringPixelsForVisibleBackgrounds() {
+    using namespace snow_shot::presentation;
+    DirectCaptureRequest request;
+    request.target = DirectCaptureTarget::PreviousSelection;
+    auto& params = request.previousSelection.emplace();
+    params.selection = QRect(20, 30, 80, 50);
+    params.backgroundOpacityPercent = 80;
+    params.backgroundBlurPercent = 70;
+    params.borderType = ScreenshotSelectionBorderType::Border;
+    params.shadowWidth = 10;
+    require(request.canCaptureSelectionOnOneMonitor(),
+            "a plain rectangle covers its background even with stored opacity and shadow settings");
+    params.borderWidth = 3;
+    require(!request.canCaptureSelectionOnOneMonitor(),
+            "a visible background behind a border can sample adjacent displays");
+    params.backgroundOpacityPercent = 0;
+    require(request.canCaptureSelectionOnOneMonitor(),
+            "a border alone does not need neighboring pixels");
+    request.historyMode = snow_shot::storage::CaptureHistoryMode::Full;
+    require(!request.canCaptureSelectionOnOneMonitor(), "full history always needs the desktop");
+}
+
+void repeatLastCaptureCopiesFreshPixels() {
+    using namespace snow_shot::presentation;
+    using Access = ScreenshotControllerTestAccess;
+    namespace storage = snow_shot::storage;
+    auto& app = storage::ApplicationStorage::instance();
+    const storage::ScreenshotSettings settings;
+    const auto defaultShutterTargets = settings.shutterSoundTargets();
+    auto policy = app.captureHistoryPolicy();
+    policy.mode = storage::CaptureHistoryMode::Disabled;
+    require(app.requestCaptureHistoryPolicyAsync(policy).get().success &&
+                settings.setHiDpiImageScaling(QStringLiteral("disabled")) &&
+                settings.setCopyImageFileToClipboard(false) &&
+                settings.setShutterSoundTargets({QStringLiteral("focused_window")}) &&
+                settings.setCursorScenarios({QStringLiteral("focused_window")}) &&
+                settings.setSelectedExportTaskIds(
+                    ExportTrigger::ScreenshotCopy,
+                    {QStringLiteral("pin_to_screen.repeat_last_capture")}),
+            "prepare independent repeat capture settings");
+
+    const QPoint origin(-13, -11);
+    auto pixels = fixture();
+    // Nonuniform samples expose any shift in the downsampled background blur grid.
+    for (int y = 0; y < pixels.height(); ++y)
+        for (int x = 0; x < pixels.width(); ++x)
+            pixels.setPixelColor(x, y, QColor(x % 17 * 15, y % 13 * 19, (x + y) % 29 * 8));
+    ScreenshotSelectionParams params;
+    params.selection = QRect(30, 22, 60, 40);
+    params.region = QRegion(QRect(30, 22, 20, 40)).united(QRect(70, 22, 20, 40));
+    params.layoutCompaction = {true, 3};
+    params.radius = 4;
+    params.shadowWidth = 3;
+    params.backgroundOpacityPercent = 85;
+    params.backgroundBlurPercent = 80;
+    ScreenshotController editor;
+    Access::prepareSelection(editor, pixels, params, true);
+    Access::commands(editor).copySelectionToClipboard();
+    waitUntil([&] { return !Access::exportActive(editor); }, "copy a manual reference selection");
+    const auto readCopy = [] {
+        ScreenshotTestClipboardMetadata metadata;
+        auto image = readScreenshotClipboardOutput(&metadata).image;
+        return std::pair{std::move(image), std::move(metadata)};
+    };
+    const auto [reference, manual] = readCopy();
+    require(!reference.isNull() && reference.size() != params.selection.size() &&
+                manual.placement && manual.appearance && manual.appearance->borderAppearance &&
+                manual.appearance->borderAppearance->hasShadow &&
+                manual.appearance->checkerboardEnabled,
+            "the manual copy must include placement, compaction, shadow and checkerboard");
+    const auto expectedWindow = manual.placement->windowRect.translated(origin);
+    const auto checkMetadata = [&](const QImage& image,
+                                   const ScreenshotTestClipboardMetadata& metadata) {
+        const auto& [placement, appearance] = metadata;
+        require(placement && placement->windowRect == expectedWindow &&
+                    placement->rasterSize == image.size() && appearance &&
+                    appearance->rasterSize == image.size() && appearance->checkerboardEnabled &&
+                    appearance->borderAppearance == manual.appearance->borderAppearance,
+                "repeat clipboard data must preserve native placement and the compacted outline");
+    };
+
+    int sounds = 0;
+    DirectCaptureController controller;
+    DirectCaptureControllerTestAccess::setShutterSoundPlayer(controller, [&] { ++sounds; });
+    QList<ScreenshotClipboardContent> pins;
+    QStringList errors;
+    QObject::connect(
+        &controller, &DirectCaptureController::pinRequested, &controller,
+        [&](const ScreenshotClipboardContent& content, const QRect&) { pins.append(content); });
+    QObject::connect(&controller, &DirectCaptureController::operationFailed, &controller,
+                     [&](const QString& error, bool) { errors.append(error); });
+    const auto repeat = [&](std::optional<ScreenshotSelectionParams> selection) {
+        const auto pinCount = pins.size();
+        controller.repeatLastCapture(std::move(selection));
+        waitUntil([&] { return !controller.blocksApplicationUpdate(); }, "repeat capture finishes");
+        require(errors.isEmpty() && pins.size() == pinCount + 1,
+                "each repeat must complete without errors and request exactly one pin");
+        return readCopy();
+    };
+    DirectCaptureControllerTestAccess::setFrameAcquirer(
+        controller, [pixels, origin](const DirectCaptureRequest& request) {
+            require(!QThread::isMainThread() && !request.shutterSoundNotification &&
+                        !request.cursorVisible &&
+                        request.screenshotType() == storage::ScreenshotType::RepeatLastCapture,
+                    "the worker must use repeat settings even for the focused-window fallback");
+            DirectCaptureFrame frame;
+            if (request.capturesFocusedWindow()) {
+                frame.image = QImage(16, 12, QImage::Format_RGB32);
+                frame.image.fill(Qt::red);
+                frame.physicalBounds = frame.image.rect();
+            } else {
+                frame.displays.append({pixels, QRect(origin, pixels.size()),
+                                       QStringLiteral("fixture"), QStringLiteral("fixture")});
+            }
+            return frame;
+        });
+    const auto [fallback, windowMetadata] = repeat(std::nullopt);
+    require(fallback.pixelColor(0, 0) == QColor(Qt::red) && !windowMetadata.placement &&
+                !windowMetadata.appearance && pins.front().image.size() == QSize(16, 12) &&
+                !pins.front().placement && !pins.front().appearance,
+            "the window fallback must copy and run the repeat-only pin task");
+
+    params.translate(origin);
+    for (const auto mode :
+         {storage::CaptureHistoryMode::ResultsOnly, storage::CaptureHistoryMode::Full}) {
+        policy.mode = mode;
+        require(app.requestCaptureHistoryPolicyAsync(policy).get().success,
+                "enable repeat capture history");
+        const auto [copied, metadata] = repeat(params);
+        require(samePixels(copied, reference) && samePixels(pins.last().image, reference),
+                "blurred repeat crops and pins must match the editor at negative origins");
+        checkMetadata(copied, metadata);
+        const auto records = app.captureHistory().records();
+        require(!records.isEmpty() &&
+                    records.front().source == storage::CaptureHistorySource::RepeatLastCapture &&
+                    records.front().desktopGeometry &&
+                    records.front().displays.size() ==
+                        (mode == storage::CaptureHistoryMode::Full ? 1 : 0),
+                "repeat history must respect retention and keep its own source");
+        auto saved = Access::history(editor).latestSelectionParams({pixels.rect(), origin, false});
+        require(saved.has_value(), "the next repeat must find the stored source selection");
+        saved->translate(origin);
+        require(*saved == params, "history must retain the original geometry and effects");
+    }
+
+    policy.mode = storage::CaptureHistoryMode::Disabled;
+    require(app.requestCaptureHistoryPolicyAsync(policy).get().success &&
+                settings.setHiDpiImageScaling(QStringLiteral("200")),
+            "scale clipboard output independently of the follow-up pin");
+    const auto [scaled, scaledMetadata] = repeat(params);
+    checkMetadata(scaled, scaledMetadata);
+    require(scaled.size() == screenshotHiDpiImageSize(reference.size(), 0.5),
+            "clipboard scaling must change only the exported raster size");
+    const auto openLastPin = [&] {
+        editor.pinDirectCapture(pins.last(), {});
+        waitUntil([] { return visiblePins().size() == 1; }, "repeat follow-up pin must open");
+        const auto snapshot = visiblePins().first()->persistenceSnapshot();
+        closePins();
+        return snapshot;
+    };
+    const auto pin = openLastPin();
+    require(samePixels(pin.image, reference) && pin.nativeGeometry == expectedWindow &&
+                pin.initialWindowSize == expectedWindow.size() &&
+                pin.borderAppearance == manual.appearance->borderAppearance &&
+                pin.checkerboardEnabled == true &&
+                pin.creationSource == storage::PinnedWindowCreationSource::Screenshot,
+            "repeat pins must keep the original raster, placement and composited effects");
+
+    ScreenshotSelectionParams bordered;
+    bordered.selection = params.selection;
+    bordered.borderType = ScreenshotSelectionBorderType::Border;
+    bordered.borderWidth = 3;
+    const auto [borderedImage, borderedMetadata] = repeat(bordered);
+    const auto borderedPin = openLastPin();
+    require(borderedMetadata.appearance &&
+                borderedMetadata.appearance->rasterSize == borderedImage.size() &&
+                borderedPin.borderAppearance && borderedPin.borderAppearance->hasBorder &&
+                borderedPin.borderAppearance == borderedMetadata.appearance->borderAppearance &&
+                !borderedPin.showBorder && borderedPin.checkerboardEnabled == false,
+            "an already bordered rectangle must suppress the default pin border");
+
+    require(sounds == 0, "selecting only focused window keeps repeat and its fallback silent");
+    require(settings.setShutterSoundTargets(defaultShutterTargets) &&
+                settings.setHiDpiImageScaling(QStringLiteral("disabled")) &&
+                settings.setCursorScenarios({QStringLiteral("repeat_last_capture")}),
+            "restore default shutter sounds and enable the repeat cursor independently");
+    DirectCaptureControllerTestAccess::setFrameAcquirer(
+        controller, [](const DirectCaptureRequest& request) {
+            require(request.cursorVisible && request.targetCursor() == CursorHandling::Retain,
+                    "the renderer needs clean displays and native cursor patches");
+            DirectCaptureFrame frame;
+            for (const int x : {-20, 0}) {
+                DirectCaptureDisplay display;
+                display.logicalBounds = QRect(x, 0, 20, 20);
+                display.backingScale = x == 0 ? 2.0 : 1.0;
+                display.image = QImage(display.logicalBounds.size() * display.backingScale,
+                                       QImage::Format_RGB32);
+                display.physicalBounds = QRect(QPoint(x, 0), display.image.size());
+                display.image.fill(x == 0 ? Qt::blue : Qt::red);
+                if (x == 0) {
+                    display.cursor = {QImage(4, 4, QImage::Format_RGB32), QRect(4, 4, 4, 4)};
+                    display.cursor.image.fill(Qt::yellow);
+                }
+                frame.displays.append(display);
+            }
+            return frame;
+        });
+    ScreenshotSelectionParams spanning;
+    spanning.selection = QRect(-10, 0, 20, 10);
+    const auto [mixed, mixedMetadata] = repeat(spanning);
+    require(sounds == 1, "repeating the previous selection plays one shutter sound by default");
+    require(mixedMetadata.appearance && mixedMetadata.appearance->rasterSize == mixed.size(),
+            "the appearance must describe the mixed-DPI output raster");
+    require(mixed.size() == QSize(40, 20) && mixed.pixelColor(2, 4) == QColor(Qt::red) &&
+                mixed.pixelColor(25, 5) == QColor(Qt::yellow) &&
+                mixed.pixelColor(35, 5) == QColor(Qt::blue) && samePixels(mixed, pins.last().image),
+            "repeat must capture fresh pixels across display scales and apply the cursor once");
+}
+
+void repeatDuringDirectHistoryPublication() {
+    using namespace snow_shot::presentation;
+    namespace storage = snow_shot::storage;
+    auto& app = storage::ApplicationStorage::instance();
+    const storage::ScreenshotSettings settings;
+    require(
+        settings.setHiDpiImageScaling(QStringLiteral("disabled")) &&
+            settings.setCopyImageFileToClipboard(false) &&
+            settings.setSelectedExportTaskIds(ExportTrigger::ScreenshotCopy,
+                                              {QStringLiteral("pin_to_screen.current_monitor")}),
+        "run a follow-up task immediately after the monitor copy");
+
+    const QRect monitor(-80, -20, 160, 100);
+    const QRect window(-60, 10, 30, 40);
+    CapturedDisplayModel screen;
+    screen.active = true;
+    screen.stableId = QStringLiteral("monitor");
+    screen.physicalRect = screen.logicalRect = monitor;
+    ScreenshotDisplaySession displays;
+    displays.appendDisplay(std::move(screen));
+    ScreenshotGeometryMapper geometry;
+    geometry.rebuild(displays);
+    ScreenshotController editor;
+    auto& history = ScreenshotControllerTestAccess::history(editor);
+    DirectCaptureController controller;
+    DirectCaptureControllerTestAccess::setShutterSoundPlayer(controller, [] {});
+    const auto capture = [monitor, window](const DirectCaptureRequest& request) {
+        DirectCaptureFrame frame;
+        QImage pixels(monitor.size(), QImage::Format_RGB32);
+        pixels.fill(request.previousSelection ? Qt::blue : Qt::green);
+        frame.displays.append(
+            {pixels, monitor, QStringLiteral("monitor"), QStringLiteral("Monitor")});
+        frame.physicalBounds = request.capturesFocusedWindow() ? window : monitor;
+        frame.image = pixels.copy(frame.physicalBounds.translated(-monitor.topLeft()));
+        return frame;
+    };
+    DirectCaptureControllerTestAccess::setFrameAcquirer(controller, capture);
+    const auto repeatSelection = [&] {
+        return history.selectionForRepeatCapture(displays, geometry,
+                                                 controller.pendingHistoryRecord());
+    };
+    QString pendingId;
+    QObject::connect(&controller, &DirectCaptureController::pinRequested, &controller,
+                     [&](const ScreenshotClipboardContent&, const QRect&) {
+                         // Pin runs after clipboard success and before the history write starts.
+                         // Dispatch Repeat here so this test never depends on worker speed.
+                         const auto pending = controller.pendingHistoryRecord();
+                         require(pending && pendingId.isEmpty() &&
+                                     app.captureHistory().records().size() == 1,
+                                 "the confirmed monitor copy must still be pending");
+                         pendingId = pending->id;
+                         controller.repeatLastCapture(repeatSelection());
+                     });
+    for (const auto mode :
+         {storage::CaptureHistoryMode::Full, storage::CaptureHistoryMode::ResultsOnly}) {
+        auto policy = app.captureHistoryPolicy();
+        policy.mode = mode;
+        require(app.requestCaptureHistoryPolicyAsync(policy).get().success &&
+                    app.captureHistory().requestClear().get().success,
+                "isolate direct capture history");
+        DirectCaptureRequest older;
+        older.target = DirectCaptureTarget::FocusedWindow;
+        older.historyMode = mode;
+        older.requestedAt = QDateTime::currentDateTimeUtc().addSecs(-60);
+        auto draft = directCaptureHistoryDraft({older, capture(older)});
+        require(app.captureHistory().publish(std::move(draft)).get().storage.success,
+                "seed a smaller, older focused window");
+        const auto before = repeatSelection();
+        require(before && before->selection == window, "repeat must initially target the window");
+        pendingId.clear();
+        controller.captureCurrentMonitor();
+        waitUntil([&] { return !controller.blocksApplicationUpdate(); },
+                  "finish monitor and queued repeat");
+        const auto copied = readScreenshotClipboardOutput().image;
+        require(copied.size() == monitor.size() && copied.pixelColor(0, 0) == QColor(Qt::blue),
+                "Repeat must capture fresh monitor pixels while the monitor write is pending");
+        const auto records = app.captureHistory().records();
+        const auto after = repeatSelection();
+        const auto published = [&](const auto& record) {
+            return record.id == pendingId &&
+                   record.source == storage::CaptureHistorySource::CurrentMonitor;
+        };
+        require(after && after->selection == monitor && !controller.pendingHistoryRecord() &&
+                    records.size() == 3 && std::any_of(records.cbegin(), records.cend(), published),
+                "the saved monitor record must replace the pending copy on publication");
+    }
+}
+
 void scopedDirectCopyTasksFollowTheTarget() {
     using namespace snow_shot::presentation;
     namespace storage = snow_shot::storage;
@@ -7174,13 +7487,15 @@ void scopedDirectCopyTasksFollowTheTarget() {
                 settings.setCursorScenarios({QStringLiteral("focused_window")}) &&
                 settings.setImageFormat(QStringLiteral("png")) &&
                 settings.setCopyImageFileToClipboard(false) &&
-                settings.setShutterSoundTargets({}) &&
+                settings.setShutterSoundTargets({QStringLiteral("focused_window")}) &&
                 settings.setSelectedExportTaskIds(trigger,
                                                   {QStringLiteral("pin_to_screen.focused_window"),
                                                    QStringLiteral("auto_save.current_monitor")}),
             "configure independent direct capture tasks");
 
+    int sounds = 0;
     DirectCaptureController controller;
+    DirectCaptureControllerTestAccess::setShutterSoundPlayer(controller, [&] { ++sounds; });
     DirectCaptureControllerTestAccess::setFrameAcquirer(
         controller, [](const DirectCaptureRequest& request) {
             require(!QThread::isMainThread() && request.apiMode == capture::ScreenshotApiMode::Auto,
@@ -7208,13 +7523,15 @@ void scopedDirectCopyTasksFollowTheTarget() {
         });
     QList<QColor> pins;
     QStringList errors;
-    QObject::connect(
-        &controller, &DirectCaptureController::pinRequested, &controller,
-        [&](const QImage& image, const QRect&) { pins.append(image.pixelColor(0, 0)); });
+    QObject::connect(&controller, &DirectCaptureController::pinRequested, &controller,
+                     [&](const ScreenshotClipboardContent& content, const QRect&) {
+                         pins.append(content.image.pixelColor(0, 0));
+                     });
     QObject::connect(&controller, &DirectCaptureController::operationFailed, &controller,
                      [&](const QString& error, bool) { errors.append(error); });
 
     controller.captureFocusedWindow();
+    require(sounds == 1, "focused window capture plays its selected shutter sound immediately");
     waitUntil([&] { return !controller.blocksApplicationUpdate(); },
               "focused window copy finishes");
     require(errors.isEmpty() && pins == QList<QColor>{Qt::red} &&
@@ -7223,6 +7540,8 @@ void scopedDirectCopyTasksFollowTheTarget() {
 
     const auto path = output.filePath(QStringLiteral("direct-monitor.png"));
     controller.captureCurrentMonitor();
+    require(sounds == 1,
+            "current monitor capture stays silent when only focused window is selected");
     waitUntil([&] { return !controller.blocksApplicationUpdate() && QFileInfo::exists(path); },
               "current monitor copy finishes and auto-saves");
     require(errors.isEmpty() && pins == QList<QColor>{Qt::red} &&
@@ -7233,15 +7552,19 @@ void scopedDirectCopyTasksFollowTheTarget() {
 
     policy.mode = storage::CaptureHistoryMode::Full;
     require(appStorage.requestCaptureHistoryPolicyAsync(policy).get().success &&
+                settings.setShutterSoundTargets({QStringLiteral("current_monitor")}) &&
                 settings.setCursorScenarios({QStringLiteral("current_monitor")}),
-            "enable full history and a visible monitor cursor");
+            "enable full history, a visible monitor cursor and monitor shutter sound");
     const QColor blended(127, 0, 128);
     for (const bool pin : {false, true}) {
         require(settings.setSelectedExportTaskIds(
                     trigger, pin ? QStringList{QStringLiteral("pin_to_screen.current_monitor")}
                                  : QStringList{}),
                 "configure monitor pinning");
+        const int previousSounds = sounds;
         controller.captureCurrentMonitor();
+        require(sounds == previousSounds + 1,
+                "selecting current monitor enables its shutter sound");
         waitUntil([&] { return !controller.blocksApplicationUpdate(); },
                   "monitor history finishes");
         auto& history = appStorage.captureHistory();
@@ -7524,6 +7847,13 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
                 settings.setShowBorderByDefault(true) && settings.setShowShadowByDefault(false),
             "clipboard controller settings must be isolated and deterministic");
     static_cast<void>(snow_shot::presentation::styles::ThemeManager::instance());
+    if (application.arguments().contains(QStringLiteral("--repeat-last-capture-only"))) {
+        const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
+        repeatCaptureOnlyNeedsNeighboringPixelsForVisibleBackgrounds();
+        repeatLastCaptureCopiesFreshPixels();
+        repeatDuringDirectHistoryPublication();
+        return EXIT_SUCCESS;
+    }
     if (application.arguments().contains(QStringLiteral("--direct-cursor-only"))) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
         directCursorScenarios();

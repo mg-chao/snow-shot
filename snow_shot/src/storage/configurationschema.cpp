@@ -542,14 +542,12 @@ constexpr SchemaString kSchemaStrings21[] = {u"Ctrl+F1"};
 constexpr SchemaString kSchemaStrings22[] = {u"F3"};
 constexpr SchemaString kSchemaStrings23[] = {u"Ctrl+F3"};
 constexpr SchemaString kSchemaStrings24[] = {u"all_windows", u"game_windows"};
-constexpr SchemaString kCursorScenarios[] = {u"normal_screenshot", u"current_monitor",
-                                             u"focused_window"};
-constexpr SchemaAllowedValues kCursorScenariosAllowed = {kCursorScenarios,
-                                                         std::size(kCursorScenarios)};
-constexpr SchemaString kDefaultShutterSoundTargets[] = {u"direct_capture"};
-constexpr SchemaString kShutterSoundTargets[] = {u"direct_capture", u"normal_screenshot"};
-constexpr SchemaAllowedValues kShutterSoundTargetsAllowed = {kShutterSoundTargets,
-                                                             std::size(kShutterSoundTargets)};
+constexpr SchemaString kScreenshotScenarios[] = {u"normal_screenshot", u"current_monitor",
+                                                 u"focused_window", u"repeat_last_capture"};
+constexpr SchemaAllowedValues kScreenshotScenariosAllowed = {kScreenshotScenarios,
+                                                             std::size(kScreenshotScenarios)};
+constexpr SchemaString kDirectCaptureScenarios[] = {u"current_monitor", u"focused_window",
+                                                    u"repeat_last_capture"};
 constexpr SchemaString kMenuDefaults[] = {u"pin_to_screen"};
 constexpr SchemaString kMenuActions[] = {u"pin_to_screen", u"pin_to_screen_and_annotate",
                                          u"stitch_images", u"split_images",
@@ -782,6 +780,7 @@ constexpr SchemaString kSchemaStrings119[] = {u"quick.screenshot",
                                               u"quick.screenshot-quick-save",
                                               u"quick.screenshot-full-screen",
                                               u"quick.screenshot-focused-window",
+                                              u"quick.screenshot-repeat-last-capture",
                                               u"quick.open-capture-history",
                                               u"quick.pin-clipboard-content",
                                               u"quick.pin-selected-files",
@@ -820,6 +819,7 @@ constexpr SchemaString kSchemaStrings120[] = {u"quick.screenshot",
                                               u"quick.screenshot-quick-save",
                                               u"quick.screenshot-full-screen",
                                               u"quick.screenshot-focused-window",
+                                              u"quick.screenshot-repeat-last-capture",
                                               u"quick.open-capture-history",
                                               u"quick.pin-clipboard-content",
                                               u"quick.pin-selected-files",
@@ -1139,6 +1139,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"global_shortcuts/screenshot_full_screen", emptyArrayDefault(),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"global_shortcuts/screenshot_focused_window", emptyArrayDefault(),
+     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
+    {u"global_shortcuts/screenshot_repeat_last_capture", emptyArrayDefault(),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"global_shortcuts/screen_record", emptyArrayDefault(), ConfigurationValueKind::StringList,
      nullptr, nullptr, 2},
@@ -1831,11 +1833,11 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"screenshot/scrolling_auto_scroll_interval_ms", integerDefault(200),
      ConfigurationValueKind::Integer, &kSchemaRange20},
     {u"screenshot/capture_cursor", emptyArrayDefault(), ConfigurationValueKind::StringList, nullptr,
-     &kCursorScenariosAllowed},
+     &kScreenshotScenariosAllowed},
     {u"screenshot/capture_ui_in_scrolling_screenshot", booleanDefault(true),
      ConfigurationValueKind::Boolean},
-    {u"screenshot/shutter_sound_notification", stringsDefault(kDefaultShutterSoundTargets),
-     ConfigurationValueKind::StringList, nullptr, &kShutterSoundTargetsAllowed},
+    {u"screenshot/shutter_sound_notification", stringsDefault(kDirectCaptureScenarios),
+     ConfigurationValueKind::StringList, nullptr, &kScreenshotScenariosAllowed},
     {u"screenshot/play_shutter_sound_on_export", booleanDefault(false),
      ConfigurationValueKind::Boolean},
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
@@ -3017,6 +3019,20 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
         return {value.toBool() ? QJsonArray{QStringLiteral("normal_screenshot")} : QJsonArray{},
                 true, true};
     }
+    if (key == u"screenshot/shutter_sound_notification" && value.isArray()) {
+        QJsonArray targets;
+        for (const auto& item : value.toArray()) {
+            if (item.toString().trimmed().compare(u"direct_capture", Qt::CaseInsensitive) == 0) {
+                for (const auto scenario : kDirectCaptureScenarios)
+                    targets.append(schemaString(scenario));
+            } else {
+                targets.append(item);
+            }
+        }
+        auto normalized = normalizeAllowedStringList(*schemaEntry, targets);
+        normalized.changed = normalized.value != value;
+        return normalized;
+    }
     if (const auto* action = mouse::forKey(key)) {
         const auto binding = mouse::decode(value);
         if (!binding || !mouse::allowed(*action, *binding))
@@ -3431,9 +3447,10 @@ QMap<QString, QJsonValue> ConfigurationSchema::migrateLegacyValues(QMap<QString,
     const auto normalSound =
         values.take(QStringLiteral("screenshot/screenshot_sound_notification"));
     if (!directSound.isArray() && (directSound.isBool() || normalSound.isBool())) {
-        QJsonArray targets;
-        if (directSound.toBool(true))
-            targets.append(QStringLiteral("direct_capture"));
+        QJsonArray targets =
+            directSound.toBool(true)
+                ? QJsonArray::fromStringList(schemaStrings(kDirectCaptureScenarios))
+                : QJsonArray{};
         if (normalSound.toBool())
             targets.append(QStringLiteral("normal_screenshot"));
         values.insert(shutterKey, targets);

@@ -1431,6 +1431,14 @@
     },
     {
       "variant": "outlined",
+      "symbol": "ScreenshotRepeatLastCapture",
+      "name": "screenshot-repeat-last-capture",
+      "source": "../src/presentation/components/icons/resources/screenshot-repeat-last-capture.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
       "symbol": "ScrollingHorizontal",
       "name": "scrolling-horizontal",
       "source": "../src/presentation/components/icons/resources/scrolling-horizontal.svg",

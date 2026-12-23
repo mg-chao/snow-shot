@@ -235,6 +235,8 @@ ScreenshotRegionPolyline(const adqt::icons::IconColors& colors = {});
 ScreenshotRegionRectangle(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef
 ScreenshotRegionReduce(const adqt::icons::IconColors& colors = {});
+[[nodiscard]] adqt::icons::IconRef
+ScreenshotRepeatLastCapture(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef ScrollingHorizontal(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef ScrollingScreenshot(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef ScrollingVertical(const adqt::icons::IconColors& colors = {});

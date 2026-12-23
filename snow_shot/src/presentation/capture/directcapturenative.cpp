@@ -14,10 +14,14 @@ namespace snow_shot::presentation {
 
 DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
     DirectCaptureFrame result;
-    const bool focusedWindow = request.target == DirectCaptureTarget::FocusedWindow;
+    const bool focusedWindow = request.capturesFocusedWindow();
     const bool fullHistory = request.fullHistory();
+    // A selection spanning displays needs one desktop snapshot, even without history.
+    const bool desktop =
+        fullHistory || (request.previousSelection && request.monitorName.isEmpty());
     const auto targetCursor = request.targetCursor();
-    if (focusedWindow ? request.window == 0 : request.monitorName.isEmpty()) {
+    if ((focusedWindow && request.window == 0) ||
+        (request.target == DirectCaptureTarget::CurrentMonitor && request.monitorName.isEmpty())) {
         return result;
     }
     SnowCaptureDesktopSessionConfig config{};
@@ -71,7 +75,7 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
     using Snapshot = std::unique_ptr<SnowCaptureScreenshotResult,
                                      decltype(&snow_capture_screenshot_result_destroy)>;
     Snapshot targetSnapshot(nullptr, snow_capture_screenshot_result_destroy);
-    if (focusedWindow || !fullHistory) {
+    if (focusedWindow || !desktop) {
         // Freeze the focused window before creating the desktop workers for history.
         targetSnapshot.reset(snow_capture_target_screenshot(&targetRequest));
         const bool rejected = admission.rejected.load(std::memory_order_acquire);
@@ -87,7 +91,7 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
                                                             request.cursorSnapshot.get());
     }
     Snapshot desktopSnapshot(nullptr, snow_capture_screenshot_result_destroy);
-    if (fullHistory) {
+    if (desktop) {
         const std::unique_ptr<SnowCaptureDesktopSession,
                               decltype(&snow_capture_desktop_session_destroy)>
             session(snow_capture_desktop_session_create(&config),
@@ -100,7 +104,7 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
             return result;
         }
     }
-    const auto* displaySnapshot = fullHistory ? desktopSnapshot.get() : targetSnapshot.get();
+    const auto* displaySnapshot = desktop ? desktopSnapshot.get() : targetSnapshot.get();
     const size_t count = snow_capture_screenshot_result_display_count(displaySnapshot);
     for (size_t index = 0; index < count; ++index) {
         SnowCaptureFrameInfo info{};
@@ -132,6 +136,7 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
         }
         display.logicalBounds = *logicalBounds;
         display.nativeDisplayId = geometry.display_id;
+        display.backingScale = geometry.backing_scale;
 #endif
         display.stableId = QString::fromUtf8(info.stable_id);
         display.name = QString::fromUtf8(info.name);
@@ -145,7 +150,7 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
         if (fullHistory || targetCursor == CursorHandling::Retain)
             display.cursor = capture::cursorPatch(displaySnapshot, request.cursorSnapshot.get(),
                                                   display.image, index);
-        if (!focusedWindow && currentMonitor) {
+        if (request.target == DirectCaptureTarget::CurrentMonitor && currentMonitor) {
             result.image = display.image;
             result.cursor = display.cursor;
             result.logicalBounds = display.logicalBounds;

@@ -2045,16 +2045,16 @@
             <translation>Применять в сценариях</translation>
         </message>
         <message>
+            <source>Applies to all screenshots copied to the clipboard</source>
+            <translation>Применяется ко всем снимкам экрана, скопированным в буфер обмена</translation>
+        </message>
+        <message>
             <source>Applies to all three skins. Overlay fills each surface and crops the edges. Contain shows the whole image</source>
             <translation>Применяется ко всем трём оформлениям. «Заполнить» заполняет каждую поверхность и обрезает края, «Вписать» показывает изображение целиком.</translation>
         </message>
         <message>
             <source>Applies to pins created from the screenshot window</source>
             <translation>Применяется к закреплённым изображениям, созданным из окна скриншота</translation>
-        </message>
-        <message>
-            <source>Applies to standard, scrolling, monitor, and focused-window captures</source>
-            <translation>Применяется к обычным снимкам, снимкам с прокруткой, снимкам монитора и активного окна</translation>
         </message>
         <message>
             <source>Applies when Copy current view copies an image</source>
@@ -2131,6 +2131,10 @@
         <message>
             <source>Auto-save (Focused window)</source>
             <translation>Автосохранение (активное окно)</translation>
+        </message>
+        <message>
+            <source>Auto-save (Last screenshot selection)</source>
+            <translation>Автосохранение (область последнего скриншота)</translation>
         </message>
         <message>
             <source>Auto-save (Normal)</source>
@@ -2323,6 +2327,10 @@
         <message>
             <source>Capture and copy the currently focused window</source>
             <translation>Захватить и скопировать текущее активное окно</translation>
+        </message>
+        <message>
+            <source>Capture and copy the selection from the last screenshot, or the focused window if the selection is unavailable</source>
+            <translation>Захватить и скопировать область последнего скриншота или активное окно, если эта область недоступна</translation>
         </message>
         <message>
             <source>Capture backend</source>
@@ -3333,10 +3341,6 @@
             <translation>Активное окно</translation>
         </message>
         <message>
-            <source>Focused window and current display</source>
-            <translation>Активное окно и текущий дисплей</translation>
-        </message>
-        <message>
             <source>Follow guide visibility</source>
             <translation>Показывать вместе с направляющими</translation>
         </message>
@@ -3747,6 +3751,10 @@
         <message>
             <source>Language, startup and updates</source>
             <translation>Язык, запуск и обновления</translation>
+        </message>
+        <message>
+            <source>Last screenshot selection</source>
+            <translation>Область последнего скриншота</translation>
         </message>
         <message>
             <source>Last used tool</source>
@@ -4257,6 +4265,10 @@
             <translation>Закрепить на экране (активное окно)</translation>
         </message>
         <message>
+            <source>Pin to screen (Last screenshot selection)</source>
+            <translation>Закрепить на экране (область последнего скриншота)</translation>
+        </message>
+        <message>
             <source>Pin to screen (Normal)</source>
             <translation>Закрепить на экране (обычный скриншот)</translation>
         </message>
@@ -4625,16 +4637,16 @@
             <translation>Восстановить последнее закрытое окно</translation>
         </message>
         <message>
+            <source>Restore last selection</source>
+            <translation>Восстановить последнее выделение</translation>
+        </message>
+        <message>
             <source>Restore next selection</source>
             <translation>Восстановить следующее выделение</translation>
         </message>
         <message>
             <source>Restore original screen colors</source>
             <translation>Восстановить исходные цвета экрана</translation>
-        </message>
-        <message>
-            <source>Restore previous selection</source>
-            <translation>Восстановить предыдущее выделение</translation>
         </message>
         <message>
             <source>Restore settings</source>
@@ -5839,6 +5851,10 @@
         <message>
             <source>Upload to cloud (Focused window)</source>
             <translation>Загрузить в облако (активное окно)</translation>
+        </message>
+        <message>
+            <source>Upload to cloud (Last screenshot selection)</source>
+            <translation>Загрузить в облако (область последнего скриншота)</translation>
         </message>
         <message>
             <source>Upload to cloud (Normal)</source>

@@ -2045,16 +2045,16 @@
             <translation>Applies to</translation>
         </message>
         <message>
+            <source>Applies to all screenshots copied to the clipboard</source>
+            <translation>Applies to all screenshots copied to the clipboard</translation>
+        </message>
+        <message>
             <source>Applies to all three skins. Overlay fills each surface and crops the edges. Contain shows the whole image</source>
             <translation>Applies to all three skins. Overlay fills each surface and crops the edges. Contain shows the whole image</translation>
         </message>
         <message>
             <source>Applies to pins created from the screenshot window</source>
             <translation>Applies to pins created from the screenshot window</translation>
-        </message>
-        <message>
-            <source>Applies to standard, scrolling, monitor, and focused-window captures</source>
-            <translation>Applies to standard, scrolling, monitor, and focused-window captures</translation>
         </message>
         <message>
             <source>Applies when Copy current view copies an image</source>
@@ -2131,6 +2131,10 @@
         <message>
             <source>Auto-save (Focused window)</source>
             <translation>Auto-save (Focused window)</translation>
+        </message>
+        <message>
+            <source>Auto-save (Last screenshot selection)</source>
+            <translation>Auto-save (Last screenshot selection)</translation>
         </message>
         <message>
             <source>Auto-save (Normal)</source>
@@ -2323,6 +2327,10 @@
         <message>
             <source>Capture and copy the currently focused window</source>
             <translation>Capture and copy the currently focused window</translation>
+        </message>
+        <message>
+            <source>Capture and copy the selection from the last screenshot, or the focused window if the selection is unavailable</source>
+            <translation>Capture and copy the selection from the last screenshot, or the focused window if the selection is unavailable</translation>
         </message>
         <message>
             <source>Capture backend</source>
@@ -3333,10 +3341,6 @@
             <translation>Focused window</translation>
         </message>
         <message>
-            <source>Focused window and current display</source>
-            <translation>Focused window and current display</translation>
-        </message>
-        <message>
             <source>Follow guide visibility</source>
             <translation>Follow guide visibility</translation>
         </message>
@@ -3747,6 +3751,10 @@
         <message>
             <source>Language, startup and updates</source>
             <translation>Language, startup and updates</translation>
+        </message>
+        <message>
+            <source>Last screenshot selection</source>
+            <translation>Last screenshot selection</translation>
         </message>
         <message>
             <source>Last used tool</source>
@@ -4257,6 +4265,10 @@
             <translation>Pin to screen (Focused window)</translation>
         </message>
         <message>
+            <source>Pin to screen (Last screenshot selection)</source>
+            <translation>Pin to screen (Last screenshot selection)</translation>
+        </message>
+        <message>
             <source>Pin to screen (Normal)</source>
             <translation>Pin to screen (Normal)</translation>
         </message>
@@ -4625,16 +4637,16 @@
             <translation>Restore last closed window</translation>
         </message>
         <message>
+            <source>Restore last selection</source>
+            <translation>Restore last selection</translation>
+        </message>
+        <message>
             <source>Restore next selection</source>
             <translation>Restore next selection</translation>
         </message>
         <message>
             <source>Restore original screen colors</source>
             <translation>Restore original screen colors</translation>
-        </message>
-        <message>
-            <source>Restore previous selection</source>
-            <translation>Restore previous selection</translation>
         </message>
         <message>
             <source>Restore settings</source>
@@ -5839,6 +5851,10 @@
         <message>
             <source>Upload to cloud (Focused window)</source>
             <translation>Upload to cloud (Focused window)</translation>
+        </message>
+        <message>
+            <source>Upload to cloud (Last screenshot selection)</source>
+            <translation>Upload to cloud (Last screenshot selection)</translation>
         </message>
         <message>
             <source>Upload to cloud (Normal)</source>

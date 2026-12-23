@@ -34,6 +34,7 @@ void shortcutFamiliesAreComplete() {
         {GlobalShortcutAction::ScreenshotPinWindowToScreen, FeatureFamily::PinToScreen},
         {GlobalShortcutAction::ScreenshotFullScreen, FeatureFamily::Screenshot},
         {GlobalShortcutAction::ScreenshotFocusedWindow, FeatureFamily::Screenshot},
+        {GlobalShortcutAction::ScreenshotRepeatLastCapture, FeatureFamily::Screenshot},
         {GlobalShortcutAction::ScreenRecord, FeatureFamily::ScreenRecording},
         {GlobalShortcutAction::ScreenRecordCopy, FeatureFamily::ScreenRecording},
         {GlobalShortcutAction::OpenScreenRecordingFolder, std::nullopt},

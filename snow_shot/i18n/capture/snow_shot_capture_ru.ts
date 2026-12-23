@@ -461,6 +461,10 @@
             <translation>Высота (в точках)</translation>
         </message>
         <message>
+            <source>Last selection</source>
+            <translation>Последнее выделение</translation>
+        </message>
+        <message>
             <source>Lock aspect ratio</source>
             <translation>Зафиксировать пропорции</translation>
         </message>
@@ -475,10 +479,6 @@
         <message>
             <source>Preset name</source>
             <translation>Имя пресета</translation>
-        </message>
-        <message>
-            <source>Previous selection</source>
-            <translation>Предыдущее выделение</translation>
         </message>
         <message>
             <source>Quick set</source>
@@ -603,6 +603,10 @@
             <translation>Высота</translation>
         </message>
         <message>
+            <source>Last selection</source>
+            <translation>Последнее выделение</translation>
+        </message>
+        <message>
             <source>Lock selection aspect ratio</source>
             <translation>Зафиксировать пропорции выделения</translation>
         </message>
@@ -613,10 +617,6 @@
         <message>
             <source>Pixels</source>
             <translation>Пиксели</translation>
-        </message>
-        <message>
-            <source>Previous selection</source>
-            <translation>Предыдущее выделение</translation>
         </message>
         <message>
             <source>Selection aspect ratio</source>

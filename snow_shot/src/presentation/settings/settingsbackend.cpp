@@ -2895,8 +2895,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
              "global_shortcuts/screenshot_save", "global_shortcuts/screenshot_quick_save",
              "global_shortcuts/screenshot_pin_window_to_screen",
              "global_shortcuts/screenshot_full_screen",
-             "global_shortcuts/screenshot_focused_window", "global_shortcuts/open_capture_history",
-             "screenshot/delay_seconds"});
+             "global_shortcuts/screenshot_focused_window",
+             "global_shortcuts/screenshot_repeat_last_capture",
+             "global_shortcuts/open_capture_history", "screenshot/delay_seconds"});
     case SettingsSectionReset::GlobalMouse: {
         QMap<QString, QJsonValue> values;
         for (const auto& setting : globalMouseActionSettings) {

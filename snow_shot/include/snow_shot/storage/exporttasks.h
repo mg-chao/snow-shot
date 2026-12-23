@@ -30,7 +30,14 @@ enum class ExportTask {
 Q_DECLARE_FLAGS(ExportTasks, ExportTask)
 Q_DECLARE_OPERATORS_FOR_FLAGS(ExportTasks)
 
-enum class ScreenshotType { All, Normal, Scrolling, FocusedWindow, CurrentMonitor };
+enum class ScreenshotType {
+    All,
+    Normal,
+    Scrolling,
+    FocusedWindow,
+    CurrentMonitor,
+    RepeatLastCapture
+};
 
 struct ExportTaskOption {
     ExportTask task;

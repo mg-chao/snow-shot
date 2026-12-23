@@ -857,6 +857,16 @@ bool ShortcutSettings::setScreenshotFocusedWindow(
     return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_focused_window"), bindings);
 }
 
+shortcuts::ShortcutBindingList ShortcutSettings::screenshotRepeatLastCapture() const {
+    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_repeat_last_capture"));
+}
+
+bool ShortcutSettings::setScreenshotRepeatLastCapture(
+    const shortcuts::ShortcutBindingList& bindings) const {
+    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_repeat_last_capture"),
+                            bindings);
+}
+
 shortcuts::ShortcutBindingList ShortcutSettings::screenRecord() const {
     return shortcutValue(QStringLiteral("global_shortcuts/screen_record"));
 }
@@ -1211,8 +1221,8 @@ bool ScreenshotSettings::setCursorScenarios(const QStringList& scenarios) const 
                             QJsonArray::fromStringList(scenarios));
 }
 
-bool ScreenshotSettings::showCursor(ScreenshotType type) const {
-    const auto scenarios = cache().value(QStringLiteral("screenshot/capture_cursor")).toArray();
+namespace {
+bool containsScreenshotScenario(const QJsonArray& scenarios, ScreenshotType type) {
     switch (type) {
     case ScreenshotType::Normal:
         return scenarios.contains(QStringLiteral("normal_screenshot"));
@@ -1220,11 +1230,24 @@ bool ScreenshotSettings::showCursor(ScreenshotType type) const {
         return scenarios.contains(QStringLiteral("current_monitor"));
     case ScreenshotType::FocusedWindow:
         return scenarios.contains(QStringLiteral("focused_window"));
+    case ScreenshotType::RepeatLastCapture:
+        return scenarios.contains(QStringLiteral("repeat_last_capture"));
     case ScreenshotType::All:
     case ScreenshotType::Scrolling:
         return false;
     }
     return false;
+}
+} // namespace
+
+bool ScreenshotSettings::showCursor(ScreenshotType type) const {
+    return containsScreenshotScenario(
+        cache().value(QStringLiteral("screenshot/capture_cursor")).toArray(), type);
+}
+
+bool ScreenshotSettings::shutterSoundEnabled(ScreenshotType type) const {
+    return containsScreenshotScenario(
+        cache().value(QStringLiteral("screenshot/shutter_sound_notification")).toArray(), type);
 }
 
 int ScreenshotSettings::scrollingAutoScrollIntervalMs() const {

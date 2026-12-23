@@ -2093,6 +2093,12 @@ class ApplicationController::Impl {
         case presentation::GlobalShortcutAction::ScreenshotFocusedWindow:
             ensureDirectCaptureController().captureFocusedWindow();
             break;
+        case presentation::GlobalShortcutAction::ScreenshotRepeatLastCapture: {
+            auto& direct = ensureDirectCaptureController();
+            direct.repeatLastCapture(ensureScreenshotController()->selectionForRepeatCapture(
+                direct.pendingHistoryRecord()));
+            break;
+        }
         case presentation::GlobalShortcutAction::ScreenRecord:
             if (ScreenshotController* controller = ensureScreenshotController()) {
                 controller->captureAndStartScreenRecording();
@@ -2360,11 +2366,11 @@ class ApplicationController::Impl {
     presentation::DirectCaptureController& ensureDirectCaptureController() {
         if (!directCaptureController) {
             directCaptureController = std::make_unique<presentation::DirectCaptureController>(&q);
-            QObject::connect(directCaptureController.get(),
-                             &presentation::DirectCaptureController::pinRequested, &q,
-                             [this](const QImage& image, const QRect& bounds) {
-                                 ensureScreenshotController()->pinDirectCapture(image, bounds);
-                             });
+            QObject::connect(
+                directCaptureController.get(), &presentation::DirectCaptureController::pinRequested,
+                &q, [this](const ScreenshotClipboardContent& content, const QRect& bounds) {
+                    ensureScreenshotController()->pinDirectCapture(content, bounds);
+                });
             QObject::connect(directCaptureController.get(),
                              &presentation::DirectCaptureController::captureActivityChanged,
                              &floatingToolbar,

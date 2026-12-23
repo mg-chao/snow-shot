@@ -485,7 +485,8 @@ void exportTasksCatalog(const settings::SettingsSectionDefinition& taskSection) 
         if (row.trigger == storage::ExportTrigger::ScreenshotCopy) {
             const QStringList types{
                 QStringLiteral("Normal"), QStringLiteral("Scrolling screenshot"),
-                QStringLiteral("Focused window"), QStringLiteral("Current monitor")};
+                QStringLiteral("Focused window"), QStringLiteral("Last screenshot selection"),
+                QStringLiteral("Current monitor")};
             QStringList labels;
             for (const auto& option : multi.options)
                 labels.append(option.label.translated());
@@ -496,7 +497,8 @@ void exportTasksCatalog(const settings::SettingsSectionDefinition& taskSection) 
                 for (const auto& type : types)
                     expected.append(QStringLiteral("%1 (%2)").arg(action, type));
             }
-            require(labels == expected, "copy task labels identify all four types in action order");
+            require(labels == expected,
+                    "copy task labels identify all capture types in action order");
         }
         require(item.configurationKey == row.key &&
                     multi.binding == settings::exportTaskBinding(row.trigger) && ids == expectedIds,
@@ -1912,7 +1914,7 @@ void builtInCatalogIsCompleteAndValid() {
             screenshotShortcuts->items.at(12).title.translated() ==
                 QStringLiteral("Next screenshot history") &&
             screenshotShortcuts->items.at(13).title.translated() ==
-                QStringLiteral("Restore previous selection") &&
+                QStringLiteral("Restore last selection") &&
             screenshotShortcuts->items.at(14).title.translated() ==
                 QStringLiteral("Restore next selection") &&
             screenshotShortcuts->items.at(15).title.translated() ==
@@ -2589,6 +2591,30 @@ void globalShortcutActionsHaveStableContracts() {
             "global shortcuts must expose the renamed page and description");
 
     const auto& sections = shortcutsPage->sections;
+    const auto screenshot =
+        std::find_if(sections.cbegin(), sections.cend(),
+                     [](const auto& section) { return section.id == u"screenshot"; });
+    require(screenshot != sections.cend(), "global shortcuts must have a screenshot section");
+    const auto& rows = screenshot->items;
+    const auto focused = std::find_if(rows.cbegin(), rows.cend(), [](const auto& item) {
+        return item.id == u"quick.screenshot-focused-window";
+    });
+    require(focused != rows.cend() && std::next(focused) != rows.cend() &&
+                std::next(focused)->id == u"quick.screenshot-repeat-last-capture" &&
+                std::next(focused)->title.translated() == u"Last screenshot selection" &&
+                storage::ConfigurationSchema::defaultValue(std::next(focused)->configurationKey) ==
+                    QJsonArray{},
+            "Last screenshot selection must be unassigned directly below Focused window");
+    require(std::next(focused)->description.translated() ==
+                u"Capture and copy the selection from the last screenshot, or the focused window "
+                u"if the selection is unavailable",
+            "the shortcut must explain which selection is used and the focused window fallback");
+    const auto& repeatShortcut =
+        std::get<settings::SettingsShortcutActionDefinition>(std::next(focused)->payload);
+    require(repeatShortcut.iconFactory &&
+                repeatShortcut.iconFactory() ==
+                    presentation::icons::custom::outlined::ScreenshotRepeatLastCapture(),
+            "Last screenshot selection must use its dedicated capture frame icon");
     const auto other = std::find_if(sections.cbegin(), sections.cend(),
                                     [](const auto& section) { return section.id == u"other"; });
     require(other != sections.cend() && std::next(other) != sections.cend(),
@@ -2680,6 +2706,9 @@ void globalShortcutActionsHaveStableContracts() {
          settings::SettingsCommandKind::ExecuteQuickAction},
         {Action::ScreenshotFocusedWindow, "screenshot", "quick.screenshot-focused-window",
          "global_shortcuts/screenshot_focused_window",
+         settings::SettingsCommandKind::ExecuteQuickAction},
+        {Action::ScreenshotRepeatLastCapture, "screenshot", "quick.screenshot-repeat-last-capture",
+         "global_shortcuts/screenshot_repeat_last_capture",
          settings::SettingsCommandKind::ExecuteQuickAction},
         {Action::OpenCaptureHistory, "screenshot", "quick.open-capture-history",
          "global_shortcuts/open_capture_history",
@@ -2776,7 +2805,7 @@ void globalShortcutActionsHaveStableContracts() {
     }
 
     require(actions.size() == expectations.size() &&
-                expectations.size() == 33 + WINDOW_TOPMOST_ACTION_COUNT,
+                expectations.size() == 34 + WINDOW_TOPMOST_ACTION_COUNT,
             "the global-hotkeys catalog must expose all shortcut actions exactly once");
     require(catalog.shortcutActionTitle(Action::StitchSelectedImages, 0) ==
                     QStringLiteral("Image stitching") &&
@@ -2899,7 +2928,7 @@ void globalShortcutActionsHaveStableContracts() {
     const auto* trayMenuSchema =
         storage::ConfigurationSchema::entry(QStringLiteral("tray/menu_options"));
     require(trayGroups.size() == 5 && trayGroups.at(0).id == QStringLiteral("screenshot") &&
-                trayGroups.at(0).options.size() == 13 &&
+                trayGroups.at(0).options.size() == 14 &&
                 trayGroups.at(1).id == QStringLiteral("pin-to-screen") &&
                 trayGroups.at(1).options.size() == 5 &&
                 trayGroups.at(2).id == QStringLiteral("screen-recording") &&
@@ -2908,46 +2937,48 @@ void globalShortcutActionsHaveStableContracts() {
                 trayGroups.at(3).options.size() == 10 + WINDOW_TOPMOST_ACTION_COUNT &&
                 trayGroups.at(4).id == QStringLiteral("system") &&
                 trayGroups.at(4).options.size() == 4 &&
-                trayOptionIds.size() == 35 + WINDOW_TOPMOST_ACTION_COUNT &&
+                trayOptionIds.size() == 36 + WINDOW_TOPMOST_ACTION_COUNT &&
                 trayOptionIds.at(6) == QStringLiteral("quick.screenshot-scrolling") &&
                 trayOptionIds.at(8) == QStringLiteral("quick.screenshot-save") &&
                 trayOptionIds.at(9) == QStringLiteral("quick.screenshot-quick-save") &&
-                trayOptionIds.at(12) == QStringLiteral("quick.open-capture-history") &&
-                trayOptionIds.at(13) == QStringLiteral("quick.pin-clipboard-content") &&
-                trayOptionIds.at(14) == QStringLiteral("quick.pin-selected-files") &&
-                trayOptionIds.at(15) == QStringLiteral("quick.restore-last-closed-windows") &&
-                trayOptionIds.at(16) == QStringLiteral("quick.hide-show-all-windows") &&
-                trayOptionIds.at(17) == QStringLiteral("quick.open-pin-to-screen-management") &&
-                trayOptionIds.at(18) == QStringLiteral("quick.screen-record") &&
-                trayOptionIds.at(19) == QStringLiteral("quick.screen-record-copy") &&
-                trayOptionIds.at(20) == QStringLiteral("quick.open-screen-recording-folder") &&
-                trayOptionIds.at(21) == QStringLiteral("quick.radial-menu") &&
-                trayOptionIds.at(22) == QStringLiteral("quick.global-canvas") &&
-                trayOptionIds.at(23) == QStringLiteral("quick.stitch-selected-images") &&
-                trayOptionIds.at(24) == QStringLiteral("quick.split-selected-images") &&
-                trayOptionIds.at(25) == QStringLiteral("quick.edit-selected-images") &&
-                trayOptionIds.at(26) == QStringLiteral("quick.compress-selected-images") &&
-                trayOptionIds.at(27) == QStringLiteral("quick.translate-selected-text") &&
-                trayOptionIds.at(28 + WINDOW_TOPMOST_ACTION_COUNT) ==
-                    QStringLiteral("quick.toggle-global-hotkeys") &&
+                trayOptionIds.at(11) == QStringLiteral("quick.screenshot-focused-window") &&
+                trayOptionIds.at(12) == QStringLiteral("quick.screenshot-repeat-last-capture") &&
+                trayOptionIds.at(13) == QStringLiteral("quick.open-capture-history") &&
+                trayOptionIds.at(14) == QStringLiteral("quick.pin-clipboard-content") &&
+                trayOptionIds.at(15) == QStringLiteral("quick.pin-selected-files") &&
+                trayOptionIds.at(16) == QStringLiteral("quick.restore-last-closed-windows") &&
+                trayOptionIds.at(17) == QStringLiteral("quick.hide-show-all-windows") &&
+                trayOptionIds.at(18) == QStringLiteral("quick.open-pin-to-screen-management") &&
+                trayOptionIds.at(19) == QStringLiteral("quick.screen-record") &&
+                trayOptionIds.at(20) == QStringLiteral("quick.screen-record-copy") &&
+                trayOptionIds.at(21) == QStringLiteral("quick.open-screen-recording-folder") &&
+                trayOptionIds.at(22) == QStringLiteral("quick.radial-menu") &&
+                trayOptionIds.at(23) == QStringLiteral("quick.global-canvas") &&
+                trayOptionIds.at(24) == QStringLiteral("quick.stitch-selected-images") &&
+                trayOptionIds.at(25) == QStringLiteral("quick.split-selected-images") &&
+                trayOptionIds.at(26) == QStringLiteral("quick.edit-selected-images") &&
+                trayOptionIds.at(27) == QStringLiteral("quick.compress-selected-images") &&
+                trayOptionIds.at(28) == QStringLiteral("quick.translate-selected-text") &&
                 trayOptionIds.at(29 + WINDOW_TOPMOST_ACTION_COUNT) ==
-                    QStringLiteral("quick.toggle-global-mouse") &&
+                    QStringLiteral("quick.toggle-global-hotkeys") &&
                 trayOptionIds.at(30 + WINDOW_TOPMOST_ACTION_COUNT) ==
-                    QStringLiteral("quick.toggle-disable-on-focused-fullscreen-window") &&
+                    QStringLiteral("quick.toggle-global-mouse") &&
                 trayOptionIds.at(31 + WINDOW_TOPMOST_ACTION_COUNT) ==
+                    QStringLiteral("quick.toggle-disable-on-focused-fullscreen-window") &&
+                trayOptionIds.at(32 + WINDOW_TOPMOST_ACTION_COUNT) ==
                     QStringLiteral("tray.window-grouping") &&
                 trayGroups.at(4).options.at(0).kind ==
                     settings::SettingsTrayMenuOptionKind::WindowGrouping &&
-                trayOptionIds.at(32 + WINDOW_TOPMOST_ACTION_COUNT) ==
-                    QStringLiteral("tray.show-main-window") &&
                 trayOptionIds.at(33 + WINDOW_TOPMOST_ACTION_COUNT) ==
+                    QStringLiteral("tray.show-main-window") &&
+                trayOptionIds.at(34 + WINDOW_TOPMOST_ACTION_COUNT) ==
                     QStringLiteral("tray.restart-app") &&
                 trayGroups.at(4).options.at(2).kind ==
                     settings::SettingsTrayMenuOptionKind::RestartApp &&
                 trayGroups.at(4).options.at(2).iconFactory &&
                 trayGroups.at(4).options.at(2).iconFactory() ==
                     snow_shot::presentation::icons::custom::outlined::Restart() &&
-                trayOptionIds.at(34 + WINDOW_TOPMOST_ACTION_COUNT) == QStringLiteral("tray.exit") &&
+                trayOptionIds.at(35 + WINDOW_TOPMOST_ACTION_COUNT) == QStringLiteral("tray.exit") &&
                 trayMenuSchema != nullptr && trayMenuSchema->allowedStringValues == trayOptionIds,
             "tray menu options must derive all global-hotkey groups and append system commands");
 
@@ -3159,7 +3190,7 @@ void globalShortcutActionsHaveStableContracts() {
     require(windowTopmost && otherShortcuts->items.at(7).id == windowTopmost->id &&
                 windowTopmost->title.translated() ==
                     QStringLiteral("Toggle always on top for the window under the cursor") &&
-                trayOptionIds.at(28) == windowTopmost->id &&
+                trayOptionIds.at(29) == windowTopmost->id &&
                 !trayMenuSchema->defaultValue.toArray().contains(windowTopmost->id),
             "window-under-cursor topmost follows translation and starts hidden in the tray");
     const settings::SettingsSearchIndex topmostSearch(settings::builtInSettingsRegistry());
@@ -3315,6 +3346,7 @@ void compactTrayManifestMatchesRegistryCatalog() {
           presentation::GlobalShortcutAction::ScreenshotCopy,
           presentation::GlobalShortcutAction::ScreenshotFullScreen,
           presentation::GlobalShortcutAction::ScreenshotFocusedWindow,
+          presentation::GlobalShortcutAction::ScreenshotRepeatLastCapture,
           presentation::GlobalShortcutAction::ScreenRecord,
           presentation::GlobalShortcutAction::ScreenRecordCopy,
           presentation::GlobalShortcutAction::OpenScreenRecordingFolder,

@@ -2045,16 +2045,16 @@
             <translation>適用情境</translation>
         </message>
         <message>
+            <source>Applies to all screenshots copied to the clipboard</source>
+            <translation>適用於所有複製到剪貼簿的螢幕截圖</translation>
+        </message>
+        <message>
             <source>Applies to all three skins. Overlay fills each surface and crops the edges. Contain shows the whole image</source>
             <translation>適用於三種佈景。覆蓋模式填滿各個介面並裁剪邊緣，適應模式顯示完整影像</translation>
         </message>
         <message>
             <source>Applies to pins created from the screenshot window</source>
             <translation>適用於從螢幕截圖視窗固定到螢幕的截圖</translation>
-        </message>
-        <message>
-            <source>Applies to standard, scrolling, monitor, and focused-window captures</source>
-            <translation>適用於一般截圖、捲動截圖、目前顯示器截圖和焦點視窗截圖</translation>
         </message>
         <message>
             <source>Applies when Copy current view copies an image</source>
@@ -2131,6 +2131,10 @@
         <message>
             <source>Auto-save (Focused window)</source>
             <translation>自動儲存（焦點視窗）</translation>
+        </message>
+        <message>
+            <source>Auto-save (Last screenshot selection)</source>
+            <translation>自動儲存（上一次截圖的選取範圍）</translation>
         </message>
         <message>
             <source>Auto-save (Normal)</source>
@@ -2323,6 +2327,10 @@
         <message>
             <source>Capture and copy the currently focused window</source>
             <translation>擷取並複製目前的焦點視窗</translation>
+        </message>
+        <message>
+            <source>Capture and copy the selection from the last screenshot, or the focused window if the selection is unavailable</source>
+            <translation>擷取並複製上一次選取範圍，若無法使用則擷取目前的焦點視窗</translation>
         </message>
         <message>
             <source>Capture backend</source>
@@ -3333,10 +3341,6 @@
             <translation>焦點視窗</translation>
         </message>
         <message>
-            <source>Focused window and current display</source>
-            <translation>焦點視窗和目前顯示器</translation>
-        </message>
-        <message>
             <source>Follow guide visibility</source>
             <translation>跟隨輔助線顯示狀態</translation>
         </message>
@@ -3749,6 +3753,10 @@
             <translation>語言、啟動與更新</translation>
         </message>
         <message>
+            <source>Last screenshot selection</source>
+            <translation>上一次截圖的選取範圍</translation>
+        </message>
+        <message>
             <source>Last used tool</source>
             <translation>上次使用的工具</translation>
         </message>
@@ -4026,7 +4034,7 @@
         </message>
         <message>
             <source>Next recording area</source>
-            <translation>下一個錄製區域</translation>
+            <translation>下一次錄製區域</translation>
         </message>
         <message>
             <source>Next screenshot history</source>
@@ -4257,6 +4265,10 @@
             <translation>固定到螢幕（焦點視窗）</translation>
         </message>
         <message>
+            <source>Pin to screen (Last screenshot selection)</source>
+            <translation>固定到螢幕（上一次截圖的選取範圍）</translation>
+        </message>
+        <message>
             <source>Pin to screen (Normal)</source>
             <translation>固定到螢幕（一般截圖）</translation>
         </message>
@@ -4382,7 +4394,7 @@
         </message>
         <message>
             <source>Previous recording area</source>
-            <translation>上一個錄製區域</translation>
+            <translation>上一次錄製區域</translation>
         </message>
         <message>
             <source>Previous screenshot history</source>
@@ -4625,16 +4637,16 @@
             <translation>還原上次關閉的視窗</translation>
         </message>
         <message>
+            <source>Restore last selection</source>
+            <translation>還原上一次選取範圍</translation>
+        </message>
+        <message>
             <source>Restore next selection</source>
-            <translation>還原下一個選取範圍</translation>
+            <translation>還原下一次選取範圍</translation>
         </message>
         <message>
             <source>Restore original screen colors</source>
             <translation>還原螢幕原始顏色</translation>
-        </message>
-        <message>
-            <source>Restore previous selection</source>
-            <translation>還原上一個選取範圍</translation>
         </message>
         <message>
             <source>Restore settings</source>
@@ -5839,6 +5851,10 @@
         <message>
             <source>Upload to cloud (Focused window)</source>
             <translation>上傳至雲端（焦點視窗）</translation>
+        </message>
+        <message>
+            <source>Upload to cloud (Last screenshot selection)</source>
+            <translation>上傳至雲端（上一次截圖的選取範圍）</translation>
         </message>
         <message>
             <source>Upload to cloud (Normal)</source>

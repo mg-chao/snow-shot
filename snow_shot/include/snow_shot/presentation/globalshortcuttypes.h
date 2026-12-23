@@ -21,6 +21,7 @@ enum class GlobalShortcutAction {
     ScreenshotCopy,
     ScreenshotFullScreen,
     ScreenshotFocusedWindow,
+    ScreenshotRepeatLastCapture,
     ScreenRecord,
     ScreenRecordCopy,
     OpenScreenRecordingFolder,

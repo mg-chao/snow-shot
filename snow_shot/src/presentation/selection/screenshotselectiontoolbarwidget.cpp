@@ -360,7 +360,7 @@ ScreenshotSelectionToolbarWidget::ScreenshotSelectionToolbarWidget(
     ratioTokens.metrics.selectorFontSize = 14;
     ratioTokens.metrics.optionFontSize = 14;
     ratioTokens.metrics.optionHeight = 28;
-    // Fit the built-in ratios, Previous selection and both group headers.
+    // Fit the built-in ratios, Last selection and both group headers.
     ratioTokens.metrics.popupMaxHeight =
         *ratioTokens.metrics.optionHeight * (static_cast<int>(kAspectRatioPresets.size()) + 3);
     ratioTokens.colors.selectorText = toolbar_widgets::panelTextColor();
@@ -949,7 +949,7 @@ void ScreenshotSelectionToolbarWidget::updateAspectRatioOptions() {
     const QFontMetrics metrics(m_aspectRatioSelect->font());
     const QString selectionGroup = tr("Selection presets");
     const QString ratioGroup = tr("Aspect ratio presets");
-    const QString previousLabel = tr("Previous selection");
+    const QString previousLabel = tr("Last selection");
     options.push_back({QString::fromLatin1(kPreviousSelectionId), previousLabel,
                        !m_previousQuickSet.has_value(), selectionGroup});
     widestLabel =

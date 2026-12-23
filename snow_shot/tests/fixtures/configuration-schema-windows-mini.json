@@ -190,6 +190,7 @@
           "global_shortcuts/screenshot_copy",
           "global_shortcuts/screenshot_full_screen",
           "global_shortcuts/screenshot_focused_window",
+          "global_shortcuts/screenshot_repeat_last_capture",
           "global_shortcuts/screen_record_copy",
           "global_shortcuts/open_screen_recording_folder",
           "global_shortcuts/pin_clipboard_content",
@@ -938,6 +939,16 @@
       "defaultValue": [],
       "integerRange": null,
       "key": "global_shortcuts/screenshot_focused_window",
+      "maximumListItems": 2,
+      "valueKind": "ShortcutList"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 4,
+      "defaultStringIsNull": false,
+      "defaultValue": [],
+      "integerRange": null,
+      "key": "global_shortcuts/screenshot_repeat_last_capture",
       "maximumListItems": 2,
       "valueKind": "ShortcutList"
     },
@@ -5016,6 +5027,7 @@
         "quick.screenshot-quick-save",
         "quick.screenshot-full-screen",
         "quick.screenshot-focused-window",
+        "quick.screenshot-repeat-last-capture",
         "quick.open-capture-history",
         "quick.pin-clipboard-content",
         "quick.pin-selected-files",
@@ -5266,7 +5278,8 @@
       "allowedStringValues": [
         "normal_screenshot",
         "current_monitor",
-        "focused_window"
+        "focused_window",
+        "repeat_last_capture"
       ],
       "defaultJsonType": 4,
       "defaultStringIsNull": false,
@@ -5288,13 +5301,17 @@
     },
     {
       "allowedStringValues": [
-        "direct_capture",
-        "normal_screenshot"
+        "normal_screenshot",
+        "current_monitor",
+        "focused_window",
+        "repeat_last_capture"
       ],
       "defaultJsonType": 4,
       "defaultStringIsNull": false,
       "defaultValue": [
-        "direct_capture"
+        "current_monitor",
+        "focused_window",
+        "repeat_last_capture"
       ],
       "integerRange": null,
       "key": "screenshot/shutter_sound_notification",
@@ -6118,14 +6135,17 @@
         "auto_save.normal",
         "auto_save.scrolling",
         "auto_save.focused_window",
+        "auto_save.repeat_last_capture",
         "auto_save.current_monitor",
         "pin_to_screen.normal",
         "pin_to_screen.scrolling",
         "pin_to_screen.focused_window",
+        "pin_to_screen.repeat_last_capture",
         "pin_to_screen.current_monitor",
         "upload_to_cloud.normal",
         "upload_to_cloud.scrolling",
         "upload_to_cloud.focused_window",
+        "upload_to_cloud.repeat_last_capture",
         "upload_to_cloud.current_monitor"
       ],
       "defaultJsonType": 4,

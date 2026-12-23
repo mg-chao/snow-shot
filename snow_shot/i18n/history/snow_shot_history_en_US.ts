@@ -110,6 +110,10 @@
             <translation>Image editing</translation>
         </message>
         <message>
+            <source>Last screenshot selection</source>
+            <translation>Last screenshot selection</translation>
+        </message>
+        <message>
             <source>Loading preview…</source>
             <translation>Loading preview…</translation>
         </message>
@@ -1921,6 +1925,10 @@ Files:
         <message>
             <source>Image editing</source>
             <translation>Image editing</translation>
+        </message>
+        <message>
+            <source>Last screenshot selection</source>
+            <translation>Last screenshot selection</translation>
         </message>
         <message>
             <source>No matching screenshots</source>

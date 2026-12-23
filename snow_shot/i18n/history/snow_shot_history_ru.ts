@@ -110,6 +110,10 @@
             <translation>Редактирование изображения</translation>
         </message>
         <message>
+            <source>Last screenshot selection</source>
+            <translation>Область последнего скриншота</translation>
+        </message>
+        <message>
             <source>Loading preview…</source>
             <translation>Загрузка предпросмотра…</translation>
         </message>
@@ -1926,6 +1930,10 @@ Files:
         <message>
             <source>Image editing</source>
             <translation>Редактирование изображения</translation>
+        </message>
+        <message>
+            <source>Last screenshot selection</source>
+            <translation>Область последнего скриншота</translation>
         </message>
         <message>
             <source>No matching screenshots</source>

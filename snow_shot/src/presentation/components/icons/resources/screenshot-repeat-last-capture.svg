@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" fill="currentColor">
+  <path id="corner" d="M312 136H96a32 32 0 0 0-32 32v200a8 8 0 0 0 8 8h56a8 8 0 0 0 8-8V208h176a8 8 0 0 0 8-8v-56a8 8 0 0 0-8-8Z"/>
+  <use xlink:href="#corner" transform="translate(1024 0) scale(-1 1)"/>
+  <use xlink:href="#corner" transform="translate(0 1024) scale(1 -1)"/>
+  <use xlink:href="#corner" transform="rotate(180 512 512)"/>
+  <path d="M262 394l144-114q14-10 14 6v78h156a176 176 0 1 1 0 352H344a8 8 0 0 1-8-8v-56a8 8 0 0 1 8-8h232a104 104 0 1 0 0-208H420v78q0 16-14 6L262 406q-8-6 0-12Z"/>
+</svg>

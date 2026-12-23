@@ -757,7 +757,7 @@ void ScreenshotSelectionResizeModalContent::updateQuickSetOptions() {
     QVector<adqt::widgets::AdSelect::Option> options;
     options.push_back(option(QString::fromLatin1(kQuickSetCurrent), tr("Current selection"), false,
                              tr("Selection")));
-    options.push_back(option(QString::fromLatin1(kQuickSetPrevious), tr("Previous selection"),
+    options.push_back(option(QString::fromLatin1(kQuickSetPrevious), tr("Last selection"),
                              !m_hasPreviousParams, tr("Selection")));
     for (int i = 0; i < m_presets.size(); ++i) {
         options.push_back(option(QString::fromLatin1(kQuickSetPresetPrefix) + QString::number(i),

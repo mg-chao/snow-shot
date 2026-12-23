@@ -2367,547 +2367,561 @@ SOFTWARE.
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
+     std::string_view("screenshot-repeat-last-capture"),
+     std::string_view(
+         R"ADQT_SVG_178(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
+  <path id="corner" d="M312 136H96a32 32 0 0 0-32 32v200a8 8 0 0 0 8 8h56a8 8 0 0 0 8-8V208h176a8 8 0 0 0 8-8v-56a8 8 0 0 0-8-8Z"/>
+  <use xlink:href="#corner" transform="translate(1024 0) scale(-1 1)"/>
+  <use xlink:href="#corner" transform="translate(0 1024) scale(1 -1)"/>
+  <use xlink:href="#corner" transform="rotate(180 512 512)"/>
+  <path d="M262 394l144-114q14-10 14 6v78h156a176 176 0 1 1 0 352H344a8 8 0 0 1-8-8v-56a8 8 0 0 1 8-8h232a104 104 0 1 0 0-208H420v78q0 16-14 6L262 406q-8-6 0-12Z"/>
+</svg>
+)ADQT_SVG_178"),
+     std::string_view("9d101a55bf134b5dd7163a5847f3dee6f2be08ec611e833fb7b4d77d4c814b83"),
+     IconColorModel::Monochrome, IconFit::Contain,
+     IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
+    {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("scrolling-horizontal"),
      std::string_view(
-         R"ADQT_SVG_178(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_179(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <g transform="rotate(-90 512 512)">
     <rect x="124" y="172" width="430" height="230" rx="16"/>
     <rect x="124" y="622" width="430" height="230" rx="16"/>
     <path d="M804 176v672m-104-560 104-120 104 120M700 736l104 120 104-120"/>
   </g>
 </svg>
-)ADQT_SVG_178"),
+)ADQT_SVG_179"),
      std::string_view("da7f0165cedfa4ff81dab7682d0db0b6492132013d2c1707f2f1de8a0d9cd850"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("scrolling-screenshot"),
      std::string_view(
-         R"ADQT_SVG_179(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_180(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M372 120h516v508L660 892H372ZM660 888V624h224"/>
   <path d="M476 320h300M476 480h192" stroke-width="64"/>
   <path d="M178 176v272m-86-176 86-104 86 104M178 588v260m-86-96 86 104 86-104"/>
 </svg>
-)ADQT_SVG_179"),
+)ADQT_SVG_180"),
      std::string_view("567c9446ca956c203f0e578f6033acb899f8a1d258d69452285220eccdf6daec"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("scrolling-vertical"),
      std::string_view(
-         R"ADQT_SVG_180(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_181(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <rect x="124" y="172" width="430" height="230" rx="16"/>
   <rect x="124" y="622" width="430" height="230" rx="16"/>
   <path d="M804 176v672m-104-560 104-120 104 120M700 736l104 120 104-120"/>
 </svg>
-)ADQT_SVG_180"),
+)ADQT_SVG_181"),
      std::string_view("16acba35a01eecb5a03bcf5f35e7e89890115282f03a8c6efddc2d82b109ddcb"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("select"),
      std::string_view(
-         R"ADQT_SVG_181(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_182(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M284 130h610v572"/>
   <rect x="130" y="302" width="604" height="582" rx="18"/>
   <path d="m244 566 124 124 246-254"/>
 </svg>
-)ADQT_SVG_181"),
+)ADQT_SVG_182"),
      std::string_view("f1e18470c8e1c9882c6a077262d1ff53633e08784015ef3f906c796930a0351f"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("selection-background-opacity"),
      std::string_view(
-         R"ADQT_SVG_182(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_183(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <rect x="146" y="146" width="496" height="496" rx="28"/>
   <path d="M756 366h78a44 44 0 0 1 44 44v424a44 44 0 0 1-44 44H410a44 44 0 0 1-44-44v-78"/>
   <path d="M712 486h134v128H712zM486 712h128v134H486z" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
 </svg>
-)ADQT_SVG_182"),
+)ADQT_SVG_183"),
      std::string_view("b4c8a46f26e3a17e05432c9ad3f57a8640c57edee8056176afbe6fd6b7830095"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("selection-lock-aspect"),
      std::string_view(
-         R"ADQT_SVG_183(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
+         R"ADQT_SVG_184(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
   <path d="M302 442v-94a210 210 0 0 1 420 0v94M302 582v94a210 210 0 0 0 420 0v-94M512 300v424"/>
 </svg>
-)ADQT_SVG_183"),
+)ADQT_SVG_184"),
      std::string_view("7684d88337b9738cf9eccf0fb308e06243f7d3c38df7d4ba4dee712437a2d412"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("selection-shadow"),
      std::string_view(
-         R"ADQT_SVG_184(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_185(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <rect x="116" y="116" width="584" height="584" rx="20"/>
   <path d="M130 654l204-200 222 228"/>
   <circle cx="526" cy="292" r="52" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
   <path d="M802 296h104v610H296V802h506Z" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
 </svg>
-)ADQT_SVG_184"),
+)ADQT_SVG_185"),
      std::string_view("dc72c06001184c5cf178bc3fd197ac3f9a5ecca8b3a83fb58c880b1ddb8a5a59"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("sequence-number-circle"),
      std::string_view(
-         R"ADQT_SVG_185(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_186(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <circle cx="512" cy="512" r="306"/>
 </svg>
-)ADQT_SVG_185"),
+)ADQT_SVG_186"),
      std::string_view("d7120403e578ba6bc5797a21bec02983c0290eb6cba63ccff75fcd97851006e1"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("sequence-number-numeric-arabic"),
      std::string_view(
-         R"ADQT_SVG_186(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="80" stroke-linejoin="round">
+         R"ADQT_SVG_187(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="80" stroke-linejoin="round">
   <path d="M318 382 522 218v584M324 802h392"/>
 </svg>
-)ADQT_SVG_186"),
+)ADQT_SVG_187"),
      std::string_view("c174097a90457de186277fd70c2754fa23ff3f1986be63cc952b2c49cc9d6f0d"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("sequence-number-numeric-chinese"),
      std::string_view(
-         R"ADQT_SVG_187(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
+         R"ADQT_SVG_188(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
   <path d="M268 270c130 4 299-11 432-30 20-3 46 11 54 29 8 15-2 27-23 29-144 9-302 21-435 34-21 2-39-11-46-29-6-17 1-30 18-33Z"/>
   <path d="M334 483c99-1 220-12 307-27 20-4 44 8 54 25 8 15-2 29-23 31-96 8-214 19-311 30-20 2-39-9-45-26-6-15 1-29 18-33Z"/>
   <path d="M183 737c162-3 407-21 598-46 26-3 58 15 70 36 8 15-2 30-27 31-202 10-431 29-610 44-24 2-43-12-50-32-6-17 2-31 19-33Z"/>
 </svg>
-)ADQT_SVG_187"),
+)ADQT_SVG_188"),
      std::string_view("ce5005fed0520473ff511c8deae5b6f1fb894cccb2e78768732852f26111e3fe"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("sequence-number-numeric-lowercase-letters"),
      std::string_view(
-         R"ADQT_SVG_188(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
+         R"ADQT_SVG_189(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
   <path d="M659 290h71v444h-71v-62c-32 47-83 75-148 75-125 0-218-99-218-235s93-235 218-235c64 0 116 28 148 75Zm-143 57c-88 0-148 65-148 165s60 165 148 165c86 0 145-65 145-165s-59-165-145-165Z" fill-rule="evenodd"/>
 </svg>
-)ADQT_SVG_188"),
+)ADQT_SVG_189"),
      std::string_view("3a46e44bbf76d0a455d6e6c63378e9a098d5703f67118abcca0aaaa2913040af"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("sequence-number-numeric-roman"),
      std::string_view(
-         R"ADQT_SVG_189(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round" stroke-linecap="round">
+         R"ADQT_SVG_190(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round" stroke-linecap="round">
   <path d="M165 237h212m-106 0v550m-106 0h212M514 237l168 550 168-550"/>
 </svg>
-)ADQT_SVG_189"),
+)ADQT_SVG_190"),
      std::string_view("b20180b673c481f09a8370376fd44d56a06bea702c75726fd6353432b5c31d9d"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
-    {std::string_view("snow-shot"),
-     std::string_view("outlined"), std::string_view("sequence-number-numeric-uppercase-letters"), std::string_view(R"ADQT_SVG_190(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round" stroke-linecap="round">
+    {std::string_view("snow-shot"), std::string_view("outlined"),
+     std::string_view("sequence-number-numeric-uppercase-letters"), std::string_view(R"ADQT_SVG_191(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round" stroke-linecap="round">
   <path d="m244 794 268-575 268 575M343 583h338"/>
 </svg>
-)ADQT_SVG_190"),
+)ADQT_SVG_191"),
      std::string_view("076184d812cfb26e99b4e30e0e7f8fc826262dad21cb83b72b0ee4191b851f0b"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("sequence-number-outlined-circle"),
      std::string_view(
-         R"ADQT_SVG_191(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_192(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <circle cx="512" cy="512" r="368"/>
   <path d="M378 422 510 306h58v428h-76V409l-76 70Z" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
 </svg>
-)ADQT_SVG_191"),
+)ADQT_SVG_192"),
      std::string_view("2c39932214e6f7e202916e167d8c1442b53283d18a998e2584a8f00f9021df70"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("sequence-number-outlined-square"),
      std::string_view(
-         R"ADQT_SVG_192(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_193(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <rect x="156" y="156" width="712" height="712" rx="24"/>
   <path d="M378 422 510 306h58v428h-76V409l-76 70Z" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
 </svg>
-)ADQT_SVG_192"),
+)ADQT_SVG_193"),
      std::string_view("22632ced4278d496f081ef6d7bab788e95b798084dc313f2dbbb14f41ba8da89"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("sequence-number-solid-circle"),
      std::string_view(
-         R"ADQT_SVG_193(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_194(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M512 148a364 364 0 1 0 0 728 364 364 0 1 0 0-728Z M378 422 510 306h58v428h-76V409l-76 70Z" fill="__ADQT_SLOT_PRIMARY__" stroke="none" fill-rule="evenodd"/>
 </svg>
-)ADQT_SVG_193"),
+)ADQT_SVG_194"),
      std::string_view("90925eadc3a2fb127494675d6f90643fd8626fa794222f53290b43192b014bf6"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("sequence-number-solid-square"),
      std::string_view(
-         R"ADQT_SVG_194(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_195(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M206 158h612q48 0 48 48v612q0 48-48 48H206q-48 0-48-48V206q0-48 48-48Z M378 422 510 306h58v428h-76V409l-76 70Z" fill="__ADQT_SLOT_PRIMARY__" stroke="none" fill-rule="evenodd"/>
 </svg>
-)ADQT_SVG_194"),
+)ADQT_SVG_195"),
      std::string_view("adb1f4f4080de85695040b36ae6481e0c5e1d414b0cad7a824efa75e9579c51a"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("shape-diamond"),
      std::string_view(
-         R"ADQT_SVG_195(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_196(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M512 102 922 512 512 922 102 512Z"/>
 </svg>
-)ADQT_SVG_195"),
+)ADQT_SVG_196"),
      std::string_view("e5f7bedecf9756b7eed1736ec707b428d7b3c35593bc13672cce8534898122ab"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("shape-ellipse"),
      std::string_view(
-         R"ADQT_SVG_196(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_197(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <ellipse cx="512" cy="512" rx="394" ry="344"/>
 </svg>
-)ADQT_SVG_196"),
+)ADQT_SVG_197"),
      std::string_view("b243076edb02750978b1b89b3da3610f8da338b528f05d267f3082cb0b8ab693"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("shape-rectangle"),
      std::string_view(
-         R"ADQT_SVG_197(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_198(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <rect x="140" y="170" width="744" height="684" rx="36"/>
 </svg>
-)ADQT_SVG_197"),
+)ADQT_SVG_198"),
      std::string_view("7bd8e642df3013657b309af6f97f409345a0ce9a4de0877703ef5e3445733288"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("shape-thought-bubble"),
      std::string_view(
-         R"ADQT_SVG_198(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round" stroke-linecap="round">
+         R"ADQT_SVG_199(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round" stroke-linecap="round">
   <path d="M306 606c-78 32-154-14-154-91-67-49-50-149 24-184-14-84 57-151 141-133 48-78 149-89 215-38 75-45 170-13 203 64 86-14 156 49 145 131 57 60 34 149-40 181-25 80-111 113-186 77-62 53-164 48-223 3-39 28-87 27-125-10Z"/>
   <path d="M330 654a96 96 0 1 1 0 192 96 96 0 1 1 0-192Zm0 59a37 37 0 1 0 0 74 37 37 0 1 0 0-74ZM176 811a67 67 0 1 1 0 134 67 67 0 1 1 0-134Zm0 48a19 19 0 1 0 0 38 19 19 0 1 0 0-38Z" fill="__ADQT_SLOT_PRIMARY__" stroke="none" fill-rule="evenodd"/>
 </svg>
-)ADQT_SVG_198"),
+)ADQT_SVG_199"),
      std::string_view("0de2917c6121c90417eff936e4700140e45f63dae79b8d7aba4e37a6095e2afa"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("show-leader-line"),
      std::string_view(
-         R"ADQT_SVG_199(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_200(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <circle cx="670" cy="348" r="230"/>
   <path d="m502 514-238 244"/>
   <circle cx="206" cy="814" r="82"/>
 </svg>
-)ADQT_SVG_199"),
+)ADQT_SVG_200"),
      std::string_view("ef75c2b5276a5c8773f394747f499438c5e7abf8805fd8678f89a3d10141e098"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("source-region-outline"),
      std::string_view(
-         R"ADQT_SVG_200(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
+         R"ADQT_SVG_201(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
   <path d="M144 352V192a48 48 0 0 1 48-48h160M672 144h160a48 48 0 0 1 48 48v160M880 672v160a48 48 0 0 1-48 48H672M352 880H192a48 48 0 0 1-48-48V672"/>
   <rect x="320" y="320" width="384" height="384" rx="32"/>
 </svg>
-)ADQT_SVG_200"),
+)ADQT_SVG_201"),
      std::string_view("165b33a70c0779af0049fca3fa8204e6616f803fa219da7f11d0296adb1ed04d"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("stroke-architect"),
      std::string_view(
-         R"ADQT_SVG_201(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_202(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M110 702 512 318v306l398-300"/>
 </svg>
-)ADQT_SVG_201"),
+)ADQT_SVG_202"),
      std::string_view("9517c7831725f4fe925e55ebeea2f7206a1b8621887e91ffdf9fe3f418468ed8"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("stroke-artist"),
      std::string_view(
-         R"ADQT_SVG_202(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
+         R"ADQT_SVG_203(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
   <path d="M110 692c128-78 276-354 398-354 140 0-102 318 42 318 92 0 238-216 360-294"/>
 </svg>
-)ADQT_SVG_202"),
+)ADQT_SVG_203"),
      std::string_view("c1ea7784dab2805829eb72b80aae421288031a53120f2923d96cf0103c5e76b1"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("stroke-cartoonist"),
      std::string_view(
-         R"ADQT_SVG_203(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round" stroke-linecap="round">
+         R"ADQT_SVG_204(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round" stroke-linecap="round">
   <path d="M116 685c177-69 338-371 468-339 74 15-97 237-42 284 79 48 230-126 364-186" stroke-width="60"/>
   <path d="M139 584c174-75 284-315 393-296 122 18-15 236 41 271 65 40 194-121 307-173" stroke-width="47"/>
 </svg>
-)ADQT_SVG_203"),
+)ADQT_SVG_204"),
      std::string_view("cf7bab1fbe526b78582401b45a4d921ef2c5552745a5a8af6b541f90079bd59a"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("stroke-dashed"),
      std::string_view(
-         R"ADQT_SVG_204(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="80" stroke-linejoin="round">
+         R"ADQT_SVG_205(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="80" stroke-linejoin="round">
   <path d="M116 512h180m126 0h180m126 0h180"/>
 </svg>
-)ADQT_SVG_204"),
+)ADQT_SVG_205"),
      std::string_view("28b2d853a46c0c81dcd1cd75e318ade573960fea10399b8c7f8b3a6c7109b87e"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("stroke-dotted"),
      std::string_view(
-         R"ADQT_SVG_205(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_206(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <circle cx="154" cy="512" r="52" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
   <circle cx="333" cy="512" r="52" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
   <circle cx="512" cy="512" r="52" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
   <circle cx="691" cy="512" r="52" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
   <circle cx="870" cy="512" r="52" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
 </svg>
-)ADQT_SVG_205"),
+)ADQT_SVG_206"),
      std::string_view("3c647cf8215a52e5a08e37bdbae2c947ef72aba119edc4746d7bcba3df9585a1"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("stroke-solid"),
      std::string_view(
-         R"ADQT_SVG_206(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="80" stroke-linejoin="round">
+         R"ADQT_SVG_207(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="80" stroke-linejoin="round">
   <path d="M116 512h792"/>
 </svg>
-)ADQT_SVG_206"),
+)ADQT_SVG_207"),
      std::string_view("48a51a77546cbafdf019467e995de93a8f8b7380282275ba32fc16164350208d"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("table-recognition"),
      std::string_view(
-         R"ADQT_SVG_207(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_208(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <rect x="104" y="204" width="816" height="616" rx="16"/>
   <path d="M108 422h808M108 620h808M398 422v394m252-394v394" stroke-width="64"/>
 </svg>
-)ADQT_SVG_207"),
+)ADQT_SVG_208"),
      std::string_view("214e163b2b738b88fb2fb0bcbfcc7d8d33f3e87b926f7c301d9c02afa82ead9b"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("text-recognition"),
      std::string_view(
-         R"ADQT_SVG_208(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_209(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M144 352V192a48 48 0 0 1 48-48h160M672 144h160a48 48 0 0 1 48 48v160M880 672v160a48 48 0 0 1-48 48H672M352 880H192a48 48 0 0 1-48-48V672"/>
   <path d="M344 722 512 288l168 434M406 578h212"/>
 </svg>
-)ADQT_SVG_208"),
+)ADQT_SVG_209"),
      std::string_view("9ceedd1fb3d2a993f8516220f33d9451ff47e46de0f366f75739aaadeca2fee4"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("text-type"),
      std::string_view(
-         R"ADQT_SVG_209(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_210(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M116 242h420M326 242v542M658 244h234m-234 266h180m-180 268h234"/>
 </svg>
-)ADQT_SVG_209"),
+)ADQT_SVG_210"),
      std::string_view("e995c81f4bb9e6e015b7bf1a7b5b4a5e31351e7bc76456ec45290ceda6c254a2"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("tool-arrow"),
      std::string_view(
-         R"ADQT_SVG_210(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_211(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M160 864 852 172M504 172h348v348"/>
 </svg>
-)ADQT_SVG_210"),
+)ADQT_SVG_211"),
      std::string_view("4cf1a0059ceaac0e2f77cb4b23f474bc425be93790e528c44a6f093a62df781f"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-check-mark"),
      std::string_view(
-         R"ADQT_SVG_211(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
+         R"ADQT_SVG_212(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
   <path d="M161 491q-6 6 0 13c75 75 143 168 200 274q10 19 28 19 19 0 32-19
            c143-213 300-392 475-548q7-6 1-13l-34-38q-5-6-12-1
            c-176 131-332 294-465 467-48-70-108-138-179-201q-6-5-12 1Z"/>
 </svg>
-)ADQT_SVG_211"),
+)ADQT_SVG_212"),
      std::string_view("cc2adfc913cf43f2e371753e31c6cf1670102f2fffb3619b2492e1039ebdc57e"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-cross-mark"),
      std::string_view(
-         R"ADQT_SVG_212(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
+         R"ADQT_SVG_213(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
   <path d="M234 260c150 130 302 361 522 553q6 5 11-1l28-33q5-7-1-12
            C600 592 447 360 280 216q-6-5-12 1l-34 33q-6 6 0 10Z
            M251 820c174-151 360-394 568-570q6-5 1-12l-24-31q-5-6-12-1
            C573 364 388 595 215 773q-6 6 0 13l24 32q5 7 12 2Z"/>
 </svg>
-)ADQT_SVG_212"),
+)ADQT_SVG_213"),
      std::string_view("72ef160519c233dcaa56ce15b30218c75f6c14a17b32f60775b37c620c62279b"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("tool-eraser"),
      std::string_view(
-         R"ADQT_SVG_213(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_214(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="m150 628 452-452a36 36 0 0 1 50 0l208 208a36 36 0 0 1 0 50L448 846H334L150 662q-17-17 0-34Z"/>
   <path d="m338 440 264 264M444 846h444"/>
 </svg>
-)ADQT_SVG_213"),
+)ADQT_SVG_214"),
      std::string_view("fc197c316d5ad627cb6d0af08be37e82260c4c40efbc29ac9a6ccfa773849003"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("tool-filter"),
      std::string_view(
-         R"ADQT_SVG_214(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_215(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <rect x="144" y="144" width="736" height="736" rx="16"/>
   <path d="M178 178h218v218H178zM396 396h232v232H396zM628 628h218v218H628z" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
 </svg>
-)ADQT_SVG_214"),
+)ADQT_SVG_215"),
      std::string_view("13fadb448d09f2473eb48ba494645de4342c83382a305f8c0f8f8f38da44b9cd"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-free-draw"),
      std::string_view(
-         R"ADQT_SVG_215(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_216(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="m168 708 514-514q20-20 40 0l108 108q20 20 0 40L316 856l-182 38Z"/>
   <path d="m578 298 148 148"/>
 </svg>
-)ADQT_SVG_215"),
+)ADQT_SVG_216"),
      std::string_view("d8e0f9b6b8f95a5776ba5bcbd35cef5d99e10ab1b41ab10e9c2d27e56e87e82e"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-highlight"),
      std::string_view(
-         R"ADQT_SVG_216(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_217(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="m356 426 286-286 220 220-286 286ZM398 468l-98 98 160 160 98-98M338 604 168 786h218l74-60M128 900h768"/>
 </svg>
-)ADQT_SVG_216"),
+)ADQT_SVG_217"),
      std::string_view("2b8bda4323163375638c6f801de3740d2076ecd150cb35a5ad55e9b6c55e6f8d"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("tool-line"),
      std::string_view(
-         R"ADQT_SVG_217(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="80" stroke-linejoin="round">
+         R"ADQT_SVG_218(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="80" stroke-linejoin="round">
   <path d="M168 856 856 168"/>
 </svg>
-)ADQT_SVG_217"),
+)ADQT_SVG_218"),
      std::string_view("527c9c42bad06033c1342f9fac157e383dc915af29a938789ec934e3be4db2ae"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-magnifier"),
      std::string_view(
-         R"ADQT_SVG_218(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_219(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <circle cx="435" cy="432" r="286"/>
   <path d="m640 638 240 242" stroke-width="80"/>
 </svg>
-)ADQT_SVG_218"),
+)ADQT_SVG_219"),
      std::string_view("b758d8d8aec01c5acfec8f7916d5c2ab14556a3e4af92269a1d9f9fb496d69c4"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("tool-move"),
      std::string_view(
-         R"ADQT_SVG_219(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_220(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M512 120v784M120 512h784M392 240l120-128 120 128M392 784l120 128 120-128M240 392 112 512l128 120M784 392l128 120-128 120"/>
 </svg>
-)ADQT_SVG_219"),
+)ADQT_SVG_220"),
      std::string_view("a59d90c5adf8c2ba94e5568a01e0632af68d4bfb2f29c3bc3daa18f3f3c4e389"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-recognize-text"),
      std::string_view(
-         R"ADQT_SVG_220(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_221(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M144 352V192a48 48 0 0 1 48-48h160M672 144h160a48 48 0 0 1 48 48v160M880 672v160a48 48 0 0 1-48 48H672M352 880H192a48 48 0 0 1-48-48V672"/>
   <path d="M344 722 512 288l168 434M406 578h212"/>
 </svg>
-)ADQT_SVG_220"),
+)ADQT_SVG_221"),
      std::string_view("9ceedd1fb3d2a993f8516220f33d9451ff47e46de0f366f75739aaadeca2fee4"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-rectangle"),
      std::string_view(
-         R"ADQT_SVG_221(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_222(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <rect x="100" y="216" width="824" height="592" rx="20"/>
 </svg>
-)ADQT_SVG_221"),
+)ADQT_SVG_222"),
      std::string_view("c298533dce90cace9210ee12149106ff0b9350befe893e16635ccd0ca1ec7cb9"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("tool-select"),
      std::string_view(
-         R"ADQT_SVG_222(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_223(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M432 144H144v270m432-270h288v234M144 554v288h254"/>
   <path d="m420 416 470 192-190 80-70 200Z"/>
 </svg>
-)ADQT_SVG_222"),
+)ADQT_SVG_223"),
      std::string_view("907226956930f2a1911880051b26271a1ca5aa82b7ab95b635e4b097b613c5ba"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-serial-number"),
      std::string_view(
-         R"ADQT_SVG_223(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
+         R"ADQT_SVG_224(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
   <circle cx="512" cy="512" r="396" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72"/>
   <path d="M494 285q5-5 12-5h48q8 0 8 8v372h73q8 0 8 8v44q0 8-8 8H419q-8 0-8-8v-44q0-8 8-8h71V375q-35 31-84 56-6 3-10-4l-24-40q-4-7 3-11 65-35 119-91Z"/>
 </svg>
-)ADQT_SVG_223"),
+)ADQT_SVG_224"),
      std::string_view("ac1a5a65385ba248052855eb4b2c5ced7ffa280ee03f4660e80f5dac5cd92b66"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-speech-bubble"),
      std::string_view(
-         R"ADQT_SVG_224(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_225(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M178 166h668a38 38 0 0 1 38 38v454a38 38 0 0 1-38 38H490L292 866V696H178a38 38 0 0 1-38-38V204a38 38 0 0 1 38-38Z"/>
   <path d="M290 354h444M290 514h304" stroke-width="64"/>
 </svg>
-)ADQT_SVG_224"),
+)ADQT_SVG_225"),
      std::string_view("1b46a2d3f6808e64d7e51969a34d7a8145b891c9c1640065876ccc822ab849c8"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-spotlight"),
      std::string_view(
-         R"ADQT_SVG_225(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_226(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M144 352V192a48 48 0 0 1 48-48h160M672 144h160a48 48 0 0 1 48 48v160M880 672v160a48 48 0 0 1-48 48H672M352 880H192a48 48 0 0 1-48-48V672"/>
   <circle cx="512" cy="512" r="207"/>
 </svg>
-)ADQT_SVG_225"),
+)ADQT_SVG_226"),
      std::string_view("9128b2928686b21263cdddd6af0a7faf27b82dc7593e100f27ab70dff4c470df"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-strikethrough"),
      std::string_view(
-         R"ADQT_SVG_226(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_227(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M734 314c-24-92-111-146-220-146-125 0-218 68-218 164 0 105 91 142 216 180 120 38 220 79 220 180 0 99-97 170-226 170-124 0-218-57-240-154M104 510h816"/>
 </svg>
-)ADQT_SVG_226"),
+)ADQT_SVG_227"),
      std::string_view("acb4319460f0af6309cd12127e90af9c5a3794a238d94ebe71179daf3ffd6986"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("tool-text"),
      std::string_view(
-         R"ADQT_SVG_227(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_228(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M184 332V178h656v154M512 180v664m-160 0h320"/>
 </svg>
-)ADQT_SVG_227"),
+)ADQT_SVG_228"),
      std::string_view("f5caa395a8f889a25b0faeae6723eb1e5f547e7e33f51fc36cca7522256050b4"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-underline"),
      std::string_view(
-         R"ADQT_SVG_228(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_229(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M290 162v292a222 222 0 0 0 444 0V162"/>
   <path d="M186 852h652"/>
 </svg>
-)ADQT_SVG_228"),
+)ADQT_SVG_229"),
      std::string_view("3a2594e846f2f6afb41b62632ccce470a7a7cbd4d47fce86571cf4556fdf1744"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-watermark"),
      std::string_view(
-         R"ADQT_SVG_229(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
+         R"ADQT_SVG_230(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
   <g transform="translate(512 512) rotate(-45)">
     <rect x="-88.7" y="-457.32" width="177.4" height="72" rx="8"/>
     <rect x="-293.82" y="-252.2" width="587.64" height="72" rx="8"/>
@@ -2917,114 +2931,114 @@ SOFTWARE.
     <rect x="-88.7" y="385.32" width="177.4" height="72" rx="8"/>
   </g>
 </svg>
-)ADQT_SVG_229"),
+)ADQT_SVG_230"),
      std::string_view("67e8d9e0d056e23b5201155fe962a26d23a9a7219fc23f89c9d2a1dddc5ebd97"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-wavy-underline"),
      std::string_view(
-         R"ADQT_SVG_230(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_231(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M290 162v292a222 222 0 0 0 444 0V162"/>
   <path d="M140 854q93-104 186 0t186 0 186 0 186 0"/>
 </svg>
-)ADQT_SVG_230"),
+)ADQT_SVG_231"),
      std::string_view("7161faddabded44db1a933e28862c7a213b7b4671c8c2105c36b94fb5add115b"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("transparent-layer"),
      std::string_view(
-         R"ADQT_SVG_231(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_232(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M292 136h596v592"/>
   <rect x="132" y="262" width="624" height="626" rx="24"/>
   <path d="M286 410h166v166H286zM452 576h166v166H452z" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
 </svg>
-)ADQT_SVG_231"),
+)ADQT_SVG_232"),
      std::string_view("5d926f37116562249e70af51ce818f8c1114e2ad28901a1e757270c0bc21c592"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("trash"),
      std::string_view(
-         R"ADQT_SVG_232(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_233(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M226 296l44 562h484l44-562M118 282h788M362 276l32-102h236l32 102"/>
 </svg>
-)ADQT_SVG_232"),
+)ADQT_SVG_233"),
      std::string_view("4d67b5b0f8576af660a1fd7453a0cd63a1bfd4e42f2403f0c626f69863c1d7b9"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("watermark-gap"),
      std::string_view(
-         R"ADQT_SVG_233(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_234(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M128 128v768M896 128v768"/>
   <path d="M304 766 508 244l212 522M382 578h262"/>
 </svg>
-)ADQT_SVG_233"),
+)ADQT_SVG_234"),
      std::string_view("068f75dc1e1eb4619fc83ff42270fa2409726b9cc541576b0e37cbe7c3d7b891"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("wheel-menu"),
      std::string_view(
-         R"ADQT_SVG_234(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_235(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <circle cx="512" cy="512" r="386"/>
   <circle cx="512" cy="512" r="142"/>
   <path d="M512 130v238m0 288v238M130 512h238m288 0h238" stroke-width="64"/>
   <path d="M512 128a384 384 0 0 1 384 384H654a142 142 0 0 0-142-142Z" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
 </svg>
-)ADQT_SVG_234"),
+)ADQT_SVG_235"),
      std::string_view("a6b49f5d4284f00fe1ad702e6ad979c0ebd91a17d94be994ad4ef675b8b4902c"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("wheel-mouse"),
      std::string_view(
-         R"ADQT_SVG_235(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_236(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <rect x="236" y="112" width="552" height="800" rx="272"/>
   <path d="M238 458h116m316 0h116"/>
   <rect x="432" y="244" width="160" height="286" rx="80" stroke-width="64"/>
 </svg>
-)ADQT_SVG_235"),
+)ADQT_SVG_236"),
      std::string_view("b1179356cc9e55f7137c979e64295f5821cb04de4a6e54e3047506877e0b81dc"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("window"),
      std::string_view(
-         R"ADQT_SVG_236(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_237(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <rect x="100" y="172" width="824" height="680" rx="28"/>
   <path d="M104 370h816"/>
   <path d="M202 271h60m70 0h60" stroke-width="60"/>
 </svg>
-)ADQT_SVG_236"),
+)ADQT_SVG_237"),
      std::string_view("221a84039e5ab842ac948b0c356adec914b52bdd44a234fea38e042675f6cf3f"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("window-group-switch"),
      std::string_view(
-         R"ADQT_SVG_237(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_238(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M284 130h610v572"/>
   <rect x="130" y="302" width="604" height="582" rx="16"/>
   <path d="M240 486h340m-86-90 94 90-94 90M616 706H276m86-90-94 90 94 90" stroke-width="56"/>
 </svg>
-)ADQT_SVG_237"),
+)ADQT_SVG_238"),
      std::string_view("946c854fb1c82b78ebbcbc063c14b6f8c2dc0883bc58ea7b0d1017772953e8ff"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("window-under-cursor-always-on-top"),
      std::string_view(
-         R"ADQT_SVG_238(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_239(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M548 266H132v566h764V566M132 424h390"/>
   <path d="m280 508 228 160-108 14-55 89Z" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
   <path d="M650 152h188l-26 72v94l56 62v24H620v-24l56-62v-94ZM744 408v112" stroke-width="60"/>
 </svg>
-)ADQT_SVG_238"),
+)ADQT_SVG_239"),
      std::string_view("a02ddb1f57d2e59bd999634460c7f7623e44aa5b7a107e646dc53c6f0214d48e"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("twotone"),
      std::string_view("live-window-closed"),
      std::string_view(
-         R"ADQT_SVG_239(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_240(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M434 782H156a52 52 0 0 1-52-52V200a52 52 0 0 1 52-52h636a52 52 0 0 1 52 52v230M108 342h732"/>
   <path d="M208 246h60m74 0h60" stroke-width="52"/>
   <g stroke="__ADQT_SLOT_SECONDARY__" stroke-width="64">
@@ -3032,14 +3046,14 @@ SOFTWARE.
     <path d="M666 648l128 128m0-128L666 776"/>
   </g>
 </svg>
-)ADQT_SVG_239"),
+)ADQT_SVG_240"),
      std::string_view("0b385e4d31c84a206d9584993567812952efe776f7c4e5f809f979d15c5fc512"),
      IconColorModel::TwoTone, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("twotone"),
      std::string_view("live-window-minimized"),
      std::string_view(
-         R"ADQT_SVG_240(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_241(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M434 782H156a52 52 0 0 1-52-52V200a52 52 0 0 1 52-52h636a52 52 0 0 1 52 52v230M108 342h732"/>
   <path d="M208 246h60m74 0h60" stroke-width="52"/>
   <g stroke="__ADQT_SLOT_SECONDARY__" stroke-width="64">
@@ -3047,14 +3061,14 @@ SOFTWARE.
     <path d="M634 740h192"/>
   </g>
 </svg>
-)ADQT_SVG_240"),
+)ADQT_SVG_241"),
      std::string_view("c6be3118293b4c8464e6845d0ee558d9cd07b63d96c3c3d1221e46336943805a"),
      IconColorModel::TwoTone, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("twotone"),
      std::string_view("live-window-unavailable"),
      std::string_view(
-         R"ADQT_SVG_241(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_242(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M434 782H156a52 52 0 0 1-52-52V200a52 52 0 0 1 52-52h636a52 52 0 0 1 52 52v230M108 342h732"/>
   <path d="M208 246h60m74 0h60" stroke-width="52"/>
   <g stroke="__ADQT_SLOT_SECONDARY__" stroke-width="64">
@@ -3062,18 +3076,18 @@ SOFTWARE.
     <path d="M730 596v138m0 56v48"/>
   </g>
 </svg>
-)ADQT_SVG_241"),
+)ADQT_SVG_242"),
      std::string_view("b77a74f02266560601f5ce47c0e6392621ad9cc41a74ac4309cdb713574ba5d7"),
      IconColorModel::TwoTone, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("twotone"),
      std::string_view("screenshot-feature"),
      std::string_view(
-         R"ADQT_SVG_242(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+         R"ADQT_SVG_243(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M228 80v692a24 24 0 0 0 24 24h692M80 228h148m568 568v148"/>
   <path d="M370 228h402a24 24 0 0 1 24 24v398" stroke="__ADQT_SLOT_SECONDARY__"/>
 </svg>
-)ADQT_SVG_242"),
+)ADQT_SVG_243"),
      std::string_view("63925ffcaefa93be3637b32acdd476269225c81b3874e1592fe135279b161953"),
      IconColorModel::TwoTone, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view("#9254DE"), std::string_view("")},
@@ -3082,7 +3096,7 @@ SOFTWARE.
 
 constexpr IconPack kStaticPack{
     std::string_view("snow-shot"), std::string_view("Snow Shot project-owned static SVG assets"),
-    std::string_view("c7862c2d1fd82df4eda31f0b777060d01c1f030b0c9ffad4111bc6514496a9e4"), kEntries,
+    std::string_view("bfdf0e69ef2542a0b667cd2d488ef3227a664a58a73ef482f8cec1c887c2dd3c"), kEntries,
     sizeof(kEntries) / sizeof(kEntries[0])};
 
 } // namespace
@@ -3826,248 +3840,252 @@ adqt::icons::IconRef ScreenshotRegionReduce(const adqt::icons::IconColors& color
     return pack().icon(177, colors);
 }
 
-adqt::icons::IconRef ScrollingHorizontal(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ScreenshotRepeatLastCapture(const adqt::icons::IconColors& colors) {
     return pack().icon(178, colors);
 }
 
-adqt::icons::IconRef ScrollingScreenshot(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ScrollingHorizontal(const adqt::icons::IconColors& colors) {
     return pack().icon(179, colors);
 }
 
-adqt::icons::IconRef ScrollingVertical(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ScrollingScreenshot(const adqt::icons::IconColors& colors) {
     return pack().icon(180, colors);
 }
 
-adqt::icons::IconRef Select(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ScrollingVertical(const adqt::icons::IconColors& colors) {
     return pack().icon(181, colors);
 }
 
-adqt::icons::IconRef SelectionBackgroundOpacity(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef Select(const adqt::icons::IconColors& colors) {
     return pack().icon(182, colors);
 }
 
-adqt::icons::IconRef SelectionLockAspect(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SelectionBackgroundOpacity(const adqt::icons::IconColors& colors) {
     return pack().icon(183, colors);
 }
 
-adqt::icons::IconRef SelectionShadow(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SelectionLockAspect(const adqt::icons::IconColors& colors) {
     return pack().icon(184, colors);
 }
 
-adqt::icons::IconRef SequenceNumberCircle(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SelectionShadow(const adqt::icons::IconColors& colors) {
     return pack().icon(185, colors);
 }
 
-adqt::icons::IconRef SequenceNumberNumericArabic(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SequenceNumberCircle(const adqt::icons::IconColors& colors) {
     return pack().icon(186, colors);
 }
 
-adqt::icons::IconRef SequenceNumberNumericChinese(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SequenceNumberNumericArabic(const adqt::icons::IconColors& colors) {
     return pack().icon(187, colors);
 }
 
-adqt::icons::IconRef SequenceNumberNumericLowercaseLetters(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SequenceNumberNumericChinese(const adqt::icons::IconColors& colors) {
     return pack().icon(188, colors);
 }
 
-adqt::icons::IconRef SequenceNumberNumericRoman(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SequenceNumberNumericLowercaseLetters(const adqt::icons::IconColors& colors) {
     return pack().icon(189, colors);
 }
 
-adqt::icons::IconRef SequenceNumberNumericUppercaseLetters(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SequenceNumberNumericRoman(const adqt::icons::IconColors& colors) {
     return pack().icon(190, colors);
 }
 
-adqt::icons::IconRef SequenceNumberOutlinedCircle(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SequenceNumberNumericUppercaseLetters(const adqt::icons::IconColors& colors) {
     return pack().icon(191, colors);
 }
 
-adqt::icons::IconRef SequenceNumberOutlinedSquare(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SequenceNumberOutlinedCircle(const adqt::icons::IconColors& colors) {
     return pack().icon(192, colors);
 }
 
-adqt::icons::IconRef SequenceNumberSolidCircle(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SequenceNumberOutlinedSquare(const adqt::icons::IconColors& colors) {
     return pack().icon(193, colors);
 }
 
-adqt::icons::IconRef SequenceNumberSolidSquare(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SequenceNumberSolidCircle(const adqt::icons::IconColors& colors) {
     return pack().icon(194, colors);
 }
 
-adqt::icons::IconRef ShapeDiamond(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SequenceNumberSolidSquare(const adqt::icons::IconColors& colors) {
     return pack().icon(195, colors);
 }
 
-adqt::icons::IconRef ShapeEllipse(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ShapeDiamond(const adqt::icons::IconColors& colors) {
     return pack().icon(196, colors);
 }
 
-adqt::icons::IconRef ShapeRectangle(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ShapeEllipse(const adqt::icons::IconColors& colors) {
     return pack().icon(197, colors);
 }
 
-adqt::icons::IconRef ShapeThoughtBubble(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ShapeRectangle(const adqt::icons::IconColors& colors) {
     return pack().icon(198, colors);
 }
 
-adqt::icons::IconRef ShowLeaderLine(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ShapeThoughtBubble(const adqt::icons::IconColors& colors) {
     return pack().icon(199, colors);
 }
 
-adqt::icons::IconRef SourceRegionOutline(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ShowLeaderLine(const adqt::icons::IconColors& colors) {
     return pack().icon(200, colors);
 }
 
-adqt::icons::IconRef StrokeArchitect(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef SourceRegionOutline(const adqt::icons::IconColors& colors) {
     return pack().icon(201, colors);
 }
 
-adqt::icons::IconRef StrokeArtist(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef StrokeArchitect(const adqt::icons::IconColors& colors) {
     return pack().icon(202, colors);
 }
 
-adqt::icons::IconRef StrokeCartoonist(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef StrokeArtist(const adqt::icons::IconColors& colors) {
     return pack().icon(203, colors);
 }
 
-adqt::icons::IconRef StrokeDashed(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef StrokeCartoonist(const adqt::icons::IconColors& colors) {
     return pack().icon(204, colors);
 }
 
-adqt::icons::IconRef StrokeDotted(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef StrokeDashed(const adqt::icons::IconColors& colors) {
     return pack().icon(205, colors);
 }
 
-adqt::icons::IconRef StrokeSolid(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef StrokeDotted(const adqt::icons::IconColors& colors) {
     return pack().icon(206, colors);
 }
 
-adqt::icons::IconRef TableRecognition(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef StrokeSolid(const adqt::icons::IconColors& colors) {
     return pack().icon(207, colors);
 }
 
-adqt::icons::IconRef TextRecognition(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef TableRecognition(const adqt::icons::IconColors& colors) {
     return pack().icon(208, colors);
 }
 
-adqt::icons::IconRef TextType(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef TextRecognition(const adqt::icons::IconColors& colors) {
     return pack().icon(209, colors);
 }
 
-adqt::icons::IconRef ToolArrow(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef TextType(const adqt::icons::IconColors& colors) {
     return pack().icon(210, colors);
 }
 
-adqt::icons::IconRef ToolCheckMark(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolArrow(const adqt::icons::IconColors& colors) {
     return pack().icon(211, colors);
 }
 
-adqt::icons::IconRef ToolCrossMark(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolCheckMark(const adqt::icons::IconColors& colors) {
     return pack().icon(212, colors);
 }
 
-adqt::icons::IconRef ToolEraser(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolCrossMark(const adqt::icons::IconColors& colors) {
     return pack().icon(213, colors);
 }
 
-adqt::icons::IconRef ToolFilter(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolEraser(const adqt::icons::IconColors& colors) {
     return pack().icon(214, colors);
 }
 
-adqt::icons::IconRef ToolFreeDraw(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolFilter(const adqt::icons::IconColors& colors) {
     return pack().icon(215, colors);
 }
 
-adqt::icons::IconRef ToolHighlight(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolFreeDraw(const adqt::icons::IconColors& colors) {
     return pack().icon(216, colors);
 }
 
-adqt::icons::IconRef ToolLine(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolHighlight(const adqt::icons::IconColors& colors) {
     return pack().icon(217, colors);
 }
 
-adqt::icons::IconRef ToolMagnifier(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolLine(const adqt::icons::IconColors& colors) {
     return pack().icon(218, colors);
 }
 
-adqt::icons::IconRef ToolMove(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolMagnifier(const adqt::icons::IconColors& colors) {
     return pack().icon(219, colors);
 }
 
-adqt::icons::IconRef ToolRecognizeText(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolMove(const adqt::icons::IconColors& colors) {
     return pack().icon(220, colors);
 }
 
-adqt::icons::IconRef ToolRectangle(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolRecognizeText(const adqt::icons::IconColors& colors) {
     return pack().icon(221, colors);
 }
 
-adqt::icons::IconRef ToolSelect(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolRectangle(const adqt::icons::IconColors& colors) {
     return pack().icon(222, colors);
 }
 
-adqt::icons::IconRef ToolSerialNumber(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolSelect(const adqt::icons::IconColors& colors) {
     return pack().icon(223, colors);
 }
 
-adqt::icons::IconRef ToolSpeechBubble(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolSerialNumber(const adqt::icons::IconColors& colors) {
     return pack().icon(224, colors);
 }
 
-adqt::icons::IconRef ToolSpotlight(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolSpeechBubble(const adqt::icons::IconColors& colors) {
     return pack().icon(225, colors);
 }
 
-adqt::icons::IconRef ToolStrikethrough(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolSpotlight(const adqt::icons::IconColors& colors) {
     return pack().icon(226, colors);
 }
 
-adqt::icons::IconRef ToolText(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolStrikethrough(const adqt::icons::IconColors& colors) {
     return pack().icon(227, colors);
 }
 
-adqt::icons::IconRef ToolUnderline(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolText(const adqt::icons::IconColors& colors) {
     return pack().icon(228, colors);
 }
 
-adqt::icons::IconRef ToolWatermark(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolUnderline(const adqt::icons::IconColors& colors) {
     return pack().icon(229, colors);
 }
 
-adqt::icons::IconRef ToolWavyUnderline(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolWatermark(const adqt::icons::IconColors& colors) {
     return pack().icon(230, colors);
 }
 
-adqt::icons::IconRef TransparentLayer(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef ToolWavyUnderline(const adqt::icons::IconColors& colors) {
     return pack().icon(231, colors);
 }
 
-adqt::icons::IconRef Trash(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef TransparentLayer(const adqt::icons::IconColors& colors) {
     return pack().icon(232, colors);
 }
 
-adqt::icons::IconRef WatermarkGap(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef Trash(const adqt::icons::IconColors& colors) {
     return pack().icon(233, colors);
 }
 
-adqt::icons::IconRef WheelMenu(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef WatermarkGap(const adqt::icons::IconColors& colors) {
     return pack().icon(234, colors);
 }
 
-adqt::icons::IconRef WheelMouse(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef WheelMenu(const adqt::icons::IconColors& colors) {
     return pack().icon(235, colors);
 }
 
-adqt::icons::IconRef Window(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef WheelMouse(const adqt::icons::IconColors& colors) {
     return pack().icon(236, colors);
 }
 
-adqt::icons::IconRef WindowGroupSwitch(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef Window(const adqt::icons::IconColors& colors) {
     return pack().icon(237, colors);
 }
 
-adqt::icons::IconRef WindowUnderCursorAlwaysOnTop(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef WindowGroupSwitch(const adqt::icons::IconColors& colors) {
     return pack().icon(238, colors);
+}
+
+adqt::icons::IconRef WindowUnderCursorAlwaysOnTop(const adqt::icons::IconColors& colors) {
+    return pack().icon(239, colors);
 }
 
 } // namespace outlined
@@ -4075,19 +4093,19 @@ adqt::icons::IconRef WindowUnderCursorAlwaysOnTop(const adqt::icons::IconColors&
 namespace twotone {
 
 adqt::icons::IconRef LiveWindowClosed(const adqt::icons::IconColors& colors) {
-    return pack().icon(239, colors);
-}
-
-adqt::icons::IconRef LiveWindowMinimized(const adqt::icons::IconColors& colors) {
     return pack().icon(240, colors);
 }
 
-adqt::icons::IconRef LiveWindowUnavailable(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef LiveWindowMinimized(const adqt::icons::IconColors& colors) {
     return pack().icon(241, colors);
 }
 
-adqt::icons::IconRef ScreenshotFeature(const adqt::icons::IconColors& colors) {
+adqt::icons::IconRef LiveWindowUnavailable(const adqt::icons::IconColors& colors) {
     return pack().icon(242, colors);
+}
+
+adqt::icons::IconRef ScreenshotFeature(const adqt::icons::IconColors& colors) {
+    return pack().icon(243, colors);
 }
 
 } // namespace twotone

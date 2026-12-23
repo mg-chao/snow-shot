@@ -212,7 +212,7 @@ void unavailablePreviousGeometryIsDisabled(ScreenshotSelectionResizeWorkflow& wo
         request.selectionBounds = QRect(0, 0, 300, 200);
         request.ownerWindow = &owner;
         require(workflow.open(&owner, request, [](const ScreenshotSelectionParams&) {}),
-                "resize must open even when Previous is unavailable in the current canvas");
+                "resize must open even when the last selection is unavailable on this canvas");
         auto* modal = owner.findChild<adqt::widgets::AdModal*>();
         require(modal != nullptr, "resize workflow must create its modal");
         auto* quickSets = modal->contentWidget()->findChild<adqt::widgets::AdSelect*>(
@@ -220,10 +220,13 @@ void unavailablePreviousGeometryIsDisabled(ScreenshotSelectionResizeWorkflow& wo
         require(quickSets != nullptr, "resize modal must expose selection presets");
         bool previousDisabled = false;
         for (const auto& option : quickSets->options()) {
-            if (option.value == QStringLiteral("previous"))
+            if (option.value == QStringLiteral("previous")) {
+                require(option.label == QStringLiteral("Last selection"),
+                        "the resize dialog must identify the last screenshot selection");
                 previousDisabled = option.disabled;
+            }
         }
-        require(previousDisabled, "an empty clipped Previous must be disabled in the resize modal");
+        require(previousDisabled, "the resize dialog must disable an empty clipped last selection");
         modal->reject();
         flushEvents();
         require(request.previousParams == previous,
@@ -383,7 +386,7 @@ void compoundPreviousSelectionKeepsPresetsRectangular(ScreenshotSelectionSetting
     require(content.commit(&selected, nullptr, nullptr) ==
                     ScreenshotSelectionResizeModalContent::CommitResult::ApplySelection &&
                 selected.region == previous.region,
-            "Previous selection restores full geometry through the same dialog");
+            "Last selection restores full geometry through the same dialog");
     settings.clear();
 }
 

@@ -110,6 +110,10 @@
             <translation>图像编辑</translation>
         </message>
         <message>
+            <source>Last screenshot selection</source>
+            <translation>上一次截图选区</translation>
+        </message>
+        <message>
             <source>Loading preview…</source>
             <translation>正在加载预览…</translation>
         </message>
@@ -1916,6 +1920,10 @@ Files:
         <message>
             <source>Image editing</source>
             <translation>图像编辑</translation>
+        </message>
+        <message>
+            <source>Last screenshot selection</source>
+            <translation>上一次截图选区</translation>
         </message>
         <message>
             <source>No matching screenshots</source>

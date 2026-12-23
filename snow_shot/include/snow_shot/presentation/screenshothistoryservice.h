@@ -14,6 +14,7 @@
 #include <optional>
 
 class ScreenshotDisplaySession;
+class ScreenshotGeometryMapper;
 class ScreenshotInteractionState;
 class ScreenshotHistoryValidationQueue;
 class ScreenshotSelectionModel;
@@ -23,6 +24,10 @@ struct ScreenshotSelectionRestoreTarget {
     QRect bounds;
     QPoint canvasOrigin;
     bool canvasUsesPoints = false;
+
+    [[nodiscard]] static ScreenshotSelectionRestoreTarget
+    fromDisplays(const ScreenshotDisplaySession& displays,
+                 const ScreenshotGeometryMapper& geometry);
 };
 
 struct ScreenshotHistoryServiceContext {
@@ -62,6 +67,10 @@ class ScreenshotHistoryService final : public QObject {
     [[nodiscard]] bool presentTransientEntry(const ScreenshotHistoryEntry& entry);
     [[nodiscard]] std::optional<ScreenshotSelectionParams>
     latestSelectionParams(const ScreenshotSelectionRestoreTarget& target);
+    // Returns native desktop coordinates without advancing the editor's selection browser.
+    [[nodiscard]] std::optional<ScreenshotSelectionParams> selectionForRepeatCapture(
+        const ScreenshotDisplaySession& displays, const ScreenshotGeometryMapper& geometry,
+        const std::optional<snow_shot::storage::CaptureHistoryRecord>& pendingDirectCapture);
     [[nodiscard]] bool browsePreviousSelection(
         const ScreenshotSelectionRestoreTarget& target,
         const std::function<bool(const ScreenshotSelectionParams&)>& applySelection);

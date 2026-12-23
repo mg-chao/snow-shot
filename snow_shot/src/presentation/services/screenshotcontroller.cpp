@@ -3438,7 +3438,7 @@ std::optional<quint64> ScreenshotController::Impl::beginImageExport() {
 
 bool ScreenshotController::Impl::shouldPlayShutterSound(ShutterSoundTiming timing) const {
     const snow_shot::storage::ScreenshotSettings settings;
-    return settings.shutterSoundTargets().contains(QStringLiteral("normal_screenshot")) &&
+    return settings.shutterSoundEnabled(snow_shot::storage::ScreenshotType::Normal) &&
            settings.playShutterSoundOnExport() == (timing == ShutterSoundTiming::ExportStart);
 }
 
@@ -7228,13 +7228,7 @@ bool ScreenshotController::Impl::beginCapture(CaptureStartOptions options) {
 }
 
 ScreenshotSelectionRestoreTarget ScreenshotController::Impl::selectionRestoreTarget() const {
-    ScreenshotSelectionRestoreTarget target;
-    target.bounds = ScreenshotHalfOpenRect::fromRectF(m_geometry.canvasBounds()).toAlignedQRect();
-    target.canvasOrigin = m_geometry.canvasOrigin();
-    m_displaySession.forEachActiveDisplay([&](qsizetype, const CapturedDisplayModel& display) {
-        target.canvasUsesPoints = display.canvasUsesPoints;
-    });
-    return target;
+    return ScreenshotSelectionRestoreTarget::fromDisplays(m_displaySession, m_geometry);
 }
 
 bool ScreenshotController::Impl::selectPreviousSelection(bool previous) {
@@ -7937,6 +7931,17 @@ void ScreenshotController::openScreenRecordingFolder() {
         static_cast<void>(snow_shot::presentation::recording::openScreenRecordingFolder());
 }
 
+std::optional<ScreenshotSelectionParams> ScreenshotController::selectionForRepeatCapture(
+    const std::optional<snow_shot::storage::CaptureHistoryRecord>& pendingDirectCapture) const {
+    if (!m_impl->m_historyService)
+        return std::nullopt;
+    auto displays = snow_shot::presentation::currentCaptureDisplaySession();
+    ScreenshotGeometryMapper geometry;
+    geometry.rebuild(displays);
+    return m_impl->m_historyService->selectionForRepeatCapture(displays, geometry,
+                                                               pendingDirectCapture);
+}
+
 void ScreenshotController::editHistoryRecord(const QString& recordId) {
     if (recordId.isEmpty())
         return;
@@ -7948,32 +7953,39 @@ void ScreenshotController::editHistoryRecord(const QString& recordId) {
         static_cast<void>(m_impl->beginCapture({.historyRecordId = recordId}));
 }
 
-void ScreenshotController::pinDirectCapture(const QImage& image, const QRect& logicalBounds) {
+void ScreenshotController::pinDirectCapture(const ScreenshotClipboardContent& content,
+                                            const QRect& logicalBounds) {
+    const auto& image = content.image;
     auto* screen = QGuiApplication::screenAt(logicalBounds.isEmpty() ? QCursor::pos()
                                                                      : logicalBounds.center());
     if (!screen)
         screen = QGuiApplication::primaryScreen();
     if (!screen || image.isNull() || !m_impl->ensureExportFeature())
         return;
-    const auto fit = snow_shot::presentation::fitPinnedImageOnScreen(
-        *screen, snow_shot::presentation::pinnedImageWindowSize(image, screen->devicePixelRatio()),
+    const auto geometry = screenshotClipboardPinGeometry(
+        content.placement, image.size(),
+        snow_shot::presentation::pinnedImageWindowSize(image, screen->devicePixelRatio()), screen,
         snow_shot::storage::PinToScreenSettings().autoResizeWindow());
+    const auto& fit = geometry.fit;
     if (!fit.valid)
         return;
+    // A composited selection already describes the outline in window units, even
+    // when the underlying raster was captured at a higher display scale.
+    bool ready = content.appearance.has_value();
 #if defined(Q_OS_WIN) || defined(_WIN32)
-    // Direct capture already owns the raster. Use the ready-image path when its
-    // physical dimensions also match the pin's canvas coordinate space.
-    if (fit.initialWindowSize == image.size()) {
+    ready = ready || fit.initialWindowSize == image.size();
+#endif
+    if (ready) {
         static_cast<void>(m_impl->m_selectionExportUiServices->presentPinnedImage(
-            image, screen, fit.nativeGeometry, fit.initialWindowSize, {}, {}, 1.0, {}, {}, {}, {},
-            /*checkerboardEnabled=*/false,
+            image, geometry.screen, fit.nativeGeometry, fit.initialWindowSize, {}, {}, 1.0, {}, {},
+            {}, content.appearance ? content.appearance->borderAppearance : std::nullopt,
+            content.appearance && content.appearance->checkerboardEnabled,
             snow_shot::storage::PinnedWindowCreationSource::Screenshot));
         return;
     }
-#endif
     static_cast<void>(m_impl->m_selectionExportUiServices->presentPinnedImageArtifact(
         std::make_shared<ScreenshotExportArtifact>(ScreenshotExportSource::fromImage(image)),
-        screen, fit.nativeGeometry, fit.initialWindowSize));
+        geometry.screen, fit.nativeGeometry, fit.initialWindowSize));
 }
 
 void ScreenshotController::pinHistoryRecord(const QString& recordId) {

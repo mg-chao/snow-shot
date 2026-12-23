@@ -12806,7 +12806,9 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     add_test(NAME snow-shot-direct-capture-cursor-tests
         COMMAND snow_shot --clipboard-pin-tests --direct-cursor-only -platform offscreen)
-    set_tests_properties(snow-shot-direct-capture-cursor-tests PROPERTIES
+    add_test(NAME snow-shot-repeat-last-capture-tests
+        COMMAND snow_shot --clipboard-pin-tests --repeat-last-capture-only -platform offscreen)
+    set_tests_properties(snow-shot-direct-capture-cursor-tests snow-shot-repeat-last-capture-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 90 RUN_SERIAL TRUE
         ENVIRONMENT "${_snow_controller_clipboard_qpa_environment}")
     add_test(NAME snow-shot-screenshot-shutter-sound-export-tests

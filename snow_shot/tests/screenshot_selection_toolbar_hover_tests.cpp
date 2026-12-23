@@ -153,8 +153,8 @@ class AspectRatioTranslator final : public QTranslator {
         if (QByteArray(source) == "Aspect ratio presets") {
             return QStringLiteral("Translated ratio presets");
         }
-        if (QByteArray(source) == "Previous selection") {
-            return QStringLiteral("Translated previous selection");
+        if (QByteArray(source) == "Last selection") {
+            return QStringLiteral("Translated last selection");
         }
         return {};
     }
@@ -1491,7 +1491,7 @@ void selectionQuickSetsApplyFullParamsAndRefreshOnOpen() {
     select->showPopup();
     QCoreApplication::processEvents();
     const QModelIndex previousIndex = optionIndex(select, QStringLiteral("selection:previous"));
-    require(previousIndex.isValid(), "Previous selection must remain selectable");
+    require(previousIndex.isValid(), "Last selection must remain selectable");
     view->setCurrentIndex(previousIndex);
     const QPointF position(view->visualRect(previousIndex).center());
     QMouseEvent press(QEvent::MouseButtonPress, position, position,
@@ -1507,7 +1507,7 @@ void selectionQuickSetsApplyFullParamsAndRefreshOnOpen() {
                 commands.appliedParams[1] == previous &&
                 commands.appliedParams[1].region == previous.region &&
                 select->currentValue() == QStringLiteral("16:9"),
-            "clicking Previous selection must preserve compound geometry and all effects");
+            "clicking Last selection must preserve compound geometry and all effects");
 
     commands.quickSets.previous.reset();
     commands.quickSets.presets = {{QStringLiteral("Replacement"), saved}};
@@ -1519,7 +1519,7 @@ void selectionQuickSetsApplyFullParamsAndRefreshOnOpen() {
                 !optionIndex(select, QStringLiteral("selection:previous"))
                      .flags()
                      .testFlag(Qt::ItemIsEnabled),
-            "each open must reflect the latest stored presets and disable missing Previous");
+            "each open must refresh the presets and disable an unavailable last selection");
     select->hidePopup();
 }
 
@@ -1615,9 +1615,9 @@ void aspectRatioSelectSynchronizesWithoutDispatchingCommands() {
                                         QStringLiteral("9:16"), QStringLiteral("10:16")};
     const auto options = select->options();
     require(options.size() == expectedLabels.size() + 1 &&
-                options[0].label == QStringLiteral("Previous selection") && options[0].disabled &&
+                options[0].label == QStringLiteral("Last selection") && options[0].disabled &&
                 options[0].group == QStringLiteral("Selection presets"),
-            "unavailable Previous selection must lead the selection preset group");
+            "unavailable Last selection must lead the selection preset group");
     for (qsizetype index = 0; index < expectedLabels.size(); ++index) {
         require(options[index + 1].label == expectedLabels[index] &&
                     (index == 0 || options[index + 1].value == expectedLabels[index]) &&
@@ -1711,10 +1711,10 @@ void aspectRatioSelectSynchronizesWithoutDispatchingCommands() {
                 select->accessibleName() == "Translated aspect ratio" &&
                 select->width() > initialSelectWidth,
             "language changes must retranslate Free, accessibility, and measured trigger width");
-    require(select->options()[0].label == "Translated previous selection" &&
+    require(select->options()[0].label == "Translated last selection" &&
                 select->options()[0].group == "Translated selection presets" &&
                 select->options()[1].group == "Translated ratio presets",
-            "language changes must retranslate both popup groups and Previous selection");
+            "language changes must retranslate both popup groups and Last selection");
     require(select->options()[5].label == "16:9" && select->options()[1].value == "free",
             "language changes must preserve ratio labels and stable option identifiers");
     toolbar.setSelectionState(selection, true, 4, 2,

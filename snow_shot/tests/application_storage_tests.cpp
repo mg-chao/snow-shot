@@ -702,10 +702,12 @@ void autoSaveAfterExecutionSettingsMigrateAndPersist() {
                 "task selections survive reload and can be cleared");
     using storage::ScreenshotType;
     const auto trigger = ExportTrigger::ScreenshotCopy;
-    const QStringList selected{
-        QStringLiteral("auto_save.normal"), QStringLiteral("pin_to_screen.scrolling"),
-        QStringLiteral("auto_save.focused_window"), QStringLiteral("pin_to_screen.focused_window"),
-        QStringLiteral("upload_to_cloud.current_monitor")};
+    const QStringList selected{QStringLiteral("auto_save.normal"),
+                               QStringLiteral("pin_to_screen.scrolling"),
+                               QStringLiteral("auto_save.focused_window"),
+                               QStringLiteral("pin_to_screen.focused_window"),
+                               QStringLiteral("upload_to_cloud.current_monitor"),
+                               QStringLiteral("pin_to_screen.repeat_last_capture")};
     require(settings.setSelectedExportTaskIds(trigger, selected) && appStorage.flushNow().success,
             "store independent copy options");
     appStorage.shutdown();
@@ -715,7 +717,9 @@ void autoSaveAfterExecutionSettingsMigrateAndPersist() {
                 settings.exportTasks(trigger, ScreenshotType::Scrolling) == ExportTask::Pin &&
                 settings.exportTasks(trigger, ScreenshotType::FocusedWindow) ==
                     (ExportTask::AutoSave | ExportTask::Pin) &&
-                settings.exportTasks(trigger, ScreenshotType::CurrentMonitor) == ExportTask::Upload,
+                settings.exportTasks(trigger, ScreenshotType::CurrentMonitor) ==
+                    ExportTask::Upload &&
+                settings.exportTasks(trigger, ScreenshotType::RepeatLastCapture) == ExportTask::Pin,
             "reloaded copy options match each type independently");
     appStorage.shutdown();
 }
@@ -3907,7 +3911,10 @@ void legacyShutterSoundSettingsMigrate() {
     const QString key = QStringLiteral("screenshot/shutter_sound_notification");
     const QString obsolete = QStringLiteral("screenshot_sound_notification");
     const QString direct = QStringLiteral("direct_capture");
+    const QString monitor = QStringLiteral("current_monitor");
+    const QString window = QStringLiteral("focused_window");
     const QString normal = QStringLiteral("normal_screenshot");
+    const QString repeat = QStringLiteral("repeat_last_capture");
     QTemporaryDir temporary;
     require(temporary.isValid(), "create isolated shutter sound migration storage");
     const QString path = temporary.filePath(QStringLiteral("config.json"));
@@ -3931,14 +3938,37 @@ void legacyShutterSoundSettingsMigrate() {
                 "the combined scenario selection must replace the obsolete setting on disk");
     };
     const auto missing = QJsonValue(QJsonValue::Undefined);
-    verify(true, false, {direct});
+    const QJsonArray expanded{monitor, window, repeat};
+    verify(missing, missing, expanded);
+    verify(true, false, expanded);
     verify(false, true, {normal});
-    verify(true, true, {direct, normal});
+    verify(true, true, {monitor, window, repeat, normal});
     verify(false, false, {});
-    verify(missing, true, {direct, normal});
+    verify(missing, true, {monitor, window, repeat, normal});
     verify(false, missing, {});
     verify(QJsonArray{QStringLiteral("disabled")}, missing, {});
     verify(QJsonArray{normal}, false, {normal});
+    verify(QJsonArray{direct}, missing, expanded);
+    verify(QJsonArray{normal, direct, repeat}, missing, {normal, monitor, window, repeat});
+    verify(QJsonArray{monitor, direct, window, direct}, missing, expanded);
+    verify(QJsonArray{monitor, window}, missing, {monitor, window});
+    verify(QJsonArray{window}, missing, {window});
+    verify(QJsonArray{monitor}, missing, {monitor});
+    verify(QJsonArray{}, missing, {});
+
+    const QJsonArray legacy{direct};
+    const auto archive = temporary.filePath(QStringLiteral("shutter.zip"));
+    require(storage::ConfigurationArchive::write(archive, {{key, legacy}},
+                                                 storage::ConfigurationSchema::currentVersion())
+                .isEmpty(),
+            "create an archive with the combined shutter sound option");
+    const auto imported = storage::ConfigurationArchive::read(archive);
+    require(imported.isValid() && imported.values.value(key) == expanded,
+            "importing the combined shutter sound option must enable all direct captures");
+    if (!snow_shot::app::edition::isMini)
+        require(storage::cloudSettingLocalValue(key, legacy, {}) == expanded &&
+                    storage::cloudSettingValue(key, QJsonArray{window}) == QJsonArray{window},
+                "sync expands the combined shutter sound option and preserves individual choices");
 }
 
 void smartSelectionLegacyValuesMigrate() {

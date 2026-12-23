@@ -41,6 +41,8 @@ class DirectCaptureControllerTestAccess {
     static void
     setFrameAcquirer(DirectCaptureController& controller,
                      std::function<DirectCaptureFrame(const DirectCaptureRequest&)> acquire);
+    static void setShutterSoundPlayer(DirectCaptureController& controller,
+                                      std::function<void()> play);
 };
 } // namespace snow_shot::presentation
 
