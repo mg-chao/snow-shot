@@ -78,9 +78,10 @@ inline std::optional<QPoint> pointerEventGlobalPosition(const QWidget* receiver,
 // Qt owns ordinary control hover. Enabled/visible state gates presentation; it
 // must not be remembered in a second enter/leave flag.
 inline void resetWidgetHoverOnLifecycle(QWidget* widget, const QEvent* event) {
-  // Retained popup children can hide without a matching Leave. Qt otherwise
-  // carries WA_UnderMouse into the next visible session.
-  if (event->type() == QEvent::Hide || event->type() == QEvent::ParentAboutToChange)
+  // Retained controls can hide without a Leave. Closing a popup can also queue
+  // an Enter that Qt delivers after Hide, setting WA_UnderMouse again.
+  if (event->type() == QEvent::Hide || event->type() == QEvent::ParentAboutToChange ||
+      (event->type() == QEvent::Enter && !widget->isVisible()))
     widget->setAttribute(Qt::WA_UnderMouse, false);
 }
 
