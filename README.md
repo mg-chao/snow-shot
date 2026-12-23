@@ -5,7 +5,8 @@
 
   <p>
     Snow Shot is a free, open-source screenshot and screen recording tool for Windows and macOS.
-    Take scrolling screenshots, annotate images, extract text, and pin content above other windows.
+    Capture a long page in one scrolling screenshot, annotate it, and pin it above other windows for easy reference.
+    Use on-device OCR to extract text from images. Save screen recordings as videos or animated GIFs.
   </p>
 
   <p>
