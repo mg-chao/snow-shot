@@ -294,7 +294,7 @@ bool PinnedWindowWindowsEvents::handle(ScreenshotPinnedWindow& window, const QBy
                     &window,
                     [&window] {
                         window.m_nonClientTrackingPending = false;
-                        if (window.m_nonClientPointerInside && !window.m_closing &&
+                        if (window.m_nonClientPointerInside && !window.isClosing() &&
                             window.internalWinId() != 0 &&
                             !native::trackNonClientLeave(window.internalWinId()))
                             qWarning("Failed to track pinned window non-client mouse leave");

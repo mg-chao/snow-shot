@@ -2122,6 +2122,14 @@ Files:
             <source>Copy to clipboard</source>
             <translation>Копировать в буфер обмена</translation>
         </message>
+        <message numerus="yes">
+            <source>Could not close %n pinned window(s)</source>
+            <translation>
+            <numerusform>Не удалось закрыть %n закреплённое окно</numerusform>
+            <numerusform>Не удалось закрыть %n закреплённых окна</numerusform>
+            <numerusform>Не удалось закрыть %n закреплённых окон</numerusform>
+        </translation>
+        </message>
         <message>
             <source>Current: %1%</source>
             <translation>Текущее: %1%</translation>

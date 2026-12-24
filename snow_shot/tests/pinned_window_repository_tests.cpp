@@ -455,9 +455,31 @@ void legacyPinStylesMigrateOnce() {
             writer.setLegacyTextRenderer(renderText);
             require(writer.needsFileMigration(id) == masked,
                     "only unbaked pins need preparation for file actions");
-            const auto loaded = writer.loadRecord(id);
-            require(loaded && writer.updateState(*loaded).success,
-                    "queue a legacy pin alongside a state update");
+            // A second reader supplies the composed image without migrating the
+            // writer's descriptor, as when admission was deferred by a full queue.
+            const bool deferred = kind == Source::DoubleResolution;
+            storage::PinnedWindowRepository reader(directory.path(), false);
+            const auto loaded = deferred ? reader.loadRecord(id) : writer.loadRecord(id);
+            require(loaded.has_value(), "load a composed legacy pin");
+            if (deferred) {
+                auto peer = recordWithId(QUuid::createUuid().toString(QUuid::WithoutBraces),
+                                         patternedImage({4, 4}, 9));
+                require(writer.upsert(peer).success && writer.needsFileMigration(id),
+                        "a deferred migration shares the batch with an ordinary pin");
+                int publications = 0;
+                writer.setChangedCallback([&] { ++publications; });
+                const auto revision = writer.revision();
+                const auto closed = writer.closeWindowsDeferred({peer, *loaded});
+                writer.setChangedCallback({});
+                require(closed.success && publications == 1 && writer.revision() == revision + 1 &&
+                            writer.summary(id)->ignored && writer.summary(peer.id)->ignored &&
+                            writer.summary(id)->activitySequence >
+                                writer.summary(peer.id)->activitySequence,
+                        "publish the composed image and both close transitions together");
+            } else {
+                require(writer.updateState(*loaded).success,
+                        "queue a legacy pin alongside a state update");
+            }
             if (kind == Source::Masked) {
                 const auto path = manifest.fileName();
                 const auto backup = path + QStringLiteral(".bak");
@@ -3831,6 +3853,15 @@ void membershipChangesRevealOnlyAffectedGroups() {
                 repository.removeMany({pending.id}).success &&
                 !repository.loadRecord(targetPeer.id)->hidden,
             "removing a formerly pending pin reveals its current group");
+    const auto alreadyClosed = make(unrelated);
+    const auto open = make(target);
+    require(repository.upsert(open).success && repository.upsert(alreadyClosed).success &&
+                repository.markClosedDeferred(alreadyClosed.id).success &&
+                repository.setRecordsHidden({unrelatedPeer.id, targetPeer.id}, true).success &&
+                repository.closeWindowsDeferred({alreadyClosed, open}).success &&
+                repository.loadRecord(unrelatedPeer.id)->hidden &&
+                !repository.loadRecord(targetPeer.id)->hidden,
+            "a repeated close in another group does not reveal that group's hidden siblings");
     require(repository.flush().success, "commit membership visibility");
     storage::PinnedWindowRepository reloaded(directory.path(), false, 30000);
     require(!reloaded.loadRecord(sourcePeer.id)->hidden &&
@@ -3896,6 +3927,58 @@ void pendingVisibilityDoesNotReplayAfterSourcePersistence() {
                 !repository.loadRecord(sibling.id)->hidden &&
                 repository.pendingSummaries().isEmpty(),
             "removing a pending pin reveals siblings without waiting for image persistence");
+}
+
+void closeWindowsPublishesFinalStateAndOrderOnce() {
+    QTemporaryDir directory;
+    storage::PinnedWindowRepository repository(directory.path(), true, 30000);
+    const auto makePin = [](int seed) {
+        return recordWithId(QUuid::createUuid().toString(QUuid::WithoutBraces),
+                            patternedImage({4, 4}, seed));
+    };
+    auto first = makePin(31);
+    auto second = makePin(32);
+    const auto pending = makePin(33);
+    const auto sibling = makePin(34);
+    require(createVisibilityImage(repository, first).success &&
+                createVisibilityImage(repository, second).success &&
+                createVisibilityImage(repository, sibling).success && repository.flush().success,
+            "seed committed pins for a batched close");
+    repository.reserveCreation(pending.id);
+    require(repository.setRecordsHidden({sibling.id}, true).success, "hide the surviving sibling");
+    first.canvasSession = QByteArrayLiteral("final drawing");
+    first.nativeGeometry.translate(17, 23);
+    second.recognitionResults = QByteArrayLiteral("final recognition");
+    second.textAnnotations = QByteArrayLiteral("final annotations");
+    const auto revision = repository.revision();
+    const auto membership = repository.membershipRevision();
+    require(repository.closeWindowsDeferred({second, pending, first}).success &&
+                repository.revision() == revision + 1 &&
+                repository.membershipRevision() == membership + 1 &&
+                !repository.summary(sibling.id)->hidden && repository.summary(pending.id)->ignored,
+            "one publication closes both committed and pending pins and reveals siblings");
+    require(createVisibilityImage(repository, pending, true).success && repository.flush().success,
+            "a pending pin can finish its initial save after the batch");
+    const auto a = repository.loadRecord(first.id);
+    const auto b = repository.loadRecord(second.id);
+    const auto late = repository.loadRecord(pending.id);
+    require(a && b && late && a->ignored && b->ignored && late->ignored &&
+                a->activitySequence > late->activitySequence &&
+                late->activitySequence > b->activitySequence &&
+                a->canvasSession == first.canvasSession &&
+                a->nativeGeometry == first.nativeGeometry &&
+                b->recognitionResults == second.recognitionResults &&
+                b->textAnnotations == second.textAnnotations,
+            "final metadata, payloads and close order survive a late source commit");
+    require(repository.markRestored(first.id).success && repository.markRestored(second.id).success,
+            "restore the batch for a failed state update");
+    first.initialWindowSize = {};
+    second.opacityPercent = 73;
+    require(!repository.closeWindowsDeferred({first, second}).success &&
+                repository.summary(first.id)->ignored && repository.summary(second.id)->ignored &&
+                repository.loadRecord(first.id)->initialWindowSize == a->initialWindowSize &&
+                repository.loadRecord(second.id)->opacityPercent == 73,
+            "invalid state preserves the last valid snapshot without losing another close");
 }
 
 void closeHiddenRecordsTogether() {
@@ -4027,6 +4110,7 @@ int main(int argc, char* argv[]) {
         hiddenStatePersistsWithoutClosingOrChangingPayloads();
         membershipChangesRevealOnlyAffectedGroups();
         pendingVisibilityDoesNotReplayAfterSourcePersistence();
+        closeWindowsPublishesFinalStateAndOrderOnce();
         closeHiddenRecordsTogether();
         explicitHistoryActionsRevealHiddenSiblings();
         deferredPolicyEnforcementRunsOnlyWhenRequested();
@@ -4072,6 +4156,7 @@ int main(int argc, char* argv[]) {
     hiddenStatePersistsWithoutClosingOrChangingPayloads();
     membershipChangesRevealOnlyAffectedGroups();
     pendingVisibilityDoesNotReplayAfterSourcePersistence();
+    closeWindowsPublishesFinalStateAndOrderOnce();
     explicitHistoryActionsRevealHiddenSiblings();
     canceledCreationReleasesLifecycleState();
     managementDiskQuotaAndRestorationProtection();

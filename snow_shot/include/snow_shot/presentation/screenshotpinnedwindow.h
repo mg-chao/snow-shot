@@ -48,6 +48,7 @@
 #include <memory>
 #include <optional>
 #include <functional>
+#include <variant>
 #include <vector>
 
 Q_MOC_INCLUDE("snow_shot/presentation/screenshotexportartifact.h")
@@ -156,7 +157,7 @@ class ScreenshotPinnedWindow final : public QWidget {
         return m_sourceIdentity;
     }
     [[nodiscard]] bool sourcePinAvailable() const {
-        return m_sourcePinAvailable && !m_closing;
+        return m_sourcePinAvailable && !isClosing();
     }
     [[nodiscard]] QDateTime sourceCreatedUtc() const {
         return m_createdUtc;
@@ -178,6 +179,14 @@ class ScreenshotPinnedWindow final : public QWidget {
     enum class ReplacementPersistenceResult { Accepted, PendingCreation, Failed };
     using ReplacementPersistenceWriter =
         std::function<ReplacementPersistenceResult(const snow_shot::storage::PinnedWindowRecord&)>;
+    // All pins backed by the same store share this object. Resolve retention once
+    // per accepted Close batch. Stores without a policy always receive snapshots.
+    struct ClosePersistence {
+        std::function<bool()> retainClosedWindows;
+        std::function<void(const QVector<snow_shot::storage::PinnedWindowRecord>&)> close;
+        // Destroy and Close without history remove records before retiring windows.
+        std::function<bool(const QVector<QString>&)> remove;
+    };
     struct Config {
         PresentationPolicy presentationPolicy = PresentationPolicy::Activate;
         QPointer<snow_shot::presentation::PinnedWindowStackingCoordinator> stackingCoordinator;
@@ -256,8 +265,8 @@ class ScreenshotPinnedWindow final : public QWidget {
         bool persistedTranslationVisible = false;
         std::function<void(const snow_shot::storage::PinnedWindowRecord&)> persistenceWriter;
         ReplacementPersistenceWriter replacementPersistenceWriter;
-        std::function<void(const QString&)> persistenceRemover;
-        std::function<void(const snow_shot::storage::PinnedWindowRecord&)> persistenceCloser;
+        std::shared_ptr<ClosePersistence> closePersistence;
+        std::function<void()> cancelPendingRestore;
         std::function<bool(const snow_shot::storage::PinnedWindowRecord&)> persistenceHider;
         std::function<void()> showAllWindowsRequested;
         std::function<void(const QString&)> hideOtherWindowsRequested;
@@ -351,7 +360,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     void setGroupId(const QString& id);
     void closeForInactiveGroup();
     Q_INVOKABLE bool requestHide();
-    void requestDestroy();
+    bool requestDestroy();
+    void retireRemovedWindow();
     void showFromManagement();
     void showPreservingStacking();
     void cancelDeferredInactiveGroupClose();
@@ -378,6 +388,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void imageCompressionRequested(const ScreenshotPinnedImageSnapshot& snapshot);
     void imageEditingSnapshotRequested(const snow_shot::presentation::ImageEditingSource& source);
     void imageEditingOutputRequested(const ScreenshotExportSource& source);
+    // Destroy and Close without history carry only the removed pin's identity.
     void closingForPersistence(const snow_shot::storage::PinnedWindowRecord& snapshot,
                                snow_shot::storage::PinnedWindowCloseIntent intent);
 
@@ -575,11 +586,11 @@ class ScreenshotPinnedWindow final : public QWidget {
     };
     struct CloseBatch;
     void requestCloseCommand(CloseCommand command, bool useSelection = true);
+    static QList<QPointer<ScreenshotPinnedWindow>>& livePinnedWindows();
     CloseTargets groupCloseTargets(const QList<QPointer<ScreenshotPinnedWindow>>& keep) const;
     void runCloseBatch(CloseCommand command, const CloseTargets& targets,
                        bool selectionDependent = false);
     bool reuseOrDismissCloseConfirmation(const CloseBatch& next, bool confirm);
-    void applyCloseBatch(const CloseBatch& batch);
     void retranslateCloseConfirmations();
     void rebuildGroupMenu();
     void refreshContextMenuIfVisible();
@@ -607,7 +618,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void updateControlsVisibility();
     void updateControlsVisibility(const QSizeF& imageSize);
     void destroyCanvas();
-    void hideForClosing();
+    void closeAfterGeometryFailure();
     using MaterializationCallback = std::function<void(bool)>;
     using PresentationCompletion = std::function<void(bool, QImage)>;
     void requestMaterializedImage(MaterializationCallback callback);
@@ -810,11 +821,12 @@ class ScreenshotPinnedWindow final : public QWidget {
         return m_replacementPersistenceWriter &&
                m_persistenceSourceRevision != m_savedPersistenceSourceRevision;
     }
-    bool persistPendingReplacementBeforeClose();
+    bool
+    persistPendingReplacementBeforeClose(const snow_shot::storage::PinnedWindowRecord& snapshot);
     ReplacementPersistenceResult
     writePersistenceRecord(const snow_shot::storage::PinnedWindowRecord& snapshot);
-    void removePersistence();
-    [[nodiscard]] snow_shot::storage::PinnedWindowRecord persistenceRecord() const;
+    [[nodiscard]] std::optional<snow_shot::storage::PinnedWindowRecord>
+    capturePersistenceRecord() const;
     void restorePersistentState(const Config& config);
     [[nodiscard]] QRect intendedNativeGeometry() const;
     [[nodiscard]] QRect authoritativeNativeGeometry() const;
@@ -886,7 +898,25 @@ class ScreenshotPinnedWindow final : public QWidget {
     void showAllPinnedWindows();
     void hideOtherPinnedWindows();
     void requestUserClose();
-    void closeAfterConfirmation();
+    struct Open {};
+    struct FinalizedClose {
+        snow_shot::storage::PinnedWindowCloseIntent intent;
+        snow_shot::storage::PinnedWindowRecord snapshot;
+    };
+    struct Released {};
+    [[nodiscard]] bool isClosing() const {
+        return !std::holds_alternative<Open>(m_lifecycle);
+    }
+    [[nodiscard]] std::optional<FinalizedClose>
+    prepareClose(snow_shot::storage::PinnedWindowCloseIntent intent);
+    void finalizeClose(const FinalizedClose& state);
+    void queueClose(const FinalizedClose& state);
+    void queueRemovedWindowClose(snow_shot::storage::PinnedWindowCloseIntent intent);
+    void preserveForClose();
+    void releaseWindowResources();
+    static bool removeWindowRecords(QWidget* owner, const std::shared_ptr<ClosePersistence>& store,
+                                    const QVector<QString>& ids,
+                                    snow_shot::storage::PinnedWindowCloseIntent intent);
     [[nodiscard]] std::optional<QPoint> physicalCursorPosition() const;
     bool cursorMovementEnabled() const;
     bool moveCursorOnePixel(const QPoint& direction);
@@ -1146,8 +1176,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     ReplacementPersistenceWriter m_replacementPersistenceWriter;
     quint64 m_persistenceSourceRevision = 0;
     quint64 m_savedPersistenceSourceRevision = 0;
-    std::function<void(const QString&)> m_persistenceRemover;
-    std::function<void(const snow_shot::storage::PinnedWindowRecord&)> m_persistenceCloser;
+    std::shared_ptr<ClosePersistence> m_closePersistence;
+    std::function<void()> m_cancelPendingRestore;
     std::function<bool(const snow_shot::storage::PinnedWindowRecord&)> m_persistenceHider;
     std::function<void()> m_showAllWindowsRequested;
     std::function<void(const QString&)> m_hideOtherWindowsRequested;
@@ -1162,8 +1192,6 @@ class ScreenshotPinnedWindow final : public QWidget {
     snow_shot::storage::PinnedWindowCreationSource m_creationSource =
         snow_shot::storage::PinnedWindowCreationSource::Other;
     QDateTime m_createdUtc;
-    snow_shot::storage::PinnedWindowCloseIntent m_closeIntent =
-        snow_shot::storage::PinnedWindowCloseIntent::Preserve;
     QPointer<snow_shot::presentation::PinnedWindowGroupManager> m_groupManager;
     QPointer<snow_shot::presentation::PinnedWindowStackingCoordinator> m_stackingCoordinator;
     QPointer<snow_shot::presentation::PinnedWindowSelectionController> m_selectionController;
@@ -1212,16 +1240,13 @@ class ScreenshotPinnedWindow final : public QWidget {
     bool m_geometryAnimating = false;
     bool m_preserveScaleForSettledGeometry = false;
     bool m_presented = false;
-    bool m_closing = false;
-    std::optional<snow_shot::storage::PinnedWindowRecord> m_closeSnapshot;
-    bool m_closeStatePersisted = false;
+    std::variant<Open, FinalizedClose, Released> m_lifecycle;
     bool m_deferredInactiveGroupClose = false;
     bool m_inactiveGroupClosing = false;
     QString m_persistenceId;
     QString m_groupId = QStringLiteral("default");
     bool m_persistenceEnabled = true;
     bool m_storageWritesSuspended = false;
-    bool m_persistenceRemovalRequested = false;
     qreal m_firstCreationTextDpi = 1.0;
     QTimer* m_persistenceTimer = nullptr;
     bool m_systemSizingActive = false;

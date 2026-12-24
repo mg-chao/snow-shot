@@ -2,7 +2,6 @@
 #define SNOW_SHOT_PRESENTATION_PINNEDWINDOWSELECTIONCONTROLLER_H
 
 #include "snow_draw_qt/snow_canvas_types.h"
-#include "snow_shot/storage/storageresult.h"
 #include "snow_shot/presentation/screenshotpinnedimagesnapshot.h"
 
 #include <QObject>
@@ -31,13 +30,12 @@ enum class PinnedBatchScope { OrderedSelection, Displayed };
 class PinnedWindowSelectionController final : public QObject {
     Q_OBJECT
   public:
-    using DestroyRecords = std::function<storage::StorageResult(const QVector<QString>&)>;
-    explicit PinnedWindowSelectionController(QObject* parent = nullptr,
-                                             DestroyRecords destroyRecords = {});
+    explicit PinnedWindowSelectionController(QObject* parent = nullptr);
     ~PinnedWindowSelectionController() override;
 
     void registerWindow(ScreenshotPinnedWindow* window);
     void unregisterWindow(ScreenshotPinnedWindow* window);
+    void unregisterWindows(const QList<QPointer<ScreenshotPinnedWindow>>& windows);
     void windowStateChanged(ScreenshotPinnedWindow* window);
     void refreshResizeAvailability();
     [[nodiscard]] bool isSelectable(const ScreenshotPinnedWindow* window) const;
@@ -53,7 +51,6 @@ class PinnedWindowSelectionController final : public QObject {
     void stitchWindows(const QList<QPointer<ScreenshotPinnedWindow>>& targets);
     void destroyDisplayedWindows(ScreenshotPinnedWindow* owner,
                                  const QList<QPointer<ScreenshotPinnedWindow>>& targets);
-    [[nodiscard]] bool destroyWindowRecords(QWidget* owner, const QVector<QString>& ids);
     [[nodiscard]] ScreenshotPinnedWindow* batchConfirmationOwner() const;
     void trackBatchConfirmation(adqt::widgets::AdModal* modal);
     [[nodiscard]] quint64 selectionRevision() const {
@@ -89,13 +86,11 @@ class PinnedWindowSelectionController final : public QObject {
     void showFailure(QWidget* owner, const QString& text);
     void retranslateUi();
 
-    QList<QPointer<ScreenshotPinnedWindow>> m_windows;
     QList<QPointer<ScreenshotPinnedWindow>> m_selected;
     QSet<const ScreenshotPinnedWindow*> m_windowIndex;
     QSet<const ScreenshotPinnedWindow*> m_selectedIndex;
     QPointer<adqt::widgets::AdContextMenu> m_contextMenu;
     QPointer<adqt::widgets::AdModal> m_batchConfirmation;
-    DestroyRecords m_destroyRecords;
     quint64 m_selectionRevision = 0;
     QTimer m_selectionClearTimer;
     QPointer<ScreenshotPinnedWindow> m_pendingClickWindow;

@@ -171,7 +171,7 @@ void ScreenshotPinnedWindow::synchronizeQuickTextAnnotationToolbar() {
         return;
     QScopedValueRollback<bool> synchronizing(m_synchronizingQuickTextAnnotation, true);
     const bool enabled =
-        isVisible() && !m_closing && !m_destroying && !isLiveWindow() && !animatedImage() &&
+        isVisible() && !isClosing() && !m_destroying && !isLiveWindow() && !animatedImage() &&
         m_hiddenTextSelection && !m_ocrMode && m_recognitionContent &&
         m_recognitionContent->isVisible() && m_canvas &&
         (!m_editController || !m_editController->editMode()) &&

@@ -41,6 +41,7 @@ class ScreenshotPinnedEditController final : public QObject {
                                    QObject* parent = nullptr);
     ~ScreenshotPinnedEditController() override;
 
+    enum class EditTransition { Enter, Exit, Close };
     bool editMode() const;
     [[nodiscard]] bool resizeWindowToolActive() const;
     [[nodiscard]] bool canvasColorSamplingActive() const;
@@ -66,7 +67,7 @@ class ScreenshotPinnedEditController final : public QObject {
   signals:
     void automationAutoFilterStateChanged() const;
     void toolbarCreated(ScreenshotFloatingToolPaletteWindow* toolbarWindow);
-    void editModeChanged(bool enabled);
+    void editModeChanged(EditTransition transition);
     void textRecognitionRequested();
     void tableRecognitionRequested();
     void qrRecognitionRequested();
@@ -75,7 +76,9 @@ class ScreenshotPinnedEditController final : public QObject {
   private:
     friend class ScreenshotPinnedWindow;
     friend class ScreenshotPinnedWindowTestAccess;
-    void applyEditMode(bool enabled);
+    void applyEditMode(EditTransition transition);
+    void commitEdits();
+    void restoreViewMode();
     QStringList m_automationFilterCategories;
     snow_shot::presentation::WheelStepAccumulator m_angleWheelSteps;
     QString m_automationFilterError;

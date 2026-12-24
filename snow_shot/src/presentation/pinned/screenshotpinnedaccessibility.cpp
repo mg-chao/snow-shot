@@ -164,7 +164,7 @@ QWidget* ScreenshotPinnedAccessibility::owner() const {
 
 bool ScreenshotPinnedAccessibility::visible() const {
     return m_window.isVisible() && !m_window.isMinimized() && m_window.m_presented &&
-           !m_window.m_closing && !m_window.m_destroying;
+           !m_window.isClosing() && !m_window.m_destroying;
 }
 
 QRect ScreenshotPinnedAccessibility::rect() const {

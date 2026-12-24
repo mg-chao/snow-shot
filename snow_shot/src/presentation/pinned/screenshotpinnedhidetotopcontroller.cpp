@@ -400,8 +400,10 @@ void ScreenshotPinnedHideToTopController::exit(bool cancelEntry) {
 }
 
 void ScreenshotPinnedHideToTopController::shutdown() {
-    m_pointerPresence->reset();
+    if (m_shutdown)
+        return;
     m_shutdown = true;
+    m_pointerPresence->reset();
     m_animation.stop();
     m_restoring = false;
     m_suppressed = true;

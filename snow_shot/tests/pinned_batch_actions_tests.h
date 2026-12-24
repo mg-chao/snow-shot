@@ -554,9 +554,9 @@ void lifecycle() {
             modal->reject();
             waitForUi(5);
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-            require(fixture.destroyAttempts == 0, "canceling batch Destroy removes nothing");
+            require(fixture.removalAttempts == 0, "canceling batch Destroy removes nothing");
         }
-        fixture.rejectDestroy = true;
+        fixture.rejectRemoval = true;
         action(first, "DestroyAction").trigger();
         if (confirm)
             first
@@ -565,10 +565,10 @@ void lifecycle() {
                 ->accept();
         waitForUi(5);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        require(fixture.destroyAttempts == 1 && fixture.repository.summaries().size() == 3 &&
+        require(fixture.removalAttempts == 1 && fixture.repository.summaries().size() == 3 &&
                     first.sourcePinAvailable(),
                 "storage failure preserves all batch targets");
-        fixture.rejectDestroy = false;
+        fixture.rejectRemoval = false;
         action(first, "DestroyAction").trigger();
         if (confirm)
             first
@@ -577,7 +577,7 @@ void lifecycle() {
                 ->accept();
         waitForUi(5);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        require(fixture.destroyAttempts == 2 && fixture.lastDestroyedIds.size() == 2 &&
+        require(fixture.removalAttempts == 2 && fixture.lastRemovedIds.size() == 2 &&
                     fixture.repository.summaries().size() == 1,
                 "Destroy removes only the displayed target records");
     }

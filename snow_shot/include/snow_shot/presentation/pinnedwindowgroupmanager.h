@@ -73,7 +73,7 @@ class PinnedWindowGroupManager final : public QObject {
     void requestShowAllWindows();
     void requestHideOtherWindows(const QString& exceptId);
     bool showWindow(const QString& id);
-    void destroyWindow(const QString& id);
+    void retireRemovedWindow(const QString& id);
     void markWindowClosing(::ScreenshotPinnedWindow* window);
 
     void registerWindow(::ScreenshotPinnedWindow* window, const QString& groupId);

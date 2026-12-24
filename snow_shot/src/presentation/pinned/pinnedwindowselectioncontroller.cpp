@@ -57,9 +57,8 @@ void translateAction(QAction* action, const char* source) {
 }
 } // namespace
 
-PinnedWindowSelectionController::PinnedWindowSelectionController(QObject* parent,
-                                                                 DestroyRecords destroyRecords)
-    : QObject(parent), m_destroyRecords(std::move(destroyRecords)) {
+PinnedWindowSelectionController::PinnedWindowSelectionController(QObject* parent)
+    : QObject(parent) {
     m_selectionClearTimer.setSingleShot(true);
     m_selectionClearTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_selectionClearTimer, &QTimer::timeout, this,
@@ -83,12 +82,10 @@ PinnedWindowSelectionController::~PinnedWindowSelectionController() {
 
 void PinnedWindowSelectionController::registerWindow(ScreenshotPinnedWindow* window) {
     if (window && !m_windowIndex.contains(window)) {
-        m_windows.append(window);
         m_windowIndex.insert(window);
         connect(window, &QObject::destroyed, this, [this, window] {
             m_windowIndex.remove(window);
             m_selectedIndex.remove(window);
-            m_windows.removeAll(nullptr);
             if (m_selected.removeAll(nullptr) > 0) {
                 cancelGeometry();
                 notifySelectionChanged();
@@ -98,16 +95,36 @@ void PinnedWindowSelectionController::registerWindow(ScreenshotPinnedWindow* win
 }
 
 void PinnedWindowSelectionController::unregisterWindow(ScreenshotPinnedWindow* window) {
-    if (window)
+    if (m_windowIndex.contains(window))
+        unregisterWindows({window});
+}
+
+void PinnedWindowSelectionController::unregisterWindows(
+    const QList<QPointer<ScreenshotPinnedWindow>>& windows) {
+    QList<QPointer<ScreenshotPinnedWindow>> deselected;
+    for (const auto& window : windows) {
+        if (!window || !m_windowIndex.remove(window))
+            continue;
         disconnect(window, nullptr, this, nullptr);
-    deselectWindow(window);
-    m_windows.removeAll(window);
-    m_windowIndex.remove(window);
+        if (m_selectedIndex.contains(window))
+            deselected.append(window);
+    }
+    if (deselected.isEmpty())
+        return;
+    cancelGeometry();
+    for (const auto& window : deselected)
+        m_selectedIndex.remove(window);
+    m_selected.removeIf([this](const auto& window) { return !isSelected(window); });
+    for (const auto& window : deselected)
+        if (window)
+            window->setWindowSelected(false);
+    // Confirmation validity must change synchronously, once for the entire selection.
+    notifySelectionChanged();
 }
 
 bool PinnedWindowSelectionController::isSelectable(const ScreenshotPinnedWindow* window) const {
     return window && !window->isLiveWindow() && m_windowIndex.contains(window) &&
-           window->m_presented && window->m_firstContentFramePublished && !window->m_closing &&
+           window->m_presented && window->m_firstContentFramePublished && !window->isClosing() &&
            window->isVisible() && !window->isMinimized() && !window->hideToTopActive() &&
            !window->m_clickThroughActive &&
            (!window->m_groupManager ||
@@ -255,7 +272,7 @@ void PinnedWindowSelectionController::stitchWindows(
             if (--capture->remaining == 0)
                 emit guard->imageStitchingRequested(capture->snapshots);
         };
-        if (!targets[index] || targets[index]->m_closing ||
+        if (!targets[index] || targets[index]->isClosing() ||
             targets[index]->persistenceId() != capture->snapshots[index].label ||
             targets[index]->m_presentationGeneration != generations[index]) {
             auto failed = capture->snapshots[index];
@@ -501,14 +518,6 @@ void PinnedWindowSelectionController::buildContextMenu(ScreenshotPinnedWindow* o
     owner->refreshSelectionMenuShortcutDisplays(menu);
     connect(owner, &ScreenshotPinnedWindow::menuShortcutDisplaysChanged, menu,
             [owner, menu] { owner->refreshSelectionMenuShortcutDisplays(menu); });
-}
-
-bool PinnedWindowSelectionController::destroyWindowRecords(QWidget* owner,
-                                                           const QVector<QString>& ids) {
-    if (!m_destroyRecords || ids.isEmpty() || m_destroyRecords(ids).success)
-        return true;
-    showFailure(owner, ScreenshotPinnedWindow::tr("The pinned windows could not be destroyed"));
-    return false;
 }
 
 ScreenshotPinnedWindow* PinnedWindowSelectionController::batchConfirmationOwner() const {

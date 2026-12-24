@@ -70,7 +70,7 @@ Qt::CursorShape resizeCursor(int handle) {
 void ScreenshotPinnedWindow::beginWindowShake(const QPointF& pointer, bool physical) {
     endWindowShake(true);
     if (isLiveWindow() || !snow_shot::storage::PinToScreenSettings().shakeWindowToHideOthers() ||
-        !m_presented || m_closing || !m_windowDragActive || m_systemSizingActive ||
+        !m_presented || isClosing() || !m_windowDragActive || m_systemSizingActive ||
         m_selectionGeometryActive || !screen())
         return;
     if (!m_shakeGesture)
@@ -95,7 +95,7 @@ void ScreenshotPinnedWindow::updateWindowShake(const QPointF& pointer, qint64 ti
     if (!m_shakeGesture || !m_shakeGesture->active || m_shakeGesture->detector.triggered())
         return;
     auto& gesture = *m_shakeGesture;
-    if (!m_windowDragActive || m_systemSizingActive || m_selectionGeometryActive || m_closing ||
+    if (!m_windowDragActive || m_systemSizingActive || m_selectionGeometryActive || isClosing() ||
         !isVisible() || !screen()) {
         endWindowShake(true);
         return;
@@ -127,8 +127,8 @@ void ScreenshotPinnedWindow::updateWindowShake(const QPointF& pointer, qint64 ti
             return;
         const QPointer<ScreenshotPinnedWindow> lifetime(this);
         const auto result = toggleOtherWindowsForShake();
-        if (lifetime && m_presentationGeneration == presentation && !m_closing && result.success &&
-            result.changed) {
+        if (lifetime && m_presentationGeneration == presentation && !isClosing() &&
+            result.success && result.changed) {
             m_shakeMessageAction = result.action;
             showShakeMessage();
         }
@@ -156,7 +156,7 @@ bool ScreenshotPinnedWindow::exportDragEnabledAt(const QPointF& position,
         m_recognitionContent->textHitAt(m_recognitionContent->mapFrom(this, position)) ==
             ScreenshotRecognitionWindow::TextHit::Text)
         return false;
-    return m_presented && !m_closing && !m_clickThroughActive && !m_geometryAnimating &&
+    return m_presented && !isClosing() && !m_clickThroughActive && !m_geometryAnimating &&
            !m_interactionPlacement && !m_windowDragActive &&
            backgroundMouseOperationsAllowed(position) && m_canvas &&
            containsContentPosition(position) && !isControlsPanelPosition(position.toPoint()) &&
@@ -235,7 +235,7 @@ void ScreenshotPinnedWindow::reconcilePlatformEnvironment(bool layoutChanged) {
     if (!m_surface.isApplying())
         stopAttentionShake();
     if (!m_surface.platform() || !m_surface.platform()->usesControlledInteraction() ||
-        !m_presented || m_closing || m_surface.isApplying())
+        !m_presented || isClosing() || m_surface.isApplying())
         return;
     m_platformRecoveryPending = m_platformRecoveryPending || layoutChanged;
     if (m_platformReconciliationPending)
@@ -249,7 +249,7 @@ void ScreenshotPinnedWindow::reconcilePlatformEnvironment(bool layoutChanged) {
             else
                 return;
         }
-        if (m_closing || !m_surface.geometry() || !m_platformPlacement || m_surface.isApplying())
+        if (isClosing() || !m_surface.geometry() || !m_platformPlacement || m_surface.isApplying())
             return;
         if (m_interactionPlacement) {
             const auto displays = QGuiApplication::screens();
@@ -310,7 +310,7 @@ bool ScreenshotPinnedWindow::beginControlledInteraction(const QPointF& desktopPo
     }
     stopAttentionShake();
     if (m_interactionPlacement || m_cropJob.isValid() || m_contentReplacementJob.isValid() ||
-        m_cropSelectionOrigin || m_closing || m_geometryAnimating || !screen())
+        m_cropSelectionOrigin || isClosing() || m_geometryAnimating || !screen())
         return false;
     const auto placement = m_surface.platform()->placement();
     if (!placement)
@@ -537,7 +537,7 @@ void ScreenshotPinnedWindow::endControlledInteraction(bool cancel) {
     if (m_editController) {
         m_editController->endTemporaryResizeWindowTool();
     }
-    if (!m_closing) {
+    if (!isClosing()) {
         updateCanvasViewport();
         adoptSettledNativeScale();
         refreshControlsPointerPresence();
@@ -626,7 +626,7 @@ void ScreenshotPinnedWindow::executeMouseClick(snow_shot::mouse::Action action,
 void ScreenshotPinnedWindow::updateWindowDragCursor(const QPointF& local,
                                                     Qt::KeyboardModifiers keys) {
     using namespace snow_shot::mouse;
-    if (!m_presented || m_closing || m_deferCursorUpdate || m_selectionGeometryActive ||
+    if (!m_presented || isClosing() || m_deferCursorUpdate || m_selectionGeometryActive ||
         m_interactionPlacement)
         return;
     if (m_windowDragActive) {
@@ -712,7 +712,7 @@ void ScreenshotPinnedWindow::finishMouseDrag(const QMouseEvent* release) {
     } else {
         // Only the owner of a released move keeps the closed hand while geometry
         // settles. Releasing the grab can synchronously deliver leave and hit-test events.
-        const bool moved = release && m_windowDragActive && !m_clickThroughActive && !m_closing;
+        const bool moved = release && m_windowDragActive && !m_clickThroughActive && !isClosing();
         {
             const QScopedValueRollback<bool> defer(m_deferCursorUpdate, moved);
             if (m_selectionGeometryActive && m_selectionController)
@@ -735,7 +735,7 @@ bool ScreenshotPinnedWindow::cancelMouseOperation() {
 bool ScreenshotPinnedWindow::handleMouseOperation(QObject* watched, QEvent* event,
                                                   bool toolFallback, bool topHandle) {
     using namespace snow_shot::mouse;
-    if (!event || !m_presented || m_closing || m_destroying)
+    if (!event || !m_presented || isClosing() || m_destroying)
         return false;
     const auto type = event->type();
     if (type == QEvent::ContextMenu &&
@@ -1078,7 +1078,7 @@ void ScreenshotPinnedWindow::resetPinnedGestures() {
 bool ScreenshotPinnedWindow::handlePinnedGesture(QObject* watched, QEvent* event) {
     if (event->type() == QEvent::WindowDeactivate || event->type() == QEvent::Hide)
         resetPinnedGestures();
-    if (m_clickThroughActive || m_interactionPlacement || m_geometryAnimating || m_closing) {
+    if (m_clickThroughActive || m_interactionPlacement || m_geometryAnimating || isClosing()) {
         resetPinnedGestures();
         return false;
     }
