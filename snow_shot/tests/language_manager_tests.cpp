@@ -179,6 +179,13 @@ int main(int argc, char** argv) {
                 QCoreApplication::translate("CanvasStatusReadout", "Rendering preview") ==
                     QString::fromUtf8("正在渲染预览"),
             "Simplified Chinese must load the shared canvas hint context");
+    require(QCoreApplication::translate("SettingsCatalog", "Pin clipboard content to screen") ==
+                    QStringLiteral("固定剪贴板内容到屏幕") &&
+                QCoreApplication::translate("SettingsCatalog", "Pin selected files to screen") ==
+                    QStringLiteral("固定所选文件到屏幕") &&
+                QCoreApplication::translate("SettingsCatalog", "Pin selection to screen") ==
+                    QStringLiteral("固定选区到屏幕"),
+            "Simplified Chinese pin actions should start with the verb");
     require(QCoreApplication::translate("SettingsCatalog", "When pinning duplicate content") ==
                     QString::fromUtf8("将重复内容固定到屏幕时") &&
                 QCoreApplication::translate("SettingsCatalog", "Shake window") ==
@@ -233,6 +240,13 @@ int main(int argc, char** argv) {
                 QCoreApplication::translate("CanvasStatusReadout", "Rendering preview") ==
                     QString::fromUtf8("正在算繪預覽"),
             "Traditional Chinese must load the shared canvas hint context");
+    require(QCoreApplication::translate("SettingsCatalog", "Pin clipboard content to screen") ==
+                    QStringLiteral("固定剪貼簿內容到螢幕") &&
+                QCoreApplication::translate("SettingsCatalog", "Pin selected files to screen") ==
+                    QStringLiteral("固定選取的檔案到螢幕") &&
+                QCoreApplication::translate("SettingsCatalog", "Pin selection to screen") ==
+                    QStringLiteral("固定選取範圍到螢幕"),
+            "Traditional Chinese pin actions should start with the verb");
     require(QCoreApplication::translate("SettingsCatalog", "When pinning duplicate content") ==
                     QString::fromUtf8("將重複內容固定到螢幕時") &&
                 QCoreApplication::translate("SettingsCatalog", "Shake window") ==
