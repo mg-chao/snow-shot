@@ -1540,17 +1540,29 @@ void overlayCaptureDispatchesSelectionBeforePreparingToolbar() {
     ScreenshotSelectionModel selection;
     ScreenshotIntelligentSelectionModel intelligentSelection;
     CaptureRuntime runtime;
-    runtime.seedActiveDisplayOnPrepare = false;
-    auto workflow = makeWorkflow(state, displaySession, geometry, interaction, selection,
-                                 intelligentSelection, runtime);
+    ScreenshotCaptureWorkflowContext context{
+        state, runtime, geometry, displaySession, interaction, selection, intelligentSelection, {}};
+    context.refreshCanvasCreationStyles = [&runtime] {
+        runtime.operations.push_back(QStringLiteral("refresh-styles"));
+    };
+    ScreenshotCaptureWorkflow workflow(std::move(context));
 
     for (int capture = 1; capture <= 2; ++capture) {
+        runtime.seedActiveDisplayOnPrepare = capture == 2;
         runtime.operations.clear();
         workflow.startCapture();
-        require(
-            runtime.prewarmToolbarSurfaceCalls == capture - 1,
-            "normal capture must wait for the initial display layout before preparing the toolbar");
+        if (!runtime.seedActiveDisplayOnPrepare) {
+            require(runtime.prewarmToolbarSurfaceCalls == 0 &&
+                        !runtime.operations.contains(QStringLiteral("refresh-styles")),
+                    "styles and toolbar must wait for the initial display layout");
+        }
         runtime.deliverLayout();
+        const qsizetype dispatch = runtime.operations.indexOf(QStringLiteral("capture-dispatched"));
+        const qsizetype styles = runtime.operations.indexOf(QStringLiteral("refresh-styles"));
+        const qsizetype models = runtime.operations.indexOf(QStringLiteral("prepare-models"));
+        require(dispatch >= 0 && dispatch < styles && styles < models &&
+                    runtime.operations.count(QStringLiteral("refresh-styles")) == 1,
+                "even a synchronous or duplicate layout must refresh styles once after dispatch");
         const qsizetype hitTest = runtime.operations.indexOf(QStringLiteral("selector-hit-test"));
         const qsizetype toolbar = runtime.operations.indexOf(QStringLiteral("prewarm-toolbar"));
         require(

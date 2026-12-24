@@ -237,18 +237,25 @@ qsizetype preferredOverlayEntryIndex(const QVector<ActiveOverlayEntry>& entries,
 
 void showCapturedImageOverlayNow(ScreenshotOverlayWindow& overlay, bool framePaced,
                                  quint64 generation) {
+#ifdef Q_OS_MACOS
+    // Showing a hidden Cocoa tool already orders it to the front at its capture
+    // level. A second order operation delays submission of the first transaction.
+    const bool needsRaise = framePaced || overlay.isVisible();
+#endif
     if (!showOverlayWindow(overlay, framePaced, generation)) {
         return;
     }
     const QPointer<ScreenshotOverlayWindow> currentOverlay(&overlay);
-    raiseOverlayWindow(overlay);
 #ifdef Q_OS_MACOS
-    // The initial image and selection have been painted. Submit the Cocoa
-    // transaction now so WindowServer can present the overlay this turn.
+    if (needsRaise)
+        raiseOverlayWindow(overlay);
+    // Flush now so Cocoa can paint and publish the image and selection this turn.
     if (!framePaced && currentOverlay && currentOverlay->isPresentationCurrent(generation) &&
         currentOverlay->isVisible()) {
         snow_shot::platform::flushScreenshotPresentationTransactions(*currentOverlay);
     }
+#else
+    raiseOverlayWindow(overlay);
 #endif
     // Cursor ownership follows the live pointer, independently of keyboard ownership.
     commitInitialSelectionCursorOn(currentOverlay.data(), generation);

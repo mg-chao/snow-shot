@@ -3320,6 +3320,28 @@ void overlayPaintSkipsRedundantTransparentClearWhenRendererCoversTheRect() {
     require(rendered.pixelColor(8, 8) != QColor(255, 0, 255),
             "skipping the parent clear must still let the canvas cover the overlay");
 
+    // Model the extra input row used on Cocoa, including on the offscreen platform.
+    // Render just the parent so a later canvas blit cannot hide a redundant clear.
+    overlay.layout()->setContentsMargins(0, 1, 0, 0);
+    overlay.resize(96, 73);
+    overlay.layout()->activate();
+    require(canvas->geometry() == QRect(0, 1, 96, 72), "the input margin must surround the image");
+    const auto parentPixels = [&] {
+        QImage pixels(overlay.size(), QImage::Format_ARGB32_Premultiplied);
+        pixels.fill(Qt::magenta);
+        overlay.render(&pixels, {}, {}, QWidget::DrawWindowBackground);
+        return pixels;
+    };
+    const QImage covered = parentPixels();
+    require(covered.pixelColor(8, 0).alpha() == 0 && covered.pixelColor(8, 1) == Qt::magenta &&
+                covered.pixelColor(95, 72) == Qt::magenta,
+            "only the uncovered margin should be cleared around an opaque canvas");
+
+    overlay.setScreenshotImage(screenshot, QRectF(-48.0, -36.0, 80.0, 72.0));
+    const QImage partial = parentPixels();
+    require(partial.pixelColor(8, 0).alpha() == 0 && partial.pixelColor(95, 72).alpha() == 0,
+            "a gap beside the image and the input margin must both be transparent");
+
     overlay.resetScreenshotRendering();
     const quint64 uncoveredClearsBefore = overlay.transparentClearCountForTesting();
     overlay.repaint();
