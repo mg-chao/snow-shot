@@ -3370,8 +3370,7 @@ void ScreenshotToolPalette::updateScrollingRecognitionButtons() {
         m_scrollingSplitButton->setEnabled(m_imageAvailability ==
                                            ScreenshotImageAvailability::Interactive);
     if (m_scrollingEditButton)
-        m_scrollingEditButton->setEnabled(m_imageAvailability ==
-                                          ScreenshotImageAvailability::Interactive);
+        m_scrollingEditButton->setEnabled(actionToolState(QStringLiteral("image-editing")).enabled);
     if (m_scrollingMoveHorizontalButton)
         m_scrollingMoveHorizontalButton->setEnabled(
             m_scrollingScreenshotMode &&
@@ -5300,9 +5299,7 @@ void ScreenshotToolPalette::createMainToolbar(const Options& options) {
         m_imageEditingButton =
             addActionButton(QT_TR_NOOP("Image editing"), custom_outlined_icons::ImageEditing());
         m_imageEditingButton->setObjectName(QStringLiteral("screenshotImageEditingButton"));
-        applyActionToolShortcutTooltip(m_imageEditingButton, QStringLiteral("image-editing"));
-        connect(m_imageEditingButton, &adqt::widgets::AdButton::clicked, this,
-                [this] { activateActionTool(QStringLiteral("image-editing")); });
+        bindImageEditingAction(m_imageEditingButton);
     }
 
     if (options.showTrailingDragHandle) {
@@ -6010,6 +6007,13 @@ bool ScreenshotToolPalette::activateActionTool(const QString& itemId, bool toggl
         emit cancelRequested();
     }
     return true;
+}
+
+void ScreenshotToolPalette::bindImageEditingAction(adqt::widgets::AdButton* button) {
+    const auto itemId = QStringLiteral("image-editing");
+    applyActionToolShortcutTooltip(button, itemId);
+    connect(button, &adqt::widgets::AdButton::clicked, this,
+            [this, itemId] { activateActionTool(itemId); });
 }
 
 void ScreenshotToolPalette::selectActionToolGroupEntry(const QString& itemId) {
@@ -10417,16 +10421,18 @@ void ScreenshotToolPalette::createScrollingRecognitionActionFamily() {
     m_scrollingSplitButton->setObjectName(
         QStringLiteral("screenshotScrollingImageSplittingButton"));
     layout->addWidget(m_scrollingSplitButton);
-    addStyleToolbarSpacing(layout, STYLE_ITEM_SPACING);
     connect(m_scrollingSplitButton, &adqt::widgets::AdButton::clicked, this,
             &ScreenshotToolPalette::scrollingImageSplittingRequested);
-    m_scrollingEditButton = createScreenshotToolPaletteStyleActionButton(
-        m_scrollingRecognitionControls, QT_TR_NOOP("Image editing"),
-        custom_outlined_icons::ImageEditing(), actionButtonMetrics(m_physicalScale));
-    m_scrollingEditButton->setObjectName(QStringLiteral("screenshotScrollingImageEditingButton"));
-    layout->addWidget(m_scrollingEditButton);
-    connect(m_scrollingEditButton, &adqt::widgets::AdButton::clicked, this,
-            &ScreenshotToolPalette::scrollingImageEditingRequested);
+    if (m_imageEditingButton) {
+        addStyleToolbarSpacing(layout, STYLE_ITEM_SPACING);
+        m_scrollingEditButton = createScreenshotToolPaletteStyleActionButton(
+            m_scrollingRecognitionControls, QT_TR_NOOP("Image editing"),
+            custom_outlined_icons::ImageEditing(), actionButtonMetrics(m_physicalScale));
+        m_scrollingEditButton->setObjectName(
+            QStringLiteral("screenshotScrollingImageEditingButton"));
+        layout->addWidget(m_scrollingEditButton);
+        bindImageEditingAction(m_scrollingEditButton);
+    }
     m_selectActionLayout->addWidget(m_scrollingRecognitionControls);
     updateActionCheckboxMetrics();
     connect(m_scrollingAutoScrollButton, &adqt::widgets::AdButton::clicked, this, [this]() {

@@ -7944,6 +7944,7 @@ void scrollingIntervalReversesAutoScroll() {
 void scrollingScreenshotExposesAxisRecognitionModes() {
     ScreenshotToolPalette::Options options;
     options.showScrollingScreenshotTool = true;
+    options.showImageEditingAction = true;
     options.showOcrTool = true;
     ScreenshotToolPalette palette(options);
     palette.show();
@@ -7994,7 +7995,7 @@ void scrollingScreenshotExposesAxisRecognitionModes() {
                 controls->layout()->indexOf(editingButton) == controls->layout()->count() - 1,
             "Image Splitting and Image Editing must be the final controls");
     int editingRequests = 0;
-    QObject::connect(&palette, &ScreenshotToolPalette::scrollingImageEditingRequested,
+    QObject::connect(&palette, &ScreenshotToolPalette::imageEditingRequested,
                      [&] { ++editingRequests; });
     editingButton->click();
     require(editingRequests == 1, "Image Editing must emit one request per click");
