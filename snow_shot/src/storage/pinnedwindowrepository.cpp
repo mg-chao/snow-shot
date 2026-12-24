@@ -32,6 +32,7 @@
 #include <limits>
 #include <mutex>
 #include <shared_mutex>
+#include <span>
 #include <thread>
 #include <utility>
 
@@ -1805,6 +1806,50 @@ struct PinnedWindowRepository::Impl final {
         return changedVisibility;
     }
 
+    // The access lock keeps UI mutations serialized during preparation. Hold the
+    // metadata lock only to identify deferred migrations, never to hash an animation.
+    using MigrationSignatures = QHash<QString, PayloadSignature>;
+    MigrationSignatures prepareMigrations(std::span<const PinnedWindowRecord> updates) const {
+        QVector<const PinnedWindowRecord*> deferred;
+        {
+            std::lock_guard lock(mutex);
+            for (const auto& record : updates) {
+                const auto existing = records.constFind(record.id);
+                if (existing != records.cend() &&
+                    existing->payloads.contains(QStringLiteral("result_style")))
+                    deferred.append(&record);
+            }
+        }
+        MigrationSignatures signatures;
+        for (const auto* record : std::as_const(deferred))
+            signatures.insert(record->id, payloadSignature(*record));
+        return signatures;
+    }
+
+    // A composed image replaces the old pixels and mask together. The caller
+    // publishes only after all other metadata in its operation is consistent.
+    StorageResult admitComposedSourceLocked(const StoredRecord& current, PinnedWindowRecord record,
+                                            const PayloadSignature& signature) {
+        if (record.sourceKind != PinnedWindowSourceKind::ImageData || record.image.isNull() ||
+            (record.animationSource && !validAnimationSource(record.animationSource)))
+            return StorageResult::failure(
+                QStringLiteral("Pinned-window composed source is invalid"));
+        record.groupId = current.record.groupId;
+        preserveLifecycle(record, current.record);
+        const QString id = record.id;
+        StoredRecord migrated{std::move(record), 0, {}, signature};
+        migrated.migrationStem = current.replacementStem();
+        migrated.previewSourceRevision = current.previewSourceRevision;
+        if (!canRetainPayloadLocked(migrated))
+            return pendingPayloadLimitReached();
+        migrated.payloadRevision = ++nextPayloadRevision;
+        insertRecordLocked(id, std::move(migrated));
+        return StorageResult::ok();
+    }
+
+    StorageResult updateStateLocked(PinnedWindowRecord record,
+                                    const MigrationSignatures& migrations);
+
     Snapshot snapshotLocked() const {
         Snapshot snapshot;
         snapshot.notifyCompletion = notifyWriteCompletion;
@@ -2185,18 +2230,10 @@ PinnedWindowRepository::loadRecord(const QString& id, std::function<bool(qint64)
                     current->payloadRevision = ++impl->nextPayloadRevision;
                     impl->markDirtyLocked(false, false);
                 }
-            } else if (impl->writeAvailable) {
-                auto migrated = stored;
-                migrated.migrationStem = current->replacementStem();
-                migrated.payloads = {};
-                migrated.signature = signature;
-                migrated.record.groupId = current->record.groupId;
-                preserveLifecycle(migrated.record, current->record);
-                if (impl->canRetainPayloadLocked(migrated)) {
-                    migrated.payloadRevision = ++impl->nextPayloadRevision;
-                    impl->insertRecordLocked(id, std::move(migrated));
-                    impl->markDirtyLocked(false, false);
-                }
+            } else if (impl->writeAvailable &&
+                       impl->admitComposedSourceLocked(*current, stored.record, signature)
+                           .success) {
+                impl->markDirtyLocked(false, false);
             }
         }
     }
@@ -3063,10 +3100,21 @@ StorageResult PinnedWindowRepository::updateState(PinnedWindowRecord record) {
     if (m_suspended)
         return StorageResult::failure(QCoreApplication::translate(
             "StorageDirectoryChange", "Storage migration is in progress"));
-    normalizePlacement(record);
     if (m_impl == nullptr || !m_impl->writeAvailable) {
         return StorageResult::failure(QStringLiteral("Pinned-window storage is not writable"));
     }
+    const auto migrations = m_impl->prepareMigrations({&record, 1});
+    std::lock_guard locker(m_impl->mutex);
+    auto result = m_impl->updateStateLocked(std::move(record), migrations);
+    if (result.success)
+        m_impl->markDirtyLocked();
+    return result;
+}
+
+StorageResult
+PinnedWindowRepository::Impl::updateStateLocked(PinnedWindowRecord record,
+                                                const MigrationSignatures& migrations) {
+    normalizePlacement(record);
     if (!safeId(record.id) || !record.nativeGeometry.isValid() || record.nativeGeometry.isEmpty() ||
         !record.canvasSourceRect.isValid() || record.canvasSourceRect.isEmpty() ||
         !record.contentCanvasRect.isValid() || record.contentCanvasRect.isEmpty() ||
@@ -3081,16 +3129,16 @@ StorageResult PinnedWindowRepository::updateState(PinnedWindowRecord record) {
         record.updatedUtc = QDateTime::currentDateTimeUtc();
     }
 
-    std::unique_lock locker(m_impl->mutex);
-    auto existing = m_impl->records.find(record.id);
-    if (existing == m_impl->records.end()) {
+    auto existing = records.find(record.id);
+    if (existing == records.end()) {
         return StorageResult::failure(QStringLiteral("Pinned-window record does not exist"));
     }
     if (existing->payloads.contains(QStringLiteral("result_style"))) {
-        // A full writer queue can defer migration at load time. Retry with the
-        // composed source so new geometry is never paired with the old pixels.
-        locker.unlock();
-        return upsertImpl(std::move(record), true);
+        const auto signature = migrations.constFind(record.id);
+        if (signature == migrations.cend())
+            return StorageResult::failure(
+                QStringLiteral("Pinned-window migration was not prepared"));
+        return admitComposedSourceLocked(*existing, std::move(record), *signature);
     }
     record.groupId = existing->record.groupId;
     preserveLifecycle(record, existing->record);
@@ -3180,13 +3228,12 @@ StorageResult PinnedWindowRepository::updateState(PinnedWindowRecord record) {
             updated.record.textAnnotations = existing->record.textAnnotations;
         }
     }
-    if (!m_impl->canRetainPayloadLocked(updated))
+    if (!canRetainPayloadLocked(updated))
         return pendingPayloadLimitReached();
     if (statePayloadChanged)
-        updated.payloadRevision = ++m_impl->nextPayloadRevision;
+        updated.payloadRevision = ++nextPayloadRevision;
     const QString id = updated.record.id;
-    m_impl->insertRecordLocked(id, std::move(updated));
-    m_impl->markDirtyLocked();
+    insertRecordLocked(id, std::move(updated));
     return StorageResult::ok();
 }
 
@@ -3465,6 +3512,52 @@ StorageResult PinnedWindowRepository::markClosedImpl(const QString& id, QDateTim
         m_impl->markDirtyLocked(membershipChanged);
     }
     return enforceImmediately ? enforcePolicy(when) : StorageResult::ok();
+}
+
+StorageResult
+PinnedWindowRepository::closeWindowsDeferred(const QVector<PinnedWindowRecord>& records) {
+    if (records.isEmpty())
+        return StorageResult::ok();
+    std::lock_guard access(m_accessMutex);
+    if (m_suspended)
+        return StorageResult::failure(QCoreApplication::translate(
+            "StorageDirectoryChange", "Storage migration is in progress"));
+    if (!m_impl || !m_impl->writeAvailable)
+        return StorageResult::failure(QStringLiteral("Pinned-window storage is not writable"));
+
+    const auto when = QDateTime::currentDateTimeUtc();
+    auto result = StorageResult::ok();
+    QSet<QString> affectedGroups;
+    bool changed = false;
+    const auto migrations = m_impl->prepareMigrations(records);
+    std::lock_guard lock(m_impl->mutex);
+    for (const auto& record : records) {
+        QString group;
+        const auto existing = m_impl->records.constFind(record.id);
+        if (existing != m_impl->records.cend()) {
+            group = existing->record.groupId;
+            if (m_impl->policy.enabled) {
+                // A failed state update must not reopen a window that has already
+                // disappeared. Keep its last good snapshot and report the failure.
+                auto saved = m_impl->updateStateLocked(record, migrations);
+                if (!saved.success && result.success)
+                    result = std::move(saved);
+            }
+        } else {
+            const auto pending = m_impl->pendingCreations.constFind(record.id);
+            if (pending == m_impl->pendingCreations.cend())
+                continue;
+            group = pending->groupId;
+        }
+        changed = true;
+        if (m_impl->markClosedLocked(record.id, when))
+            affectedGroups.insert(group);
+    }
+    if (!affectedGroups.isEmpty())
+        static_cast<void>(m_impl->revealHiddenGroupsLocked(affectedGroups));
+    if (changed)
+        m_impl->markDirtyLocked(!affectedGroups.isEmpty());
+    return result;
 }
 
 StorageResult PinnedWindowRepository::closeUnpresentedDeferred(const QString& groupId,

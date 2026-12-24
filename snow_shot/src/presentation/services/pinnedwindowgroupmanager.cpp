@@ -503,9 +503,9 @@ void PinnedWindowGroupManager::markWindowClosing(ScreenshotPinnedWindow* window)
     scheduleGroupsChanged();
 }
 
-void PinnedWindowGroupManager::destroyWindow(const QString& id) {
+void PinnedWindowGroupManager::retireRemovedWindow(const QString& id) {
     if (const auto window = m_windows.value(id))
-        QMetaObject::invokeMethod(window, "requestDestroy", Qt::DirectConnection);
+        QMetaObject::invokeMethod(window, "retireRemovedWindow", Qt::DirectConnection);
     m_pendingGroups.remove(id);
     scheduleGroupsChanged();
 }

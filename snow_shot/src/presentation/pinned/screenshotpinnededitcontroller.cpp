@@ -349,7 +349,7 @@ void ScreenshotPinnedEditController::registerScreenshotShortcuts() {
         binding.priority =
             snow_shot::presentation::WindowShortcutManager::StandardPriority::ScreenshotShortcut;
         binding.canActivate = [this](const auto& context) {
-            return m_editMode && !m_pinnedWindow.m_closing && !m_pinnedWindow.m_printPending &&
+            return m_editMode && !m_pinnedWindow.isClosing() && !m_pinnedWindow.m_printPending &&
                    !m_pinnedWindow.property("saveDialogOpen").toBool() &&
                    !snow_shot::presentation::WindowShortcutManager::focusAcceptsTextInput(
                        context.focusWidget) &&
@@ -496,7 +496,8 @@ void ScreenshotPinnedEditController::applyHistory(bool redo) {
     static_cast<void>(redo ? m_canvas.redo() : m_canvas.undo());
 }
 
-void ScreenshotPinnedEditController::applyEditMode(bool enabled) {
+void ScreenshotPinnedEditController::applyEditMode(EditTransition transition) {
+    const bool enabled = transition == EditTransition::Enter;
     if (m_editMode == enabled) {
         return;
     }
@@ -544,16 +545,28 @@ void ScreenshotPinnedEditController::applyEditMode(bool enabled) {
             m_toolbarWindow->show();
             raiseToolbar();
         }
-        emit editModeChanged(true);
+        emit editModeChanged(EditTransition::Enter);
         return;
     }
 
+    commitEdits();
+    if (transition == EditTransition::Close)
+        emit editModeChanged(EditTransition::Close);
+    else
+        restoreViewMode();
+}
+
+void ScreenshotPinnedEditController::commitEdits() {
     cancelCanvasColorSampling();
     m_toolBeforeWindowResize.reset();
     m_resizeWindowToolActive = false;
     m_nativeWindowInteractionActive = false;
     m_recognitionToolActivationPending = false;
     static_cast<void>(m_canvas.resetEditingState());
+    resetAutoFilterSession();
+}
+
+void ScreenshotPinnedEditController::restoreViewMode() {
     syncCanvasInteractionState();
     m_canvas.clearFocus();
     if (m_toolbarWindow != nullptr) {
@@ -563,9 +576,8 @@ void ScreenshotPinnedEditController::applyEditMode(bool enabled) {
         }
     }
     destroyToolbar();
-    resetAutoFilterSession();
     m_pinnedWindow.m_runtime.clearRenderState(SnowCanvasRenderCacheScope::RuntimeAndThread);
-    emit editModeChanged(false);
+    emit editModeChanged(EditTransition::Exit);
 }
 
 void ScreenshotPinnedEditController::activateResizeWindowTool() {
@@ -651,7 +663,7 @@ void ScreenshotPinnedEditController::endNativeWindowInteraction() {
         return;
     }
     m_nativeWindowInteractionActive = false;
-    if (!m_editMode || m_toolbarWindow == nullptr || m_pinnedWindow.m_closing) {
+    if (!m_editMode || m_toolbarWindow == nullptr || m_pinnedWindow.isClosing()) {
         return;
     }
     m_manuallyPlaced = false;

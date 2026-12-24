@@ -163,6 +163,9 @@ class PinnedWindowRepository final {
     // Updates close state immediately; the caller must request retention cleanup separately.
     [[nodiscard]] StorageResult
     markClosedDeferred(const QString& id, QDateTime when = QDateTime::currentDateTimeUtc());
+    // Publish final state and close order together. Pending creations acquire their
+    // snapshot from the creation coordinator. The caller schedules retention cleanup.
+    [[nodiscard]] StorageResult closeWindowsDeferred(const QVector<PinnedWindowRecord>& records);
     // Validate visibility and group membership for the whole batch before changing any record.
     [[nodiscard]] StorageResult closeUnpresentedDeferred(const QString& groupId,
                                                          const UnpresentedPins& pins);

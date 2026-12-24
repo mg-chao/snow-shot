@@ -182,7 +182,7 @@ class LiveWindowStatusView final : public QWidget {
 
 bool ScreenshotPinnedWindow::liveFrameAvailable() const {
     return m_liveSource && m_liveSource->state() == LiveWindowState::Live &&
-           m_firstContentFramePublished && !m_closing;
+           m_firstContentFramePublished && !isClosing();
 }
 
 bool ScreenshotPinnedWindow::liveCommandAllowed(const QString& command) const {
@@ -244,27 +244,27 @@ bool ScreenshotPinnedWindow::initializeLivePresentation(QString* error) {
     reloadPinnedWindowShortcuts();
     const QPointer<ScreenshotPinnedWindow> window(this);
     const bool result = synchronizeLivePresentation(error);
-    if (!window || m_closing)
+    if (!window || isClosing())
         return false;
     updateLiveState();
-    if (result && m_liveSource && !m_closing)
+    if (result && m_liveSource && !isClosing())
         m_liveSource->releaseInitialFrame();
     return result;
 }
 
 void ScreenshotPinnedWindow::scheduleLivePresentation() {
-    if (!m_liveSource || m_livePresentationUpdatePending || m_closing)
+    if (!m_liveSource || m_livePresentationUpdatePending || isClosing())
         return;
     m_livePresentationUpdatePending = true;
     QTimer::singleShot(0, this, [this] {
         m_livePresentationUpdatePending = false;
-        if (!m_closing)
+        if (!isClosing())
             static_cast<void>(synchronizeLivePresentation());
     });
 }
 
 bool ScreenshotPinnedWindow::synchronizeLivePresentation(QString* error) {
-    if (!m_liveSource || !m_presented || !m_livePresentationConnected || m_closing)
+    if (!m_liveSource || !m_presented || !m_livePresentationConnected || isClosing())
         return true;
     snow_shot::presentation::LiveWindowPresentation presentation;
     presentation.owner = this;
@@ -306,7 +306,7 @@ bool ScreenshotPinnedWindow::synchronizeLivePresentation(QString* error) {
 }
 
 void ScreenshotPinnedWindow::updateLiveState() {
-    if (!m_liveSource || m_closing)
+    if (!m_liveSource || isClosing())
         return;
     const bool available = liveFrameAvailable();
     const bool showStatus = m_liveSource->state() != LiveWindowState::Live;
@@ -350,7 +350,7 @@ void ScreenshotPinnedWindow::updateLiveState() {
 }
 
 void ScreenshotPinnedWindow::queueLiveFrame(QImage frame) {
-    if (!m_liveSource || m_closing || frame.isNull())
+    if (!m_liveSource || isClosing() || frame.isNull())
         return;
     if (!m_liveAppliedCrop.isEmpty()) {
         const QRectF pixels(
@@ -370,7 +370,7 @@ void ScreenshotPinnedWindow::requestLiveTransformFrame() {
     const QPointer<ScreenshotPinnedWindow> window(this);
     m_liveSource->requestFrame([window, generation = m_liveFrameGeneration](
                                    const QImage& image, const snow_shot::CaptureFailure& failure) {
-        if (!window || window->m_closing || !window->isLiveWindow() ||
+        if (!window || window->isClosing() || !window->isLiveWindow() ||
             generation != window->m_liveFrameGeneration)
             return;
         const auto transform = std::exchange(window->m_pendingLiveTransform, {});
@@ -619,7 +619,7 @@ void ScreenshotPinnedWindow::convertLiveToImage() {
         [this, transform, size, sourceViewport, generation, options](QImage image,
                                                                      const QString& error) {
             m_liveSnapshotPending = false;
-            if (m_closing || !m_liveSource)
+            if (isClosing() || !m_liveSource)
                 return;
             if (!image.isNull() && error.isEmpty() && liveFrameAvailable() &&
                 generation == m_liveFrameGeneration && transform == m_imageTransform &&
@@ -640,7 +640,7 @@ void ScreenshotPinnedWindow::convertLiveToImage() {
 }
 
 void ScreenshotPinnedWindow::finishLiveConversion(QImage image, ExportOptions options) {
-    if (image.isNull() || !isLiveWindow() || m_closing)
+    if (image.isNull() || !isLiveWindow() || isClosing())
         return;
     cancelCropInteraction();
     cancelCropPreparation();
@@ -731,7 +731,7 @@ void ScreenshotPinnedWindow::editLiveImage() {
         return;
     requestLiveSnapshot(
         [this](QImage image, const QString& error) {
-            if (m_closing)
+            if (isClosing())
                 return;
             if (image.isNull() || !error.isEmpty()) {
                 adqt::widgets::AdMessage::Request request;
@@ -760,7 +760,7 @@ void ScreenshotPinnedWindow::stopLiveSource() {
 }
 
 void ScreenshotPinnedWindow::closeLiveWindow() {
-    if (!isLiveWindow() || m_closing)
+    if (!isLiveWindow() || isClosing())
         return;
     m_persistenceEnabled = false;
     m_inactiveGroupClosing = true;

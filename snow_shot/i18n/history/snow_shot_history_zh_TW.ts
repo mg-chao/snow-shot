@@ -2104,6 +2104,12 @@ Files:
             <source>Copy to clipboard</source>
             <translation>複製到剪貼簿</translation>
         </message>
+        <message numerus="yes">
+            <source>Could not close %n pinned window(s)</source>
+            <translation>
+            <numerusform>無法關閉 %n 個固定到螢幕的視窗</numerusform>
+        </translation>
+        </message>
         <message>
             <source>Current: %1%</source>
             <translation>目前：%1%</translation>

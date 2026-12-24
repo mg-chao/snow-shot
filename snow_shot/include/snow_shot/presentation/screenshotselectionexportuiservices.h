@@ -154,13 +154,13 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
         m_imageEditingSourceRequested = std::move(handler);
     }
     void destroyRecords(const QVector<QString>& ids);
-    [[nodiscard]] snow_shot::storage::StorageResult tryDestroyRecords(const QVector<QString>& ids);
 
   private:
     [[nodiscard]] snow_shot::presentation::PinnedWindowStackingCoordinator*
     stackingCoordinator() const;
     bool restoreRecordImpl(const QString& id, bool activateGroup,
                            ScreenshotPinnedWindow::PresentationPolicy policy, quint64 batch = 0);
+    [[nodiscard]] bool removeRecords(const QVector<QString>& ids);
     void configureVisibility(ScreenshotPinnedWindow::Config* config);
     bool persistHiddenWindow(const snow_shot::storage::PinnedWindowRecord& record);
     bool hideRecords(const QVector<QString>& ids);
@@ -170,6 +170,7 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
     [[nodiscard]] ScreenshotPinnedWindow::OtherWindowsVisibilityResult
     toggleOtherWindowsForShake(const QString& exceptId);
     void cancelRestore(const QString& id);
+    void forgetRestore(const QString& id);
     [[nodiscard]] ScreenshotPinnedWindow* liveWindow(const QString& id) const;
     [[nodiscard]] QString
     hiddenDuplicateId(const snow_shot::storage::PinnedSourceIdentity& identity) const;
@@ -228,6 +229,7 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
     std::unique_ptr<snow_shot::presentation::PinnedWindowSelectionController> m_selectionController;
     std::unique_ptr<ScreenshotPinnedWindowPool> m_windowPool;
     std::unique_ptr<ScreenshotPendingPinCoordinator> m_pendingPinCoordinator;
+    std::shared_ptr<ScreenshotPinnedWindow::ClosePersistence> m_closePersistence;
     ScreenshotClipboardCommitScope m_clipboardScope;
 };
 

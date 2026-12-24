@@ -575,7 +575,7 @@ class ScreenshotPinnedWindowTestAccess {
         return window.m_pendingAnimationToken;
     }
     static bool closing(const ScreenshotPinnedWindow& window) {
-        return window.m_closing;
+        return window.isClosing();
     }
     static QRect animationPaintedGeometry(const ScreenshotPinnedWindow& window) {
         return window.m_animationTransformSnapshot
@@ -604,6 +604,9 @@ class ScreenshotPinnedWindowTestAccess {
     }
     static void persistNow(ScreenshotPinnedWindow& window) {
         window.persistNow();
+    }
+    static bool persistenceEnabled(const ScreenshotPinnedWindow& window) {
+        return window.m_persistenceEnabled;
     }
     static bool persistencePending(const ScreenshotPinnedWindow& window) {
         return window.m_persistenceTimer && window.m_persistenceTimer->isActive();
@@ -865,7 +868,11 @@ class ScreenshotPinnedWindowTestAccess {
         return window.replaceContent(std::move(content), rejectedByLock);
     }
     static void confirmClose(ScreenshotPinnedWindow& window) {
-        window.closeAfterConfirmation();
+        window.requestUserClose();
+        if (auto* modal = window.findChild<adqt::widgets::AdModal*>(
+                QStringLiteral("screenshotPinnedCloseConfirmation"));
+            modal && modal->isOpen())
+            modal->accept();
     }
     static bool checkerboardEnabled(const ScreenshotPinnedWindow& window) {
         return window.m_screenshotRenderer->pinnedCheckerboardEnabled();
@@ -1160,7 +1167,7 @@ class ScreenshotPinnedWindowTestAccess {
         window.m_transformedImage = window.m_originalImage;
         window.m_persistenceId = config.persistenceId;
         window.m_persistenceWriter = config.persistenceWriter;
-        window.m_persistenceRemover = config.persistenceRemover;
+        window.m_closePersistence = config.closePersistence;
         window.m_screenshotRenderer->setImageSource(config.imageSource);
         window.m_screenshotRenderer->setPinnedResultSurface(config.canvasSourceRect);
         window.restorePersistentState(config);
@@ -1310,7 +1317,8 @@ class ScreenshotPinnedWindowTestAccess {
     }
     // Isolated palette tests supply a standalone canvas and controller.
     static void applyControllerEditMode(ScreenshotPinnedEditController& controller, bool enabled) {
-        controller.applyEditMode(enabled);
+        using Mode = ScreenshotPinnedEditController::EditTransition;
+        controller.applyEditMode(enabled ? Mode::Enter : Mode::Exit);
     }
     static void editSelectionOffscreen(ScreenshotPinnedWindow& window, bool enabled) {
         window.setEditMode(enabled);
@@ -6607,8 +6615,9 @@ void pinnedDeferredPresentationSurvivesGroupSwitch(SnowCanvasRuntime&) {
     config.persistenceWriter = [&repository](const snow_shot::storage::PinnedWindowRecord& record) {
         static_cast<void>(repository.upsert(record));
     };
-    config.persistenceRemover = [&repository](const QString& id) {
-        static_cast<void>(repository.remove(id));
+    config.closePersistence = std::make_shared<ScreenshotPinnedWindow::ClosePersistence>();
+    config.closePersistence->remove = [&repository](const auto& ids) {
+        return repository.removeMany(ids).success;
     };
 
     auto* window = new ScreenshotPinnedWindow();
@@ -6923,8 +6932,13 @@ void pinnedCloseHidesBeforePersistence() {
             ++saves;
         };
         config.persistenceWriter = save;
-        if (userClose)
-            config.persistenceCloser = save;
+        if (userClose) {
+            config.closePersistence = std::make_shared<ScreenshotPinnedWindow::ClosePersistence>();
+            config.closePersistence->close = [&](const auto& records) {
+                require(records.size() == 1, "a single close dispatches one snapshot");
+                save(records.front());
+            };
+        }
         QObject::connect(
             &window, &ScreenshotPinnedWindow::closingForPersistence,
             [&](const auto& snapshot, auto intent) {
@@ -6948,6 +6962,11 @@ void pinnedCloseHidesBeforePersistence() {
             closeAction->trigger();
             closeAction->trigger();
             hiddenAfterUserClose = !window.isVisible();
+            const auto pending = window.persistenceSnapshot();
+            require(saved && !pending.canvasSession.isEmpty() &&
+                        pending.canvasSession.constData() == saved->canvasSession.constData() &&
+                        pending.recognitionResults == saved->recognitionResults,
+                    "a first save completing before Qt close shares the frozen snapshot");
             QCoreApplication::processEvents();
         } else {
             window.close();
@@ -6963,6 +6982,70 @@ void pinnedCloseHidesBeforePersistence() {
                         snapshot->placement == finalState.placement,
                     "teardown must preserve the final document, recognition and placement");
         }
+    }
+}
+
+void pinnedCloseReleasesResourcesOnce() {
+    using Intent = snow_shot::storage::PinnedWindowCloseIntent;
+    for (const auto intent : {Intent::Destroy, Intent::Close, Intent::Preserve}) {
+        auto window = std::make_unique<ScreenshotPinnedWindow>();
+        window->setAttribute(Qt::WA_DeleteOnClose, false);
+        auto config = cachedOcrPinConfig(nullptr);
+        config.persistenceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        int removals = 0;
+        int writes = 0;
+        int invalidations = 0;
+        int clipboardChanges = 0;
+        int signalsReceived = 0;
+        config.persistenceWriter = [&](const auto&) { ++writes; };
+        config.closePersistence = std::make_shared<ScreenshotPinnedWindow::ClosePersistence>();
+        config.closePersistence->remove = [&](const auto& ids) {
+            require(ids == QStringList{config.persistenceId}, "direct Destroy removes its own ID");
+            ++removals;
+            return true;
+        };
+        config.closePersistence->close = [&](const auto&) { ++writes; };
+        require(window->present(config), "present a pin for close cleanup");
+        QCoreApplication::processEvents();
+        writes = 0;
+        QObject::connect(window.get(), &ScreenshotPinnedWindow::renderedImageSnapshotInvalidated,
+                         [&] { ++invalidations; });
+        QObject::connect(window.get(), &ScreenshotPinnedWindow::batchClipboardTextChanged,
+                         [&] { ++clipboardChanges; });
+        QObject::connect(window.get(), &ScreenshotPinnedWindow::closingForPersistence,
+                         [&](const auto& snapshot, auto actual) {
+                             ++signalsReceived;
+                             require(actual == intent && snapshot.id == config.persistenceId,
+                                     "close publishes the original window identity and intent");
+                             if (actual == Intent::Destroy)
+                                 require(snapshot.canvasSession.isEmpty() &&
+                                             snapshot.image.isNull() &&
+                                             snapshot.recognitionResults.isEmpty() &&
+                                             snapshot.textAnnotations.isEmpty() &&
+                                             snapshot.nativeGeometry.isNull(),
+                                         "Destroy publishes identity without document state");
+                         });
+        if (intent != Intent::Preserve) {
+            if (intent == Intent::Destroy) {
+                window->requestDestroy();
+                window->requestDestroy();
+                const auto removed = window->persistenceSnapshot();
+                require(removed.id == config.persistenceId && removed.image.isNull() &&
+                            removed.canvasSession.isEmpty() && removed.nativeGeometry.isNull(),
+                        "late persistence requests see only the already removed identity");
+            } else {
+                ScreenshotPinnedWindowTestAccess::confirmClose(*window);
+            }
+            require(!window->isVisible(), "an accepted close hides before returning");
+            QCoreApplication::processEvents();
+            window->close();
+            require(clipboardChanges == 1 && signalsReceived == 1,
+                    "hiding and recognition teardown notify consumers only once");
+        }
+        window.reset();
+        require(invalidations == 1 && removals == (intent == Intent::Destroy ? 1 : 0) &&
+                    writes == (intent == Intent::Destroy ? 0 : 1),
+                "explicit close and direct deletion release the same resources exactly once");
     }
 }
 
@@ -6993,7 +7076,8 @@ void pinnedHideClosesOnlyAfterPersistenceSucceeds() {
     std::optional<storage::PinnedWindowRecord> persisted;
     std::optional<storage::PinnedWindowRecord> published;
     config.persistenceWriter = [&](const auto&) { ++ordinaryWrites; };
-    config.persistenceCloser = [&](const auto&) { ++closes; };
+    config.closePersistence = std::make_shared<ScreenshotPinnedWindow::ClosePersistence>();
+    config.closePersistence->close = [&](const auto&) { ++closes; };
     config.persistenceHider = [&](const auto& snapshot) {
         ++hides;
         require(snapshot.hidden && !snapshot.ignored && window.isVisible(),
@@ -7892,9 +7976,11 @@ void pinnedDrawingModeClosePreference() {
                 int closes = 0;
                 QByteArray closedSession;
                 int closeSignals = 0;
-                config.persistenceCloser = [&](const auto& record) {
+                config.closePersistence =
+                    std::make_shared<ScreenshotPinnedWindow::ClosePersistence>();
+                config.closePersistence->close = [&](const auto& records) {
                     ++closes;
-                    closedSession = record.canvasSession;
+                    closedSession = records.front().canvasSession;
                 };
                 QObject::connect(&window, &ScreenshotPinnedWindow::closingForPersistence,
                                  [&](const auto&, auto) { ++closeSignals; });
@@ -8021,17 +8107,28 @@ void pinnedCloseCommitsPendingAnnotationText() {
                 "restore pending annotation close settings");
     });
     require(settings.setExitAnnotationModeBeforeClosing(false), "close directly while annotating");
-    for (const bool confirm : {false, true}) {
-        require(settings.setConfirmBeforeClosingWindow(confirm),
+    enum class Route { Close, Confirm, Hide, Preserve };
+    for (const auto route : {Route::Close, Route::Confirm, Route::Hide, Route::Preserve}) {
+        require(settings.setConfirmBeforeClosingWindow(route == Route::Confirm),
                 "configure pending annotation close confirmation");
+        QByteArray closedSession;
+        bool acceptHide = false;
         ScreenshotPinnedWindow window;
         window.setAttribute(Qt::WA_DeleteOnClose, false);
         auto config = cachedOcrPinConfig(nullptr);
         config.enableEditing = true;
         config.persistenceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        QByteArray closedSession;
-        config.persistenceCloser = [&](const auto& record) {
+        config.persistenceWriter = [&](const auto& record) {
             closedSession = record.canvasSession;
+        };
+        config.persistenceHider = [&](const auto& record) {
+            if (acceptHide)
+                closedSession = record.canvasSession;
+            return acceptHide;
+        };
+        config.closePersistence = std::make_shared<ScreenshotPinnedWindow::ClosePersistence>();
+        config.closePersistence->close = [&](const auto& records) {
+            closedSession = records.front().canvasSession;
         };
         require(window.present(config), "present pending annotation close fixture");
         materializePinnedMenuTree(window);
@@ -8054,13 +8151,25 @@ void pinnedCloseCommitsPendingAnnotationText() {
         input.setCommitString(QStringLiteral("Pending annotation"));
         QCoreApplication::sendEvent(canvas, &input);
         require(canvas->hasActiveTextEditing(), "annotation text remains in its inline editor");
-        require(window.automationAction(QStringLiteral("close")),
-                "close a pin with pending annotation text");
-        if (confirm) {
-            auto* modal = window.findChild<adqt::widgets::AdModal*>(
-                QStringLiteral("screenshotPinnedCloseConfirmation"));
-            require(modal && modal->isOpen(), "pending annotation close requires confirmation");
-            modal->accept();
+        closedSession.clear();
+        if (route == Route::Hide) {
+            require(!window.requestHide() && window.isVisible() && !controller->editMode() &&
+                        !drawingAction->isChecked() && !controller->toolbarWindow() &&
+                        window.persistenceSnapshot().canvasSession.contains("Pending annotation"),
+                    "a rejected Hide restores the interactive view with committed edits");
+            acceptHide = true;
+            require(window.requestHide(), "retry Hide with the committed text");
+        } else if (route == Route::Preserve) {
+            require(window.close(), "preserve an editing pin on a direct Qt close");
+        } else {
+            require(window.automationAction(QStringLiteral("close")),
+                    "close a pin with pending annotation text");
+            if (route == Route::Confirm) {
+                auto* modal = window.findChild<adqt::widgets::AdModal*>(
+                    QStringLiteral("screenshotPinnedCloseConfirmation"));
+                require(modal && modal->isOpen(), "pending annotation close requires confirmation");
+                modal->accept();
+            }
         }
         QCoreApplication::processEvents();
         require(!window.isVisible() && closedSession.contains("Pending annotation"),
@@ -8089,8 +8198,12 @@ void pinnedWindowConfirmationPreferences() {
             int closes = 0;
             int removals = 0;
             int closeSignals = 0;
-            config.persistenceCloser = [&](const auto&) { ++closes; };
-            config.persistenceRemover = [&](const auto&) { ++removals; };
+            config.closePersistence = std::make_shared<ScreenshotPinnedWindow::ClosePersistence>();
+            config.closePersistence->close = [&](const auto&) { ++closes; };
+            config.closePersistence->remove = [&](const auto&) {
+                ++removals;
+                return true;
+            };
             QObject::connect(
                 &window, &ScreenshotPinnedWindow::closingForPersistence,
                 [&](const auto&, auto intent) {
@@ -8154,7 +8267,7 @@ void pinnedWindowConfirmationPreferences() {
             }
             QCoreApplication::processEvents();
             require(!window.isVisible() && closeSignals == 1 && closes == (destroy ? 0 : 1) &&
-                        (destroy ? removals > 0 : removals == 0),
+                        (destroy ? removals == 1 : removals == 0),
                     "the operation must close once and apply the corresponding persistence change");
         }
     }
@@ -8227,8 +8340,12 @@ void pinnedWindowDontAskAgainPreferences() {
             window.setAttribute(Qt::WA_DeleteOnClose, false);
             auto config = cachedOcrPinConfig(nullptr);
             config.persistenceId = QStringLiteral("skip-confirmation-fixture");
-            config.persistenceCloser = [&](const auto&) { ++closes; };
-            config.persistenceRemover = [&](const auto&) { ++removals; };
+            config.closePersistence = std::make_shared<ScreenshotPinnedWindow::ClosePersistence>();
+            config.closePersistence->close = [&](const auto&) { ++closes; };
+            config.closePersistence->remove = [&](const auto&) {
+                ++removals;
+                return true;
+            };
             QObject::connect(
                 &window, &ScreenshotPinnedWindow::closingForPersistence,
                 [&](const auto&, auto intent) {
@@ -8262,7 +8379,7 @@ void pinnedWindowDontAskAgainPreferences() {
             }
             QCoreApplication::processEvents();
             require(!window.isVisible() && closeSignals == (subsequent ? 2 : 1) &&
-                        (destroy ? removals > 0 && closes == 0
+                        (destroy ? removals == closeSignals && closes == 0
                                  : removals == 0 && closes == closeSignals) &&
                         settings.confirmBeforeClosingWindow() == destroy &&
                         settings.confirmBeforeDestroyingWindow() == !destroy,
@@ -9130,8 +9247,12 @@ void pinnedMouseDestroyActions(Qt::MouseButton button) {
             window.setAttribute(Qt::WA_DeleteOnClose, false);
             auto config = cachedOcrPinConfig(nullptr);
             config.persistenceId = QStringLiteral("mouse-destroy-fixture");
-            config.persistenceCloser = [&](const auto&) { ++closes; };
-            config.persistenceRemover = [&](const auto&) { ++removals; };
+            config.closePersistence = std::make_shared<ScreenshotPinnedWindow::ClosePersistence>();
+            config.closePersistence->close = [&](const auto&) { ++closes; };
+            config.closePersistence->remove = [&](const auto&) {
+                ++removals;
+                return true;
+            };
             QObject::connect(&window, &ScreenshotPinnedWindow::closingForPersistence,
                              [&](const auto&, auto intent) {
                                  ++closeSignals;
@@ -9194,7 +9315,7 @@ void pinnedMouseDestroyActions(Qt::MouseButton button) {
                 modal->accept();
                 waitForUi(30);
             }
-            require(!window.isVisible() && removals > 0 && closes == 0 && closeSignals == 1,
+            require(!window.isVisible() && removals == 1 && closes == 0 && closeSignals == 1,
                     "mouse Destroy removes persistence and closes exactly once");
         }
     }
@@ -25820,18 +25941,29 @@ class PinnedSelectionFixture final {
     snow_shot::presentation::PinnedWindowGroupManager groups{&repository};
     int writes = 0;
     int closed = 0;
-    int destroyAttempts = 0;
-    bool rejectDestroy = false;
+    int removalAttempts = 0;
+    bool rejectRemoval = false;
     bool persistenceSucceeded = true;
-    QVector<QString> lastDestroyedIds;
+    QVector<QString> lastRemovedIds;
     QHash<QString, int> writesByWindow;
-    Controller selection{nullptr, [this](const QVector<QString>& ids) {
-                             ++destroyAttempts;
-                             lastDestroyedIds = ids;
-                             return rejectDestroy ? snow_shot::storage::StorageResult::failure(
-                                                        QStringLiteral("selection-test-rejection"))
-                                                  : repository.removeMany(ids);
-                         }};
+    Controller selection;
+    int closeBatches = 0;
+    std::shared_ptr<ScreenshotPinnedWindow::ClosePersistence> closePersistence =
+        std::make_shared<ScreenshotPinnedWindow::ClosePersistence>();
+
+    PinnedSelectionFixture() {
+        closePersistence->retainClosedWindows = [this] { return repository.policy().enabled; };
+        closePersistence->remove = [this](const QVector<QString>& ids) {
+            ++removalAttempts;
+            lastRemovedIds = ids;
+            return !rejectRemoval && repository.removeMany(ids).success;
+        };
+        closePersistence->close = [this](const auto& records) {
+            ++closeBatches;
+            closed += int(records.size());
+            persistenceSucceeded &= repository.closeWindowsDeferred(records).success;
+        };
+    }
     std::vector<std::unique_ptr<ScreenshotPinnedWindow>> windows;
 
     ~PinnedSelectionFixture() {
@@ -25864,11 +25996,7 @@ class PinnedSelectionFixture final {
             ++writesByWindow[snapshot.id];
             persistenceSucceeded &= repository.upsert(snapshot).success;
         };
-        config.persistenceCloser = [this](const auto& snapshot) {
-            ++closed;
-            persistenceSucceeded &= repository.updateState(snapshot).success;
-            persistenceSucceeded &= repository.markClosedDeferred(snapshot.id).success;
-        };
+        config.closePersistence = closePersistence;
         config.persistenceHider = [this](const auto& snapshot) {
             return repository.updateState(snapshot).success &&
                    repository.setRecordsHidden({snapshot.id}, true).success;
@@ -25878,9 +26006,6 @@ class PinnedSelectionFixture final {
         };
         config.closeUnpresentedPins = [this](const QString& group, const auto& pins) {
             return repository.closeUnpresentedDeferred(group, pins).success;
-        };
-        config.persistenceRemover = [this](const QString& id) {
-            persistenceSucceeded &= repository.remove(id).success;
         };
         if (configure)
             configure(config);
@@ -27399,8 +27524,13 @@ void pinnedMultiSelectionCloseConfirmation() {
     for (auto* dialog : first.findChildren<Modal*>())
         require(!dialog->isOpen(), "an annotation-only close has no confirmation");
     fixture.selection.selectAll({&first, &other});
+    const auto revision = fixture.selection.selectionRevision();
+    const int batches = fixture.closeBatches;
     close->trigger();
     confirmation(first, 2)->accept();
+    require(fixture.closeBatches == batches + 1 &&
+                fixture.selection.selectionRevision() == revision + 1,
+            "a multi-close publishes one snapshot batch and one selection change");
     require(fixture.closed == 3 && fixture.selection.selectedCount() == 0 &&
                 fixture.repository.beginRestore(first.persistenceId()).success &&
                 fixture.repository.markRestored(first.persistenceId()).success &&
@@ -27493,20 +27623,20 @@ void pinnedMultiSelectionDestroyConfirmation() {
     modal->reject();
     waitForUi(5);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    require(fixture.destroyAttempts == 0 && fixture.selection.selectedCount() == 2 &&
+    require(fixture.removalAttempts == 0 && fixture.selection.selectedCount() == 2 &&
                 first.sourcePinAvailable() && second.sourcePinAvailable() &&
                 fixture.repository.summaries().size() == 4,
             "canceling batch Destroy preserves records and selection");
-    fixture.rejectDestroy = true;
+    fixture.rejectRemoval = true;
     modal = openConfirmation(first);
     modal->accept();
     waitForUi(5);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    require(fixture.destroyAttempts == 1 && fixture.selection.selectedCount() == 2 &&
+    require(fixture.removalAttempts == 1 && fixture.selection.selectedCount() == 2 &&
                 first.sourcePinAvailable() && second.sourcePinAvailable() &&
                 fixture.repository.summaries().size() == 4,
             "failed destruction preflight leaves all selected windows and records untouched");
-    fixture.rejectDestroy = false;
+    fixture.rejectRemoval = false;
     QPointer<adqt::widgets::AdModal> previous = openConfirmation(first);
     fixture.selection.destroyDisplayedWindows(&other, {&first, &second, &other, &fourth});
     auto* displayed = other.findChild<adqt::widgets::AdModal*>(confirmationName);
@@ -27523,15 +27653,15 @@ void pinnedMultiSelectionDestroyConfirmation() {
             "changing the selection invalidates an outstanding batch Destroy");
     if (previous)
         previous->accept();
-    require(fixture.destroyAttempts == 1 && fixture.repository.summaries().size() == 4,
+    require(fixture.removalAttempts == 1 && fixture.repository.summaries().size() == 4,
             "a superseded confirmation cannot delete the previous selection");
     modal = openConfirmation(other);
     modal->accept();
     waitForUi(5);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    require(fixture.destroyAttempts == 2 && fixture.lastDestroyedIds.size() == 2 &&
-                fixture.lastDestroyedIds.contains(other.persistenceId()) &&
-                fixture.lastDestroyedIds.contains(fourth.persistenceId()) &&
+    require(fixture.removalAttempts == 2 && fixture.lastRemovedIds.size() == 2 &&
+                fixture.lastRemovedIds.contains(other.persistenceId()) &&
+                fixture.lastRemovedIds.contains(fourth.persistenceId()) &&
                 fixture.selection.selectedCount() == 0 &&
                 !fixture.repository.loadRecord(other.persistenceId()) &&
                 !fixture.repository.loadRecord(fourth.persistenceId()) &&
@@ -27566,24 +27696,27 @@ void pinnedMultiSelectionDestroyWithoutConfirmation() {
     ScreenshotPinnedWindowTestAccess::editSelectionOffscreen(first, true);
     auto* editor = first.findChild<ScreenshotPinnedEditController*>();
     require(editor && editor->editMode(), "destroy includes an annotating pin");
-    fixture.rejectDestroy = true;
+    fixture.rejectRemoval = true;
     auto& menu = fixture.menu(first);
     pinnedSelectionAction(menu, QStringLiteral("screenshotPinnedSelectionDestroy")).trigger();
     require(!first.findChild<adqt::widgets::AdModal*>(
                 QStringLiteral("screenshotPinnedSelectionDestroyConfirmation")) &&
-                fixture.destroyAttempts == 1 && fixture.selection.selectedCount() == 2 &&
+                fixture.removalAttempts == 1 && fixture.selection.selectedCount() == 2 &&
                 first.sourcePinAvailable() && second.sourcePinAvailable() &&
                 fixture.repository.summaries().size() == 3 && editor->editMode(),
             "unconfirmed batch Destroy retains atomic preflight and preserves pins on failure");
-    fixture.rejectDestroy = false;
+    fixture.rejectRemoval = false;
+    const auto revision = fixture.selection.selectionRevision();
     auto& retryMenu = fixture.menu(first);
     pinnedSelectionAction(retryMenu, QStringLiteral("screenshotPinnedSelectionDestroy")).trigger();
     require(
-        fixture.destroyAttempts == 2 && fixture.lastDestroyedIds.size() == 2 &&
-            fixture.lastDestroyedIds.contains(first.persistenceId()) &&
-            fixture.lastDestroyedIds.contains(second.persistenceId()) &&
-            fixture.selection.selectedCount() == 0 && !first.sourcePinAvailable() &&
-            !second.sourcePinAvailable() && !fixture.repository.loadRecord(first.persistenceId()) &&
+        fixture.removalAttempts == 2 && fixture.lastRemovedIds.size() == 2 &&
+            fixture.lastRemovedIds.contains(first.persistenceId()) &&
+            fixture.lastRemovedIds.contains(second.persistenceId()) &&
+            fixture.selection.selectedCount() == 0 &&
+            fixture.selection.selectionRevision() == revision + 1 && !first.isVisible() &&
+            !second.isVisible() && !first.sourcePinAvailable() && !second.sourcePinAvailable() &&
+            !fixture.repository.loadRecord(first.persistenceId()) &&
             !fixture.repository.loadRecord(second.persistenceId()) &&
             fixture.repository.loadRecord(other.persistenceId()) && other.sourcePinAvailable() &&
             !first.findChild<adqt::widgets::AdModal*>(
@@ -27621,7 +27754,7 @@ void pinnedMultiSelectionDontAskAgain() {
     require(skip && skip->isVisible(), "batch confirmation exposes Don't ask again");
     skip->click();
     require(!settings.confirmBeforeDestroyingWindow() && settings.confirmBeforeClosingWindow() &&
-                fixture.destroyAttempts == 1 && fixture.lastDestroyedIds.size() == 2 &&
+                fixture.removalAttempts == 1 && fixture.lastRemovedIds.size() == 2 &&
                 !fixture.repository.loadRecord(first.persistenceId()) &&
                 !fixture.repository.loadRecord(second.persistenceId()) &&
                 fixture.repository.loadRecord(other.persistenceId()) && other.sourcePinAvailable(),
@@ -30671,10 +30804,14 @@ void pinnedAnimatedImages(bool transformsOnly = false) {
             "return to the paused frame after printing");
 
         focusShortcutTarget(*canvas);
+        // Finish each simulated press. Closing a fixture with Space held makes
+        // the next window treat its first repeat as a recovered physical press.
         sendShortcut(*canvas, Qt::Key_Space, Qt::NoModifier, true);
+        releaseShortcut(*canvas, Qt::Key_Space);
         require(!Access::playback(window).requestedPlaying(),
                 "Space autorepeat never toggles playback");
         sendShortcut(*canvas, Qt::Key_Space);
+        releaseShortcut(*canvas, Qt::Key_Space);
         require(Access::playback(window).requestedPlaying(), "Space starts playback");
         waitForUi(280);
         const int writesBeforeFrames = persistenceWrites;
@@ -30721,6 +30858,7 @@ void pinnedAnimatedImages(bool transformsOnly = false) {
         focusShortcutTarget(input);
         require(input.hasFocus(), "animation editable-input fixture owns keyboard focus");
         sendShortcut(input, Qt::Key_Space);
+        releaseShortcut(input, Qt::Key_Space);
         require(Access::playback(window).requestedPlaying(), "Space respects editable input");
         input.hide();
         QDialog modal(&window);
@@ -30729,6 +30867,7 @@ void pinnedAnimatedImages(bool transformsOnly = false) {
         wait([&] { return QApplication::activeModalWidget() == &modal; },
              "animation modal fixture owns application input");
         sendShortcut(*canvas, Qt::Key_Space);
+        releaseShortcut(*canvas, Qt::Key_Space);
         require(Access::playback(window).requestedPlaying(),
                 "modal input suspends playback commands");
         modal.hide();
@@ -30890,6 +31029,7 @@ requireReorientedClipboardPlacement(const std::shared_ptr<ScreenshotExportArtifa
 #include "pinned_accessibility_tests.h"
 #include "pinned_accessibility_native_tests.h"
 #include "screenshot_pinned_menu_lifetime_tests.h"
+#include "pinned_close_persistence_tests.h"
 #include "pinned_export_close_tests.h"
 #include "pinned_export_snapshot_tests.h"
 #include "pinned_copy_ordering_tests.h"
@@ -32132,7 +32272,9 @@ int main(int argc, char* argv[]) {
         }
         if (app.arguments().contains(QStringLiteral("--deferred-user-close-only"))) {
             pinnedCloseHidesBeforePersistence();
+            pinnedCloseReleasesResourcesOnce();
             deferredPinUserCloseCancelsLateMaterialization();
+            pinned_close_persistence_tests::run();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--hidden-window-lifecycle-only"))) {

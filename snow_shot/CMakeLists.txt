@@ -15300,6 +15300,7 @@ foreach(_target IN LISTS _text_annotation_targets)
     if("src/presentation/pinned/screenshotpinnedwindow.cpp" IN_LIST _sources)
         target_sources(${_target} PRIVATE
             src/presentation/pinned/screenshotpinnedaccessibility.cpp
+            src/presentation/pinned/screenshotpinnedclose.cpp
             src/presentation/pinned/screenshotpinnedtextannotation.cpp
             src/presentation/pinned/screenshotquicktextannotationtoolbar.cpp
             include/snow_shot/presentation/screenshotquicktextannotationtoolbar.h)

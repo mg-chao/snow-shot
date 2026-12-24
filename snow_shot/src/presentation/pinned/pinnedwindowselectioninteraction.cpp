@@ -209,7 +209,7 @@ struct PinnedWindowSelectionController::GeometryState {
         for (int index = 0; index < members.size(); ++index) {
             const auto& member = members[index];
             auto* window = member.window.data();
-            if (!window || window->m_closing || window->m_lockedMode || !window->screen())
+            if (!window || window->isClosing() || window->m_lockedMode || !window->screen())
                 return false;
             auto placement = member.placement;
             QPointer<QScreen> display = pinnedDisplayAt(origins[index]);
@@ -301,7 +301,7 @@ void PinnedWindowSelectionController::updateGeometry(const QPointF& desktopPosit
     if (physicalDelta && !state->handle) {
         for (const auto& member : state->members) {
             auto* window = member.window.data();
-            if (!window || window->m_closing || window->m_lockedMode ||
+            if (!window || window->isClosing() || window->m_lockedMode ||
                 !window->translatePhysicalDrag(*physicalDelta)) {
                 if (state->active)
                     endGeometry(true);
@@ -381,7 +381,7 @@ void PinnedWindowSelectionController::endGeometry(bool cancel) {
         if (!window)
             continue;
         const bool deferredPersistence = window->m_selectionPersistenceDirty;
-        if (cancel && !window->m_closing && window->m_surface.geometry()) {
+        if (cancel && !window->isClosing() && window->m_surface.geometry()) {
             window->m_surface.geometry()->cancelPendingInteraction();
             QScreen* display = member.display ? member.display.data() : window->screen();
             if (!display)
@@ -425,7 +425,7 @@ void PinnedWindowSelectionController::endGeometry(bool cancel) {
             }
             window->m_scalePercent = member.scale;
             window->m_preserveScaleForSettledGeometry = member.preserveScale;
-        } else if (!window->m_closing && window->m_surface.geometry()) {
+        } else if (!window->isClosing() && window->m_surface.geometry()) {
             if (window->m_platformPlacement == member.placement &&
                 std::abs(window->m_scalePercent - member.scale) <= .001)
                 window->m_preserveScaleForSettledGeometry = member.preserveScale;
@@ -439,7 +439,7 @@ void PinnedWindowSelectionController::endGeometry(bool cancel) {
         window->clearWindowDragCursor();
         if (window == state->owner && window->m_editController)
             window->m_editController->endTemporaryResizeWindowTool();
-        if (!window->m_closing) {
+        if (!window->isClosing()) {
             if (window->m_auxiliaryWindowInteractionActive)
                 window->endAuxiliaryWindowInteraction(); // Also updates the viewport.
             else

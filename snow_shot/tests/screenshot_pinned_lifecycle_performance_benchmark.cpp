@@ -23,6 +23,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QUuid>
 #include <qscopeguard.h>
 
 #include <algorithm>
@@ -62,7 +63,8 @@ QImage sourceImage(QSize size) {
 struct Sample {
     double openMs = 0;
     double closeReturnMs = 0;
-    double hiddenMs = 0;
+    double firstHiddenMs = 0;
+    double lastHiddenMs = 0;
     double destroyedMs = 0;
     double longestEventTurnMs = 0;
     qint64 residentBeforeBytes = 0;
@@ -121,8 +123,11 @@ class HideObserver final : public QObject {
 
   protected:
     bool eventFilter(QObject*, QEvent* event) override {
-        if (event->type() == QEvent::Hide && m_sample.hiddenMs == 0)
-            m_sample.hiddenMs = double(m_timer.nsecsElapsed()) / 1'000'000.;
+        if (event->type() == QEvent::Hide) {
+            m_sample.lastHiddenMs = double(m_timer.nsecsElapsed()) / 1'000'000.;
+            if (m_sample.firstHiddenMs == 0)
+                m_sample.firstHiddenMs = m_sample.lastHiddenMs;
+        }
         return false;
     }
 
@@ -150,8 +155,18 @@ storage::PinnedWindowRecord record(const QString& id, const QImage& image, QScre
     return result;
 }
 
+enum class Lifecycle { Open, EditBeforeClose, ConcurrentRead, Restore, CloseAll, Destroy };
+
+struct Scenario {
+    QString name;
+    Lifecycle lifecycle;
+    QSize size;
+    int editBatches = 0;
+    int windows = 1;
+};
+
 Sample runSample(const storage::PinnedWindowRecord& source, QScreen& screen,
-                 storage::PinnedWindowRepository& repository, bool concurrentRead) {
+                 storage::PinnedWindowRepository& repository, Lifecycle lifecycle) {
     Sample sample;
     ScreenshotPinnedWindow::Config config;
     config.screen = &screen;
@@ -165,9 +180,15 @@ Sample runSample(const storage::PinnedWindowRecord& source, QScreen& screen,
     config.persistenceWriter = [&repository](const auto& snapshot) {
         require(repository.updateState(snapshot).success, "persist lifecycle state");
     };
-    config.persistenceCloser = [&repository](const auto& snapshot) {
-        require(repository.updateState(snapshot).success, "persist lifecycle close state");
-        require(repository.markClosedDeferred(snapshot.id).success, "mark lifecycle source closed");
+    config.closePersistence = std::make_shared<ScreenshotPinnedWindow::ClosePersistence>();
+    config.closePersistence->retainClosedWindows = [&repository] {
+        return repository.policy().enabled;
+    };
+    config.closePersistence->remove = [&repository](const auto& ids) {
+        return repository.removeMany(ids).success;
+    };
+    config.closePersistence->close = [&repository](const auto& records) {
+        require(repository.closeWindowsDeferred(records).success, "persist lifecycle close state");
         storage::ApplicationStorage::instance().requestPinnedWindowRetentionCleanup();
     };
     require(repository.markRestored(source.id).success, "mark lifecycle source restored");
@@ -187,7 +208,18 @@ Sample runSample(const storage::PinnedWindowRecord& source, QScreen& screen,
     QSemaphore readStarted;
     std::atomic<bool> announced = false;
     std::future<bool> loading;
-    if (concurrentRead) {
+    if (lifecycle == Lifecycle::EditBeforeClose) {
+        // Do not pump the event loop between this edit and Close. Autosave must
+        // not warm the session cache on behalf of the measured command.
+        const auto edit =
+            QJsonDocument::fromJson(
+                R"({"version":1,"operations":[{"type":"rectangle","bounds":[50,60,70,80]}]})")
+                .object();
+        QString error;
+        require(!window->automationEdit(QStringLiteral("annotations"), edit, &error).isEmpty() &&
+                    error.isEmpty(),
+                "change the drawing after presentation");
+    } else if (lifecycle == Lifecycle::ConcurrentRead) {
         loading = std::async(std::launch::async, [&] {
             return repository
                 .loadRecord(QStringLiteral("73b485f8-e136-4387-b357-7e79a81a9c76"),
@@ -218,25 +250,29 @@ Sample runSample(const storage::PinnedWindowRecord& source, QScreen& screen,
             std::max(sample.longestEventTurnMs, double(turn.nsecsElapsed()) / 1'000'000.);
     }
     require(!window, "lifecycle window deletion completed");
-    require(sample.hiddenMs > 0 && sample.destroyedMs > 0, "observe hide and destruction");
+    require(sample.firstHiddenMs > 0 && sample.destroyedMs > 0, "observe hide and destruction");
     if (loading.valid())
         require(loading.get(), "background source loaded successfully");
     memoryAfterClose(sample);
     return sample;
 }
 
-// Exercise the application's asynchronous disk restore and window pool, including
-// two closes in one event turn so cleanup cannot hide the next input's latency.
+// Exercise the asynchronous disk restore and window pool. For sequential closes
+// deliver both inputs in one turn so cleanup cannot hide the next input's latency.
 Sample runRestoreSample(ScreenshotSelectionExportUiServices& services,
-                        snow_shot::presentation::PinnedWindowGroupManager& groups, int windowCount,
-                        bool showShadow) {
+                        snow_shot::presentation::PinnedWindowGroupManager& groups,
+                        const Scenario& scenario, const QStringList& ids, bool showShadow) {
+    const int windowCount = scenario.windows;
     Sample sample;
     std::vector<QPointer<ScreenshotPinnedWindow>> windows;
     memoryBeforeOpen(sample);
     QElapsedTimer open;
     open.start();
-    for (int index = 0; index < windowCount; ++index)
-        services.restoreLastClosedWindow();
+    if (scenario.lifecycle == Lifecycle::CloseAll)
+        require(services.restoreRecords(ids), "restore the Close All fixture");
+    else
+        for (int index = 0; index < windowCount; ++index)
+            services.restoreLastClosedWindow();
     while (int(windows.size()) < windowCount && open.elapsed() < 30000) {
         QElapsedTimer turn;
         turn.start();
@@ -262,19 +298,26 @@ Sample runRestoreSample(ScreenshotSelectionExportUiServices& services,
     }
     memoryWhileOpen(sample);
     QElapsedTimer close;
-    close.start();
     std::vector<std::unique_ptr<HideObserver>> observers;
-    // Deliver both close inputs in one event turn, matching the reported sequence.
-    for (auto it = windows.rbegin(); it != windows.rend(); ++it) {
+    for (const auto& window : windows) {
         observers.push_back(std::make_unique<HideObserver>(close, sample));
-        (*it)->installEventFilter(observers.back().get());
-        QObject::connect(*it, &QObject::destroyed, observers.back().get(),
+        window->installEventFilter(observers.back().get());
+        QObject::connect(window, &QObject::destroyed, observers.back().get(),
                          [&] { sample.destroyedMs = double(close.nsecsElapsed()) / 1'000'000.; });
-        require((*it)->automationAction(QStringLiteral("close")),
-                "restored window accepts close input");
-        require(!(*it)->isVisible(), "one close input hides restored window");
+    }
+    close.start();
+    if (scenario.lifecycle == Lifecycle::CloseAll) {
+        require(windows.front()->automationAction(QStringLiteral("close_all")),
+                "restored windows accept Close All");
+    } else {
+        const auto action = scenario.lifecycle == Lifecycle::Destroy ? QStringLiteral("destroy")
+                                                                     : QStringLiteral("close");
+        for (auto it = windows.rbegin(); it != windows.rend(); ++it)
+            require((*it)->automationAction(action), "restored window accepts close input");
     }
     sample.closeReturnMs = double(close.nsecsElapsed()) / 1'000'000.;
+    for (const auto& window : windows)
+        require(!window->isVisible(), "an accepted command immediately hides all target windows");
     while (
         std::any_of(windows.cbegin(), windows.cend(), [](const auto& window) { return window; }) &&
         close.elapsed() < 30000) {
@@ -305,23 +348,33 @@ QJsonObject distribution(std::vector<double> values, QStringView unit = u"ms") {
 }
 
 QJsonObject measureSerialization(const QByteArray& session, int count) {
-    SnowCanvasRuntime runtime;
-    require(session.isEmpty() || runtime.restoreDocumentSession(session),
-            "restore serialization fixture");
-    const auto expected = runtime.serializeDocumentSession();
-    require(!expected.isEmpty(), "serialize lifecycle fixture");
-    std::vector<double> samples;
+    QByteArray expected;
+    std::vector<double> cold;
+    std::vector<double> repeated;
     for (int cycle = -3; cycle < count; ++cycle) {
+        // Restoring outside the timed region gives each first read a new engine.
+        SnowCanvasRuntime runtime;
+        require(session.isEmpty() || runtime.restoreDocumentSession(session),
+                "restore serialization fixture");
         QElapsedTimer timer;
         timer.start();
         const auto bytes = runtime.serializeDocumentSession();
-        const double elapsed = double(timer.nsecsElapsed()) / 1'000'000.;
-        require(bytes == expected, "repeated session serialization produces identical bytes");
-        if (cycle >= 0)
-            samples.push_back(elapsed);
+        const double first = double(timer.nsecsElapsed()) / 1'000'000.;
+        timer.restart();
+        const auto again = runtime.serializeDocumentSession();
+        const double second = double(timer.nsecsElapsed()) / 1'000'000.;
+        if (expected.isEmpty())
+            expected = bytes;
+        require(!bytes.isEmpty() && bytes == expected && again == expected,
+                "fresh and repeated serializations produce identical bytes");
+        if (cycle >= 0) {
+            cold.push_back(first);
+            repeated.push_back(second);
+        }
     }
     return {{QStringLiteral("session_bytes"), expected.size()},
-            {QStringLiteral("qt_snapshot"), distribution(std::move(samples))}};
+            {QStringLiteral("first_snapshot"), distribution(std::move(cold))},
+            {QStringLiteral("repeated_snapshot"), distribution(std::move(repeated))}};
 }
 
 QJsonObject measurePreparedShell(QScreen& screen, int count) {
@@ -381,22 +434,38 @@ int runPinnedLifecyclePerformanceBenchmark(QApplication& application) {
     const storage::PinToScreenSettings settings;
     require(settings.setDoubleClickAction(QStringLiteral("none")) &&
                 settings.setAutomaticTextRecognition(false) &&
+                settings.setConfirmBeforeClosingWindow(false) &&
+                settings.setConfirmBeforeDestroyingWindow(false) &&
                 settings.setShowBorderByDefault(true) &&
                 settings.setShowShadowByDefault(showShadow),
             "configure reported pin settings in isolated storage");
     QJsonArray scenarios;
     QJsonObject serialization;
-    for (int scenarioIndex = 0; scenarioIndex < 6; ++scenarioIndex) {
-        const bool concurrentRead = scenarioIndex == 2;
-        const bool restore = scenarioIndex >= 3;
-        const bool edited = scenarioIndex == 1 || scenarioIndex == 5;
-        const auto image =
-            sourceImage(concurrentRead || scenarioIndex == 3 ? QSize(2560, 1440) : QSize(800, 600));
+    const QSize normal(800, 600);
+    const QSize large(2560, 1440);
+    const Scenario cases[] = {
+        {QStringLiteral("rapid-open-close"), Lifecycle::Open, normal},
+        {QStringLiteral("edited-open-close"), Lifecycle::Open, normal, 8},
+        {QStringLiteral("just-edited-close"), Lifecycle::EditBeforeClose, normal, 8},
+        {QStringLiteral("large-history-just-edited-close"), Lifecycle::EditBeforeClose, normal, 64},
+        {QStringLiteral("large-close-during-payload-read"), Lifecycle::ConcurrentRead, large},
+        {QStringLiteral("restore-close"), Lifecycle::Restore, large},
+        {QStringLiteral("restore-restore-close-close"), Lifecycle::Restore, normal, 0, 2},
+        {QStringLiteral("edited-restore-close"), Lifecycle::Restore, normal, 8},
+        {QStringLiteral("edited-restore-destroy"), Lifecycle::Destroy, normal, 8},
+        {QStringLiteral("edited-restore-close-all"), Lifecycle::CloseAll, normal, 8, 8},
+    };
+    for (const auto& test : cases) {
+        const bool concurrentRead = test.lifecycle == Lifecycle::ConcurrentRead;
+        const bool restore = test.lifecycle == Lifecycle::Restore ||
+                             test.lifecycle == Lifecycle::CloseAll ||
+                             test.lifecycle == Lifecycle::Destroy;
+        const auto image = sourceImage(test.size);
         auto source = record(QStringLiteral("638ab928-9c03-43ac-b63a-35dce600f014"), image, *screen,
                              showShadow);
-        if (edited) {
+        if (test.editBatches > 0) {
             SnowCanvasRuntime runtime;
-            for (int batch = 0; batch < 8; ++batch) {
+            for (int batch = 0; batch < test.editBatches; ++batch) {
                 QJsonArray operations;
                 for (int index = 0; index < 64; ++index) {
                     operations.append(
@@ -417,39 +486,44 @@ int runPinnedLifecyclePerformanceBenchmark(QApplication& application) {
             source.canvasSession = runtime.serializeDocumentSession();
             require(!source.canvasSession.isEmpty(), "serialize edited lifecycle fixture");
         }
-        if (scenarioIndex == 0 || scenarioIndex == 1)
-            serialization[edited ? QStringLiteral("edited") : QStringLiteral("empty")] =
+        if (test.lifecycle == Lifecycle::Open)
+            serialization[test.editBatches > 0 ? QStringLiteral("edited")
+                                               : QStringLiteral("empty")] =
                 measureSerialization(source.canvasSession, count);
-        require(repository.upsert(source).success, "seed lifecycle source");
-        require(repository
-                    .upsert(record(QStringLiteral("73b485f8-e136-4387-b357-7e79a81a9c76"),
-                                   sourceImage(QSize(4000, 3000)), *screen, showShadow))
-                    .success,
-                "seed background read source");
-        const QString secondId = QStringLiteral("87308318-8f7a-49f4-95fd-f8d6a78c7621");
-        if (restore) {
+        require(repository.clearClosed().success, "remove unrelated restore candidates");
+        if (concurrentRead)
+            require(repository
+                        .upsert(record(QStringLiteral("73b485f8-e136-4387-b357-7e79a81a9c76"),
+                                       sourceImage(QSize(4000, 3000)), *screen, showShadow))
+                        .success,
+                    "seed background read source");
+        else
             require(
                 repository.remove(QStringLiteral("73b485f8-e136-4387-b357-7e79a81a9c76")).success,
-                "remove unrelated restore candidate");
-            require(repository.markClosedDeferred(source.id).success, "close restore fixture");
-            if (scenarioIndex == 4) {
-                auto second = source;
-                second.id = secondId;
-                require(repository.upsert(second).success &&
-                            repository.markClosedDeferred(secondId).success,
-                        "seed second closed window");
-            } else {
-                require(repository.remove(secondId).success, "remove previous second window");
+                "remove background read source");
+
+        QStringList ids{source.id};
+        for (int index = 1; index < test.windows; ++index)
+            ids.append(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        const auto seed = [&] {
+            for (const auto& id : ids) {
+                auto pin = source;
+                pin.id = id;
+                require(repository.upsert(pin).success, "seed lifecycle source");
+                if (restore)
+                    require(repository.markClosedDeferred(id).success, "close restore fixture");
             }
-        }
-        require(repository.flush().success, "commit lifecycle fixture");
+            require(repository.flush().success, "commit lifecycle fixture");
+        };
+        seed();
         snow_shot::presentation::PinnedWindowGroupManager groups(&repository);
         ScreenshotSelectionExportUiServices services(nullptr, nullptr, nullptr, {}, {}, &groups);
         std::vector<Sample> samples;
         for (int cycle = -3; cycle < count; ++cycle) {
-            const auto sample =
-                restore ? runRestoreSample(services, groups, scenarioIndex == 4 ? 2 : 1, showShadow)
-                        : runSample(source, *screen, repository, concurrentRead);
+            if (test.lifecycle == Lifecycle::Destroy && cycle != -3)
+                seed();
+            const auto sample = restore ? runRestoreSample(services, groups, test, ids, showShadow)
+                                        : runSample(source, *screen, repository, test.lifecycle);
             if (cycle >= 0)
                 samples.push_back(sample);
         }
@@ -466,15 +540,9 @@ int runPinnedLifecyclePerformanceBenchmark(QApplication& application) {
             return distribution(std::move(values), u"bytes");
         };
         QJsonObject scenario{
-            {QStringLiteral("name"),
-             scenarioIndex == 5   ? QStringLiteral("edited-restore-close")
-             : scenarioIndex == 4 ? QStringLiteral("restore-restore-close-close")
-             : restore            ? QStringLiteral("restore-close")
-             : concurrentRead     ? QStringLiteral("large-close-during-payload-read")
-             : scenarioIndex == 1 ? QStringLiteral("edited-open-close")
-                                  : QStringLiteral("rapid-open-close")},
+            {QStringLiteral("name"), test.name},
             {QStringLiteral("samples"), count},
-            {QStringLiteral("windows_per_cycle"), scenarioIndex == 4 ? 2 : 1},
+            {QStringLiteral("windows_per_cycle"), test.windows},
             {QStringLiteral("image_width"), image.width()},
             {QStringLiteral("image_height"), image.height()},
             {QStringLiteral("canvas_session_bytes"), source.canvasSession.size()},
@@ -482,7 +550,8 @@ int runPinnedLifecyclePerformanceBenchmark(QApplication& application) {
             {QStringLiteral("show_shadow"), showShadow},
             {QStringLiteral("open"), metric(&Sample::openMs)},
             {QStringLiteral("close_return"), metric(&Sample::closeReturnMs)},
-            {QStringLiteral("hidden"), metric(&Sample::hiddenMs)},
+            {QStringLiteral("first_hidden"), metric(&Sample::firstHiddenMs)},
+            {QStringLiteral("last_hidden"), metric(&Sample::lastHiddenMs)},
             {QStringLiteral("destroyed"), metric(&Sample::destroyedMs)},
             {QStringLiteral("longest_event_turn"), metric(&Sample::longestEventTurnMs)},
             {QStringLiteral("process_memory"),

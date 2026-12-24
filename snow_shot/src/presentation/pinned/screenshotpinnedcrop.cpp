@@ -87,7 +87,7 @@ QSizeF ScreenshotPinnedWindow::scaleReferenceSize() const {
 }
 
 bool ScreenshotPinnedWindow::cropSelectionAllowed(std::optional<QPointF> press) const {
-    return m_presented && m_firstContentFramePublished && !m_closing && !m_lockedMode &&
+    return m_presented && m_firstContentFramePublished && !isClosing() && !m_lockedMode &&
            !m_cropJob.isValid() && !m_contentReplacementJob.isValid() && !m_clickThroughActive &&
            !hideToTopActive() && !m_thumbnailMode && backgroundMouseOperationsAllowed(press) &&
            !m_geometryAnimating && !m_interactionPlacement && !m_selectionGeometryActive &&
@@ -100,7 +100,7 @@ bool ScreenshotPinnedWindow::cropActionsAllowed() const {
     const bool panning =
         m_mouseStroke && m_mouseStroke->press.drag == snow_shot::mouse::Action::PanCrop;
     return m_cropRect && m_presented && m_firstContentFramePublished && !m_lockedMode &&
-           !m_closing && !m_cropJob.isValid() && !m_geometryAnimating && !m_cropSelectionOrigin &&
+           !isClosing() && !m_cropJob.isValid() && !m_geometryAnimating && !m_cropSelectionOrigin &&
            !panning && !m_interactionPlacement && !m_selectionGeometryActive &&
            !m_contentReplacementJob.isValid() && !animationTransformPending() &&
            !m_animationTransformSnapshot && (!isLiveWindow() || liveFrameAvailable());
@@ -313,7 +313,7 @@ void ScreenshotPinnedWindow::cancelCropPreparation() {
         return;
     ++m_cropPreparationGeneration;
     std::exchange(m_cropJob, {}).cancel();
-    if (!m_closing && !m_destroying) {
+    if (!isClosing() && !m_destroying) {
         updateAnimationSuspension();
         refreshContextMenuIfVisible();
     }
@@ -354,7 +354,7 @@ void ScreenshotPinnedWindow::applyCrop() {
         if (preparation != m_cropPreparationGeneration)
             return;
         m_cropJob = {};
-        if (!m_closing && !m_lockedMode && generation == m_presentationGeneration &&
+        if (!isClosing() && !m_lockedMode && generation == m_presentationGeneration &&
             replacement == m_contentReplacementGeneration && crop == m_cropRect &&
             result.failureStage != ScreenshotExportFailureStage::Cancelled) {
             const bool success =

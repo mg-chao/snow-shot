@@ -2113,6 +2113,13 @@ Files:
             <source>Copy to clipboard</source>
             <translation>Copy to clipboard</translation>
         </message>
+        <message numerus="yes">
+            <source>Could not close %n pinned window(s)</source>
+            <translation>
+            <numerusform>Could not close %n pinned window</numerusform>
+            <numerusform>Could not close %n pinned windows</numerusform>
+        </translation>
+        </message>
         <message>
             <source>Current: %1%</source>
             <translation>Current: %1%</translation>

@@ -73,22 +73,6 @@ void applyPersistence(ScreenshotPinnedWindow::Config* config, const QString& id 
                                                 : storage.pinnedWindows().upsertExisting(record));
             }
         };
-    config->persistenceRemover = [](const QString& recordId) {
-        auto& storage = snow_shot::storage::ApplicationStorage::instance();
-        if (!storage.configurationDirectory().isEmpty()) {
-            static_cast<void>(storage.pinnedWindows().remove(recordId));
-        }
-    };
-    config->persistenceCloser = [](const snow_shot::storage::PinnedWindowRecord& record) {
-        auto& storage = snow_shot::storage::ApplicationStorage::instance();
-        if (storage.isInitialized()) {
-            // For a pin still awaiting its initial save, the closing snapshot
-            // carries any pending file bytes to the creation coordinator.
-            static_cast<void>(storage.pinnedWindows().updateState(record));
-            if (storage.pinnedWindows().markClosedDeferred(record.id).success)
-                storage.requestPinnedWindowRetentionCleanup();
-        }
-    };
     config->replacementPersistenceWriter =
         [](const snow_shot::storage::PinnedWindowRecord& record) {
             using Result = ScreenshotPinnedWindow::ReplacementPersistenceResult;
@@ -291,10 +275,8 @@ class ScreenshotPendingPinCoordinator final : public QObject {
                             return;
                         const QString group = transaction->window ? transaction->window->groupId()
                                                                   : transaction->snapshot.groupId;
-                        if (deletedGroup == group) {
-                            removePersistedRecord(persistenceId);
-                            finish(persistenceId);
-                        }
+                        if (deletedGroup == group)
+                            forget(persistenceId);
                     });
             }
         }
@@ -312,30 +294,18 @@ class ScreenshotPendingPinCoordinator final : public QObject {
                 if (transaction == m_transactions.end()) {
                     return;
                 }
-                transaction->snapshot = snapshot;
-                transaction->intent = intent;
                 if (intent == snow_shot::storage::PinnedWindowCloseIntent::Destroy) {
-                    transaction->removed = true;
-                    removePersistedRecord(persistenceId);
-                    finish(persistenceId);
+                    forget(persistenceId);
+                    return;
                 }
-            });
-        pending->destroyedConnection =
-            QObject::connect(window, &QObject::destroyed, this, [this, persistenceId]() {
-                auto transaction = m_transactions.find(persistenceId);
-                if (transaction != m_transactions.end()) {
-                    transaction->window = nullptr;
-                }
+                transaction->finalize(intent, snapshot);
             });
     }
 
-    void updateSnapshot(const QString& persistenceId,
-                        const snow_shot::storage::PinnedWindowRecord& snapshot) {
+    void refreshSnapshot(const QString& persistenceId) {
         auto transaction = m_transactions.find(persistenceId);
-        if (transaction != m_transactions.end() &&
-            transaction->intent == snow_shot::storage::PinnedWindowCloseIntent::Preserve) {
-            transaction->snapshot = snapshot;
-        }
+        if (transaction != m_transactions.end())
+            transaction->refreshSnapshot();
     }
 
     snow_shot::storage::PinnedSourceIdentity sourceIdentity(const QString& id) const {
@@ -344,6 +314,21 @@ class ScreenshotPendingPinCoordinator final : public QObject {
 
     void cancel(const QString& persistenceId) {
         finish(persistenceId);
+    }
+
+    // Batch and group deletion have already discarded the reservation in storage.
+    void forget(const QString& persistenceId) {
+        auto transaction = m_transactions.find(persistenceId);
+        if (transaction == m_transactions.end()) {
+            return;
+        }
+        QObject::disconnect(transaction->groupDeletionConnection);
+        QObject::disconnect(transaction->closingConnection);
+        const auto groupManager = transaction->groupManager;
+        m_transactions.erase(transaction);
+        if (!groupManager.isNull()) {
+            groupManager->completePendingPin(persistenceId);
+        }
     }
 
     ScreenshotImageLoader wrapLoader(const QString& persistenceId, ScreenshotImageLoader loader) {
@@ -375,7 +360,7 @@ class ScreenshotPendingPinCoordinator final : public QObject {
         if ((!success &&
              transaction->intent != snow_shot::storage::PinnedWindowCloseIntent::Close &&
              transaction->intent != snow_shot::storage::PinnedWindowCloseIntent::Hide) ||
-            transaction->removed || transaction->artifact == nullptr) {
+            transaction->artifact == nullptr) {
             finish(persistenceId);
             return;
         }
@@ -384,21 +369,16 @@ class ScreenshotPendingPinCoordinator final : public QObject {
             if (storage.isInitialized())
                 static_cast<void>(storage.pinnedWindows().markCreationPresented(persistenceId));
         }
-        if (!transaction->window.isNull() &&
-            transaction->intent == snow_shot::storage::PinnedWindowCloseIntent::Preserve)
-            transaction->snapshot = transaction->window->persistenceSnapshot();
+        transaction->refreshSnapshot();
         if (persistOnly) {
             // Replay a show request or group switch that arrives during persistence.
-            transaction->intent = snow_shot::storage::PinnedWindowCloseIntent::Hide;
-            transaction->window = nullptr;
+            transaction->finalize(snow_shot::storage::PinnedWindowCloseIntent::Hide,
+                                  transaction->snapshot);
         }
         if (transaction->snapshot.animationSource ||
             transaction->snapshot.sourceKind !=
                 snow_shot::storage::PinnedWindowSourceKind::ImageData) {
             persistNonImageSource(*transaction);
-            if (transaction->intent == snow_shot::storage::PinnedWindowCloseIntent::Close)
-                snow_shot::storage::ApplicationStorage::instance()
-                    .requestPinnedWindowRetentionCleanup();
             finish(persistenceId);
             return;
         }
@@ -430,57 +410,55 @@ class ScreenshotPendingPinCoordinator final : public QObject {
         QByteArray fileBytes;
         QMetaObject::Connection groupDeletionConnection;
         QMetaObject::Connection closingConnection;
-        QMetaObject::Connection destroyedConnection;
-        bool removed = false;
-        snow_shot::storage::PinnedWindowCloseIntent intent =
-            snow_shot::storage::PinnedWindowCloseIntent::Preserve;
+        // No intent means the window is still the source of truth. Preserve is
+        // a final decision too, even while the retiring QObject is still alive.
+        std::optional<snow_shot::storage::PinnedWindowCloseIntent> intent;
+
+        void refreshSnapshot() {
+            if (intent || !window)
+                return;
+            auto current = window->persistenceSnapshot();
+            if (current.id == snapshot.id)
+                snapshot = std::move(current);
+            else
+                ScreenshotPinnedWindow::showPersistenceFailure(window);
+        }
+
+        void finalize(snow_shot::storage::PinnedWindowCloseIntent finalIntent,
+                      const snow_shot::storage::PinnedWindowRecord& finalSnapshot) {
+            if (intent)
+                return;
+            if (finalSnapshot.id == snapshot.id)
+                snapshot = finalSnapshot;
+            intent = finalIntent;
+            window = nullptr;
+        }
     };
 
-    static void removePersistedRecord(const QString& persistenceId) {
-        if (persistenceId.isEmpty()) {
-            return;
-        }
-        auto& storage = snow_shot::storage::ApplicationStorage::instance();
-        if (storage.isInitialized()) {
-            static_cast<void>(storage.pinnedWindows().remove(persistenceId));
-        }
-    }
-
     void persistNonImageSource(Transaction& transaction) {
-        if (!transaction.window.isNull() &&
-            transaction.intent == snow_shot::storage::PinnedWindowCloseIntent::Preserve) {
-            transaction.snapshot = transaction.window->persistenceSnapshot();
-        }
         if (transaction.snapshot.id.isEmpty()) {
             return;
         }
-        if (transaction.snapshot.sourceKind ==
-                snow_shot::storage::PinnedWindowSourceKind::ClipboardImageFile &&
-            !transaction.snapshot.animationSource &&
-            transaction.snapshot.originalFileBytes.isEmpty()) {
-            transaction.snapshot.originalFileBytes = std::move(transaction.fileBytes);
-        }
-        transaction.snapshot.updatedUtc = QDateTime::currentDateTimeUtc();
+        auto record = transaction.snapshot;
+        if (record.sourceKind == snow_shot::storage::PinnedWindowSourceKind::ClipboardImageFile &&
+            !record.animationSource && record.originalFileBytes.isEmpty())
+            record.originalFileBytes = std::move(transaction.fileBytes);
+        record.updatedUtc = QDateTime::currentDateTimeUtc();
         auto& storage = snow_shot::storage::ApplicationStorage::instance();
         if (storage.isInitialized()) {
-            const auto persisted = storage.pinnedWindows().createReserved(transaction.snapshot);
+            const auto persisted = storage.pinnedWindows().createReserved(record);
             if (!persisted.success) {
                 reportPersistenceFailure(transaction, persisted.error);
             } else {
                 if (transaction.window)
-                    transaction.window->acknowledgePersistedFile(transaction.snapshot);
-                finishHiddenCreation(transaction);
+                    transaction.window->acknowledgePersistedFile(record);
+                finishPersistedCreation(transaction);
             }
         }
     }
 
     static void reportPersistenceFailure(const Transaction& transaction, const QString& error) {
         qWarning("Pinned source persistence failed: %s", qPrintable(error));
-        auto& storage = snow_shot::storage::ApplicationStorage::instance();
-        // An explicit close can cancel the reservation when history is disabled.
-        if (transaction.intent == snow_shot::storage::PinnedWindowCloseIntent::Close &&
-            storage.isInitialized() && !storage.pinnedWindows().policy().enabled)
-            return;
         auto* window = transaction.window.data();
         if (window && window->persistenceId() == transaction.snapshot.id)
             window->initialPersistenceFailed();
@@ -494,42 +472,37 @@ class ScreenshotPendingPinCoordinator final : public QObject {
         if (transaction == m_transactions.end()) {
             return;
         }
-        if (!transaction->window.isNull() &&
-            transaction->intent == snow_shot::storage::PinnedWindowCloseIntent::Preserve)
-            transaction->snapshot = transaction->window->persistenceSnapshot();
-        if (!transaction->removed && (transaction->snapshot.animationSource ||
-                                      transaction->snapshot.sourceKind !=
-                                          snow_shot::storage::PinnedWindowSourceKind::ImageData)) {
+        transaction->refreshSnapshot();
+        if (transaction->snapshot.animationSource ||
+            transaction->snapshot.sourceKind !=
+                snow_shot::storage::PinnedWindowSourceKind::ImageData) {
             // Content may have been replaced while the initial static source's
             // PNG was being prepared. Persist the live immutable source rather
             // than applying that obsolete encoding to the new content.
             persistNonImageSource(*transaction);
-        } else if (!transaction->removed && result.succeeded()) {
-            if (transaction->snapshot.image.isNull() && !transaction->image.isNull()) {
-                transaction->snapshot.image = transaction->image;
-            }
+        } else if (result.succeeded()) {
+            auto record = transaction->snapshot;
+            if (record.image.isNull())
+                record.image = transaction->image;
             auto& storage = snow_shot::storage::ApplicationStorage::instance();
             if (storage.isInitialized()) {
                 const auto persisted = storage.pinnedWindows().createReserved(
-                    transaction->snapshot, std::move(result.image));
+                    std::move(record), std::move(result.image));
                 if (!persisted.success) {
                     reportPersistenceFailure(*transaction, persisted.error);
                 } else {
-                    finishHiddenCreation(*transaction);
+                    finishPersistedCreation(*transaction);
                 }
             }
-        } else if (!result.succeeded()) {
+        } else {
             qWarning("Pinned source PNG encoding failed: %s", qPrintable(result.error));
         }
-        if (transaction->intent == snow_shot::storage::PinnedWindowCloseIntent::Close)
-            snow_shot::storage::ApplicationStorage::instance()
-                .requestPinnedWindowRetentionCleanup();
         finish(persistenceId);
     }
 
-    void finishHiddenCreation(const Transaction& transaction) {
-        if (transaction.intent != snow_shot::storage::PinnedWindowCloseIntent::Hide)
-            return;
+    void finishPersistedCreation(const Transaction& transaction) {
+        // The close sweep may have already run while this was only a reservation.
+        // The committed record also covers a hidden pin closed by a group command.
         auto& storage = snow_shot::storage::ApplicationStorage::instance();
         auto& repository = storage.pinnedWindows();
         const auto found = repository.summary(transaction.snapshot.id);
@@ -537,7 +510,8 @@ class ScreenshotPendingPinCoordinator final : public QObject {
             return;
         if (found->ignored)
             storage.requestPinnedWindowRetentionCleanup();
-        else if (m_restoreVisible && !found->hidden && found->groupId == repository.activeGroupId())
+        else if (transaction.intent == snow_shot::storage::PinnedWindowCloseIntent::Hide &&
+                 m_restoreVisible && !found->hidden && found->groupId == repository.activeGroupId())
             m_restoreVisible();
     }
 
@@ -546,7 +520,7 @@ class ScreenshotPendingPinCoordinator final : public QObject {
         if (transaction == m_transactions.end()) {
             return;
         }
-        if (!transaction->removed && !image.isNull()) {
+        if (!image.isNull()) {
             transaction->image = image;
         }
     }
@@ -556,18 +530,7 @@ class ScreenshotPendingPinCoordinator final : public QObject {
         if (storage.isInitialized()) {
             storage.pinnedWindows().cancelCreation(persistenceId);
         }
-        auto transaction = m_transactions.find(persistenceId);
-        if (transaction == m_transactions.end()) {
-            return;
-        }
-        QObject::disconnect(transaction->groupDeletionConnection);
-        QObject::disconnect(transaction->closingConnection);
-        QObject::disconnect(transaction->destroyedConnection);
-        const auto groupManager = transaction->groupManager;
-        m_transactions.erase(transaction);
-        if (!groupManager.isNull()) {
-            groupManager->completePendingPin(persistenceId);
-        }
+        forget(persistenceId);
     }
 
     std::function<void()> m_restoreVisible;
@@ -678,15 +641,38 @@ ScreenshotSelectionExportUiServices::ScreenshotSelectionExportUiServices(
       m_automaticRestoreRequested(std::move(automaticRestoreRequested)),
       m_recognitionProvider(std::move(recognitionProvider)), m_groupManager(groupManager),
       m_selectionController(
-          std::make_unique<snow_shot::presentation::PinnedWindowSelectionController>(
-              nullptr, [this](const QVector<QString>& ids) { return tryDestroyRecords(ids); })),
+          std::make_unique<snow_shot::presentation::PinnedWindowSelectionController>()),
       m_windowPool(std::make_unique<ScreenshotPinnedWindowPool>()),
       m_pendingPinCoordinator(std::make_unique<ScreenshotPendingPinCoordinator>([this]() {
           if (m_automaticRestoreRequested)
               m_automaticRestoreRequested();
           else
               restorePersistedWindows();
-      })) {
+      })),
+      m_closePersistence(std::make_shared<ScreenshotPinnedWindow::ClosePersistence>()) {
+    m_closePersistence->retainClosedWindows = [] {
+        auto& storage = snow_shot::storage::ApplicationStorage::instance();
+        return !storage.isInitialized() || storage.pinnedWindows().policy().enabled;
+    };
+    m_closePersistence->close = [pending =
+                                     QPointer(m_pendingPinCoordinator.get())](const auto& records) {
+        auto& storage = snow_shot::storage::ApplicationStorage::instance();
+        if (!storage.isInitialized())
+            return;
+        const auto result = storage.pinnedWindows().closeWindowsDeferred(records);
+        if (result.success && !storage.pinnedWindows().policy().enabled) {
+            // Closing without history removes the creation reservation too.
+            if (pending)
+                for (const auto& record : records)
+                    pending->forget(record.id);
+            return;
+        }
+        storage.requestPinnedWindowRetentionCleanup();
+        if (!result.success)
+            ScreenshotPinnedWindow::showPersistenceFailure();
+    };
+    m_closePersistence->remove = [this, lifetime = QPointer(m_pendingPinCoordinator.get())](
+                                     const auto& ids) { return lifetime && removeRecords(ids); };
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
     if (!m_groupManager && storage.isInitialized())
         m_ownedStacking =
@@ -925,8 +911,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedArtifact(
                                          QtWarningMsg);
         return false;
     }
-    m_pendingPinCoordinator->updateSnapshot(config.persistenceId,
-                                            pinnedWindow->persistenceSnapshot());
+    m_pendingPinCoordinator->refreshSnapshot(config.persistenceId);
     return true;
 }
 
@@ -1017,8 +1002,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImageArtifact(
                                          QtWarningMsg);
         return false;
     }
-    m_pendingPinCoordinator->updateSnapshot(config.persistenceId,
-                                            pinnedWindow->persistenceSnapshot());
+    m_pendingPinCoordinator->refreshSnapshot(config.persistenceId);
     return true;
 }
 
@@ -1259,8 +1243,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImageOnCanvas(
     if (persistOnly)
         pinnedWindow->deleteLater();
     else
-        m_pendingPinCoordinator->updateSnapshot(config.persistenceId,
-                                                pinnedWindow->persistenceSnapshot());
+        m_pendingPinCoordinator->refreshSnapshot(config.persistenceId);
     return true;
 }
 
@@ -1307,6 +1290,7 @@ bool ScreenshotSelectionExportUiServices::presentLiveWindow(
 void ScreenshotSelectionExportUiServices::configureVisibility(
     ScreenshotPinnedWindow::Config* config) {
     config->stackingCoordinator = stackingCoordinator();
+    config->closePersistence = m_closePersistence;
     const QPointer<ScreenshotPendingPinCoordinator> lifetime(m_pendingPinCoordinator.get());
     config->persistenceHider = [this, lifetime](const auto& record) {
         return !lifetime.isNull() && persistHiddenWindow(record);
@@ -1324,9 +1308,9 @@ void ScreenshotSelectionExportUiServices::configureVisibility(
                 !storage.pinnedWindows().closeUnpresentedDeferred(group, pins).success)
                 return false;
             for (auto it = pins.keyBegin(); it != pins.keyEnd(); ++it) {
-                cancelRestore(*it);
+                forgetRestore(*it);
                 if (!storage.pinnedWindows().summary(*it))
-                    lifetime->cancel(*it);
+                    lifetime->forget(*it);
             }
             storage.requestPinnedWindowRetentionCleanup();
             return true;
@@ -1357,15 +1341,20 @@ ScreenshotPinnedWindow* ScreenshotSelectionExportUiServices::liveWindow(const QS
 }
 
 void ScreenshotSelectionExportUiServices::cancelRestore(const QString& id) {
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    if (m_restoringIds.contains(id) && storage.isInitialized())
+        storage.pinnedWindows().cancelRestore(id);
+    forgetRestore(id);
+}
+
+// removeMany and closeUnpresentedDeferred already release repository restore claims.
+void ScreenshotSelectionExportUiServices::forgetRestore(const QString& id) {
     m_pendingAttention.remove(id);
     const auto found = m_restoringIds.find(id);
     if (found == m_restoringIds.end())
         return;
     const auto batch = found->stackingBatch;
     m_restoringIds.erase(found);
-    auto& storage = snow_shot::storage::ApplicationStorage::instance();
-    if (storage.isInitialized())
-        storage.pinnedWindows().cancelRestore(id);
     if (auto* stacking = stackingCoordinator())
         stacking->settleRestore(batch, id);
 }
@@ -1881,12 +1870,9 @@ bool ScreenshotSelectionExportUiServices::presentRestoredRecord(
     const quint64 generation = m_restoringIds.value(record.id).generation;
     m_restoringIds[record.id].window = window;
     // A close can arrive after the shell is presented and before its first frame.
-    config.persistenceCloser = [this, lifetime, generation,
-                                close = std::move(config.persistenceCloser)](const auto& snapshot) {
-        if (lifetime && m_restoringIds.value(snapshot.id).generation == generation)
-            cancelRestore(snapshot.id);
-        if (close)
-            close(snapshot);
+    config.cancelPendingRestore = [this, lifetime, generation, id = record.id] {
+        if (lifetime && m_restoringIds.value(id).generation == generation)
+            cancelRestore(id);
     };
     trackSourceWindow(window, config.sourceIdentity);
     const bool presented = presentPinnedWindowAndSynchronize(
@@ -2096,11 +2082,6 @@ void ScreenshotSelectionExportUiServices::restoreLastClosedWindow() {
 }
 
 void ScreenshotSelectionExportUiServices::destroyRecords(const QVector<QString>& ids) {
-    static_cast<void>(tryDestroyRecords(ids));
-}
-
-snow_shot::storage::StorageResult
-ScreenshotSelectionExportUiServices::tryDestroyRecords(const QVector<QString>& ids) {
     auto* stacking = stackingCoordinator();
     if (stacking)
         stacking->beginMutation();
@@ -2108,19 +2089,18 @@ ScreenshotSelectionExportUiServices::tryDestroyRecords(const QVector<QString>& i
         if (stacking)
             stacking->endMutation();
     });
+    if (removeRecords(ids) && m_groupManager)
+        for (const auto& id : ids)
+            m_groupManager->retireRemovedWindow(id);
+}
+
+bool ScreenshotSelectionExportUiServices::removeRecords(const QVector<QString>& ids) {
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
-    if (!storage.isInitialized())
-        return snow_shot::storage::StorageResult::failure(
-            QStringLiteral("Pinned-window storage is unavailable"));
-    const auto result = storage.pinnedWindows().removeMany(ids);
-    if (!result.success)
-        return result;
+    if (!storage.isInitialized() || !storage.pinnedWindows().removeMany(ids).success)
+        return false;
     for (const auto& id : ids) {
-        m_pendingPinCoordinator->cancel(id);
-        cancelRestore(id);
-        m_pendingAttention.remove(id);
-        if (m_groupManager)
-            m_groupManager->destroyWindow(id);
+        m_pendingPinCoordinator->forget(id);
+        forgetRestore(id);
     }
-    return snow_shot::storage::StorageResult::ok();
+    return true;
 }

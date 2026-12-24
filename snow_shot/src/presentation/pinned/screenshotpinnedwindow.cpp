@@ -452,11 +452,6 @@ void applyStaysOnTopFlag(QWidget* window, bool staysOnTop,
     window->overrideWindowFlags(flags);
 }
 
-QList<QPointer<ScreenshotPinnedWindow>>& livePinnedWindows() {
-    static QList<QPointer<ScreenshotPinnedWindow>> windows;
-    return windows;
-}
-
 int& configuredPinnedBorderWidth() {
     static int width = 1;
     return width;
@@ -921,7 +916,7 @@ ScreenshotExportTasks ScreenshotPinnedWindow::tasksFor(ExportTrigger trigger) {
     auto tasks = ScreenshotExportTasks::capture(trigger, excluded);
     if (tasks.selected)
         tasks.reportError = [guard = QPointer<ScreenshotPinnedWindow>(this)](QString error) {
-            if (guard && !guard->m_closing)
+            if (guard && !guard->isClosing())
                 showPinnedRecognitionMessage(guard, std::move(error), true);
         };
     return tasks;
@@ -931,7 +926,7 @@ void ScreenshotPinnedWindow::runTasks(const ScreenshotExportTasks& tasks,
                                       std::shared_ptr<ScreenshotExportArtifact> image,
                                       ScreenshotEncodedExport file, QImage printed,
                                       ScreenshotClipboardService::PublicationId copyPublication) {
-    if (m_closing)
+    if (isClosing())
         return;
     const bool closeTask = tasks.selected.testFlag(ExportTask::Close);
     const bool closeRequested =
@@ -1010,7 +1005,7 @@ ScreenshotPinnedWindow::ScreenshotPinnedWindow(QWidget* parent)
 
     auto& themeManager = adqt::theme::ThemeManager::instance();
     connect(&themeManager, &adqt::theme::ThemeManager::themeChanged, this, [this]() {
-        if (m_closing)
+        if (isClosing())
             return;
         refreshColorSwatch();
         updateThumbnailPresentation();
@@ -1157,7 +1152,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
             m_recognitionSession->editing() && m_recognitionContent && context.focusWidget &&
             m_recognitionContent->isAncestorOf(context.focusWidget) && context.event &&
             ShortcutManager::shortcutPreservesTextEditing(*context.event);
-        return !m_closing && !m_printPending && !property("saveDialogOpen").toBool() &&
+        return !isClosing() && !m_printPending && !property("saveDialogOpen").toBool() &&
                (recognitionEditor ||
                 !ShortcutManager::focusAcceptsTextInput(context.focusWidget)) &&
                (m_canvas == nullptr || !m_canvas->hasActiveTextEditing());
@@ -1166,7 +1161,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         // OCR replaces the canvas interaction surface. Let its read-only result layer handle
         // Select All/Copy even if the hidden canvas still has an unfinished drawing edit, while
         // preserving native shortcuts for an actual text input that owns keyboard focus.
-        return !m_closing &&
+        return !isClosing() &&
                (m_ocrMode || (m_hiddenTextSelection && m_recognitionContent->hasFocus())) &&
                (m_displayOcrPresentation != nullptr ||
                 readOnlyRecognitionBrowserForFocus(context.focusWidget) != nullptr) &&
@@ -1272,7 +1267,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
     upload.id = QStringLiteral("pinned.upload_to_cloud");
     upload.priority = ShortcutManager::StandardPriority::WindowCommand;
     upload.canActivate = [this, localCommandsAllowed](const auto& context) {
-        return localCommandsAllowed(context) && !m_closing && !m_cloudUploadPreparing &&
+        return localCommandsAllowed(context) && !isClosing() && !m_cloudUploadPreparing &&
                !m_cloudUploadJob && !m_printPending && !property("saveDialogOpen").toBool() &&
                ScreenshotCloudUploadService::configuration().has_value();
     };
@@ -1560,7 +1555,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
     copy.canActivate = [this, ocrCommandsAllowed](const auto& context) {
         // LaTeX Copy must use the session's exact source; QTextEdit's native Copy
         // normalizes whitespace in its display document.
-        if (!m_closing && m_ocrMode && m_recognitionSession && m_recognitionSession->active() &&
+        if (!isClosing() && m_ocrMode && m_recognitionSession && m_recognitionSession->active() &&
             m_recognitionSession->mode() == ScreenshotRecognitionSessionController::Mode::Latex &&
             m_recognitionContent && context.focusWidget &&
             (context.focusWidget == m_recognitionContent ||
@@ -1701,7 +1696,7 @@ void ScreenshotPinnedWindow::refreshSelectionMenuShortcutDisplays(
 }
 
 bool ScreenshotPinnedWindow::prewarm(QScreen* screen) {
-    if (m_presented || isVisible() || m_closing || m_canvas == nullptr) {
+    if (m_presented || isVisible() || isClosing() || m_canvas == nullptr) {
         return false;
     }
     if (screen != nullptr) {
@@ -1717,77 +1712,41 @@ bool ScreenshotPinnedWindow::prewarm(QScreen* screen) {
 }
 
 ScreenshotPinnedWindow::~ScreenshotPinnedWindow() {
-    if (m_stackingCoordinator)
-        m_stackingCoordinator->retiring(this);
+    m_destroying = true;
     m_surface.platform()->stackingChanged = {};
     m_surface.platform()->stackingActivated = {};
-    stopLiveSource();
-    m_destroying = true;
+    m_surface.platform()->environmentChanged = {};
     if (auto cancel = std::exchange(m_cancelNativeImageRequest, {}))
         cancel();
     m_accessibility.reset();
     destroyQuickTextAnnotationToolbar();
-    endWindowShake(true);
-    if (m_scaleLabel)
-        m_scaleLabel->dismiss();
-    m_animationPlayback.reset();
-    if (m_selectionController)
-        m_selectionController->unregisterWindow(this);
-    m_pointerPresence->setActive(false);
-    m_surface.platform()->environmentChanged = {};
-    endControlledInteraction(true);
-    shutdownClickThrough();
-    if (m_groupManager != nullptr) {
-        // The manager observes QObject::destroyed to remove runtime tracking.
-        // Disconnect its menu-refresh signals before QWidget/QObject teardown,
-        // while this object is still a valid ScreenshotPinnedWindow receiver.
+    if (m_groupManager) {
+        // Keep QObject::destroyed tracking, but disconnect incoming menu refreshes
+        // while the receiver is still a valid ScreenshotPinnedWindow.
         QObject::disconnect(m_groupManager, nullptr, this, nullptr);
     }
-    if (!m_persistenceRemovalRequested && m_presented && !m_closing) {
-        if (m_persistenceTimer != nullptr) {
-            m_persistenceTimer->stop();
+    // Pool shells and directly deleted windows may never receive a close event.
+    if (!isClosing()) {
+        if (m_stackingCoordinator)
+            m_stackingCoordinator->retiring(this);
+        if (m_selectionController)
+            m_selectionController->unregisterWindow(this);
+        endWindowShake(true);
+        endControlledInteraction(true);
+        if (m_presented) {
+            if (m_persistenceTimer)
+                m_persistenceTimer->stop();
+            persistNow();
         }
-        persistNow();
+        m_lifecycle = FinalizedClose{snow_shot::storage::PinnedWindowCloseIntent::Preserve, {}};
+        if (m_scaleLabel)
+            m_scaleLabel->dismiss();
+        m_pointerPresence->setActive(false);
+        m_hideToTop->shutdown();
+        stopRecognition();
     }
-    m_hideToTop->shutdown();
-    cancelContentReplacement();
-    invalidatePendingCopy();
-    m_materializationJob.cancel();
-    m_materializationJob = {};
-    m_fileSaveJob.cancel();
-    m_fileSaveJob = {};
-    m_recognitionSaveJob.cancel();
-    m_recognitionSaveJob = {};
-    ++m_recognitionSaveGeneration;
-    m_recognitionSavePending = false;
-    if (m_quickSaveArtifact) {
-        m_quickSaveArtifact->cancel();
-        m_quickSaveArtifact.reset();
-    }
-    m_quickSavePending = false;
-    emit renderedImageSnapshotInvalidated();
-    m_materializationCallbacks.clear();
-    m_closing = true;
-    finishWindowMove();
-    endAuxiliaryWindowInteraction();
-    clearWindowDragCursor();
     livePinnedWindows().removeAll(QPointer<ScreenshotPinnedWindow>(this));
-    stopRecognition();
-    if (m_recognitionSession != nullptr) {
-        m_recognitionSession->invalidate();
-        m_recognitionSession.reset();
-    }
-    if (m_recognitionContent != nullptr) {
-        delete m_recognitionContent;
-        m_recognitionContent = nullptr;
-    }
-    if (m_geometryAnimation != nullptr) {
-        m_geometryAnimation->stop();
-    }
-    m_geometryAnimating = false;
-    delete m_editController;
-    m_editController = nullptr;
-    destroyCanvas();
+    releaseWindowResources();
 }
 
 void ScreenshotPinnedWindow::setGroupId(const QString& id) {
@@ -1818,7 +1777,7 @@ void ScreenshotPinnedWindow::closeForInactiveGroup() {
     }
     if (m_selectionController)
         m_selectionController->deselectWindow(this);
-    if (m_closing) {
+    if (isClosing()) {
         return;
     }
     cancelPendingEdit();
@@ -1832,7 +1791,7 @@ void ScreenshotPinnedWindow::closeForInactiveGroup() {
 }
 
 void ScreenshotPinnedWindow::cancelDeferredInactiveGroupClose() {
-    if (!m_closing) {
+    if (!isClosing()) {
         m_deferredInactiveGroupClose = false;
         m_inactiveGroupClosing = false;
         m_hideToTop->setSuppressed(false);
@@ -1853,7 +1812,7 @@ void ScreenshotPinnedWindow::schedulePersistence() {
         return;
     m_automationRevision = snow_shot::presentation::nextAutomationRevision();
     if (!m_persistenceEnabled || (!m_persistenceWriter && !m_replacementPersistenceWriter) ||
-        m_persistenceId.isEmpty() || !m_presented || m_closing || m_persistenceTimer == nullptr) {
+        m_persistenceId.isEmpty() || !m_presented || isClosing() || m_persistenceTimer == nullptr) {
         return;
     }
     m_persistenceTimer->start();
@@ -1871,17 +1830,21 @@ void ScreenshotPinnedWindow::persistNow() {
     if (m_storageWritesSuspended)
         return;
     if (!m_persistenceEnabled || (!m_persistenceWriter && !m_replacementPersistenceWriter) ||
-        m_persistenceId.isEmpty() || !m_presented || m_closing ||
+        m_persistenceId.isEmpty() || !m_presented || isClosing() ||
         (m_originalImage.isNull() && m_originalClipboardContent.isEmpty())) {
         return;
     }
     const auto revision = m_automationRevision;
     const bool replacingSource = hasPendingPersistenceSource();
-    const auto snapshot = persistenceRecord();
+    const auto snapshot = capturePersistenceRecord();
+    if (!snapshot) {
+        showPersistenceFailure(isVisible() && !m_destroying ? this : nullptr);
+        return;
+    }
     // This snapshot fulfills the deferred request. A reentrant writer may request
     // another save, so clear the flag before writing and preserve any newer timer.
     m_selectionPersistenceDirty = false;
-    const auto result = writePersistenceRecord(snapshot);
+    const auto result = writePersistenceRecord(*snapshot);
     if (!replacingSource)
         return;
     if (result == ReplacementPersistenceResult::Accepted && revision == m_automationRevision)
@@ -1919,11 +1882,12 @@ void ScreenshotPinnedWindow::acknowledgePersistedFile(
     }
 }
 
-bool ScreenshotPinnedWindow::persistPendingReplacementBeforeClose() {
+bool ScreenshotPinnedWindow::persistPendingReplacementBeforeClose(
+    const snow_shot::storage::PinnedWindowRecord& snapshot) {
     if (!m_persistenceEnabled || !hasPendingPersistenceSource())
         return true;
     if (!m_storageWritesSuspended) {
-        const auto result = writePersistenceRecord(persistenceRecord());
+        const auto result = writePersistenceRecord(snapshot);
         if (result == ReplacementPersistenceResult::PendingCreation ||
             (result == ReplacementPersistenceResult::Accepted && !hasPendingPersistenceSource()))
             return true;
@@ -1960,14 +1924,8 @@ void ScreenshotPinnedWindow::showPersistenceFailure(QWidget* owner) {
     }
 }
 
-void ScreenshotPinnedWindow::removePersistence() {
-    if (m_persistenceRemover != nullptr && !m_persistenceId.isEmpty()) {
-        m_persistenceRemover(m_persistenceId);
-    }
-    m_persistenceEnabled = false;
-}
-
-snow_shot::storage::PinnedWindowRecord ScreenshotPinnedWindow::persistenceRecord() const {
+std::optional<snow_shot::storage::PinnedWindowRecord>
+ScreenshotPinnedWindow::capturePersistenceRecord() const {
     snow_shot::storage::PinnedWindowRecord record;
     if (isLiveWindow())
         return record;
@@ -2052,7 +2010,15 @@ snow_shot::storage::PinnedWindowRecord ScreenshotPinnedWindow::persistenceRecord
     record.preThumbnailNativeGeometry =
         snow_shot::presentation::pinnedContentRect(m_preThumbnailNativeGeometry);
     record.borderAppearance = m_borderAppearance;
+    // Even a blank document serializes to a nonempty session. If history exceeds
+    // the engine limit, the committed drawing may still fit without undo/redo.
+    // Never let a failed capture masquerade as a request to clear the drawing.
     record.canvasSession = m_runtime.serializeDocumentSession();
+    if (record.canvasSession.isEmpty()) {
+        record.canvasSession = m_runtime.serializeDocumentSnapshot();
+        if (record.canvasSession.isEmpty())
+            return std::nullopt;
+    }
     record.textAnnotations = m_textAnnotations.serialize();
     record.recognitionResults =
         m_recognitionTargetReady && m_recognitionSession != nullptr
@@ -2074,7 +2040,11 @@ snow_shot::storage::PinnedWindowRecord ScreenshotPinnedWindow::persistenceRecord
 }
 
 snow_shot::storage::PinnedWindowRecord ScreenshotPinnedWindow::persistenceSnapshot() const {
-    return persistenceRecord();
+    if (const auto* frozen = std::get_if<FinalizedClose>(&m_lifecycle))
+        return frozen->snapshot;
+    if (isClosing())
+        return {};
+    return capturePersistenceRecord().value_or(snow_shot::storage::PinnedWindowRecord{});
 }
 
 void ScreenshotPinnedWindow::suspendStorageWrites() {
@@ -2242,7 +2212,7 @@ bool ScreenshotPinnedWindow::event(QEvent* event) {
     if (event && event->type() == QEvent::Leave && !m_windowDragActive && !m_systemSizingActive)
         clearWindowDragCursor();
     if (m_surface.platform() && m_surface.platform()->usesControlledInteraction() && m_presented &&
-        !m_closing) {
+        !isClosing()) {
         if (handlePinnedGesture(this, event))
             return true;
     }
@@ -2280,7 +2250,7 @@ bool ScreenshotPinnedWindow::event(QEvent* event) {
          event->type() == QEvent::WindowStateChange || scaleMayHaveChanged ||
          assignedScreenMayHaveChanged);
     const bool handled = QWidget::event(event);
-    if (event && event->type() == QEvent::UpdateRequest && !m_closing)
+    if (event && event->type() == QEvent::UpdateRequest && !isClosing())
         m_surface.platform()->updateTransparentPixelInput();
     if (event && (event->type() == QEvent::Show || event->type() == QEvent::Hide ||
                   event->type() == QEvent::WindowStateChange || assignedScreenMayHaveChanged))
@@ -2338,7 +2308,7 @@ bool ScreenshotPinnedWindow::nativeEvent(const QByteArray& eventType, void* mess
             native->message == WM_MOVING || native->message == WM_SIZING)
             snow_shot::runtime::RuntimeActivityTracker::shared().markActivity();
     }
-    if (!m_closing && pinned_platform::PinnedSurface::usesPhysicalDesktop() &&
+    if (!isClosing() && pinned_platform::PinnedSurface::usesPhysicalDesktop() &&
         PinnedWindowWindowsEvents::handle(*this, eventType, message, result))
         return true;
 #endif
@@ -2427,7 +2397,7 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
     SNOW_SHOT_PIN_PERF_MILESTONE("window.present_enter");
     const QRectF contentCanvasRect = config.canvasSourceRect.normalized();
     ScreenshotImageSource imageSource = config.imageSource;
-    if (m_presented || isVisible() || config.screen == nullptr ||
+    if (m_presented || isClosing() || isVisible() || config.screen == nullptr ||
         !config.nativeGeometry.isValid() || config.nativeGeometry.isEmpty() ||
         !contentCanvasRect.isValid() || contentCanvasRect.isEmpty() ||
         (!imageSource.isValid() && !config.imageLoader && !config.liveSource) ||
@@ -2443,10 +2413,6 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
     updateImageUpscalingMode();
     m_persistenceEnabled = !isLiveWindow();
     m_selectionPersistenceDirty = false;
-    m_persistenceRemovalRequested = false;
-    m_closeIntent = snow_shot::storage::PinnedWindowCloseIntent::Preserve;
-    m_closeSnapshot.reset();
-    m_closeStatePersisted = false;
     m_deferredInactiveGroupClose = false;
     m_inactiveGroupClosing = false;
     applyRuntimeBorderColor();
@@ -2570,8 +2536,8 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
     m_persistenceWriter = config.persistenceWriter;
     m_replacementPersistenceWriter = config.replacementPersistenceWriter;
     m_savedPersistenceSourceRevision = m_persistenceSourceRevision;
-    m_persistenceRemover = config.persistenceRemover;
-    m_persistenceCloser = config.persistenceCloser;
+    m_closePersistence = config.closePersistence;
+    m_cancelPendingRestore = config.cancelPendingRestore;
     m_persistenceHider = config.persistenceHider;
     m_showAllWindowsRequested = config.showAllWindowsRequested;
     m_hideOtherWindowsRequested = config.hideOtherWindowsRequested;
@@ -2830,7 +2796,7 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
         // handshake, which can wait on the foreground process's input queue.
         const QPointer<ScreenshotPinnedWindow> window(this);
         requestFirstContentFramePaint();
-        if (!window || m_closing)
+        if (!window || isClosing())
             return true;
     }
 
@@ -2839,7 +2805,7 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
         m_completePresentationAfterFirstFrame = true;
         const QPointer<ScreenshotPinnedWindow> window(this);
         const bool initialized = initializeLivePresentation();
-        if (!window || m_closing)
+        if (!window || isClosing())
             return true;
         if (!initialized) {
             finishPresentation(false);
@@ -2866,9 +2832,9 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
     if (deferContent) {
         m_completePresentationAfterFirstFrame = true;
         requestMaterializedImage([this](bool succeeded) {
-            if (!succeeded || m_closing) {
+            if (!succeeded || isClosing()) {
                 finishPresentation(false);
-                if (!m_closing)
+                if (!isClosing())
                     close();
                 return;
             }
@@ -3002,7 +2968,7 @@ QRect ScreenshotPinnedWindow::authoritativeNativeGeometry() const {
 
 bool ScreenshotPinnedWindow::eventFilter(QObject* watched, QEvent* event) {
 #if defined(Q_OS_WIN) || defined(_WIN32)
-    if (m_presented && !m_closing && watched == windowHandle() && event != nullptr &&
+    if (m_presented && !isClosing() && watched == windowHandle() && event != nullptr &&
         event->type() == QEvent::Expose && pinned_platform::PinnedSurface::usesPhysicalDesktop() &&
         !m_surface.platform()->usesControlledInteraction() &&
         (!m_auxiliaryWindowInteractionActive || controlsInteractiveGeometry()) &&
@@ -3017,7 +2983,7 @@ bool ScreenshotPinnedWindow::eventFilter(QObject* watched, QEvent* event) {
             static_cast<void>(reconcilePassiveNativeGeometry());
         }
         if (alive) {
-            if (!m_closing && !m_auxiliaryWindowInteractionActive &&
+            if (!isClosing() && !m_auxiliaryWindowInteractionActive &&
                 m_recognitionContent != nullptr) {
                 m_recognitionContent->refreshOriginalImagePreview();
             }
@@ -3030,7 +2996,7 @@ bool ScreenshotPinnedWindow::eventFilter(QObject* watched, QEvent* event) {
     // translate native input before handling the resulting QWidget events: eating
     // its release would leave Qt's implicit press target on the pinned canvas,
     // redirecting later hover events even after our explicit mouse grab ends.
-    if (watched == nullptr || !watched->isWidgetType() || event == nullptr || m_closing) {
+    if (watched == nullptr || !watched->isWidgetType() || event == nullptr || isClosing()) {
         return QWidget::eventFilter(watched, event);
     }
     if (m_editController != nullptr && watched == m_editController->toolbarWindow()) {
@@ -3170,51 +3136,35 @@ void ScreenshotPinnedWindow::contextMenuEvent(QContextMenuEvent* event) {
 }
 
 void ScreenshotPinnedWindow::closeEvent(QCloseEvent* event) {
-    endWindowShake(true);
-    if (event->spontaneous() && !m_closing && !m_inactiveGroupClosing) {
-        event->ignore();
-        requestUserClose();
+    if (std::holds_alternative<Released>(m_lifecycle)) {
+        event->accept();
         return;
     }
-    if (m_selectionController)
-        m_selectionController->unregisterWindow(this);
-    stopAttentionShake();
-    m_sourcePinAvailable = false;
-    if (event->spontaneous() && !m_inactiveGroupClosing &&
-        m_closeIntent == snow_shot::storage::PinnedWindowCloseIntent::Preserve) {
-        m_closeIntent = snow_shot::storage::PinnedWindowCloseIntent::Close;
-        if (m_groupManager)
-            m_groupManager->markWindowClosing(this);
-    }
-    // Freeze the final document before recognition and render state are torn down.
-    // User-close entry points have already captured this snapshot before hiding.
-    const auto snapshot = m_closeSnapshot ? *m_closeSnapshot : persistenceRecord();
-    hideForClosing();
-    m_pinnedRenderCache.reset();
-    stopLiveSource();
-    if (!isLiveWindow() && !m_closeStatePersisted &&
-        m_closeIntent == snow_shot::storage::PinnedWindowCloseIntent::Close &&
-        m_persistenceCloser) {
-        m_closeStatePersisted = true;
-        m_persistenceCloser(snapshot);
+    if (!isClosing()) {
+        if (event->spontaneous() && !m_inactiveGroupClosing) {
+            endWindowShake(true);
+            event->ignore();
+            requestUserClose();
+            return;
+        }
+        const QPointer<ScreenshotPinnedWindow> guard(this);
+        preserveForClose();
+        if (!guard)
+            return;
     }
     setFileDragActive(false);
-    if (!isLiveWindow())
-        emit closingForPersistence(snapshot, m_closeIntent);
-    if (m_persistenceRemovalRequested) {
-        removePersistence();
-    }
-    if (!m_persistenceRemovalRequested && m_presented && m_persistenceTimer != nullptr &&
-        !m_closeStatePersisted) {
-        m_persistenceTimer->stop();
-        if (!m_storageWritesSuspended && m_persistenceEnabled &&
-            (m_persistenceWriter || m_replacementPersistenceWriter) && !m_persistenceId.isEmpty() &&
-            (!m_originalImage.isNull() || !m_originalClipboardContent.isEmpty())) {
-            m_closeStatePersisted = true;
-            if (writePersistenceRecord(snapshot) == ReplacementPersistenceResult::Failed)
-                showPersistenceFailure();
-        }
-    }
+    releaseWindowResources();
+    m_runtime.destroyAsync();
+    QWidget::closeEvent(event);
+}
+
+void ScreenshotPinnedWindow::releaseWindowResources() {
+    if (std::holds_alternative<Released>(m_lifecycle))
+        return;
+    m_lifecycle.emplace<Released>();
+    stopLiveSource();
+    m_pinnedRenderCache.reset();
+    m_animationPlayback.reset();
     shutdownClickThrough();
     m_nonClientPointerInside = false;
     m_deferredInactiveGroupClose = false;
@@ -3225,7 +3175,8 @@ void ScreenshotPinnedWindow::closeEvent(QCloseEvent* event) {
     m_completePresentationAfterFirstFrame = false;
     setAttribute(Qt::WA_TransparentForMouseEvents, false);
     invalidatePendingCopy();
-    finishPresentation(false);
+    if (!m_destroying)
+        finishPresentation(false);
     cancelContentReplacement();
     m_materializationJob.cancel();
     m_materializationJob = {};
@@ -3267,14 +3218,11 @@ void ScreenshotPinnedWindow::closeEvent(QCloseEvent* event) {
     delete m_editController;
     m_editController = nullptr;
     destroyCanvas();
-    m_runtime.destroyAsync();
-    m_closeSnapshot.reset();
-    QWidget::closeEvent(event);
 }
 
 void ScreenshotPinnedWindow::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
-    if (m_closing) {
+    if (isClosing()) {
         return;
     }
     if (!isLiveWindow())
@@ -3305,7 +3253,7 @@ void ScreenshotPinnedWindow::hideEvent(QHideEvent* event) {
 }
 
 void ScreenshotPinnedWindow::moveEvent(QMoveEvent* event) {
-    if (m_closing) {
+    if (isClosing()) {
         QWidget::moveEvent(event);
         return;
     }
@@ -3331,7 +3279,7 @@ void ScreenshotPinnedWindow::moveEvent(QMoveEvent* event) {
 void ScreenshotPinnedWindow::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     notifyBatchClipboardTextChanged();
-    if (!m_closing) {
+    if (!isClosing()) {
         m_pointerPresence->setActive(true);
         refreshControlsPointerPresence();
     }
@@ -3411,7 +3359,7 @@ void ScreenshotPinnedWindow::updateSelectionIndicator() {
     m_selectionIndicator->setGeometry(insetX, insetY,
                                       std::min(24, bounds.x() + bounds.width() - insetX),
                                       std::min(24, bounds.y() + bounds.height() - insetY));
-    m_selectionIndicator->setVisible(m_windowSelected && !m_closing);
+    m_selectionIndicator->setVisible(m_windowSelected && !isClosing());
 }
 
 void ScreenshotPinnedWindow::createUi() {
@@ -3437,7 +3385,7 @@ void ScreenshotPinnedWindow::createUi() {
             handleFirstContentFramePainted();
         },
         [this]() {
-            if (!m_closing) {
+            if (!isClosing()) {
                 updateCanvasViewport();
             }
         },
@@ -3551,7 +3499,7 @@ void ScreenshotPinnedWindow::createUi() {
 }
 
 bool ScreenshotPinnedWindow::menuCommandAvailable(MenuCommand command) const {
-    if (m_closing || (isLiveWindow() && !liveFrameAvailable()))
+    if (isClosing() || (isLiveWindow() && !liveFrameAvailable()))
         return false;
     switch (command) {
     case MenuCommand::SplitImage:
@@ -3585,7 +3533,7 @@ bool ScreenshotPinnedWindow::executeMenuCommand(MenuCommand command) {
     case MenuCommand::ImageCompression:
         requestRenderedImageSnapshot(
             [receiver = QPointer(this), command](ScreenshotPinnedImageSnapshot snapshot) {
-                if (!receiver || receiver->m_closing)
+                if (!receiver || receiver->isClosing())
                     return;
                 if (command == MenuCommand::SplitImage)
                     emit receiver->splitRequested(snapshot);
@@ -3623,7 +3571,7 @@ bool ScreenshotPinnedWindow::executeMenuCommand(MenuCommand command) {
 }
 
 bool ScreenshotPinnedWindow::imageCommandAvailable(const QString& id) const {
-    return !m_closing && liveCommandAllowed(id) &&
+    return !isClosing() && liveCommandAllowed(id) &&
            (!id.endsWith(QStringLiteral("_scale")) || !m_ocrMode ||
             (m_recognitionSession && m_recognitionSession->originalImageTranslationActive()));
 }
@@ -3677,7 +3625,7 @@ void ScreenshotPinnedWindow::configureAnimationPlayback(int speedPercent, bool p
         return;
     ScreenshotAnimationPlayback::Hooks hooks;
     hooks.frameReady = [this](QImage original, QImage transformed, int, quint64 token) {
-        if (m_closing || !animatedImage() || !m_screenshotRenderer || original.isNull() ||
+        if (isClosing() || !animatedImage() || !m_screenshotRenderer || original.isNull() ||
             transformed.isNull())
             return;
         m_pendingAnimationOriginal = std::move(original);
@@ -3687,7 +3635,7 @@ void ScreenshotPinnedWindow::configureAnimationPlayback(int speedPercent, bool p
                                                       m_backgroundCanvasRect);
     };
     hooks.stateChanged = [this] {
-        if (!m_animationPlayback || m_closing)
+        if (!m_animationPlayback || isClosing())
             return;
         const bool playing = m_animationPlayback->requestedPlaying();
         const int speed = m_animationPlayback->speedPercent();
@@ -3704,16 +3652,16 @@ void ScreenshotPinnedWindow::configureAnimationPlayback(int speedPercent, bool p
         m_pendingAnimationToken = 0;
         m_pendingAnimationOriginal = {};
         m_pendingAnimationTransformed = {};
-        if (!m_closing && m_screenshotRenderer) {
+        if (!isClosing() && m_screenshotRenderer) {
             restorePaintedAnimationTransform();
-            if (m_closing)
+            if (isClosing())
                 return;
             m_screenshotRenderer->setPinnedAnimationFrame(m_transformedImage,
                                                           m_backgroundCanvasRect);
         }
     };
     hooks.error = [this](const QString&) {
-        if (!m_closing)
+        if (!isClosing())
             showPinnedRecognitionMessage(this, tr("The animation could not be played"), true);
     };
     m_animationPlayback = std::make_unique<ScreenshotAnimationPlayback>(std::move(hooks), this);
@@ -3740,13 +3688,13 @@ void ScreenshotPinnedWindow::updateAnimationSuspension() {
     const bool hiddenAtTop =
         m_hideToTop && m_hideToTop->state() == ScreenshotPinnedHideToTopController::State::Hidden;
     m_animationPlayback->setSuspended(
-        m_closing || m_cropJob.isValid() || !m_firstContentFramePublished || !isVisible() ||
+        isClosing() || m_cropJob.isValid() || !m_firstContentFramePublished || !isVisible() ||
         m_surface.platform()->isMinimized() || m_thumbnailMode || hiddenAtTop);
     m_animationPlayback->setRefreshRate(screen() ? screen()->refreshRate() : 60.0);
 }
 
 void ScreenshotPinnedWindow::acknowledgeAnimationPaint() {
-    if (!m_animationPlayback || !m_pendingAnimationToken || m_closing)
+    if (!m_animationPlayback || !m_pendingAnimationToken || isClosing())
         return;
     m_originalImage = std::move(m_pendingAnimationOriginal);
     m_transformedImage = std::move(m_pendingAnimationTransformed);
@@ -3757,7 +3705,7 @@ void ScreenshotPinnedWindow::acknowledgeAnimationPaint() {
 }
 
 void ScreenshotPinnedWindow::restorePaintedAnimationTransform() {
-    if (!m_animationTransformSnapshot || m_closing)
+    if (!m_animationTransformSnapshot || isClosing())
         return;
     const auto snapshot = *m_animationTransformSnapshot;
     // Reverting an unpainted transaction restores the accepted content. A lock
@@ -3780,8 +3728,7 @@ void ScreenshotPinnedWindow::restorePaintedAnimationTransform() {
             // The platform may have restored the preceding native target instead.
             // Keep its mapping and raster until close; never paint the old raster
             // into geometry whose rollback could not be verified.
-            hideForClosing();
-            QTimer::singleShot(0, this, &QWidget::close);
+            closeAfterGeometryFailure();
             return;
         }
     }
@@ -3797,7 +3744,7 @@ void ScreenshotPinnedWindow::restorePaintedAnimationTransform() {
 }
 
 void ScreenshotPinnedWindow::executeAnimationCommand(const QString& id) {
-    if (!m_animationPlayback || m_closing)
+    if (!m_animationPlayback || isClosing())
         return;
     if (id == QStringLiteral("toggle_playback")) {
         if (m_thumbnailMode) {
@@ -4412,7 +4359,7 @@ void ScreenshotPinnedWindow::updateShowMainInterfaceAction() {
 }
 
 void ScreenshotPinnedWindow::refreshContextMenu() {
-    if (m_contextMenu == nullptr || m_contextMenu->isRetiring())
+    if (isClosing() || m_contextMenu == nullptr || m_contextMenu->isRetiring())
         return;
     for (const auto& action : {m_applyCropAction, m_cancelCropAction}) {
         if (action) {
@@ -4451,7 +4398,7 @@ void ScreenshotPinnedWindow::refreshContextMenu() {
     }
     if (m_loadContentAction != nullptr) {
         m_loadContentAction->setEnabled(m_firstContentFramePublished && !m_originalImage.isNull() &&
-                                        !m_closing);
+                                        !isClosing());
     }
     if (m_imageEditingAction != nullptr) {
         const QString label = tr("Image editing");
@@ -4578,7 +4525,7 @@ void ScreenshotPinnedWindow::refreshContextMenuIfVisible() {
 
 void ScreenshotPinnedWindow::deleteIfInGroup(const QString& groupId) {
     if (m_groupId == groupId) {
-        requestDestroy();
+        retireRemovedWindow();
     }
 }
 
@@ -4722,7 +4669,7 @@ void ScreenshotPinnedWindow::showContextMenu(const QPoint& globalPosition) {
     if (m_selectionController && m_selectionController->showContextMenu(this, globalPosition))
         return;
     exitHideToTop();
-    if (m_closing)
+    if (isClosing())
         return;
     if (m_contextMenu && m_contextMenu->isPopupVisible())
         return;
@@ -4817,7 +4764,7 @@ void ScreenshotPinnedWindow::updateTransparentLayer() {
 }
 
 void ScreenshotPinnedWindow::updateImageUpscalingMode() {
-    if (!m_closing && m_screenshotRenderer)
+    if (!isClosing() && m_screenshotRenderer)
         m_screenshotRenderer->setPinnedImageUpscalingMode(
             isLiveWindow() ? Qt::SmoothTransformation
                            : snow_shot::storage::PinToScreenSettings().imageUpscalingMode());
@@ -4918,12 +4865,12 @@ void ScreenshotPinnedWindow::updateCanvasViewport() {
 }
 
 void ScreenshotPinnedWindow::refreshControlsPointerPresence() {
-    if (!m_closing)
+    if (!isClosing())
         setControlsPointerInside(underMouse());
 }
 
 void ScreenshotPinnedWindow::setControlsPointerInside(bool inside) {
-    if (m_closing || m_pointerPresence == nullptr)
+    if (isClosing() || m_pointerPresence == nullptr)
         return;
     if (inside)
         m_pointerPresence->enter();
@@ -4936,7 +4883,7 @@ void ScreenshotPinnedWindow::updateControlsVisibility() {
 }
 
 void ScreenshotPinnedWindow::updateControlsVisibility(const QSizeF& imageSize) {
-    if (m_closing)
+    if (isClosing())
         return;
     m_pointerPresence->setPresentation(
         {isVisible(), m_thumbnailMode, m_editController != nullptr && m_editController->editMode(),
@@ -4946,7 +4893,7 @@ void ScreenshotPinnedWindow::updateControlsVisibility(const QSizeF& imageSize) {
 
 void ScreenshotPinnedWindow::updateControlsGeometry() {
     updateSelectionIndicator();
-    if (m_closing) {
+    if (isClosing()) {
         return;
     }
     const QRectF viewport = contentViewRect();
@@ -5072,12 +5019,8 @@ void ScreenshotPinnedWindow::finishMaterializedImage(ScreenshotExportTaskResult 
     SNOW_SHOT_PIN_PERF_SCOPE("window.finish_materialized_image");
     m_materializationJob = {};
     m_materializationLoading = false;
-    if (m_closing) {
-        m_imageLoader = {};
-        emit renderedImageSnapshotInvalidated();
-        m_materializationCallbacks.clear();
-        return;
-    }
+    if (isClosing())
+        return; // releaseWindowResources owns cancellation and the invalidation signal.
     bool succeeded = result.succeeded() && !result.image.isNull();
     if (succeeded) {
         SNOW_SHOT_PIN_PERF_SCOPE("window.materialize_image");
@@ -5100,14 +5043,14 @@ void ScreenshotPinnedWindow::finishMaterializedImage(ScreenshotExportTaskResult 
         return;
     }
     finishMaterializationCallbacks(succeeded);
-    if (!succeeded && m_presented && !m_closing) {
+    if (!succeeded && m_presented && !isClosing()) {
         close();
     }
 }
 
 bool ScreenshotPinnedWindow::installMaterializedImage(QImage image) {
     SNOW_SHOT_PIN_PERF_SCOPE("window.install_image");
-    if (image.isNull() || image.size().isEmpty() || m_closing) {
+    if (image.isNull() || image.size().isEmpty() || isClosing()) {
         return false;
     }
 
@@ -5142,7 +5085,7 @@ bool ScreenshotPinnedWindow::installMaterializedImage(QImage image) {
 }
 
 void ScreenshotPinnedWindow::requestFirstContentFramePaint() {
-    if (m_closing || m_canvas == nullptr || m_firstContentFramePublished) {
+    if (isClosing() || m_canvas == nullptr || m_firstContentFramePublished) {
         return;
     }
     if (m_firstFramePaintPending) {
@@ -5191,7 +5134,7 @@ void ScreenshotPinnedWindow::requestFirstContentFramePaint() {
 }
 
 void ScreenshotPinnedWindow::handleFirstContentFramePainted() {
-    if (!m_firstFramePaintPending || m_closing || !m_presented) {
+    if (!m_firstFramePaintPending || isClosing() || !m_presented) {
         return;
     }
     m_firstFramePaintPending = false;
@@ -5208,7 +5151,7 @@ void ScreenshotPinnedWindow::handleFirstContentFramePainted() {
     if (!m_firstFramePaintSucceeded) {
         finishMaterializationCallbacks(false);
         finishPresentation(false);
-        if (!m_closing) {
+        if (!isClosing()) {
             close();
         }
         return;
@@ -5224,13 +5167,13 @@ void ScreenshotPinnedWindow::handleFirstContentFramePainted() {
         m_completePresentationAfterFirstFrame = false;
         finishPresentation(true, m_originalImage);
     }
-    if (m_deferredInactiveGroupClose && !m_closing) {
+    if (m_deferredInactiveGroupClose && !isClosing()) {
         // An inactive window is about to be destroyed as a shell. Its
         // materialized state must still reach the asynchronous store before
         // the close event tears the view down.
         persistNow();
         QTimer::singleShot(0, this, [this]() {
-            if (m_deferredInactiveGroupClose && !m_closing) {
+            if (m_deferredInactiveGroupClose && !isClosing()) {
                 m_deferredInactiveGroupClose = false;
                 close();
             }
@@ -5250,7 +5193,7 @@ void ScreenshotPinnedWindow::finishMaterializationCallbacks(bool succeeded) {
 
 void ScreenshotPinnedWindow::configureRecognitionTarget() {
     if (isLiveWindow() || animatedImage() || m_recognitionTargetReady ||
-        m_recognitionSession == nullptr || m_originalImage.isNull() || m_closing) {
+        m_recognitionSession == nullptr || m_originalImage.isNull() || isClosing()) {
         return;
     }
     SNOW_SHOT_PIN_PERF_SCOPE("window.install_recognition");
@@ -5268,7 +5211,7 @@ void ScreenshotPinnedWindow::configureRecognitionTarget() {
 }
 
 void ScreenshotPinnedWindow::scheduleDeferredPresentationSetup() {
-    if (isLiveWindow() || m_deferredPresentationSetupScheduled || m_closing) {
+    if (isLiveWindow() || m_deferredPresentationSetupScheduled || isClosing()) {
         return;
     }
     m_deferredPresentationSetupScheduled = true;
@@ -5278,7 +5221,7 @@ void ScreenshotPinnedWindow::scheduleDeferredPresentationSetup() {
 }
 
 void ScreenshotPinnedWindow::finishDeferredPresentationSetup(quint64 generation) {
-    if (m_closing || generation != m_presentationGeneration || !m_firstContentFramePublished) {
+    if (isClosing() || generation != m_presentationGeneration || !m_firstContentFramePublished) {
         return;
     }
     m_deferredPresentationSetupScheduled = false;
@@ -5317,7 +5260,7 @@ void ScreenshotPinnedWindow::scheduleAutomaticTextRecognition() {
     const auto eligible = [this, generation = m_presentationGeneration,
                            sourceRevision = m_persistenceSourceRevision] {
         return generation == m_presentationGeneration &&
-               sourceRevision == m_persistenceSourceRevision && !m_closing &&
+               sourceRevision == m_persistenceSourceRevision && !isClosing() &&
                m_automaticTextRecognition && !m_formattedTextAvailable && m_ocrSupported &&
                m_recognitionSession && m_recognition && !m_recognitionSession->hasTextResult() &&
                !m_recognitionSession->conversionModeActive();
@@ -5362,7 +5305,7 @@ void ScreenshotPinnedWindow::finishPresentation(bool succeeded, QImage image) {
         if (!window)
             return;
     }
-    if (!succeeded && isLiveWindow() && !m_closing)
+    if (!succeeded && isLiveWindow() && !isClosing())
         QTimer::singleShot(0, this, &ScreenshotPinnedWindow::closeLiveWindow);
     if (succeeded) {
         persistNow();
@@ -5372,23 +5315,27 @@ void ScreenshotPinnedWindow::finishPresentation(bool succeeded, QImage image) {
 void ScreenshotPinnedWindow::ensureEditController() {
     // Headless auto-filtering also uses this controller without entering annotation.
     if (isLiveWindow() || animatedImage() || m_editController != nullptr || m_canvas == nullptr ||
-        m_closing) {
+        isClosing()) {
         return;
     }
 
     m_editController =
         new ScreenshotPinnedEditController(*this, *m_canvas, *m_shortcutManager, this);
     connect(m_editController, &ScreenshotPinnedEditController::editModeChanged, this,
-            [this](bool enabled) {
+            [this](ScreenshotPinnedEditController::EditTransition transition) {
+                using Mode = ScreenshotPinnedEditController::EditTransition;
+                const bool enabled = transition == Mode::Enter;
                 if (enabled)
                     m_selectionPromptPending = false;
                 if (m_recognitionContent != nullptr)
                     m_recognitionContent->setTextEditorEditingEnabled(enabled);
+                synchronizeTextAnnotations();
+                if (transition == Mode::Close)
+                    return;
                 synchronizeRectangularTextSelection();
                 updateDrawingAction();
                 m_automationRevision = snow_shot::presentation::nextAutomationRevision();
                 synchronizeHiddenTextSelection();
-                synchronizeTextAnnotations();
                 synchronizeQuickTextAnnotationToolbar();
                 updateControlsGeometry();
                 updateOriginalImagePreviewVisibility();
@@ -5547,11 +5494,11 @@ bool ScreenshotPinnedWindow::restoreWindowInput() {
     if (m_clickThroughActive && !setClickThroughMode(false))
         return false;
     exitHideToTop();
-    return !m_closing;
+    return !isClosing();
 }
 
 bool ScreenshotPinnedWindow::canEnterEditMode() const {
-    return m_staticEditingEnabled && m_presented && !m_closing && !isLiveWindow() &&
+    return m_staticEditingEnabled && m_presented && !isClosing() && !isLiveWindow() &&
            !animatedImage() && m_canvas;
 }
 
@@ -5643,11 +5590,12 @@ ScreenshotPinnedWindow::EditResult ScreenshotPinnedWindow::setEditMode(bool enab
         }
         ensureEditController();
     }
-    if (m_closing || !m_editController)
+    if (isClosing() || !m_editController)
         return EditResult::Unavailable;
     const QPointer<ScreenshotPinnedWindow> lifetime(this);
-    m_editController->applyEditMode(enabled);
-    if (!lifetime || m_closing)
+    using Mode = ScreenshotPinnedEditController::EditTransition;
+    m_editController->applyEditMode(enabled ? Mode::Enter : Mode::Exit);
+    if (!lifetime || isClosing())
         return EditResult::Unavailable;
     if (enabled && m_ocrMode && editModeActive()) {
         m_editController->syncCanvasInteractionState();
@@ -5718,7 +5666,7 @@ void ScreenshotPinnedWindow::endAuxiliaryWindowInteraction() {
         return;
     }
     m_auxiliaryWindowInteractionActive = false;
-    if (!m_closing) {
+    if (!isClosing()) {
         updateCanvasViewport();
     }
     if (m_editController != nullptr) {
@@ -5732,7 +5680,7 @@ void ScreenshotPinnedWindow::endAuxiliaryWindowInteraction() {
 
 bool ScreenshotPinnedWindow::activateRecognitionMode(int mode,
                                                      std::optional<Transition> openToolbar) {
-    if (m_closing || isLiveWindow() || animatedImage() ||
+    if (isClosing() || isLiveWindow() || animatedImage() ||
         !snow_shot::app::editionRecognitionModeAvailable(mode))
         return false;
     cancelCropInteraction();
@@ -5758,7 +5706,7 @@ bool ScreenshotPinnedWindow::activateRecognitionMode(int mode,
         const QPointer<ScreenshotRecognitionSessionController> session(m_recognitionSession.get());
         requestMaterializedImage([this, mode, openToolbar, session,
                                   editRevision = m_editRequestRevision](bool succeeded) {
-            if (!session || session != m_recognitionSession.get() || m_closing ||
+            if (!session || session != m_recognitionSession.get() || isClosing() ||
                 (openToolbar && editRevision != m_editRequestRevision))
                 return;
             if (succeeded) {
@@ -5776,7 +5724,7 @@ bool ScreenshotPinnedWindow::activateRecognitionMode(int mode,
     }
     const QPointer<ScreenshotPinnedWindow> lifetime(this);
     m_recognitionSession->activate(static_cast<ScreenshotRecognitionSessionController::Mode>(mode));
-    if (!lifetime || m_closing)
+    if (!lifetime || isClosing())
         return false;
     refreshContextMenu();
     schedulePersistence();
@@ -5860,7 +5808,7 @@ void ScreenshotPinnedWindow::showRectangularSelectionPrompt() {
     using adqt::widgets::AdModal;
     using snow_shot::storage::ConfigurationStore;
     using snow_shot::storage::PinToScreenSettings;
-    if (!m_selectionPromptPending || m_closing || !m_presented || !isVisible() ||
+    if (!m_selectionPromptPending || isClosing() || !m_presented || !isVisible() ||
         m_surface.platform()->isMinimized() || editModeActive() || !m_ocrMode ||
         !m_recognitionSession || !m_recognitionContent)
         return;
@@ -5973,10 +5921,10 @@ void ScreenshotPinnedWindow::copyRecognizedText() {
     const QPointer<ScreenshotPinnedWindow> self(this);
     const auto sourceRevision = m_persistenceSourceRevision;
     const auto publication = beginCopyRequest();
-    if (!self || m_closing || !m_recognitionSession)
+    if (!self || isClosing() || !m_recognitionSession)
         return;
     configureRecognitionTarget();
-    if (self && !m_closing && m_recognitionSession &&
+    if (self && !isClosing() && m_recognitionSession &&
         sourceRevision == m_persistenceSourceRevision && m_copyPublicationId == publication)
         m_recognitionSession->copyFullTextToClipboard(result, publication);
 }
@@ -6465,6 +6413,8 @@ void ScreenshotPinnedWindow::configureRecognitionSession() {
     connect(m_recognitionSession.get(), &ScreenshotRecognitionSessionController::textResultChanged,
             this, [this](bool available) {
                 m_ocrReady = available;
+                if (isClosing())
+                    return;
                 notifyBatchClipboardTextChanged();
                 synchronizeHiddenTextSelection();
                 refreshContextMenu();
@@ -6508,6 +6458,8 @@ void ScreenshotPinnedWindow::configureRecognitionSession() {
 #endif
     connect(m_recognitionSession.get(), &ScreenshotRecognitionSessionController::textEditingChanged,
             this, [this](bool) {
+                if (isClosing())
+                    return;
                 notifyBatchClipboardTextChanged();
                 updateRecognitionToolbarState();
                 refreshContextMenu();
@@ -6515,6 +6467,8 @@ void ScreenshotPinnedWindow::configureRecognitionSession() {
             });
     connect(m_recognitionSession.get(),
             &ScreenshotRecognitionSessionController::recognitionResultsChanged, this, [this]() {
+                if (isClosing())
+                    return;
                 notifyBatchClipboardTextChanged();
                 synchronizeHiddenTextSelection();
                 refreshContextMenu();
@@ -6576,7 +6530,7 @@ ScreenshotRecognitionWindow* ScreenshotPinnedWindow::ensureRecognitionContent() 
                                              m_editController->editMode());
         content->setOriginalImagePreviewProvider(
             [this]() -> std::optional<ScreenshotOriginalImagePreviewState> {
-                if (m_closing || m_canvas == nullptr || m_screenshotRenderer == nullptr) {
+                if (isClosing() || m_canvas == nullptr || m_screenshotRenderer == nullptr) {
                     return std::nullopt;
                 }
                 const ScreenshotImageSource source = m_screenshotRenderer->imageSourceSnapshot();
@@ -6686,7 +6640,7 @@ void ScreenshotPinnedWindow::synchronizeHiddenTextSelection() {
         return;
     }
     const bool enabled =
-        !m_closing && m_recognitionTargetReady && !m_thumbnailMode &&
+        !isClosing() && m_recognitionTargetReady && !m_thumbnailMode &&
         m_recognitionSession != nullptr && !m_recognitionSession->active() &&
         (m_editController == nullptr || !m_editController->editMode()) &&
         snow_shot::storage::PinToScreenSettings().textSelectionOnRecognitionResults() ==
@@ -6833,7 +6787,7 @@ bool ScreenshotPinnedWindow::copyEditToolbarContent(bool closeAfter,
     const QPointer<ScreenshotPinnedWindow> self(this);
     const bool accepted = m_recognitionSession->prepareClipboardCopy(
         intent, m_displayOcrPresentation.get(), id, [self, id](auto mime, QString error) {
-            if (!self || self->m_closing || self->m_copyPublicationId != id ||
+            if (!self || self->isClosing() || self->m_copyPublicationId != id ||
                 !ScreenshotClipboardService::publicationCurrent(id))
                 return;
             if (!mime) {
@@ -6869,7 +6823,7 @@ void ScreenshotPinnedWindow::scheduleCloseAfterExport(
     const auto generation = m_presentationGeneration;
     const auto replacement = m_contentReplacementGeneration;
     QTimer::singleShot(0, this, [this, id, generation, replacement] {
-        if (m_closing || m_presentationGeneration != generation ||
+        if (isClosing() || m_presentationGeneration != generation ||
             m_contentReplacementGeneration != replacement)
             return;
         if (id &&
@@ -6882,11 +6836,11 @@ void ScreenshotPinnedWindow::scheduleCloseAfterExport(
 void ScreenshotPinnedWindow::publishCopyMime(std::unique_ptr<QMimeData> mime,
                                              ScreenshotClipboardService::PublicationId id,
                                              bool selectedText) {
-    if (m_closing || m_copyPublicationId != id || !mime)
+    if (isClosing() || m_copyPublicationId != id || !mime)
         return;
     const QPointer<ScreenshotPinnedWindow> guard(this);
     const auto published = [this, guard, id, selectedText](const auto& result) {
-        if (!guard || m_copyPublicationId != id || m_closing)
+        if (!guard || m_copyPublicationId != id || isClosing())
             return;
         if (!result.succeeded()) {
             if (result.failure != ScreenshotClipboardCommitFailure::Cancelled)
@@ -7072,7 +7026,7 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
             snapshot.error = translatePinnedText("The pinned image could not be prepared");
         return snapshot;
     };
-    if (m_closing || m_destroying)
+    if (isClosing() || m_destroying)
         return fail();
     options.ignoreScale |= mode == ViewportExportMode::SourceResolution;
     options.ignoreOpacity |= mode == ViewportExportMode::SourceResolution ||
@@ -7091,7 +7045,7 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
         (!m_runtime.prepareForImageExport() || !lifetime || !m_canvas ||
          !m_canvas->resetEditingStatePreservingTool()))
         return fail();
-    if (!lifetime || m_closing || m_presentationGeneration != generation ||
+    if (!lifetime || isClosing() || m_presentationGeneration != generation ||
         m_contentReplacementGeneration != replacement)
         return fail();
     const bool includeViewportRecognition =
@@ -7099,7 +7053,7 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
     if (includeViewportRecognition && m_recognitionSession && m_recognitionSession->active() &&
         m_recognitionSession->originalImageTranslationActive() &&
         !m_recognitionSession->showOriginalImage()) {
-        if (!m_recognitionSession->flushTranslationUpdates() || !lifetime || m_closing ||
+        if (!m_recognitionSession->flushTranslationUpdates() || !lifetime || isClosing() ||
             m_presentationGeneration != generation || m_contentReplacementGeneration != replacement)
             return fail();
     }
@@ -7277,7 +7231,7 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
                             request.textAnnotations);
                     },
                     &snapshot.error);
-                if (!lifetime || m_closing || m_presentationGeneration != generation ||
+                if (!lifetime || isClosing() || m_presentationGeneration != generation ||
                     m_contentReplacementGeneration != replacement)
                     return fail();
                 if (image.isNull())
@@ -7294,7 +7248,7 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
 }
 
 void ScreenshotPinnedWindow::beginExportDrag(ExportOptions options) {
-    if (!m_exportDragOrigin || m_closing)
+    if (!m_exportDragOrigin || isClosing())
         return;
     if (!isLiveWindow() && m_originalImage.isNull()) {
         m_exportDragPreparing = true;
@@ -7336,7 +7290,7 @@ void ScreenshotPinnedWindow::beginExportDrag(ExportOptions options) {
         std::move(artifact),
         [this](QString error) {
             cancelExportDrag();
-            if (!error.isEmpty() && !m_closing)
+            if (!error.isEmpty() && !isClosing())
                 showPinnedRecognitionMessage(
                     this,
                     QCoreApplication::translate("ScreenshotController",
@@ -7345,7 +7299,7 @@ void ScreenshotPinnedWindow::beginExportDrag(ExportOptions options) {
                     true);
         },
         [this] {
-            return m_exportDragOrigin && !m_closing &&
+            return m_exportDragOrigin && !isClosing() &&
                    (!m_exportDragSpontaneous ||
                     QApplication::mouseButtons().testFlag(m_exportButton));
         });
@@ -7356,7 +7310,7 @@ void ScreenshotPinnedWindow::copyCurrentViewport() {
 }
 
 void ScreenshotPinnedWindow::copyCurrentAndMaybeClose(bool closeAfter) {
-    if (m_closing || !liveCommandAllowed(QStringLiteral("copy_to_clipboard")))
+    if (isClosing() || !liveCommandAllowed(QStringLiteral("copy_to_clipboard")))
         return;
     if (copyHiddenTextSelection(closeAfter)) {
         return;
@@ -7370,27 +7324,27 @@ void ScreenshotPinnedWindow::copyCurrentAndMaybeClose(bool closeAfter) {
 
 void ScreenshotPinnedWindow::copyCurrentViewportWithOptions(CopyOutputOptions output,
                                                             bool closeAfter) {
-    if (m_closing)
+    if (isClosing())
         return;
     const auto publicationId = beginCopyRequest(closeAfter);
     const QPointer<ScreenshotPinnedWindow> receiver(this);
-    requestRenderedImageSnapshot(
-        [receiver, output, publicationId](ScreenshotPinnedImageSnapshot snapshot) {
-            if (!receiver || receiver->m_closing || receiver->m_copyPublicationId != publicationId)
-                return;
-            if (!snapshot.source.isValid() || !snapshot.error.isEmpty()) {
-                showPinnedRecognitionMessage(
-                    receiver, translatePinnedText("The pinned image could not be prepared"), true);
-                return;
-            }
-            receiver->copyRenderedImage(
-                std::make_shared<ScreenshotExportArtifact>(std::move(snapshot.source)), output,
-                publicationId);
-        });
+    requestRenderedImageSnapshot([receiver, output,
+                                  publicationId](ScreenshotPinnedImageSnapshot snapshot) {
+        if (!receiver || receiver->isClosing() || receiver->m_copyPublicationId != publicationId)
+            return;
+        if (!snapshot.source.isValid() || !snapshot.error.isEmpty()) {
+            showPinnedRecognitionMessage(
+                receiver, translatePinnedText("The pinned image could not be prepared"), true);
+            return;
+        }
+        receiver->copyRenderedImage(
+            std::make_shared<ScreenshotExportArtifact>(std::move(snapshot.source)), output,
+            publicationId);
+    });
 }
 
 void ScreenshotPinnedWindow::copyRenderedImage(std::shared_ptr<ScreenshotExportArtifact> artifact) {
-    if (m_closing || !artifact)
+    if (isClosing() || !artifact)
         return;
     const auto output = tasksFor(ExportTrigger::PinnedCopy);
     const auto publicationId = beginCopyRequest();
@@ -7400,10 +7354,10 @@ void ScreenshotPinnedWindow::copyRenderedImage(std::shared_ptr<ScreenshotExportA
 void ScreenshotPinnedWindow::copyRenderedImage(
     std::shared_ptr<ScreenshotExportArtifact> artifact, const CopyOutputOptions& output,
     ScreenshotClipboardService::PublicationId publicationId) {
-    if (m_closing || !artifact || m_copyPublicationId != publicationId)
+    if (isClosing() || !artifact || m_copyPublicationId != publicationId)
         return;
     m_exportArtifact = artifact;
-    const auto current = [this, artifact] { return !m_closing && m_exportArtifact == artifact; };
+    const auto current = [this, artifact] { return !isClosing() && m_exportArtifact == artifact; };
     const auto finish = [this, current] {
         if (current())
             m_exportArtifact.reset();
@@ -7466,7 +7420,7 @@ bool ScreenshotPinnedWindow::activateTextTranslation(Transition transition) {
     updateTextType(snow_shot::storage::PinnedTextType::TranslationResults);
     m_preferCachedTranslation = false;
     m_automationRecognition = false;
-    if (m_closing || m_recognitionSession == nullptr ||
+    if (isClosing() || m_recognitionSession == nullptr ||
         (!m_ocrSupported && !m_formattedTextAvailable)) {
         m_translateAfterRecognition = false;
         return false;
@@ -7490,7 +7444,7 @@ bool ScreenshotPinnedWindow::activateTextTranslation(Transition transition) {
 }
 
 void ScreenshotPinnedWindow::copyOriginalContent() {
-    if (isLiveWindow() || m_closing)
+    if (isLiveWindow() || isClosing())
         return;
     const auto publicationId = beginCopyRequest();
     if (!m_originalClipboardContent.isEmpty()) {
@@ -7512,7 +7466,7 @@ void ScreenshotPinnedWindow::copyOriginalContent() {
 
 void ScreenshotPinnedWindow::copyOriginalImage(
     ScreenshotClipboardService::PublicationId publicationId) {
-    if (m_closing || m_copyPublicationId != publicationId)
+    if (isClosing() || m_copyPublicationId != publicationId)
         return;
     if (m_originalImage.isNull()) {
         const QPointer<ScreenshotPinnedWindow> receiver(this);
@@ -7520,7 +7474,7 @@ void ScreenshotPinnedWindow::copyOriginalImage(
         const auto replacement = m_contentReplacementGeneration;
         requestMaterializedImage([receiver, generation, replacement,
                                   publicationId](bool succeeded) {
-            if (!receiver || receiver->m_closing ||
+            if (!receiver || receiver->isClosing() ||
                 receiver->m_presentationGeneration != generation ||
                 receiver->m_contentReplacementGeneration != replacement ||
                 receiver->m_copyPublicationId != publicationId)
@@ -7539,7 +7493,7 @@ void ScreenshotPinnedWindow::copyOriginalImage(
     m_exportArtifact = artifact;
     if (!artifact->requestClipboard(
             this, [this, artifact, publicationId](ScreenshotExportClipboardResult result) mutable {
-                if (m_exportArtifact == artifact && !m_closing) {
+                if (m_exportArtifact == artifact && !isClosing()) {
                     commitClipboardPayload(std::move(result.payload), publicationId);
                     m_exportArtifact.reset();
                 }
@@ -7595,7 +7549,7 @@ void ScreenshotPinnedWindow::requestViewportSnapshot(
         snapshot.error = translatePinnedText("The pinned image could not be prepared");
         finish(std::move(snapshot));
     };
-    if (m_closing || m_destroying) {
+    if (isClosing() || m_destroying) {
         fail();
         return;
     }
@@ -7618,7 +7572,7 @@ void ScreenshotPinnedWindow::requestViewportSnapshot(
                          fail](bool success) {
         if (!pending->ready)
             return;
-        if (!success || !receiver || receiver->m_closing || receiver->m_destroying ||
+        if (!success || !receiver || receiver->isClosing() || receiver->m_destroying ||
             receiver->m_presentationGeneration != generation ||
             receiver->m_contentReplacementGeneration != replacement) {
             fail();
@@ -7683,7 +7637,7 @@ bool ScreenshotPinnedWindow::openImageOutputInEditor() {
         return false;
     requestImageOutputArtifact([receiver = QPointer(this), presentation = m_presentationGeneration,
                                 replacement = m_contentReplacementGeneration](auto artifact) {
-        if (!receiver || receiver->m_closing ||
+        if (!receiver || receiver->isClosing() ||
             receiver->m_presentationGeneration != presentation ||
             receiver->m_contentReplacementGeneration != replacement)
             return;
@@ -7701,7 +7655,7 @@ bool ScreenshotPinnedWindow::openImageOutputInEditor() {
 void ScreenshotPinnedWindow::quickSave() {
     if (isLiveWindow())
         return;
-    if (m_closing || m_printPending || m_quickSavePending || m_recognitionSavePending ||
+    if (isClosing() || m_printPending || m_quickSavePending || m_recognitionSavePending ||
         property("saveDialogOpen").toBool())
         return;
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION || SNOW_SHOT_ENABLE_LATEX_RECOGNITION ||                     \
@@ -7738,7 +7692,7 @@ void ScreenshotPinnedWindow::quickSave() {
 
 void ScreenshotPinnedWindow::quickSavePreparedImage(
     std::shared_ptr<ScreenshotExportArtifact> artifact, const ScreenshotExportTasks& tasks) {
-    if (m_closing || m_printPending || m_recognitionSavePending ||
+    if (isClosing() || m_printPending || m_recognitionSavePending ||
         property("saveDialogOpen").toBool()) {
         m_quickSavePending = false;
         return;
@@ -7751,7 +7705,7 @@ void ScreenshotPinnedWindow::quickSavePreparedImage(
     }
     m_quickSaveArtifact = artifact;
     const auto complete = [this, artifact, tasks](ScreenshotExportTaskResult result) {
-        if (m_closing || m_quickSaveArtifact != artifact)
+        if (isClosing() || m_quickSaveArtifact != artifact)
             return;
         m_quickSaveArtifact.reset();
         m_quickSavePending = false;
@@ -7786,7 +7740,7 @@ void ScreenshotPinnedWindow::saveRecognitionSnapshot(ScreenshotRecognitionFileSn
     const auto generation = ++m_recognitionSaveGeneration;
     m_recognitionSavePending = true;
     auto complete = [this, generation, automatic](ScreenshotExportTaskResult result) {
-        if (m_closing || generation != m_recognitionSaveGeneration)
+        if (isClosing() || generation != m_recognitionSaveGeneration)
             return;
         m_recognitionSaveJob = {};
         m_recognitionSavePending = false;
@@ -7862,7 +7816,7 @@ bool ScreenshotPinnedWindow::blocksMemoryTrimming() const {
     if (m_animationPlayback &&
         (m_animationPlayback->effectivePlaying() || m_animationPlayback->busy()))
         return true;
-    if (m_closing || !m_firstContentFramePublished || m_materializationLoading ||
+    if (isClosing() || !m_firstContentFramePublished || m_materializationLoading ||
         m_deferredPresentationSetupScheduled || m_firstFramePaintPending ||
         (m_editController && m_editController->editMode()) || m_hiddenTextSelection ||
         m_systemSizingActive || m_windowDragActive || m_auxiliaryWindowInteractionActive ||
@@ -7886,7 +7840,7 @@ bool ScreenshotPinnedWindow::acceptsDrop(const QDropEvent& event) const {
     if (isLiveWindow())
         return false;
     return !(m_dragExport && m_dragExport->dragging()) && m_firstContentFramePublished &&
-           !m_originalImage.isNull() && isVisible() && !m_closing && !m_clickThroughActive &&
+           !m_originalImage.isNull() && isVisible() && !isClosing() && !m_clickThroughActive &&
            event.possibleActions().testFlag(Qt::CopyAction) &&
            acceptsScreenshotDrop(event.mimeData());
 }
@@ -7948,7 +7902,7 @@ void ScreenshotPinnedWindow::dropEvent(QDropEvent* event) {
 void ScreenshotPinnedWindow::loadImageFile() {
     if (isLiveWindow())
         return;
-    if (!m_firstContentFramePublished || m_closing) {
+    if (!m_firstContentFramePublished || isClosing()) {
         return;
     }
     QStringList patterns = ScreenshotClipboardContentReader::supportedFileExtensions();
@@ -7970,7 +7924,7 @@ void ScreenshotPinnedWindow::loadImageFile() {
 void ScreenshotPinnedWindow::loadClipboardContent() {
     if (isLiveWindow())
         return;
-    if (!m_firstContentFramePublished || m_closing) {
+    if (!m_firstContentFramePublished || isClosing()) {
         return;
     }
     const QStringList paths =
@@ -7985,7 +7939,7 @@ void ScreenshotPinnedWindow::loadClipboardContent() {
 void ScreenshotPinnedWindow::requestContentReplacement(
     QStringList paths, std::optional<ScreenshotClipboardContentSnapshot> snapshot,
     bool clipboardFormula) {
-    if (!m_firstContentFramePublished || m_originalImage.isNull() || m_closing) {
+    if (!m_firstContentFramePublished || m_originalImage.isNull() || isClosing()) {
         return;
     }
     cancelContentReplacement();
@@ -8051,7 +8005,7 @@ void ScreenshotPinnedWindow::requestContentReplacement(
             return ScreenshotExportTaskResult{};
         },
         [this, generation, content, clipboardFormula](const ScreenshotExportTaskResult& result) {
-            if (m_closing || generation != m_contentReplacementGeneration) {
+            if (isClosing() || generation != m_contentReplacementGeneration) {
                 return;
             }
             m_contentReplacementJob = {};
@@ -8064,7 +8018,7 @@ void ScreenshotPinnedWindow::requestContentReplacement(
                 m_clipboardFormulaRenderer.convert(
                     std::move(**content), devicePixelRatioF(),
                     [this, generation](std::optional<ScreenshotClipboardContent> decoded) {
-                        if (m_closing || generation != m_contentReplacementGeneration)
+                        if (isClosing() || generation != m_contentReplacementGeneration)
                             return;
                         if (decoded)
                             finishContentReplacement(std::move(*decoded), generation);
@@ -8088,7 +8042,7 @@ void ScreenshotPinnedWindow::requestContentReplacement(
 
 void ScreenshotPinnedWindow::finishContentReplacement(ScreenshotClipboardContent content,
                                                       quint64 generation) {
-    if (m_closing || generation != m_contentReplacementGeneration)
+    if (isClosing() || generation != m_contentReplacementGeneration)
         return;
     if (animationTransformPending()) {
         m_queuedAnimationReplacement = std::move(content);
@@ -8110,7 +8064,7 @@ void ScreenshotPinnedWindow::finishContentReplacement(ScreenshotClipboardContent
                 return ScreenshotExportTaskResult{};
             },
             [this, prepared, generation](const ScreenshotExportTaskResult& result) {
-                if (m_closing || generation != m_contentReplacementGeneration)
+                if (isClosing() || generation != m_contentReplacementGeneration)
                     return;
                 m_contentReplacementJob = {};
                 if (!result.succeeded() || !prepared->isValid()) {
@@ -8150,7 +8104,7 @@ bool ScreenshotPinnedWindow::replaceContent(ScreenshotClipboardContent content,
         return false;
     if (rejectedByLock)
         *rejectedByLock = false;
-    if (!content.isValid() || m_originalImage.isNull() || m_closing || m_cropJob.isValid() ||
+    if (!content.isValid() || m_originalImage.isNull() || isClosing() || m_cropJob.isValid() ||
         animationTransformPending() || !m_firstContentFramePublished) {
         return false;
     }
@@ -8342,7 +8296,7 @@ void ScreenshotPinnedWindow::printContent() {
     if (isLiveWindow())
         return;
     auto& service = m_printService ? *m_printService : ScreenshotPrintService::shared();
-    if (m_closing || m_printPending || property("saveDialogOpen").toBool() || service.busy() ||
+    if (isClosing() || m_printPending || property("saveDialogOpen").toBool() || service.busy() ||
         adqt::widgets::detail::blockingModalWindow(windowHandle()))
         return;
     m_printPending = true;
@@ -8383,7 +8337,7 @@ void ScreenshotPinnedWindow::printContent() {
         receiver->setProperty("saveDialogOpen", false);
         shortcuts->resumeInput(suspension);
         receiver->updateOriginalImagePreviewVisibility();
-        if (receiver->m_closing || receiver->m_presentationGeneration != generation ||
+        if (receiver->isClosing() || receiver->m_presentationGeneration != generation ||
             receiver->m_contentReplacementGeneration != replacement)
             return;
         if (result.status == ScreenshotPrintService::Status::Submitted) {
@@ -8411,7 +8365,7 @@ void ScreenshotPinnedWindow::printContent() {
                         finished](ScreenshotExportImageResult result) {
         if (*completed || !receiver)
             return;
-        if (receiver->m_destroying || receiver->m_closing ||
+        if (receiver->m_destroying || receiver->isClosing() ||
             receiver->m_presentationGeneration != generation ||
             receiver->m_contentReplacementGeneration != replacement) {
             finished({ScreenshotPrintService::Status::Cancelled, {}});
@@ -8456,7 +8410,7 @@ void ScreenshotPinnedWindow::requestNativeExportImage(
             [receiver, generation, replacement, ready, artifact = std::move(artifact)] {
                 if (!receiver)
                     return;
-                if (receiver->m_closing || receiver->m_presentationGeneration != generation ||
+                if (receiver->isClosing() || receiver->m_presentationGeneration != generation ||
                     receiver->m_contentReplacementGeneration != replacement) {
                     ready({});
                     return;
@@ -8489,7 +8443,7 @@ void ScreenshotPinnedWindow::airDropContent() {
         return;
     using Service = ScreenshotAirDropService;
     auto& service = m_airDropService ? *m_airDropService : Service::shared();
-    if (m_closing || m_airDropPending || m_quickSavePending ||
+    if (isClosing() || m_airDropPending || m_quickSavePending ||
         property("saveDialogOpen").toBool() || service.busy() ||
         adqt::widgets::detail::blockingModalWindow(windowHandle()))
         return;
@@ -8523,7 +8477,7 @@ void ScreenshotPinnedWindow::airDropContent() {
         receiver->setProperty("saveDialogOpen", false);
         shortcuts->resumeInput(suspension);
         receiver->updateOriginalImagePreviewVisibility();
-        if (receiver->m_closing || receiver->m_presentationGeneration != generation ||
+        if (receiver->isClosing() || receiver->m_presentationGeneration != generation ||
             receiver->m_contentReplacementGeneration != replacement)
             return;
         if (result.status == Service::Status::Shared) {
@@ -8554,7 +8508,7 @@ void ScreenshotPinnedWindow::airDropContent() {
                               completed](ScreenshotExportImageResult result) {
         if (*completed || !receiver)
             return;
-        if (receiver->m_destroying || receiver->m_closing ||
+        if (receiver->m_destroying || receiver->isClosing() ||
             receiver->m_presentationGeneration != generation ||
             receiver->m_contentReplacementGeneration != replacement) {
             finished({Service::Status::Cancelled, {}});
@@ -8588,7 +8542,7 @@ void ScreenshotPinnedWindow::cancelCloudUpload() {
 void ScreenshotPinnedWindow::uploadToCloud() {
     if (isLiveWindow())
         return;
-    if (m_closing || m_cloudUploadPreparing || m_cloudUploadJob || m_printPending ||
+    if (isClosing() || m_cloudUploadPreparing || m_cloudUploadJob || m_printPending ||
         property("saveDialogOpen").toBool())
         return;
     const auto config = ScreenshotCloudUploadService::configuration();
@@ -8603,7 +8557,7 @@ void ScreenshotPinnedWindow::uploadToCloud() {
     requestImageOutputArtifact([this, lifetime = QPointer(this), replacement, generation,
                                 config = *config, options,
                                 tasks = tasksFor(ExportTrigger::PinnedUpload)](auto artifact) {
-        if (!lifetime || m_closing || m_contentReplacementGeneration != replacement ||
+        if (!lifetime || isClosing() || m_contentReplacementGeneration != replacement ||
             m_presentationGeneration != generation)
             return;
         m_cloudUploadPreparing = false;
@@ -8617,14 +8571,14 @@ void ScreenshotPinnedWindow::uploadToCloud() {
         ScreenshotMessageService::loadingFor(this, QStringLiteral("cloud-upload"),
                                              tr("Preparing cloud upload..."));
         connect(m_cloudUploadJob, &ScreenshotCloudUploadJob::progress, this, [this](int percent) {
-            if (!m_closing)
+            if (!isClosing())
                 ScreenshotMessageService::loadingFor(this, QStringLiteral("cloud-upload"),
                                                      tr("Uploading to cloud... %1%").arg(percent));
         });
         connect(m_cloudUploadJob, &ScreenshotCloudUploadJob::finished, this,
                 [this, replacement, generation, tasks](const ScreenshotCloudUploadResult& result) {
                     m_cloudUploadJob.clear();
-                    if (m_closing || replacement != m_contentReplacementGeneration ||
+                    if (isClosing() || replacement != m_contentReplacementGeneration ||
                         generation != m_presentationGeneration)
                         return;
                     ScreenshotMessageService::destroyFor(this, QStringLiteral("cloud-upload"));
@@ -8634,7 +8588,7 @@ void ScreenshotPinnedWindow::uploadToCloud() {
                         const QPointer<ScreenshotPinnedWindow> lifetime(this);
                         static_cast<void>(ScreenshotClipboardService::reservePublication());
                         QApplication::clipboard()->setText(result.url.toString(QUrl::FullyEncoded));
-                        if (!lifetime || m_closing ||
+                        if (!lifetime || isClosing() ||
                             replacement != m_contentReplacementGeneration ||
                             generation != m_presentationGeneration)
                             return;
@@ -8654,7 +8608,7 @@ void ScreenshotPinnedWindow::uploadToCloud() {
 void ScreenshotPinnedWindow::saveAsFile() {
     if (!liveCommandAllowed(QStringLiteral("save_as_file")))
         return;
-    if (m_closing || m_printPending || m_recognitionSavePending ||
+    if (isClosing() || m_printPending || m_recognitionSavePending ||
         property("saveDialogOpen").toBool())
         return;
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION || SNOW_SHOT_ENABLE_LATEX_RECOGNITION ||                     \
@@ -8690,7 +8644,7 @@ void ScreenshotPinnedWindow::saveAsFile() {
         if (!lifetime)
             return;
         setProperty("saveDialogOpen", false);
-        if (m_closing || selectedPath.isEmpty())
+        if (isClosing() || selectedPath.isEmpty())
             return;
         if (fileSnapshot->document)
             selectedPath = ScreenshotRecognitionFileExport::pathForSelectedFilter(selectedPath,
@@ -8711,7 +8665,7 @@ void ScreenshotPinnedWindow::saveAsFile() {
 }
 
 void ScreenshotPinnedWindow::saveImageAsFile(std::shared_ptr<ScreenshotExportArtifact> artifact) {
-    if (m_closing || m_printPending || m_recognitionSavePending ||
+    if (isClosing() || m_printPending || m_recognitionSavePending ||
         property("saveDialogOpen").toBool())
         return;
     if (!artifact) {
@@ -8728,7 +8682,7 @@ void ScreenshotPinnedWindow::saveImageAsFile(std::shared_ptr<ScreenshotExportArt
                 this, this, artifact, {},
                 [this](bool) {
                     setProperty("saveDialogOpen", false);
-                    if (!m_closing) {
+                    if (!isClosing()) {
                         activateWindow();
                         setFocus();
                     }
@@ -8758,7 +8712,7 @@ void ScreenshotPinnedWindow::saveImageAsFile(std::shared_ptr<ScreenshotExportArt
     if (!dialogLifetime)
         return;
     setProperty("saveDialogOpen", false);
-    if (m_closing)
+    if (isClosing())
         return;
     if (selectedPath.isEmpty()) {
         return;
@@ -8777,7 +8731,7 @@ void ScreenshotPinnedWindow::saveImageAsFile(std::shared_ptr<ScreenshotExportArt
     if (!artifact->requestSaveToPath(
             this, outputPath, format, encoding,
             [this, artifact, tasks, format](ScreenshotExportTaskResult result) {
-                if (m_closing || m_exportArtifact != artifact)
+                if (isClosing() || m_exportArtifact != artifact)
                     return;
                 m_exportArtifact.reset();
                 if (result.succeeded()) {
@@ -8850,7 +8804,7 @@ bool ScreenshotPinnedWindow::applyImageOperation(const QTransform& operation,
                                                  int quarterTurnDelta) {
     if (m_originalImage.isNull() && !isLiveWindow()) {
         requestMaterializedImage([this, operation, quarterTurnDelta](bool succeeded) {
-            if (succeeded && !m_closing) {
+            if (succeeded && !isClosing()) {
                 applyImageOperation(operation, quarterTurnDelta);
             }
         });
@@ -8878,7 +8832,7 @@ bool ScreenshotPinnedWindow::resetImageTransform() {
     }
     if (m_originalImage.isNull() && !isLiveWindow()) {
         requestMaterializedImage([this](bool succeeded) {
-            if (succeeded && !m_closing) {
+            if (succeeded && !isClosing()) {
                 resetImageTransform();
             }
         });
@@ -8928,7 +8882,7 @@ bool ScreenshotPinnedWindow::applyImageTransform(const QTransform& transform, in
             transform,
             [this, source, quarterTurns](ScreenshotAnimationPlayback::PreparedTransform prepared,
                                          const QString& error) {
-                if (m_closing || source != m_animationSource || !m_animationPlayback)
+                if (isClosing() || source != m_animationSource || !m_animationPlayback)
                     return;
                 if (!error.isEmpty() || prepared.transformed.isNull()) {
                     m_requestedAnimationTransform.reset();
@@ -9013,8 +8967,7 @@ void ScreenshotPinnedWindow::commitPreparedAnimationTransform(const QTransform& 
         m_geometryAnimating = false;
         QScopedValueRollback<bool> expansionScale(m_preserveScaleForSettledGeometry, true);
         if (!applyWindowGeometry(m_preThumbnailNativeGeometry, GeometryMutation::Thumbnail)) {
-            hideForClosing();
-            QTimer::singleShot(0, this, &QWidget::close);
+            closeAfterGeometryFailure();
             return;
         }
         expansionScale.commit();
@@ -9052,7 +9005,7 @@ void ScreenshotPinnedWindow::commitPreparedAnimationTransform(const QTransform& 
             return;
         }
     }
-    if (m_closing || !m_animationPlayback || source != m_animationSource)
+    if (isClosing() || !m_animationPlayback || source != m_animationSource)
         return;
     const QRectF previousBackground = m_backgroundCanvasRect;
     const QTransform previousTransform = m_imageTransform;
@@ -9072,8 +9025,7 @@ void ScreenshotPinnedWindow::commitPreparedAnimationTransform(const QTransform& 
             m_preThumbnailPlacement = previousExpandedPlacement;
         } else if (!applyWindowGeometry(previousGeometry,
                                         GeometryMutation::ImageTransformRollback)) {
-            hideForClosing();
-            QTimer::singleShot(0, this, &QWidget::close);
+            closeAfterGeometryFailure();
             return;
         }
         if (!hadSnapshot)
@@ -9115,7 +9067,7 @@ void ScreenshotPinnedWindow::rebuildTransformedImage(QRectF displayedCanvas) {
     }
     if (m_originalImage.isNull()) {
         requestMaterializedImage([this, displayedCanvas](bool succeeded) {
-            if (succeeded && !m_closing) {
+            if (succeeded && !isClosing()) {
                 rebuildTransformedImage(displayedCanvas);
             }
         });
@@ -9224,7 +9176,8 @@ bool ScreenshotPinnedWindow::handleOpacityWheel(QObject* watched, QWheelEvent* e
     const auto action = event ? wheelAction(*event) : std::nullopt;
     if ((action != snow_shot::mouse::Action::Opacity &&
          action != snow_shot::mouse::Action::FineOpacity) ||
-        m_closing || (!m_ocrMode && m_editController != nullptr && m_editController->editMode())) {
+        isClosing() ||
+        (!m_ocrMode && m_editController != nullptr && m_editController->editMode())) {
         return false;
     }
 
@@ -9261,7 +9214,7 @@ bool ScreenshotPinnedWindow::handleScaleWheel(QObject* watched, QWheelEvent* eve
     const auto action = event ? wheelAction(*event) : std::nullopt;
     if ((action != snow_shot::mouse::Action::Zoom &&
          action != snow_shot::mouse::Action::FineZoom) ||
-        m_closing) {
+        isClosing()) {
         return false;
     }
     if (!canScaleContent()) {
@@ -9345,7 +9298,7 @@ void ScreenshotPinnedWindow::showOpacityReadout() {
 }
 
 void ScreenshotPinnedWindow::showLockedReadout() {
-    if (!m_scaleLabel || m_closing)
+    if (!m_scaleLabel || isClosing())
         return;
     m_scaleLabel->setMessage(CanvasStatusReadout::Message::Locked);
     m_scaleLabel->layoutIn(contentViewRect());
@@ -9368,7 +9321,7 @@ bool ScreenshotPinnedWindow::allWindowsLocked(
 }
 
 void ScreenshotPinnedWindow::toggleLockMode() {
-    if (m_closing)
+    if (isClosing())
         return;
     const auto targets = commandWindows();
     const bool enabled = !allWindowsLocked(targets);
@@ -9382,7 +9335,7 @@ void ScreenshotPinnedWindow::setLockedMode(bool enabled) {
         cancelCropInteraction();
     if (m_selectionController && m_selectionGeometryActive && enabled != m_lockedMode)
         m_selectionController->cancelGeometry();
-    if (m_closing || !m_presented || m_lockedMode == enabled) {
+    if (isClosing() || !m_presented || m_lockedMode == enabled) {
         if (m_lockAction) {
             const QSignalBlocker blocker(m_lockAction);
             m_lockAction->setChecked(m_lockedMode);
@@ -9402,7 +9355,7 @@ void ScreenshotPinnedWindow::setLockedMode(bool enabled) {
             m_editController->endTemporaryResizeWindowTool();
         endAuxiliaryWindowInteraction();
         m_hideToTop->exit(true);
-        if (!restoreFromThumbnailImmediately() || m_closing) {
+        if (!restoreFromThumbnailImmediately() || isClosing()) {
             refreshContextMenu();
             return;
         }
@@ -9430,13 +9383,13 @@ bool ScreenshotPinnedWindow::rejectLockedGeometryChange(const QRect& target) {
 }
 
 void ScreenshotPinnedWindow::scheduleNativeScaleAdoption() {
-    if (m_nativeScaleSettleTimer != nullptr && !m_closing && m_presented) {
+    if (m_nativeScaleSettleTimer != nullptr && !isClosing() && m_presented) {
         m_nativeScaleSettleTimer->start();
     }
 }
 
 void ScreenshotPinnedWindow::adoptSettledNativeScale() {
-    if (!m_presented || m_closing || m_geometryAnimating || m_systemSizingActive) {
+    if (!m_presented || isClosing() || m_geometryAnimating || m_systemSizingActive) {
         return;
     }
     if (m_thumbnailMode) {
@@ -9547,7 +9500,7 @@ void ScreenshotPinnedWindow::toggleHideToTop() {
 }
 
 bool ScreenshotPinnedWindow::setHideToTop(bool enabled, bool* deferredEditExit) {
-    if (isLiveWindow() || m_closing || !m_presented)
+    if (isLiveWindow() || isClosing() || !m_presented)
         return false;
     if (enabled == hideToTopActive())
         return true;
@@ -9745,7 +9698,7 @@ bool ScreenshotPinnedWindow::setClickThroughMode(bool enabled, bool* deferredEdi
     }
     if (!enabled) {
         if (internalWinId() != 0 && !m_surface.platform()->setInputTransparent(false) &&
-            !m_closing) {
+            !isClosing()) {
             return false;
         }
         setAttribute(Qt::WA_TransparentForMouseEvents, false);
@@ -9770,7 +9723,7 @@ bool ScreenshotPinnedWindow::setClickThroughMode(bool enabled, bool* deferredEdi
         return true;
     }
 
-    if (m_closing || !m_presented || windowHandle() == nullptr) {
+    if (isClosing() || !m_presented || windowHandle() == nullptr) {
         refreshContextMenu();
         return false;
     }
@@ -9856,7 +9809,7 @@ std::optional<bool> ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface(WId id) 
          surface != nullptr && !visited.contains(surface); surface = surface->transientParent()) {
         visited.insert(surface);
         if (auto* pin = qobject_cast<ScreenshotPinnedWindow*>(QWidget::find(surface->winId()))) {
-            if (pin->m_closing)
+            if (pin->isClosing())
                 return false;
             pin->toggleAlwaysOnTop();
             return true;
@@ -9925,7 +9878,7 @@ void ScreenshotPinnedWindow::toggleShowShadow() {
 }
 
 void ScreenshotPinnedWindow::setTransparentLayerMode(PinnedTransparentLayerMode mode) {
-    if (m_closing || m_transparentLayerMode == mode)
+    if (isClosing() || m_transparentLayerMode == mode)
         return;
     m_transparentLayerMode = mode;
     updateTransparentLayer();
@@ -9934,13 +9887,16 @@ void ScreenshotPinnedWindow::setTransparentLayerMode(PinnedTransparentLayerMode 
 }
 
 void ScreenshotPinnedWindow::shutdownClickThrough() {
-    if (internalWinId() != 0) {
-        static_cast<void>(m_surface.platform()->setInputTransparent(false));
+    if (!m_clickThroughActive && !m_clickThroughExitButton && !m_clickThroughOpacityEditor)
+        return;
+    if (m_clickThroughActive) {
+        if (internalWinId() != 0)
+            static_cast<void>(m_surface.platform()->setInputTransparent(false));
+        setAttribute(Qt::WA_TransparentForMouseEvents, false);
+        setShowWithoutActivating(false);
+        m_clickThroughActive = false;
+        applyEffectiveOpacity();
     }
-    setAttribute(Qt::WA_TransparentForMouseEvents, false);
-    setShowWithoutActivating(false);
-    m_clickThroughActive = false;
-    applyEffectiveOpacity();
     setClickThroughScreen(nullptr);
     if (m_clickThroughExitButton != nullptr) {
         m_clickThroughExitButton->hide();
@@ -9978,7 +9934,7 @@ void ScreenshotPinnedWindow::updateThumbnailPresentation() {
 
 bool ScreenshotPinnedWindow::setThumbnailMode(bool enabled, Transition transition,
                                               bool* deferredEditExit) {
-    if (m_closing || isLiveWindow())
+    if (isClosing() || isLiveWindow())
         return false;
     const bool settling = m_geometryAnimating && transition == Transition::Immediate;
     if (enabled == m_thumbnailMode && !settling)
@@ -9994,7 +9950,7 @@ bool ScreenshotPinnedWindow::setThumbnailMode(bool enabled, Transition transitio
         exitHideToTop();
         exitEditingForDisplayMode(deferredEditExit);
     }
-    if (m_closing)
+    if (isClosing())
         return false;
     invalidatePendingCopy();
     static_cast<void>(finishNativeGeometryInteraction());
@@ -10055,12 +10011,11 @@ void ScreenshotPinnedWindow::rollBackThumbnail(bool previousMode, const QRect& p
     cancelPendingEdit();
     m_geometryAnimating = false;
     m_thumbnailMode = previousMode;
-    if (m_closing)
+    if (isClosing())
         return;
     if (previousGeometry != authoritativeNativeGeometry() &&
         !applyWindowGeometry(previousGeometry, GeometryMutation::Thumbnail)) {
-        hideForClosing();
-        QTimer::singleShot(0, this, &QWidget::close);
+        closeAfterGeometryFailure();
         return;
     }
     updateThumbnailPresentation();
@@ -10177,14 +10132,14 @@ void ScreenshotPinnedWindow::commitNativeGeometry(bool adoptScale) {
         scheduleNativeScaleAdoption();
     }
     // Attention offsets are transient geometry. Other state changes must still
-    // schedule saves while shaking; persistenceRecord() keeps the stable placement.
+    // schedule saves while shaking; capturePersistenceRecord() keeps the stable placement.
     if (!m_attentionOrigin.isValid() &&
         (change.positionChanged || change.sizeChanged || change.dpiChanged))
         schedulePersistence();
 }
 
 void ScreenshotPinnedWindow::handleNativeGeometryObservation() {
-    if (!m_presented || m_closing || !m_surface.geometry() || m_surface.isApplying() ||
+    if (!m_presented || isClosing() || !m_surface.geometry() || m_surface.isApplying() ||
         m_nativeRestoreInFlight || m_surface.platform()->isMinimized())
         return;
     using Phase = ScreenshotPinnedNativeGeometryController::Phase;
@@ -10251,7 +10206,7 @@ bool ScreenshotPinnedWindow::reconcilePassiveNativeGeometry() {
     if (m_surface.platform()->isMinimized())
         return false;
     if (m_surface.platform()->usesControlledInteraction()) {
-        if (!m_presented || m_closing || m_surface.isApplying() || m_interactionPlacement ||
+        if (!m_presented || isClosing() || m_surface.isApplying() || m_interactionPlacement ||
             !m_platformPlacement || !screen() || m_platformReconciliationPending)
             return false;
         const auto actual = m_surface.platform()->placement();
@@ -10268,7 +10223,7 @@ bool ScreenshotPinnedWindow::reconcilePassiveNativeGeometry() {
         }
         return restored;
     }
-    if (!m_presented || m_closing || internalWinId() == 0 || m_surface.isApplying() ||
+    if (!m_presented || isClosing() || internalWinId() == 0 || m_surface.isApplying() ||
         m_nativeRestoreInFlight || !shouldReconcileNativeGeometry())
         return false;
     const QRect target = m_surface.geometry()->targetGeometry();
@@ -10338,7 +10293,7 @@ QList<QPointer<ScreenshotPinnedWindow>> ScreenshotPinnedWindow::displayedPinnedW
     QList<QPointer<ScreenshotPinnedWindow>> result;
     for (const auto& window : livePinnedWindows()) {
         if (!window || window->isLiveWindow() || !window->m_presented ||
-            !window->m_firstContentFramePublished || window->m_closing || window->isMinimized() ||
+            !window->m_firstContentFramePublished || window->isClosing() || window->isMinimized() ||
             (window->m_groupManager &&
              window->groupId() != window->m_groupManager->activeGroupId()))
             continue;
@@ -10351,7 +10306,7 @@ QList<QPointer<ScreenshotPinnedWindow>> ScreenshotPinnedWindow::displayedPinnedW
 
 bool ScreenshotPinnedWindow::displayedActionAvailable(
     DisplayedAction action, const QList<QPointer<ScreenshotPinnedWindow>>& targets) const {
-    if (m_closing || !m_firstContentFramePublished || isLiveWindow() || targets.isEmpty())
+    if (isClosing() || !m_firstContentFramePublished || isLiveWindow() || targets.isEmpty())
         return false;
     switch (action) {
     case DisplayedAction::SelectAll:
@@ -10378,7 +10333,7 @@ bool ScreenshotPinnedWindow::runDisplayedAction(DisplayedAction action) {
         return false;
     const auto apply = [&targets](auto operation) {
         for (const auto& window : targets)
-            if (window && !window->m_closing)
+            if (window && !window->isClosing())
                 operation(*window);
     };
     switch (action) {
@@ -10492,14 +10447,22 @@ void ScreenshotPinnedWindow::notifyBatchClipboardTextChanged() {
     if (!m_firstContentFramePublished || isLiveWindow())
         return;
     emit batchClipboardTextChanged();
-    for (const auto& window : livePinnedWindows()) {
-        if (window && window->m_batchActionsMenu &&
-            (window->m_batchActionsMenu->isPopupVisible() ||
-             (window->m_contextMenu && window->m_contextMenu->isPopupVisible())))
-            QMetaObject::invokeMethod(window.data(),
-                                      &ScreenshotPinnedWindow::refreshBatchActionsMenu,
-                                      Qt::QueuedConnection);
-    }
+    // A batch can hide many pins in the same event turn. Keep per-pin signals
+    // synchronous, but inspect visible menus just once after the batch settles.
+    static bool refreshQueued = false;
+    if (refreshQueued)
+        return;
+    refreshQueued = true;
+    QTimer::singleShot(0, qApp, [] {
+        refreshQueued = false;
+        const auto windows = livePinnedWindows();
+        for (const auto& window : windows) {
+            if (window && !window->isClosing() && window->m_batchActionsMenu &&
+                (window->m_batchActionsMenu->isPopupVisible() ||
+                 (window->m_contextMenu && window->m_contextMenu->isPopupVisible())))
+                window->refreshBatchActionsMenu();
+        }
+    });
 }
 
 void ScreenshotPinnedWindow::showAllPinnedWindows() {
@@ -10513,7 +10476,7 @@ void ScreenshotPinnedWindow::showAllPinnedWindows() {
     }
     const auto windows = livePinnedWindows();
     for (const QPointer<ScreenshotPinnedWindow>& window : windows) {
-        if (window != nullptr && window->m_presented && !window->m_closing &&
+        if (window != nullptr && window->m_presented && !window->isClosing() &&
             (window->m_groupManager == nullptr ||
              window->groupId() == window->m_groupManager->activeGroupId())) {
             if (window->hideToTopActive()) {
@@ -10537,7 +10500,7 @@ void ScreenshotPinnedWindow::hideOtherPinnedWindows() {
     }
     const auto windows = livePinnedWindows();
     for (const QPointer<ScreenshotPinnedWindow>& window : windows) {
-        if (window != nullptr && window != this && window->m_presented && !window->m_closing &&
+        if (window != nullptr && window != this && window->m_presented && !window->isClosing() &&
             (window->m_groupManager == nullptr ||
              window->groupId() == window->m_groupManager->activeGroupId())) {
             static_cast<void>(window->requestHide());
@@ -10602,31 +10565,27 @@ void ScreenshotPinnedWindow::showShakeMessage(bool restart) {
     m_shakeMessage = adqt::widgets::AdMessageService::success(std::move(message), this);
 }
 
-ScreenshotPinnedWindow::CloseTargets ScreenshotPinnedWindow::groupCloseTargets(
-    const QList<QPointer<ScreenshotPinnedWindow>>& keep) const {
-    CloseTargets targets;
-    targets.groupId = m_groupManager ? m_groupManager->activeGroupId() : groupId();
-    QSet<QString> liveIds;
-    for (const auto& window : livePinnedWindows()) {
-        if (!window || !window->m_presented || window->m_closing ||
-            window->m_groupManager != m_groupManager)
-            continue;
-        liveIds.insert(window->persistenceId());
-        if (window->groupId() == targets.groupId && !keep.contains(window))
-            targets.windows.append(window);
-    }
-    if (m_unpresentedGroupPins)
-        targets.unpresented = m_unpresentedGroupPins(targets.groupId, liveIds);
-    return targets;
-}
-
-void ScreenshotPinnedWindow::hideForClosing() {
-    cancelPendingEdit();
-    if (m_stackingCoordinator)
+void ScreenshotPinnedWindow::finalizeClose(const FinalizedClose& state) {
+    using Intent = snow_shot::storage::PinnedWindowCloseIntent;
+    if (isClosing())
+        return;
+    const QPointer<ScreenshotPinnedWindow> guard(this);
+    m_lifecycle = state;
+    m_sourcePinAvailable = false;
+    m_deferredInactiveGroupClose = false;
+    if (m_persistenceTimer)
+        m_persistenceTimer->stop();
+    if (m_selectionController)
+        m_selectionController->unregisterWindow(this);
+    const bool retireGroup = m_groupManager && state.intent != Intent::Preserve;
+    if (retireGroup)
+        m_groupManager->markWindowClosing(this);
+    if (m_stackingCoordinator &&
+        (!retireGroup || m_stackingCoordinator != m_groupManager->stackingCoordinator()))
         m_stackingCoordinator->retiring(this);
+    if (m_pendingEdit != PendingEdit::None)
+        cancelPendingEdit();
     endWindowShake(true);
-    const bool firstClose = !m_closing;
-    m_closing = true;
     cancelCropPreparation();
     if (m_scaleLabel)
         m_scaleLabel->dismiss();
@@ -10641,8 +10600,35 @@ void ScreenshotPinnedWindow::hideForClosing() {
     if (m_clickThroughOpacityEditor != nullptr)
         m_clickThroughOpacityEditor->hide();
     hide();
-    if (firstClose)
-        stopRecognition();
+    stopRecognition();
+
+    if (isLiveWindow())
+        return;
+    // Hand the final state to pending creation before returning to the event loop.
+    // The caller owns this copy even if a listener synchronously closes the shell.
+    emit closingForPersistence(state.snapshot, state.intent);
+    if (!guard)
+        return;
+    if (state.intent == Intent::Close) {
+        if (auto cancel = std::exchange(m_cancelPendingRestore, {}))
+            cancel();
+        if (!guard || (m_closePersistence && m_closePersistence->close))
+            return; // The batch owns the final write.
+    }
+    if (state.intent == Intent::Destroy || (state.intent == Intent::Hide && m_persistenceHider))
+        return;
+    if (m_presented && !m_storageWritesSuspended && m_persistenceEnabled &&
+        !state.snapshot.id.isEmpty() &&
+        (!m_originalImage.isNull() || !m_originalClipboardContent.isEmpty()) &&
+        writePersistenceRecord(state.snapshot) == ReplacementPersistenceResult::Failed)
+        showPersistenceFailure();
+}
+
+void ScreenshotPinnedWindow::queueClose(const FinalizedClose& state) {
+    const QPointer<ScreenshotPinnedWindow> guard(this);
+    finalizeClose(state);
+    if (guard && std::holds_alternative<FinalizedClose>(m_lifecycle))
+        QTimer::singleShot(0, this, &QWidget::close);
 }
 
 void ScreenshotPinnedWindow::requestUserClose() {
@@ -10650,60 +10636,83 @@ void ScreenshotPinnedWindow::requestUserClose() {
 }
 
 bool ScreenshotPinnedWindow::requestHide() {
-    if (isLiveWindow())
+    if (isLiveWindow() || isClosing())
         return false;
-    if (m_closing)
+    const auto state = prepareClose(snow_shot::storage::PinnedWindowCloseIntent::Hide);
+    if (!state)
         return false;
-    if (!persistPendingReplacementBeforeClose())
-        return false;
-    auto snapshot = persistenceRecord();
-    snapshot.hidden = true;
-    if (m_persistenceHider && !m_persistenceHider(snapshot))
-        return false;
-    if (m_selectionController)
-        m_selectionController->unregisterWindow(this);
-    stopAttentionShake();
-    if (m_groupManager)
-        m_groupManager->markWindowClosing(this);
-    m_inactiveGroupClosing = false;
-    m_deferredInactiveGroupClose = false;
-    m_closeIntent = snow_shot::storage::PinnedWindowCloseIntent::Hide;
-    if (m_persistenceTimer)
-        m_persistenceTimer->stop();
-    m_closeSnapshot = std::move(snapshot);
-    m_closeStatePersisted = static_cast<bool>(m_persistenceHider);
-    m_sourcePinAvailable = false;
-    return close();
+    const QPointer<ScreenshotPinnedWindow> guard(this);
+    finalizeClose(*state);
+    return !guard || close();
 }
 
-void ScreenshotPinnedWindow::closeAfterConfirmation() {
-    if (m_closing) {
-        return;
-    }
-    if (m_pendingEdit == PendingEdit::Expansion || m_pendingEdit == PendingEdit::FirstFrame)
+std::optional<ScreenshotPinnedWindow::FinalizedClose>
+ScreenshotPinnedWindow::prepareClose(snow_shot::storage::PinnedWindowCloseIntent intent) {
+    using Intent = snow_shot::storage::PinnedWindowCloseIntent;
+    if (isClosing())
+        return std::nullopt;
+    if (isLiveWindow())
+        return FinalizedClose{intent, {}};
+
+    const QPointer<ScreenshotPinnedWindow> guard(this);
+    // Withdrawing the selection rolls back an unfinished move. Capture that
+    // settled placement, never a transient drag position.
+    if (m_selectionGeometryActive && m_selectionController)
+        m_selectionController->cancelGeometry();
+    if (!guard || isClosing())
+        return std::nullopt;
+    if (m_pendingEdit != PendingEdit::None)
         cancelPendingEdit();
-    if (m_editController != nullptr && m_editController->editMode()) {
-        setEditMode(false);
+    const bool editing = editModeActive();
+    if (editing) {
+        resetPinnedGestures();
+        m_editController->applyEditMode(ScreenshotPinnedEditController::EditTransition::Close);
+        if (!guard || isClosing())
+            return std::nullopt;
     }
-    if (!persistPendingReplacementBeforeClose())
-        return;
-    if (m_selectionController)
-        m_selectionController->unregisterWindow(this);
-    m_inactiveGroupClosing = false;
+    // Rejected hides and replacements must leave the pin fully interactive.
+    auto resume = qScopeGuard([&] {
+        if (editing && guard && !isClosing() && m_editController)
+            m_editController->restoreViewMode();
+    });
     stopAttentionShake();
-    if (m_groupManager)
-        m_groupManager->markWindowClosing(this);
-    m_closeIntent = snow_shot::storage::PinnedWindowCloseIntent::Close;
-    if (m_persistenceTimer)
-        m_persistenceTimer->stop();
-    m_closeSnapshot = persistenceRecord();
-    m_sourcePinAvailable = false;
-    hideForClosing();
-    if (!isLiveWindow() && m_persistenceCloser) {
-        m_closeStatePersisted = true;
-        m_persistenceCloser(*m_closeSnapshot);
+    auto snapshot = capturePersistenceRecord();
+    if (!snapshot) {
+        showPersistenceFailure(isVisible() ? this : nullptr);
+        return std::nullopt;
     }
-    QTimer::singleShot(0, this, [this]() { close(); });
+    if (intent != Intent::Preserve && !persistPendingReplacementBeforeClose(*snapshot))
+        return std::nullopt;
+    if (!guard || isClosing())
+        return std::nullopt;
+    if (intent == Intent::Hide) {
+        snapshot->hidden = true;
+        if (m_persistenceHider && !m_persistenceHider(*snapshot))
+            return std::nullopt;
+    }
+    if (!guard || isClosing())
+        return std::nullopt;
+    resume.dismiss();
+    return FinalizedClose{intent, std::move(*snapshot)};
+}
+
+void ScreenshotPinnedWindow::preserveForClose() {
+    using Intent = snow_shot::storage::PinnedWindowCloseIntent;
+    const QPointer<ScreenshotPinnedWindow> guard(this);
+    const auto state = prepareClose(Intent::Preserve);
+    // A group change or application shutdown must still retire the surface on
+    // capture failure. An absent snapshot leaves the previous saved state intact.
+    if (state)
+        finalizeClose(*state);
+    else if (guard && !isClosing())
+        finalizeClose({Intent::Preserve, {}});
+}
+
+void ScreenshotPinnedWindow::closeAfterGeometryFailure() {
+    const QPointer<ScreenshotPinnedWindow> guard(this);
+    preserveForClose();
+    if (guard)
+        QTimer::singleShot(0, this, &QWidget::close);
 }
 
 void ScreenshotPinnedWindow::stopAttentionShake() {
@@ -10775,7 +10784,7 @@ void ScreenshotPinnedWindow::shakeForAttention() {
 }
 
 void ScreenshotPinnedWindow::showFromManagement() {
-    if (m_closing)
+    if (isClosing())
         return;
     if (hideToTopActive())
         m_hideToTop->setSuppressed(false);
@@ -10799,7 +10808,7 @@ void ScreenshotPinnedWindow::setShowWithoutActivating(bool enabled) {
 }
 
 void ScreenshotPinnedWindow::showPreservingStacking() {
-    if (m_closing)
+    if (isClosing())
         return;
     if (hideToTopActive()) {
         m_hideToTop->setSuppressed(false);
@@ -10809,284 +10818,6 @@ void ScreenshotPinnedWindow::showPreservingStacking() {
     show();
     if (m_stackingCoordinator)
         m_stackingCoordinator->presented(this, true);
-}
-
-void ScreenshotPinnedWindow::requestDestroy() {
-    if (isLiveWindow()) {
-        closeLiveWindow();
-        return;
-    }
-    if (m_selectionController)
-        m_selectionController->unregisterWindow(this);
-    stopAttentionShake();
-    if (m_groupManager)
-        m_groupManager->markWindowClosing(this);
-    m_closeIntent = snow_shot::storage::PinnedWindowCloseIntent::Destroy;
-    m_persistenceRemovalRequested = true;
-    if (m_persistenceTimer)
-        m_persistenceTimer->stop();
-    removePersistence();
-    m_inactiveGroupClosing = false;
-    m_closing = true;
-    if (m_scaleLabel)
-        m_scaleLabel->dismiss();
-    stopRecognition();
-    QTimer::singleShot(0, this, [this]() { close(); });
-}
-
-void ScreenshotPinnedWindow::confirmDestroy() {
-    requestCloseCommand(CloseCommand::Destroy);
-}
-
-struct ScreenshotPinnedWindow::CloseBatch {
-    struct Target {
-        QPointer<ScreenshotPinnedWindow> window;
-        QString id;
-        quint64 generation;
-        bool exitAnnotation;
-
-        bool operator==(const Target&) const = default;
-        bool current() const {
-            return window && !window->m_closing && window->persistenceId() == id &&
-                   window->m_presentationGeneration == generation;
-        }
-    };
-    CloseCommand command;
-    QList<Target> targets;
-    QString groupId;
-    snow_shot::storage::UnpresentedPins unpresented;
-    int count = 0;
-    std::optional<quint64> selectionRevision;
-    quint64 ownerGeneration;
-    QPointer<adqt::widgets::AdModal> modal;
-    QMetaObject::Connection selectionChanged;
-
-    bool destroy() const {
-        return command == CloseCommand::Destroy || command == CloseCommand::DestroyDisplayed;
-    }
-    bool shared() const {
-        return selectionRevision || command == CloseCommand::DestroyDisplayed ||
-               command == CloseCommand::CloseDisplayed || command == CloseCommand::CloseAll;
-    }
-};
-
-bool ScreenshotPinnedWindow::reuseOrDismissCloseConfirmation(const CloseBatch& next, bool confirm) {
-    const auto pending = m_pendingCloseBatch;
-    if (!pending || !pending->modal || !pending->modal->isOpen())
-        return false;
-    if (confirm && !m_closing && m_presentationGeneration == pending->ownerGeneration &&
-        pending->command == next.command && pending->selectionRevision == next.selectionRevision &&
-        pending->targets == next.targets && pending->groupId == next.groupId &&
-        pending->unpresented == next.unpresented) {
-        pending->modal->present();
-        return true;
-    }
-    pending->modal->reject();
-    return false;
-}
-
-void ScreenshotPinnedWindow::requestCloseCommand(CloseCommand command, bool useSelection) {
-    if (m_closing)
-        return;
-    if (command == CloseCommand::CloseAll) {
-        runCloseBatch(command, groupCloseTargets({}));
-        return;
-    }
-    const auto members =
-        useSelection ? commandWindows() : QList<QPointer<ScreenshotPinnedWindow>>{this};
-    const bool selected = members.size() > 1;
-    if (command == CloseCommand::CloseOthers)
-        runCloseBatch(command, groupCloseTargets(members), selected);
-    else
-        runCloseBatch(command, {members}, selected);
-}
-
-void ScreenshotPinnedWindow::runCloseBatch(CloseCommand command, const CloseTargets& targets,
-                                           bool selectionDependent) {
-    using adqt::widgets::AdModal;
-    if (m_closing || targets.isEmpty())
-        return;
-    const snow_shot::storage::PinToScreenSettings settings;
-    auto batch = std::make_shared<CloseBatch>();
-    batch->command = command;
-    batch->groupId = targets.groupId;
-    batch->unpresented = targets.unpresented;
-    batch->count = static_cast<int>(batch->unpresented.size());
-    batch->ownerGeneration = m_presentationGeneration;
-    if (selectionDependent)
-        batch->selectionRevision = m_selectionController->selectionRevision();
-    const bool exitFirst = !batch->destroy() && settings.exitAnnotationModeBeforeClosing();
-    QSet<ScreenshotPinnedWindow*> seen;
-    for (const auto& window : targets.windows) {
-        if (!window || window->m_closing || seen.contains(window))
-            continue;
-        seen.insert(window);
-        const bool exitAnnotation = exitFirst && window->editModeRequested();
-        batch->targets.append(
-            {window, window->persistenceId(), window->m_presentationGeneration, exitAnnotation});
-        if (!exitAnnotation)
-            ++batch->count;
-    }
-    if (batch->targets.isEmpty() && batch->unpresented.isEmpty())
-        return;
-    const bool confirm =
-        batch->count > 0 && (batch->destroy() ? settings.confirmBeforeDestroyingWindow()
-                                              : settings.confirmBeforeClosingWindow());
-    const QPointer<ScreenshotPinnedWindow> guard(this);
-    if (batch->shared() && m_selectionController) {
-        auto* owner = m_selectionController->batchConfirmationOwner();
-        if (owner && owner != this && owner->reuseOrDismissCloseConfirmation(*batch, confirm))
-            return;
-    }
-    if (!guard || reuseOrDismissCloseConfirmation(*batch, confirm))
-        return;
-    if (!guard || m_closing ||
-        (batch->selectionRevision &&
-         (!m_selectionController ||
-          *batch->selectionRevision != m_selectionController->selectionRevision())))
-        return;
-    if (!confirm) {
-        applyCloseBatch(*batch);
-        return;
-    }
-
-    auto* modal = snow_shot::presentation::modal_window::createConfirmation(
-        this, this, {}, [destroy = batch->destroy()] {
-            const snow_shot::storage::PinToScreenSettings settings;
-            return destroy ? settings.setConfirmBeforeDestroyingWindow(false)
-                           : settings.setConfirmBeforeClosingWindow(false);
-        });
-    batch->modal = modal;
-    m_pendingCloseBatch = batch;
-    if (batch->shared() && m_selectionController)
-        m_selectionController->trackBatchConfirmation(modal);
-    if (batch->destroy() && batch->shared()) {
-        modal->setObjectName(QStringLiteral("screenshotPinnedSelectionDestroyConfirmation"));
-    } else {
-        modal->setObjectName(batch->destroy()
-                                 ? QStringLiteral("screenshotPinnedDestroyConfirmation")
-                                 : QStringLiteral("screenshotPinnedCloseConfirmation"));
-    }
-    modal->setProperty("pinnedSelectionCount", batch->count);
-    modal->setProperty("pinnedDisplayedBatch", command == CloseCommand::DestroyDisplayed ||
-                                                   command == CloseCommand::CloseDisplayed);
-    if (batch->destroy())
-        modal->setAcceptAccentRole(adqt::widgets::AdButton::AccentRole::Danger);
-    retranslateCloseConfirmations();
-    if (selectionDependent) {
-        batch->selectionChanged =
-            connect(m_selectionController,
-                    &snow_shot::presentation::PinnedWindowSelectionController::selectionChanged,
-                    modal, &AdModal::reject);
-    }
-    if (m_selectionController)
-        connect(m_selectionController, &QObject::destroyed, modal, &AdModal::reject);
-    connect(modal, &AdModal::accepted, this, [this, batch] {
-        if (m_pendingCloseBatch != batch)
-            return;
-        disconnect(batch->selectionChanged);
-        m_pendingCloseBatch.reset();
-        applyCloseBatch(*batch);
-    });
-    connect(modal, &AdModal::finished, this, [this, batch] {
-        if (m_pendingCloseBatch == batch)
-            m_pendingCloseBatch.reset();
-    });
-    modal->open();
-}
-
-void ScreenshotPinnedWindow::applyCloseBatch(const CloseBatch& batch) {
-    const bool exitFirst =
-        !batch.destroy() &&
-        snow_shot::storage::PinToScreenSettings().exitAnnotationModeBeforeClosing();
-    auto targets = batch.targets;
-    auto unpresented = batch.unpresented;
-    if (!unpresented.isEmpty()) {
-        // A restore can publish its window while the confirmation is open.
-        for (const auto& window : livePinnedWindows()) {
-            if (!window || !window->m_presented || window->m_closing ||
-                window->m_groupManager != m_groupManager)
-                continue;
-            auto it = unpresented.find(window->persistenceId());
-            if (it == unpresented.end())
-                continue;
-            if (window->groupId() != batch.groupId ||
-                it.value() == snow_shot::storage::UnpresentedPinState::Hidden)
-                return;
-            targets.append({window, it.key(), window->m_presentationGeneration, false});
-            unpresented.erase(it);
-        }
-    }
-    if (m_closing || m_presentationGeneration != batch.ownerGeneration ||
-        (batch.selectionRevision &&
-         (!m_selectionController ||
-          *batch.selectionRevision != m_selectionController->selectionRevision())) ||
-        !std::all_of(targets.cbegin(), targets.cend(), [exitFirst](const auto& target) {
-            return target.current() &&
-                   target.exitAnnotation == (exitFirst && target.window->editModeRequested());
-        }))
-        return;
-
-    auto stacking = m_stackingCoordinator;
-    if (stacking)
-        stacking->beginMutation();
-    const auto mutation = qScopeGuard([stacking] {
-        if (stacking)
-            stacking->endMutation();
-    });
-    if (!unpresented.isEmpty() &&
-        (!m_closeUnpresentedPins || !m_closeUnpresentedPins(batch.groupId, unpresented)))
-        return;
-    if (batch.destroy() && m_selectionController) {
-        QVector<QString> ids;
-        for (const auto& target : targets)
-            ids.append(target.id);
-        if (!m_selectionController->destroyWindowRecords(this, ids))
-            return;
-    }
-    for (const auto& target : targets) {
-        if (!target.current())
-            continue;
-        if (batch.destroy())
-            target.window->requestDestroy();
-        else if (target.exitAnnotation)
-            target.window->setEditMode(false);
-        else
-            target.window->closeAfterConfirmation();
-    }
-}
-
-void ScreenshotPinnedWindow::retranslateCloseConfirmations() {
-    if (!m_pendingCloseBatch || !m_pendingCloseBatch->modal)
-        return;
-    const auto& batch = *m_pendingCloseBatch;
-    auto* modal = batch.modal.data();
-    const bool singleWindow =
-        (batch.command == CloseCommand::Close || batch.command == CloseCommand::Destroy) &&
-        !batch.selectionRevision;
-    if (batch.destroy()) {
-        if (batch.command == CloseCommand::DestroyDisplayed)
-            modal->setWindowTitle(tr("Destroy displayed windows"));
-        else if (batch.selectionRevision)
-            modal->setWindowTitle(tr("Destroy selected windows"));
-        else
-            modal->setWindowTitle(tr("Destroy pinned window"));
-        modal->setText(singleWindow
-                           ? tr("Destroy this pinned window? This action cannot be undone")
-                           : tr("Destroy %n pinned window(s)? This action cannot be undone",
-                                nullptr, batch.count));
-        modal->setAcceptText(tr("Destroy"));
-    } else {
-        if (batch.command == CloseCommand::CloseOthers)
-            modal->setWindowTitle(tr("Close other windows"));
-        else
-            modal->setWindowTitle(batch.count == 1 ? tr("Close pinned window")
-                                                   : tr("Close pinned windows"));
-        modal->setText(singleWindow ? tr("Close this pinned window?")
-                                    : tr("Close %n pinned window(s)?", nullptr, batch.count));
-        modal->setAcceptText(tr("Close"));
-    }
-    modal->setRejectText(tr("Cancel"));
 }
 
 std::optional<QPoint> ScreenshotPinnedWindow::physicalCursorPosition() const {
@@ -11103,7 +10834,7 @@ std::optional<QPoint> ScreenshotPinnedWindow::physicalCursorPosition() const {
 }
 
 bool ScreenshotPinnedWindow::cursorMovementEnabled() const {
-    return !m_closing && (m_windowDragActive || !m_ocrMode) && m_physicalCursor &&
+    return !isClosing() && (m_windowDragActive || !m_ocrMode) && m_physicalCursor &&
            m_physicalCursor->isSupported();
 }
 
@@ -11251,7 +10982,7 @@ bool ScreenshotPinnedWindow::windowDragEnabled() const {
 }
 
 bool ScreenshotPinnedWindow::windowDragEligible() const {
-    if (m_closing || m_geometryAnimating || windowHandle() == nullptr) {
+    if (isClosing() || m_geometryAnimating || windowHandle() == nullptr) {
         return false;
     }
     if (m_ocrMode || m_hiddenTextSelection) {
@@ -11349,7 +11080,7 @@ bool ScreenshotPinnedWindow::nativeTrackSizeConstraintsEnabled() const {
     // Windows clamps enlarged animation frames to the work area, and both the
     // requested geometry and its rollback fail. The limits include both ends
     // of each mutation so a thumbnail can also be smaller than the scale minimum.
-    return !m_closing && m_surface.geometry() != nullptr;
+    return !isClosing() && m_surface.geometry() != nullptr;
 }
 
 bool ScreenshotPinnedWindow::recognitionBlocksResizing() const {
@@ -11357,7 +11088,7 @@ bool ScreenshotPinnedWindow::recognitionBlocksResizing() const {
 }
 
 bool ScreenshotPinnedWindow::interactiveResizingEnabled() const {
-    return !recognitionBlocksResizing() && !m_lockedMode && !m_closing && !m_thumbnailMode &&
+    return !recognitionBlocksResizing() && !m_lockedMode && !isClosing() && !m_thumbnailMode &&
            !m_geometryAnimating && !m_cropJob.isValid();
 }
 
@@ -11452,7 +11183,7 @@ void ScreenshotPinnedWindow::refreshColorSwatch() {
     const auto values = sourceStyle && sourceStyle->colorSwatch
                             ? parsePinnedColorSwatch(m_originalClipboardContent.text)
                             : std::nullopt;
-    if (!values || !m_canvas || !m_screenshotRenderer || m_closing) {
+    if (!values || !m_canvas || !m_screenshotRenderer || isClosing()) {
         for (auto*& button : m_colorSwatchButtons) {
             delete button;
             button = nullptr;
@@ -11486,7 +11217,7 @@ void ScreenshotPinnedWindow::refreshColorSwatch() {
             button->setObjectName(QStringLiteral("pinnedColorCopy%1").arg(row));
             connect(button, &QAbstractButton::clicked, this, [this, row]() {
                 const auto& currentStyle = m_originalClipboardContent.textStyle;
-                if (!currentStyle || !currentStyle->colorSwatch || m_closing)
+                if (!currentStyle || !currentStyle->colorSwatch || isClosing())
                     return;
                 const auto current = parsePinnedColorSwatch(m_originalClipboardContent.text);
                 if (!current)
@@ -11507,7 +11238,7 @@ void ScreenshotPinnedWindow::refreshColorSwatch() {
 void ScreenshotPinnedWindow::updateColorSwatchControls() {
     if (!m_canvas)
         return;
-    const bool enabled = m_presented && !m_closing && !m_thumbnailMode && !m_clickThroughActive &&
+    const bool enabled = m_presented && !isClosing() && !m_thumbnailMode && !m_clickThroughActive &&
                          !hideToTopActive() && !m_ocrMode &&
                          (!m_recognitionSession || !m_recognitionSession->active()) &&
                          (!m_editController || !m_editController->editMode());
@@ -11571,7 +11302,7 @@ QJsonObject ScreenshotPinnedWindow::automationState() const {
         {QStringLiteral("editing"), editModeActive()},
         {QStringLiteral("active_tool"),
          m_canvas ? snow_shot::app::mcp::mcpCanvasTools().key(m_canvas->canvasTool()) : QString()},
-        {QStringLiteral("ready"), m_firstContentFramePublished && !m_closing},
+        {QStringLiteral("ready"), m_firstContentFramePublished && !isClosing()},
         {QStringLiteral("source_size"),
          QJsonArray{m_originalPixelSize.width(), m_originalPixelSize.height()}},
         {QStringLiteral("geometry"),
@@ -11684,7 +11415,7 @@ std::optional<PinnedUpdateOrientation> pinnedUpdateOrientation(const QJsonObject
 } // namespace
 
 const char* ScreenshotPinnedWindow::validateAutomationUpdate(const QJsonObject& properties) {
-    if (m_closing || !m_firstContentFramePublished)
+    if (isClosing() || !m_firstContentFramePublished)
         return "not_ready";
     if (isLiveWindow() && (properties.contains(QStringLiteral("thumbnail")) ||
                            properties.contains(QStringLiteral("hide_to_top"))))
@@ -11737,7 +11468,7 @@ void ScreenshotPinnedWindow::prepareAutomationUpdate(
     m_liveSource->requestFrame(
         [window, generation = m_liveFrameGeneration, completion = std::move(completion)](
             const QImage& frame, const snow_shot::CaptureFailure& failure) {
-            if (!window || window->m_closing || !window->isLiveWindow())
+            if (!window || window->isClosing() || !window->isLiveWindow())
                 completion({}, QStringLiteral("window_closed"));
             else if (window->m_liveFrameGeneration != generation || window->m_pendingLiveTransform)
                 completion({}, QStringLiteral("stale_revision"));
@@ -11779,7 +11510,7 @@ bool ScreenshotPinnedWindow::automationUpdate(const QJsonObject& properties, QSt
                                : QList<QPointer<ScreenshotPinnedWindow>>{};
     bool exitEditing = false;
     if (const char* failure = applyAutomationGeometry(properties, exitEditing, liveFrame)) {
-        if (m_closing)
+        if (isClosing())
             return fail(failure);
         using HideState = ScreenshotPinnedHideToTopController::State;
         if (hideState == HideState::Normal && hideToTopActive())
@@ -11799,8 +11530,7 @@ bool ScreenshotPinnedWindow::automationUpdate(const QJsonObject& properties, QSt
             updateThumbnailPresentation();
             if (authoritativeNativeGeometry() != geometry &&
                 !applyWindowGeometry(geometry, GeometryMutation::Thumbnail)) {
-                hideForClosing();
-                QTimer::singleShot(0, this, &QWidget::close);
+                closeAfterGeometryFailure();
                 return fail("geometry_failed");
             }
             updateCanvasViewport();
@@ -11902,7 +11632,7 @@ const char* ScreenshotPinnedWindow::applyAutomationGeometry(const QJsonObject& p
 bool ScreenshotPinnedWindow::automationAction(const QString& action) {
     if (!liveCommandAllowed(action))
         return false;
-    if (m_closing)
+    if (isClosing())
         return false;
     if (action == QStringLiteral("show"))
         showFromManagement();
@@ -11911,7 +11641,7 @@ bool ScreenshotPinnedWindow::automationAction(const QString& action) {
     else if (action == QStringLiteral("close"))
         requestCloseCommand(CloseCommand::Close, false);
     else if (action == QStringLiteral("destroy"))
-        requestDestroy();
+        return requestDestroy();
     else if (action == QStringLiteral("show_all"))
         return executeMenuCommand(MenuCommand::ShowAllWindows);
     else if (action == QStringLiteral("hide_others"))
@@ -11937,7 +11667,7 @@ QJsonObject ScreenshotPinnedWindow::automationEdit(const QString& action,
             *error = QString::fromLatin1(code);
         return QJsonObject{};
     };
-    if (m_closing || !m_firstContentFramePublished || !m_canvas)
+    if (isClosing() || !m_firstContentFramePublished || !m_canvas)
         return fail("not_ready");
     if (animatedImage())
         return fail("action_unavailable");
