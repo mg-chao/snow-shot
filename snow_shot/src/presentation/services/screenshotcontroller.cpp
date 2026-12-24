@@ -191,16 +191,6 @@ constexpr int kRecaptureHidePollIntervalMs = 10;
 using ExportTrigger = snow_shot::storage::ExportTrigger;
 using ExportTask = snow_shot::storage::ExportTask;
 
-// Derive the export scale from shared native rows when a pin also needs original-size pixels.
-std::shared_ptr<ScreenshotExportArtifact> scaledExport(ScreenshotExportSource source, qreal scale,
-                                                       ScreenshotExportTasks& tasks) {
-    if (scale != 1.0 && tasks.pin && !tasks.pinSource) {
-        tasks.pinSource = std::make_shared<ScreenshotExportArtifact>(std::move(source));
-        source = ScreenshotExportSource::fromArtifact(tasks.pinSource);
-    }
-    return std::make_shared<ScreenshotExportArtifact>(std::move(source).withOutputScale(scale));
-}
-
 bool subscribePinnedImage(const ScreenshotPinnedSelectionResultHandle& result, QObject* receiver,
                           std::function<void(QImage)> ready) {
     return result.subscribe(receiver, [ready = std::move(ready)](bool succeeded, QImage image) {
@@ -341,6 +331,11 @@ QString exportQueueFullMessage() {
                                        "The screenshot export queue is full");
 }
 
+QString scrollingImagePreparationError() {
+    return QCoreApplication::translate("ScreenshotController",
+                                       "The scrolling screenshot could not be prepared");
+}
+
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION || SNOW_SHOT_ENABLE_IMAGE_CONVERSION ||                  \
     SNOW_SHOT_ENABLE_LATEX_RECOGNITION || SNOW_SHOT_ENABLE_QR_RECOGNITION ||                       \
     SNOW_SHOT_ENABLE_TABLE_RECOGNITION
@@ -378,7 +373,27 @@ struct ScreenshotSelectionImageOutput {
     ScreenshotExportSource source;
     qreal scale = 1.0;
     QSize sourceSize{};
+
+    [[nodiscard]] QSize outputSize() const {
+        return screenshotHiDpiImageSize(sourceSize, scale);
+    }
+
+    [[nodiscard]] ScreenshotExportSource scaledSource() && {
+        return std::move(source).withOutputScale(scale);
+    }
+
+    [[nodiscard]] std::shared_ptr<ScreenshotExportArtifact>
+    makeArtifact(ScreenshotExportTasks& tasks) && {
+        // Share native rows when a follow-up pin also needs original-size pixels.
+        if (scale != 1.0 && tasks.pin && !tasks.pinSource) {
+            tasks.pinSource = std::make_shared<ScreenshotExportArtifact>(std::move(source));
+            source = ScreenshotExportSource::fromArtifact(tasks.pinSource);
+        }
+        return std::make_shared<ScreenshotExportArtifact>(std::move(*this).scaledSource());
+    }
 };
+
+using ScrollingImageReady = std::function<void(ScreenshotSelectionImageOutput)>;
 
 template <typename Function> class ScopeExit final {
   public:
@@ -686,8 +701,6 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void applyTextTranslationService(const QString& service) override;
     void startScrollingScreenshot() override;
     void splitScrollingScreenshot() override;
-    void editScrollingScreenshot() override;
-    void openScrollingScreenshotImage(bool editing);
     void setScrollingScreenshotRecognitionMode(ScreenshotScrollingRecognitionMode mode) override;
     void setScrollingScreenshotAutoScroll(bool enabled) override;
     void setScrollingScreenshotAutoScrollReversed(bool reversed) override;
@@ -738,6 +751,14 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
                                 std::optional<QString> quickSaveBaseName = std::nullopt);
 #endif
     [[nodiscard]] ScreenshotSelectionImageOutput selectionImageOutput(ScreenshotExportTasks& tasks);
+    [[nodiscard]] bool requestScrollingImageOutput(
+        ScrollingImageReady ready, std::function<void()> failed,
+        ScreenshotScrollingCaptureController::SnapshotCancellationCallback cancelled = {});
+    void requestScrollingImageInCapture(const QString& messageKey, ScrollingImageReady ready,
+                                        std::function<bool()> releaseIfPending = {});
+    [[nodiscard]] std::function<void()>
+    detachedScrollingFailure(quint64 generation, ActionFeedback feedback = ActionFeedback::Capture,
+                             ClipboardPublication publication = 0);
     void prepareFollowUpPin(ScreenshotExportTasks& tasks,
                             std::optional<QRect> recognitionBounds = std::nullopt);
     [[nodiscard]] std::shared_ptr<ScreenshotExportArtifact>
@@ -756,11 +777,11 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     bool m_cloudUploadPreparing = false;
     quint64 m_cloudUploadGeneration = 0;
     [[nodiscard]] qreal imageExportScale() const;
-    void saveSourceToFile(ScreenshotExportSource source, const QString& outputPath,
+    void saveSourceToFile(ScreenshotSelectionImageOutput output, const QString& outputPath,
                           ScreenshotImageFileFormat format, ScreenshotPdfOptions pdf,
                           ScreenshotImageEncodingOptions encoding, quint64 generation,
                           std::shared_ptr<std::optional<ScreenshotHistoryEntry>> historyCandidate,
-                          qreal outputScale, ScreenshotExportTasks tasks);
+                          ScreenshotExportTasks tasks);
     void completeFileSave(ScreenshotExportTaskResult result, quint64 generation,
                           std::shared_ptr<std::optional<ScreenshotHistoryEntry>> historyCandidate,
                           snow_shot::storage::CaptureHistorySource historySource,
@@ -782,10 +803,6 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
                           std::shared_ptr<std::optional<ScreenshotHistoryEntry>> historyCandidate,
                           std::optional<ScreenshotClipboardPlacement> placement = {},
                           std::optional<ScreenshotClipboardAppearance> appearance = {});
-    void saveScrollingSnapshotForCopy(
-        ScreenshotScrollingSnapshot snapshot, quint64 generation,
-        ScreenshotImageOutputOptions output, snow_shot::storage::CaptureHistorySource historySource,
-        std::shared_ptr<std::optional<ScreenshotHistoryEntry>> historyCandidate);
     void exportArtifact(std::shared_ptr<ScreenshotExportArtifact> artifact, quint64 generation,
                         ScreenshotImageOutputOptions output,
                         snow_shot::storage::CaptureHistorySource historySource,
@@ -3694,69 +3711,31 @@ void ScreenshotController::Impl::restoreScrollingStartPresentation() {
 }
 
 void ScreenshotController::Impl::splitScrollingScreenshot() {
-    openScrollingScreenshotImage(false);
-}
-
-void ScreenshotController::Impl::editScrollingScreenshot() {
-    openScrollingScreenshotImage(true);
-}
-
-void ScreenshotController::Impl::openScrollingScreenshotImage(bool editing) {
-    if (m_scrollingCaptureController == nullptr || !m_scrollingCaptureController->active()) {
+    if (!activeScrollingViewport() ||
+        imageAvailability() != ScreenshotImageAvailability::Interactive)
         return;
-    }
-    const QSize sourceSize = m_scrollingCaptureController->trimmedSize();
-    if (sourceSize.isEmpty() || isScrollingScreenshotFileOnly(sourceSize)) {
-        return;
-    }
     const std::optional<quint64> exportGeneration = beginImageExport();
-    if (!exportGeneration.has_value()) {
+    if (!exportGeneration)
         return;
-    }
     const QPointer<ScreenshotController> receiver(&owner);
     const QDateTime createdUtc = QDateTime::currentDateTimeUtc();
     const auto initialDirection = m_scrollingCaptureController->recognitionMode() ==
                                           ScreenshotScrollingRecognitionMode::Vertical
                                       ? snow_shot::presentation::ImageSplitDirection::Horizontal
                                       : snow_shot::presentation::ImageSplitDirection::Vertical;
-    const bool scheduled = m_scrollingCaptureController->requestTrimmedSnapshot(
-        [receiver, sourceSize, createdUtc, editing, initialDirection,
-         generation = *exportGeneration](ScreenshotScrollingSnapshot snapshot) {
-            if (receiver.isNull() || receiver->m_impl == nullptr ||
-                !receiver->m_impl->imageExportCurrent(generation)) {
-                return;
-            }
-            const bool notify = receiver->m_impl->imageExportNotificationCurrent(generation);
-            static_cast<void>(receiver->m_impl->finishImageExport(generation));
-            if (!snapshot.isValid()) {
-                if (notify) {
-                    receiver->m_impl->m_messages->error(
-                        editing ? QStringLiteral("scrolling-image-editing")
-                                : QStringLiteral("scrolling-image-splitting"),
-                        QCoreApplication::translate(
-                            "ScreenshotController",
-                            "The scrolling screenshot could not be prepared"));
-                }
-                return;
-            }
-            auto source = ScreenshotExportSource::fromScrollingSnapshot(std::move(snapshot));
-            if (editing) {
-                emit receiver->imageEditingSourceRequested(source);
-                return;
-            }
-            emit receiver->imageSplittingRequested(
-                {std::move(source), {}, createdUtc, {}, sourceSize, initialDirection});
-        });
-    if (!scheduled) {
-        static_cast<void>(finishImageExport(*exportGeneration));
-        m_messages->error(
-            editing ? QStringLiteral("scrolling-image-editing")
-                    : QStringLiteral("scrolling-image-splitting"),
-            QCoreApplication::translate("ScreenshotController",
-                                        "The scrolling screenshot could not be prepared"));
-        return;
-    }
-    detachCaptureForExport();
+    const auto ready = [receiver, createdUtc, initialDirection,
+                        generation = *exportGeneration](ScreenshotSelectionImageOutput output) {
+        if (!receiver || !receiver->m_impl || !receiver->m_impl->finishImageExport(generation))
+            return;
+        const QSize size = output.outputSize();
+        emit receiver->imageSplittingRequested(
+            {std::move(output).scaledSource(), {}, createdUtc, {}, size, initialDirection});
+    };
+    if (requestScrollingImageOutput(ready, detachedScrollingFailure(*exportGeneration)))
+        detachCaptureForExport();
+    else if (finishImageExport(*exportGeneration))
+        m_messages->error(QStringLiteral("scrolling-image-splitting"),
+                          scrollingImagePreparationError());
 }
 
 void ScreenshotController::Impl::cancelLivePinInitialization() {
@@ -3928,8 +3907,7 @@ CaptureActionStart ScreenshotController::Impl::pinSelection(bool userInitiated,
                 }
                 if (!snapshot.isValid() || targetScreen == nullptr) {
                     SNOW_SHOT_PIN_PERF_FINISH(false);
-                    auto error = QCoreApplication::translate(
-                        "ScreenshotController", "The scrolling screenshot could not be prepared");
+                    auto error = scrollingImagePreparationError();
                     if (output.feedback == ActionFeedback::Desktop)
                         receiver->m_impl->showDesktopActionResult(
                             CaptureAction::Pin, {ActionOutcome::Failed, std::move(error)});
@@ -3991,8 +3969,7 @@ CaptureActionStart ScreenshotController::Impl::pinSelection(bool userInitiated,
             });
         if (!scheduled) {
             SNOW_SHOT_PIN_PERF_FINISH(false);
-            auto error = QCoreApplication::translate(
-                "ScreenshotController", "The scrolling screenshot could not be prepared");
+            auto error = scrollingImagePreparationError();
             if (!desktop)
                 m_messages->error(QString::fromLatin1(kCopyMessageKey), error);
             completeScrollingResultExport(*exportGeneration);
@@ -4989,6 +4966,65 @@ ScreenshotController::Impl::selectionImageOutput(ScreenshotExportTasks& tasks) {
     return {ScreenshotExportSource::fromImageLoader(std::move(load)), imageExportScale()};
 }
 
+bool ScreenshotController::Impl::requestScrollingImageOutput(
+    ScrollingImageReady ready, std::function<void()> failed,
+    ScreenshotScrollingCaptureController::SnapshotCancellationCallback cancelled) {
+    // Auto depends on the viewport and displays, which may be gone by snapshot delivery.
+    return m_scrollingCaptureController->requestTrimmedSnapshot(
+        [ready = std::move(ready), failed = std::move(failed),
+         scale = imageExportScale()](ScreenshotScrollingSnapshot snapshot) {
+            if (!snapshot.isValid())
+                return failed();
+            const QSize size = snapshot.pixelSize();
+            ready(
+                {ScreenshotExportSource::fromScrollingSnapshot(std::move(snapshot)), scale, size});
+        },
+        std::move(cancelled));
+}
+
+void ScreenshotController::Impl::requestScrollingImageInCapture(
+    const QString& messageKey, ScrollingImageReady ready, std::function<bool()> releaseIfPending) {
+    const auto report = [receiver = QPointer(&owner), epoch = m_captureEpoch, messageKey] {
+        if (receiver && receiver->m_impl && receiver->m_impl->m_captureEpoch == epoch &&
+            receiver->m_impl->activeScrollingViewport() && !receiver->m_impl->m_shuttingDown)
+            receiver->m_impl->m_messages->error(messageKey, scrollingImagePreparationError());
+    };
+    // Cancellation only releases pending UI state. A failed snapshot also needs feedback,
+    // unless the dialog or upload has already been superseded.
+    const auto failed = [report, releaseIfPending] {
+        if (!releaseIfPending || releaseIfPending())
+            report();
+    };
+    if (!requestScrollingImageOutput(std::move(ready), failed, releaseIfPending)) {
+        // The worker can reject after synchronously cancelling the request.
+        if (releaseIfPending)
+            releaseIfPending();
+        report();
+    }
+}
+
+std::function<void()>
+ScreenshotController::Impl::detachedScrollingFailure(quint64 generation, ActionFeedback feedback,
+                                                     ClipboardPublication publication) {
+    // Copy, Quick Save and Split close the overlay as soon as the request is accepted.
+    return [receiver = QPointer(&owner), generation, feedback, publication] {
+        if (!receiver || !receiver->m_impl)
+            return;
+        auto& impl = *receiver->m_impl;
+        const bool notify =
+            feedback == ActionFeedback::Desktop || impl.imageExportNotificationCurrent(generation);
+        if (!impl.finishImageExport(generation))
+            return;
+        if (publication) {
+            if (!ScreenshotClipboardService::publicationCurrent(publication))
+                return;
+            ScreenshotClipboardService::cancelPublication(publication);
+        }
+        if (notify && receiver && !impl.m_shuttingDown)
+            showSilentResult(false, scrollingImagePreparationError());
+    };
+}
+
 std::shared_ptr<ScreenshotExportArtifact>
 ScreenshotController::Impl::nativeImageOutputArtifact(ScreenshotExportTasks& tasks) {
     if (activeScrollingViewport()) {
@@ -4996,11 +5032,12 @@ ScreenshotController::Impl::nativeImageOutputArtifact(ScreenshotExportTasks& tas
         auto source = owner.mcpExportArtifact(1.0);
         if (scale == 1.0 || !source)
             return source;
-        return scaledExport(ScreenshotExportSource::fromArtifact(std::move(source)), scale, tasks);
+        return ScreenshotSelectionImageOutput{
+            ScreenshotExportSource::fromArtifact(std::move(source)), scale}
+            .makeArtifact(tasks);
     }
     auto output = selectionImageOutput(tasks);
-    return output.source.isValid() ? scaledExport(std::move(output.source), output.scale, tasks)
-                                   : nullptr;
+    return output.source.isValid() ? std::move(output).makeArtifact(tasks) : nullptr;
 }
 
 void ScreenshotController::Impl::cancelCloudUpload() {
@@ -5084,32 +5121,25 @@ void ScreenshotController::Impl::uploadSelectionToCloud() {
                 }
             });
     };
-    bool scheduled = true;
-    if (scrolling)
-        scheduled = m_scrollingCaptureController->requestTrimmedSnapshot(
-            [start, scale = imageExportScale(),
-             tasks = std::move(tasks)](ScreenshotScrollingSnapshot snapshot) mutable {
-                auto artifact =
-                    scaledExport(ScreenshotExportSource::fromScrollingSnapshot(std::move(snapshot)),
-                                 scale, tasks);
+    if (scrolling) {
+        requestScrollingImageInCapture(
+            QStringLiteral("cloud-upload"),
+            [start, tasks = std::move(tasks)](ScreenshotSelectionImageOutput output) mutable {
+                auto artifact = std::move(output).makeArtifact(tasks);
                 start(std::move(artifact), std::move(tasks));
             },
             [receiver, epoch, generation] {
-                if (receiver && receiver->m_impl && receiver->m_impl->m_captureEpoch == epoch &&
-                    receiver->m_impl->m_cloudUploadGeneration == generation)
-                    receiver->m_impl->cancelCloudUpload();
+                if (!receiver || !receiver->m_impl || receiver->m_impl->m_captureEpoch != epoch ||
+                    receiver->m_impl->m_cloudUploadGeneration != generation)
+                    return false;
+                receiver->m_impl->cancelCloudUpload();
+                return true;
             });
-    else if (auto artifact = nativeImageOutputArtifact(tasks))
+    } else if (auto artifact = nativeImageOutputArtifact(tasks)) {
         start(std::move(artifact), std::move(tasks));
-    else
-        scheduled = false;
-    if (!scheduled) {
-        m_cloudUploadPreparing = false;
-        if (auto* toolbar = m_overlayCoordinator->toolbar())
-            toolbar->palette()->setCloudUploadBusy(false);
-        m_messages->error(QStringLiteral("cloud-upload"),
-                          QCoreApplication::translate("ScreenshotController",
-                                                      "The screenshot export queue is full"));
+    } else {
+        cancelCloudUpload();
+        m_messages->error(QStringLiteral("cloud-upload"), exportQueueFullMessage());
     }
 }
 
@@ -5231,18 +5261,16 @@ CaptureActionStart ScreenshotController::Impl::quickSaveSelection(ActionFeedback
     auto tasks = tasksFor(ExportTrigger::ScreenshotSave);
     auto saveSource = [save](ScreenshotSelectionImageOutput output, ScreenshotExportTasks tasks,
                              bool detached) {
-        auto artifact = scaledExport(std::move(output.source), output.scale, tasks);
+        auto artifact = std::move(output).makeArtifact(tasks);
         return save(std::move(artifact), std::move(tasks), detached);
     };
     bool scheduled = false;
     if (scrolling) {
-        scheduled = m_scrollingCaptureController->requestTrimmedSnapshot(
-            [saveSource, scale = imageExportScale(),
-             tasks = std::move(tasks)](ScreenshotScrollingSnapshot snapshot) mutable {
-                saveSource(
-                    {ScreenshotExportSource::fromScrollingSnapshot(std::move(snapshot)), scale},
-                    std::move(tasks), true);
-            });
+        scheduled = requestScrollingImageOutput(
+            [saveSource, tasks = std::move(tasks)](ScreenshotSelectionImageOutput output) mutable {
+                saveSource(std::move(output), std::move(tasks), true);
+            },
+            detachedScrollingFailure(*generation, feedback));
         if (scheduled)
             playExportShutterSound();
     } else {
@@ -5254,7 +5282,8 @@ CaptureActionStart ScreenshotController::Impl::quickSaveSelection(ActionFeedback
     }
     if (!scheduled) {
         const auto failure = ScreenshotExportTaskResult::failure(
-            ScreenshotExportFailureStage::Queue, exportQueueFullMessage());
+            scrolling ? ScreenshotExportFailureStage::Source : ScreenshotExportFailureStage::Queue,
+            scrolling ? scrollingImagePreparationError() : exportQueueFullMessage());
         completeFileSave(failure, *generation, history,
                          snow_shot::storage::CaptureHistorySource::SavedToFile, {}, false,
                          feedback);
@@ -5363,7 +5392,7 @@ void ScreenshotController::Impl::printSelection() {
                 {{QStringLiteral("request_kind"), QStringLiteral("capture")},
                  {QStringLiteral("operation"), QString::number(epoch)},
                  {QStringLiteral("stage"), !snapshotSucceeded ? QStringLiteral("export_image")
-                                           : !printer ? QStringLiteral("service_destroyed")
+                                           : !printer         ? QStringLiteral("service_destroyed")
                                                       : QStringLiteral("service_rejected")}},
                 QtWarningMsg);
             finished({ScreenshotPrintService::Status::Failed,
@@ -5675,24 +5704,16 @@ void ScreenshotController::Impl::saveSelectionToFile() {
     }
     const QPointer<ScreenshotController> receiver(&owner);
     const auto epoch = m_captureEpoch;
-    if (!m_scrollingCaptureController->requestTrimmedSnapshot(
-            [receiver, epoch, scale = imageExportScale(), history = std::move(history),
-             tasks = std::move(tasks)](ScreenshotScrollingSnapshot snapshot) mutable {
-                if (!receiver || !receiver->m_impl || receiver->m_impl->m_captureEpoch != epoch ||
-                    !receiver->m_impl->m_scrollingCaptureController ||
-                    !receiver->m_impl->m_scrollingCaptureController->active())
-                    return;
-                const QSize size = snapshot.pixelSize();
-                receiver->m_impl->saveSelectionWithSystemDialog(
-                    {ScreenshotExportSource::fromScrollingSnapshot(std::move(snapshot)), scale,
-                     size},
-                    std::move(history), std::move(tasks));
-            })) {
-        m_messages->error(
-            QString::fromLatin1(kSaveMessageKey),
-            QCoreApplication::translate("ScreenshotController",
-                                        "The screenshot could not be prepared for saving"));
-    }
+    requestScrollingImageInCapture(
+        QString::fromLatin1(kSaveMessageKey),
+        [receiver, epoch, history = std::move(history),
+         tasks = std::move(tasks)](ScreenshotSelectionImageOutput output) mutable {
+            if (!receiver || !receiver->m_impl || receiver->m_impl->m_captureEpoch != epoch ||
+                !receiver->m_impl->activeScrollingViewport())
+                return;
+            receiver->m_impl->saveSelectionWithSystemDialog(std::move(output), std::move(history),
+                                                            std::move(tasks));
+        });
 }
 
 void ScreenshotController::Impl::saveSelectionWithSystemDialog(
@@ -5735,7 +5756,7 @@ void ScreenshotController::Impl::saveSelectionWithSystemDialog(
     const auto names = captureExportContext(outputSettings.imageSaveDirectory(),
                                             outputSettings.manualSaveFilenameFormat());
     const auto encoding = snow_shot::presentation::screenshotEncodingOptions(outputSettings);
-    const QSize outputSize = screenshotHiDpiImageSize(output.sourceSize, output.scale);
+    const QSize outputSize = output.outputSize();
     const auto supportsFormat = [&](ScreenshotImageFileFormat format) {
         return output.sourceSize.isEmpty() ||
                screenshot_save_export::preflight(
@@ -5782,8 +5803,8 @@ void ScreenshotController::Impl::saveSelectionWithSystemDialog(
     }
     tasks.deferClipboardPublication();
     playExportShutterSound();
-    saveSourceToFile(std::move(output.source), outputPath, format, pdf, encoding, *exportGeneration,
-                     std::move(history), output.scale, std::move(tasks));
+    saveSourceToFile(std::move(output), outputPath, format, pdf, encoding, *exportGeneration,
+                     std::move(history), std::move(tasks));
     if (receiver && m_captureEpoch == epoch)
         detachCaptureForExport(ScreenshotCaptureFocusDisposition::RestorePrevious);
 }
@@ -6014,29 +6035,32 @@ void ScreenshotController::Impl::saveSelectionWithSnowDialog() {
     auto tasks = fileOnly ? ScreenshotExportTasks{} : tasksFor(ExportTrigger::ScreenshotSave);
     if (activeScrollingViewport()) {
         m_scrollingCaptureController->setExportPaused(true);
-        if (!m_scrollingCaptureController->requestTrimmedSnapshot(
-                [open, scale = imageExportScale(),
-                 tasks](ScreenshotScrollingSnapshot snapshot) mutable {
-                    auto artifact = scaledExport(
-                        ScreenshotExportSource::fromScrollingSnapshot(std::move(snapshot)), scale,
-                        tasks);
-                    open(std::move(artifact), std::move(tasks));
-                }))
-            finished(false);
+        requestScrollingImageInCapture(
+            QString::fromLatin1(kSaveMessageKey),
+            [open, tasks = std::move(tasks)](ScreenshotSelectionImageOutput output) mutable {
+                auto artifact = std::move(output).makeArtifact(tasks);
+                open(std::move(artifact), std::move(tasks));
+            },
+            [completed, finished] {
+                if (*completed)
+                    return false;
+                finished(false);
+                return true;
+            });
     } else if (m_selection.hasPixelSelection()) {
-        auto output = selectionImageOutput(tasks);
-        auto artifact = scaledExport(std::move(output.source), output.scale, tasks);
+        auto artifact = selectionImageOutput(tasks).makeArtifact(tasks);
         open(std::move(artifact), std::move(tasks));
     } else
         finished(false);
 }
 
 void ScreenshotController::Impl::saveSourceToFile(
-    ScreenshotExportSource source, const QString& outputPath, ScreenshotImageFileFormat format,
-    ScreenshotPdfOptions pdf, ScreenshotImageEncodingOptions encoding, quint64 generation,
-    std::shared_ptr<std::optional<ScreenshotHistoryEntry>> historyCandidate, qreal outputScale,
+    ScreenshotSelectionImageOutput output, const QString& outputPath,
+    ScreenshotImageFileFormat format, ScreenshotPdfOptions pdf,
+    ScreenshotImageEncodingOptions encoding, quint64 generation,
+    std::shared_ptr<std::optional<ScreenshotHistoryEntry>> historyCandidate,
     ScreenshotExportTasks tasks) {
-    auto artifact = scaledExport(std::move(source), outputScale, tasks);
+    auto artifact = std::move(output).makeArtifact(tasks);
     const QPointer<ScreenshotController> receiver(&owner);
     std::erase_if(m_saveArtifacts, [](const auto& weak) { return weak.expired(); });
     m_saveArtifacts.push_back(artifact);
@@ -6374,8 +6398,9 @@ CaptureActionStart ScreenshotController::Impl::copySelection(bool userInitiated,
         return {};
     const bool scrolling = activeScrollingViewport().has_value();
     ScreenshotImageOutputOptions output{
-        tasksFor(ExportTrigger::ScreenshotCopy, userInitiated), imageExportScale(),
-        ScreenshotClipboardService::reservePublication(QApplication::clipboard()), feedback};
+        .tasks = tasksFor(ExportTrigger::ScreenshotCopy, userInitiated),
+        .publication = ScreenshotClipboardService::reservePublication(QApplication::clipboard()),
+        .feedback = feedback};
     const bool historyEligible = !isScreenshotRecognitionTool(m_interaction.activeTool());
     if (scrolling) {
         const bool shouldSnapshotHistory =
@@ -6389,19 +6414,20 @@ CaptureActionStart ScreenshotController::Impl::copySelection(bool userInitiated,
             return {};
         }
         const QPointer<ScreenshotController> receiver(&owner);
-        const bool scheduled = m_scrollingCaptureController->requestTrimmedSnapshot(
+        const bool scheduled = requestScrollingImageOutput(
             [receiver, generation = *exportGeneration, output,
-             historyCandidate](ScreenshotScrollingSnapshot snapshot) mutable {
+             historyCandidate](ScreenshotSelectionImageOutput image) mutable {
                 if (receiver.isNull() || receiver->m_impl == nullptr ||
                     !receiver->m_impl->imageExportCurrent(generation)) {
                     return;
                 }
-                receiver->m_impl->saveScrollingSnapshotForCopy(
-                    std::move(snapshot), generation, output, historySource, historyCandidate);
-            });
+                auto artifact = std::move(image).makeArtifact(output.tasks);
+                receiver->m_impl->exportArtifact(std::move(artifact), generation, std::move(output),
+                                                 historySource, historyCandidate);
+            },
+            detachedScrollingFailure(*exportGeneration, feedback, output.publication));
         if (!scheduled) {
-            auto error = QCoreApplication::translate(
-                "ScreenshotController", "The scrolling screenshot could not be prepared");
+            auto error = scrollingImagePreparationError();
             if (feedback == ActionFeedback::Capture)
                 m_messages->error(QString::fromLatin1(kCopyMessageKey), error);
             completeScrollingResultExport(*exportGeneration);
@@ -6412,6 +6438,7 @@ CaptureActionStart ScreenshotController::Impl::copySelection(bool userInitiated,
         detachCaptureForExport(ScreenshotCaptureFocusDisposition::RestorePrevious);
         return {true};
     }
+    output.imageScale = imageExportScale();
     prepareFollowUpPin(output.tasks);
     deactivateRecognition();
     const std::optional<quint64> exportGeneration = beginImageExport();
@@ -6466,19 +6493,11 @@ void ScreenshotController::Impl::saveImageForCopy(
     std::shared_ptr<std::optional<ScreenshotHistoryEntry>> historyCandidate,
     std::optional<ScreenshotClipboardPlacement> placement,
     std::optional<ScreenshotClipboardAppearance> appearance) {
-    auto artifact = scaledExport(ScreenshotExportSource::fromImage(
-                                     std::move(image), std::move(placement), std::move(appearance)),
-                                 output.imageScale, output.tasks);
-    exportArtifact(std::move(artifact), generation, std::move(output), historySource,
-                   std::move(historyCandidate));
-}
-
-void ScreenshotController::Impl::saveScrollingSnapshotForCopy(
-    ScreenshotScrollingSnapshot snapshot, quint64 generation, ScreenshotImageOutputOptions output,
-    snow_shot::storage::CaptureHistorySource historySource,
-    std::shared_ptr<std::optional<ScreenshotHistoryEntry>> historyCandidate) {
-    auto artifact = scaledExport(ScreenshotExportSource::fromScrollingSnapshot(std::move(snapshot)),
-                                 output.imageScale, output.tasks);
+    ScreenshotSelectionImageOutput imageOutput{
+        ScreenshotExportSource::fromImage(std::move(image), std::move(placement),
+                                          std::move(appearance)),
+        output.imageScale};
+    auto artifact = std::move(imageOutput).makeArtifact(output.tasks);
     exportArtifact(std::move(artifact), generation, std::move(output), historySource,
                    std::move(historyCandidate));
 }

@@ -101,7 +101,6 @@ class ScreenshotToolbarCommandSink {
     virtual void applyTextTranslationService(const QString&) {}
     virtual void startScrollingScreenshot() = 0;
     virtual void splitScrollingScreenshot() {}
-    virtual void editScrollingScreenshot() {}
     virtual void setScrollingScreenshotRecognitionMode(ScreenshotScrollingRecognitionMode) {}
     virtual void setScrollingScreenshotAutoScroll(bool) {}
     virtual void setScrollingScreenshotAutoScrollReversed(bool) {}

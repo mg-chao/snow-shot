@@ -66,6 +66,7 @@
 #include "widgets/select.h"
 #include "snow_shot/presentation/screenshotsilentexecution.h"
 #include "snow_shot/presentation/screenshotsavepreviewcanvas.h"
+#include "snow_shot/presentation/screenshotscrollingcapturecontroller.h"
 #include "snow_shot/presentation/screenshotscrollingsnapshot.h"
 #include "snow_shot/presentation/screenshotairdropservice.h"
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
@@ -4955,6 +4956,168 @@ void failedRecognitionAfterScrollingRestoresMove() {
             "selection changes are accepted after leaving scrolling capture");
 }
 
+ScreenshotOverlayWindow* prepareFailingScrollingExport(ScreenshotController& controller) {
+    using Access = ScreenshotControllerTestAccess;
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    Access::prepareSelection(controller, fixture(), selection, true);
+    auto* overlay = Access::presentSelection(controller);
+    Access::toolbar(controller)->setScrollingScreenshotMode(true);
+    const auto snapshot = scrollingSnapshot(fixture());
+    Access::prepareScrollingSnapshot(controller, snapshot);
+    // Only the full snapshot is cached. A different trim reaches the real worker, which
+    // has no stitch session in this fixture and asynchronously returns an empty snapshot.
+    auto* capture = controller.findChild<ScreenshotScrollingCaptureController*>();
+    require(overlay && capture && capture->setTrimRange(1, snapshot.pixelSize().height()),
+            "prepare an exportable trim with no backing stitch session");
+    return overlay;
+}
+
+void scrollingSnapshotFailuresDuringCapture() {
+    using Access = ScreenshotControllerTestAccess;
+    using Sink = ScreenshotToolbarCommandSink;
+    using adqt::widgets::AdMessage;
+    using adqt::widgets::AdMessageService;
+    const snow_shot::storage::ScreenshotSettings settings;
+    cloud_upload_tests::S3Server server;
+    const auto profile = cloud_upload_tests::configuration(server.url());
+    require(
+        snow_shot::storage::CloudUploadConfigurationSettings().setSettings({{profile}, profile.id}),
+        "configure scrolling upload");
+    const QString error = QStringLiteral("The scrolling screenshot could not be prepared");
+    enum class Destination { InApp, System, Cloud };
+    for (const auto destination : {Destination::InApp, Destination::System, Destination::Cloud}) {
+        QStringList errors;
+        bool opened = false;
+        ScreenshotController controller;
+        const QPointer<ScreenshotOverlayWindow> overlay = prepareFailingScrollingExport(controller);
+        Access::setManualSaveDialog(controller, [&](const QString&, QString*) {
+            opened = true;
+            return QString{};
+        });
+        auto* messages = AdMessageService::instance(overlay);
+        require(messages, "the scrolling capture owns its error messages");
+        QObject::connect(messages, &AdMessage::messageOpened, &controller, [&](auto* message) {
+            if (message->type() == AdMessage::Type::Error)
+                errors.append(message->content());
+            require(message->type() != AdMessage::Type::Loading,
+                    "an invalid snapshot must not start an upload");
+        });
+        auto& commands = Access::commands(controller);
+        auto* palette = Access::toolbar(controller)->palette();
+        auto* upload = palette->findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("screenshotCloudUploadButton"));
+        require(settings.setSaveAsFileDialog(destination == Destination::System
+                                                 ? QStringLiteral("system")
+                                                 : QStringLiteral("snow_shot")) &&
+                    upload,
+                "prepare the save and upload actions");
+        if (destination == Destination::Cloud) {
+            require(commands.invoke(&Sink::uploadSelectionToCloud) && upload->busy(),
+                    "cloud upload waits for the snapshot");
+        } else {
+            commands.saveSelectionToFile();
+            if (destination == Destination::InApp)
+                require(controller.property("saveDialogOpen").toBool() &&
+                            Access::scrollingCapturePausedForExport(controller),
+                        "in-app save pauses scrolling while acquiring the snapshot");
+        }
+        require(errors.isEmpty() && !opened, "the worker accepts the snapshot request");
+        waitUntil([&] { return !errors.isEmpty() || opened; }, "report the snapshot failure");
+        require(errors == QStringList{error} && !opened && server.count == 0,
+                "report one preparation error before any save dialog or upload starts");
+        require(!Access::exportActive(controller) && overlay && overlay->isVisible() &&
+                    upload->isEnabled() && !upload->busy() &&
+                    !controller.property("saveDialogOpen").toBool() &&
+                    !controller.findChild<adqt::widgets::AdModal*>(
+                        QStringLiteral("screenshotSaveAsFileModal")) &&
+                    !Access::scrollingCapturePausedForExport(controller),
+                "the scrolling capture is ready to retry");
+
+        Access::prepareScrollingSnapshot(controller, scrollingSnapshot(fixture()));
+        if (destination == Destination::System) {
+            commands.saveSelectionToFile();
+            waitUntil([&] { return opened; }, "a valid snapshot can be saved after the failure");
+        } else {
+            const bool cloud = destination == Destination::Cloud;
+            require(commands.invoke(cloud ? &Sink::uploadSelectionToCloud
+                                          : &Sink::saveSelectionToFile) &&
+                        (cloud ? upload->busy() : Access::exportActive(controller)),
+                    "the same action can start a new request");
+            controller.mcpCancelCapture();
+            QCoreApplication::processEvents();
+            require(errors == QStringList{error} && !Access::exportActive(controller) &&
+                        !controller.property("saveDialogOpen").toBool() && server.count == 0,
+                    "cancellation retires the retry without reporting another error");
+        }
+    }
+}
+
+void rejectedScrollingSavePreservesPendingSnapshot() {
+    using Access = ScreenshotControllerTestAccess;
+    using adqt::widgets::AdMessage;
+    require(
+        snow_shot::storage::ScreenshotSettings().setSaveAsFileDialog(QStringLiteral("snow_shot")),
+        "use the in-app save dialog");
+    bool delivered = false;
+    QStringList errors;
+    ScreenshotController controller;
+    auto* overlay = prepareFailingScrollingExport(controller);
+    auto* messages = adqt::widgets::AdMessageService::instance(overlay);
+    QObject::connect(messages, &AdMessage::messageOpened, &controller, [&](auto* message) {
+        if (message->type() == AdMessage::Type::Error)
+            errors.append(message->content());
+    });
+    auto* capture = controller.findChild<ScreenshotScrollingCaptureController*>();
+    require(capture && capture->requestTrimmedSnapshot([&](auto) { delivered = true; }),
+            "occupy the snapshot request slot");
+    Access::commands(controller).saveSelectionToFile();
+    require(!delivered && !Access::exportActive(controller) &&
+                !controller.property("saveDialogOpen").toBool() &&
+                !Access::scrollingCapturePausedForExport(controller) &&
+                errors ==
+                    QStringList{QStringLiteral("The scrolling screenshot could not be prepared")},
+            "a rejected request immediately releases the save dialog and reports its failure");
+    waitUntil([&] { return delivered; }, "the original snapshot request still completes");
+    require(errors.size() == 1, "a rejected save reports its failure only once");
+}
+
+void scrollingSnapshotFailuresAfterCapture(const QString& directory) {
+    using Access = ScreenshotControllerTestAccess;
+    using Sink = ScreenshotToolbarCommandSink;
+    using adqt::widgets::AdMessage;
+    using adqt::widgets::AdMessageService;
+    require(snow_shot::storage::ScreenshotSettings().setImageSaveDirectory(directory),
+            "configure a valid quick save directory");
+    const QString error = QStringLiteral("The scrolling screenshot could not be prepared");
+    for (const auto action : {&Sink::quickSaveSelection, &Sink::copySelectionToClipboard,
+                              &Sink::splitScrollingScreenshot}) {
+        AdMessageService::destroyAll();
+        ScreenshotController controller;
+        prepareFailingScrollingExport(controller);
+        QObject::connect(&controller, &ScreenshotController::imageSplittingRequested, &controller,
+                         [](const auto&) { require(false, "never split an invalid snapshot"); });
+        (Access::commands(controller).*action)();
+        require(controller.captureAvailable() && Access::exportActive(controller),
+                "the accepted snapshot request survives capture teardown");
+        waitUntil([&] { return !Access::exportActive(controller); },
+                  "a failed detached snapshot retires the export");
+        require(desktopMessages(AdMessage::Type::Error) == QStringList{error} &&
+                    desktopMessages(AdMessage::Type::Success).isEmpty(),
+                "after capture closes, report the snapshot failure once on the desktop");
+    }
+    AdMessageService::destroyAll();
+    ScreenshotController controller;
+    prepareFailingScrollingExport(controller);
+    Access::commands(controller).copySelectionToClipboard();
+    const auto newer = ScreenshotClipboardService::reservePublication();
+    waitUntil([&] { return !Access::exportActive(controller); },
+              "a superseded copy releases its pending export");
+    require(ScreenshotClipboardService::publicationCurrent(newer) &&
+                desktopMessages(AdMessage::Type::Error).isEmpty(),
+            "a stale snapshot failure leaves the newer clipboard request alone");
+}
+
 void largeScrollingCaptureOnlyOffersSaveAsFile() {
     using Access = ScreenshotControllerTestAccess;
     using Mode = ScreenshotScrollingRecognitionMode;
@@ -5927,6 +6090,85 @@ void scrollingMcpPreservesExplicitOutputScale() {
     }
 }
 
+void scrollingImageToolsShareHiDpiOutput() {
+    using Access = ScreenshotControllerTestAccess;
+    using Mode = ScreenshotScrollingRecognitionMode;
+    using namespace snow_shot::presentation;
+    const snow_shot::storage::ScreenshotSettings settings;
+    const auto previousScale = settings.hiDpiImageScaling();
+    const auto restoreScale = qScopeGuard([&] { settings.setHiDpiImageScaling(previousScale); });
+    const auto check = [&](Mode mode, const QString& scaling, QSize expectedSize) {
+        require(settings.setHiDpiImageScaling(scaling), "configure scrolling image export scale");
+        ScreenshotController controller;
+        ScreenshotSelectionParams selection;
+        selection.selection = QRect(10, 12, 80, 50);
+        Access::prepareSelection(controller, fixture(), selection, true);
+        Access::setDisplayScale(controller, 2.0);
+        auto* toolbar = Access::toolbar(controller);
+        toolbar->setScrollingScreenshotMode(true);
+        const auto snapshot = scrollingSnapshot(fixture().copy(0, 0, 117, 77), mode);
+        Access::prepareScrollingSnapshot(controller, snapshot, mode);
+        auto* edit = toolbar->palette()->findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("screenshotScrollingImageEditingButton"));
+        auto* split = toolbar->palette()->findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("screenshotScrollingImageSplittingButton"));
+        require(edit && edit->isEnabled() && split && split->isEnabled(),
+                "a ready scrolling image enables both tools");
+
+        QImage editorImage;
+        std::function<void(bool)> loaded;
+        controller.setImageEditingPresenter([&](QImage image, std::function<void(bool)> done) {
+            editorImage = std::move(image);
+            loaded = std::move(done);
+            return true;
+        });
+        edit->click();
+        require(Access::imageEditingHandoffPending(controller) &&
+                    !Access::commands(controller)
+                         .invoke(&ScreenshotToolbarCommandSink::openSelectionInImageEditor),
+                "both editor entry points share one pending handoff");
+        waitUntil([&] { return bool(loaded); }, "the secondary toolbar reaches the editor");
+        require(editorImage.size() == expectedSize &&
+                    Access::scrollingCapturePausedForExport(controller),
+                "Image editing scales the stitched pixels once and waits for the editor");
+        std::exchange(loaded, {})(false);
+        require(!controller.captureAvailable() && !Access::exportActive(controller) &&
+                    !Access::scrollingCapturePausedForExport(controller),
+                "a failed editor load leaves the scrolling capture ready to split");
+
+        ImageSplitWindow window;
+        int requests = 0;
+        QObject::connect(&controller, &ScreenshotController::imageSplittingRequested, &window,
+                         [&](const ImageSplitSource& source) {
+                             ++requests;
+                             require(source.outputSize == expectedSize &&
+                                         source.createdUtc.isValid(),
+                                     "split import reserves the scaled output size");
+                             window.presentSource(source);
+                         });
+        split->click();
+        require(controller.captureAvailable() &&
+                    settings.setHiDpiImageScaling(scaling == u"disabled"
+                                                      ? QStringLiteral("200")
+                                                      : QStringLiteral("disabled")),
+                "split detaches capture and freezes its scale before asynchronous delivery");
+        waitUntil([&] { return requests && !window.loading(); }, "load the split image");
+        const auto direction = mode == Mode::Vertical ? ImageSplitDirection::Horizontal
+                                                      : ImageSplitDirection::Vertical;
+        require(requests == 1 && !Access::exportActive(controller) &&
+                    window.lastError().isEmpty() &&
+                    samePixels(window.document()->image(), editorImage) &&
+                    window.document()->settings().direction == direction &&
+                    snapshot.rowSource().size == QSize(117, 77),
+                "splitting receives the editor pixels and perpendicular guides without changing "
+                "the snapshot");
+        window.shutdown();
+    };
+    check(Mode::Vertical, QStringLiteral("150"), {78, 51});
+    check(Mode::Horizontal, QStringLiteral("auto"), {59, 39});
+    check(Mode::Vertical, QStringLiteral("disabled"), {117, 77});
+}
+
 void scrollingCopyUsesHiDpiScalingWithEveryFileOption() {
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
     const auto originalPolicy = storage.captureHistoryPolicy();
@@ -6163,6 +6405,10 @@ void pinOutputsUseHiDpiScaling() {
                         settings.setShowSaveResult(false),
                     "configure scaled pin outputs");
             QApplication::clipboard()->setText(QStringLiteral("scaled pin clipboard sentinel"));
+#ifdef Q_OS_WIN
+            // The offscreen Qt sentinel leaves the previous image on the native clipboard.
+            const auto clipboardRevision = screenshotClipboardRevision();
+#endif
             const qsizetype before = history.records().size();
             ScreenshotController controller;
             ScreenshotSelectionParams selection;
@@ -6221,6 +6467,10 @@ void pinOutputsUseHiDpiScaling() {
                 waitUntil([&] { return !QDir(directory.path()).entryList(QDir::Files).isEmpty(); },
                           "scaled pin automatic save finishes");
             if (copy) {
+#ifdef Q_OS_WIN
+                waitUntil([&] { return screenshotClipboardRevision() != clipboardRevision; },
+                          "wait for this pin to update the native clipboard");
+#endif
                 waitUntil([&] { return !readScreenshotClipboardOutput().image.isNull(); },
                           "scaled pin copy finishes");
                 const auto [copied, path] = readScreenshotClipboardOutput();
@@ -7876,6 +8126,13 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         screenshotImageEditingHandoff();
         return EXIT_SUCCESS;
     }
+    if (application.arguments().contains(QStringLiteral("--scrolling-snapshot-failure-only"))) {
+        const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
+        scrollingSnapshotFailuresDuringCapture();
+        rejectedScrollingSavePreservesPendingSnapshot();
+        scrollingSnapshotFailuresAfterCapture(directory.path());
+        return EXIT_SUCCESS;
+    }
     if (application.arguments().contains(QStringLiteral("--large-scrolling-export-only"))) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
         historyRejectsOversizedResultBeforeEncoding();
@@ -8148,6 +8405,7 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
     }
 #endif
     if (application.arguments().contains(QStringLiteral("--hidpi-scaling-tests"))) {
+        scrollingImageToolsShareHiDpiOutput();
         scrollingCopyUsesHiDpiScalingWithEveryFileOption();
         hiDpiScalingAffectsOnlyCopiedAndSavedOutputs();
         pinOutputsUseHiDpiScaling();

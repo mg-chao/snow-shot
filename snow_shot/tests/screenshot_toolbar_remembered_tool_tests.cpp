@@ -95,8 +95,8 @@ class RecordingToolbarCommands : public ScreenshotToolbarCommandSink {
     void splitScrollingScreenshot() override {
         ++scrollingImageSplits;
     }
-    void editScrollingScreenshot() override {
-        ++scrollingImageEdits;
+    void openSelectionInImageEditor() override {
+        ++imageEdits;
     }
     void pinSelectionToScreen() override {}
     void cancelCapture() override {}
@@ -126,7 +126,7 @@ class RecordingToolbarCommands : public ScreenshotToolbarCommandSink {
     int interval = 0;
     int scrollingRequests = 0;
     int scrollingImageSplits = 0;
-    int scrollingImageEdits = 0;
+    int imageEdits = 0;
     int intervalChanges = 0;
     int moveToolCount = 0;
     int selectToolCount = 0;
@@ -467,7 +467,9 @@ void eraserSubtoolsReachToolbarCommands() {
 void scrollingIntervalRestoresAndReachesCommands() {
     const storage::ScreenshotSettings settings;
     require(settings.setScrollingAutoScrollIntervalMs(350) &&
-                settings.setCaptureUiInScrollingScreenshot(false),
+                settings.setCaptureUiInScrollingScreenshot(false) &&
+                storage::ScreenshotShortcutSettings().setShortcuts(QStringLiteral("image_editing"),
+                                                                   {QStringLiteral("F9")}),
             "save initial scrolling settings");
     RecordingToolbarCommands commands;
     {
@@ -497,10 +499,18 @@ void scrollingIntervalRestoresAndReachesCommands() {
                 "Image Splitting must reach the capture command exactly once");
         auto* editingButton = palette->findChild<QAbstractButton*>(
             QStringLiteral("screenshotScrollingImageEditingButton"));
-        require(editingButton != nullptr, "scrolling toolbar must expose Image Editing");
+        auto* mainEdit =
+            palette->findChild<QAbstractButton*>(QStringLiteral("screenshotImageEditingButton"));
+        require(editingButton && mainEdit && editingButton->toolTip() == mainEdit->toolTip() &&
+                    editingButton->toolTip().contains(QStringLiteral("F9")),
+                "both Image editing buttons show the configured screenshot shortcut");
+        palette->setImageAvailability(ScreenshotImageAvailability::Preparing);
+        require(!editingButton->isEnabled() && !mainEdit->isEnabled() && !splitButton->isEnabled(),
+                "image tools wait for the scrolling result");
+        palette->setImageAvailability(ScreenshotImageAvailability::Interactive);
         editingButton->click();
-        require(commands.scrollingImageEdits == 1,
-                "Image Editing must reach the capture command exactly once");
+        require(commands.imageEdits == 1,
+                "scrolling Image editing must invoke the main editor command exactly once");
         auto* checkbox = palette->findChild<adqt::widgets::AdCheckbox*>(
             QStringLiteral("screenshotScrollingCaptureInterface"));
         require(checkbox && !checkbox->isChecked(), "the checkbox must restore the saved value");

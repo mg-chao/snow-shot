@@ -643,7 +643,6 @@ class ScreenshotToolPalette final : public QWidget,
     void textTranslationServiceRequested(const QString& service);
     void scrollingScreenshotRequested();
     void scrollingImageSplittingRequested();
-    void scrollingImageEditingRequested();
     void printRequested();
     void airDropRequested();
     void saveRequested();
@@ -1017,6 +1016,7 @@ class ScreenshotToolPalette final : public QWidget,
     [[nodiscard]] ActionToolState actionToolState(const QString& itemId) const;
     [[nodiscard]] bool canActivateActionTool(const QString& itemId) const;
     bool activateActionTool(const QString& itemId, bool toggleVisibleButton = true);
+    void bindImageEditingAction(adqt::widgets::AdButton* button);
     void selectActionToolGroupEntry(const QString& itemId);
     adqt::widgets::AdButton* createActionToolGroup(const QStringList& itemIds);
     void refreshActionToolGroup(int groupIndex);
