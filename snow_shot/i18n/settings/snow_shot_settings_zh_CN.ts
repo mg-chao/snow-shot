@@ -4226,7 +4226,7 @@
         </message>
         <message>
             <source>Pin clipboard content to screen</source>
-            <translation>将剪贴板内容固定到屏幕</translation>
+            <translation>固定剪贴板内容到屏幕</translation>
         </message>
         <message>
             <source>Pin images, supported files, formatted text, or HTML from the clipboard to the screen</source>
@@ -4234,7 +4234,7 @@
         </message>
         <message>
             <source>Pin selected files to screen</source>
-            <translation>将选中文件固定到屏幕</translation>
+            <translation>固定所选文件到屏幕</translation>
         </message>
         <message>
             <source>Pin selected image or document files from File Explorer or the desktop to the screen</source>
@@ -4246,7 +4246,7 @@
         </message>
         <message>
             <source>Pin selection to screen</source>
-            <translation>将选区固定到屏幕</translation>
+            <translation>固定选区到屏幕</translation>
         </message>
         <message>
             <source>Pin the confirmed screenshot selection to the screen</source>
