@@ -7,8 +7,7 @@
 #include "snow_shot/presentation/screenshotresultcompositor.h"
 #include "snow_shot/presentation/screenshotselectionparams.h"
 #include "snow_shot/presentation/capture/screenshotcapturepolicy.h"
-#include "snow_shot/presentation/screenshotpdfexport.h"
-#include "snow_shot/presentation/screenshotimagefileservice.h"
+#include "snow_shot/presentation/screenshotimagecopyoptions.h"
 #include "snow_shot/presentation/screenshothidpiimagescaling.h"
 #include "snow_shot/storage/screenshotexportvariables.h"
 #include "snow_shot/storage/exporttasks.h"
@@ -64,14 +63,10 @@ struct DirectCaptureRequest {
     QPointF monitorCursor;
     QDateTime requestedAt;
     std::function<void(const DirectCaptureFrame&)> afterCopy;
-    bool copyFile = false;
+    ScreenshotImageCopyOptions copy;
     storage::CaptureHistoryMode historyMode = storage::CaptureHistoryMode::Disabled;
-    QString imageFormat;
-    ScreenshotImageEncodingOptions encoding;
     ScreenshotCompressionLevel historyDisplayCompressionLevel = ScreenshotCompressionLevel::Medium;
-    ScreenshotPdfOptions pdf;
     QString exportDirectory;
-    QString filenameFormat;
     bool restoreOriginalScreenColors = false;
     bool shutterSoundNotification = true;
     bool cursorVisible = false;

@@ -1315,6 +1315,9 @@ if(APPLE)
 endif()
 find_package(Qt6 REQUIRED COMPONENTS Concurrent)
 add_library(snow_shot_cloud_upload STATIC
+    include/snow_shot/presentation/screenshotclipboardpin.h
+    include/snow_shot/presentation/screenshotencodedexport.h
+    include/snow_shot/presentation/screenshotimagecopyoptions.h
     include/snow_shot/presentation/screenshotclouduploadservice.h
     src/presentation/services/screenshotclouduploadservice.cpp
     src/presentation/services/screenshotexporttasks.cpp)
@@ -2117,6 +2120,8 @@ set(PROJECT_CXX_SOURCES
     ${SNOW_SHOT_IMAGE_EDITING_SOURCES}
     ${SNOW_SELECTED_FILES_SOURCES}
     src/presentation/services/screenshotfilepinbatch.cpp
+    include/snow_shot/presentation/screenshotcopytracker.h
+    src/presentation/services/screenshotcopytracker.cpp
     src/presentation/capture/directcapturecontroller.cpp
     src/presentation/capture/directcapturepixels.cpp
     src/presentation/capture/directcapturenative.cpp
@@ -12857,6 +12862,8 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow_shot --clipboard-pin-tests --export-tasks -platform offscreen)
     add_test(NAME snow-shot-clipboard-pin-selection-priority-tests
         COMMAND snow_shot --clipboard-pin-tests --selection-priority-only -platform offscreen)
+    add_test(NAME snow-shot-pending-copy-pin-tests
+        COMMAND snow_shot --clipboard-pin-tests --pending-copy-pin-only -platform offscreen)
     add_test(NAME snow-shot-system-notification-window-tests
         COMMAND snow_shot --clipboard-pin-tests --system-notification-window-tests -platform offscreen)
     set_tests_properties(snow-shot-system-notification-window-tests PROPERTIES
@@ -12877,7 +12884,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow_shot --clipboard-pin-tests --mcp-selection-admission-tests -platform offscreen)
     set_tests_properties(snow-shot-screenshot-controller-clipboard-tests snow-shot-screenshot-export-tasks-tests
         snow-shot-selection-background-preferences-tests
-        snow-shot-clipboard-pin-selection-priority-tests
+        snow-shot-clipboard-pin-selection-priority-tests snow-shot-pending-copy-pin-tests
         snow-shot-clipboard-formula-pin-tests snow-shot-history-pin-admission-tests
         snow-shot-mcp-scrolling-admission-tests snow-shot-mcp-selection-admission-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30 RUN_SERIAL TRUE

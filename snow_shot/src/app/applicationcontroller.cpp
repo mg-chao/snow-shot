@@ -51,6 +51,7 @@
 #include "snow_shot/presentation/windowgroupswitchercontroller.h"
 #include "../presentation/radialmenu/radialmenucontroller.h"
 #include "snow_shot/presentation/screenshotcontroller.h"
+#include "snow_shot/presentation/screenshotcopytracker.h"
 #include "snow_shot/presentation/screenshotselectionexportworkflowports.h"
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
 #include "snow_shot/presentation/directcapturecontroller.h"
@@ -1545,7 +1546,7 @@ class ApplicationController::Impl {
     ScreenshotController* ensureScreenshotController() {
         if (screenshotController == nullptr) {
             screenshotController = std::make_unique<ScreenshotController>(
-                &q, &groupManager, ocrRecognition.get(), apiClient());
+                &q, &groupManager, ocrRecognition.get(), apiClient(), screenshotCopies);
             screenshotController->setCaptureSuspended(applicationSuspended());
             screenshotController->setGlobalMouseDragKeys({
                 [this] { return globalMouseManager.heldActivationModifiers(); },
@@ -2365,11 +2366,12 @@ class ApplicationController::Impl {
 #endif
     presentation::DirectCaptureController& ensureDirectCaptureController() {
         if (!directCaptureController) {
-            directCaptureController = std::make_unique<presentation::DirectCaptureController>(&q);
-            QObject::connect(
-                directCaptureController.get(), &presentation::DirectCaptureController::pinRequested,
-                &q, [this](const ScreenshotClipboardContent& content, const QRect& bounds) {
-                    ensureScreenshotController()->pinDirectCapture(content, bounds);
+            directCaptureController =
+                std::make_unique<presentation::DirectCaptureController>(&q, screenshotCopies);
+            directCaptureController->setPinPresenter(
+                [this](const ScreenshotClipboardContent& content, const QRect& bounds,
+                       const ScreenshotPinTarget& target) {
+                    return ensureScreenshotController()->pinDirectCapture(content, bounds, target);
                 });
             QObject::connect(directCaptureController.get(),
                              &presentation::DirectCaptureController::captureActivityChanged,
@@ -2487,6 +2489,8 @@ class ApplicationController::Impl {
 #endif
     std::unique_ptr<ScreenshotOcrRecognitionService> ocrRecognition;
     bool deferSynchronizedOcrModel = false;
+    std::shared_ptr<presentation::ScreenshotCopyTracker> screenshotCopies =
+        std::make_shared<presentation::ScreenshotCopyTracker>(QApplication::clipboard());
     std::unique_ptr<ScreenshotController> screenshotController;
     std::unique_ptr<presentation::GlobalCanvasController> globalCanvasController;
     // Graph cancellation borrows direct capture even when construction unwinds before Impl's

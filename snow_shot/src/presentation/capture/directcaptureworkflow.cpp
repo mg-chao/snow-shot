@@ -16,7 +16,7 @@ QString queueError() {
 
 storage::ScreenshotExportContext windowNamesForExport(const DirectCaptureRequest& request) {
     const auto fields =
-        storage::screenshotWindowNameFields(request.exportDirectory, request.filenameFormat);
+        storage::screenshotWindowNameFields(request.exportDirectory, request.copy.filenameFormat);
     if (!fields.any())
         return {};
     if (request.capturesFocusedWindow() && request.window != 0)

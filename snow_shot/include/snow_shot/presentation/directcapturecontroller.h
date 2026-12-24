@@ -10,16 +10,21 @@
 #include <memory>
 
 struct ScreenshotClipboardContent;
-Q_MOC_INCLUDE("snow_shot/presentation/screenshotclipboardcontent.h")
+struct ScreenshotPinTarget;
 
 namespace snow_shot::presentation {
 class DirectCaptureControllerTestAccess;
+class ScreenshotCopyTracker;
 
 class DirectCaptureController final : public QObject {
     Q_OBJECT
   public:
-    explicit DirectCaptureController(QObject* parent = nullptr);
+    using PinPresenter = std::function<bool(const ScreenshotClipboardContent&, const QRect&,
+                                            const ScreenshotPinTarget&)>;
+    explicit DirectCaptureController(QObject* parent = nullptr,
+                                     std::shared_ptr<ScreenshotCopyTracker> copyTracker = {});
     ~DirectCaptureController() override;
+    void setPinPresenter(PinPresenter presenter);
     void captureFocusedWindow();
     void captureCurrentMonitor();
     [[nodiscard]] std::optional<storage::CaptureHistoryRecord> pendingHistoryRecord() const;
@@ -35,7 +40,6 @@ class DirectCaptureController final : public QObject {
     [[nodiscard]] bool blocksApplicationUpdate() const;
 
   signals:
-    void pinRequested(const ScreenshotClipboardContent& content, const QRect& logicalBounds);
     void captureActivityChanged(const QString& source, bool active);
     void operationFailed(const QString& message, bool warning);
 

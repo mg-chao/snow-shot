@@ -15,6 +15,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 
 class QClipboard;
@@ -86,6 +87,8 @@ struct ScreenshotClipboardCommitResult final {
     int attempts = 0;
     // A newer request took precedence before this publication reached the clipboard.
     bool superseded = false;
+    // Valid for published() results, even when the platform's first revision is zero.
+    std::optional<quint64> publishedRevision = std::nullopt;
 
     // Supersession is a successful no-op; inspect superseded when actual publication matters.
     [[nodiscard]] bool succeeded() const {
@@ -129,7 +132,11 @@ class ScreenshotClipboardService final {
     }
     // On the GUI thread, also protect delayed work against writes by other clipboard users.
     [[nodiscard]] static PublicationId reservePublication(QClipboard* clipboard);
+    // Same GUI-thread revision used by guarded writes, without reading the clipboard payload.
+    [[nodiscard]] static quint64 clipboardRevision(QClipboard* clipboard);
     [[nodiscard]] static bool publicationCurrent(PublicationId id);
+    // A native/Qt write can synchronously notify observers before its baseline is updated.
+    [[nodiscard]] static bool publicationInProgress(PublicationId id);
     // Queued on the receiver's thread when a newer reservation or a clipboard write
     // retires this request. The receiver must also check before each irreversible step.
     static void observePublication(PublicationId id, QObject* receiver,
