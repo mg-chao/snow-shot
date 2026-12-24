@@ -713,7 +713,37 @@ void deferredReleaseDropsAllDisplaySourcesAndInput() {
     }
 }
 
+#ifdef Q_OS_MACOS
+void freshCaptureDoesNotReorderTheJustShownWindow() {
+    class OrderObserver final : public QObject {
+      public:
+        bool shown = false;
+        int raises = 0;
+
+        bool eventFilter(QObject*, QEvent* event) override {
+            if (event->type() == QEvent::Show)
+                shown = true;
+            if (shown && event->type() == QEvent::ZOrderChange)
+                ++raises;
+            return false;
+        }
+    } observer;
+    OverlayRevealFixture fixture;
+    fixture.primary.installEventFilter(&observer);
+    fixture.coordinator.showOverlayWindows(fixture.displays,
+                                           ScreenshotOverlayShowMode::CapturedImage);
+    require(observer.shown && observer.raises == 0,
+            "a fresh Cocoa reveal must not order the tool window a second time");
+    fixture.coordinator.showOverlayWindows(fixture.displays,
+                                           ScreenshotOverlayShowMode::CapturedImage);
+    require(observer.raises == 1, "an existing visible window still needs to be raised");
+}
+#endif
+
 void overlayRevealGenerationAndFocusRegressions() {
+#ifdef Q_OS_MACOS
+    freshCaptureDoesNotReorderTheJustShownWindow();
+#endif
     deferredReleaseDropsAllDisplaySourcesAndInput();
     terminalHideRetiresPresentationBeforeHidingAndAllowsReuse();
     retiredSecondaryRevealCannotShowThePooledOverlay();

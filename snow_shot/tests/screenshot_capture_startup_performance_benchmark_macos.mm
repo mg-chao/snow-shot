@@ -919,6 +919,7 @@ int run(const QCommandLineParser& parser) {
                     displays[index]->fixture.recolor(palette + static_cast<int>(index) + 2);
                 settle(70);
                 // A comparison binary without tracing keeps the strict first-frame contract.
+                QJsonObject trace;
                 bool expired = false;
                 if (smartSelection && QFile::exists(tracePath)) {
                     require(waitUntil(3500,
@@ -927,8 +928,8 @@ int run(const QCommandLineParser& parser) {
                                                  capture;
                                       }),
                             "Capture trace sample timed out");
-                    expired = capture_startup::selectionWaitExpired(
-                        capture_startup::readTraceLine(tracePath, capture + 1));
+                    trace = capture_startup::readTraceLine(tracePath, capture + 1);
+                    expired = capture_startup::selectionWaitExpired(trace);
                 }
                 for (size_t index = 0; index < displays.size(); ++index) {
                     observations[index].verify(displays[index]->observer->queue,
@@ -968,6 +969,8 @@ int run(const QCommandLineParser& parser) {
                      selected.changed ? jsonPixels(*selected.changed) : QJsonArray{}},
                     {QStringLiteral("first_frame_pixels"), jsonPixels(selected.first.pixels)},
                     {QStringLiteral("desktop_pixels"), jsonPixels(selected.desktop.pixels)}};
+                if (!trace.isEmpty())
+                    row.insert(QStringLiteral("trace"), trace);
                 if (multiDisplay) {
                     QJsonArray displayResults;
                     for (size_t index = 0; index < displays.size(); ++index) {

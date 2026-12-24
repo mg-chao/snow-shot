@@ -1147,16 +1147,19 @@ void ScreenshotOverlayWindow::paintEvent(QPaintEvent* event) {
     }
 #endif
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.window.paint_begin");
-    const QRect targetRect = paintRegion.boundingRect();
-    const bool rendererCoversTarget =
-        m_canvas != nullptr && m_screenshotRenderer != nullptr && m_canvas->isVisible() &&
-        !targetRect.isEmpty() && m_canvas->geometry().contains(targetRect) &&
-        m_screenshotRenderer->coversWidgetRect(targetRect.translated(-m_canvas->pos()));
-    if (testAttribute(Qt::WA_TranslucentBackground) && !targetRect.isEmpty() &&
-        !rendererCoversTarget) {
+    // The macOS input margin extends beyond the canvas. Its presence must not force
+    // a full desktop clear when the child will replace every pixel underneath it.
+    QRegion clearRegion = paintRegion;
+    if (m_canvas && m_screenshotRenderer && m_canvas->isVisible()) {
+        const QRect canvasDamage = paintRegion.boundingRect().intersected(m_canvas->geometry());
+        if (m_screenshotRenderer->coversWidgetRect(canvasDamage.translated(-m_canvas->pos())))
+            clearRegion -= m_canvas->geometry();
+    }
+    if (testAttribute(Qt::WA_TranslucentBackground) && !clearRegion.isEmpty()) {
         QPainter painter(this);
         painter.setCompositionMode(QPainter::CompositionMode_Source);
-        painter.fillRect(targetRect, Qt::transparent);
+        for (const QRect& rect : clearRegion)
+            painter.fillRect(rect, Qt::transparent);
 #if defined(SNOW_SHOT_BENCH_INTERNALS)
         ++m_transparentClearCount;
 #endif

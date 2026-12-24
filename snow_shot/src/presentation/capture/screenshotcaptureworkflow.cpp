@@ -435,9 +435,6 @@ void ScreenshotCaptureWorkflow::beginCapturePreparation(quint64 sessionId,
         m_context.runtime.preparePreCaptureOverlayWindows(m_context.displaySession);
     m_context.displaySession.cursorVisible = cursorVisible;
     m_context.displaySession.cursorAvailable = false;
-    if (m_context.refreshCanvasCreationStyles) {
-        m_context.refreshCanvasCreationStyles();
-    }
     m_context.displaySession.forEachActiveDisplay(
         [this](qsizetype slot, const CapturedDisplayModel& display) {
             m_startup->qtDisplays.push_back(display);
@@ -798,6 +795,13 @@ void ScreenshotCaptureWorkflow::handleLayoutReady(const ScreenshotCaptureLayout&
     m_startup->nativeDisplayId = owner->nativeDisplayId;
     m_startup->physicalPosition = m_context.geometry.physicalPositionForLogicalPoint(
         m_context.displaySession, m_startup->logicalPosition);
+    // Read and apply tool defaults while the worker acquires pixels. A synchronous
+    // layout reply must also see the current styles before preparing the canvas.
+    if (m_context.refreshCanvasCreationStyles) {
+        m_context.refreshCanvasCreationStyles();
+        if (layout.requestId != m_state.sessionId || !m_state.captureInProgress)
+            return;
+    }
     if (!m_state.presentationSuppressed)
         m_context.runtime.prepareColorPickerSurface(m_context.displaySession);
     if (!m_state.presentationSuppressed && m_startMode != StartMode::ExternalDrag &&
