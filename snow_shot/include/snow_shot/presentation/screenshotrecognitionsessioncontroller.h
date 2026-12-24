@@ -272,6 +272,8 @@ class ScreenshotRecognitionSessionController final : public QObject {
                               const ScreenshotOcrPresentation* displayed,
                               ScreenshotClipboardService::PublicationId publication,
                               CopyPrepared prepared);
+    // A selected range takes precedence over image output in the frozen copy request.
+    [[nodiscard]] bool detachedCopyProducesImage() const;
     // Start delivery only after the capture has closed. The reservation belongs to the job.
     void prepareBackgroundCopy(CopyPrepared prepared);
     bool copyToClipboard(ScreenshotRecognitionCopy intent,

@@ -22,6 +22,7 @@
 #include <QMimeData>
 #include <QPointer>
 #include <QScopeGuard>
+#include <QScopedValueRollback>
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
@@ -136,12 +137,13 @@ class ClipboardObservation final : public QObject {
     quint64 qtRevision = 0;
     quint64 baseline = 0;
     Id request = 0;
+    Id writing = 0;
     bool cancelled = false;
 
     quint64 revision() const {
         return native ? screenshotClipboardRevision() : qtRevision;
     }
-    void begin(QClipboard* target, Id id) {
+    void observe(QClipboard* target) {
         if (target && clipboard != target) {
             clipboard = target;
             const auto platform = QGuiApplication::platformName();
@@ -150,6 +152,9 @@ class ClipboardObservation final : public QObject {
                 QObject::connect(target, &QClipboard::dataChanged, target,
                                  [this] { ++qtRevision; });
         }
+    }
+    void begin(QClipboard* target, Id id) {
+        observe(target);
         request = id;
         cancelled = false;
         baseline = revision();
@@ -263,10 +268,14 @@ class ClipboardCommitOperation final : public QObject {
         const QPointer<ClipboardCommitOperation> guardedOperation(this);
         Attempt publish = m_attempt;
         const auto id = m_id;
-        ClipboardPublishAttempt attempt =
-            clipboardObservation().changed(id)
-                ? ClipboardPublishAttempt{ScreenshotClipboardCommitFailure::None, 0, true}
-                : publish();
+        auto& observation = clipboardObservation();
+        ClipboardPublishAttempt attempt;
+        if (observation.changed(id)) {
+            attempt.superseded = true;
+        } else {
+            QScopedValueRollback writing(observation.writing, id);
+            attempt = publish();
+        }
         if (attempt.succeeded())
             clipboardObservation().didPublish(id, attempt.revision);
         if (ScreenshotClipboardService::publicationSuperseded(id) ||
@@ -286,6 +295,7 @@ class ClipboardCommitOperation final : public QObject {
         if (attempt.succeeded()) {
             ScreenshotClipboardCommitResult result;
             result.attempts = m_attempts;
+            result.publishedRevision = attempt.revision;
             finish(result, true);
             return;
         }
@@ -764,6 +774,12 @@ ScreenshotClipboardService::reservePublication(QClipboard* clipboard) {
     return id;
 }
 
+quint64 ScreenshotClipboardService::clipboardRevision(QClipboard* clipboard) {
+    auto& observation = clipboardObservation();
+    observation.observe(clipboard);
+    return observation.revision();
+}
+
 void ScreenshotClipboardService::cancelPublication(PublicationId id) {
     auto& observation = clipboardObservation();
     if (id && id == observation.request && !observation.cancelled) {
@@ -774,6 +790,12 @@ void ScreenshotClipboardService::cancelPublication(PublicationId id) {
 
 bool ScreenshotClipboardService::publicationCurrent(PublicationId id) {
     return id != 0 && !publicationSuperseded(id) && !clipboardObservation().changed(id);
+}
+
+bool ScreenshotClipboardService::publicationInProgress(PublicationId id) {
+    const auto& observation = clipboardObservation();
+    return id && id == observation.writing && id == observation.request && !observation.cancelled &&
+           !publicationSuperseded(id);
 }
 
 QString ScreenshotClipboardCommitResult::errorString() const {

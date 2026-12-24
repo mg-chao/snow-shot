@@ -100,7 +100,7 @@ directCaptureHistoryDraft(const DirectCaptureHistory& history,
     draft.pngCompressionLevel =
         ScreenshotImageFileService::encodeOptions(
             ScreenshotImageFileFormat::Png,
-            ScreenshotImageEncodingOptions{100, request.encoding.compressionLevel})
+            ScreenshotImageEncodingOptions{100, request.copy.encoding.compressionLevel})
             .compression_level;
     draft.displayPngCompressionLevel =
         ScreenshotImageFileService::encodeOptions(

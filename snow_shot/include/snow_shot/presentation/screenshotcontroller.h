@@ -8,6 +8,7 @@
 #include <QRectF>
 #include <QString>
 #include "snow_shot/presentation/globalmousetypes.h"
+#include "snow_shot/presentation/screenshotclipboardpin.h"
 Q_MOC_INCLUDE("snow_shot/presentation/screenshotpinnedimagesnapshot.h")
 Q_MOC_INCLUDE("snow_shot/presentation/imagesplitwindow.h")
 
@@ -24,6 +25,7 @@ struct CaptureHistoryRecord;
 namespace snow_shot::presentation {
 struct GlobalMouseDragKeys;
 class PinnedWindowGroupManager;
+class ScreenshotCopyTracker;
 enum class GlobalShortcutAction;
 struct AppPermissionSnapshot;
 struct ImageSplitSource;
@@ -81,7 +83,8 @@ class ScreenshotController : public QObject {
         QObject* parent = nullptr,
         snow_shot::presentation::PinnedWindowGroupManager* groupManager = nullptr,
         ScreenshotOcrRecognitionPort* sharedOcrRecognition = nullptr,
-        SnowShotApiClient* sharedApiClient = nullptr);
+        SnowShotApiClient* sharedApiClient = nullptr,
+        std::shared_ptr<snow_shot::presentation::ScreenshotCopyTracker> copyTracker = {});
     ~ScreenshotController() override;
     void pinSelectedFilesToScreen(snow_shot::platform::SelectedFileTarget target);
     [[nodiscard]] bool captureAvailable() const;
@@ -147,7 +150,9 @@ class ScreenshotController : public QObject {
                                           std::function<void(bool)> completion);
     [[nodiscard]] std::optional<ScreenshotSelectionParams> selectionForRepeatCapture(
         const std::optional<snow_shot::storage::CaptureHistoryRecord>& pendingDirectCapture) const;
-    void pinDirectCapture(const ScreenshotClipboardContent& content, const QRect& logicalBounds);
+    [[nodiscard]] bool pinDirectCapture(const ScreenshotClipboardContent& content,
+                                        const QRect& logicalBounds,
+                                        const ScreenshotPinTarget& target = {});
 
   public slots:
     void prewarmResources();

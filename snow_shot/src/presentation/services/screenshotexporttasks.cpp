@@ -107,9 +107,10 @@ void ScreenshotExportTasks::deferClipboardPublication() {
 }
 
 void ScreenshotExportTasks::run(QObject* owner, Artifact image, ScreenshotEncodedExport file,
-                                QImage submittedPrint) const {
+                                QImage submittedPrint,
+                                std::shared_ptr<ScreenshotClipboardPin> manualPin) const {
     const QPointer<QObject> guard(owner);
-    if (!guard || !selected)
+    if (!guard || (!selected && !manualPin))
         return;
     if (image)
         image->setExportContext(exportContext);
@@ -181,6 +182,28 @@ void ScreenshotExportTasks::run(QObject* owner, Artifact image, ScreenshotEncode
                     report(result.errorString());
             }));
     }
-    if (guard && selected.testFlag(Task::Pin) && pin && (pinSource || image))
-        pin(pinSource ? pinSource : std::move(image));
+    if (!guard)
+        return;
+    // A cancelled shortcut leaves the automatic task alone. A deleted destination
+    // discards the combined pin, even if another group is now active.
+    if (manualPin && manualPin->cancelled())
+        manualPin.reset();
+    if (manualPin && !manualPin->hasDestination())
+        return;
+    const bool automatic = selected.testFlag(Task::Pin) && (pinSource || image);
+    // Prefer the editable or full-resolution source, retaining the actual copy
+    // until the presenter accepts the window or rejects it back to the shortcut.
+    if (automatic && pin) {
+        auto target = manualPin ? ScreenshotClipboardPin::automaticTarget(manualPin, image, guard)
+                                : ScreenshotPinTarget{};
+        if (pin(pinSource ? pinSource : image, target))
+            return;
+        if (target.retry)
+            return target.retry();
+    }
+    if (guard && manualPin && manualPin->present)
+        manualPin->present(std::move(image));
+    else if (guard && automatic && reportError)
+        reportError(QCoreApplication::translate("ScreenshotController",
+                                                "The screenshot could not be pinned"));
 }

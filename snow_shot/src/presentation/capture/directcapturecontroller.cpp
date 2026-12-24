@@ -20,6 +20,7 @@
 #include "snow_shot/presentation/directcapturehistory.h"
 #include "snow_shot/presentation/directcaptureworkflow.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
+#include "snow_shot/presentation/screenshotcopytracker.h"
 #include "snow_shot/presentation/screenshotimagefileservice.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
@@ -211,10 +212,18 @@ struct OutputResult {
 
 class DirectCaptureController::Impl {
   public:
-    explicit Impl(DirectCaptureController& controller)
-        : owner(controller), worker(new QObject),
+    Impl(DirectCaptureController& controller, std::shared_ptr<ScreenshotCopyTracker> tracker)
+        : owner(controller),
+          copies(tracker ? std::move(tracker)
+                         : std::make_shared<ScreenshotCopyTracker>(QApplication::clipboard())),
+          worker(new QObject),
           workflow(DirectCapturePorts{
               [this](const auto& request, auto done) {
+                  // The queue is serial. Claim the clipboard when this capture becomes active,
+                  // before acquisition or a reentrant shortcut in captureActivityChanged.
+                  active.copy = copies->begin();
+                  if (!active.copy)
+                      return false;
                   emit owner.captureActivityChanged(QStringLiteral("direct"), true);
                   const bool queued = submit<DirectCaptureFrame>(
                       [this, request] { return acquireFrame(request); },
@@ -230,8 +239,8 @@ class DirectCaptureController::Impl {
                   return copy(request, frame, std::move(done));
               },
               [this](std::shared_ptr<const DirectCaptureHistory> history, auto done) {
-                  return artifact &&
-                         artifact->requestCanonicalPng(
+                  return active.artifact &&
+                         active.artifact->requestCanonicalPng(
                              &owner, [this, history = std::move(history), done = std::move(done)](
                                          ScreenshotExportEncodingResult encoded) mutable {
                                  if (!encoded.succeeded()) {
@@ -273,8 +282,7 @@ class DirectCaptureController::Impl {
               [this]() { playShutterSound(); },
               [this]() {
                   // Completion can run inside the artifact's own callback dispatch.
-                  artifact.reset();
-                  clipboardFile = {};
+                  active = {};
               },
           }) {
         worker->moveToThread(&thread);
@@ -334,43 +342,29 @@ class DirectCaptureController::Impl {
         auto source = directExportSource(request, frame, displays);
         source.setOutputScale(
             directCaptureImageScale(request.hiDpiImageScaling, frame, scalingDisplays));
-        artifact = std::shared_ptr<ScreenshotExportArtifact>(
-            new ScreenshotExportArtifact(std::move(source), request.encoding.compressionLevel),
+        active.artifact = std::shared_ptr<ScreenshotExportArtifact>(
+            new ScreenshotExportArtifact(std::move(source), request.copy.encoding.compressionLevel),
             [](ScreenshotExportArtifact* finished) { finished->deleteLater(); });
         auto context = request.exportContext;
         if (request.exportDirectory.contains(u"{SCREEN}") ||
-            request.filenameFormat.contains(u"{SCREEN}")) {
+            request.copy.filenameFormat.contains(u"{SCREEN}")) {
             context.screen = screenshotScreenNameForNativeRegion(frame.sourceBounds());
         }
-        artifact->setExportContext(std::move(context));
-
-        const auto id = ScreenshotClipboardService::reservePublication();
-        const auto format = ScreenshotImageFileService::formatForKey(request.imageFormat);
-        const auto prepared =
-            [this, id, format,
-             reusePng = request.afterCopy &&
-                        artifact->clipboardMatchesFileEncoding(format, request.encoding),
-             done = std::move(done), source = artifact](ScreenshotExportClipboardResult result) {
-                if (!result.succeeded()) {
-                    done(false, result.error);
-                    return;
-                }
-                clipboardFile = ScreenshotEncodedExport::fromClipboard(result, format, reusePng);
-                clipboard = ScreenshotClipboardService::commit(
-                    QApplication::clipboard(), &owner, std::move(result.payload), id,
-                    [done, source](ScreenshotClipboardCommitResult result) {
-                        done(result.succeeded() && !result.superseded,
-                             result.succeeded() ? QString{} : result.errorString());
-                    });
-                if (!clipboard.isValid())
-                    done(false, DirectCaptureController::tr(
-                                    "The clipboard write operation could not be queued"));
-            };
-        return request.copyFile
-                   ? artifact->requestClipboardFile(&owner, format, request.filenameFormat,
-                                                    request.encoding, prepared, request.pdf,
-                                                    request.requestedAt)
-                   : artifact->requestClipboard(&owner, prepared);
+        active.artifact->setExportContext(std::move(context));
+        return active.copy->publish(
+            &owner, clipboard, active.artifact, request.copy, request.requestedAt,
+            [this, done = std::move(done)](ScreenshotCopyTracker::Result result) {
+                // done() can synchronously dispatch afterCopy and release the active frame.
+                active.pin =
+                    copies->finish(std::exchange(active.copy, {}), result.publishedRevision);
+                active.file = std::move(result.file);
+                auto& action = result.action;
+                if (action.outcome == ScreenshotActionResult::Outcome::Failed &&
+                    action.detail.isEmpty())
+                    action.detail = DirectCaptureController::tr(
+                        "The clipboard write operation could not be queued");
+                done(action.succeeded(), std::move(action.detail));
+            });
     }
 
     DirectCaptureFrame acquireNativeFrame(const DirectCaptureRequest& request) const {
@@ -417,38 +411,38 @@ class DirectCaptureController::Impl {
             result.output = DirectCaptureOutput::Image;
         prepareCapture(result, settings);
         result.exportDirectory = tasks.directory;
-        result.filenameFormat = tasks.options.filenameFormat;
-        if (tasks.selected) {
-            tasks.reportError = [this](QString error) { emit owner.operationFailed(error, true); };
-            result.afterCopy = [this, tasks](const DirectCaptureFrame& frame) mutable {
-                if (tasks.selected.testFlag(storage::ExportTask::Pin)) {
-                    tasks.pin = [this, image = frame.image,
-                                 bounds = frame.logicalBounds](auto source) {
-                        // Pin the original raster even when clipboard output was scaled.
-                        ScreenshotClipboardContent content;
-                        content.image = image;
-                        content.placement = source->clipboardPlacement();
-                        content.appearance = source->clipboardAppearance();
-                        if (content.placement)
-                            content.placement->rasterSize = image.size();
-                        if (content.appearance)
-                            content.appearance->rasterSize = image.size();
-                        emit owner.pinRequested(content, bounds);
-                    };
-                }
-                tasks.exportContext = artifact->exportContext();
-                tasks.run(&owner, artifact, clipboardFile);
-            };
-        }
-        result.copyFile = tasks.clipboardFile;
-        result.imageFormat = settings.imageFormat();
-        result.encoding = screenshotEncodingOptions(settings);
+        result.copy = tasks.copyOptions();
+        // Direct capture also uses this compression for history without a file destination.
+        if (!result.copy.includeFile && !result.copy.reuseEncoding)
+            result.copy.encoding = screenshotEncodingOptions(settings);
+        tasks.reportError = [this](QString error) { emit owner.operationFailed(error, true); };
+        result.afterCopy = [this, tasks](const DirectCaptureFrame& frame) mutable {
+            if (!tasks.selected && !active.pin)
+                return;
+            if (tasks.selected.testFlag(storage::ExportTask::Pin)) {
+                tasks.pin = [present = pinPresenter, image = frame.image,
+                             bounds = frame.logicalBounds](auto source,
+                                                           const ScreenshotPinTarget& target) {
+                    // Pin the original raster even when clipboard output was scaled.
+                    ScreenshotClipboardContent content;
+                    content.image = image;
+                    content.placement = source->clipboardPlacement();
+                    content.appearance = source->clipboardAppearance();
+                    if (content.placement)
+                        content.placement->rasterSize = image.size();
+                    if (content.appearance)
+                        content.appearance->rasterSize = image.size();
+                    return present && present(content, bounds, target);
+                };
+            }
+            tasks.exportContext = active.artifact->exportContext();
+            tasks.run(&owner, active.artifact, std::move(active.file), {}, std::move(active.pin));
+        };
         result.historyDisplayCompressionLevel = ScreenshotImageFileService::compressionLevelForKey(
             storage::ApplicationStorage::instance()
                 .configuration()
                 .value(QStringLiteral("capture_history/compression_level"))
                 .toString());
-        result.pdf.pageSize = screenshot_pdf::pageSizeForKey(settings.pdfPageSize());
         result.hiDpiImageScaling = settings.hiDpiImageScaling();
         workflow.enqueue(std::move(result));
     }
@@ -458,8 +452,8 @@ class DirectCaptureController::Impl {
             mcpCancellation->store(true, std::memory_order_release);
         mcpActive = false;
         workflow.shutdown();
-        artifact.reset();
-        clipboard.cancel();
+        active = {};
+        clipboard.cancelAll();
         if (stopped.exchange(true))
             return;
         thread.quit();
@@ -469,16 +463,23 @@ class DirectCaptureController::Impl {
     }
 
     DirectCaptureController& owner;
+    std::shared_ptr<ScreenshotCopyTracker> copies;
+    struct ActiveCapture {
+        ScreenshotCopyTracker::Handle copy;
+        std::shared_ptr<ScreenshotExportArtifact> artifact;
+        ScreenshotEncodedExport file;
+        ScreenshotCopyTracker::Pin pin;
+    };
+    ActiveCapture active;
+    PinPresenter pinPresenter;
     QThread thread;
     QObject* worker;
     std::atomic_bool stopped = false;
     bool mcpActive = false;
     std::shared_ptr<std::atomic_bool> mcpCancellation;
-    ScreenshotClipboardCommitHandle clipboard;
+    ScreenshotClipboardCommitScope clipboard;
     std::function<void()> playShutterSound = playCameraShutterSound;
     DirectCaptureWorkflow workflow;
-    std::shared_ptr<ScreenshotExportArtifact> artifact;
-    ScreenshotEncodedExport clipboardFile;
 #ifdef SNOW_SHOT_CONTROLLER_LIFETIME_TESTS
     std::function<DirectCaptureFrame(const DirectCaptureRequest&)> acquireFrameForTest;
 #endif
@@ -497,12 +498,19 @@ void DirectCaptureControllerTestAccess::setShutterSoundPlayer(DirectCaptureContr
 }
 #endif
 
-DirectCaptureController::DirectCaptureController(QObject* parent)
-    : QObject(parent), m_impl(std::make_unique<Impl>(*this)) {}
+DirectCaptureController::DirectCaptureController(QObject* parent,
+                                                 std::shared_ptr<ScreenshotCopyTracker> copyTracker)
+    : QObject(parent), m_impl(std::make_unique<Impl>(*this, std::move(copyTracker))) {}
+
 DirectCaptureController::~DirectCaptureController() {
     // Final capture-activity observers need the implementation until shutdown returns.
     m_impl->shutdown();
 }
+
+void DirectCaptureController::setPinPresenter(PinPresenter presenter) {
+    m_impl->pinPresenter = std::move(presenter);
+}
+
 void DirectCaptureController::shutdown() {
     m_impl->shutdown();
 }

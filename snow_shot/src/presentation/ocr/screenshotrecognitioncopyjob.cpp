@@ -28,6 +28,14 @@ bool ScreenshotRecognitionSessionController::detachedForCopy() const {
     return m_copyJob && m_copyJob->detached();
 }
 
+bool ScreenshotRecognitionSessionController::detachedCopyProducesImage() const {
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    return detachedForCopy() && !std::holds_alternative<std::monostate>(m_copyJob->request.output);
+#else
+    return false;
+#endif
+}
+
 bool ScreenshotRecognitionSessionController::detachedCopyObsolete() const {
     return detachedForCopy() && (!m_copyJob->current() || !m_copyJob->invalidationError.isEmpty());
 }
