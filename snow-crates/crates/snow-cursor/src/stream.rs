@@ -428,6 +428,8 @@ mod tests {
 
     #[test]
     fn stream_handle_stops_cleanly() {
+        #[cfg(windows)]
+        let _native = crate::platform::native_cursor_test();
         let handle = match CursorStreamHandle::start(CursorStreamConfig {
             poll_interval: Duration::from_millis(20),
             buffer_depth: 4,
@@ -459,6 +461,8 @@ mod tests {
 
     #[test]
     fn stream_samples_include_raw_qpc_timestamp() {
+        #[cfg(windows)]
+        let _native = crate::platform::native_cursor_test();
         if !platform_supported() {
             return;
         }

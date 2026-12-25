@@ -418,6 +418,41 @@ mod tests {
     }
 
     #[test]
+    fn enlarged_cursor_patches_share_one_physical_image_across_displays() {
+        // A 96px pointer straddles the seam. Only the right display owns its hotspot.
+        let shape = snow_cursor::crosshair_cursor_shape(96, 96).unwrap();
+        let saved = ScreenshotCursorSnapshot::from_snapshot(CursorSnapshot {
+            absolute_x: 8,
+            absolute_y: 64,
+            visible: true,
+            shape: CursorShapeCapture::Captured(shape),
+        })
+        .unwrap();
+        let frame = Frame::from_rgba8(128, 128, [99, 99, 99, 255].repeat(128 * 128)).unwrap();
+        let left = saved.patch(&frame, -128, 0).unwrap();
+        let right = saved.patch(&frame, 0, 0).unwrap();
+        assert_eq!(
+            (left.x, left.y, left.frame.width(), left.frame.height()),
+            (88, 16, 40, 96)
+        );
+        assert_eq!(
+            (right.x, right.y, right.frame.width(), right.frame.height()),
+            (0, 16, 56, 96)
+        );
+        let center = (48 * 56 + 8) * 4;
+        assert_eq!(&right.frame.as_bytes()[center..center + 4], &[255; 4]);
+        let mut full = Frame::from_rgba8(256, 128, [99, 99, 99, 255].repeat(256 * 128)).unwrap();
+        assert!(saved.composite(&mut full, -128, 0));
+        for (patch, origin) in [(&left, 0), (&right, 128)] {
+            let stride = patch.frame.width() as usize * 4;
+            for (row, pixels) in patch.frame.as_bytes().chunks_exact(stride).enumerate() {
+                let offset = ((patch.y as usize + row) * 256 + origin + patch.x as usize) * 4;
+                assert_eq!(pixels, &full.as_bytes()[offset..offset + stride]);
+            }
+        }
+    }
+
+    #[test]
     fn snapshot_retains_hotspot_and_xor_composition() {
         let mut observed = observation(true, CursorCompositionMode::MaskedColor);
         if let CursorShapeCapture::Captured(ref mut shape) = observed.shape {

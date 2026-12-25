@@ -8,6 +8,7 @@ use snow_d3d11::{Rect, SharedDevice, Texture, TexturePool};
 pub(crate) struct GpuDxgiCapturer {
     output: IDXGIOutput,
     duplication: IDXGIOutputDuplication,
+    pointer: DxgiPointer,
     native: TexturePool,
     converted: TexturePool,
     latest: Option<GpuMonitorFrame>,
@@ -37,6 +38,7 @@ impl GpuDxgiCapturer {
         Ok(Self {
             output: monitor.output.clone(),
             duplication,
+            pointer: DxgiPointer::default(),
             native: TexturePool::new(device.clone(), OUTPUT_TEXTURE_LEASES),
             converted: TexturePool::new(device.clone(), OUTPUT_TEXTURE_LEASES),
             hdr: hdr_to_sdr_params(monitor.hdr_metadata),
@@ -55,22 +57,33 @@ impl GpuDxgiCapturer {
         self.follow_size = Some(size);
     }
 
+    pub(crate) fn sample_cursor(&mut self, output_origin: (i32, i32)) -> Option<CursorSnapshot> {
+        self.pointer.sample(output_origin)
+    }
+
     pub(crate) fn capture(
         &mut self,
         crop: Rect,
         acquisition: &Acquisition,
+        capture_pointer: bool,
     ) -> CaptureResult<GpuMonitorFrame> {
         let device = self.device.clone();
         let _lock = device.lock();
         device.check().map_err(CaptureError::platform)?;
         let initial_desktop_frame = self.latest.is_none() && self.follow_canonical.is_none();
         let acquired = acquire_with_capacity(&self.native, &self.converted, || {
-            try_acquire_frame(&self.duplication, 0, initial_desktop_frame)
+            try_acquire_frame(
+                &self.duplication,
+                0,
+                initial_desktop_frame,
+                capture_pointer.then_some(&mut self.pointer),
+            )
         })?;
         let (texture, info, guard) = match acquired {
             TryAcquireResult::Ok(texture, info, guard) => (texture, info, guard),
             TryAcquireResult::AccessLost => {
                 self.duplication = create_duplication(acquisition, &self.output, device.device())?;
+                self.pointer = DxgiPointer::default();
                 self.latest = None;
                 self.follow_canonical = None;
                 self.follow_crop = None;

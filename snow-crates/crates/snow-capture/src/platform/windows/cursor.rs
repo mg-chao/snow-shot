@@ -2,14 +2,104 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_POSITION, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
     DXGI_OUTDUPL_POINTER_SHAPE_TYPE, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR,
     DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
+    IDXGIOutputDuplication,
 };
 
 use snow_cursor::{
-    CursorCompositionMode, CursorShape, CursorShapeCapture, CursorSnapshot,
+    CursorCompositionMode, CursorShape, CursorShapeCapture, CursorSnapshot, MAX_CURSOR_DIMENSION,
     WindowsCrosshairNormalizer,
 };
 
-pub(crate) fn sample_dxgi_cursor(
+const MAX_SHAPE_BYTES: u32 = MAX_CURSOR_DIMENSION * MAX_CURSOR_DIMENSION * 4;
+
+#[derive(Default)]
+enum PointerImage {
+    #[default]
+    Missing,
+    Pending(DXGI_OUTDUPL_POINTER_SHAPE_INFO, usize),
+    Ready(CursorShape),
+}
+
+/// One output duplication owns the pointer updates for its lifetime. The driver
+/// can send a shape, a position, or neither on any frame, including a duplicate.
+#[derive(Default)]
+pub(crate) struct DxgiPointer {
+    position: Option<DXGI_OUTDUPL_POINTER_POSITION>,
+    image: PointerImage,
+    buffer: Vec<u8>,
+    normalizer: WindowsCrosshairNormalizer,
+}
+
+impl DxgiPointer {
+    /// Copy the driver data while the frame is owned. Pixel decoding and system
+    /// cursor lookups run later, outside the GPU device lock.
+    pub(crate) fn update(
+        &mut self,
+        duplication: &IDXGIOutputDuplication,
+        frame: &DXGI_OUTDUPL_FRAME_INFO,
+    ) {
+        self.update_with(frame, |bytes, required, info| unsafe {
+            duplication
+                .GetFramePointerShape(
+                    bytes.len() as u32,
+                    bytes.as_mut_ptr().cast(),
+                    required,
+                    info,
+                )
+                .is_ok()
+        });
+    }
+
+    fn update_with(
+        &mut self,
+        frame: &DXGI_OUTDUPL_FRAME_INFO,
+        mut read: impl FnMut(&mut [u8], &mut u32, &mut DXGI_OUTDUPL_POINTER_SHAPE_INFO) -> bool,
+    ) {
+        update_dxgi_pointer_position(&mut self.position, frame);
+        if frame.PointerShapeBufferSize == 0 {
+            return;
+        }
+
+        // A failed shape transition invalidates the previous hotspot too. Allow
+        // fallback sampling until DXGI delivers a complete image again.
+        self.image = PointerImage::Missing;
+        let mut required = frame.PointerShapeBufferSize;
+        let mut info = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
+        // Keep the largest allocation for this duplication. A driver may
+        // report a larger size on the first call, so allow one bounded retry.
+        for _ in 0..2 {
+            if required > MAX_SHAPE_BYTES {
+                return;
+            }
+            if self.buffer.len() < required as usize {
+                self.buffer.resize(required as usize, 0);
+            }
+            if read(&mut self.buffer, &mut required, &mut info) {
+                if required as usize <= self.buffer.len() {
+                    self.image = PointerImage::Pending(info, required as usize);
+                }
+                return;
+            }
+            if required as usize <= self.buffer.len() {
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn sample(&mut self, output_origin: (i32, i32)) -> Option<CursorSnapshot> {
+        if let PointerImage::Pending(info, bytes) = self.image {
+            self.image = decode_dxgi_pointer_shape(&info, &self.buffer[..bytes])
+                .map_or(PointerImage::Missing, PointerImage::Ready);
+        }
+        let shape = match &self.image {
+            PointerImage::Ready(shape) => Some(shape),
+            _ => None,
+        };
+        sample_dxgi_cursor(self.position, shape, output_origin, &mut self.normalizer)
+    }
+}
+
+fn sample_dxgi_cursor(
     position: Option<DXGI_OUTDUPL_POINTER_POSITION>,
     native_shape: Option<&CursorShape>,
     output_origin: (i32, i32),
@@ -43,7 +133,7 @@ pub(crate) fn sample_dxgi_cursor(
     })
 }
 
-pub(crate) fn update_dxgi_pointer_position(
+fn update_dxgi_pointer_position(
     position: &mut Option<DXGI_OUTDUPL_POINTER_POSITION>,
     frame_info: &DXGI_OUTDUPL_FRAME_INFO,
 ) {
@@ -55,17 +145,29 @@ pub(crate) fn update_dxgi_pointer_position(
     }
 }
 
-pub(crate) fn decode_dxgi_pointer_shape(
+fn decode_dxgi_pointer_shape(
     shape_info: &DXGI_OUTDUPL_POINTER_SHAPE_INFO,
     buffer: &[u8],
 ) -> Option<CursorShape> {
-    let hotspot_x = shape_info.HotSpot.x.max(0) as u32;
-    let hotspot_y = shape_info.HotSpot.y.max(0) as u32;
+    let kind = DXGI_OUTDUPL_POINTER_SHAPE_TYPE(shape_info.Type as i32);
     let width = shape_info.Width;
     let height = shape_info.Height;
+    let visible_height = if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME {
+        height / 2
+    } else {
+        height
+    };
+    let hotspot_x = u32::try_from(shape_info.HotSpot.x).ok()?;
+    let hotspot_y = u32::try_from(shape_info.HotSpot.y).ok()?;
+    if width > MAX_CURSOR_DIMENSION
+        || visible_height > MAX_CURSOR_DIMENSION
+        || hotspot_x >= width
+        || hotspot_y >= visible_height
+    {
+        return None;
+    }
     let pitch = shape_info.Pitch as usize;
-
-    match DXGI_OUTDUPL_POINTER_SHAPE_TYPE(shape_info.Type as i32) {
+    match kind {
         DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR => Some(CursorShape::from_rgba(
             hotspot_x,
             hotspot_y,
@@ -376,6 +478,88 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn dxgi_pointer_retains_physical_shape_across_duplicates_and_replaces_it_on_resize() {
+        let mut state = DxgiPointer {
+            normalizer: WindowsCrosshairNormalizer::with_system_shape(native_crosshair()),
+            ..Default::default()
+        };
+        let origin = (-1000, 200);
+        let mut position = pointer_update(1, 80, 50, true);
+        state.update_with(&position, |_, _, _| panic!("position only"));
+        assert!(state.sample(origin).is_none());
+
+        // The last 48px image reuses the larger buffer and needs only one call.
+        for (size, expected_reads) in [(48u32, 2), (72, 2), (144, 2), (48, 1)] {
+            let bytes = size * size * 4;
+            position.PointerShapeBufferSize = bytes - 4;
+            let mut attempts = 0;
+            state.update_with(&position, |buffer, required, info| {
+                attempts += 1;
+                *required = bytes;
+                if buffer.len() < bytes as usize {
+                    return false;
+                }
+                *info = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
+                    Type: DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 as u32,
+                    Width: size,
+                    Height: size,
+                    Pitch: size * 4,
+                    HotSpot: POINT { x: 7, y: 3 },
+                };
+                buffer.fill(255);
+                true
+            });
+            assert_eq!(attempts, expected_reads);
+            let first = state.sample(origin).unwrap();
+            assert_eq!((first.absolute_x, first.absolute_y), (-913, 253));
+            let first = first.shape.into_shape().unwrap();
+            assert_eq!((first.width, first.height), (size, size));
+            state.update_with(&pointer_update(2, 90, 60, true), |_, _, _| {
+                panic!("position only")
+            });
+            state.update_with(&Default::default(), |_, _, _| panic!("desktop only"));
+            let moved = state.sample(origin).unwrap();
+            assert_eq!((moved.absolute_x, moved.absolute_y), (-903, 263));
+            assert!(std::sync::Arc::ptr_eq(
+                &first.shape_rgba,
+                &moved.shape.shape().unwrap().shape_rgba
+            ));
+        }
+
+        state.update_with(&position, |_, _, _| false);
+        assert!(
+            state.sample(origin).is_none(),
+            "a stale hotspot must not survive a failed transition"
+        );
+        state.update_with(&pointer_update(3, 0, 0, false), |_, _, _| panic!("hidden"));
+        assert!(!state.sample(origin).unwrap().visible);
+    }
+
+    #[test]
+    fn dxgi_pointer_rejects_oversized_buffers_and_invalid_hotspots() {
+        let mut state = DxgiPointer::default();
+        let mut frame = pointer_update(1, 15, 15, true);
+        frame.PointerShapeBufferSize = u32::MAX;
+        state.update_with(&frame, |_, _, _| panic!("unbounded allocation"));
+        assert!(state.buffer.is_empty());
+        frame.PointerShapeBufferSize = 4;
+        state.update_with(&frame, |_, required, _| {
+            *required = u32::MAX;
+            false
+        });
+        assert_eq!(state.buffer.len(), 4);
+        assert!(state.sample((0, 0)).is_none());
+
+        let mut info = monochrome_info(2, 4, 1);
+        for (x, y) in [(-1, 0), (0, -1), (0, 2), (2, 0)] {
+            info.HotSpot = POINT { x, y };
+            assert!(decode_dxgi_pointer_shape(&info, &[0; 4]).is_none());
+        }
+        let too_tall = monochrome_info(2, (MAX_CURSOR_DIMENSION + 1) * 2, 1);
+        assert!(decode_dxgi_pointer_shape(&too_tall, &vec![0; too_tall.Height as usize]).is_none());
     }
 
     #[test]

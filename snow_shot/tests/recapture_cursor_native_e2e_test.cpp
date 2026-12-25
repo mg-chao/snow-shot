@@ -13,6 +13,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QScreen>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QWidget>
@@ -23,8 +24,12 @@
 #include <iostream>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include <qt_windows.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
 
 namespace {
 void require(bool condition, const char* message) {
@@ -337,31 +342,73 @@ ScreenshotCaptureResult capture(ScreenshotCaptureCoordinator& coordinator) {
     return result;
 }
 
-struct StockCrosshairGeometry {
-    QSize size;
-    QPoint nativeHotspot;
-};
+// Observe the pointer independently of the sampler's DPI and registry calculations.
+// Release this duplication before the screenshot worker opens its own on the same output.
+Microsoft::WRL::ComPtr<IDXGIOutputDuplication> duplicatePointerOutput(const QPoint& position) {
+    using Microsoft::WRL::ComPtr;
+    const HMONITOR monitor = MonitorFromPoint({position.x(), position.y()}, MONITOR_DEFAULTTONULL);
+    require(monitor != nullptr, "fixture monitor was unavailable");
+    ComPtr<IDXGIFactory1> factory;
+    require(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))), "DXGI factory failed");
+    for (UINT i = 0;; ++i) {
+        ComPtr<IDXGIAdapter1> adapter;
+        const HRESULT next = factory->EnumAdapters1(i, &adapter);
+        if (next == DXGI_ERROR_NOT_FOUND)
+            break;
+        require(SUCCEEDED(next), "DXGI adapter enumeration failed");
+        for (UINT j = 0;; ++j) {
+            ComPtr<IDXGIOutput> output;
+            const HRESULT result = adapter->EnumOutputs(j, &output);
+            if (result == DXGI_ERROR_NOT_FOUND)
+                break;
+            require(SUCCEEDED(result), "DXGI output enumeration failed");
+            DXGI_OUTPUT_DESC desc{};
+            if (FAILED(output->GetDesc(&desc)) || desc.Monitor != monitor)
+                continue;
+            ComPtr<ID3D11Device> device;
+            require(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+                                                nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+                                                nullptr)),
+                    "fixture D3D11 device creation failed");
+            ComPtr<IDXGIOutput1> desktop;
+            ComPtr<IDXGIOutputDuplication> duplication;
+            require(SUCCEEDED(output.As(&desktop)) &&
+                        SUCCEEDED(desktop->DuplicateOutput(device.Get(), &duplication)),
+                    "fixture desktop duplication failed");
+            return duplication;
+        }
+    }
+    throw std::runtime_error("fixture monitor had no DXGI output");
+}
 
-StockCrosshairGeometry stockCrosshairGeometry() {
-    const HCURSOR cursor = LoadCursorW(nullptr, IDC_CROSS);
-    require(cursor != nullptr, "stock crosshair was unavailable");
-    ICONINFO icon{};
-    require(GetIconInfo(cursor, &icon), "stock crosshair geometry was unavailable");
-    const bool color = icon.hbmColor != nullptr;
-    BITMAP bitmap{};
-    const int received = GetObjectW(color ? icon.hbmColor : icon.hbmMask, sizeof(bitmap), &bitmap);
-    // GetIconInfo transfers these bitmaps to the caller, but the stock HCURSOR stays borrowed.
-    if (icon.hbmColor != nullptr) {
-        DeleteObject(icon.hbmColor);
+QSize stockCrosshairSize(const QPoint& position) {
+    const auto duplication = duplicatePointerOutput(position);
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 2000) {
+        DXGI_OUTDUPL_FRAME_INFO frame{};
+        Microsoft::WRL::ComPtr<IDXGIResource> desktop;
+        const HRESULT acquired = duplication->AcquireNextFrame(100, &frame, &desktop);
+        if (acquired == DXGI_ERROR_WAIT_TIMEOUT)
+            continue;
+        require(SUCCEEDED(acquired), "fixture frame acquisition failed");
+        const auto release = qScopeGuard([&] { duplication->ReleaseFrame(); });
+        if (!frame.PointerShapeBufferSize)
+            continue;
+        std::vector<BYTE> pixels(frame.PointerShapeBufferSize);
+        DXGI_OUTDUPL_POINTER_SHAPE_INFO shape{};
+        UINT required = 0;
+        require(SUCCEEDED(duplication->GetFramePointerShape(frame.PointerShapeBufferSize,
+                                                            pixels.data(), &required, &shape)),
+                "fixture pointer shape was unavailable");
+        // Monochrome images stack the AND and XOR planes vertically.
+        const UINT height = shape.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME
+                                ? shape.Height / 2
+                                : shape.Height;
+        require(shape.Width > 0 && height > 0, "fixture pointer shape was empty");
+        return {static_cast<int>(shape.Width), static_cast<int>(height)};
     }
-    if (icon.hbmMask != nullptr) {
-        DeleteObject(icon.hbmMask);
-    }
-    require(received != 0 && bitmap.bmWidth > 0 && bitmap.bmHeight != 0,
-            "stock crosshair bitmap dimensions were unavailable");
-    const int height = std::abs(static_cast<int>(bitmap.bmHeight)) / (color ? 1 : 2);
-    return {{static_cast<int>(bitmap.bmWidth), height},
-            {static_cast<int>(icon.xHotspot), static_cast<int>(icon.yHotspot)}};
+    throw std::runtime_error("DXGI did not expose a separate pointer for the fixture");
 }
 
 QImage scaledStockCrosshair(const QSize& size, QPoint& hotspot) {
@@ -389,14 +436,15 @@ QImage scaledStockCrosshair(const QSize& size, QPoint& hotspot) {
 }
 
 bool verifyCursor(const ScreenshotCaptureResult& result, const QPoint& position,
-                  const QString& artifact, bool editorCursor = true, bool stockCrosshair = false) {
+                  const QString& artifact, bool editorCursor = true, QSize stockSize = {}) {
     for (const auto& display : result.displays) {
         if (!display.physicalRect.contains(position)) {
             continue;
         }
         const QPoint local = position - display.physicalRect.topLeft();
-        const QRect cropRect(local - (stockCrosshair ? QPoint(48, 48) : QPoint(8, 8)),
-                             QSize(96, 96));
+        const QRect cropRect = stockSize.isValid() && editorCursor
+                                   ? display.cursorPixelRect
+                                   : QRect(local - QPoint(8, 8), QSize(96, 96));
         QImage crop = display.image.copy(cropRect);
         require(result.cursorAvailable && !display.cursorPatch.isNull(),
                 "normal capture must retain a separate cursor patch");
@@ -405,26 +453,25 @@ bool verifyCursor(const ScreenshotCaptureResult& result, const QPoint& position,
                           display.cursorPatch);
         painter.end();
         require(crop.save(artifact), "could not save cursor evidence");
-        if (stockCrosshair && editorCursor) {
-            const StockCrosshairGeometry native = stockCrosshairGeometry();
+        if (stockSize.isValid() && editorCursor) {
             QPoint hotspot;
-            const QImage artwork = scaledStockCrosshair(native.size, hotspot);
-            const QRect expectedRect(local - hotspot, native.size);
+            const QImage artwork = scaledStockCrosshair(stockSize, hotspot);
+            const QRect expectedRect =
+                QRect(local - hotspot, stockSize).intersected(display.image.rect());
             if (display.cursorPixelRect != expectedRect) {
                 return false;
             }
             QImage expected =
                 display.image.copy(expectedRect).convertToFormat(QImage::Format_RGBA8888);
             QPainter expectedPainter(&expected);
-            expectedPainter.drawImage(QPoint(0, 0), artwork);
+            expectedPainter.drawImage(local - hotspot - expectedRect.topLeft(), artwork);
             expectedPainter.end();
             const bool matched =
                 display.cursorPatch.convertToFormat(QImage::Format_RGBA8888) == expected;
             std::cout << artifact.toStdString() << " backend=" << static_cast<int>(display.backend)
-                      << " stock_size=" << native.size.width() << 'x' << native.size.height()
-                      << " native_hotspot=" << native.nativeHotspot.x() << ','
-                      << native.nativeHotspot.y() << " normalized_hotspot=" << hotspot.x() << ','
-                      << hotspot.y() << " custom_pixels=" << matched << '\n';
+                      << " stock_size=" << stockSize.width() << 'x' << stockSize.height()
+                      << " normalized_hotspot=" << hotspot.x() << ',' << hotspot.y()
+                      << " custom_pixels=" << matched << '\n';
             return matched;
         }
         int red = 0;
@@ -469,6 +516,7 @@ void runRecapture(QApplication& app) {
     StationaryPointer stationaryPointer(point);
     SetCursorPos(point.x(), point.y());
     editor.waitLine("ENTER");
+    const QSize stockSize = stockCrosshair ? stockCrosshairSize(point) : QSize{};
 
     const QString artifacts = QDir::current().absoluteFilePath(
         stockCrosshair ? QStringLiteral("cursor-e2e-evidence/stock-crosshair")
@@ -476,7 +524,7 @@ void runRecapture(QApplication& app) {
     require(QDir().mkpath(artifacts), "could not create evidence directory");
     ScreenshotCaptureCoordinator coordinator;
     require(verifyCursor(capture(coordinator), point, artifacts + QStringLiteral("/natural.png"),
-                         true, stockCrosshair),
+                         true, stockSize),
             "setup failed: natural mouse entry did not capture the editor cursor");
     // Leave the editor's child canvas before covering it. Recapture must resolve the child
     // cursor again, rather than accidentally reusing the target's previously cached shape.
@@ -571,7 +619,7 @@ void runRecapture(QApplication& app) {
     if (!refreshed) {
         const auto diagnostic = capture(coordinator);
         static_cast<void>(verifyCursor(
-            diagnostic, point, artifacts + QStringLiteral("/timeout.png"), true, stockCrosshair));
+            diagnostic, point, artifacts + QStringLiteral("/timeout.png"), true, stockSize));
     }
     require(refreshed, "native cursor readiness failed");
     require(!moveAfterHandover || (movedAfterHandover && capturePoint == point + QPoint(3, 0)),
@@ -581,7 +629,7 @@ void runRecapture(QApplication& app) {
         for (const auto& display : result.displays) {
             QPoint hotspot;
             if (stockCrosshair && !display.cursorPatch.isNull()) {
-                static_cast<void>(scaledStockCrosshair(display.cursorPatch.size(), hotspot));
+                static_cast<void>(scaledStockCrosshair(stockSize, hotspot));
             }
             cursorAtCurrentPoint |=
                 !display.cursorPatch.isNull() &&
@@ -594,7 +642,7 @@ void runRecapture(QApplication& app) {
     require(!app.arguments().contains(QStringLiteral("--change-after-ready")) || laterCursorChanged,
             "snapshot fixture must change the live cursor during capture");
     const bool correct = verifyCursor(
-        result, capturePoint, artifacts + QStringLiteral("/recapture.png"), true, stockCrosshair);
+        result, capturePoint, artifacts + QStringLiteral("/recapture.png"), true, stockSize);
     require(correct, "REGRESSION: re-capture did not capture the other process's editor cursor");
 
     QEventLoop restoredEntry;

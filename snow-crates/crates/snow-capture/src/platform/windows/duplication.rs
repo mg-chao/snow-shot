@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use snow_cursor::{CursorShape, CursorSnapshot, WindowsCrosshairNormalizer};
+use snow_cursor::CursorSnapshot;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BOX, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_TEXTURE2D_DESC, ID3D11Device,
@@ -15,8 +15,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
-    DXGI_OUTDUPL_MOVE_RECT, DXGI_OUTDUPL_POINTER_POSITION, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
-    IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
+    DXGI_OUTDUPL_MOVE_RECT, IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutputDuplication,
+    IDXGIResource,
 };
 use windows::core::Interface;
 
@@ -32,7 +32,7 @@ use crate::snapshot_diagnostics::{self as diagnostics, Stage};
 use crate::timing::{StageScope, attach_stage_timings, qpc_duration_between, stage_record};
 use crate::timing::{stage_checkpoint, stage_mark, stage_record_since};
 
-use super::cursor::{decode_dxgi_pointer_shape, sample_dxgi_cursor, update_dxgi_pointer_position};
+use super::cursor::DxgiPointer;
 use super::d3d11;
 use super::dirty_rect::{
     self, DirtyCopyStrategy, DirtyCopyThresholds, DirtyRectDenseMergeThresholds,
@@ -1039,6 +1039,7 @@ fn try_acquire_frame(
     duplication: &IDXGIOutputDuplication,
     timeout_ms: u32,
     require_present_time: bool,
+    pointer: Option<&mut DxgiPointer>,
 ) -> CaptureResult<TryAcquireResult> {
     let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
     let mut resource: Option<IDXGIResource> = None;
@@ -1061,11 +1062,15 @@ fn try_acquire_frame(
         ));
     }
 
-    let Some(frame_guard) = retain_presented_frame(
-        require_present_time,
-        info.LastPresentTime,
-        AcquiredDxgiFrameGuard::new(duplication),
-    ) else {
+    let guard = AcquiredDxgiFrameGuard::new(duplication);
+    // A pointer-only frame can carry the only copy of the current shape,
+    // even before we have a desktop presentation to use as a baseline.
+    if let Some(pointer) = pointer {
+        pointer.update(duplication, &info);
+    }
+    let Some(frame_guard) =
+        retain_presented_frame(require_present_time, info.LastPresentTime, guard)
+    else {
         return Ok(TryAcquireResult::Retry);
     };
 
@@ -1130,11 +1135,12 @@ fn acquire_first_desktop_frame(
     acquisition: &Acquisition,
     duplication: &IDXGIOutputDuplication,
     deadline: Instant,
+    mut pointer: Option<&mut DxgiPointer>,
 ) -> CaptureResult<AcquireResult> {
     diagnostics::set_stage(Stage::FirstFrame);
     poll_until_desktop_frame(deadline, Instant::now, |timeout| {
         acquisition.check()?;
-        match try_acquire_frame(duplication, timeout, true)? {
+        match try_acquire_frame(duplication, timeout, true, pointer.as_deref_mut())? {
             TryAcquireResult::Ok(texture, info, guard) => {
                 Ok(Some(AcquireResult::Ok(texture, info, guard)))
             }
@@ -2007,10 +2013,9 @@ struct OutputCapturer {
     needs_presented_first_frame: bool,
     /// Last present time from DXGI, used for duplicate frame detection.
     last_present_time: i64,
-    last_pointer_position: Option<DXGI_OUTDUPL_POINTER_POSITION>,
-    cached_pointer_shape: Option<CursorShape>,
-    crosshair_normalizer: WindowsCrosshairNormalizer,
-    pointer_shape_buffer: Vec<u8>,
+    // Snapshots use their own pre-capture observation. Only continuous
+    // capture follows the pointer state of this duplication.
+    pointer: Option<DxgiPointer>,
     /// Capture intent controls whether recording-oriented buffering
     /// should be enabled.
     capture_mode: CaptureMode,
@@ -2096,10 +2101,7 @@ impl OutputCapturer {
             hdr_tonemap_lut_enabled: true,
             needs_presented_first_frame: false,
             last_present_time: 0,
-            last_pointer_position: None,
-            cached_pointer_shape: None,
-            crosshair_normalizer: WindowsCrosshairNormalizer::new(),
-            pointer_shape_buffer: Vec::new(),
+            pointer: None,
             capture_mode: CaptureMode::Snapshot,
             output_pixel_format: CapturePixelFormat::Rgba8,
             #[cfg(feature = "stage-timing")]
@@ -2123,9 +2125,7 @@ impl OutputCapturer {
         self.region_move_rects_scratch.clear();
         self.needs_presented_first_frame = self.capture_mode != CaptureMode::Snapshot;
         self.last_present_time = 0;
-        self.last_pointer_position = None;
-        self.cached_pointer_shape = None;
-        self.pointer_shape_buffer.clear();
+        self.pointer = (self.capture_mode == CaptureMode::Continuous).then(DxgiPointer::default);
     }
 
     fn open_capture_access(&mut self) -> CaptureResult<IDXGIOutputDuplication> {
@@ -2168,19 +2168,24 @@ impl OutputCapturer {
     }
 
     fn acquire_next(
-        &self,
+        &mut self,
         duplication: &IDXGIOutputDuplication,
         require_presentation: bool,
     ) -> CaptureResult<AcquireResult> {
         let source = &self.acquisition;
         match source.deadline() {
-            Some(deadline) => {
-                acquire_first_desktop_frame(source, duplication, deadline.expires_at())
-            }
+            Some(deadline) => acquire_first_desktop_frame(
+                source,
+                duplication,
+                deadline.expires_at(),
+                self.pointer.as_mut(),
+            ),
             None => acquire_continuous_frame_using(
                 source,
                 self.needs_presented_first_frame || require_presentation,
-                |timeout, require| try_acquire_frame(duplication, timeout, require),
+                |timeout, require| {
+                    try_acquire_frame(duplication, timeout, require, self.pointer.as_mut())
+                },
             ),
         }
     }
@@ -2206,61 +2211,12 @@ impl OutputCapturer {
         self.duplication.is_some()
     }
 
-    fn update_pointer_state(
-        &mut self,
-        duplication: &IDXGIOutputDuplication,
-        frame_info: &DXGI_OUTDUPL_FRAME_INFO,
-    ) {
-        update_dxgi_pointer_position(&mut self.last_pointer_position, frame_info);
-
-        if frame_info.PointerShapeBufferSize == 0 {
-            return;
-        }
-
-        let mut required = frame_info.PointerShapeBufferSize;
-        if self.pointer_shape_buffer.len() < required as usize {
-            self.pointer_shape_buffer.resize(required as usize, 0);
-        }
-
-        let mut shape_info = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
-        let mut result = unsafe {
-            duplication.GetFramePointerShape(
-                self.pointer_shape_buffer.len() as u32,
-                self.pointer_shape_buffer.as_mut_ptr().cast(),
-                &mut required,
-                &mut shape_info,
-            )
-        };
-
-        if result.is_err() && required as usize > self.pointer_shape_buffer.len() {
-            self.pointer_shape_buffer.resize(required as usize, 0);
-            result = unsafe {
-                duplication.GetFramePointerShape(
-                    self.pointer_shape_buffer.len() as u32,
-                    self.pointer_shape_buffer.as_mut_ptr().cast(),
-                    &mut required,
-                    &mut shape_info,
-                )
-            };
-        }
-
-        if result.is_ok()
-            && let Some(shape) = decode_dxgi_pointer_shape(
-                &shape_info,
-                &self.pointer_shape_buffer[..required as usize],
-            )
-        {
-            self.cached_pointer_shape = Some(shape);
-        }
-    }
-
     fn sample_cursor(&mut self) -> CaptureResult<Option<CursorSnapshot>> {
-        Ok(sample_dxgi_cursor(
-            self.last_pointer_position,
-            self.cached_pointer_shape.as_ref(),
-            (self.output_desktop_rect.left, self.output_desktop_rect.top),
-            &mut self.crosshair_normalizer,
-        ))
+        let origin = (self.output_desktop_rect.left, self.output_desktop_rect.top);
+        Ok(self
+            .pointer
+            .as_mut()
+            .and_then(|pointer| pointer.sample(origin)))
     }
 
     /// Screenshot mode aggressively trims recording-oriented scratch state,
@@ -2340,6 +2296,7 @@ impl OutputCapturer {
             return;
         }
         self.capture_mode = mode;
+        self.pointer = (mode == CaptureMode::Continuous).then(DxgiPointer::default);
         // Drop any in-flight pipeline state when switching modes.
         self.clear_full_frame_pipeline_state();
         self.needs_presented_first_frame = mode != CaptureMode::Snapshot;
@@ -2969,7 +2926,7 @@ impl OutputCapturer {
             && let Some(slot_idx) = self.region.pending_slot
             && self.region.slots[slot_idx].needs_delivery()
         {
-            match try_acquire_frame(&duplication, 0, false)? {
+            match try_acquire_frame(&duplication, 0, false, self.pointer.as_mut())? {
                 TryAcquireResult::Ok(texture, info, guard) => Some((texture, info, guard)),
                 TryAcquireResult::Retry => {
                     let result = self.read_region_slot_into_output(
@@ -3001,7 +2958,7 @@ impl OutputCapturer {
             pending_frame
         } else if should_try_zero_wait_screenshot_reuse(self.capture_mode, destination_has_history)
         {
-            match try_acquire_frame(&duplication, 0, false)? {
+            match try_acquire_frame(&duplication, 0, false, self.pointer.as_mut())? {
                 TryAcquireResult::Ok(texture, info, frame_guard) => {
                     Some((texture, info, frame_guard))
                 }
@@ -3363,10 +3320,6 @@ impl OutputCapturer {
         region_move_rects.clear();
         self.region_move_rects_scratch = region_move_rects;
 
-        if self.capture_mode != CaptureMode::Snapshot {
-            self.update_pointer_state(&duplication, &frame_info);
-        }
-
         self.needs_presented_first_frame = false;
 
         if capture_result.is_err() {
@@ -3443,7 +3396,7 @@ impl OutputCapturer {
         let capture_time = Instant::now();
         let maybe_screenshot_frame =
             if should_try_zero_wait_screenshot_reuse(self.capture_mode, has_frame_history) {
-                match try_acquire_frame(&duplication, 0, false)? {
+                match try_acquire_frame(&duplication, 0, false, self.pointer.as_mut())? {
                     TryAcquireResult::Ok(texture, info, frame_guard) => {
                         Some((texture, info, frame_guard))
                     }
@@ -3952,9 +3905,6 @@ impl OutputCapturer {
         self.source_dirty_rects_scratch = normalized_dirty_rects;
         source_move_rects.clear();
         self.source_move_rects_scratch = source_move_rects;
-        if self.capture_mode != CaptureMode::Snapshot {
-            self.update_pointer_state(&duplication, &frame_info);
-        }
         self.needs_presented_first_frame = false;
         if let Err(err) = convert_result {
             self.pending_desc = None;

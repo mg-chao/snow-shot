@@ -1,4 +1,4 @@
-use crate::{CursorCompositionMode, CursorShape, platform};
+use crate::{CursorCompositionMode, CursorShape, model::MAX_CURSOR_DIMENSION};
 
 const BASE_SIZE: u32 = 32;
 const BASE_HOTSPOT: u32 = 16;
@@ -8,7 +8,8 @@ const BASE_HOTSPOT: u32 = 16;
 /// The white, one-pixel-wide plus extends from 6 through 26 on both axes. Its
 /// one-pixel black outline and transparent surroundings never invert screen pixels.
 pub fn crosshair_cursor_shape(width: u32, height: u32) -> Option<CursorShape> {
-    if width == 0 || height == 0 || width > 2048 || height > 2048 {
+    if !(1..=MAX_CURSOR_DIMENSION).contains(&width) || !(1..=MAX_CURSOR_DIMENSION).contains(&height)
+    {
         return None;
     }
     let mut rgba = vec![0; width as usize * height as usize * 4];
@@ -39,57 +40,6 @@ pub fn crosshair_cursor_shape(width: u32, height: u32) -> Option<CursorShape> {
 
 fn is_white_pixel(x: u32, y: u32) -> bool {
     (x == BASE_HOTSPOT && (6..=26).contains(&y)) || (y == BASE_HOTSPOT && (6..=26).contains(&x))
-}
-
-/// Replaces only Windows' stock crosshair shape with Snow Shot's alpha crosshair.
-///
-/// Backends without native cursor handles, such as Desktop Duplication, can match
-/// their decoded shape against the system resource at the same physical size.
-/// Repeated observations reuse the last match and replacement. Other platforms
-/// preserve the supplied shape.
-#[derive(Default)]
-pub struct WindowsCrosshairNormalizer {
-    reference: Option<CursorShape>,
-    last_native: Option<CursorShape>,
-    last_normalized: Option<CursorShape>,
-}
-
-impl WindowsCrosshairNormalizer {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Supplies a fixed stock reference for deterministic backend tests.
-    #[doc(hidden)]
-    pub fn with_system_shape(system_shape: CursorShape) -> Self {
-        Self {
-            reference: Some(system_shape),
-            ..Self::default()
-        }
-    }
-
-    /// Preserves the observed dimensions while replacing matched crosshair pixels.
-    pub fn normalize_shape(&mut self, shape: &CursorShape) -> CursorShape {
-        if self
-            .last_native
-            .as_ref()
-            .is_some_and(|last| last.shape_id == shape.shape_id)
-        {
-            return self.last_normalized.as_ref().unwrap().clone();
-        }
-        let system_shape = self
-            .reference
-            .clone()
-            .or_else(|| platform::system_crosshair_shape(shape.width, shape.height));
-        let normalized = if system_shape.as_ref() == Some(shape) {
-            crosshair_cursor_shape(shape.width, shape.height).unwrap_or_else(|| shape.clone())
-        } else {
-            shape.clone()
-        };
-        self.last_native = Some(shape.clone());
-        self.last_normalized = Some(normalized.clone());
-        normalized
-    }
 }
 
 #[cfg(test)]
@@ -168,52 +118,5 @@ mod tests {
         let rectangular = crosshair_cursor_shape(35, 48).unwrap();
         assert_eq!((rectangular.hotspot_x, rectangular.hotspot_y), (18, 24));
         assert_eq!(pixel(&rectangular, 18, 24), [255; 4]);
-    }
-
-    #[test]
-    fn matcher_replaces_exact_stock_shape_and_preserves_near_matches() {
-        let stock = CursorShape::from_rgba(
-            16,
-            16,
-            32,
-            32,
-            CursorCompositionMode::MaskedColor,
-            vec![255; 4096],
-        );
-        let mut matcher = WindowsCrosshairNormalizer::with_system_shape(stock.clone());
-        let expected = crosshair_cursor_shape(32, 32).unwrap();
-        assert_eq!(matcher.normalize_shape(&stock), expected);
-        assert_eq!(matcher.normalize_shape(&stock), expected);
-
-        let custom = CursorShape::from_rgba(
-            15,
-            16,
-            32,
-            32,
-            CursorCompositionMode::MaskedColor,
-            vec![255; 4096],
-        );
-        assert_eq!(matcher.normalize_shape(&custom), custom);
-        let custom = CursorShape::from_rgba(
-            16,
-            16,
-            32,
-            32,
-            CursorCompositionMode::AlphaBlend,
-            vec![255; 4096],
-        );
-        assert_eq!(matcher.normalize_shape(&custom), custom);
-        let mut changed_pixels = vec![255; 4096];
-        changed_pixels[4] = 0;
-        let custom = CursorShape::from_rgba(
-            16,
-            16,
-            32,
-            32,
-            CursorCompositionMode::MaskedColor,
-            changed_pixels,
-        );
-        assert_eq!(matcher.normalize_shape(&custom), custom);
-        assert_eq!(matcher.normalize_shape(&stock), expected);
     }
 }

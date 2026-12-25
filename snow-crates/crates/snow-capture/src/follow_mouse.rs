@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
-use snow_cursor::{CursorProjector, CursorSampler, CursorShape, CursorSnapshot, CursorTargetInfo};
+use snow_cursor::{CursorSampler, CursorSnapshot, CursorTargetInfo};
 use snow_d3d11::{Rect, SharedDevice, TexturePool, VideoLayer};
 use snow_media::follow_mouse::{FollowMouseMotion, FollowSample, FollowViewport};
 use snow_media::geometry::{DesktopRect, DesktopSpace, DesktopTransform, PixelSize};
@@ -16,6 +16,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 
 use crate::backend::CaptureBackendKind;
 use crate::convert::SurfaceConversionOptions;
+use crate::cursor_attachment::FrameCursor;
 use crate::error::{CaptureError, CaptureResult};
 use crate::first_frame::{Acquisition, FirstFrameDeadline};
 use crate::frame::{Frame, FrameMetadata};
@@ -964,8 +965,7 @@ impl NativeSource {
         settings: &Settings,
         view: FollowView,
         point: CursorSnapshot,
-        projector: &mut CursorProjector,
-        shape: &mut Option<CursorShape>,
+        projector: &mut FrameCursor,
         acquisition: &Acquisition,
     ) -> CaptureResult<Option<FollowFrame>> {
         let region = view.region;
@@ -984,7 +984,6 @@ impl NativeSource {
                     view,
                     point,
                     projector,
-                    shape,
                     settings.config.include_cursor,
                     started,
                 )?;
@@ -1043,7 +1042,6 @@ impl NativeSource {
                     view,
                     point,
                     projector,
-                    shape,
                     settings.config.include_cursor,
                     started,
                 )?;
@@ -1089,7 +1087,6 @@ impl NativeSource {
                     view,
                     point,
                     projector,
-                    shape,
                     settings.config.include_cursor,
                     started,
                 )?;
@@ -1108,8 +1105,7 @@ fn annotate(
     metadata: &mut FrameMetadata,
     view: FollowView,
     point: CursorSnapshot,
-    projector: &mut CursorProjector,
-    shape: &mut Option<CursorShape>,
+    projector: &mut FrameCursor,
     include_cursor: bool,
     started: Instant,
 ) -> CaptureResult<()> {
@@ -1131,9 +1127,7 @@ fn annotate(
     }
     metadata.queued_at = Some(now);
     metadata.cursor = include_cursor.then(|| {
-        crate::gpu::project_cursor(
-            projector,
-            shape,
+        projector.project_stream(
             &CursorTargetInfo {
                 origin_x: region.x,
                 origin_y: region.y,
@@ -1156,8 +1150,7 @@ fn source_loop(
     startup_deadline: Option<FirstFrameDeadline>,
 ) -> CaptureResult<()> {
     let mut cursor = CursorSampler::new().map_err(CaptureError::platform)?;
-    let mut projector = CursorProjector::new();
-    let mut shape = None;
+    let mut projector = FrameCursor::default();
     let mut last_cursor = sample_cursor(&mut cursor, settings)?;
     let mut source = None;
     let mut last_error = CaptureError::Timeout;
@@ -1218,14 +1211,7 @@ fn source_loop(
                 },
             };
             let next = candidate
-                .capture(
-                    settings,
-                    view,
-                    point,
-                    &mut projector,
-                    &mut shape,
-                    &acquisition,
-                )
+                .capture(settings, view, point, &mut projector, &acquisition)
                 .map_err(|error| acquisition.after_error(error));
             match next {
                 Ok(Some(frame)) => {
@@ -1336,7 +1322,6 @@ fn source_loop(
             view,
             point,
             &mut projector,
-            &mut shape,
             &Acquisition::default(),
         ) {
             Ok(Some(frame)) => {
@@ -2134,8 +2119,7 @@ mod tests {
         let view = region(-20, 10, 3, 1);
         let mut frame = Frame::from_rgba8(3, 1, vec![7; 12]).unwrap();
         frame.metadata.content_generation = Some(9);
-        let mut projector = CursorProjector::new();
-        let mut shape = None;
+        let mut projector = FrameCursor::default();
         let sampled = |region: CaptureRegion, sampled_at| FollowView {
             region,
             sample: FollowSample {
@@ -2156,7 +2140,6 @@ mod tests {
             sampled(view, Instant::now()),
             point(-20),
             &mut projector,
-            &mut shape,
             true,
             Instant::now(),
         )
@@ -2170,7 +2153,6 @@ mod tests {
             sampled(view, Instant::now()),
             point(-18),
             &mut projector,
-            &mut shape,
             true,
             Instant::now(),
         )
@@ -2191,7 +2173,6 @@ mod tests {
             sampled(region(-19, 10, 3, 1), Instant::now()),
             point(-18),
             &mut projector,
-            &mut shape,
             true,
             Instant::now(),
         )

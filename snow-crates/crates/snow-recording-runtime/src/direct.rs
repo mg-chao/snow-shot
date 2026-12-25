@@ -4048,6 +4048,41 @@ mod tests {
     }
 
     #[test]
+    fn recording_scales_the_current_physical_cursor_once_with_the_video() {
+        let mut retained = None;
+        for size in [32, 96, 144, 32] {
+            let shape = CursorShape::from_rgba(
+                size / 4,
+                size / 8,
+                size,
+                size,
+                CursorCompositionMode::AlphaBlend,
+                [255; 4].repeat((size * size) as usize),
+            );
+            for state in [
+                CursorShapeState::Embedded(shape.clone()),
+                CursorShapeState::Cached(shape.shape_id),
+            ] {
+                let cursor = AttachedCursorSample {
+                    x: 128,
+                    y: 96,
+                    visible: true,
+                    shape: state,
+                };
+                let mut rgba = vec![0u8; 128 * 128 * 4];
+                draw_cursor(&mut rgba, (128, 128), (256, 256), &cursor, &mut retained);
+                let x = 64 - size / 8;
+                let y = 48 - size / 16;
+                for (i, pixel) in rgba.chunks_exact(4).enumerate() {
+                    let inside = (x..x + size / 2).contains(&(i as u32 % 128))
+                        && (y..y + size / 2).contains(&(i as u32 / 128));
+                    assert_eq!(pixel, if inside { &[255; 4] } else { &[0; 4] });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hidden_cursor_retains_shape_without_drawing_it() {
         let shape =
             CursorShape::from_rgba(0, 0, 1, 1, CursorCompositionMode::AlphaBlend, vec![255; 4]);
