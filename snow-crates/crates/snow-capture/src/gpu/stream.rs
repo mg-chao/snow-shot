@@ -99,6 +99,16 @@ fn wait_for_fixed_capture(
     })
 }
 
+fn capture_fixed_frame(
+    session: &mut GpuCaptureSession,
+    config: &CaptureStreamConfig,
+    acquisition: &Acquisition,
+) -> CaptureResult<GpuCapturedFrame> {
+    session
+        .capture_impl(config.include_cursor, acquisition)
+        .map_err(|error| acquisition.after_error(error))
+}
+
 pub struct GpuCaptureStream {
     queue: Arc<StreamQueue<GpuCaptureEvent>>,
     stopped: Arc<AtomicBool>,
@@ -403,14 +413,8 @@ impl GpuCaptureStream {
                     }
                     let started = Instant::now();
                     let pressure = session.pool_pressure();
-                    let captured = session
-                        .capture_impl(true, &acquisition)
-                        .map_err(|error| acquisition.after_error(error));
-                    match captured {
-                        Ok(mut frame) => {
-                            if !config.include_cursor {
-                                Arc::make_mut(&mut frame.metadata).cursor = None;
-                            }
+                    match capture_fixed_frame(&mut session, &config, &acquisition) {
+                        Ok(frame) => {
                             if worker_paused.load(Ordering::Acquire) {
                                 continue;
                             }
@@ -569,6 +573,31 @@ impl Drop for GpuCaptureStream {
 #[cfg(test)]
 mod first_delivery_tests {
     use super::*;
+
+    #[test]
+    fn fixed_capture_with_cursor_disabled_skips_sampling() -> anyhow::Result<()> {
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
+
+        // No monitor sources or live desktop access are needed to assemble frame metadata.
+        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
+        let adapter: IDXGIAdapter = unsafe { factory.EnumWarpAdapter()? };
+        let mut session = GpuCaptureSession {
+            device: SharedDevice::create_compute(&adapter)?,
+            sources: Vec::new(),
+            region: CaptureRegion::new(0, 0, 32, 32)?,
+            sequence: 0,
+            generation: 0,
+            cursor: Default::default(),
+        };
+        let config = CaptureStreamConfig {
+            include_cursor: false,
+            ..Default::default()
+        };
+        let frame = capture_fixed_frame(&mut session, &config, &Acquisition::default())?;
+        assert!(frame.metadata().cursor.is_none());
+        assert!(!session.cursor.fallback_initialized());
+        Ok(())
+    }
 
     #[test]
     fn first_frame_probe_wakes_on_producer_exit_and_preserves_its_result() {

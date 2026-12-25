@@ -2,14 +2,9 @@
 mod windows;
 
 #[cfg(target_os = "windows")]
-pub(crate) use windows::WindowsCursorSampler as CursorSamplerImpl;
+pub use windows::WindowsCrosshairNormalizer;
 #[cfg(target_os = "windows")]
-pub(crate) use windows::system_crosshair_shape;
-
-#[cfg(not(target_os = "windows"))]
-pub(crate) fn system_crosshair_shape(_width: u32, _height: u32) -> Option<crate::CursorShape> {
-    None
-}
+pub(crate) use windows::WindowsCursorSampler as CursorSamplerImpl;
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) struct CursorSamplerImpl;
@@ -25,4 +20,13 @@ impl CursorSamplerImpl {
     ) -> Result<crate::sampler::CursorProbe, crate::CursorCaptureError> {
         Err(crate::CursorCaptureError::UnsupportedPlatform)
     }
+}
+
+// Native tests exercise the same USER32 cursor resources from several test
+// threads (including stream workers). Isolate those fixtures from each other.
+// Pure resolution tests stay parallel and the capture path never takes a lock.
+#[cfg(all(test, windows))]
+pub(crate) fn native_cursor_test() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|error| error.into_inner())
 }

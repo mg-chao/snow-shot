@@ -16,6 +16,7 @@ use crate::first_frame::{self, Acquisition, FirstFrameDeadline};
 pub use crate::platform::windows::wgc::SnapshotCleanup;
 #[cfg(not(windows))]
 type SnapshotCleanup = ();
+use crate::cursor_attachment::{CursorAttachStats, FrameCursor};
 use crate::frame::{CapturePixelFormat, DirtyRect, Frame};
 use crate::monitor::{MonitorId, MonitorKey};
 use crate::region::{CaptureRegion, MonitorLayout};
@@ -24,9 +25,7 @@ use crate::snapshot_diagnostics::{self, Attempt, AttemptGroup};
 use crate::system::CaptureOptions;
 use crate::window::{WindowId, WindowKey};
 use snow_core::timestamp::TickFormat;
-#[cfg(feature = "stage-timing")]
-use snow_cursor::CursorShapeState;
-use snow_cursor::{CursorProjector, CursorSampler, CursorSnapshot, CursorTargetInfo};
+use snow_cursor::{CursorSnapshot, CursorTargetInfo};
 
 /// Resources shared by monitor workers for a single desktop dispatch.
 /// Keep the context alive through frame delivery, then release it on the workers.
@@ -104,24 +103,6 @@ impl FixedBackendAttempt {
             let _ = handled;
             result
         }
-    }
-}
-
-// Lossy stream queues cannot require that a consumer saw the first shape packet.
-// Keep one authentic shape and attach its Arc-backed pixels to every observation.
-fn retain_cursor_shape(
-    last: &mut Option<snow_cursor::CursorShape>,
-    sample: &mut snow_cursor::AttachedCursorSample,
-) {
-    use snow_cursor::CursorShapeState;
-    match &sample.shape {
-        CursorShapeState::Embedded(shape) => *last = Some(shape.clone()),
-        CursorShapeState::Cached(id) => {
-            if let Some(shape) = last.as_ref().filter(|shape| shape.shape_id == *id) {
-                sample.shape = CursorShapeState::Embedded(shape.clone());
-            }
-        }
-        CursorShapeState::Unavailable => {}
     }
 }
 
@@ -400,9 +381,7 @@ impl CaptureSessionBuilder {
             config,
             sequence: 0,
             runtime,
-            cursor_fallback_sampler: None,
-            cursor_projector: CursorProjector::new(),
-            latest_cursor_shape: None,
+            cursor: FrameCursor::default(),
             native,
             _conversion_pool: conversion_pool,
         })
@@ -419,20 +398,6 @@ pub struct CaptureTargetInfo {
     pub origin_y: i32,
     pub width: u32,
     pub height: u32,
-}
-
-/// Cursor-attach diagnostics for one frame. Only populated in builds
-/// with the `stage-timing` feature; all fields disappear otherwise.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CursorAttachStats {
-    #[cfg(feature = "stage-timing")]
-    pub used_native: bool,
-    #[cfg(feature = "stage-timing")]
-    pub used_fallback: bool,
-    #[cfg(feature = "stage-timing")]
-    pub shape_cache_hit: bool,
-    #[cfg(feature = "stage-timing")]
-    pub shape_cache_miss: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -465,18 +430,6 @@ fn stamp_captured_frame(frame: &mut Frame, seq: u64, capture_duration: Duration)
 #[cfg(not(feature = "stage-timing"))]
 fn stamp_captured_frame(frame: &mut Frame, seq: u64) {
     frame.metadata.sequence = seq;
-}
-
-#[cfg(feature = "stage-timing")]
-fn observe_projected_cursor(
-    stats: &mut CursorAttachStats,
-    sample: &snow_cursor::AttachedCursorSample,
-) {
-    match sample.shape {
-        CursorShapeState::Embedded(_) => stats.shape_cache_miss = true,
-        CursorShapeState::Cached(_) => stats.shape_cache_hit = true,
-        CursorShapeState::Unavailable => {}
-    }
 }
 
 pub(crate) fn inspect_target_from_backend(
@@ -538,9 +491,7 @@ pub struct CaptureSession {
     sequence: u64,
     runtime: CaptureSessionRuntime,
     native: Option<Box<dyn MonitorCapturer>>,
-    cursor_fallback_sampler: Option<CursorSampler>,
-    cursor_projector: CursorProjector,
-    latest_cursor_shape: Option<snow_cursor::CursorShape>,
+    cursor: FrameCursor,
     // Drop the lease after the capture resources. Rayon shuts down idle workers
     // after the last lease without waiting on this thread.
     _conversion_pool: Option<crate::convert::ConversionPool>,
@@ -1075,9 +1026,7 @@ impl CaptureSession {
     }
 
     fn clear_snapshot_cursor_state(&mut self) {
-        self.cursor_fallback_sampler = None;
-        self.cursor_projector = CursorProjector::new();
-        self.latest_cursor_shape = None;
+        self.cursor = FrameCursor::default();
     }
 
     /// Release all snapshot capture-time allocations and restore the
@@ -1515,60 +1464,13 @@ impl CaptureSession {
             _ => *target_info,
         };
 
-        #[cfg(feature = "stage-timing")]
-        let mut stats = CursorAttachStats::default();
-        #[cfg(not(feature = "stage-timing"))]
-        let stats = CursorAttachStats::default();
-        let target = cursor_target_info(&effective_target_info);
-        let mut snapshot = self.sample_native_cursor().ok().flatten();
-        #[cfg(feature = "stage-timing")]
-        {
-            stats.used_native = snapshot.is_some();
-        }
-
-        let native_has_shape = snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.shape.shape())
-            .is_some();
-        if (snapshot.is_none() || !native_has_shape)
-            && let Some(fallback) = self.sample_fallback_cursor()
-        {
-            // Native cursor metadata is frame-aligned and remains the
-            // authority for position/visibility. The global Win32 sampler
-            // only supplies the missing image when a backend has none.
-            let (resolved, used_fallback) = match snapshot {
-                Some(mut native) if fallback.shape.shape().is_some() => {
-                    native.shape = fallback.shape;
-                    (native, true)
-                }
-                Some(native) => (native, false),
-                None => (fallback, true),
-            };
-            snapshot = Some(resolved);
-            #[cfg(feature = "stage-timing")]
-            {
-                stats.used_fallback = used_fallback;
-            }
-            #[cfg(not(feature = "stage-timing"))]
-            let _ = used_fallback;
-        }
-
-        if let Some(snapshot) = snapshot {
-            if self.config.mode == CaptureMode::Continuous
-                && let Some(shape) = snapshot.shape.shape()
-            {
-                self.latest_cursor_shape = Some(shape.clone());
-            }
-            let mut sample = self.cursor_projector.project(&target, snapshot);
-            #[cfg(feature = "stage-timing")]
-            observe_projected_cursor(&mut stats, &sample);
-            if self.config.mode == CaptureMode::Continuous {
-                retain_cursor_shape(&mut self.latest_cursor_shape, &mut sample);
-            }
-            frame.metadata.cursor = Some(sample);
-        }
-
-        stats
+        let native = self.sample_native_cursor().ok().flatten();
+        self.cursor.attach(
+            &mut frame.metadata,
+            &cursor_target_info(&effective_target_info),
+            native,
+            self.config.mode,
+        )
     }
 
     fn sample_native_cursor(&mut self) -> CaptureResult<Option<CursorSnapshot>> {
@@ -1620,16 +1522,6 @@ impl CaptureSession {
             self.region_runtime_mut()
                 .get_or_create_capturer(backend, config, &entry.monitor)?;
         capturer.sample_cursor()
-    }
-
-    fn sample_fallback_cursor(&mut self) -> Option<CursorSnapshot> {
-        if self.cursor_fallback_sampler.is_none() {
-            self.cursor_fallback_sampler = CursorSampler::new().ok();
-        }
-
-        self.cursor_fallback_sampler
-            .as_mut()
-            .and_then(|sampler| sampler.sample().ok())
     }
 
     fn resolve_monitor_target(&self) -> CaptureResult<MonitorId> {
@@ -4568,32 +4460,5 @@ mod tests {
         assert_eq!(*desktop_calls.lock().unwrap(), 0);
         assert_eq!(*region_calls.lock().unwrap(), 1);
         Ok(())
-    }
-    #[test]
-    fn cursor_pixels_survive_superseding_the_first_shape_observation() {
-        use snow_cursor::{
-            AttachedCursorSample, CursorCompositionMode, CursorShape, CursorShapeState,
-        };
-        let shape =
-            CursorShape::from_rgba(0, 0, 1, 1, CursorCompositionMode::AlphaBlend, vec![255; 4]);
-        let mut last = None;
-        let mut first = AttachedCursorSample {
-            x: 0,
-            y: 0,
-            visible: true,
-            shape: CursorShapeState::Embedded(shape.clone()),
-        };
-        retain_cursor_shape(&mut last, &mut first);
-        drop(first);
-        let mut next = AttachedCursorSample {
-            x: 1,
-            y: 2,
-            visible: true,
-            shape: CursorShapeState::Cached(shape.shape_id),
-        };
-        retain_cursor_shape(&mut last, &mut next);
-        let actual = next.shape.embedded_shape().unwrap();
-        assert!(Arc::ptr_eq(&actual.shape_rgba, &shape.shape_rgba));
-        assert_eq!((next.x, next.y), (1, 2));
     }
 }

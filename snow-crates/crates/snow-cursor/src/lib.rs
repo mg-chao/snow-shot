@@ -16,12 +16,14 @@ mod projector;
 mod sampler;
 mod stream;
 
-pub use crosshair::{WindowsCrosshairNormalizer, crosshair_cursor_shape};
+pub use crosshair::crosshair_cursor_shape;
 pub use error::CursorCaptureError;
 pub use model::{
     AttachedCursorSample, CursorCompositionMode, CursorShape, CursorShapeCapture, CursorShapeId,
-    CursorShapeState, CursorSnapshot, CursorTargetInfo,
+    CursorShapeState, CursorSnapshot, CursorTargetInfo, MAX_CURSOR_DIMENSION,
 };
+#[cfg(target_os = "windows")]
+pub use platform::WindowsCrosshairNormalizer;
 pub use projector::CursorProjector;
 pub use sampler::CursorSampler;
 pub use stream::{

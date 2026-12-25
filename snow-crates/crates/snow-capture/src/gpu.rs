@@ -2,14 +2,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use snow_cursor::{
-    CursorProjector, CursorSampler, CursorShape, CursorShapeState, CursorTargetInfo,
-};
+use snow_cursor::{CursorSnapshot, CursorTargetInfo};
 use snow_d3d11::{AdapterIdentity, Rect, SharedDevice, Texture, VideoLayer};
 use windows::core::Interface;
 
 use crate::CaptureRegion;
-use crate::backend::CaptureBackendKind;
+use crate::backend::{CaptureBackendKind, CaptureMode};
+use crate::cursor_attachment::FrameCursor;
 use crate::error::{CaptureError, CaptureResult};
 use crate::first_frame::Acquisition;
 use crate::frame::FrameMetadata;
@@ -75,23 +74,42 @@ pub(crate) struct GpuMonitorFrame {
 enum Source {
     Dxgi(Box<duplication::GpuDxgiCapturer>),
     Wgc(Box<wgc::GpuWgcCapturer>),
+    #[cfg(test)]
+    Offscreen(Box<tests::OffscreenOutput>),
 }
 
 impl Source {
-    fn capture(&mut self, crop: Rect, acquisition: &Acquisition) -> CaptureResult<GpuMonitorFrame> {
+    fn kind(&self) -> CaptureBackendKind {
         match self {
-            Self::Dxgi(source) => {
-                let scope = acquisition.source(CaptureBackendKind::DxgiDuplication)?;
-                source
-                    .capture(crop, &scope)
-                    .map_err(|error| scope.after_error(error))
-            }
-            Self::Wgc(source) => {
-                let scope = acquisition.source(CaptureBackendKind::WindowsGraphicsCapture)?;
-                source
-                    .capture(crop, &scope)
-                    .map_err(|error| scope.after_error(error))
-            }
+            Self::Dxgi(_) => CaptureBackendKind::DxgiDuplication,
+            Self::Wgc(_) => CaptureBackendKind::WindowsGraphicsCapture,
+            #[cfg(test)]
+            Self::Offscreen(output) => output.frame.metadata.backend_kind,
+        }
+    }
+
+    fn capture(
+        &mut self,
+        crop: Rect,
+        acquisition: &Acquisition,
+        capture_pointer: bool,
+    ) -> CaptureResult<GpuMonitorFrame> {
+        let scope = acquisition.source(self.kind())?;
+        match self {
+            Self::Dxgi(source) => source.capture(crop, &scope, capture_pointer),
+            Self::Wgc(source) => source.capture(crop, &scope),
+            #[cfg(test)]
+            Self::Offscreen(output) => Ok(output.capture(capture_pointer)),
+        }
+        .map_err(|error| scope.after_error(error))
+    }
+
+    fn sample_cursor(&mut self, origin: (i32, i32)) -> Option<CursorSnapshot> {
+        match self {
+            Self::Dxgi(source) => source.sample_cursor(origin),
+            Self::Wgc(_) => None,
+            #[cfg(test)]
+            Self::Offscreen(output) => output.sample_cursor(origin),
         }
     }
 }
@@ -149,9 +167,7 @@ pub struct GpuCaptureSession {
     region: CaptureRegion,
     sequence: u64,
     generation: u64,
-    cursor: CursorSampler,
-    projector: CursorProjector,
-    cursor_shape: Option<CursorShape>,
+    cursor: FrameCursor,
 }
 
 impl GpuCaptureSession {
@@ -161,6 +177,8 @@ impl GpuCaptureSession {
             .map(|source| match &source.source {
                 Source::Dxgi(source) => source.pool_pressure(),
                 Source::Wgc(source) => source.pool_pressure(),
+                #[cfg(test)]
+                Source::Offscreen(_) => 0,
             })
             .sum()
     }
@@ -276,10 +294,7 @@ impl GpuCaptureSession {
             region,
             sequence: 0,
             generation: 0,
-            cursor: CursorSampler::new()
-                .map_err(|error| CaptureError::BackendUnavailable(error.to_string()))?,
-            projector: CursorProjector::new(),
-            cursor_shape: None,
+            cursor: FrameCursor::default(),
         })
     }
 
@@ -338,6 +353,12 @@ impl GpuCaptureSession {
             observation_started_at: Some(started),
             ..Default::default()
         };
+        // Match CPU region capture: a single DXGI output has frame-aligned
+        // pointer metadata. For mixed or spanning regions take one global sample.
+        let capture_native = sample_cursor
+            && matches!(self.sources.as_slice(), [only]
+                if only.source.kind() == CaptureBackendKind::DxgiDuplication);
+        let mut native_cursor = None;
         for source in &mut self.sources {
             let crop = Rect {
                 x: source.intersection.x - source.desktop.x,
@@ -345,7 +366,12 @@ impl GpuCaptureSession {
                 width: source.intersection.width,
                 height: source.intersection.height,
             };
-            let frame = source.source.capture(crop, acquisition)?;
+            let frame = source.source.capture(crop, acquisition, capture_native)?;
+            if capture_native {
+                native_cursor = source
+                    .source
+                    .sample_cursor((source.desktop.x, source.desktop.y));
+            }
             layers.push(VideoLayer {
                 texture: frame.texture,
                 source: frame.source,
@@ -381,18 +407,18 @@ impl GpuCaptureSession {
         }
         metadata.sequence = self.sequence;
         metadata.content_generation = Some(self.generation);
-        if sample_cursor && let Ok(snapshot) = self.cursor.sample() {
-            metadata.cursor = Some(project_cursor(
-                &mut self.projector,
-                &mut self.cursor_shape,
+        if sample_cursor {
+            self.cursor.attach(
+                &mut metadata,
                 &CursorTargetInfo {
                     origin_x: self.region.x,
                     origin_y: self.region.y,
                     width: self.region.width,
                     height: self.region.height,
                 },
-                snapshot,
-            ));
+                native_cursor,
+                CaptureMode::Continuous,
+            );
         }
         metadata.queued_at = Some(Instant::now());
         #[cfg(feature = "stage-timing")]
@@ -401,27 +427,6 @@ impl GpuCaptureSession {
         }
         GpuCapturedFrame::from_layers(layers, (self.region.width, self.region.height), metadata)
     }
-}
-
-pub(crate) fn project_cursor(
-    projector: &mut CursorProjector,
-    retained: &mut Option<CursorShape>,
-    target: &CursorTargetInfo,
-    snapshot: snow_cursor::CursorSnapshot,
-) -> snow_cursor::AttachedCursorSample {
-    // Repeated observations may reference the current shape even if the bounded
-    // queue dropped its transition. Share the pixels with every delivered frame.
-    if let Some(shape) = snapshot.shape.shape() {
-        *retained = Some(shape.clone());
-    }
-    let mut cursor = projector.project(target, snapshot);
-    if let Some(shape) = retained
-        .as_ref()
-        .filter(|shape| cursor.shape.shape_id() == Some(shape.shape_id))
-    {
-        cursor.shape = CursorShapeState::Embedded(shape.clone());
-    }
-    cursor
 }
 
 fn intersect(region: CaptureRegion, desktop: Rect) -> CaptureResult<Option<Rect>> {
@@ -581,6 +586,137 @@ pub(crate) fn acquire_conversion_output(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use snow_cursor::{CursorCompositionMode, CursorShape, CursorShapeCapture};
+
+    pub(super) struct OffscreenOutput {
+        pub(super) frame: GpuMonitorFrame,
+        expect_pointer: bool,
+        pointer: Option<CursorSnapshot>,
+    }
+
+    impl OffscreenOutput {
+        pub(super) fn capture(&self, capture_pointer: bool) -> GpuMonitorFrame {
+            assert_eq!(capture_pointer, self.expect_pointer);
+            self.frame.clone()
+        }
+
+        pub(super) fn sample_cursor(&mut self, origin: (i32, i32)) -> Option<CursorSnapshot> {
+            assert!(self.expect_pointer, "unexpected per-output cursor sample");
+            assert_eq!(origin, (-100, 25));
+            // The pointer can move even if desktop content is unchanged.
+            let pointer = self.pointer.as_mut()?;
+            let sample = pointer.clone();
+            pointer.absolute_x += 1;
+            Some(sample)
+        }
+    }
+
+    fn pointer(x: i32, color: u8, visible: bool) -> CursorSnapshot {
+        CursorSnapshot {
+            absolute_x: x,
+            absolute_y: 34,
+            visible,
+            shape: CursorShapeCapture::Captured(CursorShape::from_rgba(
+                0,
+                0,
+                1,
+                1,
+                CursorCompositionMode::AlphaBlend,
+                vec![color, 0, 0, 255],
+            )),
+        }
+    }
+
+    #[test]
+    fn fixed_gpu_frames_select_cursor_by_output_count_and_backend() -> anyhow::Result<()> {
+        use CaptureBackendKind::{DxgiDuplication as Dxgi, WindowsGraphicsCapture as Wgc};
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
+
+        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
+        let adapter: IDXGIAdapter = unsafe { factory.EnumWarpAdapter()? };
+        let device = SharedDevice::create_compute(&adapter)?;
+        let texture = device.texture(16, 16, DXGI_FORMAT_B8G8R8A8_UNORM, 0)?;
+        let native = pointer(-93, 17, true);
+        let hidden = pointer(-93, 17, false);
+        let global = || pointer(-85, 82, true);
+        // A hidden DXGI observation is authoritative. Only an absent one
+        // should fall back to the independently sampled, visible pointer.
+        for (outputs, observation, expect_pointer, expected) in [
+            (&[Dxgi][..], Some(&native), true, native.clone()),
+            (&[Dxgi], Some(&hidden), true, hidden.clone()),
+            (&[Dxgi], None, true, global()),
+            (&[Wgc], Some(&native), false, global()),
+            (&[Dxgi, Dxgi], Some(&native), false, global()),
+            (&[Dxgi, Wgc], Some(&native), false, global()),
+        ] {
+            let sources = outputs
+                .iter()
+                .enumerate()
+                .map(|(i, &backend_kind)| {
+                    let intersection = Rect {
+                        x: -96 + 16 * i as i32,
+                        y: 30,
+                        width: 16,
+                        height: 16,
+                    };
+                    let frame = GpuMonitorFrame {
+                        texture: texture.clone(),
+                        source: Rect::full((16, 16)),
+                        rotation: 0,
+                        metadata: FrameMetadata {
+                            backend_kind,
+                            content_generation: Some(1),
+                            ..Default::default()
+                        },
+                    };
+                    LayerSource {
+                        source: Source::Offscreen(Box::new(OffscreenOutput {
+                            frame,
+                            expect_pointer,
+                            pointer: observation.cloned(),
+                        })),
+                        desktop: Rect {
+                            x: if i == 0 { -100 } else { -80 },
+                            y: 25,
+                            width: 20,
+                            height: 24,
+                        },
+                        intersection,
+                        delivered: None,
+                    }
+                })
+                .collect();
+            let use_native = expect_pointer && observation.is_some();
+            let mut session = GpuCaptureSession {
+                device: device.clone(),
+                sources,
+                region: CaptureRegion::new(-96, 30, 16 * outputs.len() as u32, 16)?,
+                sequence: 0,
+                generation: 0,
+                cursor: FrameCursor::with_fallback(if use_native {
+                    || panic!("unexpected global cursor sample")
+                } else {
+                    global
+                }),
+            };
+            for duplicate in [false, true] {
+                let frame = session.capture()?;
+                assert_eq!(frame.metadata().is_duplicate(), duplicate);
+                let sample = frame.metadata().cursor().expect("fixed cursor observation");
+                let movement = i32::from(duplicate && use_native);
+                assert_eq!(
+                    (sample.x, sample.y),
+                    (expected.absolute_x + 96 + movement, 4)
+                );
+                assert_eq!(sample.visible, expected.visible);
+                assert_eq!(sample.shape.embedded_shape(), expected.shape.shape());
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn follow_mouse_native_resize_is_recoverable_before_validating_the_old_crop() {
         let crop = Rect::full((1600, 900));
@@ -705,9 +841,7 @@ mod tests {
 
     #[test]
     fn gpu_cursor_observations_survive_drops_and_shape_switches() {
-        use snow_cursor::{CursorCompositionMode, CursorShapeCapture, CursorSnapshot};
-        let mut projector = CursorProjector::new();
-        let mut retained = None;
+        let mut cursor = FrameCursor::default();
         let target = CursorTargetInfo {
             origin_x: -10,
             origin_y: -20,
@@ -724,9 +858,7 @@ mod tests {
             vec![255; 16],
         );
         for shape in [&a, &b, &a, &a] {
-            let frame = project_cursor(
-                &mut projector,
-                &mut retained,
+            let frame = cursor.project_stream(
                 &target,
                 CursorSnapshot {
                     absolute_x: 0,
@@ -738,9 +870,7 @@ mod tests {
             assert_eq!(frame.shape.embedded_shape(), Some(shape));
             assert_eq!((frame.x, frame.y, frame.visible), (10, 20, true));
         }
-        let frame = project_cursor(
-            &mut projector,
-            &mut retained,
+        let frame = cursor.project_stream(
             &target,
             CursorSnapshot {
                 absolute_x: 0,
@@ -752,7 +882,6 @@ mod tests {
         assert_eq!(frame.shape.embedded_shape(), Some(&a));
     }
 
-    use super::*;
     #[test]
     fn region_intersection_preserves_negative_origins() {
         let region = CaptureRegion::new(-50, -20, 100, 80).unwrap();

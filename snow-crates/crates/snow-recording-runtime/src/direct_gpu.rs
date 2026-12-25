@@ -2882,6 +2882,7 @@ mod tests {
             })
             .to_vec();
             shapes.push(snow_cursor::crosshair_cursor_shape(32, 32).unwrap());
+            shapes.push(snow_cursor::crosshair_cursor_shape(144, 144).unwrap());
             for shape in shapes {
                 for source in [(64, 48), (128, 96), (45, 37)] {
                     for (x, y) in [(-1, -1), (23, 17), (63, 47)] {

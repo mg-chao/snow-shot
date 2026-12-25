@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+/// Bound allocations when requesting a sized cursor from system settings or backend metadata.
+pub const MAX_CURSOR_DIMENSION: u32 = 2048;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum CursorCompositionMode {
     #[default]
@@ -32,6 +35,9 @@ impl From<CursorShapeId> for u64 {
     }
 }
 
+/// The displayed cursor in physical source pixels. The hotspot is measured from
+/// the upper-left pixel of this image. Only the output transform (for example
+/// video resizing) scales this geometry during composition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CursorShape {
     pub shape_id: CursorShapeId,
