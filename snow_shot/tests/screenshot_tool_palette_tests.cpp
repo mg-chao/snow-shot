@@ -2683,6 +2683,43 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
     QCoreApplication::processEvents();
 }
 
+void strokeWidthSummaryUsesCanvasUnits() {
+    StrokeWidthPreviewButton button;
+    button.setActiveStrokeWidth(true);
+    button.setSummary(true);
+    button.ensurePolished();
+    button.setFixedSize(64, 32);
+    button.setPhysicalScale(1.25);
+
+    const QColor color =
+        snow_shot::presentation::styles::generateThemeColorScheme().map.colorPrimary;
+    for (const qreal dpr : {1.0, 1.5, 2.0}) {
+        QImage image(button.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(dpr);
+        for (const int width : {1, 4, 16}) {
+            button.setStrokeWidth(width);
+            image.fill(Qt::transparent);
+            button.render(&image);
+#ifdef Q_OS_MACOS
+            const qreal expected = width * dpr;
+#else
+            const qreal expected = width;
+#endif
+            if (expected > 12 * dpr) {
+                require(longestHorizontalColorRun(image, color) < 40 * dpr,
+                        "oversized strokes should display their numeric width");
+                continue;
+            }
+            int rows = 0;
+            for (int y = 0; y < image.height(); ++y) {
+                if (image.pixelColor(image.width() / 2, y) == color)
+                    ++rows;
+            }
+            require(rows == qFloor(expected), "summary thickness should match the canvas stroke");
+        }
+    }
+}
+
 void numericStrokeWidthPreviewUsesLineWithinPreviewBounds() {
     NumericValuePreviewButton button;
     button.resize(64, 32);
@@ -24427,6 +24464,7 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (QApplication::arguments().contains(QStringLiteral("--dpi-scaling-only"))) {
+        strokeWidthSummaryUsesCanvasUnits();
         secondaryRowsDoNotDriftAcrossScaleRoundTrips();
         toolbarScalingDoesNotRelayoutPopupContent();
         popupColorEditorButtonsKeepPopupScaleAfterToolbarDpiCommit();
@@ -24625,6 +24663,7 @@ int main(int argc, char** argv) try {
     recordingExportFormatFitsTranslatedTextAtEachScale();
     recordingExportSettingsAndDrawingAvailabilityFollowSessionState();
     dynamicToolbarLabelsUseEveryTranslationCatalog();
+    strokeWidthSummaryUsesCanvasUnits();
     numericStrokeWidthPreviewUsesLineWithinPreviewBounds();
     secondaryControlsMaterializeOnlyForTheRequestedFamily();
     recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections();
