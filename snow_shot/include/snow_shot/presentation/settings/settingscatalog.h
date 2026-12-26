@@ -84,6 +84,7 @@ enum class SettingsSelectBinding {
     WindowElementApi,
     SmartSelection,
     ScreenshotToolbarSize,
+    ToolbarTooltipDelay,
     SelectionTransitionAnimation,
     OcrFillStyle,
     OcrDefaultFormatting,

@@ -10,6 +10,7 @@
 #include "antd_icons.h"
 #include "theme/theme_manager.h"
 #include "widgets/control_scale.h"
+#include "widgets/tooltip.h"
 
 #include <QBoxLayout>
 #include <QEvent>
@@ -99,31 +100,48 @@ ScreenshotToolbarPanel::ScreenshotToolbarPanel(QWidget* parent) : QFrame(parent)
             [this](const snow_shot::presentation::styles::ThemeColorScheme&) { update(); });
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
     connect(&storage, &snow_shot::storage::ApplicationStorage::storageStatusChanged, this,
-            [this] { syncSkinConfiguration(); });
-    syncSkinConfiguration();
+            [this] { syncConfiguration(); });
+    syncConfiguration();
 }
 
 ScreenshotToolbarPanel::~ScreenshotToolbarPanel() {
     releaseSkin();
 }
 
-void ScreenshotToolbarPanel::syncSkinConfiguration() {
+void ScreenshotToolbarPanel::syncConfiguration() {
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
-    if (!storage.isInitialized() || m_skinConfiguration == &storage.configuration()) {
+    if (!storage.isInitialized()) {
+        syncTooltipDelay();
         return;
     }
-    if (m_skinConfiguration) {
-        disconnect(m_skinConfiguration, nullptr, this, nullptr);
+    if (m_configuration == &storage.configuration()) {
+        return;
     }
-    m_skinConfiguration = &storage.configuration();
-    connect(m_skinConfiguration, &snow_shot::storage::ConfigurationStore::valueChanged, this,
+    if (m_configuration) {
+        disconnect(m_configuration, nullptr, this, nullptr);
+    }
+    m_configuration = &storage.configuration();
+    connect(m_configuration, &snow_shot::storage::ConfigurationStore::valueChanged, this,
             [this](const QString& key) {
-                if (key == QStringLiteral("interface/toolbar_skin_path") ||
-                    key == QStringLiteral("interface/skin_opacity")) {
+                if (key == QStringLiteral("screenshot_ui/toolbar_tooltip_delay")) {
+                    syncTooltipDelay();
+                } else if (key == QStringLiteral("interface/toolbar_skin_path") ||
+                           key == QStringLiteral("interface/skin_opacity")) {
                     syncSkin();
                 }
             });
+    syncTooltipDelay();
     syncSkin();
+}
+
+void ScreenshotToolbarPanel::syncTooltipDelay() {
+    using adqt::widgets::AdTooltip;
+    const bool immediate =
+        m_configuration &&
+        m_configuration->value(QStringLiteral("screenshot_ui/toolbar_tooltip_delay")).toString() ==
+            QStringLiteral("immediate");
+    AdTooltip::setHoverGroupDelay(this, immediate ? AdTooltip::HoverDelay::Immediate
+                                                  : AdTooltip::HoverDelay::Normal);
 }
 
 bool ScreenshotToolbarPanel::releaseSkin() {
@@ -144,11 +162,9 @@ bool ScreenshotToolbarPanel::releaseSkin() {
 
 void ScreenshotToolbarPanel::syncSkin() {
     const bool enabled =
-        isVisible() && m_skinConfiguration &&
-        m_skinConfiguration->value(QStringLiteral("interface/skin_opacity")).toInt(100) > 0 &&
-        !m_skinConfiguration->value(QStringLiteral("interface/toolbar_skin_path"))
-             .toString()
-             .isEmpty();
+        isVisible() && m_configuration &&
+        m_configuration->value(QStringLiteral("interface/skin_opacity")).toInt(100) > 0 &&
+        !m_configuration->value(QStringLiteral("interface/toolbar_skin_path")).toString().isEmpty();
     if (!enabled) {
         const QPointer<ScreenshotToolbarPanel> lifetime(this);
         const bool frameChanged = releaseSkin();
@@ -236,7 +252,7 @@ bool ScreenshotToolbarPanel::event(QEvent* event) {
         return handled;
     }
     if (event->type() == QEvent::Show) {
-        syncSkinConfiguration();
+        syncConfiguration();
         if (lifetime) {
             syncSkin();
         }

@@ -2577,6 +2577,32 @@ void featureLinksAdvancedControlsAndResets(const settings::SettingsRegistry& reg
             "advanced capture reset preserves cursor visibility");
 #endif
 }
+void toolbarTooltipDelaySetting(const settings::SettingsRegistry& registry,
+                                settings::SettingsRuntimeSession& session) {
+    const auto id = QStringLiteral("interface.screenshot.toolbar-tooltip-delay");
+    const auto key = QStringLiteral("screenshot_ui/toolbar_tooltip_delay");
+    const auto normal = QStringLiteral("normal");
+    const auto immediate = QStringLiteral("immediate");
+    SettingsPageWidget page(registry, QStringLiteral("general-appearance"), session);
+    page.resize(880, 760);
+    page.show();
+    page.reveal({QStringLiteral("general-appearance"), QStringLiteral("toolbar"), id});
+    drainEvents();
+    auto* select = page.findChild<adqt::widgets::AdSelect*>(
+        settings::generatedObjectName(QStringLiteral("settings-control"), id));
+    require(select && select->currentValue() == normal &&
+                select->accessibleName() == QStringLiteral("Tooltip delay"),
+            "the appearance page starts with Normal tooltip delay");
+    select->setCurrentValue(immediate);
+    drainEvents();
+    auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
+    require(configuration.value(key) == immediate, "the dropdown commits Immediate");
+    require(session.reset(settings::SettingsSectionReset::Toolbar), "reset the toolbar section");
+    drainEvents();
+    require(select->currentValue() == normal && configuration.value(key) == normal,
+            "reset restores Normal in both the dropdown and storage");
+}
+
 void floatingToolbarDropSetting(const settings::SettingsRegistry& registry,
                                 settings::SettingsRuntimeSession& session) {
     const auto id = QStringLiteral("floating-toolbar.drop-behavior");
@@ -3052,6 +3078,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--catalog-resets-only"))) {
+        toolbarTooltipDelaySetting(registry, session);
         floatingToolbarDropSetting(registry, session);
         catalogResetsPreserveOtherSections(session);
         storage.shutdown();

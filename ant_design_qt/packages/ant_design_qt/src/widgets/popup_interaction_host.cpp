@@ -175,7 +175,14 @@ class PopupInteractionHost final : public QObject {
       return;
     }
 
+    // A visible popup can move to another trigger without hiding its surface.
+    // Re-evaluate its relationship to the suspended parent at the new anchor.
+    if (activeOwner_ == owner && activeAnchorWidget_ != anchorWidget &&
+        !suspendedOwners_.isEmpty()) {
+      deactivateOwner(owner);
+    }
     if (activeOwner_ == owner) {
+      activeAnchorWidget_ = anchorWidget;
       refreshAnchorChainWatchers();
       refreshFrameRelayoutSubscription();
       if (owner->popupIsVisible()) {

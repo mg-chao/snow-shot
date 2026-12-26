@@ -549,6 +549,8 @@ class ScreenshotUiSettings final {
   public:
     [[nodiscard]] QString toolbarSize() const;
     bool setToolbarSize(const QString& size) const;
+    [[nodiscard]] QString toolbarTooltipDelay() const;
+    bool setToolbarTooltipDelay(const QString& delay) const;
     [[nodiscard]] SelectionTransitionAnimation selectionTransitionAnimation() const;
     bool setSelectionTransitionAnimation(SelectionTransitionAnimation animation) const;
     [[nodiscard]] QString selectionDisplayUnit() const;

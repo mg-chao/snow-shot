@@ -68,6 +68,23 @@ TooltipVisualStyle resolveTooltipVisualStyle(const TooltipStyleInput& input,
   style.metrics.textFont = input.baseFont;
   style.metrics.textFont.setPixelSize(std::max(12, qRound(map.fontSize)));
 
+  if (input.hasShortcut) {
+    auto& metrics = style.metrics;
+    const int height = qRound(map.fontHeight);
+    metrics.shortcutHeight = qRound(map.fontHeightSM);
+    metrics.shortcutGap = qRound(map.sizeXS);
+    metrics.shortcutRowGap = qRound(map.sizeXXS);
+    metrics.shortcutPadding = qRound(map.sizeSM / 2);
+    metrics.popupMinimumHeight =
+        std::max(metrics.popupMinimumHeight, height + 2 * metrics.shortcutRowGap);
+    metrics.borderRadius = metrics.popupMinimumHeight / 2;
+    const int vertical = (metrics.popupMinimumHeight - height) / 2;
+    const int leading = qRound(map.sizeSM);
+    const int trailing = metrics.shortcutPadding;
+    metrics.padding = QMargins(input.rightToLeft ? trailing : leading, vertical,
+                               input.rightToLeft ? leading : trailing, vertical);
+  }
+
   const AdTooltip::ComponentTokens& tokens = input.componentTokens;
   if (tokens.popupMaximumWidth.has_value()) {
     style.metrics.popupMaximumWidth = std::max(1, tokens.popupMaximumWidth.value());

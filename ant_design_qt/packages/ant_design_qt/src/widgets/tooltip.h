@@ -17,6 +17,10 @@
 
 namespace adqt::widgets {
 
+namespace detail {
+class QtTooltipBridge;
+}
+
 class AdTooltipPrivate;
 
 class AdTooltip final : public QObject {
@@ -47,6 +51,8 @@ class AdTooltip final : public QObject {
   Q_PROPERTY(bool enabled READ isEnabled WRITE setEnabled NOTIFY enabledChanged)
   Q_PROPERTY(QString text READ text WRITE setText NOTIFY textChanged)
   Q_PROPERTY(
+      QString shortcutText READ shortcutText WRITE setShortcutText NOTIFY shortcutTextChanged)
+  Q_PROPERTY(
       QWidget* targetWidget READ targetWidget WRITE setTargetWidget NOTIFY targetWidgetChanged)
   Q_PROPERTY(
       QWidget* anchorWidget READ anchorWidget WRITE setAnchorWidget NOTIFY anchorWidgetChanged)
@@ -69,6 +75,16 @@ class AdTooltip final : public QObject {
     TopLevelTransient,
   };
   Q_ENUM(LayerMode)
+
+  struct Content {
+    QString text;
+    QString shortcut;
+
+    bool operator==(const Content&) const = default;
+    QString displayText() const;
+  };
+
+  enum class HoverDelay { Normal, Immediate };
 
   struct ComponentTokens {
     std::optional<int> popupMaximumWidth;
@@ -111,6 +127,13 @@ class AdTooltip final : public QObject {
 
   static void installApplicationTooltips();
   static void showText(QWidget* target, const QString& text, int displayTimeMs = -1);
+  // Keep the complete text on QWidget for accessibility and native tooltip consumers.
+  static void setWidgetContent(QWidget* target, const Content& content);
+  static Content widgetContent(const QWidget* target);
+
+  // A group's first visible tip enables immediate hover until its root hides or resets.
+  static void setHoverGroupDelay(QWidget* root, HoverDelay delay);
+  static void resetHoverGroup(QWidget* root);
 
   static void resetSyncPopupGeometryCountersForTesting();
   static qint64 syncPopupGeometryCallCountForTesting();
@@ -160,6 +183,9 @@ class AdTooltip final : public QObject {
 
   QString text() const;
   void setText(const QString& value);
+  QString shortcutText() const;
+  void setShortcutText(const QString& value);
+  void setContent(const Content& content);
 
   QWidget* targetWidget() const;
   void setTargetWidget(QWidget* widget);
@@ -201,6 +227,7 @@ class AdTooltip final : public QObject {
   void hoverCloseDelayMsChanged(int value);
   void enabledChanged(bool value);
   void textChanged(const QString& value);
+  void shortcutTextChanged(const QString& value);
   void targetWidgetChanged(QWidget* value);
   void anchorWidgetChanged(QWidget* value);
   void triggerRectChanged();
@@ -210,6 +237,10 @@ class AdTooltip final : public QObject {
 
  private:
   Q_DECLARE_PRIVATE(AdTooltip)
+  friend class detail::QtTooltipBridge;
+
+  void present(QWidget* target, QWidget* anchor, const QRect& rect, const Content& content);
+  void clearPresentation();
 
   QScopedPointer<AdTooltipPrivate> d_ptr;
 };

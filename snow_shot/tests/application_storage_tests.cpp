@@ -938,6 +938,8 @@ void defaultsAndTypedRoundTrip() {
                     QStringLiteral("medium") &&
                 screenshotUi.value(QStringLiteral("toolbar_size")).toString() ==
                     QStringLiteral("normal") &&
+                screenshotUi.value(QStringLiteral("toolbar_tooltip_delay")).toString() ==
+                    QStringLiteral("normal") &&
                 screenshotUi.value(QStringLiteral("selection_transition_animation")).toInt() ==
                     32 &&
                 screenshotUi.value(QStringLiteral("selection_border_color")).toString() ==

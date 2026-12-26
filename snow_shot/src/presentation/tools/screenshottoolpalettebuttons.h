@@ -407,6 +407,7 @@ void configureScreenshotToolPaletteTooltip(QWidget* trigger, const char* source)
 
 void configureScreenshotToolPaletteTooltip(QWidget* trigger,
                                            const ScreenshotToolPaletteTranslationText& text);
+void clearScreenshotToolPaletteTooltipSources(QWidget* widget);
 
 void setScreenshotToolPaletteTooltipSource(QWidget* widget, const char* source);
 

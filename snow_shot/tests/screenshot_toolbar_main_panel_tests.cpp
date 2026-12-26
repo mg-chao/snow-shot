@@ -1152,6 +1152,69 @@ void mainToolbarTooltipsUseNormalHoverDelay() {
     }
 }
 
+void toolbarTooltipCyclesFollowToolsAndSettings() {
+    using adqt::widgets::AdTooltip;
+    using Tool = ScreenshotToolPalette::Tool;
+    AdTooltip::installApplicationTooltips();
+    const snow_shot::storage::ScreenshotUiSettings preferences;
+    const auto saved = preferences.toolbarTooltipDelay();
+    const auto restore = qScopeGuard([&] { preferences.setToolbarTooltipDelay(saved); });
+    require(preferences.setToolbarTooltipDelay(QStringLiteral("immediate")),
+            "enable immediate tooltips before creating the toolbar");
+    ScreenshotToolPalette::Options options;
+    options.showBrushTool = true;
+    options.actions = ScreenshotToolPalette::CopyAction;
+    ScreenshotToolPalette toolbar(options);
+    toolbar.setActiveTool(Tool::Brush);
+    prepare(toolbar);
+    toolbar.resize(toolbar.contentSizeHint());
+    toolbar.show();
+    flushEvents();
+    auto* row = toolbar.findChild<QWidget*>(QStringLiteral("screenshotRectangleStylePanel"));
+    auto* copy =
+        toolbar.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotCopyButton"));
+    require(row && row->isVisible() && copy && copy->isVisible(), "show brush and main rows");
+    // Reuse one control so the test observes a tool change even when no widget hides.
+    QLabel option(row);
+    option.setGeometry(6, 6, 24, 20);
+    option.setToolTip(QStringLiteral("Style"));
+    option.show();
+    const auto enter = [](QWidget* target) -> AdTooltip* {
+        const auto center = target->rect().center();
+        QEnterEvent event(center, target->mapTo(target->window(), center),
+                          target->mapToGlobal(center));
+        QApplication::sendEvent(target, &event);
+        for (auto* tip : qApp->findChildren<AdTooltip*>()) {
+            if (tip->isVisible() && tip->targetWidget() == target)
+                return tip;
+        }
+        return nullptr;
+    };
+    auto* mainTip = enter(copy);
+    require(mainTip && mainTip->text() == copy->accessibleName() &&
+                !mainTip->shortcutText().isEmpty(),
+            "Immediate shows the main shortcut on entry");
+    auto* optionTip = enter(&option);
+    require(optionTip && optionTip->text() == option.toolTip() &&
+                optionTip->shortcutText().isEmpty(),
+            "Immediate keeps subtoolbar text plain");
+    require(preferences.setToolbarTooltipDelay(QStringLiteral("normal")),
+            "switch a visible toolbar to Normal");
+    toolbar.setActiveTool(Tool::Brush);
+    require(enter(&option), "refreshing the same tool retains its cycle");
+    toolbar.setActiveTool(Tool::Arrow);
+    flushEvents();
+    require(row->isVisible() && option.isVisible() && !enter(&option),
+            "switching Brush to Arrow resets the visible subtoolbar");
+    require(enter(copy), "changing tools keeps the main toolbar immediate");
+    toolbar.hide();
+    toolbar.show();
+    flushEvents();
+    require(!enter(copy), "Normal waits again after hiding and reopening the main toolbar");
+    require(preferences.setToolbarTooltipDelay(QStringLiteral("immediate")) && enter(copy),
+            "an open toolbar uses the updated delay on its next hover");
+}
+
 void cornerRadiusTextKeepsItsPhysicalSizeAcrossDpiChanges() {
     ScreenshotToolPalette toolbar(ScreenshotToolPalette::Options{});
     toolbar.setActiveTool(ScreenshotToolPalette::Tool::Shape);
@@ -2301,7 +2364,8 @@ void liveWindowPinToolbarGroupAndLayoutMigration() {
                 "Pin primary leads the live pin option in the standard popup");
         const auto liveShortcut =
             snow_shot::presentation::formatShortcutListDisplayText({QStringLiteral("Alt+W")});
-        require(liveOption->toolTip().contains(liveShortcut),
+        require(liveOption->toolTip().contains(liveShortcut) &&
+                    adqt::widgets::AdTooltip::widgetContent(liveOption).shortcut.isEmpty(),
                 "the live pin popup option must display its default Alt+W shortcut");
         liveOption->click();
         require(pins == 1 && lives == 1 && trigger->property("screenshotToolbarItemId") == live,
@@ -2331,6 +2395,9 @@ void liveWindowPinToolbarGroupAndLayoutMigration() {
         require(QApplication::installTranslator(&translator), "install live pin test translator");
         flushEvents();
         require(liveOption->accessibleName() == QStringLiteral("Translated live pin") &&
+                    adqt::widgets::AdTooltip::widgetContent(trigger).text ==
+                        u"Translated live pin" &&
+                    adqt::widgets::AdTooltip::widgetContent(trigger).shortcut == liveShortcut &&
                     trigger->accessibleName() == QStringLiteral("Translated live pin"),
                 "the selected live primary and materialized option retranslate on LanguageChange");
         QApplication::removeTranslator(&translator);
@@ -2353,6 +2420,7 @@ void liveWindowPinToolbarGroupAndLayoutMigration() {
                 !trigger->toolTip().contains(liveShortcut),
             "the selected window pin tooltip must refresh immediately after rebinding");
         require(shortcutSettings.setShortcuts(shortcutId, {}) &&
+                    adqt::widgets::AdTooltip::widgetContent(trigger).shortcut.isEmpty() &&
                     trigger->toolTip() == QStringLiteral("Pin window to screen"),
                 "disabling the shortcut must remove its hint from the window pin tooltip");
         require(shortcutSettings.setShortcuts(shortcutId, defaults),
@@ -2658,6 +2726,7 @@ int main(int argc, char** argv) {
     if (application.arguments().contains(QStringLiteral("--tooltips-only"))) {
         toolbarTooltipsUseApplicationBridge();
         mainToolbarTooltipsUseNormalHoverDelay();
+        toolbarTooltipCyclesFollowToolsAndSettings();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--recording-audio-only"))) {
@@ -2723,5 +2792,6 @@ int main(int argc, char** argv) {
     filterValuesDoNotRelayoutTheStableControlSet();
     spotlightConfigSurvivesStyleRowEviction();
     mainToolbarTooltipsUseNormalHoverDelay();
+    toolbarTooltipCyclesFollowToolsAndSettings();
     return 0;
 }

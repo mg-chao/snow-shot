@@ -2433,16 +2433,10 @@ void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
     palette.setRecordingSession(ScreenshotToolPalette::RecordingSessionStatus::idle());
     verifyExportSettingsSelected(true);
 
-    adqt::widgets::AdButton* microphone = nullptr;
-    adqt::widgets::AdButton* systemAudio = nullptr;
-    for (auto* button : palette.mainPanel()->findChildren<adqt::widgets::AdButton*>()) {
-        const QString source = button->property("snowShotTranslationTooltipSource").toString();
-        if (source == QStringLiteral("Record microphone")) {
-            microphone = button;
-        } else if (source == QStringLiteral("Record system audio")) {
-            systemAudio = button;
-        }
-    }
+    auto* microphone =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingMicrophone"));
+    auto* systemAudio =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingSystemAudio"));
     require(microphone != nullptr && systemAudio != nullptr && !microphone->isEnabled() &&
                 !systemAudio->isEnabled() &&
                 microphone->toolTip() ==
@@ -2543,6 +2537,37 @@ void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
             "retranslation should keep color picker tooltips on their icons");
     settings.setLastHighlightTool(previousHighlightTool);
     settings.setLastFilterTool(previousFilterTool);
+}
+
+void globalCanvasActionTooltipsFollowLanguageChanges() {
+    auto& language = snow_shot::presentation::LanguageManager::instance();
+    ScreenshotToolPalette::Options options;
+    options.showGlobalCanvasActions = true;
+    ScreenshotToolPalette palette(options);
+    auto* clickThrough = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("globalCanvasClickThroughButton"));
+    auto* exit =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("globalCanvasExitButton"));
+    require(clickThrough && exit, "global canvas actions must be available");
+
+    for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                               QStringLiteral("ru_RU"), QStringLiteral("en_US")}) {
+        require(language.setLanguage(locale), "global canvas translation catalog must load");
+        QCoreApplication::processEvents();
+        const auto verify = [&locale](QWidget* button, const char* source) {
+            const auto label = QCoreApplication::translate("ScreenshotToolPalette", source);
+            require(locale == QStringLiteral("en_US") || label != QString::fromUtf8(source),
+                    "the annotation catalog must translate both global canvas actions");
+            const auto content = adqt::widgets::AdTooltip::widgetContent(button);
+            require(content.text == label && button->accessibleName() == label &&
+                        button->toolTip() == content.displayText(),
+                    "global canvas tooltips and accessible names must follow the active language");
+        };
+        verify(clickThrough, "Click-through");
+        verify(exit, "Exit");
+        require(!adqt::widgets::AdTooltip::widgetContent(exit).shortcut.isEmpty(),
+                "retranslation must preserve the Escape shortcut");
+    }
 }
 
 void dynamicToolbarLabelsUseEveryTranslationCatalog() {
@@ -2646,6 +2671,7 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
                     cursorButton->toolTip().startsWith(cursorLabel),
                 "Show Cursor must retranslate with its configurable shortcut");
         cursorPalette.setCursorAvailable(false);
+        cursorPalette.refreshShortcutTooltips();
         const QString unavailable = QCoreApplication::translate(
             "ScreenshotToolPalette", "Cursor data is unavailable for this screenshot");
         require(cursorButton->toolTip() == unavailable &&
@@ -2654,6 +2680,11 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
                     !cursorButton->isEnabled(),
                 "unavailable cursor explanation and accessible label must retranslate");
         cursorPalette.setCursorAvailable(true);
+        const auto mosaicContent = adqt::widgets::AdTooltip::widgetContent(mosaicButton);
+        require(mosaicContent.text == expectation.mosaic &&
+                    mosaicContent.displayText() == mosaicButton->toolTip() &&
+                    !mosaicContent.shortcut.isEmpty(),
+                "retranslation must preserve the main toolbar's shortcut badge");
         require(mosaicButton->accessibleName() == expectation.mosaic &&
                     mosaicButton->toolTip().startsWith(expectation.mosaic) &&
                     filterTypes->toolTip() == expectation.mosaicType,
@@ -3274,9 +3305,7 @@ QWidget* controlWithTooltip(ScreenshotToolPalette& palette, const char* tooltip)
     const QString expected = QString::fromUtf8(tooltip);
     const QList<QWidget*> controls = palette.findChildren<QWidget*>();
     for (QWidget* control : controls) {
-        if (control != nullptr &&
-            (tooltipMatches(control->toolTip(), expected) ||
-             control->property("snowShotDrawingShortcutTooltipSource").toString() == expected)) {
+        if (control != nullptr && tooltipMatches(control->toolTip(), expected)) {
             return control;
         }
     }
@@ -4141,6 +4170,32 @@ void pinHoverDoesNotSurviveCaptureEnd() {
     require(buttonBackgroundSample(*pin) == hovered, "Pin must respond to a new hover after reuse");
 }
 
+bool tooltipShowsWidgetContent(const adqt::widgets::AdTooltip* tooltip, QWidget* target) {
+    const auto content = adqt::widgets::AdTooltip::widgetContent(target);
+    return tooltip->isVisible() && tooltip->targetWidget() == target &&
+           tooltip->text() == content.text && tooltip->shortcutText() == content.shortcut;
+}
+
+// A check after the menu opens misses a temporary label-only tooltip during construction.
+class TriggerTooltipWatcher final : public QObject {
+  public:
+    explicit TriggerTooltipWatcher(QWidget* trigger) : original(trigger->toolTip()) {
+        trigger->installEventFilter(this);
+    }
+
+    bool changed = false;
+
+  private:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event->type() == QEvent::ToolTipChange &&
+            static_cast<QWidget*>(watched)->toolTip() != original)
+            changed = true;
+        return false;
+    }
+
+    const QString original;
+};
+
 void groupedToolbarHoverSwitchesWithVisibleTooltips() {
     adqt::widgets::AdTooltip::installApplicationTooltips();
     const QPoint previousCursor = QCursor::pos();
@@ -4162,42 +4217,69 @@ void groupedToolbarHoverSwitchesWithVisibleTooltips() {
     auto* highlight =
         palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotHighlightButton"));
     require(arrow && highlight, "hover switching fixture contains neighboring drawing groups");
+    bool first = true;
     for (auto* trigger : {arrow, highlight, arrow, highlight}) {
         auto* popover = popoverForTrigger(trigger);
-        require(popover, "each drawing group has a hover popover");
+        auto* sibling = popoverForTrigger(trigger == arrow ? highlight : arrow);
+        require(popover && sibling, "each drawing group has a hover popover");
+        TriggerTooltipWatcher watcher(trigger);
+        const auto tooltipVisible = [trigger] {
+            for (auto* tooltip : qApp->findChildren<adqt::widgets::AdTooltip*>()) {
+                if (tooltipShowsWidgetContent(tooltip, trigger))
+                    return true;
+            }
+            return false;
+        };
         const QPoint center = trigger->rect().center();
         const QPoint global = trigger->mapToGlobal(center);
         QCursor::setPos(global);
+        bool tooltipHidden = false;
         QEventLoop opening;
-        QObject::connect(popover, &adqt::widgets::AdPopover::visibleChanged, &opening,
-                         [&opening](bool visible) {
-                             if (visible)
-                                 opening.quit();
-                         });
+        for (auto* tip : qApp->findChildren<adqt::widgets::AdTooltip*>()) {
+            if (tip->isVisible()) {
+                QObject::connect(tip, &adqt::widgets::AdTooltip::visibleChanged, &opening,
+                                 [&](bool visible) { tooltipHidden |= !visible; });
+            }
+        }
+        // The two popovers have independent enter and leave timers.
+        const auto switched = [&] { return popover->isVisible() && !sibling->isVisible(); };
+        const auto checkSwitch = [&](bool) {
+            if (switched())
+                opening.quit();
+        };
+        QObject::connect(popover, &adqt::widgets::AdPopover::visibleChanged, &opening, checkSwitch);
+        QObject::connect(sibling, &adqt::widgets::AdPopover::visibleChanged, &opening, checkSwitch);
         QMouseEvent move(QEvent::MouseMove, center, global, Qt::NoButton, Qt::NoButton,
                          Qt::NoModifier);
         QApplication::sendEvent(trigger, &move);
+        if (!first) {
+            require(tooltipVisible(), "subsequent group tooltips appear on the hover event");
+            require(!adqt::widgets::AdTooltip::widgetContent(trigger).shortcut.isEmpty(),
+                    "the hovered drawing group has a shortcut badge");
+        }
         QTimer::singleShot(1000, &opening, &QEventLoop::quit);
-        if (!popover->isVisible())
+        if (!switched())
             opening.exec();
         require(popover->isVisible() && popover->surfaceWidget()->isVisible(),
                 "visible source tooltips must allow hovering directly to a neighboring group");
-        auto* sibling = popoverForTrigger(trigger == arrow ? highlight : arrow);
-        require(sibling && !sibling->isVisible(),
+        require(!sibling->isVisible(),
                 "hovering another group dismisses the previous group's popover");
-        QEventLoop tooltipWake;
-        QTimer::singleShot(
-            trigger->style()->styleHint(QStyle::SH_ToolTip_WakeUpDelay, nullptr, trigger),
-            &tooltipWake, &QEventLoop::quit);
-        tooltipWake.exec();
+        if (first) {
+            QEventLoop tooltipWake;
+            QTimer::singleShot(
+                trigger->style()->styleHint(QStyle::SH_ToolTip_WakeUpDelay, nullptr, trigger),
+                &tooltipWake, &QEventLoop::quit);
+            tooltipWake.exec();
+            first = false;
+        }
+        QCoreApplication::processEvents();
+        require(!tooltipHidden,
+                "sibling popovers must not hide the shared tooltip during a switch");
+        require(!watcher.changed, "opening a drawing group must never drop its shortcut");
+        require(tooltipVisible(), "opening a group menu preserves its trigger's hover tooltip");
         QHelpEvent help(QEvent::ToolTip, center, global);
         QApplication::sendEvent(trigger, &help);
-        bool visible = false;
-        for (auto* tooltip : qApp->findChildren<adqt::widgets::AdTooltip*>()) {
-            visible |= tooltip->isVisible() && tooltip->targetWidget() == trigger &&
-                       tooltip->text() == trigger->toolTip();
-        }
-        require(help.isAccepted() && visible,
+        require(help.isAccepted() && tooltipVisible(),
                 "the grouped toolbar description follows the newly hovered button");
     }
     palette.hide();
@@ -4224,6 +4306,8 @@ void groupedDrawingOptionsShowShortcutTooltips() {
     ScreenshotToolPalette palette(options);
     palette.move(QApplication::primaryScreen()->availableGeometry().center() -
                  palette.rect().center());
+    adqt::widgets::AdTooltip::setHoverGroupDelay(palette.mainPanel(),
+                                                 adqt::widgets::AdTooltip::HoverDelay::Immediate);
     palette.show();
     QCoreApplication::processEvents();
 
@@ -4243,19 +4327,39 @@ void groupedDrawingOptionsShowShortcutTooltips() {
         QCoreApplication::processEvents();
         require(popover->isVisible(), "drawing group hover menu should be visible");
 
-        const auto buttons = popover->contentWidget()->findChildren<adqt::widgets::AdButton*>();
-        for (auto* button : buttons) {
-            const QString expected =
-                expectedTooltips.take(button->property("screenshotToolbarItemId").toString());
-            require(!expected.isEmpty() && button->toolTip() == expected,
+        const auto option = [popover](const QString& id) {
+            return popover->contentWidget()->findChild<adqt::widgets::AdButton*>(
+                QStringLiteral("screenshotDrawingToolGroupOption-%1").arg(id));
+        };
+        const auto items = expectedTooltips.keys();
+        require(popover->contentWidget()->findChildren<adqt::widgets::AdButton*>().size() ==
+                    items.size(),
+                "default drawing group should expose every tool");
+        for (const auto& id : items) {
+            const QString expected = expectedTooltips.value(id);
+            auto* button = option(id);
+            require(button && button->isVisible() && button->toolTip() == expected,
                     "drawing option should describe its function and assigned shortcuts");
             button->click();
             popover->show();
             QCoreApplication::processEvents();
+            // Selecting a tool releases the menu. Exercise the current option on every open.
+            button = option(id);
+            require(button && button->isVisible(), "the selected drawing option must reopen");
             require(trigger->toolTip() == expected,
                     "drawing trigger should describe the selected tool and its assigned shortcut");
+            const auto content = adqt::widgets::AdTooltip::widgetContent(trigger);
+            require(content.text == trigger->accessibleName() &&
+                        content.displayText() == expected &&
+                        adqt::widgets::AdTooltip::widgetContent(button).shortcut.isEmpty(),
+                    "only the main drawing trigger may render its shortcut in a badge");
             for (auto* target : {trigger, button}) {
                 const QPoint center = target->rect().center();
+                if (target == trigger) {
+                    QEnterEvent enter(center, target->mapTo(target->window(), center),
+                                      target->mapToGlobal(center));
+                    QApplication::sendEvent(target, &enter);
+                }
                 QHelpEvent help(QEvent::ToolTip, center, target->mapToGlobal(center));
                 QApplication::sendEvent(target, &help);
                 require(
@@ -4263,13 +4367,11 @@ void groupedDrawingOptionsShowShortcutTooltips() {
                     "drawing tool hover tooltip requests must be accepted while its menu is open");
                 bool visible = false;
                 for (auto* tooltip : qApp->findChildren<adqt::widgets::AdTooltip*>()) {
-                    visible |= tooltip->isVisible() && tooltip->targetWidget() == target &&
-                               tooltip->text() == expected;
+                    visible |= tooltipShowsWidgetContent(tooltip, target);
                 }
                 require(visible, "drawing tool hover must display its description and shortcut");
             }
         }
-        require(expectedTooltips.isEmpty(), "default drawing group should expose every tool");
         popover->hide();
         QCoreApplication::processEvents();
     };
@@ -4319,6 +4421,8 @@ void groupedActionOptionsShowShortcutTooltips() {
         ScreenshotToolPalette palette(options);
         palette.move(QApplication::primaryScreen()->availableGeometry().center() -
                      palette.rect().center());
+        adqt::widgets::AdTooltip::setHoverGroupDelay(
+            palette.mainPanel(), adqt::widgets::AdTooltip::HoverDelay::Immediate);
         palette.show();
         QCoreApplication::processEvents();
         // Each expected group contains one of these commands in both layouts.
@@ -4339,7 +4443,9 @@ void groupedActionOptionsShowShortcutTooltips() {
                              [&items](const QString& id) { return items.contains(id); });
             require(group != expectedGroups.cend(), "unexpected or duplicate action group");
             expectedGroups.erase(group);
+            TriggerTooltipWatcher watcher(trigger);
             materializeLazyPopover(trigger);
+            require(!watcher.changed, "opening an action group must preserve its full tooltip");
             require(popover->contentWidget() != nullptr, "action group should materialize options");
             const auto buttons = popover->contentWidget()->findChildren<adqt::widgets::AdButton*>();
             require(buttons.size() >= 2, "action group should contain multiple commands");
@@ -4362,14 +4468,22 @@ void groupedActionOptionsShowShortcutTooltips() {
                         "action trigger should retain the selected command's tooltip");
                 button = popoverButtonWithTooltip(popover, expected.toUtf8().constData());
                 require(button != nullptr, "reopened popup must expose the selected command");
+                require(adqt::widgets::AdTooltip::widgetContent(button).shortcut.isEmpty() &&
+                            adqt::widgets::AdTooltip::widgetContent(trigger).text ==
+                                trigger->accessibleName(),
+                        "only the main action trigger separates the shortcut from its title");
                 for (auto* target : {trigger, button}) {
                     const QPoint center = target->rect().center();
+                    if (target == trigger) {
+                        QEnterEvent enter(center, target->mapTo(target->window(), center),
+                                          target->mapToGlobal(center));
+                        QApplication::sendEvent(target, &enter);
+                    }
                     QHelpEvent help(QEvent::ToolTip, center, target->mapToGlobal(center));
                     QApplication::sendEvent(target, &help);
                     bool visible = false;
                     for (auto* tooltip : qApp->findChildren<adqt::widgets::AdTooltip*>()) {
-                        visible |= tooltip->isVisible() && tooltip->targetWidget() == target &&
-                                   tooltip->text() == expected;
+                        visible |= tooltipShowsWidgetContent(tooltip, target);
                     }
                     if (!help.isAccepted() || !visible) {
                         std::cerr << "Missing action tooltip: "
@@ -4421,6 +4535,11 @@ void screenshotActionTooltipsUseConfiguredShortcuts() {
                 redo->toolTip() ==
                     shortcutTooltip(QStringLiteral("Redo"), {QStringLiteral("Ctrl+Y")}),
             "screenshot toolbar actions must show their configured shortcuts");
+    const auto copyContent = adqt::widgets::AdTooltip::widgetContent(copy);
+    require(copyContent.text == QStringLiteral("Copy to clipboard") &&
+                copyContent.shortcut == snow_shot::presentation::formatShortcutListDisplayText(
+                                            {QStringLiteral("Ctrl+C"), QStringLiteral("Return")}),
+            "both copy bindings must share a single badge");
 
     pin->setToolTip(QStringLiteral("stale shortcut legend"));
     snow_shot::shortcuts::ShortcutDisplayService::instance().refresh();
@@ -4443,6 +4562,10 @@ void screenshotActionTooltipsUseConfiguredShortcuts() {
     require(pin->toolTip() == shortcutTooltip(QStringLiteral("Pin to screen"),
                                               {QStringLiteral("Ctrl++"), QStringLiteral("Num+1")}),
             "screenshot toolbar shortcuts must survive runtime retranslation");
+    require(adqt::widgets::AdTooltip::widgetContent(pin).shortcut ==
+                snow_shot::presentation::formatShortcutListDisplayText(
+                    {QStringLiteral("Ctrl++"), QStringLiteral("Num+1")}),
+            "the shortcut badge must follow rebindings and retranslation");
     require(shortcutSettings.setShortcuts(QStringLiteral("pin_to_screen"),
                                           {QStringLiteral("Ctrl+Shift+W")}),
             "configure the W position for toolbar layout refresh");
@@ -4530,6 +4653,14 @@ void moveToolPresentationUsesTheOwningShortcutScope() {
                     shortcutTooltip(QStringLiteral("Edit selection"),
                                     {QStringLiteral("M"), QStringLiteral("Ctrl+E")}),
             "the screenshot move tool must retain Edit selection and its screenshot shortcut");
+    screenshotOptions.moveToolPresentation = ScreenshotToolPalette::MoveToolPresentation::Pan;
+    ScreenshotToolPalette editorPalette(screenshotOptions);
+    const auto pan =
+        adqt::widgets::AdTooltip::widgetContent(mainToolbarButtons(editorPalette).first());
+    require(pan.text == u"Pan" &&
+                pan.shortcut ==
+                    adqt::widgets::AdTooltip::widgetContent(screenshotButtons.first()).shortcut,
+            "image editing Pan uses the move tool binding");
 
     ScreenshotToolPalette::Options pinnedOptions;
     pinnedOptions.showDragHandle = true;
@@ -6334,6 +6465,16 @@ void drawingHistoryActionsFollowStacksAndHiddenShortcuts() {
                 trigger->property("screenshotToolbarItemId").toString() == QStringLiteral("redo"),
             "an available Redo option must remain executable after Undo becomes unavailable");
 
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Shape);
+    require(trigger->property("screenshotToolbarItemId").toString() == QStringLiteral("shape"),
+            "choosing Shape must update the mixed stack's active shortcut");
+    {
+        TriggerTooltipWatcher watcher(trigger);
+        snow_shot::shortcuts::ShortcutDisplayService::instance().refresh();
+        require(!watcher.changed,
+                "refreshing shortcuts must never apply a previous stack entry's tooltip");
+    }
+
     QStringList hiddenAll =
         layout::defaultOrder(snow_shot::storage::ScreenshotToolbarLayoutKind::DrawingTools);
     hiddenAll.removeAll(QStringLiteral("shape"));
@@ -6942,24 +7083,25 @@ void pinnedConfirmAndSectionSeparatorsFollowCustomLayout() {
     require(confirmOption && copyOption &&
                 confirmOption->toolTip() == QStringLiteral("Confirm edit (Space)"),
             "the stack must expose Confirm with its drawing shortcut hint");
+    const auto copyTooltip = copyOption->toolTip();
     copyOption->click();
-    require(
-        copies == 1 && trigger->property("screenshotToolbarItemId") == copy &&
-            trigger->property("snowShotPinToScreenShortcutTooltipActionId").toString().isEmpty(),
-        "switching from Confirm to Copy must clear the drawing shortcut binding");
+    require(copies == 1 && trigger->property("screenshotToolbarItemId") == copy &&
+                trigger->toolTip() == copyTooltip,
+            "switching from Confirm to Copy must clear the drawing shortcut binding");
     // Selecting an option closes and releases the popup contents; inspect the next open.
     materializeLazyPopover(trigger);
     confirmOption = popoverButtonWithTooltip(popover, "Confirm edit");
     require(confirmOption != nullptr, "reopening the stack must recreate the Confirm option");
     require(shortcuts.setShortcuts(QStringLiteral("drawing_mode"), {QStringLiteral("Ctrl+Alt+E")}),
             "Confirm shortcut must be configurable");
-    palette.refreshConfirmShortcutHint();
+    palette.refreshShortcutTooltips();
     const QString hint =
         shortcutTooltip(QStringLiteral("Confirm edit"), {QStringLiteral("Ctrl+Alt+E")});
     require(confirmOption->toolTip() == hint,
             qPrintable(QStringLiteral("stacked Confirm hint: expected '%1', got '%2'")
                            .arg(hint, confirmOption->toolTip())));
-    require(trigger->accessibleName() == QStringLiteral("Copy to clipboard"),
+    require(trigger->accessibleName() == QStringLiteral("Copy to clipboard") &&
+                trigger->toolTip() == copyTooltip,
             "shortcut updates must preserve the Copy stack entry");
     confirmOption->click();
     require(confirms == 3 && trigger->toolTip() == hint,
@@ -24432,6 +24574,7 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--dynamic-i18n-only"))) {
+        globalCanvasActionTooltipsFollowLanguageChanges();
         dynamicToolbarLabelsUseEveryTranslationCatalog();
         moveToolPresentationUsesTheOwningShortcutScope();
         return 0;
@@ -24662,6 +24805,7 @@ int main(int argc, char** argv) try {
     textOutlinePreviewTracksSelection();
     recordingExportFormatFitsTranslatedTextAtEachScale();
     recordingExportSettingsAndDrawingAvailabilityFollowSessionState();
+    globalCanvasActionTooltipsFollowLanguageChanges();
     dynamicToolbarLabelsUseEveryTranslationCatalog();
     strokeWidthSummaryUsesCanvasUnits();
     numericStrokeWidthPreviewUsesLineWithinPreviewBounds();
