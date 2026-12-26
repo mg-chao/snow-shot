@@ -171,8 +171,10 @@ ColorPickerSamplerButton* ColorPickerSamplerButton::install(
                                     ? value.solidColor
                                     : QColor(Qt::transparent));
     };
-    syncColor(picker->value());
-    connect(picker, &adqt::widgets::AdColorPicker::valueChanged, sampler, syncColor);
+    // The toolbar blocks picker signals when applying presets and selection changes.
+    auto* state = picker->state();
+    syncColor(state->value());
+    connect(state, &adqt::widgets::AdColorPickerState::valueChanged, sampler, syncColor);
     connect(sampler, &QAbstractButton::clicked, context,
             [picker = QPointer(picker), context = QPointer(context),
              requestSampling = std::move(requestSampling)] {

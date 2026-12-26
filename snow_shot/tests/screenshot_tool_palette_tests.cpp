@@ -19630,8 +19630,24 @@ void fillStyleButtonsFollowFillColorPickerTrigger() {
                 popoverButtonWithTooltip(fillPopover, "Crosshatched fill") == nullptr &&
                 popoverButtonWithTooltip(fillPopover, "Solid fill") == nullptr,
             "fill styles should not remain in the fill color popup");
-    require(popoverButtonWithTooltip(fillPopover, "Fill color transparent") != nullptr,
+    auto* transparent = popoverButtonWithTooltip(fillPopover, "Fill color transparent");
+    auto* blue = popoverButtonWithTooltip(fillPopover, "Fill color #bae0ff");
+    require(transparent != nullptr && blue != nullptr,
             "fill color presets should remain in the fill color popup");
+    auto* sampler = dynamic_cast<ColorPickerSamplerButton*>(fillPicker->previewContent());
+    require(sampler != nullptr && sampler->swatchColor() == fillPicker->value().solidColor,
+            "the canvas sampler should initially show the current fill color");
+    blue->click();
+    const QColor selected = fillPicker->value().solidColor;
+    require(selected == QColor(QStringLiteral("#bae0ff")),
+            "the blue preset should change the fill");
+    require(sampler->swatchColor() == selected &&
+                longestHorizontalColorRun(renderButton(*sampler), selected) > 0,
+            "the canvas sampler should display the new preset while the popup is open");
+    transparent->click();
+    require(sampler->swatchColor().alpha() == 0 &&
+                sampler->swatchColor() == fillPicker->value().solidColor,
+            "the canvas sampler should follow a subsequent transparent preset");
     fillPicker->setPopupVisible(false);
 
     crossLineFill->click();
