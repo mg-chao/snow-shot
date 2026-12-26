@@ -594,6 +594,24 @@ SettingsItemDefinition screenshotToolbarSizeItem() {
             payload};
 }
 
+SettingsItemDefinition toolbarTooltipDelayItem() {
+    SettingsSelectDefinition payload;
+    payload.binding = SettingsSelectBinding::ToolbarTooltipDelay;
+    payload.options = {
+        {QStringLiteral("immediate"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Immediate"))},
+        {QStringLiteral("normal"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Normal"))},
+    };
+    return {QStringLiteral("interface.screenshot.toolbar-tooltip-delay"),
+            settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Tooltip delay")),
+            settingsText(QT_TRANSLATE_NOOP(
+                "SettingsCatalog", "Choose how soon the first tooltip appears on each toolbar. "
+                                   "Later tooltips appear immediately until the toolbar closes.")),
+            {},
+            QStringLiteral("screenshot_ui/toolbar_tooltip_delay"),
+            payload};
+}
+
 SettingsItemDefinition selectionTransitionAnimationItem() {
     SettingsSelectDefinition payload;
     payload.binding = SettingsSelectBinding::SelectionTransitionAnimation;
@@ -4559,6 +4577,7 @@ constexpr CatalogItemFactory catalogPageGeneralAppearanceSectionGeneralItems[] =
 
 constexpr CatalogItemFactory catalogPageGeneralAppearanceSectionToolbarItems[] = {
     {screenshotToolbarSizeItem},
+    {toolbarTooltipDelayItem},
 };
 
 constexpr CatalogSectionRecord catalogPageGeneralAppearanceSections[] = {
@@ -6723,6 +6742,9 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSelectBinding::ScreenshotToolbarSize:
                         expectedKey = QStringLiteral("screenshot_ui/toolbar_size");
+                        break;
+                    case SettingsSelectBinding::ToolbarTooltipDelay:
+                        expectedKey = QStringLiteral("screenshot_ui/toolbar_tooltip_delay");
                         break;
                     case SettingsSelectBinding::SelectionTransitionAnimation:
                         expectedKey =

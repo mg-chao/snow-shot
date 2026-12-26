@@ -2409,6 +2409,10 @@
             <translation>Выберите, как сетевые запросы подключаются через прокси</translation>
         </message>
         <message>
+            <source>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes.</source>
+            <translation>Выберите задержку первой подсказки на каждой панели инструментов. Пока панель открыта, остальные подсказки появляются сразу.</translation>
+        </message>
+        <message>
             <source>Choose how the area behind recognized text is filled</source>
             <translation>Выберите способ заполнения области за распознанным текстом</translation>
         </message>
@@ -3607,6 +3611,10 @@
         <message>
             <source>Image stitching</source>
             <translation>Склейка изображений</translation>
+        </message>
+        <message>
+            <source>Immediate</source>
+            <translation>Сразу</translation>
         </message>
         <message>
             <source>Import</source>
@@ -5719,6 +5727,10 @@
         <message>
             <source>Tools that forbid quick selection of same-type elements</source>
             <translation>Инструменты, запрещающие быстрое выделение однотипных элементов</translation>
+        </message>
+        <message>
+            <source>Tooltip delay</source>
+            <translation>Задержка подсказок</translation>
         </message>
         <message>
             <source>Top center</source>

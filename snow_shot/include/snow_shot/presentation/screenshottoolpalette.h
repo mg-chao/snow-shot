@@ -387,7 +387,6 @@ class ScreenshotToolPalette final : public QWidget,
     void setMoveOptionsToolbarVisible(bool visible);
     bool recordingExportSettingsVisible() const;
     void setActiveTool(Tool tool);
-    void refreshConfirmShortcutHint();
     void refreshShortcutTooltips();
     void setGlobalCanvasClickThrough(bool enabled);
     void setGlobalCanvasLaserPointer(bool enabled);
@@ -888,7 +887,6 @@ class ScreenshotToolPalette final : public QWidget,
     [[nodiscard]] std::optional<RecordingCommand> recordingShortcutCommand(const QString& id) const;
     [[nodiscard]] std::optional<RecordingCommand> recordingItemCommand(const QString& id) const;
     bool invokeRecordingCommand(RecordingCommand command);
-    void refreshRecordingShortcutTooltips();
     void updateRecordingControls();
     void updateRecordingControlMetrics();
     QSize styleToolbarSizeHint();
@@ -1020,7 +1018,12 @@ class ScreenshotToolPalette final : public QWidget,
     void selectActionToolGroupEntry(const QString& itemId);
     adqt::widgets::AdButton* createActionToolGroup(const QStringList& itemIds);
     void refreshActionToolGroup(int groupIndex);
-    void applyActionToolShortcutTooltip(QWidget* widget, const QString& itemId);
+    enum class ShortcutStyle { Badge, Inline };
+    class ShortcutTooltips;
+    std::unique_ptr<ShortcutTooltips> m_shortcutTooltips;
+    void bindDrawingShortcutTooltip(QWidget* button, const QString& itemId, const char* label,
+                                    ShortcutStyle style);
+    void bindActionShortcutTooltip(QWidget* widget, const QString& itemId, ShortcutStyle style);
     void refreshActionToolGroups();
 
     ScreenshotToolbarMainPanel* m_mainPanel = nullptr;

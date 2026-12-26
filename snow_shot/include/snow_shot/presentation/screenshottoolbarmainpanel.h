@@ -54,12 +54,13 @@ class ScreenshotToolbarPanel : public QFrame {
     void paintEvent(QPaintEvent* event) override;
 
   private:
-    void syncSkinConfiguration();
+    void syncConfiguration();
+    void syncTooltipDelay();
     void syncSkin();
     void syncSkinFrame();
     void syncSkinAppearance(bool frameChanged = false);
     bool releaseSkin();
-    QPointer<snow_shot::storage::ConfigurationStore> m_skinConfiguration;
+    QPointer<snow_shot::storage::ConfigurationStore> m_configuration;
     QPointer<snow_shot::presentation::MainWindowSkinController> m_skinController;
     QPixmap m_skinFrame;
     QRectF m_skinPlacement;

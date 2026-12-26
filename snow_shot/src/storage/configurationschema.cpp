@@ -712,6 +712,9 @@ constexpr SchemaAllowedValues kSchemaAllowed37 = {nullptr, 0,
                                                   SchemaAllowedProvider::LastDrawingTools};
 constexpr SchemaString kSchemaStrings106[] = {u"small", u"normal"};
 constexpr SchemaAllowedValues kSchemaAllowed38 = {kSchemaStrings106, std::size(kSchemaStrings106)};
+constexpr SchemaString kToolbarTooltipDelays[] = {u"immediate", u"normal"};
+constexpr SchemaAllowedValues kToolbarTooltipDelayValues = {kToolbarTooltipDelays,
+                                                            std::size(kToolbarTooltipDelays)};
 constexpr ConfigurationIntegerRange kSchemaRange13{0, 72, 1};
 constexpr SchemaString kSchemaStrings107[] = {u"physical_pixels", u"logical_pixels"};
 constexpr SchemaAllowedValues kSchemaAllowed39 = {kSchemaStrings107, std::size(kSchemaStrings107)};
@@ -1668,6 +1671,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      factoryDefault(SchemaDefaultFactory::RecordingToolbar), ConfigurationValueKind::Structured},
     {u"screenshot_ui/toolbar_size", stringDefault(u"normal"), ConfigurationValueKind::String,
      nullptr, &kSchemaAllowed38},
+    {u"screenshot_ui/toolbar_tooltip_delay", stringDefault(u"normal"),
+     ConfigurationValueKind::String, nullptr, &kToolbarTooltipDelayValues},
     {u"screenshot_ui/selection_transition_animation",
      integerDefault(static_cast<int>(SelectionTransitionAnimation::Soft)),
      ConfigurationValueKind::Integer, &kSchemaRange13},

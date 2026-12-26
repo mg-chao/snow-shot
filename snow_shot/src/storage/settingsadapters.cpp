@@ -2200,6 +2200,14 @@ bool ScreenshotUiSettings::setToolbarSize(const QString& size) const {
     return cache().setValue(QStringLiteral("screenshot_ui/toolbar_size"), size);
 }
 
+QString ScreenshotUiSettings::toolbarTooltipDelay() const {
+    return cache().value(QStringLiteral("screenshot_ui/toolbar_tooltip_delay")).toString();
+}
+
+bool ScreenshotUiSettings::setToolbarTooltipDelay(const QString& delay) const {
+    return cache().setValue(QStringLiteral("screenshot_ui/toolbar_tooltip_delay"), delay);
+}
+
 SelectionTransitionAnimation ScreenshotUiSettings::selectionTransitionAnimation() const {
     return static_cast<SelectionTransitionAnimation>(
         cache().value(QStringLiteral("screenshot_ui/selection_transition_animation")).toInt());

@@ -1598,6 +1598,11 @@ bool OverlayPopupController::syncPopupGeometry() {
   geometrySyncArrowOffsetHorizontal_ = arrowOffsetHorizontal;
   geometrySyncArrowOffsetVertical_ = arrowOffsetVertical;
   geometrySyncSnapshotValid_ = true;
+  // A visible popup can flip sides without a visibility change. Recheck its
+  // trigger after placement, when both the size and position are final.
+  if (useTopLevelToolLayer && popup->isVisible() && popup->windowType() != Qt::ToolTip) {
+    syncPopupTooltipRoute();
+  }
   return true;
 }
 

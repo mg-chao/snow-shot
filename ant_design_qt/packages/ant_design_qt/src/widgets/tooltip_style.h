@@ -19,6 +19,10 @@ struct TooltipMetrics {
   int borderWidth = 0;
   int arrowSize = 8;
   int popupOffset = 8;
+  int shortcutHeight = 0;
+  int shortcutGap = 0;
+  int shortcutRowGap = 0;
+  int shortcutPadding = 0;
   QMargins padding = QMargins(8, 4, 8, 4);
   QFont textFont;
 };
@@ -37,6 +41,8 @@ struct TooltipStyleInput {
   bool visible = false;
   bool disabled = false;
   bool arrowVisible = true;
+  bool hasShortcut = false;
+  bool rightToLeft = false;
   QFont baseFont;
   AdTooltip::ComponentTokens componentTokens;
   AdTooltip::SemanticStyles semanticStyles;

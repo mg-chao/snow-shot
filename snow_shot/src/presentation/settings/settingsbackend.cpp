@@ -643,6 +643,8 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
         return storage::ScreenshotSettings().windowElementApi();
     case SettingsSelectBinding::ScreenshotToolbarSize:
         return storage::ScreenshotUiSettings().toolbarSize();
+    case SettingsSelectBinding::ToolbarTooltipDelay:
+        return storage::ScreenshotUiSettings().toolbarTooltipDelay();
     case SettingsSelectBinding::SelectionTransitionAnimation:
         return static_cast<int>(storage::ScreenshotUiSettings().selectionTransitionAnimation());
     case SettingsSelectBinding::OcrFillStyle:
@@ -921,6 +923,8 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
         return storage::ScreenshotSettings().setWindowElementApi(value.toString());
     case SettingsSelectBinding::ScreenshotToolbarSize:
         return storage::ScreenshotUiSettings().setToolbarSize(value.toString());
+    case SettingsSelectBinding::ToolbarTooltipDelay:
+        return storage::ScreenshotUiSettings().setToolbarTooltipDelay(value.toString());
     case SettingsSelectBinding::SelectionTransitionAnimation: {
         const auto normalized = storage::ConfigurationSchema::normalize(
             QStringLiteral("screenshot_ui/selection_transition_animation"),
@@ -3048,7 +3052,7 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
                  QStringLiteral("text_recognition/show_text_highlighting"))},
         });
     case SettingsSectionReset::Toolbar:
-        return resetKeys({"screenshot_ui/toolbar_size"});
+        return resetKeys({"screenshot_ui/toolbar_size", "screenshot_ui/toolbar_tooltip_delay"});
     case SettingsSectionReset::DrawingToolbar:
         return resetValues({
             {QStringLiteral("screenshot_toolbar/layout"),

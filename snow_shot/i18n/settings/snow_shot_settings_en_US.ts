@@ -2409,6 +2409,10 @@
             <translation>Choose how network requests connect through a proxy</translation>
         </message>
         <message>
+            <source>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes.</source>
+            <translation>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes.</translation>
+        </message>
+        <message>
             <source>Choose how the area behind recognized text is filled</source>
             <translation>Choose how the area behind recognized text is filled</translation>
         </message>
@@ -3607,6 +3611,10 @@
         <message>
             <source>Image stitching</source>
             <translation>Image stitching</translation>
+        </message>
+        <message>
+            <source>Immediate</source>
+            <translation>Immediate</translation>
         </message>
         <message>
             <source>Import</source>
@@ -5719,6 +5727,10 @@
         <message>
             <source>Tools that forbid quick selection of same-type elements</source>
             <translation>Tools that forbid quick selection of same-type elements</translation>
+        </message>
+        <message>
+            <source>Tooltip delay</source>
+            <translation>Tooltip delay</translation>
         </message>
         <message>
             <source>Top center</source>

@@ -13,6 +13,7 @@
 #include "widgets/radio_button_group.h"
 #include "widgets/popover.h"
 #include "widgets/detail/qt_tooltip_bridge.h"
+#include "widgets/tooltip.h"
 #include "widgets/select.h"
 #include "widgets/slider.h"
 
@@ -39,7 +40,6 @@
 #include <QStandardItemModel>
 #include <QVariant>
 #include <QWidget>
-#include <QVariant>
 
 #include <algorithm>
 #include <cmath>
@@ -1604,12 +1604,19 @@ void configureScreenshotToolPaletteTooltip(QWidget* trigger,
         return;
     }
 
+    const QString title = text.translated();
     setTranslationSource(trigger, kTooltipSourceProperty, kTooltipArgumentsProperty, text);
     setTranslationSource(trigger, kAccessibleNameSourceProperty, kAccessibleNameArgumentsProperty,
                          text);
-    const QString translated = text.translated();
-    trigger->setToolTip(translated);
-    trigger->setAccessibleName(translated);
+    trigger->setAccessibleName(title);
+    adqt::widgets::AdTooltip::setWidgetContent(trigger, {title, {}});
+}
+
+void clearScreenshotToolPaletteTooltipSources(QWidget* widget) {
+    widget->setProperty(kTooltipSourceProperty, {});
+    widget->setProperty(kTooltipArgumentsProperty, {});
+    widget->setProperty(kAccessibleNameSourceProperty, {});
+    widget->setProperty(kAccessibleNameArgumentsProperty, {});
 }
 
 void setScreenshotToolPaletteTooltipSource(QWidget* widget, const char* source) {

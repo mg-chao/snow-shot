@@ -27,6 +27,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "interface/skin_blur_level",
     "interface/skin_mask_opacity",
     "screenshot_ui/toolbar_size",
+    "screenshot_ui/toolbar_tooltip_delay",
     "screenshot_selection/smart_selection",
     "screenshot/delay_seconds",
     "screenshot/selection_resize_mode",

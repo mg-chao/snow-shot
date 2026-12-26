@@ -245,16 +245,16 @@ void recordingSelectionEditsAnnotationsAndPreservesPassThrough() {
     toolbar.prepareForDisplay();
     QCoreApplication::processEvents();
 
-    const auto findButton = [&palette](const QString& source) {
-        for (auto* button : palette.findChildren<adqt::widgets::AdButton*>()) {
-            if (button->property("snowShotTranslationTooltipSource").toString() == source) {
-                return button;
-            }
+    adqt::widgets::AdButton* select = nullptr;
+    for (auto* button :
+         palette.mainPanel()->findChildren<adqt::widgets::AdButton*>(Qt::FindDirectChildrenOnly)) {
+        if (button->property("screenshotToolbarItemId") == QStringLiteral("select")) {
+            select = button;
+            break;
         }
-        return static_cast<adqt::widgets::AdButton*>(nullptr);
-    };
-    auto* select = findButton(QStringLiteral("Select elements"));
-    auto* settings = findButton(QStringLiteral("Export settings"));
+    }
+    auto* settings = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenRecordingExportSettings"));
     require(select != nullptr && settings != nullptr && select->isVisible(),
             "the recording toolbar must expose Select elements");
     QLayout* layout = palette.mainPanel()->layout();
@@ -358,8 +358,10 @@ void recordingSelectionEditsAnnotationsAndPreservesPassThrough() {
                 SnowCanvasStyleToolbarSource::SelectedRectangle,
             "Select must select an existing recording annotation");
     palette.prepareForDisplay();
-    auto* duplicate = findButton(QStringLiteral("Copy selected elements"));
-    auto* remove = findButton(QStringLiteral("Delete selected elements"));
+    auto* duplicate = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotDuplicateSelectionButton"));
+    auto* remove = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotDeleteSelectionButton"));
     require(duplicate != nullptr && remove != nullptr && duplicate->isEnabled() &&
                 remove->isEnabled(),
             "selection actions must become available for a selected annotation");
@@ -537,15 +539,8 @@ void recordingControlShortcutsFollowButtonsAndSettings() {
     require(total() == before, "unrelated and hidden windows must not dispatch recording commands");
     require(!palette.activateRecordingShortcut(QStringLiteral("unsupported")),
             "unknown recording actions must not activate a button");
-    const auto findButton = [&](const QString& name) {
-        for (auto* button : palette.findChildren<adqt::widgets::AdButton*>()) {
-            if (button->accessibleName() == name) {
-                return button;
-            }
-        }
-        return static_cast<adqt::widgets::AdButton*>(nullptr);
-    };
-    auto* exportButton = findButton(QStringLiteral("Stop recording"));
+    auto* exportButton =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingStop"));
     const QString originalExportDisplay = snow_shot::presentation::formatShortcutDisplayText(
         snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Ctrl+E")));
     require(exportButton != nullptr && exportButton->toolTip().contains(originalExportDisplay),

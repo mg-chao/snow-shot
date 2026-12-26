@@ -154,8 +154,8 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
         }
 #endif
         if (includeEntry(key) && key != snow_shot::storage::radialMenuButtonSizeKey() &&
-            !historyViewModeKeys().contains(key) && !selectionOffsetKeys().contains(key) &&
-            !key.startsWith(u"silent_execution/"))
+            key != u"screenshot_ui/toolbar_tooltip_delay" && !historyViewModeKeys().contains(key) &&
+            !selectionOffsetKeys().contains(key) && !key.startsWith(u"silent_execution/"))
             actual.append(entry);
     }
     QFile file(QString::fromUtf8(SNOW_SCHEMA_BASELINE_JSON));
@@ -209,6 +209,30 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
     require(metadata.size() == ConfigurationSchema::entries().size(),
             "every native entry must expose complete metadata");
 #endif
+}
+
+void toolbarTooltipDelayIsValidatedAndPersisted() {
+    using snow_shot::storage::ConfigurationStore;
+    const auto key = QStringLiteral("screenshot_ui/toolbar_tooltip_delay");
+    const auto normal = QStringLiteral("normal");
+    const auto immediate = QStringLiteral("immediate");
+    require(ConfigurationSchema::defaultValue(key) == normal &&
+                ConfigurationSchema::normalize(key, normal).valid &&
+                ConfigurationSchema::normalize(key, immediate).valid &&
+                !ConfigurationSchema::normalize(key, QStringLiteral("slow")).valid &&
+                !ConfigurationSchema::normalize(key, 0).valid,
+            "toolbar tooltip delay defaults to Normal and accepts just the two modes");
+    QTemporaryDir directory;
+    require(directory.isValid(), "tooltip delay requires an isolated configuration directory");
+    const QString file = directory.filePath(QStringLiteral("settings.json"));
+    {
+        ConfigurationStore store(file, true, true);
+        require(store.value(key) == normal && store.setValue(key, immediate) &&
+                    store.flushNow().success,
+                "save the immediate tooltip preference");
+    }
+    require(ConfigurationStore(file, true, false).value(key) == immediate,
+            "restore the saved toolbar tooltip delay");
 }
 
 void historyViewModesAreValidatedAndPersisted() {
@@ -357,7 +381,8 @@ void cloudSyncConfiguration() {
     const auto mouseRateKey = QStringLiteral("screen_recording/mouse_effects_frame_rate");
     const auto exportPresetKey = QStringLiteral("screen_recording/export_encoding_preset");
     require(
-        keys.size() == 374 &&
+        keys.size() == 375 &&
+            unique.contains(QStringLiteral("screenshot_ui/toolbar_tooltip_delay")) &&
             unique.contains(QStringLiteral("global_shortcuts/screenshot_repeat_last_capture")) &&
             unique.contains(QStringLiteral("screen_recording/audio_quality")) &&
             unique.contains(QStringLiteral("system/context_menu_merge")) &&
@@ -366,7 +391,7 @@ void cloudSyncConfiguration() {
             unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
             unique.size() == keys.size() &&
             std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 205,
-        "cloud allowlist requires all 374 unique schema keys and 205 platform records");
+        "cloud allowlist requires all 375 unique schema keys and 205 platform records");
     for (const auto& key :
          {QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"),
           QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"),
@@ -769,6 +794,7 @@ int main(int argc, char** argv) {
     }
 #endif
     publicMetadataMatchesOriginal(before);
+    toolbarTooltipDelayIsValidatedAndPersisted();
     historyViewModesAreValidatedAndPersisted();
     customLayoutSettingsAreValidated();
     selectionOffsetsAreSignedIntegers();

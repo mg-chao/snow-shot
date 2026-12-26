@@ -2409,6 +2409,10 @@
             <translation>選擇網路請求連線代理的方式</translation>
         </message>
         <message>
+            <source>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes.</source>
+            <translation>選擇每個工具列首次顯示提示的等候時間。工具列隱藏前，後續提示都會立即顯示。</translation>
+        </message>
+        <message>
             <source>Choose how the area behind recognized text is filled</source>
             <translation>選擇辨識文字後方區域的填滿方式</translation>
         </message>
@@ -3607,6 +3611,10 @@
         <message>
             <source>Image stitching</source>
             <translation>影像拼接</translation>
+        </message>
+        <message>
+            <source>Immediate</source>
+            <translation>立即</translation>
         </message>
         <message>
             <source>Import</source>
@@ -5719,6 +5727,10 @@
         <message>
             <source>Tools that forbid quick selection of same-type elements</source>
             <translation>禁止快速選取相同類型元素的工具</translation>
+        </message>
+        <message>
+            <source>Tooltip delay</source>
+            <translation>工具提示延遲</translation>
         </message>
         <message>
             <source>Top center</source>
