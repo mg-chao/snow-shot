@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QHash>
 #include <QHelpEvent>
 #include <QKeyEvent>
 #include <QModelIndex>
@@ -23,8 +24,10 @@
 #include <QVariant>
 #include <QVector>
 #include <QWidget>
+#include <QWindow>
 
 #include <algorithm>
+#include <utility>
 
 namespace adqt::widgets::detail {
 
@@ -91,6 +94,13 @@ struct PendingTooltipRequest {
   bool usesPopupRoute = false;
 };
 
+struct HoverGroup {
+  AdTooltip::HoverDelay delay = AdTooltip::HoverDelay::Normal;
+  bool shown = false;
+
+  bool immediate() const { return shown || delay == AdTooltip::HoverDelay::Immediate; }
+};
+
 class QtTooltipBridge final : public QObject {
  public:
   explicit QtTooltipBridge(QObject* parent) : QObject(parent) {
@@ -115,6 +125,26 @@ class QtTooltipBridge final : public QObject {
   }
 
   void enableApplicationTooltips() { applicationTooltipsEnabled_ = true; }
+
+  void setGroupDelay(QWidget* root, AdTooltip::HoverDelay delay) {
+    if (!groups_.contains(root)) {
+      connect(root, &QObject::destroyed, this, [this, root] { groups_.remove(root); });
+    }
+    groups_[root].delay = delay;
+    if (delay == AdTooltip::HoverDelay::Immediate && pendingRequest_.target &&
+        groupFor(pendingRequest_.target) == &groups_[root]) {
+      showPendingTooltip();
+    }
+  }
+
+  void resetGroup(QWidget* root) {
+    auto group = groups_.find(root);
+    if (group == groups_.end()) return;
+    group->shown = false;
+    if (pointerInWidgetTree(pendingRequest_.target, root)) clearPendingTooltip();
+    if (pointerInWidgetTree(hoverTarget_, root)) clearHoverCandidate();
+    if (pointerInWidgetTree(activeTarget_, root)) hideActiveTooltip();
+  }
 
   void showText(QWidget* widget, const QString& text, int displayTimeMs) {
     pruneRoutes();
@@ -217,6 +247,18 @@ class QtTooltipBridge final : public QObject {
 
     pruneRoutes();
     QWidget* widget = qobject_cast<QWidget*>(watched);
+    if (widget && !groups_.isEmpty()) {
+      if (event->type() == QEvent::Hide) {
+        resetGroup(widget);
+      } else if (event->type() == QEvent::Enter && QApplication::mouseButtons() == Qt::NoButton &&
+                 groupFor(widget)) {
+        const auto* enter = dynamic_cast<const QEnterEvent*>(event);
+        if (enter) {
+          const QPoint position = enter->globalPosition().toPoint();
+          trackHoverCandidate(pointerTargetWithin(widget, position), position);
+        }
+      }
+    }
     if (event->type() == QEvent::MouseMove && widget) {
       const auto* mouseEvent = static_cast<QMouseEvent*>(event);
       if (tooltip_ && tooltip_->isVisible() && widget == activeTarget_ && !activeRect_.isNull() &&
@@ -232,7 +274,7 @@ class QtTooltipBridge final : public QObject {
             QWidget::mouseGrabber()
                 ? QApplication::widgetAt(mouseEvent->globalPosition().toPoint())
                 : pointerTargetWithin(widget, mouseEvent->globalPosition().toPoint());
-        if (hoverWidget) trackHoverCandidate(hoverWidget, mouseEvent);
+        if (hoverWidget) trackHoverCandidate(hoverWidget, mouseEvent->globalPosition().toPoint());
       }
     }
     if (event->type() == QEvent::ToolTip && widget) {
@@ -250,7 +292,7 @@ class QtTooltipBridge final : public QObject {
       }
       if (PopupTooltipRoute* route = popupRouteFor(widget)) {
         auto* helpEvent = static_cast<QHelpEvent*>(event);
-        if (handleTooltipEvent(widget, helpEvent, route)) {
+        if (handleTooltipEvent(widget, helpEvent->globalPos(), route)) {
           event->accept();
         } else {
           event->ignore();
@@ -261,7 +303,7 @@ class QtTooltipBridge final : public QObject {
         return QObject::eventFilter(watched, event);
       }
       auto* helpEvent = static_cast<QHelpEvent*>(event);
-      if (handleTooltipEvent(widget, helpEvent, nullptr)) {
+      if (handleTooltipEvent(widget, helpEvent->globalPos(), nullptr)) {
         event->accept();
       } else {
         event->ignore();
@@ -274,6 +316,18 @@ class QtTooltipBridge final : public QObject {
     }
 
     switch (event->type()) {
+      case QEvent::ToolTipChange:
+        if ((widget == activeTarget_ || widget == pendingRequest_.target) && groupFor(widget)) {
+          if (widget->toolTip().isEmpty()) {
+            hideImmediately();
+          } else if (widget == activeTarget_) {
+            syncContent(widget, widget->toolTip());
+          } else {
+            pendingRequest_.text = widget->toolTip();
+            hoverText_ = pendingRequest_.text;
+          }
+        }
+        break;
 #ifdef Q_OS_MACOS
       case QEvent::KeyPress:
       case QEvent::KeyRelease: {
@@ -301,18 +355,24 @@ class QtTooltipBridge final : public QObject {
         hideImmediately();
         break;
       case QEvent::Enter:
-        // Neither QApplication's tooltip wake-up timer nor QTipLabel's
-        // delayed hide timer changes on enter.
       case QEvent::MouseMove:
         break;
+      case QEvent::WindowDeactivate:
+        // Showing the next button's tip can synchronously close a sibling popover.
+        // Its window losing activation does not end the button hover.
+        if (widget && dynamic_cast<OverlayPopupSurface*>(widget->window()) &&
+            groupFor(hoverTarget_))
+          break;
+        [[fallthrough]];
+      case QEvent::WindowActivate:
+      case QEvent::FocusIn:
+      case QEvent::FocusOut:
+        if (isTriggerPopupFocusChange(watched, widget)) break;
+        [[fallthrough]];
       case QEvent::MouseButtonPress:
       case QEvent::MouseButtonRelease:
       case QEvent::MouseButtonDblClick:
       case QEvent::Wheel:
-      case QEvent::WindowActivate:
-      case QEvent::WindowDeactivate:
-      case QEvent::FocusIn:
-      case QEvent::FocusOut:
         hideImmediately();
         break;
       default:
@@ -323,6 +383,36 @@ class QtTooltipBridge final : public QObject {
   }
 
  private:
+  // A top-level hover menu can take window focus while the pointer stays on its
+  // button. Keep the button's visible tip or pending wake-up across that transfer.
+  bool isTriggerPopupFocusChange(QObject* watched, QWidget* widget) {
+    if (routes_.isEmpty() || !groupFor(hoverTarget_)) return false;
+    for (const auto& route : std::as_const(routes_)) {
+      if (!widgetInTree(hoverTarget_, route.triggerRoot) || !routeAllowsTriggerTooltip(route))
+        continue;
+      auto* host = route.triggerRoot->window();
+      return watched == host->windowHandle() || watched == route.popupSurface->windowHandle() ||
+             (widget && (widget->window() == host || widget->window() == route.popupSurface));
+    }
+    return false;
+  }
+
+  HoverGroup* groupFor(QWidget* widget) {
+    if (groups_.isEmpty()) return nullptr;
+    // A separate tool or popup window can still have the group as its QObject parent.
+    for (auto* current = widget; current; current = current->parentWidget()) {
+      auto group = groups_.find(current);
+      if (group != groups_.end()) return &group.value();
+      if (current->isWindow()) break;
+    }
+    return nullptr;
+  }
+
+  int wakeDelay(QWidget* widget) {
+    const auto* group = groupFor(widget);
+    return group && group->immediate() ? 0 : tooltipWakeUpDelay(widget);
+  }
+
   struct ResolvedTooltipContent {
     QString text;
     QRect activeRect;
@@ -382,11 +472,22 @@ class QtTooltipBridge final : public QObject {
     clearHoverCandidate();
   }
 
-  void trackHoverCandidate(QWidget* widget, const QMouseEvent* event) {
-    if (!widget || !event) {
+  void trackHoverCandidate(QWidget* widget, const QPoint& globalPosition) {
+    if (!widget) {
       return;
     }
 
+    // Resolve decorative children the same way Qt propagates a help event.
+    const bool grouped = groupFor(widget) != nullptr;
+    if (grouped) {
+      while (widget->toolTip().isEmpty() && !groups_.contains(widget)) {
+        widget = widget->parentWidget();
+      }
+      if (!pointerTargetEligible(widget, widget) ||
+          !pointerRegionContains(widget, widget->rect(), globalPosition)) {
+        return;
+      }
+    }
     if (triggerRouteFor(widget)) {
       abandonHoverCandidate();
       return;
@@ -402,13 +503,23 @@ class QtTooltipBridge final : public QObject {
       return;
     }
 
-    const QPoint localPosition = widget->mapFromGlobal(event->globalPosition().toPoint());
+    const QPoint localPosition = widget->mapFromGlobal(globalPosition);
     const ResolvedTooltipContent content = resolveTooltipContent(widget, localPosition);
     if (content.text.isEmpty()) {
       abandonHoverCandidate();
       return;
     }
 
+    if (grouped && !route && tooltip_ && tooltip_->isVisible()) {
+      if (requestMatches(widget, content.text, localPosition, activeTarget_, activeText_,
+                         activeRect_)) {
+        hideTimer_.stop();
+        return;
+      }
+      // Release the old anchor before switching buttons. Reanchoring a visible tip can
+      // keep its previous popover open as a parent of the new button's tooltip.
+      if (activeTarget_ != widget) hideActiveTooltip();
+    }
     if (!tooltip_ || !tooltip_->isVisible()) {
       clearPendingTooltip();
     }
@@ -419,6 +530,10 @@ class QtTooltipBridge final : public QObject {
     hoverRect_ = content.activeRect;
     ++hoverGeneration_;
     hoverElapsed_.restart();
+    if (grouped && !route) {
+      // Qt can wait for its own wake-up timer before sending the first ToolTip event.
+      handleTooltipEvent(widget, globalPosition, nullptr);
+    }
   }
 
   void pruneRoutes() {
@@ -512,12 +627,9 @@ class QtTooltipBridge final : public QObject {
     return request;
   }
 
-  bool handleTooltipEvent(QWidget* widget, QHelpEvent* event, const PopupTooltipRoute* route) {
-    if (!widget || !event) {
-      return false;
-    }
-
-    const QPoint localPosition = widget->mapFromGlobal(event->globalPos());
+  bool handleTooltipEvent(QWidget* widget, const QPoint& globalPosition,
+                          const PopupTooltipRoute* route) {
+    const QPoint localPosition = widget->mapFromGlobal(globalPosition);
     const ResolvedTooltipContent content = resolveTooltipContent(widget, localPosition);
     const QString& text = content.text;
     const QRect& activeRect = content.activeRect;
@@ -534,6 +646,7 @@ class QtTooltipBridge final : public QObject {
     // presented immediately and restarts only the expiry timer.
     if (tooltip_ && tooltip_->isVisible()) {
       if (requestMatches(widget, text, localPosition, activeTarget_, activeText_, activeRect_)) {
+        if (groupFor(widget)) hideTimer_.stop();
         return true;
       }
 
@@ -583,9 +696,9 @@ class QtTooltipBridge final : public QObject {
     int remainingWakeDelay = 0;
     if (matchesHoverCandidate) {
       remainingWakeDelay =
-          std::max(0, tooltipWakeUpDelay(widget) - static_cast<int>(hoverElapsed_.elapsed()));
+          std::max(0, wakeDelay(widget) - static_cast<int>(hoverElapsed_.elapsed()));
     } else if (replacingPendingTooltip) {
-      remainingWakeDelay = tooltipWakeUpDelay(widget);
+      remainingWakeDelay = wakeDelay(widget);
     }
 
     if (remainingWakeDelay > 0) {
@@ -620,8 +733,8 @@ class QtTooltipBridge final : public QObject {
       if (!hoverRequestStillCurrent) {
         return;
       }
-      const int remainingWakeDelay = std::max(
-          0, tooltipWakeUpDelay(request.target) - static_cast<int>(hoverElapsed_.elapsed()));
+      const int remainingWakeDelay =
+          std::max(0, wakeDelay(request.target) - static_cast<int>(hoverElapsed_.elapsed()));
       if (remainingWakeDelay > 0) {
         pendingRequest_ = request;
         wakeTimer_.start(remainingWakeDelay);
@@ -640,6 +753,13 @@ class QtTooltipBridge final : public QObject {
     showTooltip(request);
   }
 
+  void syncContent(QWidget* target, const QString& text) {
+    const auto content =
+        text == target->toolTip() ? AdTooltip::widgetContent(target) : AdTooltip::Content{text, {}};
+    activeText_ = text;
+    tooltip_->setContent(content);
+  }
+
   void showTooltip(const PendingTooltipRequest& request) {
     if (!tooltip_ || !request.target || !request.anchor || request.text.isEmpty()) {
       return;
@@ -651,7 +771,7 @@ class QtTooltipBridge final : public QObject {
     }
     tooltip_->setTargetWidget(request.target);
     tooltip_->setAnchorWidget(request.anchor);
-    tooltip_->setText(request.text);
+    syncContent(request.target, request.text);
     tooltip_->setPlacement(AdTooltip::Placement::Bottom);
     tooltip_->setAutoAdjustOverflow(
         !request.target->property(kPopupTriggerTooltipEnabledProperty).toBool());
@@ -660,7 +780,6 @@ class QtTooltipBridge final : public QObject {
     activeRouteOwner_ = request.routeOwner;
     activePopup_ = request.popup;
     activeTarget_ = request.target;
-    activeText_ = request.text;
     activeRect_ = request.activeRect;
     tooltip_->show();
     if (!tooltip_->isVisible()) {
@@ -671,6 +790,9 @@ class QtTooltipBridge final : public QObject {
       activeText_.clear();
       activeRect_ = QRect();
       return;
+    }
+    if (!request.usesPopupRoute) {
+      if (auto* group = groupFor(request.target)) group->shown = true;
     }
     expireTimer_.start(request.displayTimeMs);
     hideTimer_.stop();
@@ -695,7 +817,7 @@ class QtTooltipBridge final : public QObject {
       tooltip_->clearAnchorRect();
       tooltip_->setAnchorWidget(nullptr);
       tooltip_->setTargetWidget(nullptr);
-      tooltip_->setText(QString());
+      tooltip_->setContent({});
     }
     activeRouteOwner_.clear();
     activePopup_.clear();
@@ -713,6 +835,7 @@ class QtTooltipBridge final : public QObject {
     }
   }
 
+  QHash<QWidget*, HoverGroup> groups_;
   QVector<PopupTooltipRoute> routes_;
   QPointer<AdTooltip> tooltip_;
   QPointer<QObject> activeRouteOwner_;
@@ -765,3 +888,19 @@ void syncTopLevelPopupTooltipRoute(QObject* owner, QWidget* triggerRoot, QWidget
 }
 
 }  // namespace adqt::widgets::detail
+
+namespace adqt::widgets {
+
+void AdTooltip::setHoverGroupDelay(QWidget* root, HoverDelay delay) {
+  if (root) {
+    if (auto* bridge = detail::tooltipBridge(true)) bridge->setGroupDelay(root, delay);
+  }
+}
+
+void AdTooltip::resetHoverGroup(QWidget* root) {
+  if (root) {
+    if (auto* bridge = detail::tooltipBridge(false)) bridge->resetGroup(root);
+  }
+}
+
+}  // namespace adqt::widgets

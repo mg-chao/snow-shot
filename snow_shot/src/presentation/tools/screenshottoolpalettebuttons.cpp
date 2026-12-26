@@ -13,6 +13,7 @@
 #include "widgets/radio_button_group.h"
 #include "widgets/popover.h"
 #include "widgets/detail/qt_tooltip_bridge.h"
+#include "widgets/tooltip.h"
 #include "widgets/select.h"
 #include "widgets/slider.h"
 
@@ -1599,17 +1600,28 @@ void configureScreenshotToolPaletteTooltip(QWidget* trigger, const char* source)
 }
 
 void configureScreenshotToolPaletteTooltip(QWidget* trigger,
-                                           const ScreenshotToolPaletteTranslationText& text) {
+                                           const ScreenshotToolPaletteTranslationText& text,
+                                           const QString& shortcut) {
     if (trigger == nullptr || text.source.isEmpty()) {
         return;
     }
 
-    setTranslationSource(trigger, kTooltipSourceProperty, kTooltipArgumentsProperty, text);
+    const QString title = text.translated();
+    const auto hint = shortcut.isEmpty()
+                          ? text
+                          : ScreenshotToolPaletteTranslationText(QStringLiteral("%1 (%2)"))
+                                .arg(title)
+                                .arg(shortcut);
+    setTranslationSource(trigger, kTooltipSourceProperty, kTooltipArgumentsProperty, hint);
     setTranslationSource(trigger, kAccessibleNameSourceProperty, kAccessibleNameArgumentsProperty,
                          text);
-    const QString translated = text.translated();
-    trigger->setToolTip(translated);
-    trigger->setAccessibleName(translated);
+    // ToolTipChange updates an open popup synchronously. Publish just the final hint.
+    if (dynamic_cast<ScreenshotToolbarMainPanel*>(trigger->parentWidget())) {
+        adqt::widgets::AdTooltip::setWidgetContent(trigger, {title, shortcut});
+    } else {
+        trigger->setToolTip(shortcut.isEmpty() ? title : hint.translated());
+    }
+    trigger->setAccessibleName(title);
 }
 
 void setScreenshotToolPaletteTooltipSource(QWidget* widget, const char* source) {

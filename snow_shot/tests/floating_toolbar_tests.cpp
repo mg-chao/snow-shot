@@ -13,6 +13,8 @@
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
+#include "snow_shot/shortcuts/shortcutdisplayservice.h"
+#include "widgets/tooltip.h"
 #include "widgets/button.h"
 #include "widgets/context_menu.h"
 #include "widgets/popover.h"
@@ -749,6 +751,7 @@ void verifyCustomizedActions() {
                 "a group with every available action fits the screen");
         auto* item = content->findChild<adqt::widgets::AdButton*>(id);
         require(item && item->iconRef().isValid() && !item->toolTip().isEmpty() &&
+                    adqt::widgets::AdTooltip::widgetContent(item).shortcut.isEmpty() &&
                     item->accessibleName() == item->toolTip(),
                 "every configured tool has a labeled accessible icon in its group");
         item->click();
@@ -757,6 +760,25 @@ void verifyCustomizedActions() {
         for (auto* button : toolbar->findChildren<adqt::widgets::AdButton*>())
             repeats |= button->property("floatingToolbarAction").toString() == id;
         require(repeats, "each selected tool becomes the repeated main action");
+        if (id == u"screenshot") {
+            auto* trigger = popovers.front()->sourceWidget();
+            const storage::ShortcutSettings keys;
+            const auto original = keys.screenshot();
+            const auto shortcut = [trigger] {
+                return adqt::widgets::AdTooltip::widgetContent(trigger).shortcut;
+            };
+            require(trigger &&
+                        shortcut() == snow_shot::shortcuts::formatShortcutListDisplayText(original),
+                    "the floating action shows its configured global binding");
+            require(keys.setScreenshot({QStringLiteral("Ctrl+Alt+F10")}) && !shortcut().isEmpty() &&
+                        shortcut() ==
+                            snow_shot::shortcuts::formatShortcutListDisplayText(keys.screenshot()),
+                    "a visible floating toolbar follows rebinding");
+            require(keys.setScreenshot({}) && shortcut().isEmpty() &&
+                        trigger->toolTip() == trigger->accessibleName(),
+                    "removing the global shortcut restores the ordinary tooltip");
+            require(keys.setScreenshot(original), "restore the screenshot shortcut");
+        }
     }
     const auto snapshot = storage::ApplicationStorage::instance().configuration().snapshot();
     QTemporaryDir persisted;
@@ -810,7 +832,8 @@ void verifyOptionalActions() {
                 if (candidate->property("floatingToolbarAction").toString() == id)
                     button = candidate;
             require(
-                button && button->iconRef().isValid() && button->toolTip() == label &&
+                button && button->iconRef().isValid() &&
+                    adqt::widgets::AdTooltip::widgetContent(button).text == label &&
                     button->accessibleName() == label,
                 "optional buttons have translated tooltips, accessible names and feature icons");
             requested.clear();
@@ -1413,10 +1436,14 @@ void verifyIconActivation() {
         FloatingTranslator translator;
         QApplication::installTranslator(&translator);
         pump();
+        const auto content = adqt::widgets::AdTooltip::widgetContent(icon);
+        const QString shortcut = toolbarMode ? snow_shot::shortcuts::formatShortcutListDisplayText(
+                                                   storage::ShortcutSettings().screenshot())
+                                             : QString();
         require(icon->accessibleName() == (opensToolbar
                                                ? QStringLiteral("Translated show toolbar")
                                                : QStringLiteral("Translated screenshot")) &&
-                    icon->toolTip() == icon->accessibleName(),
+                    content.text == icon->accessibleName() && content.shortcut == shortcut,
                 "snowflake action name and tooltip retranslate in either mode");
         QApplication::removeTranslator(&translator);
         pump();

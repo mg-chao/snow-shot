@@ -13,13 +13,14 @@
 #include <QFontMetricsF>
 #include <QLabel>
 #include <QMetaObject>
+#include <QPainter>
 #include <QPalette>
 #include <QSet>
 #include <QStyle>
 #include <QStringList>
 #include <QTextDocument>
 #include <QVariant>
-#include <QVBoxLayout>
+#include <QBoxLayout>
 #include <QWindow>
 
 #include <algorithm>
@@ -36,6 +37,32 @@ namespace adqt::widgets {
 class AdTooltipPrivate;
 
 namespace {
+
+constexpr char kShortcutContentProperty[] = "adqt.tooltip.shortcutContent";
+
+class ShortcutBadge final : public QLabel {
+ public:
+  explicit ShortcutBadge(QWidget* parent) : QLabel(parent) {
+    setObjectName(QStringLiteral("adtooltip-shortcut"));
+    setTextFormat(Qt::PlainText);
+    setAlignment(Qt::AlignCenter);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+  }
+
+ protected:
+  void paintEvent(QPaintEvent* event) override {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QColor tint = palette().color(QPalette::WindowText);
+    tint.setAlphaF(0.24F);
+    painter.setBrush(tint);
+    painter.setPen(Qt::NoPen);
+    const qreal radius = height() / 2.0;
+    painter.drawRoundedRect(QRectF(rect()), radius, radius);
+    painter.end();
+    QLabel::paintEvent(event);
+  }
+};
 
 #if defined(Q_OS_WIN) || defined(_WIN32)
 HWND hwndFromWId(WId id) {
@@ -224,8 +251,9 @@ class TooltipPopupView final {
 
   QPointer<QWidget> surface;
   QPointer<QWidget> bodyHost;
-  QPointer<QVBoxLayout> bodyLayout;
+  QPointer<QBoxLayout> bodyLayout;
   QPointer<QLabel> contentLabel;
+  QPointer<ShortcutBadge> shortcutBadge;
 };
 
 struct TooltipStyleState {
@@ -310,13 +338,14 @@ class AdTooltipPrivate final : public QObject, private detail::OverlayPopupContr
   bool initiallyVisibleApplied = false;
   bool explicitVisibleSet = false;
   bool autoAdjustOverflow = true;
-  bool arrowVisible = true;
+  std::optional<bool> arrowVisible;
   bool arrowPointAtCenter = false;
   int hoverOpenDelayMs = 700;
   int hoverCloseDelayMs = 300;
   bool hoverOpenDelayExplicit = false;
   bool enabled = true;
   QString text;
+  QString shortcutText;
   AdTooltip::ComponentTokens componentTokens;
   AdTooltip::SemanticStyles semanticStyles;
   AdTooltip::SemanticStyleResolver semanticStyleResolver;
@@ -367,7 +396,7 @@ void TooltipPopupView::ensureSurface(AdTooltipPrivate* owner, QWidget* scopeWind
     bodyHost->setAttribute(Qt::WA_Hover, true);
     bodyHost->setMouseTracking(true);
 
-    auto* layout = new QVBoxLayout(bodyHost);
+    auto* layout = new QBoxLayout(QBoxLayout::LeftToRight, bodyHost);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     bodyLayout = layout;
@@ -391,6 +420,7 @@ void TooltipPopupView::releaseSurface(AdTooltipPrivate* owner) {
   bodyHost.clear();
   bodyLayout.clear();
   contentLabel.clear();
+  shortcutBadge.clear();
 }
 
 void TooltipPopupView::syncContent(const QString& text, const QString& accessibleText) const {
@@ -515,7 +545,9 @@ QFont AdTooltipPrivate::effectiveBaseFont() const {
   return QFont();
 }
 
-QString AdTooltipPrivate::accessibleText() const { return accessibleTextForTooltip(text); }
+QString AdTooltipPrivate::accessibleText() const {
+  return AdTooltip::Content{accessibleTextForTooltip(text), shortcutText}.displayText();
+}
 
 bool AdTooltipPrivate::hasRenderableContent() const { return !text.trimmed().isEmpty(); }
 
@@ -570,7 +602,7 @@ AdTooltip::SemanticStyles AdTooltipPrivate::effectiveSemanticStyles() const {
   context.triggers = triggers;
   context.visible = logicalVisible();
   context.enabled = !isEffectivelyDisabled();
-  context.arrowVisible = arrowVisible;
+  context.arrowVisible = popupArrowVisible();
   return mergeSemanticStyles(semanticStyles, semanticStyleResolver(context));
 }
 
@@ -579,7 +611,9 @@ void AdTooltipPrivate::updateStyle() {
   styleInput.placement = placement;
   styleInput.visible = logicalVisible();
   styleInput.disabled = isEffectivelyDisabled();
-  styleInput.arrowVisible = arrowVisible;
+  styleInput.arrowVisible = popupArrowVisible();
+  styleInput.hasShortcut = !shortcutText.isEmpty();
+  styleInput.rightToLeft = resolvedAnchorWidget() && resolvedAnchorWidget()->isRightToLeft();
   styleInput.baseFont = effectiveBaseFont();
   styleInput.componentTokens = componentTokens;
   styleInput.semanticStyles = effectiveSemanticStyles();
@@ -614,7 +648,10 @@ void AdTooltipPrivate::updateStyle() {
   surfaceStyle.metrics.borderWidth = std::max(0, styleState.visual.metrics.borderWidth);
   surfaceStyle.metrics.arrowSize = std::max(0, styleState.visual.metrics.arrowSize);
   surface->setSurfaceStyle(surfaceStyle);
-  surface->setArrowVisible(arrowVisible);
+  surface->setArrowVisible(popupArrowVisible());
+  if (resolvedAnchorWidget()) {
+    surface->setLayoutDirection(resolvedAnchorWidget()->layoutDirection());
+  }
   surface->setPlacement(toOverlayPlacement(placement));
 
   const int leftPadding = std::max(0, styleState.visual.metrics.padding.left());
@@ -623,7 +660,8 @@ void AdTooltipPrivate::updateStyle() {
   const int bottomPadding = std::max(0, styleState.visual.metrics.padding.bottom());
   const int horizontalPaddingSpace = leftPadding + rightPadding;
   const int verticalPaddingSpace = topPadding + bottomPadding;
-  const int arrowWidth = std::max(0, styleState.visual.metrics.arrowSize * 2);
+  const int arrowWidth =
+      popupArrowVisible() ? std::max(0, styleState.visual.metrics.arrowSize * 2) : 0;
   const int centerAlignedMinWidth =
       std::max(1, styleState.visual.metrics.borderRadius * 2 + arrowWidth);
   const int edgeOffsetHorizontal = (styleState.visual.metrics.borderRadius > 12)
@@ -645,15 +683,48 @@ void AdTooltipPrivate::updateStyle() {
           ? std::max(1, styleState.visual.metrics.popupMaximumWidth - horizontalPaddingSpace)
           : QWIDGETSIZE_MAX;
   const int resolvedContentMaxWidth = std::max(contentMinWidth, contentMaxWidth);
-  const int naturalContentWidth =
-      measureTooltipNaturalTextWidth(text, styleState.visual.metrics.textFont);
+  const auto& metrics = styleState.visual.metrics;
+  const int textWidth = measureTooltipNaturalTextWidth(text, metrics.textFont);
+  const QFontMetricsF fontMetrics(metrics.textFont);
+  const int badgeHeight = std::max(metrics.shortcutHeight, qCeil(fontMetrics.height()));
+  const int badgeWidth =
+      shortcutText.isEmpty()
+          ? 0
+          : std::min(resolvedContentMaxWidth,
+                     std::max(badgeHeight, measureSingleLineTextWidth(fontMetrics, shortcutText) +
+                                               2 * metrics.shortcutPadding));
+  const int inlineWidth = textWidth + metrics.shortcutGap + badgeWidth;
+  const bool stacked = badgeWidth > 0 && inlineWidth > resolvedContentMaxWidth;
   const int preferredContentWidth =
-      std::clamp(std::max(0, naturalContentWidth), contentMinWidth, resolvedContentMaxWidth);
+      std::clamp(stacked ? std::max(textWidth, badgeWidth) : inlineWidth, contentMinWidth,
+                 resolvedContentMaxWidth);
   const int preferredBodyWidth = preferredContentWidth + horizontalPaddingSpace;
-  const bool shouldWrapText = naturalContentWidth > preferredContentWidth;
+  const int labelWidth =
+      stacked ? preferredContentWidth : preferredContentWidth - metrics.shortcutGap - badgeWidth;
 
   if (popupView.bodyLayout) {
+    popupView.bodyLayout->setDirection(badgeWidth && !stacked ? QBoxLayout::LeftToRight
+                                                              : QBoxLayout::TopToBottom);
+    popupView.bodyLayout->setSpacing(stacked ? metrics.shortcutRowGap : metrics.shortcutGap);
     popupView.bodyLayout->setContentsMargins(leftPadding, topPadding, rightPadding, bottomPadding);
+    if (badgeWidth && !popupView.shortcutBadge) {
+      popupView.shortcutBadge = new ShortcutBadge(popupView.bodyHost);
+      popupView.bodyLayout->addWidget(popupView.shortcutBadge);
+    }
+    if (auto* badge = popupView.shortcutBadge.data()) {
+      badge->setVisible(badgeWidth > 0);
+      if (badgeWidth > 0) {
+        badge->setFixedSize(badgeWidth, badgeHeight);
+        badge->setFont(metrics.textFont);
+        QPalette palette = badge->palette();
+        palette.setColor(QPalette::WindowText, styleState.visual.contentColor);
+        badge->setPalette(palette);
+        badge->setText(fontMetrics.elidedText(
+            shortcutText, Qt::ElideRight, std::max(0, badgeWidth - 2 * metrics.shortcutPadding)));
+        badge->setAccessibleName(shortcutText);
+        popupView.bodyLayout->setAlignment(badge, Qt::AlignTrailing | Qt::AlignVCenter);
+      }
+    }
   }
   if (popupView.bodyHost) {
     popupView.bodyHost->setMinimumWidth(preferredBodyWidth);
@@ -661,10 +732,11 @@ void AdTooltipPrivate::updateStyle() {
     popupView.bodyHost->setMaximumWidth(preferredBodyWidth);
   }
   if (popupView.contentLabel) {
-    popupView.contentLabel->setWordWrap(shouldWrapText);
-    popupView.contentLabel->setMinimumWidth(preferredContentWidth);
+    popupView.contentLabel->setWordWrap(textWidth > labelWidth);
+    popupView.contentLabel->setAlignment(Qt::AlignLeading |
+                                         (badgeWidth ? Qt::AlignVCenter : Qt::AlignTop));
+    popupView.contentLabel->setFixedWidth(labelWidth);
     popupView.contentLabel->setMinimumHeight(contentMinHeight);
-    popupView.contentLabel->setMaximumWidth(preferredContentWidth);
     popupView.contentLabel->setFont(styleState.visual.metrics.textFont);
     QPalette palette = popupView.contentLabel->palette();
     palette.setColor(QPalette::WindowText, styleState.visual.contentColor);
@@ -969,7 +1041,9 @@ AdPopupLayerMode AdTooltipPrivate::popupLayerMode() const {
 
 bool AdTooltipPrivate::popupAutoAdjustOverflow() const { return autoAdjustOverflow; }
 
-bool AdTooltipPrivate::popupArrowVisible() const { return arrowVisible; }
+bool AdTooltipPrivate::popupArrowVisible() const {
+  return arrowVisible.value_or(shortcutText.isEmpty());
+}
 
 bool AdTooltipPrivate::popupArrowPointAtCenter() const { return arrowPointAtCenter; }
 
@@ -1007,6 +1081,27 @@ void AdTooltip::installApplicationTooltips() { detail::installQtTooltipBridge();
 
 void AdTooltip::showText(QWidget* target, const QString& text, int displayTimeMs) {
   detail::showQtTooltip(target, text, displayTimeMs);
+}
+
+QString AdTooltip::Content::displayText() const {
+  return text.isEmpty() || shortcut.trimmed().isEmpty()
+             ? text
+             : QStringLiteral("%1 (%2)").arg(text, shortcut);
+}
+
+void AdTooltip::setWidgetContent(QWidget* target, const Content& content) {
+  if (!target) return;
+  target->setProperty(kShortcutContentProperty, content.shortcut.trimmed().isEmpty()
+                                                    ? QVariant{}
+                                                    : QVariant::fromValue(content));
+  target->setToolTip(content.displayText());
+}
+
+AdTooltip::Content AdTooltip::widgetContent(const QWidget* target) {
+  if (!target) return {};
+  const auto content = target->property(kShortcutContentProperty).value<Content>();
+  // A later setToolTip() may have replaced the hint with a status or error.
+  return content.displayText() == target->toolTip() ? content : Content{target->toolTip(), {}};
 }
 
 void AdTooltip::resetSyncPopupGeometryCountersForTesting() {
@@ -1171,16 +1266,15 @@ void AdTooltip::setAutoAdjustOverflow(bool value) {
 
 bool AdTooltip::arrowVisible() const {
   Q_D(const AdTooltip);
-  return d->arrowVisible;
+  return d->popupArrowVisible();
 }
 
 void AdTooltip::setArrowVisible(bool value) {
   Q_D(AdTooltip);
-  if (d->arrowVisible == value) {
-    return;
-  }
+  const bool previous = arrowVisible();
   d->arrowVisible = value;
-  emit arrowVisibleChanged(d->arrowVisible);
+  if (previous == value) return;
+  emit arrowVisibleChanged(value);
   d->updateStyle();
   d->refreshVisiblePopup();
 }
@@ -1263,13 +1357,29 @@ QString AdTooltip::text() const {
   return d->text;
 }
 
-void AdTooltip::setText(const QString& value) {
+void AdTooltip::setText(const QString& value) { setContent({value, shortcutText()}); }
+
+QString AdTooltip::shortcutText() const {
+  Q_D(const AdTooltip);
+  return d->shortcutText;
+}
+
+void AdTooltip::setShortcutText(const QString& value) { setContent({text(), value}); }
+
+void AdTooltip::setContent(const Content& content) {
   Q_D(AdTooltip);
-  if (d->text == value) {
-    return;
-  }
-  d->text = value;
-  emit textChanged(d->text);
+  const QString shortcut = content.shortcut.trimmed();
+  const bool titleChanged = d->text != content.text;
+  const bool keysChanged = d->shortcutText != shortcut;
+  if (!titleChanged && !keysChanged) return;
+
+  // A visible tooltip must measure the new title and badge together.
+  const bool previousArrow = arrowVisible();
+  d->text = content.text;
+  d->shortcutText = shortcut;
+  if (titleChanged) emit textChanged(d->text);
+  if (keysChanged) emit shortcutTextChanged(d->shortcutText);
+  if (previousArrow != arrowVisible()) emit arrowVisibleChanged(arrowVisible());
   d->syncPopupContent();
   d->syncAccessibleState();
   if (d->controller) {

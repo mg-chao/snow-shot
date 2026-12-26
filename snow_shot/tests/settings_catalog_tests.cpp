@@ -2137,6 +2137,24 @@ void builtInCatalogIsCompleteAndValid() {
     const auto& screenshotSection =
         *catalog.section(QStringLiteral("screenshots"), QStringLiteral("interface-screenshot"));
     const auto& toolbarSection = interfacePage->sections.at(1);
+    require(toolbarSize && toolbarSection.items.size() == 2 &&
+                toolbarSection.items.first().id == toolbarSize->id &&
+                toolbarSection.items.last().title.translated() == QStringLiteral("Tooltip delay") &&
+                toolbarSection.items.last().configurationKey ==
+                    u"screenshot_ui/toolbar_tooltip_delay" &&
+                toolbarSection.reset == settings::SettingsSectionReset::Toolbar &&
+                settings::builtInSettingsRegistry()
+                        .fieldsForReset(settings::SettingsSectionReset::Toolbar)
+                        .size() == 2,
+            "Tooltip delay follows Toolbar size and resets with it");
+    const auto& delay =
+        std::get<settings::SettingsSelectDefinition>(toolbarSection.items.last().payload);
+    require(delay.binding == settings::SettingsSelectBinding::ToolbarTooltipDelay &&
+                delay.options.size() == 2 && delay.options[0].value.toString() == u"immediate" &&
+                delay.options[0].label.translated() == u"Immediate" &&
+                delay.options[1].value.toString() == u"normal" &&
+                delay.options[1].label.translated() == u"Normal",
+            "toolbar delay offers Immediate and Normal");
     const auto* trayIcon = catalog.item({QStringLiteral("desktop-tools"), QStringLiteral("tray"),
                                          QStringLiteral("interface.tray.icon")});
     require(

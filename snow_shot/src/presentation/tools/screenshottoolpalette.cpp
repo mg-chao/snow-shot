@@ -48,6 +48,7 @@
 #include "widgets/input_number.h"
 #include "widgets/input_line_edit.h"
 #include "widgets/alert.h"
+#include "widgets/tooltip.h"
 #include "theme/theme_manager.h"
 
 #include <QAbstractItemDelegate>
@@ -865,21 +866,8 @@ void applyScreenshotShortcutTooltip(QWidget* widget, const QString& source,
     widget->setProperty("snowShotScreenshotShortcutTooltipSource", source);
     widget->setProperty("snowShotScreenshotShortcutTooltipActionId", actionId);
     const auto shortcuts = snow_shot::storage::ScreenshotShortcutSettings().shortcuts(actionId);
-    const QString displayShortcuts =
-        snow_shot::presentation::formatShortcutListDisplayText(shortcuts);
-    const QString title = ScreenshotToolPaletteTranslationText(source).translated();
-    if (displayShortcuts.isEmpty()) {
-        configureScreenshotToolPaletteTooltip(widget, ScreenshotToolPaletteTranslationText(source));
-        return;
-    }
-
     configureScreenshotToolPaletteTooltip(
-        widget, ScreenshotToolPaletteTranslationText(QStringLiteral("%1 (%2)"))
-                    .arg(title)
-                    .arg(displayShortcuts));
-    const QByteArray sourceUtf8 = source.toUtf8();
-    setScreenshotToolPaletteAccessibleNameSource(widget, sourceUtf8.constData());
-    widget->setAccessibleName(title);
+        widget, source, snow_shot::presentation::formatShortcutListDisplayText(shortcuts));
 }
 
 void applyPinToScreenShortcutTooltip(QWidget* widget, const QString& source,
@@ -891,20 +879,8 @@ void applyPinToScreenShortcutTooltip(QWidget* widget, const QString& source,
     widget->setProperty("snowShotPinToScreenShortcutTooltipSource", source);
     widget->setProperty("snowShotPinToScreenShortcutTooltipActionId", actionId);
     const auto shortcuts = snow_shot::storage::PinToScreenShortcutSettings().shortcuts(actionId);
-    const QString displayShortcuts =
-        snow_shot::presentation::formatShortcutListDisplayText(shortcuts);
-    const QString title = ScreenshotToolPaletteTranslationText(source).translated();
-    if (displayShortcuts.isEmpty()) {
-        configureScreenshotToolPaletteTooltip(widget, ScreenshotToolPaletteTranslationText(source));
-        return;
-    }
-
     configureScreenshotToolPaletteTooltip(
-        widget, ScreenshotToolPaletteTranslationText(QStringLiteral("%1 (%2)"))
-                    .arg(title)
-                    .arg(displayShortcuts));
-    setScreenshotToolPaletteAccessibleNameSource(widget, source.toUtf8().constData());
-    widget->setAccessibleName(title);
+        widget, source, snow_shot::presentation::formatShortcutListDisplayText(shortcuts));
 }
 
 void applyScreenRecordingShortcutTooltip(QWidget* widget, const QString& source,
@@ -915,20 +891,8 @@ void applyScreenRecordingShortcutTooltip(QWidget* widget, const QString& source,
 
     const auto shortcuts =
         snow_shot::storage::ScreenRecordingShortcutSettings().shortcuts(actionId);
-    const QString displayShortcuts =
-        snow_shot::presentation::formatShortcutListDisplayText(shortcuts);
-    const QString title = ScreenshotToolPaletteTranslationText(source).translated();
-    if (displayShortcuts.isEmpty()) {
-        configureScreenshotToolPaletteTooltip(widget, ScreenshotToolPaletteTranslationText(source));
-        return;
-    }
-
     configureScreenshotToolPaletteTooltip(
-        widget, ScreenshotToolPaletteTranslationText(QStringLiteral("%1 (%2)"))
-                    .arg(title)
-                    .arg(displayShortcuts));
-    setScreenshotToolPaletteAccessibleNameSource(widget, source.toUtf8().constData());
-    widget->setAccessibleName(title);
+        widget, source, snow_shot::presentation::formatShortcutListDisplayText(shortcuts));
 }
 
 void applyDrawingShortcutTooltip(QWidget* widget, const QString& source,
@@ -940,19 +904,15 @@ void applyDrawingShortcutTooltip(QWidget* widget, const QString& source,
     const QString toolId = itemId.isEmpty() ? drawingShortcutToolIdForTooltipSource(source)
                                             : drawingShortcutToolIdForItemId(itemId);
     if (toolId.isEmpty()) {
+        if (!itemId.isEmpty())
+            configureScreenshotToolPaletteTooltip(widget, source);
         return;
     }
 
     widget->setProperty("snowShotDrawingShortcutTooltipSource", source);
     const auto shortcuts = snow_shot::storage::DrawingShortcutSettings().shortcuts(toolId);
-    const QString displayShortcuts =
-        snow_shot::presentation::formatShortcutListDisplayText(shortcuts);
-
-    const QString title = ScreenshotToolPaletteTranslationText(source).translated();
-    widget->setToolTip(displayShortcuts.isEmpty()
-                           ? title
-                           : QStringLiteral("%1 (%2)").arg(title, displayShortcuts));
-    widget->setAccessibleName(title);
+    configureScreenshotToolPaletteTooltip(
+        widget, source, snow_shot::presentation::formatShortcutListDisplayText(shortcuts));
 }
 
 std::optional<snow_shot::storage::ScreenshotToolbarLayout>
@@ -2293,6 +2253,10 @@ void ScreenshotToolPalette::setActiveTool(Tool tool) {
         return;
     }
 
+    if (m_activeTool != tool) {
+        // A row can replace its controls without hiding the panel.
+        adqt::widgets::AdTooltip::resetHoverGroup(m_selectActionPanel);
+    }
     m_activeTool = tool;
     refreshRecognitionModelSelect();
     setActiveToolButton(toolEntryButton(tool));
@@ -2351,8 +2315,6 @@ void ScreenshotToolPalette::refreshTableQrTrigger() {
         }
     }
     const bool table = entryItemId == QStringLiteral("table-recognition");
-    configureScreenshotToolPaletteTooltip(m_tableButton,
-                                          table ? "Table recognition" : "Barcode recognition");
     applyScreenshotShortcutTooltip(
         m_tableButton,
         table ? QStringLiteral("Table recognition") : QStringLiteral("Barcode recognition"),
@@ -5117,23 +5079,16 @@ void ScreenshotToolPalette::setGlobalCanvasLaserPointer(bool enabled) {
 }
 
 void ScreenshotToolPalette::refreshShortcutTooltips() {
-    if (m_globalCanvasExitButton != nullptr) {
-        const QString title = tr("Exit");
-        const QString hint =
-            snow_shot::presentation::formatShortcutListDisplayText({QStringLiteral("Esc")});
+    if (m_globalCanvasExitButton) {
         configureScreenshotToolPaletteTooltip(
-            m_globalCanvasExitButton,
-            ScreenshotToolPaletteTranslationText(QStringLiteral("%1 (%2)")).arg(title).arg(hint));
-        setScreenshotToolPaletteAccessibleNameSource(m_globalCanvasExitButton, "Exit");
-        m_globalCanvasExitButton->setAccessibleName(title);
+            m_globalCanvasExitButton, QStringLiteral("Exit"),
+            snow_shot::presentation::formatShortcutListDisplayText({QStringLiteral("Esc")}));
     }
-    if (m_globalCanvasClickThroughButton != nullptr) {
-        const QString hint = snow_shot::presentation::formatShortcutListDisplayText(
-            snow_shot::storage::ShortcutSettings().globalCanvas());
-        const QString title = tr("Click-through");
-        m_globalCanvasClickThroughButton->setToolTip(
-            hint.isEmpty() ? title : QStringLiteral("%1 (%2)").arg(title, hint));
-        m_globalCanvasClickThroughButton->setAccessibleName(title);
+    if (m_globalCanvasClickThroughButton) {
+        configureScreenshotToolPaletteTooltip(
+            m_globalCanvasClickThroughButton, QStringLiteral("Click-through"),
+            snow_shot::shortcuts::formatShortcutListDisplayText(
+                snow_shot::storage::ShortcutSettings().globalCanvas()));
     }
     if (m_mainPanel != nullptr) {
         for (adqt::widgets::AdButton* button : findChildren<adqt::widgets::AdButton*>()) {
@@ -5703,7 +5658,6 @@ void ScreenshotToolPalette::refreshDrawingToolGroup(int groupIndex) {
         return;
     }
     const bool blocked = recordingDrawingBlocked();
-    configureScreenshotToolPaletteTooltip(group.trigger, descriptor->label);
     if (itemId == QStringLiteral("undo") || itemId == QStringLiteral("redo")) {
         applyScreenshotShortcutTooltip(group.trigger, QString::fromUtf8(descriptor->label), itemId);
     } else {
@@ -6088,7 +6042,12 @@ void ScreenshotToolPalette::applyActionToolShortcutTooltip(QWidget* widget, cons
                   "snowShotTranslationAccessibleNameArguments"}) {
                 widget->setProperty(property, source->property(property));
             }
-            widget->setToolTip(source->toolTip());
+            if (dynamic_cast<ScreenshotToolbarMainPanel*>(widget->parentWidget())) {
+                adqt::widgets::AdTooltip::setWidgetContent(
+                    widget, adqt::widgets::AdTooltip::widgetContent(source));
+            } else {
+                widget->setToolTip(source->toolTip());
+            }
             widget->setAccessibleName(source->accessibleName());
             widget->setAccessibleDescription(source->accessibleDescription());
         }
@@ -6098,20 +6057,18 @@ void ScreenshotToolPalette::applyActionToolShortcutTooltip(QWidget* widget, cons
     widget->setProperty("snowShotScreenshotShortcutTooltipActionId", QVariant{});
     widget->setProperty("snowShotPinToScreenShortcutTooltipSource", QVariant{});
     widget->setProperty("snowShotPinToScreenShortcutTooltipActionId", QVariant{});
-    configureScreenshotToolPaletteTooltip(widget, descriptor->label);
-    if (itemId == QStringLiteral("confirm")) {
-        if (m_options.showDrawingModeShortcutOnConfirm) {
-            applyPinToScreenShortcutTooltip(widget, QString::fromUtf8(descriptor->label),
-                                            QStringLiteral("drawing_mode"));
-        }
+    const auto actionId = actionToolShortcutId(itemId);
+    if (itemId == QStringLiteral("confirm") && m_options.showDrawingModeShortcutOnConfirm) {
+        applyPinToScreenShortcutTooltip(widget, QString::fromUtf8(descriptor->label),
+                                        QStringLiteral("drawing_mode"));
+    } else if (actionId.isEmpty()) {
+        configureScreenshotToolPaletteTooltip(widget, descriptor->label);
     } else if (itemId == QStringLiteral("image-editing") &&
                m_options.actionToolsLayoutKind ==
                    snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
-        applyPinToScreenShortcutTooltip(widget, QString::fromUtf8(descriptor->label),
-                                        actionToolShortcutId(itemId));
+        applyPinToScreenShortcutTooltip(widget, QString::fromUtf8(descriptor->label), actionId);
     } else {
-        applyScreenshotShortcutTooltip(widget, QString::fromUtf8(descriptor->label),
-                                       actionToolShortcutId(itemId));
+        applyScreenshotShortcutTooltip(widget, QString::fromUtf8(descriptor->label), actionId);
     }
 }
 
@@ -6678,6 +6635,8 @@ bool ScreenshotToolPalette::addMainToolButtons(const Options& options, QBoxLayou
                                             QStringLiteral("resize_window"));
         } else if (options.moveToolPresentation == MoveToolPresentation::Pan) {
             m_moveButton = addToolButton("Pan", custom_outlined_icons::ToolMove());
+            applyScreenshotShortcutTooltip(m_moveButton, QStringLiteral("Pan"),
+                                           QStringLiteral("move_tool"));
         } else {
             m_moveButton = addToolButton("Edit selection", custom_outlined_icons::ToolMove());
             applyScreenshotShortcutTooltip(m_moveButton, QStringLiteral("Edit selection"),
@@ -11180,6 +11139,7 @@ bool ScreenshotToolPalette::setStyleControlsActive(Tool tool) {
     if (m_activeStyleTool.has_value() && *m_activeStyleTool == tool) {
         return false;
     }
+    adqt::widgets::AdTooltip::resetHoverGroup(m_rectangleStylePanel);
     m_activeStyleTool = tool;
 
     m_activeStyleControlsWidget = styleControlsForTool(tool);

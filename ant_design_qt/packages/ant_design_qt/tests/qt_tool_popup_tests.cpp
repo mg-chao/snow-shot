@@ -139,6 +139,8 @@ class QtToolPopupTest final : public QObject {
   void popupTriggerTooltipsRequireOptIn();
   void popupOptionTooltipsRemainVisible();
   void unrelatedLeaveDoesNotDismissTooltip();
+  void shortcutTooltipAdaptsToWidth();
+  void tooltipGroupsHaveIndependentHoverCycles();
   void popupTriggerTooltipsAvoidPopoverAtScreenEdges();
   void popupTriggerTooltipsRequireSpaceBelow();
   void warmTooltipSurvivesGroupPopoverOpening();
@@ -524,6 +526,131 @@ void QtToolPopupTest::popupHoverShapeTracksPaintedSurface() {
   QCoreApplication::processEvents();
   verifyShape();
 #endif
+}
+
+void QtToolPopupTest::shortcutTooltipAdaptsToWidth() {
+  QWidget host;
+  host.resize(560, 360);
+  QPushButton target(&host);
+  target.setGeometry(200, 170, 100, 32);
+  host.show();
+  QCoreApplication::processEvents();
+  AdTooltip tooltip;
+  tooltip.setActivationMode(AdTooltip::ActivationMode::Manual);
+  tooltip.setTargetWidget(&target);
+  // The offscreen plugin can use a square fallback glyph for every character.
+  AdTooltip::ComponentTokens tokens;
+  tokens.popupMaximumWidth = 440;
+  tooltip.setComponentTokens(tokens);
+  tooltip.setText(QStringLiteral("Copy"));
+  tooltip.setShortcutText(QStringLiteral("Ctrl+C / Enter"));
+  tooltip.show();
+  QVERIFY(tooltip.isVisible());
+  auto* body = host.findChild<QWidget*>(QStringLiteral("adtooltip-popup"));
+  QVERIFY(body);
+  auto* badge = body->findChild<QLabel*>(QStringLiteral("adtooltip-shortcut"));
+  QVERIFY(badge && badge->isVisible());
+  QCOMPARE(badge->text(), tooltip.shortcutText());
+  QCOMPARE(body->accessibleName(), QStringLiteral("Copy (Ctrl+C / Enter)"));
+  QVERIFY(!tooltip.arrowVisible());
+  auto* title = body->findChild<QLabel*>();
+  QVERIFY(title && title != badge);
+  QVERIFY(badge->geometry().left() > title->geometry().right());
+  tokens.popupMaximumWidth = 250;
+  tooltip.setComponentTokens(tokens);
+  tooltip.setText(QStringLiteral("Copy the selected image to the clipboard"));
+  QCoreApplication::processEvents();
+  QVERIFY(badge->geometry().top() > title->geometry().bottom());
+  QCOMPARE(badge->text(), tooltip.shortcutText());
+  QVERIFY(body->rect().contains(badge->geometry()));
+  tooltip.setShortcutText(QStringLiteral("   "));
+  QVERIFY(!badge->isVisible());
+  QVERIFY(tooltip.arrowVisible());
+  QCOMPARE(body->accessibleName(), tooltip.text());
+}
+
+void QtToolPopupTest::tooltipGroupsHaveIndependentHoverCycles() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  host.resize(540, 300);
+  QWidget main(&host), secondary(&host);
+  main.setGeometry(20, 30, 300, 40);
+  secondary.setGeometry(20, 90, 300, 40);
+  QPushButton copy(&main), save(&main), width(&secondary);
+  copy.setGeometry(0, 0, 100, 32);
+  save.setGeometry(120, 0, 100, 32);
+  width.setGeometry(0, 0, 100, 32);
+  AdTooltip::setWidgetContent(&copy, {QStringLiteral("Copy"), QStringLiteral("Ctrl+C")});
+  QCOMPARE(copy.toolTip(), QStringLiteral("Copy (Ctrl+C)"));
+  save.setToolTip(QStringLiteral("Save"));
+  width.setToolTip(QStringLiteral("Width"));
+  QWidget popup(&main, Qt::Tool);
+  popup.setToolTip(QStringLiteral("Options"));
+  host.show();
+  popup.show();
+  QCoreApplication::processEvents();
+  AdTooltip::setHoverGroupDelay(&main, AdTooltip::HoverDelay::Normal);
+  AdTooltip::setHoverGroupDelay(&secondary, AdTooltip::HoverDelay::Normal);
+  const auto enter = [](QWidget& widget) {
+    const QPoint center = widget.rect().center();
+    QEnterEvent event(center, widget.mapTo(widget.window(), center), widget.mapToGlobal(center));
+    QApplication::sendEvent(&widget, &event);
+  };
+  const auto visible = []() -> AdTooltip* {
+    for (auto* tip : qApp->findChildren<AdTooltip*>()) {
+      if (tip->isVisible()) return tip;
+    }
+    return nullptr;
+  };
+  enter(copy);
+  QVERIFY(!visible());
+  QEvent leave(QEvent::Leave);
+  QApplication::sendEvent(&copy, &leave);
+  enter(save);
+  QVERIFY(!visible());
+  QTRY_VERIFY_WITH_TIMEOUT(visible() && visible()->targetWidget() == &save, 2000);
+  QFocusEvent focusOut(QEvent::FocusOut);
+  QApplication::sendEvent(&save, &focusOut);
+  QVERIFY(!visible());
+  enter(copy);
+  QVERIFY(visible() && visible()->targetWidget() == &copy);
+  QCOMPARE(visible()->shortcutText(), QStringLiteral("Ctrl+C"));
+  AdTooltip::setWidgetContent(&copy, {QStringLiteral("Copy"), QStringLiteral("Ctrl+Insert")});
+  QCOMPARE(visible()->shortcutText(), QStringLiteral("Ctrl+Insert"));
+  auto* tip = visible();
+  QString keysWhenTitleChanged;
+  const auto connection = connect(tip, &AdTooltip::textChanged, &host,
+                                  [&] { keysWhenTitleChanged = tip->shortcutText(); });
+  QSignalSpy arrowChanges(tip, &AdTooltip::arrowVisibleChanged);
+  AdTooltip::setWidgetContent(&copy, {QStringLiteral("Copy image"), QStringLiteral("Ctrl+I")});
+  QCOMPARE(keysWhenTitleChanged, QStringLiteral("Ctrl+I"));
+  QCOMPARE(arrowChanges.count(), 0);
+  disconnect(connection);
+  enter(width);
+  QVERIFY(!visible());
+  enter(save);
+  QVERIFY(visible() && visible()->targetWidget() == &save);
+  QVERIFY(visible()->shortcutText().isEmpty());
+  AdTooltip::resetHoverGroup(&secondary);
+  QApplication::sendEvent(&save, &focusOut);
+  enter(popup);
+  QVERIFY(!visible());
+  enter(copy);
+  QVERIFY(visible());
+  main.hide();
+  main.show();
+  enter(copy);
+  QVERIFY(!visible());
+  AdTooltip::setHoverGroupDelay(&secondary, AdTooltip::HoverDelay::Immediate);
+  enter(width);
+  QVERIFY(visible() && visible()->targetWidget() == &width);
+  AdTooltip::setHoverGroupDelay(&secondary, AdTooltip::HoverDelay::Normal);
+  AdTooltip::resetHoverGroup(&secondary);
+  enter(width);
+  QVERIFY(!visible());
+  width.setToolTip(QStringLiteral("Stroke width"));
+  AdTooltip::setHoverGroupDelay(&secondary, AdTooltip::HoverDelay::Immediate);
+  QVERIFY(visible() && visible()->text() == width.toolTip());
 }
 
 void QtToolPopupTest::unrelatedLeaveDoesNotDismissTooltip() {

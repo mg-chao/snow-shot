@@ -406,7 +406,8 @@ void cancelScreenshotToolPaletteNumericSliders(QWidget* scope);
 void configureScreenshotToolPaletteTooltip(QWidget* trigger, const char* source);
 
 void configureScreenshotToolPaletteTooltip(QWidget* trigger,
-                                           const ScreenshotToolPaletteTranslationText& text);
+                                           const ScreenshotToolPaletteTranslationText& text,
+                                           const QString& shortcut = {});
 
 void setScreenshotToolPaletteTooltipSource(QWidget* widget, const char* source);
 

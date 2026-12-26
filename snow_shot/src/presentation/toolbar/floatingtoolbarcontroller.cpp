@@ -7,6 +7,8 @@
 #include "snow_shot/presentation/components/pointerhoverevents.h"
 #include "snow_shot/presentation/screenshottoolbarmainpanel.h"
 #include "snow_shot/presentation/floatingtoolbardescriptors.h"
+#include "snow_shot/presentation/globalactiontraits.h"
+#include "snow_shot/shortcuts/shortcutdisplayservice.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/platform/focusedfullscreenwindow.h"
 #include "snow_shot/storage/applicationstorage.h"
@@ -15,6 +17,7 @@
 #include "widgets/button.h"
 #include "widgets/context_menu.h"
 #include "widgets/popover.h"
+#include "widgets/tooltip.h"
 #include "../tools/screenshottoolpalettebuttons.h"
 #include "widgets/control_scale.h"
 #include "antd_icons.h"
@@ -341,6 +344,9 @@ class FloatingToolbarController::Impl {
         });
         QObject::connect(&styles::ThemeManager::instance(), &styles::ThemeManager::themeChanged, &q,
                          [this] { queueRefresh(false); });
+        QObject::connect(&shortcuts::ShortcutDisplayService::instance(),
+                         &shortcuts::ShortcutDisplayService::displayChanged, &q,
+                         [this] { refreshTooltips(); });
         auto& app = storage::ApplicationStorage::instance();
         QObject::connect(&app, &storage::ApplicationStorage::storageStatusChanged, &q,
                          [this] { bindConfiguration(); });
@@ -375,6 +381,8 @@ class FloatingToolbarController::Impl {
                              if (key == QStringLiteral("floating_toolbar/placement")) {
                                  if (!saving)
                                      restorePlacement();
+                             } else if (key.startsWith(QStringLiteral("global_shortcuts/"))) {
+                                 refreshTooltips();
                              } else if (key == QStringLiteral("floating_toolbar/layout") ||
                                         key == QStringLiteral("screenshot/delay_seconds") ||
                                         key == QStringLiteral("screenshot_ui/toolbar_size") ||
@@ -516,6 +524,7 @@ class FloatingToolbarController::Impl {
             panel->setGraphicsEffect(new ToolbarShadow(*shadow, panel));
         root->addWidget(panel);
         toolbarIcon = snowflake(panel);
+        updateTooltip(toolbarIcon, QStringLiteral("screenshot"));
         QObject::connect(toolbarIcon, &QAbstractButton::clicked, &q,
                          [this] { invoke(QStringLiteral("screenshot")); });
         scaleScope = new adqt::widgets::AdControlScaleScope(panel, panel);
@@ -588,10 +597,27 @@ class FloatingToolbarController::Impl {
         adqt::widgets::AdButton* main = nullptr;
         adqt::widgets::AdPopover* popover = nullptr;
     };
+    void updateTooltip(QWidget* button, const QString& id) const {
+        const auto action = auxiliaryGlobalToolAction(id, AuxiliaryToolSurface::FloatingToolbar);
+        const QString title = label(id);
+        QString keys;
+        if (action && configuration) {
+            const auto value = configuration->value(globalShortcutConfigurationKey(*action));
+            keys = shortcuts::formatShortcutListDisplayText(
+                shortcuts::shortcutBindingsFromJson(value, false));
+        }
+        adqt::widgets::AdTooltip::setWidgetContent(button, {title, keys});
+        button->setAccessibleName(title);
+    }
+    void refreshTooltips() {
+        if (toolbarIcon)
+            updateTooltip(toolbarIcon, QStringLiteral("screenshot"));
+        for (const auto& group : groups)
+            updateTooltip(group.main, group.current);
+    }
     void updateGroup(Group& group) {
         setScreenshotToolPaletteToolButtonIcon(group.main, toolIcon(group.current));
-        group.main->setToolTip(label(group.current));
-        group.main->setAccessibleName(label(group.current));
+        updateTooltip(group.main, group.current);
         group.main->setProperty("floatingToolbarAction", group.current);
     }
     void addMenuTools(adqt::widgets::AdContextMenu* menu, int index) {
@@ -771,11 +797,8 @@ class FloatingToolbarController::Impl {
         icon->setAccessibleName(text(QT_TRANSLATE_NOOP("FloatingToolbar", "Screenshot")));
 #endif
         icon->setToolTip(icon->accessibleName());
-        if (toolbarIcon) {
-            toolbarIcon->setAccessibleName(
-                text(QT_TRANSLATE_NOOP("FloatingToolbar", "Screenshot")));
-            toolbarIcon->setToolTip(toolbarIcon->accessibleName());
-        }
+        if (toolbarIcon)
+            updateTooltip(toolbarIcon, QStringLiteral("screenshot"));
         if (settings.hideInFullscreen()) {
             if (!fullscreen.isActive()) {
                 fullscreenHidden = screen && detector(screen);
