@@ -12,6 +12,22 @@ from PIL import Image
 def paint(scene, width, height, index):
     """Reconstruct the uncompressed source without using the Rust renderer."""
     y, x = np.ogrid[:height, :width]
+    if scene in ("corners", "sparse64") and index == 0:
+        return np.full((height, width, 3), [40, 70, 100], dtype=np.uint8)
+    if scene == "sparse64":
+        colors = (x // 8 + y // 8 * 11) % 135
+        if index >= 2:
+            colors[0, :64] = 64 + (x[0, :64] + index) % 64
+        channels = [colors % 6 * 40, colors // 6 % 5 * 48, colors // 30 * 60]
+        return np.stack(channels, axis=-1).astype(np.uint8)
+    if scene == "corners":
+        rgb = np.empty((height, width, 3), dtype=np.uint8)
+        rgb[:, :, 0] = (x // 8 % 8) * 32
+        rgb[:, :, 1] = (y // 8 % 8) * 32
+        rgb[:, :, 2] = 128
+        rgb[:14, :14] = 255 * (index % 2)
+        rgb[-14:, -14:] = 255 * (1 - index % 2)
+        return rgb
     if scene == "gradient":
         channels = [x + y + index * 3, 2 * x + y // 2 + index * 5, x // 2 + 3 * y + index * 2]
         return np.stack(channels, axis=-1).astype(np.uint8)
@@ -93,7 +109,7 @@ def check(path, args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scene", choices=["ui", "cursor", "gradient", "idle"])
+    parser.add_argument("scene", choices=["ui", "cursor", "corners", "sparse64", "gradient", "idle"])
     for field in ("width", "height", "frames", "fps"):
         parser.add_argument(field, type=int)
     parser.add_argument("files", type=Path, nargs="+")

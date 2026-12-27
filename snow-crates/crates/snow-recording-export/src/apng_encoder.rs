@@ -1,8 +1,7 @@
 //! One exact delta per frame. FFmpeg's APNG muxer fills in the delays, frame
 //! count and loop controls. Keep the composed canvas, without disposal trials.
-use crate::animation::{changed_span, png_chunk};
+use crate::animation::{RgbaFrame, png_chunk};
 use crate::error::{RecordingExportError, Result};
-use crate::ffmpeg_util::validate_cpu_video_frame;
 use ffmpeg_next as ffmpeg;
 use std::ops::Range;
 use zlib_rs::{DeflateConfig, ReturnCode, compress_bound, compress_slice};
@@ -45,6 +44,27 @@ pub(crate) fn muxer_parameters(width: u32, height: u32) -> Result<ffmpeg::codec:
     Ok(parameters)
 }
 
+/// Only the outer edges of a changed row can expand the APNG rectangle.
+/// Skip equal blocks first, then trim the two partial blocks pixel by pixel.
+fn changed_columns(row: &[[u8; 4]], prior: &[[u8; 4]]) -> Range<usize> {
+    const BLOCK: usize = 32;
+    let mut start = 0;
+    let mut end = row.len();
+    while end - start >= BLOCK && row[start..start + BLOCK] == prior[start..start + BLOCK] {
+        start += BLOCK;
+    }
+    while end - start >= BLOCK && row[end - BLOCK..end] == prior[end - BLOCK..end] {
+        end -= BLOCK;
+    }
+    while start < end && row[start] == prior[start] {
+        start += 1;
+    }
+    while start < end && row[end - 1] == prior[end - 1] {
+        end -= 1;
+    }
+    start..end
+}
+
 struct Update {
     columns: Range<usize>,
     rows: Range<usize>,
@@ -70,40 +90,14 @@ impl ApngEncoder {
         }
     }
 
-    pub(crate) fn encode(&mut self, rgba: &ffmpeg::frame::Video) -> Result<ffmpeg::Packet> {
-        debug_assert_eq!(rgba.format(), ffmpeg::format::Pixel::RGBA);
-        let input = validate_cpu_video_frame(rgba)?;
-        let (width, height) = input.dimensions();
-        self.encode_rows(width, height, |y| input.row(0, y))
-    }
-
-    pub(crate) fn encode_packed(
-        &mut self,
-        pixels: &[u8],
-        width: usize,
-        height: usize,
-    ) -> Result<ffmpeg::Packet> {
-        let stride = width * 4;
-        self.encode_rows(width, height, |y| &pixels[y * stride..][..stride])
-    }
-
-    fn encode_rows<'a>(
-        &mut self,
-        width: usize,
-        height: usize,
-        source: impl Fn(usize) -> &'a [u8],
-    ) -> Result<ffmpeg::Packet> {
-        let update = self.find_update(width, height, &source);
-        self.filter(width, &update, source);
+    pub(crate) fn encode(&mut self, source: &RgbaFrame<'_>) -> Result<ffmpeg::Packet> {
+        let update = self.find_update(source);
+        self.filter(&update, source);
         self.packet(update)
     }
 
-    fn find_update<'a>(
-        &mut self,
-        width: usize,
-        height: usize,
-        source: impl Fn(usize) -> &'a [u8],
-    ) -> Update {
+    fn find_update(&mut self, source: &RgbaFrame<'_>) -> Update {
+        let (width, height) = source.dimensions();
         if self.previous.is_empty() {
             self.previous.resize(width * height * 4, 0);
             return Update {
@@ -116,24 +110,33 @@ impl ApngEncoder {
         let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
         let mut changes = 0;
         for (y, prior) in self.previous.chunks_exact(width * 4).enumerate() {
-            let row = source(y);
+            let row = source.row(y);
             if row == prior {
                 continue;
             }
+            let (row, _) = row.as_chunks::<4>();
+            let (prior, _) = prior.as_chunks::<4>();
+            let columns = changed_columns(row, prior);
+            left = left.min(columns.start);
+            right = right.max(columns.end);
             top = top.min(y);
             bottom = y + 1;
-            for x in changed_span::<4>(row, prior) {
-                let i = x * 4;
-                if row[i..i + 4] != prior[i..i + 4] {
-                    changes += 1;
-                    left = left.min(x);
-                    right = right.max(x + 1);
-                    // Partial alpha and erasures must replace the old pixel.
-                    over &= row[i + 3] == 255;
+            // Partial alpha and erasures require replacement. So does a
+            // change covering half the canvas, whatever the final bounds.
+            // Once decided, only the edges matter for the remaining rows.
+            if over {
+                let mut opaque = true;
+                let mut count = 0;
+                for (pixel, old) in row[columns.clone()].iter().zip(&prior[columns]) {
+                    let different = pixel != old;
+                    count += usize::from(different);
+                    opaque &= !different || pixel[3] == 255;
                 }
+                changes += count;
+                over = opaque && changes * 2 < width * height;
             }
         }
-        if changes == 0 {
+        if top == height {
             // A transparent hold preserves the canvas and the requested PTS.
             return Update {
                 columns: 0..1,
@@ -150,26 +153,22 @@ impl ApngEncoder {
         }
     }
 
-    fn filter<'a>(&mut self, width: usize, update: &Update, source: impl Fn(usize) -> &'a [u8]) {
+    fn filter(&mut self, update: &Update, source: &RgbaFrame<'_>) {
+        let (width, _) = source.dimensions();
         let columns = &update.columns;
         let stride = columns.len() * 4;
         let lines = update.rows.len();
         self.filtered.resize((stride + 1) * lines, 0);
         for (line, y) in update.rows.clone().enumerate() {
-            let row = &source(y)[columns.start * 4..columns.end * 4];
+            let row = &source.row(y)[columns.start * 4..columns.end * 4];
             let prior = &mut self.previous[(y * width + columns.start) * 4..][..stride];
             let dst = &mut self.filtered[line * (stride + 1)..][..stride + 1];
             if update.over {
-                for ((out, pixel), old) in dst[1..]
-                    .chunks_exact_mut(4)
-                    .zip(row.chunks_exact(4))
-                    .zip(prior.chunks_exact(4))
-                {
-                    if pixel == old {
-                        out.fill(0);
-                    } else {
-                        out.copy_from_slice(pixel);
-                    }
+                let (output, _) = dst[1..].as_chunks_mut::<4>();
+                let (pixels, _) = row.as_chunks::<4>();
+                let (previous, _) = prior.as_chunks::<4>();
+                for ((out, pixel), old) in output.iter_mut().zip(pixels).zip(previous) {
+                    *out = if pixel == old { [0; 4] } else { *pixel };
                 }
             } else {
                 dst[1..].copy_from_slice(row);
@@ -243,5 +242,68 @@ impl ApngEncoder {
         png_chunk(&mut bytes, b"fcTL", &control)?;
         png_chunk(&mut bytes, kind, payload)?;
         Ok(packet)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apng_blending_uses_the_exact_changed_area_and_only_changed_alpha() {
+        let (width, height) = (137, 6);
+        // Test both sides of the half-area threshold for a full canvas and
+        // a cropped rectangle with edges inside the first and last blocks.
+        for (columns, rows) in [(0..width, 0..height), (31..106, 1..5)] {
+            let area = columns.len() * rows.len();
+            for count in [2, area / 2 - 1, area / 2, area] {
+                let mut encoder = ApngEncoder::new(3);
+                encoder.previous = [20, 40, 60, 128].repeat(width * height);
+                let mut pixels = encoder.previous.clone();
+                // Keep both corners in the update even at the lowest density.
+                for offset in (0..count - 1).chain([area - 1]) {
+                    let x = columns.start + offset % columns.len();
+                    let y = rows.start + offset / columns.len();
+                    pixels[(y * width + x) * 4 + 3] = 255;
+                }
+                let frame = RgbaFrame::Packed {
+                    pixels: &pixels,
+                    width,
+                    height,
+                };
+                let update = encoder.find_update(&frame);
+                assert_eq!(update.columns, columns);
+                assert_eq!(update.rows, rows);
+                assert_eq!(update.over, count * 2 < area);
+                encoder.filter(&update, &frame);
+                assert_eq!(encoder.previous, pixels);
+            }
+        }
+    }
+
+    #[test]
+    fn apng_tracks_alpha_changes_across_block_edges_and_empty_rows() {
+        let (width, height) = (137, 5);
+        let mut pixels = [50, 80, 120, 255].repeat(width * height);
+        let mut encoder = ApngEncoder::new(3);
+        encoder.previous = pixels.clone();
+        for (x, y, alpha) in [(32, 1, 0), (136, 3, 128)] {
+            pixels[(y * width + x) * 4 + 3] = alpha;
+        }
+        let frame = RgbaFrame::Packed {
+            pixels: &pixels,
+            width,
+            height,
+        };
+        let update = encoder.find_update(&frame);
+        assert_eq!(update.columns, 32..137);
+        assert_eq!(update.rows, 1..4);
+        assert!(!update.over);
+        encoder.filter(&update, &frame);
+        assert_eq!(encoder.previous, pixels);
+        let hold = encoder.find_update(&frame);
+        assert_eq!(hold.columns, 0..1);
+        assert_eq!(hold.rows, 0..1);
+        assert!(hold.over);
     }
 }

@@ -789,6 +789,7 @@ impl ClipExportPlan {
         let (_, hardware) = encoder.opened_video_encoder();
         let workers = crate::frame_converter::offline_conversion_threads(
             config,
+            self.source.config.format,
             self.source.canvas(),
             cores,
             hardware,
@@ -799,7 +800,9 @@ impl ClipExportPlan {
         VideoReader::open_with_decoder(
             self.source.as_ref().clone(),
             workers.source_scaler,
-            |source, codec| offline_decoder_settings(codec, source.canvas(), workers.source_scaler),
+            |source, codec| {
+                offline_decoder_settings(codec, source.canvas(), workers.software_decode)
+            },
         )
     }
 
@@ -885,7 +888,7 @@ fn encode_sdr_yuv_frame(
 fn offline_decoder_settings(
     codec: ffmpeg::codec::Id,
     (width, height): (u32, u32),
-    source_workers: u8,
+    software_workers: Option<u8>,
 ) -> (bool, u8) {
     let pixels = u64::from(width) * u64::from(height);
     // CPU export must read back hardware-decoded pictures. Use the actual
@@ -896,8 +899,8 @@ fn offline_decoder_settings(
         _ => false,
     };
     if software {
-        if cfg!(windows) && source_workers > 1 {
-            return (false, source_workers);
+        if let Some(workers) = software_workers {
+            return (false, workers);
         }
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return (false, 2);
@@ -1047,7 +1050,7 @@ mod tests {
                 (Id::HEVC, (1920, 1080)),
             ] {
                 assert_eq!(
-                    offline_decoder_settings(codec, size, workers),
+                    offline_decoder_settings(codec, size, Some(workers)),
                     (false, workers)
                 );
             }
@@ -1056,7 +1059,10 @@ mod tests {
                 (Id::HEVC, (3840, 2160)),
                 (Id::VP9, (1920, 1080)),
             ] {
-                assert_eq!(offline_decoder_settings(codec, size, workers), (true, 2));
+                assert_eq!(
+                    offline_decoder_settings(codec, size, Some(workers)),
+                    (true, 2)
+                );
             }
         }
     }
@@ -1071,7 +1077,7 @@ mod tests {
             (Id::VP9, (1920, 1080), (true, 2)),
         ] {
             assert_eq!(
-                offline_decoder_settings(codec, size, 1),
+                offline_decoder_settings(codec, size, None),
                 if apple_silicon { expected } else { (true, 2) }
             );
         }

@@ -1,5 +1,5 @@
-//! Output conversion shared by all recording export paths. GIF input remains
-//! RGB until encoding, where differences are determined before quantization.
+//! Scaling and pixel format conversion for recording exports.
+//! GIF and APNG encoders consume the resulting RGBA frames directly.
 use std::ops::{Deref, DerefMut};
 
 use ffmpeg_next as ffmpeg;

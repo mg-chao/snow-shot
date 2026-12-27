@@ -4,6 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::animation::RgbaFrame;
 use crate::clip::CaptureFile;
 use crate::presets::{AppliedPreset, PresetRequest, SourceVideoEncoding};
 use ffmpeg_next as ffmpeg;
@@ -636,9 +637,14 @@ pub struct StreamingEncoderReport {
 struct PendingFrame {
     pts: i64,
     last_observed_pts: i64,
-    rgba: RasterBuffer,
-    gpu: Option<ffmpeg::frame::Video>,
-    reuse_cpu_pixels: bool,
+    pixels: PendingPixels,
+}
+
+/// Only packed input can reuse the converter's output. Prepared frames own
+/// their storage through an AVFrame, including native hardware surfaces.
+enum PendingPixels {
+    Packed { rgba: RasterBuffer, converted: bool },
+    Prepared(ffmpeg::frame::Video),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -682,6 +688,14 @@ enum StreamingVideoEncoder {
 }
 
 impl StreamingVideoEncoder {
+    fn encode_image(&mut self, frame: &RgbaFrame<'_>) -> Result<ffmpeg::Packet> {
+        match self {
+            Self::Gif(encoder) => encoder.encode(frame),
+            Self::Apng(encoder) => encoder.encode(frame),
+            Self::Ffmpeg(_) => unreachable!("direct RGBA requires an image encoder"),
+        }
+    }
+
     fn ffmpeg(&self) -> Option<&ffmpeg::encoder::video::Encoder> {
         match self {
             Self::Ffmpeg(encoder) => Some(encoder),
@@ -722,6 +736,9 @@ fn retain_video_frame(frame: &ffmpeg::frame::Video) -> Result<ffmpeg::frame::Vid
     Ok(retained)
 }
 
+/// Video timestamps must be nondecreasing across all input types, including
+/// observations of unchanged frames. Submitting a new image at the latest
+/// timestamp corrects that image while preserving any preceding hold.
 pub struct StreamingEncoder {
     pub(crate) applied_preset: Option<AppliedPreset>,
     offline_mp4: bool,
@@ -886,12 +903,7 @@ impl StreamingEncoder {
                 ));
             }
             let name = config.format.file_extension();
-            let format = if config.format == ExportFormat::Gif {
-                ffmpeg::format::Pixel::RGB24
-            } else {
-                ffmpeg::format::Pixel::RGBA
-            };
-            (None, name.into(), name.into(), format)
+            (None, name.into(), name.into(), ffmpeg::format::Pixel::RGBA)
         } else {
             #[cfg(windows)]
             let native = hardware_frames.as_ref().map(|frames| frames.codec_name());
@@ -1145,7 +1157,7 @@ impl StreamingEncoder {
                 stream.set_parameters(crate::gif_encoder::muxer_parameters(
                     config.width,
                     config.height,
-                ));
+                )?);
             }
             stream.index()
         };
@@ -1252,7 +1264,7 @@ impl StreamingEncoder {
         }
         let conversion = if gpu_enabled {
             Conversion::Surface
-        } else if config.format == ExportFormat::Apng {
+        } else if direct_image {
             Conversion::DirectRgba
         } else {
             Conversion::Cpu {
@@ -1296,13 +1308,9 @@ impl StreamingEncoder {
             audio_output: None,
             output: Some(output),
             encoder: match config.format {
-                ExportFormat::Gif => {
-                    StreamingVideoEncoder::Gif(crate::gif_encoder::GifEncoder::new(
-                        config.width,
-                        config.height,
-                        config.video.quality,
-                    )?)
-                }
+                ExportFormat::Gif => StreamingVideoEncoder::Gif(
+                    crate::gif_encoder::GifEncoder::new(config.video.quality),
+                ),
                 ExportFormat::Apng => {
                     StreamingVideoEncoder::Apng(crate::apng_encoder::ApngEncoder::new(
                         crate::animation::compression_level(
@@ -1425,6 +1433,22 @@ impl StreamingEncoder {
             .push(duration);
     }
 
+    /// A held picture can start earlier than its latest observation.
+    fn checked_video_pts(&self, pts: u64) -> Result<i64> {
+        let pts = i64::try_from(pts)
+            .map_err(|_| RecordingExportError::InvalidConfig("video PTS overflow".into()))?;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pts < pending.last_observed_pts)
+        {
+            return Err(RecordingExportError::InvalidConfig(
+                "video PTS moved backward".into(),
+            ));
+        }
+        Ok(pts)
+    }
+
     pub fn push_rgba_frame(&mut self, timestamp_ms: u64, rgba: &[u8]) -> Result<()> {
         let pts = ((u128::from(timestamp_ms) * u128::from(self.fps) + 500) / 1_000)
             .min(i64::MAX as u128) as i64;
@@ -1538,8 +1562,7 @@ impl StreamingEncoder {
                 "GPU encoder requires a GPU surface".into(),
             ));
         }
-        let pts = i64::try_from(pts)
-            .map_err(|_| RecordingExportError::InvalidConfig("video PTS overflow".into()))?;
+        let pts = self.checked_video_pts(pts)?;
         let expected = self.width as usize * self.height as usize * 4;
         if rgba.len() != expected {
             return Err(RecordingExportError::InvalidConfig(format!(
@@ -1556,41 +1579,53 @@ impl StreamingEncoder {
                 .push((pts, std::time::Instant::now()));
         }
         let max_hold_ticks = self.max_hold_ticks();
-        let mut reuse_cpu_pixels = false;
+        let mut converted = false;
         if let Some(pending) = self.pending.as_mut() {
-            // A coalesced image already covers later observations. Replacing
-            // its earlier start would retroactively alter that visible interval.
-            if pts < pending.last_observed_pts && pending.last_observed_pts > pending.pts {
-                return Err(RecordingExportError::InvalidConfig(
-                    "video PTS moved backward".into(),
-                ));
-            }
-            if pts <= pending.pts {
-                pending.reuse_cpu_pixels = false;
-                self.report.coalesced_frames = self.report.coalesced_frames.saturating_add(1);
-                return Ok(std::mem::replace(&mut pending.rgba, rgba));
-            }
             // Compare complete visible pixels, including every overlay. A held
             // frame can span many slots; its start PTS must remain unchanged.
-            if self.frame_reuse != VideoFrameReuse::Encode
-                && pending.gpu.is_none()
-                && (self.frame_reuse == VideoFrameReuse::Coalesce || pts == pending.pts + 1)
-            {
+            let cpu_conversion = matches!(self.conversion, Conversion::Cpu { .. });
+            let compare = match self.frame_reuse {
+                VideoFrameReuse::Encode => false,
+                VideoFrameReuse::ReuseConversion => cpu_conversion && pts - pending.pts == 1,
+                VideoFrameReuse::Coalesce => pts > pending.pts,
+            };
+            if compare && let PendingPixels::Packed { rgba: previous, .. } = &pending.pixels {
                 #[cfg(feature = "bench-timing")]
                 {
                     self.report.timings.cpu_reuse_checks += 1;
                 }
-                reuse_cpu_pixels = pending.rgba == rgba;
-                if reuse_cpu_pixels
-                    && self.frame_reuse == VideoFrameReuse::Coalesce
-                    && ((pts - pending.pts) as u128) < max_hold_ticks
-                {
-                    pending.last_observed_pts = pts;
-                    self.report.coalesced_frames = self.report.coalesced_frames.saturating_add(1);
-                    return Ok(rgba);
+                if *previous == rgba {
+                    if self.frame_reuse == VideoFrameReuse::Coalesce
+                        && ((pts - pending.pts) as u128) < max_hold_ticks
+                    {
+                        pending.last_observed_pts = pts;
+                        self.report.coalesced_frames =
+                            self.report.coalesced_frames.saturating_add(1);
+                        return Ok(rgba);
+                    }
+                    converted = cpu_conversion;
                 }
             }
-            let duration = pts.saturating_sub(pending.pts).max(1);
+        }
+        self.admit_video_frame(pts, PendingPixels::Packed { rgba, converted })?;
+        Ok(std::mem::take(&mut self.spare_rgba))
+    }
+
+    /// Only a correction at the pending picture's start can replace it in full.
+    /// A correction later in a hold must first encode the preceding interval.
+    fn admit_video_frame(&mut self, pts: i64, pixels: PendingPixels) -> Result<()> {
+        if let Some(pending) = &mut self.pending {
+            debug_assert!(pts >= pending.last_observed_pts);
+            if pts == pending.pts {
+                if let PendingPixels::Packed { rgba, .. } =
+                    std::mem::replace(&mut pending.pixels, pixels)
+                {
+                    self.spare_rgba = rgba;
+                }
+                self.report.coalesced_frames = self.report.coalesced_frames.saturating_add(1);
+                return Ok(());
+            }
+            let duration = pts - pending.pts;
             if let Err(error) = self.encode_pending(duration) {
                 self.admitted_frames += 1; // The new image could not be queued either.
                 return Err(error);
@@ -1603,11 +1638,9 @@ impl StreamingEncoder {
         self.pending = Some(PendingFrame {
             pts,
             last_observed_pts: pts,
-            rgba,
-            gpu: None,
-            reuse_cpu_pixels,
+            pixels,
         });
-        Ok(std::mem::take(&mut self.spare_rgba))
+        Ok(())
     }
 
     pub fn set_frame_reuse(&mut self, policy: VideoFrameReuse) {
@@ -1635,8 +1668,11 @@ impl StreamingEncoder {
     /// Retain the existing delay limits and, when requested, every output PTS,
     /// without copying or comparing the canvas again.
     pub(crate) fn repeat_video_frame_at_pts(&mut self, pts: u64, keep_pts: bool) -> Result<()> {
-        let pts = i64::try_from(pts)
-            .map_err(|_| RecordingExportError::InvalidConfig("video PTS overflow".into()))?;
+        let pts = self.checked_video_pts(pts)?;
+        self.repeat_pending_frame(pts, keep_pts)
+    }
+
+    fn repeat_pending_frame(&mut self, pts: i64, keep_pts: bool) -> Result<()> {
         let max_hold_ticks = self.max_hold_ticks();
         let pending = self.pending.as_mut().ok_or_else(|| {
             RecordingExportError::InvalidConfig("no pending video frame to repeat".into())
@@ -1659,7 +1695,6 @@ impl StreamingEncoder {
             self.report.coalesced_frames = self.report.coalesced_frames.saturating_add(1);
             return Ok(());
         }
-        let gpu = pending.gpu.as_ref().map(retain_video_frame).transpose()?;
         // Flush only complete bounded holds. A late observation can span many
         // limits; its remaining tail still belongs to the pending image.
         let duration = if keep_pts {
@@ -1669,19 +1704,14 @@ impl StreamingEncoder {
             (pts - pending.pts) / limit * limit
         };
         let next_pts = pending.pts + duration;
-        self.encode_pending(duration)?;
+        // Keep the same raster or AVFrame across the hold, without taking
+        // an extra buffer reference or cycling it through the spare pool.
+        let mut pending = self.pending.take().expect("validated pending frame");
+        self.write_pending(&mut pending, duration)?;
         self.admitted_frames += 1;
-        self.pending = Some(PendingFrame {
-            pts: next_pts,
-            last_observed_pts: pts,
-            rgba: if gpu.is_none() {
-                std::mem::take(&mut self.spare_rgba)
-            } else {
-                RasterBuffer::default()
-            },
-            gpu,
-            reuse_cpu_pixels: true,
-        });
+        pending.pts = next_pts;
+        pending.last_observed_pts = pts;
+        self.pending = Some(pending);
         Ok(())
     }
 
@@ -1798,42 +1828,17 @@ impl StreamingEncoder {
                 "native frame does not match encoder layout".into(),
             ));
         }
-        self.admit_prepared_frame(pts, crate::videotoolbox::frame(image)?)
-    }
-
-    fn admit_prepared_frame(&mut self, pts: u64, native: ffmpeg::frame::Video) -> Result<()> {
-        let pts = i64::try_from(pts)
-            .map_err(|_| RecordingExportError::InvalidConfig("video PTS overflow".into()))?;
-        if let Some(pending) = &mut self.pending {
-            if pts < pending.last_observed_pts {
-                return Err(RecordingExportError::InvalidConfig(
-                    "video PTS moved backward".into(),
-                ));
-            }
-            if pts == pending.pts {
-                pending.gpu = Some(native);
-                self.report.coalesced_frames += 1;
-                return Ok(());
-            }
-            let duration = pts - pending.pts;
-            self.encode_pending(duration)?;
-        }
-        self.admitted_frames += 1;
-        self.pending = Some(PendingFrame {
-            pts,
-            last_observed_pts: pts,
-            rgba: RasterBuffer::new(),
-            gpu: Some(native),
-            reuse_cpu_pixels: false,
-        });
-        Ok(())
+        let pts = self.checked_video_pts(pts)?;
+        let frame = crate::videotoolbox::frame(image)?;
+        self.admit_video_frame(pts, PendingPixels::Prepared(frame))
     }
 
     /// The exact CPU transport pixel format accepted by this encoding backend.
     pub fn input_pixel_format(&self) -> ffmpeg::format::Pixel {
         match &self.encoder {
-            StreamingVideoEncoder::Gif(_) => ffmpeg::format::Pixel::RGB24,
-            StreamingVideoEncoder::Apng(_) => ffmpeg::format::Pixel::RGBA,
+            StreamingVideoEncoder::Gif(_) | StreamingVideoEncoder::Apng(_) => {
+                ffmpeg::format::Pixel::RGBA
+            }
             StreamingVideoEncoder::Ffmpeg(encoder) => encoder.format(),
         }
     }
@@ -1864,6 +1869,13 @@ impl StreamingEncoder {
                 converter,
                 frame: output,
             } => {
+                // This conversion overwrites the scratch frame. A pending
+                // repeat must regenerate its pixels if it is sent next.
+                if let Some(pending) = &mut self.pending
+                    && let PendingPixels::Packed { converted, .. } = &mut pending.pixels
+                {
+                    *converted = false;
+                }
                 ensure_video_frame_writable(output)?;
                 converter.run(frame, output)?;
                 retain_video_frame(output)?
@@ -1887,13 +1899,14 @@ impl StreamingEncoder {
         pts: u64,
         frame: ffmpeg::frame::Video,
     ) -> Result<()> {
+        let pts = self.checked_video_pts(pts)?;
         if self.coalesce_prepared_frame(pts, &frame)? {
             return Ok(());
         }
         self.submit_prepared_frame(pts, frame)
     }
 
-    fn coalesce_prepared_frame(&mut self, pts: u64, frame: &ffmpeg::frame::Video) -> Result<bool> {
+    fn coalesce_prepared_frame(&mut self, pts: i64, frame: &ffmpeg::frame::Video) -> Result<bool> {
         if self.finished
             || self.output.is_none()
             || frame.width() != self.width
@@ -1910,19 +1923,17 @@ impl StreamingEncoder {
         if self.offline_mp4
             && self.frame_reuse == VideoFrameReuse::Coalesce
             && let Some(pending) = &self.pending
-            && pts > pending.last_observed_pts as u64
-            && pending
-                .gpu
-                .as_ref()
-                .is_some_and(|previous| pixels.matches(previous))
+            && pts > pending.last_observed_pts
+            && let PendingPixels::Prepared(previous) = &pending.pixels
+            && pixels.matches(previous)
         {
-            self.repeat_video_frame_at_pts(pts, false)?;
+            self.repeat_pending_frame(pts, false)?;
             return Ok(true);
         }
         Ok(false)
     }
 
-    fn submit_prepared_frame(&mut self, pts: u64, mut frame: ffmpeg::frame::Video) -> Result<()> {
+    fn submit_prepared_frame(&mut self, pts: i64, mut frame: ffmpeg::frame::Video) -> Result<()> {
         if self.offline_mp4 {
             // A trim may start mid-GOP. AMF and the software encoders treat
             // decoded picture types as commands, even on a different timeline.
@@ -1930,8 +1941,9 @@ impl StreamingEncoder {
             unsafe { (*frame.as_mut_ptr()).flags &= !ffmpeg::ffi::AV_FRAME_FLAG_KEY };
         }
         self.encoder.tag_frame(&mut frame);
-        self.admit_prepared_frame(pts, frame)
+        self.admit_video_frame(pts, PendingPixels::Prepared(frame))
     }
+
     /// Retain immutable prepared pixels while the caller reuses its frame shell.
     /// Callers must make retained storage writable before composing into it again.
     pub fn push_prepared_video_frame_ref_at_pts(
@@ -1939,6 +1951,7 @@ impl StreamingEncoder {
         pts: u64,
         frame: &ffmpeg::frame::Video,
     ) -> Result<()> {
+        let pts = self.checked_video_pts(pts)?;
         if self.coalesce_prepared_frame(pts, frame)? {
             return Ok(());
         }
@@ -1951,40 +1964,16 @@ impl StreamingEncoder {
         pts: u64,
         frame: crate::gpu::GpuEncoderFrame,
     ) -> Result<()> {
-        let pts = i64::try_from(pts)
-            .map_err(|_| RecordingExportError::InvalidConfig("video PTS overflow".into()))?;
+        let pts = self.checked_video_pts(pts)?;
         let native = self
             .hardware_frames
             .as_ref()
             .ok_or_else(|| RecordingExportError::InvalidConfig("encoder has no GPU input".into()))?
             .encode_frame(frame)?;
-        if let Some(pending) = &mut self.pending {
-            if pts <= pending.pts {
-                pending.gpu = Some(native);
-                self.report.coalesced_frames += 1;
-                return Ok(());
-            }
-            let duration = pts - pending.pts;
-            if let Err(error) = self.encode_pending(duration) {
-                self.admitted_frames += 1; // The new image could not be queued either.
-                return Err(error);
-            }
-        }
-        if let Some(state) = self.recovery.as_mut() {
-            state.current_start.get_or_insert(pts);
-        }
-        self.admitted_frames += 1;
-        self.pending = Some(PendingFrame {
-            pts,
-            last_observed_pts: pts,
-            rgba: RasterBuffer::new(),
-            gpu: Some(native),
-            reuse_cpu_pixels: false,
-        });
-        Ok(())
+        self.admit_video_frame(pts, PendingPixels::Prepared(native))
     }
 
-    fn encode_gpu_pending(
+    fn send_prepared_frame(
         &mut self,
         frame: &mut ffmpeg::frame::Video,
         pts: i64,
@@ -2012,49 +2001,17 @@ impl StreamingEncoder {
             let _lock = device.lock();
             unsafe { device.context().Flush() };
         }
-        #[cfg(feature = "bench-timing")]
-        let send_started = std::time::Instant::now();
-        #[cfg(feature = "bench-timing")]
-        self.report.timings.submissions.push((pts, send_started));
-        let packet = match &mut self.encoder {
-            StreamingVideoEncoder::Gif(encoder) => Some(encoder.encode(frame)?),
-            StreamingVideoEncoder::Apng(encoder) => Some(encoder.encode(frame)?),
-            StreamingVideoEncoder::Ffmpeg(_) => None,
-        };
-        if let Some(packet) = packet {
-            self.queue_image_packet(packet, pts);
-        } else {
-            retry_send(
-                self,
-                |state| {
-                    state
-                        .encoder
-                        .ffmpeg_mut()
-                        .expect("opened codec")
-                        .send_frame(frame)
-                },
-                |state| state.drain_available_packets(),
-            )?;
-        }
-        #[cfg(feature = "bench-timing")]
-        {
-            let stage = "encode.gpu_send";
-            self.report.timings.record(stage, send_started);
-        }
-        #[cfg(feature = "bench-timing")]
-        {
-            #[cfg(target_os = "macos")]
-            let native_submission = matches!(self.input, VideoInput::Native(_));
-            #[cfg(windows)]
-            let native_submission = true;
-            if native_submission {
-                self.report.timings.gpu_surface_submissions += 1;
-            }
-        }
-        self.track_video_duration(pts, duration);
-        self.drain_available_packets()?;
-        self.report.encoded_frames += 1;
-        Ok(())
+        retry_send(
+            self,
+            |state| {
+                state
+                    .encoder
+                    .ffmpeg_mut()
+                    .expect("opened codec")
+                    .send_frame(frame)
+            },
+            |state| state.drain_available_packets(),
+        )
     }
 
     fn queue_image_packet(&mut self, mut packet: ffmpeg::Packet, pts: i64) {
@@ -2525,6 +2482,14 @@ impl StreamingEncoder {
         let Some(mut pending) = self.pending.take() else {
             return Ok(());
         };
+        self.write_pending(&mut pending, duration)?;
+        if let PendingPixels::Packed { rgba, .. } = pending.pixels {
+            self.spare_rgba = rgba;
+        }
+        Ok(())
+    }
+
+    fn write_pending(&mut self, pending: &mut PendingFrame, duration: i64) -> Result<()> {
         let limit = self.max_hold_ticks().min(i64::MAX as u128) as i64;
         let mut remaining = duration.max(1);
         // Image containers start at the first picture and cannot represent
@@ -2537,7 +2502,7 @@ impl StreamingEncoder {
         }
         loop {
             let hold = remaining.min(limit);
-            self.encode_pending_image(&mut pending, hold)?;
+            self.encode_pending_image(pending, hold)?;
             remaining -= hold;
             if remaining == 0 {
                 break;
@@ -2545,40 +2510,27 @@ impl StreamingEncoder {
             // Reuse the converted pixels or native buffer without rasterizing
             // another image. Only the frame shell's presentation time changes.
             pending.pts += hold;
-            pending.reuse_cpu_pixels = true;
             self.admitted_frames += 1;
-        }
-        if pending.gpu.is_none() {
-            pending
-                .rgba
-                .truncate(self.width as usize * self.height as usize * 4);
-            self.spare_rgba = pending.rgba;
         }
         Ok(())
     }
 
-    fn encode_pending_image(&mut self, pending: &mut PendingFrame, duration: i64) -> Result<()> {
-        if let Some(frame) = pending.gpu.as_mut() {
-            return self.encode_gpu_pending(frame, pending.pts, duration);
-        }
-        if let Conversion::Cpu { converter, frame } = &mut self.conversion
-            && !pending.reuse_cpu_pixels
+    fn convert_pending_pixels(&mut self, pixels: &mut PendingPixels) -> Result<()> {
+        if let PendingPixels::Packed { rgba, converted } = pixels
+            && !*converted
+            && let Conversion::Cpu { converter, frame } = &mut self.conversion
         {
             #[cfg(feature = "bench-timing")]
             let prepare_started = std::time::Instant::now();
             #[cfg(feature = "bench-timing")]
-            let original_storage = (
-                pending.rgba.as_ptr(),
-                pending.rgba.len(),
-                pending.rgba.capacity(),
-            );
-            pad_owned_rgba(&mut pending.rgba);
+            let original_storage = (rgba.as_ptr(), rgba.len(), rgba.capacity());
+            pad_owned_rgba(rgba);
             #[cfg(feature = "bench-timing")]
             {
-                if pending.rgba.as_ptr() != original_storage.0 {
+                if rgba.as_ptr() != original_storage.0 {
                     self.report.timings.copied_bytes += original_storage.1 as u64;
                 }
-                if pending.rgba.capacity() != original_storage.2 {
+                if rgba.capacity() != original_storage.2 {
                     self.report
                         .timings
                         .record("encode.rgba_storage_growth", prepare_started);
@@ -2596,7 +2548,9 @@ impl StreamingEncoder {
                 .record("encode.writable", convert_started);
             #[cfg(feature = "bench-timing")]
             let color_started = std::time::Instant::now();
-            converter.run_owned(&mut pending.rgba, frame)?;
+            converter.run_owned(rgba, frame)?;
+            rgba.truncate(self.width as usize * self.height as usize * 4);
+            *converted = true;
             if self.format == ExportFormat::Mp4 {
                 self.encoder.tag_frame(frame);
             }
@@ -2613,45 +2567,63 @@ impl StreamingEncoder {
                 self.report.timings.cpu_conversions += 1;
             }
         }
-        #[cfg(feature = "bench-timing")]
-        {
-            self.report.timings.encoded_pts.push(pending.pts);
-        }
-        #[cfg(feature = "bench-timing")]
-        self.report
-            .timings
-            .submissions
-            .push((pending.pts, std::time::Instant::now()));
+        Ok(())
+    }
+
+    fn encode_pending_image(&mut self, pending: &mut PendingFrame, duration: i64) -> Result<()> {
+        let pts = pending.pts;
+        self.convert_pending_pixels(&mut pending.pixels)?;
         #[cfg(feature = "bench-timing")]
         let send_started = std::time::Instant::now();
-        match (&mut self.encoder, &mut self.conversion) {
-            (StreamingVideoEncoder::Apng(encoder), Conversion::DirectRgba) => {
-                let packet = encoder.encode_packed(
-                    &pending.rgba,
-                    self.width as usize,
-                    self.height as usize,
-                )?;
-                self.queue_image_packet(packet, pending.pts);
+        #[cfg(feature = "bench-timing")]
+        {
+            self.report.timings.encoded_pts.push(pts);
+            self.report.timings.submissions.push((pts, send_started));
+        }
+        match (&mut pending.pixels, &mut self.conversion) {
+            (pixels, Conversion::DirectRgba) => {
+                let input = match pixels {
+                    PendingPixels::Packed { rgba, .. } => RgbaFrame::Packed {
+                        pixels: rgba,
+                        width: self.width as usize,
+                        height: self.height as usize,
+                    },
+                    PendingPixels::Prepared(frame) => {
+                        RgbaFrame::Prepared(validate_cpu_video_frame(frame)?)
+                    }
+                };
+                let packet = self.encoder.encode_image(&input)?;
+                self.queue_image_packet(packet, pts);
             }
-            (StreamingVideoEncoder::Gif(encoder), Conversion::Cpu { frame, .. }) => {
-                let packet = encoder.encode(frame)?;
-                self.queue_image_packet(packet, pending.pts);
+            (PendingPixels::Prepared(frame), _) => {
+                self.send_prepared_frame(frame, pts, duration)?
             }
-            (StreamingVideoEncoder::Ffmpeg(encoder), Conversion::Cpu { frame, .. }) => {
-                set_video_frame_timing(frame, pending.pts, duration);
-                encoder.send_frame(frame).map_err(|error| {
-                    RecordingExportError::Encode(format!(
-                        "failed to send streaming video frame: {error}"
-                    ))
-                })?;
+            (PendingPixels::Packed { .. }, Conversion::Cpu { frame, .. }) => {
+                set_video_frame_timing(frame, pts, duration);
+                self.encoder
+                    .ffmpeg_mut()
+                    .expect("opened codec")
+                    .send_frame(frame)
+                    .map_err(|error| {
+                        RecordingExportError::Encode(format!(
+                            "failed to send streaming video frame: {error}"
+                        ))
+                    })?;
             }
-            _ => unreachable!("encoder and CPU input were selected together"),
+            (PendingPixels::Packed { .. }, Conversion::Surface) => {
+                unreachable!("surface input required")
+            }
         }
         #[cfg(feature = "bench-timing")]
-        self.report.timings.record("encode.send", send_started);
+        if matches!(self.conversion, Conversion::Surface) {
+            self.report.timings.record("encode.gpu_send", send_started);
+            self.report.timings.gpu_surface_submissions += 1;
+        } else {
+            self.report.timings.record("encode.send", send_started);
+        }
         #[cfg(feature = "bench-timing")]
         let drain_started = std::time::Instant::now();
-        self.track_video_duration(pending.pts, duration);
+        self.track_video_duration(pts, duration);
         self.drain_available_packets()?;
         #[cfg(feature = "bench-timing")]
         self.report
@@ -3389,6 +3361,21 @@ mod tests {
     }
 
     #[test]
+    fn gif_rejects_dimensions_outside_the_header_range_before_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("invalid.gif");
+        for (width, height) in [(65536, 1), (1, 65536)] {
+            let mut config = encoder_config(path.clone(), ExportFormat::Gif);
+            (config.width, config.height) = (width, height);
+            assert!(matches!(
+                StreamingEncoder::create(config),
+                Err(RecordingExportError::InvalidConfig(_))
+            ));
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
     fn gif_streaming_encodes_without_opening_an_ffmpeg_codec() {
         for looping in [false, true] {
             let directory = tempfile::tempdir().unwrap();
@@ -3397,7 +3384,7 @@ mod tests {
             config.loop_animated_images = looping;
             let mut encoder = StreamingEncoder::create(config).unwrap();
             assert!(matches!(encoder.encoder, StreamingVideoEncoder::Gif(_)));
-            assert_eq!(encoder.input_pixel_format(), ffmpeg::format::Pixel::RGB24);
+            assert_eq!(encoder.input_pixel_format(), ffmpeg::format::Pixel::RGBA);
             assert_eq!(encoder.report.effective_encode_threads, 0);
             let parameters = encoder
                 .output
@@ -3408,6 +3395,8 @@ mod tests {
                 .parameters();
             assert_eq!(parameters.id(), ffmpeg::codec::Id::GIF);
             assert_eq!(parameters.medium(), ffmpeg::media::Type::Video);
+            // Stream parameters keep the muxer's file open, blocking publication on Windows.
+            drop(parameters);
             write_test_frames(&mut encoder);
             let report = encoder.finish_at_pts(5).unwrap();
             assert_eq!(report.encoded_frames, 3);
@@ -3827,6 +3816,33 @@ mod tests {
                 "threaded conversion changed encoded BT.709 output"
             );
         }
+    }
+
+    #[test]
+    fn preparing_another_frame_does_not_overwrite_a_pending_converted_repeat() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut outputs = Vec::new();
+        for reuse in [false, true] {
+            let path = directory.path().join(format!("repeat-{reuse}.mp4"));
+            let mut encoder =
+                StreamingEncoder::create(encoder_config(path.clone(), ExportFormat::Mp4)).unwrap();
+            let pixels = [20, 90, 170, 255].repeat(16 * 16);
+            encoder.push_rgba_frame_at_pts(0, &pixels).unwrap();
+            if reuse {
+                encoder.repeat_video_frame_at_pts(1, true).unwrap();
+            } else {
+                encoder.push_rgba_frame_at_pts(1, &pixels).unwrap();
+            }
+            let mut other = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 16, 16);
+            copy_rgba_into_frame(&mut other, &[220, 30, 40, 255].repeat(16 * 16)).unwrap();
+            let prepared = encoder.prepare_rgba_video_frame(&other).unwrap();
+            encoder
+                .push_prepared_video_frame_at_pts(2, prepared)
+                .unwrap();
+            assert_eq!(encoder.finish_at_pts(3).unwrap().encoded_frames, 3);
+            outputs.push(fs::read(path).unwrap());
+        }
+        assert_eq!(outputs[0], outputs[1]);
     }
 
     #[test]
@@ -5190,7 +5206,10 @@ mod tests {
                 encoder
                     .push_prepared_video_frame_ref_at_pts(pts, &frame)
                     .unwrap();
-                let retained = encoder.pending.as_ref().unwrap().gpu.as_ref().unwrap();
+                let PendingPixels::Prepared(retained) = &encoder.pending.as_ref().unwrap().pixels
+                else {
+                    panic!("expected a prepared frame");
+                };
                 assert_eq!(retained.kind(), Type::None);
                 assert!(!retained.is_key());
                 assert_eq!(frame.kind(), kind);
@@ -5203,12 +5222,127 @@ mod tests {
     }
 
     #[test]
-    fn apng_uses_direct_rgba_for_packed_and_prepared_pixels() {
+    fn backward_pts_preserve_the_pending_image_and_its_observed_interval() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = [20, 80, 40, 255].repeat(16 * 16);
+        let second = [160, 10, 30, 255].repeat(16 * 16);
+        for format in [ExportFormat::Gif, ExportFormat::Apng] {
+            for prepared in [true, false] {
+                let path = directory
+                    .path()
+                    .join(format!("backward-{prepared}.{}", format.file_extension()));
+                let config = encoder_config(path.clone(), format);
+                let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+                encoder.set_frame_reuse(VideoFrameReuse::Coalesce);
+                encoder.push_rgba_frame_at_pts(0, &first).unwrap();
+                let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 16, 16);
+                if prepared {
+                    copy_rgba_into_frame(&mut frame, &second).unwrap();
+                    encoder
+                        .push_prepared_video_frame_ref_at_pts(5, &frame)
+                        .unwrap();
+                } else {
+                    encoder.push_rgba_frame_at_pts(5, &second).unwrap();
+                }
+                assert!(matches!(
+                    encoder.push_rgba_frame_at_pts(4, &first),
+                    Err(RecordingExportError::InvalidConfig(_))
+                ));
+                copy_rgba_into_frame(&mut frame, &first).unwrap();
+                assert!(matches!(
+                    encoder.push_prepared_video_frame_at_pts(4, frame),
+                    Err(RecordingExportError::InvalidConfig(_))
+                ));
+
+                encoder.observe_unchanged_video_frame_at_pts(7).unwrap();
+                // Even an identical raster must not roll back the latest observation.
+                assert!(matches!(
+                    encoder.push_raster_rgba_frame_at_pts(6, second.clone().into()),
+                    Err(RecordingExportError::InvalidConfig(_))
+                ));
+                // Correcting the last observation leaves the earlier interval intact.
+                encoder.push_rgba_frame_at_pts(7, &first).unwrap();
+                let report = encoder.finish_at_pts(8).unwrap();
+                assert_eq!(report.encoded_frames, 3);
+                assert_eq!(report.coalesced_frames, 1);
+
+                let source = crate::clip::ClipSource::open(&path, config).unwrap();
+                assert_eq!(
+                    [0, 1, 2, 3].map(|i| source.boundary(i)),
+                    [0, 500_000, 700_000, 800_000]
+                );
+                let mut reader = crate::clip::VideoReader::open(source, false).unwrap();
+                let mut actual = Vec::new();
+                reader.read(500_000, &Default::default()).unwrap();
+                reader.copy_rgba(&mut actual).unwrap();
+                assert_eq!(actual, second);
+            }
+        }
+    }
+
+    #[test]
+    fn same_pts_replacement_uses_the_last_image_across_input_types() {
+        let directory = tempfile::tempdir().unwrap();
+        for format in [ExportFormat::Gif, ExportFormat::Apng] {
+            let mut outputs = Vec::new();
+            for (name, replace_prepared) in [
+                ("reference", None),
+                ("prepared_first", Some(true)),
+                ("packed_first", Some(false)),
+            ] {
+                let path = directory
+                    .path()
+                    .join(format!("{name}.{}", format.file_extension()));
+                let mut encoder =
+                    StreamingEncoder::create(encoder_config(path.clone(), format)).unwrap();
+                let old = [200, 10, 40, 255].repeat(16 * 16);
+                let new = [40, 20, 200, 255].repeat(16 * 16);
+                if let Some(prepared_first) = replace_prepared {
+                    let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 16, 16);
+                    if prepared_first {
+                        copy_rgba_into_frame(&mut frame, &old).unwrap();
+                        encoder
+                            .push_prepared_video_frame_ref_at_pts(0, &frame)
+                            .unwrap();
+                        encoder.push_rgba_frame_at_pts(0, &new).unwrap();
+                    } else {
+                        encoder.push_rgba_frame_at_pts(0, &old).unwrap();
+                        copy_rgba_into_frame(&mut frame, &new).unwrap();
+                        encoder.push_prepared_video_frame_at_pts(0, frame).unwrap();
+                    }
+                } else {
+                    encoder.push_rgba_frame_at_pts(0, &new).unwrap();
+                }
+                encoder.repeat_video_frame_at_pts(2, true).unwrap();
+                encoder.push_rgba_frame_at_pts(4, &old).unwrap();
+                let report = encoder.finish_at_pts(5).unwrap();
+                assert_eq!(
+                    report.coalesced_frames,
+                    u64::from(replace_prepared.is_some())
+                );
+                assert_eq!(report.encoded_frames, 3);
+                outputs.push(fs::read(path).unwrap());
+            }
+            assert_eq!(outputs[0], outputs[1], "{format:?} prepared to packed");
+            assert_eq!(outputs[0], outputs[2], "{format:?} packed to prepared");
+        }
+    }
+
+    #[test]
+    fn animations_use_direct_rgba_for_packed_and_prepared_pixels() {
+        for format in [ExportFormat::Gif, ExportFormat::Apng] {
+            check_direct_rgba(format);
+        }
+    }
+
+    fn check_direct_rgba(format: ExportFormat) {
         let directory = tempfile::tempdir().unwrap();
         let mut outputs = Vec::new();
         for prepared in [false, true] {
-            let path = directory.path().join(format!("direct-{prepared}.apng"));
-            let mut config = encoder_config(path.clone(), ExportFormat::Apng);
+            let path = directory
+                .path()
+                .join(format!("direct-{prepared}.{}", format.file_extension()));
+            let mut config = encoder_config(path.clone(), format);
             config.width = 17;
             let mut encoder = StreamingEncoder::create(config).unwrap();
             encoder.set_conversion_threads(4).unwrap();
@@ -5232,6 +5366,11 @@ mod tests {
             }
             encoder.push_rgba_frame_at_pts(3, &second).unwrap();
             let report = encoder.finish_at_pts(5).unwrap();
+            #[cfg(feature = "bench-timing")]
+            {
+                assert_eq!(report.timings.gpu_surface_submissions, 0);
+                assert_eq!(report.timings.cpu_conversions, 0);
+            }
             assert_eq!(report.conversion_backend, "direct_rgba");
             assert_eq!(report.conversion_threads, 0);
             assert_eq!(report.effective_conversion_threads, None);

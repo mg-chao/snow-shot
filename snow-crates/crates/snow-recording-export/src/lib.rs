@@ -17,7 +17,6 @@ mod apng_encoder;
 pub mod ffmpeg_util;
 mod frame_converter;
 mod gif_encoder;
-mod gif_palette;
 mod output_scaler;
 mod presets;
 pub(crate) use snow_recording_model::video_quality;

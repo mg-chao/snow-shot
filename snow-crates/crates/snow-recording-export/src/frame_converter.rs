@@ -61,12 +61,15 @@ pub(crate) fn live_srgb_conversion_threads(config: &StreamingEncoderConfig, core
 }
 
 pub(crate) struct OfflineConversionThreads {
+    /// Opt in to software decoding for eligible codecs independently of scaling.
+    pub software_decode: Option<u8>,
     pub source_scaler: u8,
     pub from_rgba: u8,
 }
 
 pub(crate) fn offline_conversion_threads(
     config: &StreamingEncoderConfig,
+    source_format: ExportFormat,
     source: (u32, u32),
     cores: usize,
     hardware: bool,
@@ -74,20 +77,29 @@ pub(crate) fn offline_conversion_threads(
     // Zero selects the encoder's default converter. The dynamic decoder
     // scaler needs an explicit one to avoid automatic thread selection.
     let mut threads = OfflineConversionThreads {
+        software_decode: None,
         source_scaler: 1,
         from_rgba: 0,
     };
     let output = (config.width, config.height);
-    if cfg!(windows) && config.format == ExportFormat::Mp4 {
-        // The reader uses the same bounded worker count for software decode
-        // and scaling. Even small inputs benefit from avoiding device readback.
-        // Keep the RGBA fallback budget tied to the output pixel count.
+    if cfg!(windows) {
         let workers = if cores >= 12 { 4 } else { 2 };
-        if cores >= 6 && u64::from(source.0) * u64::from(source.1) <= 4096 * 2160 {
+        if config.format == ExportFormat::Mp4 {
+            // Even small MP4 exports benefit from avoiding device readback.
+            if cores >= 6 && u64::from(source.0) * u64::from(source.1) <= 4096 * 2160 {
+                threads.software_decode = Some(workers);
+                threads.source_scaler = workers;
+            }
+            if parallel_conversion(output, cores) {
+                threads.from_rgba = workers;
+            }
+        } else if config.format == ExportFormat::Gif
+            && source_format == ExportFormat::Mp4
+            && parallel_conversion(source, cores)
+        {
+            // Conversion to RGBA happens at source resolution before resizing.
+            // Leave the reader's choice of hardware decoder intact.
             threads.source_scaler = workers;
-        }
-        if parallel_conversion(output, cores) {
-            threads.from_rgba = workers;
         }
         return threads;
     }
@@ -426,15 +438,43 @@ mod tests {
         for (cores, expected) in [(5, 1), (6, 2), (11, 2), (12, 4)] {
             for hardware in [false, true] {
                 for size in [(448, 280), (1200, 720), (3840, 2160)] {
-                    let workers = offline_conversion_threads(&config, size, cores, hardware);
+                    let workers = offline_conversion_threads(
+                        &config,
+                        ExportFormat::Mp4,
+                        size,
+                        cores,
+                        hardware,
+                    );
+                    assert_eq!(workers.software_decode, (expected > 1).then_some(expected));
                     assert_eq!((workers.source_scaler, workers.from_rgba), (expected, 0));
                 }
             }
         }
         config.width = 1920;
         config.height = 1080;
-        let workers = offline_conversion_threads(&config, (5120, 2880), 12, false);
+        let workers =
+            offline_conversion_threads(&config, ExportFormat::Mp4, (5120, 2880), 12, false);
         assert_eq!((workers.source_scaler, workers.from_rgba), (1, 4));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn gif_replay_scales_large_mp4_sources_without_changing_the_decoder() {
+        let mut config = StreamingEncoderConfig::mp4("test.gif".into(), 640, 360, 30);
+        config.format = ExportFormat::Gif;
+        for (format, size, cores, expected) in [
+            (ExportFormat::Mp4, (1280, 720), 5, 1),
+            (ExportFormat::Mp4, (1280, 720), 6, 2),
+            (ExportFormat::Mp4, (1920, 1080), 12, 4),
+            (ExportFormat::Mp4, (640, 360), 12, 1),
+            (ExportFormat::Mp4, (5120, 2880), 12, 1),
+            (ExportFormat::Gif, (1920, 1080), 12, 1),
+        ] {
+            let workers = offline_conversion_threads(&config, format, size, cores, false);
+            assert_eq!(workers.source_scaler, expected);
+            assert_eq!(workers.software_decode, None);
+            assert_eq!(workers.from_rgba, 0);
+        }
     }
 
     #[test]
@@ -444,18 +484,26 @@ mod tests {
             config.format = format;
             config.width = 1920;
             assert_eq!(live_srgb_conversion_threads(&config, 8), 0);
-            let workers = offline_conversion_threads(&config, (1920, 1080), 8, false);
+            let workers =
+                offline_conversion_threads(&config, ExportFormat::Mp4, (1920, 1080), 8, false);
             let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-            assert_eq!(workers.source_scaler, if apple_silicon { 4 } else { 1 });
+            let windows_gif = cfg!(windows) && format == ExportFormat::Gif;
+            let expected = if windows_gif { 2 } else { 1 };
+            assert_eq!(
+                workers.source_scaler,
+                if apple_silicon { 4 } else { expected }
+            );
             assert_eq!(workers.from_rgba, 0);
             assert_eq!(
-                offline_conversion_threads(&config, (1920, 1080), 6, false).source_scaler,
-                1
+                offline_conversion_threads(&config, ExportFormat::Mp4, (1920, 1080), 6, false)
+                    .source_scaler,
+                expected
             );
             config.width = 640;
             assert_eq!(
-                offline_conversion_threads(&config, (1920, 1080), 8, false).source_scaler,
-                1
+                offline_conversion_threads(&config, ExportFormat::Mp4, (1920, 1080), 8, false)
+                    .source_scaler,
+                expected
             );
         }
     }
@@ -466,8 +514,13 @@ mod tests {
         let mut config = StreamingEncoderConfig::mp4("test.mp4".into(), 1920, 1080, 60);
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
         let offline = |config: &StreamingEncoderConfig, cores, hardware| {
-            let workers =
-                offline_conversion_threads(config, (config.width, config.height), cores, hardware);
+            let workers = offline_conversion_threads(
+                config,
+                ExportFormat::Mp4,
+                (config.width, config.height),
+                cores,
+                hardware,
+            );
             (workers.source_scaler, workers.from_rgba)
         };
         assert_eq!(offline(&config, 8, true), (1, 2));
