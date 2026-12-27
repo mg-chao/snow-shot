@@ -411,15 +411,18 @@ Recording can update exclusions without restarting video capture.
 `snow_recording_session_request_exclusions` copies the new IDs and required popup
 IDs and returns a generation immediately. Content discovery runs on a separate
 worker, retries until required windows are available, and initiates asynchronous
-updates for every active ScreenCaptureKit filter. Poll
-`snow_recording_session_exclusion_status` and show the popup only when its
-generation is applied. Pending or failed requests do not permit showing it.
+updates for every active ScreenCaptureKit filter. Snow Shot polls
+`snow_recording_session_exclusion_status` and delays new surfaces covered by a
+pending update. On failure it warns once per recording and lets the affected
+controls open. A rejected expansion cannot release an earlier pending surface.
 Successful native acknowledgments invalidate both queued frame stages and cached
 desktop images. While paused, the same update configures the next stream startup.
-An acknowledgment timeout reports failure but retains unfinished native callbacks;
-new filter mutations wait until those callbacks settle. Topology replacement also
-waits for in-flight mutations, and replacement/resumed streams verify every required
-window against their own content snapshot before starting.
+An acknowledgment timeout reports failure but retains unfinished native callbacks.
+New filter mutations and display handoffs wait until those callbacks settle.
+After failure, handoffs and reopens use the last fully applied filter. A callback
+from a stream retired during pause cannot approve a replacement group.
+Replacement and resumed streams verify every required window against their own
+content snapshot before starting.
 
 Audio previews use `snow_recording_audio_monitor_create`, which returns before
 native acquisition. Cancel immediately with `snow_recording_audio_monitor_cancel`,

@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/screenshotcontroller.h"
+#include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/presentation/screenrecordingcontroller.h"
 #include "snow_shot/presentation/screenrecordingareawindow.h"
 #include "snow_shot/presentation/systemtraycontroller.h"
@@ -318,6 +319,29 @@ void scrollingInterfacePromptChoices(const QString& devicePath) {
                 !settings.scrollingInterfacePromptAcknowledged(),
             "a new device enables interface capture and has no acknowledgment");
 
+    if (!snow_shot::platform::supportsWindowCaptureExclusion()) {
+        for (const bool captureInterface : {true, false}) {
+            require(settings.setCaptureUiInScrollingScreenshot(captureInterface),
+                    "seed the preference from another device");
+            ScreenshotController controller;
+            const auto sources = std::make_shared<ScrollingSources>();
+            prepareScrollingSelection(controller, overlapping, sources);
+            Access::commands(controller).startScrollingScreenshot();
+            require(!scrollingPrompt(controller) &&
+                        !settings.scrollingInterfacePromptAcknowledged() &&
+                        settings.captureUiInScrollingScreenshot() == captureInterface,
+                    "unsupported systems bypass the choice without modifying saved preferences");
+            waitForScrollingFrame(controller);
+            require(storage.configuration().setValue(
+                        QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot"),
+                        !captureInterface, ConfigurationWriteOrigin::Remote) &&
+                        scrollingState(controller).value(QStringLiteral("ready")).toBool() &&
+                        sources->selectionHistory().size() == 1,
+                    "a synced exclusion preference must not restart unsupported capture");
+        }
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return;
+    }
     for (const bool captureInterface : {false, true}) {
         {
             require(settings.setCaptureUiInScrollingScreenshot(captureInterface),

@@ -2,6 +2,50 @@
 //! only terminal callbacks release the barrier for the next native mutation.
 use std::{collections::HashSet, time::Instant};
 
+/// Tracks the latest request independently of the filter safe to use on a new display.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ExclusionGenerations {
+    requested: u64,
+    applied: u64,
+    failed: u64,
+}
+
+impl ExclusionGenerations {
+    pub(crate) fn request(&mut self) -> Option<u64> {
+        self.requested = self.requested.checked_add(1)?;
+        Some(self.requested)
+    }
+
+    pub(crate) fn complete(&mut self, generation: u64, success: bool) {
+        if success {
+            self.applied = generation;
+        } else {
+            self.failed = generation;
+        }
+    }
+
+    fn pending(self) -> bool {
+        self.applied != self.requested && self.failed != self.requested
+    }
+
+    pub(crate) fn status(self) -> (u64, u64, u32) {
+        // SnowRecordingExclusionStatus wire values.
+        let status = if self.pending() {
+            1
+        } else if self.applied == self.requested {
+            0
+        } else {
+            2
+        };
+        (self.requested, self.applied, status)
+    }
+
+    pub(crate) fn handoff_filter(self, in_flight: bool) -> (u64, bool) {
+        // Timeouts report failure before the final native callback arrives.
+        (self.applied, !self.pending() && !in_flight)
+    }
+}
+
 pub(crate) enum NativeUpdateProgress {
     Pending { report_timeout: bool },
     Settled { success: bool },
@@ -19,6 +63,10 @@ impl NativeUpdateBarrier {
             failed,
             timed_out: false,
         }
+    }
+    pub(crate) fn stream_group_replaced(&mut self) {
+        // A late acknowledgment from a retired stream cannot certify its replacement.
+        self.failed = true;
     }
     pub(crate) fn poll(
         &mut self,
@@ -54,6 +102,39 @@ pub(crate) fn contains_required_windows(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn handoff_uses_last_applied_filter_only_after_native_work_settles() {
+        let mut filters = ExclusionGenerations::default();
+        assert_eq!(filters.handoff_filter(false), (0, true));
+        let first = filters.request().unwrap();
+        let second = filters.request().unwrap();
+        filters.complete(first, true);
+        assert_eq!(filters.status(), (2, 1, 1));
+        assert_eq!(filters.handoff_filter(false), (1, false));
+        filters.complete(second, false);
+        assert_eq!(filters.status(), (2, 1, 2));
+        assert_eq!(filters.handoff_filter(true), (1, false));
+        assert_eq!(filters.handoff_filter(false), (1, true));
+        let third = filters.request().unwrap();
+        filters.complete(third, true);
+        assert_eq!(filters.handoff_filter(false), (3, true));
+    }
+
+    #[test]
+    fn resume_before_acknowledgment_cannot_approve_the_new_stream_group() {
+        let now = Instant::now();
+        let mut barrier = NativeUpdateBarrier::new(now + Duration::from_secs(1), false);
+        barrier.stream_group_replaced();
+        assert!(matches!(
+            barrier.poll(1, false, now),
+            NativeUpdateProgress::Pending { .. }
+        ));
+        assert!(matches!(
+            barrier.poll(0, false, now),
+            NativeUpdateProgress::Settled { success: false }
+        ));
+    }
 
     #[test]
     fn timeout_retains_pending_native_operations_and_late_success_stays_failed() {

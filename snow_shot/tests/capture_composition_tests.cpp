@@ -1,5 +1,6 @@
 #include "../src/platform/windows/captureexclusioncomposition.h"
 
+#include "snow_shot/platform/windowcaptureexclusion.h"
 #include <QApplication>
 #include <QBackingStore>
 #include <QElapsedTimer>
@@ -83,7 +84,7 @@ class Surface final : public QWidget {
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_ShowWithoutActivating);
         setGeometry(200, 200, 160, 100);
-        composition::enableCaptureExclusionCompositionFallback(this);
+        snow_shot::platform::prepareWindowForCaptureExclusion(this);
     }
 
     void releaseSurface() {

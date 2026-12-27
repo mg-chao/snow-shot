@@ -1,20 +1,43 @@
 # Capture exclusion
 
 Snow Shot keeps capture controls visible while omitting them from captured display
-or region pixels. The scrolling overlay and toolbar follow the scrolling UI
-capture setting; the recording toolbar follows the recording toolbar setting.
-Toolbar exclusion failures are best effort. All toolbar overlay popovers use a
-scoped show guard when the toolbar is excluded, including drawing groups, style
-editors, color pickers, and audio gain controls created during recording. On
-Windows, display affinity is applied before showing each surface. On macOS, the
-native surface stays hidden until its required window ID is acknowledged, and
-remains hidden if the filter update fails. Scoped guards retain native identities
-and cover nested popovers even while Qt replaces their native ownership handles.
-Acknowledgment belongs to each native window ID: an approved parent remains
-visible while a child waits or its filter update fails. Filter submissions still
-contain all live excluded windows, so partial updates preserve existing exclusions.
-Removals reconcile against the last submitted filter as well as acknowledged IDs;
-obsolete completions cannot authorize a replacement or reopen a cancelled popup.
+or region pixels when window exclusion is supported and requested. The scrolling
+overlay and toolbar follow the scrolling UI capture setting. The recording toolbar
+follows the recording toolbar setting.
+
+On Windows versions before Windows 10 2004 (build 19041), both settings are
+hidden in the main settings, recording preferences and scrolling toolbar. Snow
+Shot skips native exclusion, failure logging and the first-use scrolling prompt.
+Saved preferences and prompt acknowledgment stay intact. Verify that changing
+the preference through sync leaves an active scrolling capture running.
+Run the supported and `snow-shot-unsupported-*` cases in separate processes so
+the settings registry, presentation and capture code share one capability value.
+Section reset must preserve hidden preferences. The native Windows implementation
+checks the actual build independently of the test profile.
+
+Window exclusion is best effort. Supported Windows versions try display affinity
+before showing each surface and retry with composition when eligible. If exclusion
+fails, the controls remain usable and may appear in the recording or screenshot.
+Recording warns once per session, including startup failures for the toolbar,
+auto-hide control or moving frame. The frame is excluded independently of the
+toolbar preference.
+
+For Windows builds 19041 through 26099 the composition fallback handles
+`ERROR_NOT_ENOUGH_MEMORY` on eligible translucent surfaces. A moving frame without
+child controls derives its native mask directly from the four painted strips.
+The follow viewport tests compare every mask pixel at 100–200% DPI. Visible child
+controls and editing require the full raster alpha mask. The Release follow
+benchmark measures both paths against the same 1080p and 4K frames.
+
+The recording toolbar's scoped guard covers tooltips, drawing groups, style
+editors, color pickers and audio gain controls, including nested popovers. It
+retains native identities across hide and show transitions. On macOS, a new
+surface waits while its filter update is pending. A rejected or failed update
+releases only identities without an earlier pending update. Layout does not
+automatically retry a failed filter. An open parent stays
+visible while a child waits. Each submission includes all live excluded windows.
+Removals reconcile against the last submitted filter and acknowledged IDs.
+Obsolete completions cannot authorize a replacement or reopen a cancelled popup.
 
 Windows uses `WDA_EXCLUDEFROMCAPTURE`. macOS 15+ saves the actual NSWindow sharing
 policy and temporarily sets it to `NSWindowSharingNone`; **ScreenCaptureKit content
@@ -35,12 +58,13 @@ supports asynchronous updates through `snow_recording_session_request_exclusions
 The request copies IDs and returns a generation immediately. On macOS, a worker
 enumerates all windows and verifies every required ID before updating all active
 ScreenCaptureKit filters. `snow_recording_session_exclusion_status` reports the
-requested/applied generations and pending or failed status. Show a new popup only
-after its generation is applied. Updates while paused configure filters for the
-next stream startup. Successful updates discard queued frames and cached desktop
-images from the previous filters. Independent-window capture rejects nonempty filters.
-Windows continues to use display affinity; the macOS lists do not implement
-filtering for Windows backends.
+requested/applied generations and pending or failed status. Updates while paused
+configure filters for the next stream startup. Successful updates discard queued
+frames and cached desktop images from the previous filters. After failure, a
+display change uses the last successful filter once all callbacks have settled.
+Independent-window
+capture rejects nonempty filters. Windows continues to use display affinity.
+The macOS lists do not implement filtering for Windows backends.
 
 Stream configuration version is 2. Direct recording configuration version 6
 introduced exclusions; current callers use version 11, which adds independent
@@ -113,8 +137,8 @@ MP4 as well as the live UI. Repeat with mixed audio and separate audio tracks.
   the current surface. While hidden, no audio meter timer or preview is active.
 - Fail Windows display affinity, or on macOS fail enumeration of a required
   hidden window and fail one of several ScreenCaptureKit filter updates. The
-  popover remains hidden with one visible error; partial success never releases
-  the show guard. Remove the fault and reopen to verify retry. Updated filters
+  popover opens and remains usable. Check that repeated failures show only one
+  warning per recording. Remove the fault and reopen to verify retry. Updated filters
   must discard queued/cached frames from their previous exclusion snapshot.
 - Stop, fail startup, close during pending exclusion, and destroy the controller
   with a popover open. No late acknowledgment reopens it, no preview capture or

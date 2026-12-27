@@ -3,9 +3,7 @@
 #include "screenshotscrollingperfinstrumentation.h"
 
 #include "widgets/scroll_area.h"
-#ifdef Q_OS_WIN
-#include "../../platform/windows/captureexclusioncomposition.h"
-#endif
+#include "snow_shot/platform/windowcaptureexclusion.h"
 
 #include <QEvent>
 #include <QMouseEvent>
@@ -99,9 +97,7 @@ QSize ScreenshotScrollingThumbnailWidget::initialSize(ScreenshotScrollingRecogni
 ScreenshotScrollingThumbnailWidget::ScreenshotScrollingThumbnailWidget(QWidget& parent)
     : QWidget(&parent) {
     setObjectName(QStringLiteral("screenshot-scrolling-thumbnail"));
-#ifdef Q_OS_WIN
-    snow_shot::platform::windows::detail::enableCaptureExclusionCompositionFallback(this);
-#endif
+    snow_shot::platform::prepareWindowForCaptureExclusion(this);
     setAttribute(Qt::WA_OpaquePaintEvent, false);
     setMouseTracking(true);
     setFocusPolicy(Qt::NoFocus);

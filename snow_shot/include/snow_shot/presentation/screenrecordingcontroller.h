@@ -63,7 +63,7 @@ class ScreenRecordingController final : public QObject {
     void completeRecordingForTests(const QString& path);
 #endif
 #ifdef SNOW_SHOT_TEST_HOOKS
-    void setCaptureExclusionSetterForTests(std::function<bool(QWidget*, bool)> setter);
+    void setCaptureExclusionForTests(bool supported, std::function<bool(QWidget*, bool)> setter);
     void setFollowClockForTests(std::function<std::chrono::steady_clock::time_point()> clock);
     void pollCaptureViewportForTests();
 #endif

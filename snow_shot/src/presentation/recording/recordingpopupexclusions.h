@@ -16,45 +16,50 @@ class RecordingPopupExclusions final {
     enum class Completion { Pending, Applied, Failed };
 
     template <typename Request>
-    bool canShow(std::uint32_t windowId, QVector<std::uint32_t> windows, Request&& request) {
+    bool canShow(std::uint32_t windowId, QVector<std::uint32_t> windows, Request&& request,
+                 bool visible = false) {
         std::sort(windows.begin(), windows.end());
         windows.erase(std::unique(windows.begin(), windows.end()), windows.end());
         if (!windowId || !windows.contains(windowId))
-            return false;
+            return true;
 
-        const bool acknowledged = m_acknowledged.contains(windowId);
-        // A submitted filter may already be mutating native streams even before
-        // its acknowledgment. Reconcile removals against that snapshot as well.
-        if ((windows != m_acknowledged || windows != m_submitted) && !m_failed.contains(windows) &&
-            (!m_generation || windows != m_submitted)) {
-            const std::uint64_t generation = request(windows);
-            if (generation) {
-                // Once a removal is submitted, an old approval is no longer
-                // safe to reuse: that removal may apply before a newer update.
-                m_acknowledged.erase(
-                    std::remove_if(m_acknowledged.begin(), m_acknowledged.end(),
-                                   [&windows](auto id) { return !windows.contains(id); }),
-                    m_acknowledged.end());
+        // Only an in-flight or fully applied snapshot can satisfy this request.
+        if (windows != m_submitted && !m_failed.contains(windows)) {
+            if (const std::uint64_t generation = request(windows)) {
+                // An accepted removal can take effect before the next update.
+                m_acknowledged.removeIf([&windows](auto id) { return !windows.contains(id); });
                 m_generation = generation;
                 m_submitted = std::move(windows);
             } else {
-                // A rejected replacement does not cancel an earlier accepted request.
+                // A rejection leaves the previously accepted generation in flight.
                 m_failed.push_back(std::move(windows));
             }
         }
-        return acknowledged;
+
+        // Delay only a new identity covered by an outstanding request. A child
+        // retry must leave its visible parent open, including after a failure.
+        // The popup controller hides replaced native surfaces before rechecking.
+        return visible || m_acknowledged.contains(windowId) || !pending() ||
+               !m_submitted.contains(windowId);
     }
 
     Completion complete(std::uint64_t requested, std::uint64_t applied, unsigned status) {
         if (!m_generation || requested != m_generation || status == 1)
             return Completion::Pending;
+        if (status != 0 || applied != requested)
+            return failPending();
         m_generation = 0;
-        if (status == 0 && applied == requested) {
-            m_acknowledged = m_submitted;
-            return Completion::Applied;
-        }
-        if (!m_failed.contains(m_submitted))
-            m_failed.push_back(m_submitted);
+        m_acknowledged = m_submitted;
+        return Completion::Applied;
+    }
+
+    Completion failPending() {
+        if (!m_generation)
+            return Completion::Pending;
+        m_generation = 0;
+        // A failed removal may have changed only some streams. The surviving
+        // IDs are safe, but the full filter must be reconciled on the next open.
+        m_failed.push_back(std::exchange(m_submitted, {}));
         return Completion::Failed;
     }
 

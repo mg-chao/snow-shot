@@ -22,9 +22,7 @@
 #ifdef Q_OS_MACOS
 #include "snow_shot/platform/screenshotnative.h"
 #endif
-#ifdef Q_OS_WIN
-#include "../../platform/windows/captureexclusioncomposition.h"
-#endif
+#include "snow_shot/platform/windowcaptureexclusion.h"
 
 #include <QScreen>
 #include <QGuiApplication>
@@ -58,9 +56,7 @@ class RecordingToolbarEdgeControl final : public QAbstractButton {
         setAttribute(Qt::WA_ShowWithoutActivating);
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_NoSystemBackground);
-#ifdef Q_OS_WIN
-        snow_shot::platform::windows::detail::enableCaptureExclusionCompositionFallback(this);
-#endif
+        snow_shot::platform::prepareWindowForCaptureExclusion(this);
 #ifdef Q_OS_MACOS
         setAttribute(Qt::WA_MacAlwaysShowToolWindow);
         snow_shot::platform::configureScreenRecordingToolbarWindow(this);
@@ -625,9 +621,7 @@ ScreenRecordingToolbarWindow::ScreenRecordingToolbarWindow(QWidget* parent)
     // The toolbar's own Cocoa level keeps it above the area as the capture guide moves.
     : ScreenshotFloatingToolPaletteWindow(recordingToolbarOptions(), parent,
                                           /*attachToMacOwner=*/false) {
-#ifdef Q_OS_WIN
-    snow_shot::platform::windows::detail::enableCaptureExclusionCompositionFallback(this);
-#endif
+    snow_shot::platform::prepareWindowForCaptureExclusion(this);
     snow_shot::presentation::installWindowCloseShortcut(this, [this] { close(); });
     setWindowFlag(Qt::WindowDoesNotAcceptFocus, false);
     setAttribute(Qt::WA_ShowWithoutActivating, false);

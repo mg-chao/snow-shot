@@ -182,6 +182,17 @@ ScreenRecordingAreaFrameGeometry screenRecordingAreaWindowGeometry(const QRectF&
     return geometry;
 }
 
+QRegion ScreenRecordingAreaBorderGeometry::physicalRegion(qreal scale) const {
+    const auto pixels = [scale](QPointF start, QPointF end) {
+        const QPoint origin = (start * scale).toPoint();
+        const QPoint extent = (end * scale).toPoint() - origin;
+        return QRect(origin, QSize(extent.x(), extent.y()));
+    };
+    const QRect outer = pixels(top.topLeft(), bottom.bottomRight());
+    const QRect inner = pixels({left.right(), top.bottom()}, {right.left(), bottom.top()});
+    return QRegion(outer).subtracted(inner);
+}
+
 ScreenRecordingAreaBorderGeometry screenRecordingAreaBorderGeometry(QRectF frameRect,
                                                                     QRectF selectionRect,
                                                                     qreal paddingWidth,

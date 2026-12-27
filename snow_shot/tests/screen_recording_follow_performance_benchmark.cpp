@@ -1,6 +1,9 @@
 #include "screen_recording_follow_performance_benchmark.h"
 #include "snow_shot/presentation/screenrecordingareawindow.h"
 #include "presentation/recording/screenrecordingperfinstrumentation.h"
+#ifdef Q_OS_WIN
+#include "platform/windows/captureexclusioncomposition.h"
+#endif
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -45,6 +48,39 @@ void drainEvents() {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::UpdateRequest);
     QCoreApplication::processEvents();
 }
+
+#ifdef Q_OS_WIN
+// Time only region construction, using the same painted frame for both paths.
+// Keep grabbing and comparing pixels outside the follow movement measurements.
+bool measureCompositionCoverage(ScreenRecordingAreaWindow& area) {
+    namespace composition = snow_shot::platform::windows::detail;
+    const auto coverage = composition::captureExclusionRegionProvider(&area);
+    const QImage pixels =
+        area.grab().toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    const auto expected = composition::captureExclusionAlphaRegion(pixels);
+    const auto actual = coverage ? coverage() : std::nullopt;
+    if (!actual || expected.isEmpty() || !actual->xored(expected).isEmpty())
+        return false;
+
+    const auto meanNanoseconds = [](int iterations, auto compute) {
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 0; i < iterations; ++i)
+            compute();
+        return timer.nsecsElapsed() / iterations;
+    };
+    const QJsonObject result{
+        {QStringLiteral("width"), pixels.width()},
+        {QStringLiteral("height"), pixels.height()},
+        {QStringLiteral("alpha_rectangles"), expected.rectCount()},
+        {QStringLiteral("border_rectangles"), actual->rectCount()},
+        {QStringLiteral("alpha_ns"),
+         meanNanoseconds(30, [&] { return composition::captureExclusionAlphaRegion(pixels); })},
+        {QStringLiteral("border_ns"), meanNanoseconds(30000, coverage)}};
+    std::cout << QJsonDocument(result).toJson(QJsonDocument::Compact).constData() << '\n';
+    return true;
+}
+#endif
 } // namespace
 
 int runRecordingFollowPerformanceBenchmark() {
@@ -59,9 +95,18 @@ int runRecordingFollowPerformanceBenchmark() {
                 const QRectF initial(origin, extent);
                 area.setRecordingRegion(initial.toRect());
                 area.setFollowCaptureActive(true);
+                // Entering follow fits the guide to the test display, which can
+                // be smaller than the benchmark frame on an offscreen platform.
+                area.setCaptureViewport(initial);
                 area.setRecordingState(ScreenshotToolPalette::RecordingState::Recording);
                 area.show();
                 drainEvents();
+#ifdef Q_OS_WIN
+                if (sample == -1 && !stationary && !measureCompositionCoverage(area)) {
+                    std::cerr << "The native border does not match the painted frame\n";
+                    return 1;
+                }
+#endif
                 Measurements measurements;
                 area.installEventFilter(&measurements);
                 perf::installSink(&measurements);

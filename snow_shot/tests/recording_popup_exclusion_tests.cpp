@@ -36,10 +36,10 @@ void acknowledgmentsFollowNativeIdentities() {
     require(!state.canShow(20, {1, 10, 20}, request), "new child identity waits");
     require(state.canShow(10, {1, 10, 20}, request) && generation == 2,
             "pending child neither hides its approved parent nor resubmits the filter");
-    require(state.complete(2, 1, 2) == Completion::Failed, "failed child remains unapproved");
-    require(state.canShow(10, {1, 10, 20}, request) && !state.canShow(20, {1, 10, 20}, request) &&
+    require(state.complete(2, 1, 2) == Completion::Failed, "child exclusion failed");
+    require(state.canShow(10, {1, 10, 20}, request) && state.canShow(20, {1, 10, 20}, request) &&
                 generation == 2,
-            "failed expansion preserves parent approval and does not retry on layout");
+            "failed expansion allows both controls without retrying on layout");
     state.retry();
     require(!state.canShow(20, {1, 10, 20}, request) && generation == 3,
             "an explicit new open request retries failure");
@@ -55,8 +55,9 @@ void acknowledgmentsFollowNativeIdentities() {
     require(state.complete(4, 4, 0) == Completion::Pending &&
                 !state.canShow(22, {1, 10, 22}, request),
             "late acknowledgment of the obsolete native identity is ignored");
-    require(state.complete(5, 4, 0) == Completion::Failed,
-            "success without the matching applied generation grants no approval");
+    require(state.complete(5, 4, 0) == Completion::Failed &&
+                state.canShow(22, {1, 10, 22}, request) && generation == 5,
+            "an unapplied update must release the replacement without resubmitting");
 
     state.retry();
     require(!state.canShow(22, {1, 10, 22}, request), "replacement can be retried");
@@ -78,11 +79,13 @@ void rejectedReplacementPreservesAcceptedRequest() {
     int requests = 0;
     const auto request = [&](const auto&) -> std::uint64_t { return ++requests == 1 ? 1 : 0; };
     require(!state.canShow(10, {1, 10}, request), "first request is accepted asynchronously");
-    require(!state.canShow(20, {1, 10, 20}, request) && state.pending(),
-            "rejected expansion must not abandon the accepted generation");
+    require(state.canShow(20, {1, 10, 20}, request) && state.pending(),
+            "rejected expansion releases the child without abandoning the accepted generation");
+    require(!state.canShow(10, {1, 10, 20}, request) && requests == 2,
+            "rejecting a child cannot release its parent while the parent's request is pending");
     require(state.complete(1, 1, 0) == Completion::Applied,
             "accepted generation can still complete after rejection");
-    require(state.canShow(10, {1, 10, 20}, request) && !state.canShow(20, {1, 10, 20}, request) &&
+    require(state.canShow(10, {1, 10, 20}, request) && state.canShow(20, {1, 10, 20}, request) &&
                 requests == 2,
             "rejection does not revoke approval or continuously resubmit a failed snapshot");
 
@@ -91,9 +94,31 @@ void rejectedReplacementPreservesAcceptedRequest() {
     state.canShow(10, {1, 10}, request);
     state.canShow(20, {1, 10, 20}, request);
     state.complete(1, 0, 2);
-    require(!state.canShow(10, {1, 10}, request) && !state.canShow(20, {1, 10, 20}, request) &&
+    require(state.canShow(10, {1, 10}, request) && state.canShow(20, {1, 10, 20}, request) &&
                 requests == 2,
             "failure of the older accepted request does not forget a rejected replacement");
+
+    state = {};
+    requests = 0;
+    state.canShow(10, {1, 10}, request);
+    require(!state.canShow(10, {1, 10, 20}, request) && state.canShow(20, {1, 10, 20}, request) &&
+                requests == 2,
+            "the pending identity stays blocked even when its relayout submits the expansion");
+}
+
+void unavailableExclusionDoesNotBlockPopups() {
+    RecordingPopupExclusions state;
+    std::uint64_t generation = 0;
+    const auto request = [&](const auto&) { return ++generation; };
+    require(state.canShow(0, {1}, request) && state.canShow(10, {1}, request) && generation == 0,
+            "missing window identities cannot hold a popup open request");
+    require(!state.canShow(10, {1, 10}, request), "a pending update waits for its result");
+    require(state.failPending() == Completion::Failed && !state.pending() &&
+                state.canShow(10, {1, 10}, request) && generation == 1,
+            "an unavailable status releases the popup without resubmitting");
+    state.retry();
+    require(!state.canShow(10, {1, 10}, request) && generation == 2,
+            "the next open can try exclusion again");
 }
 
 void destroyedPendingWindowIsRemovedFromSubmittedFilter() {
@@ -136,7 +161,23 @@ void submittedRemovalRevokesObsoleteApproval() {
             "reintroduced identity opens only after the restoring filter is acknowledged");
 }
 
-void pendingNestedPopupPreservesParent() {
+void failedRemovalIsRetriedOnNextOpen() {
+    RecordingPopupExclusions state;
+    std::uint64_t generation = 0;
+    const auto request = [&](const auto&) { return ++generation; };
+    state.canShow(10, {1, 10, 20}, request);
+    state.complete(1, 1, 0);
+    state.canShow(10, {1, 10}, request);
+    require(state.complete(2, 1, 2) == Completion::Failed && state.canShow(10, {1, 10}, request) &&
+                generation == 2,
+            "a failed removal keeps the parent usable without resubmitting on layout");
+    state.retry();
+    require(state.canShow(10, {1, 10}, request) && generation == 3 &&
+                state.complete(3, 3, 0) == Completion::Applied,
+            "the next open reconciles a failed removal even when all surviving IDs were approved");
+}
+
+void pendingNestedPopupPreservesParent(bool parentExcluded) {
     using adqt::widgets::AdPopover;
     QWidget host;
     QPushButton trigger(&host);
@@ -156,7 +197,7 @@ void pendingNestedPopupPreservesParent() {
             identities.insert(surface, id);
             windows.push_back(id);
         }
-        return state.canShow(identities.value(surface), windows, request);
+        return state.canShow(identities.value(surface), windows, request, surface->isVisible());
     });
     QObject::connect(&guard, &adqt::widgets::AdPopupSurfaceGuard::surfaceRequested,
                      [&state](QWidget*) { state.retry(); });
@@ -168,9 +209,12 @@ void pendingNestedPopupPreservesParent() {
     parent.setContentWidget(nestedTrigger);
     parent.show();
     require(!parent.surfaceWidget()->isVisible(), "initial parent awaits acknowledgment");
-    state.complete(1, 1, 0);
+    if (parentExcluded)
+        state.complete(1, 1, 0);
+    else
+        state.complete(1, 0, 2);
     guard.refresh();
-    require(parent.surfaceWidget()->isVisible(), "acknowledged parent becomes visible");
+    require(parent.surfaceWidget()->isVisible(), "parent opens after either exclusion result");
 
     AdPopover child;
     child.setSourceWidget(nestedTrigger);
@@ -183,15 +227,16 @@ void pendingNestedPopupPreservesParent() {
     QCoreApplication::processEvents();
     require(parent.surfaceWidget()->isVisible() && child.isVisible() &&
                 !child.surfaceWidget()->isVisible() && generation == 2,
-            "parent relayout preserves the pending child request and approved parent surface");
+            "a pending child must not hide an open parent even if parent exclusion failed");
     state.complete(2, 1, 2);
     guard.refresh();
     require(parent.surfaceWidget()->isVisible() && child.isVisible() &&
-                !child.surfaceWidget()->isVisible() && generation == 2,
-            "failed child filter leaves the parent usable without a retry loop");
+                child.surfaceWidget()->isVisible() && generation == 2,
+            "failed child filter leaves both popups usable without a retry loop");
     child.hide();
     child.show();
-    require(generation == 3, "reopening the failed child retries exclusion");
+    require(generation == 3 && !child.surfaceWidget()->isVisible(),
+            "reopening the failed child retries exclusion before showing it");
     state.complete(3, 3, 0);
     guard.refresh();
     require(parent.surfaceWidget()->isVisible() && child.surfaceWidget()->isVisible(),
@@ -218,7 +263,10 @@ void pendingNestedPopupPreservesParent() {
 void recordingPopupExclusionTests() {
     acknowledgmentsFollowNativeIdentities();
     rejectedReplacementPreservesAcceptedRequest();
+    unavailableExclusionDoesNotBlockPopups();
     destroyedPendingWindowIsRemovedFromSubmittedFilter();
     submittedRemovalRevokesObsoleteApproval();
-    pendingNestedPopupPreservesParent();
+    failedRemovalIsRetriedOnNextOpen();
+    pendingNestedPopupPreservesParent(true);
+    pendingNestedPopupPreservesParent(false);
 }

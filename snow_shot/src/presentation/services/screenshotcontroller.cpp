@@ -1117,7 +1117,8 @@ ScreenshotController::Impl::Impl(ScreenshotController& controller,
                     updateSmartSelectionSettingForCurrentSession(
                         smartSelectionModeForCurrentRequest());
                 } else if (key == QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot")) {
-                    if (m_scrollingCaptureController)
+                    if (m_scrollingCaptureController &&
+                        snow_shot::platform::supportsWindowCaptureExclusion())
                         static_cast<void>(m_scrollingCaptureController->restart());
                 } else if (key == QStringLiteral("screenshot/auto_recognize_qr_code")) {
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
@@ -2722,7 +2723,7 @@ void ScreenshotController::Impl::prepareRecaptureWindows(quint64 generation) {
 #else
 
 #if defined(Q_OS_WIN) || defined(_WIN32)
-    if (snow_shot::platform::windows::supportsWindowCaptureExclusion()) {
+    if (snow_shot::platform::supportsWindowCaptureExclusion()) {
         m_recaptureExclusion = std::make_unique<snow_shot::presentation::WindowCaptureExclusion>(
             snow_shot::platform::windows::setWindowExcludedFromCapture);
         m_recaptureInputTransparency =
@@ -3550,7 +3551,8 @@ bool ScreenshotController::Impl::requestScrollingScreenshot(ScreenshotScrollingR
         }
         m_toolbarPresenter->hideSelectionToolbar();
         const snow_shot::storage::ScreenshotSettings settings;
-        if (settings.captureUiInScrollingScreenshot() && !m_scrollingInterfaceAcknowledged &&
+        if (snow_shot::platform::supportsWindowCaptureExclusion() &&
+            settings.captureUiInScrollingScreenshot() && !m_scrollingInterfaceAcknowledged &&
             !settings.scrollingInterfacePromptAcknowledged() &&
             m_scrollingCaptureController->initialUiOverlapsSelection(m_selection.pixelSelection(),
                                                                      mode)) {

@@ -546,7 +546,7 @@ struct ScreenRecordingController::Impl {
         }
         exclusionPollTimer.setInterval(33);
         QObject::connect(&exclusionPollTimer, &QTimer::timeout, &owner,
-                         [this] { pollToolbarExclusions(); });
+                         [this] { pollRecordingExclusions(); });
         captureViewportTimer.setObjectName(QStringLiteral("recordingCaptureViewportTimer"));
         captureViewportTimer.setInterval(16);
         captureViewportTimer.setTimerType(Qt::PreciseTimer);
@@ -710,14 +710,14 @@ struct ScreenRecordingController::Impl {
                                  tr("Motion preview unavailable: %1").arg(error));
         };
         toolbarWindow = uiSession->toolbar.get();
-        // Keep the toolbar above the area even when drawing or resizing activates the area.
-        toolbarWindow->setTransientOwnerWindow(areaWindow);
-        toolbarWindow->setAutoHideControlOwner(areaWindow);
-        toolbarWindow->setAutoHideControlShowGuard(
-            [this](QWidget* surface) { return guardToolbarSurface(surface); });
-        QObject::connect(toolbarWindow, &ScreenRecordingToolbarWindow::autoHideControlRequested,
-                         uiSession->connections.get(),
-                         [this](QWidget*) { toolbarExclusions.retry(); });
+        attachRecordingControls();
+        if (windowExclusionSupported) {
+            toolbarWindow->setAutoHideControlShowGuard(
+                [this](QWidget* surface) { return guardToolbarSurface(surface); });
+            QObject::connect(toolbarWindow, &ScreenRecordingToolbarWindow::autoHideControlRequested,
+                             uiSession->connections.get(),
+                             [this](QWidget*) { recordingExclusions.retry(); });
+        }
         areaWindow->setAttribute(Qt::WA_DeleteOnClose, false);
         toolbarWindow->setAttribute(Qt::WA_DeleteOnClose, false);
         areaWindow->setRecordingRegion(region);
@@ -743,6 +743,12 @@ struct ScreenRecordingController::Impl {
         syncAreaPresentation();
         showRecordingControls();
         SNOW_SHOT_RECORDING_PERF_MILESTONE("open.show_returned");
+    }
+
+    void attachRecordingControls() {
+        // Keep the toolbar above the area even when drawing or resizing activates the area.
+        toolbarWindow->setTransientOwnerWindow(areaWindow);
+        toolbarWindow->setAutoHideControlOwner(areaWindow);
     }
 
     void showRecordingControls() {
@@ -1776,15 +1782,16 @@ struct ScreenRecordingController::Impl {
             const auto capture =
                 sessionOutputSettings.profile.captureOptions(sessionPlayback.enabled());
             std::optional<RecordingKeyboardFont> keyboardFont;
-            areaCaptureExcluded = followsMouse();
+            // Unsupported systems must leave toolbar popups usable without an exclusion guard.
+            const bool canExcludeWindows = sources.capturesScreen() && windowExclusionSupported;
+            areaCaptureExcluded = canExcludeWindows && followsMouse();
             refreshAreaCaptureExclusion();
-            if (sources.capturesScreen() &&
-                !automationOptions.value(QStringLiteral("capture_toolbar"))
-                     .toBool(settings.captureToolbarInRecording())) {
+            if (canExcludeWindows && !automationOptions.value(QStringLiteral("capture_toolbar"))
+                                          .toBool(settings.captureToolbarInRecording())) {
                 excludeToolbarFromCapture();
             }
             const auto excludedWindowIds =
-                sources.capturesScreen() ? recordingExcludedWindowIds() : QVector<std::uint32_t>{};
+                canExcludeWindows ? recordingExcludedWindowIds() : QVector<std::uint32_t>{};
             const auto previewRetirement = audioPreviewRetirement;
             SnowCaptureDirectRecordingConfig config{};
             config.version = SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION;
@@ -2523,7 +2530,7 @@ struct ScreenRecordingController::Impl {
         retiring->deleteLater();
     }
 
-    bool excludeToolbarFromCapture() {
+    void excludeToolbarFromCapture() {
         // Reveal an already-collapsed control before changing capture policy.
         // Restoration also refreshes pending transitions, so inhibit auto-hide
         // until both retained windows have their new exclusion policy applied.
@@ -2532,20 +2539,21 @@ struct ScreenRecordingController::Impl {
             toolbarWindow->setAutoHideBlocked(&policyTransition, true);
         restoreToolbarCaptureVisibility();
         toolbarPopupsExcluded = true;
-        const bool excluded = captureExclusion.exclude(toolbarWindow);
         if (toolbarWindow) {
+            if (!captureExclusion.exclude(toolbarWindow))
+                reportExclusionError();
             // Create the retained native surface before collecting the capture
             // configuration, even when auto-hide is currently disabled.
-            static_cast<void>(captureExclusion.exclude(toolbarWindow->autoHideControlWindow()));
+            if (!captureExclusion.exclude(toolbarWindow->autoHideControlWindow()))
+                reportExclusionError();
             toolbarSurfaceGuard = std::make_unique<adqt::widgets::AdPopupSurfaceGuard>(
                 toolbarWindow, [this](QWidget* surface) { return guardToolbarSurface(surface); });
             QObject::connect(toolbarSurfaceGuard.get(),
                              &adqt::widgets::AdPopupSurfaceGuard::surfaceRequested, &owner,
-                             [this](QWidget*) { toolbarExclusions.retry(); });
+                             [this](QWidget*) { recordingExclusions.retry(); });
         }
         if (toolbarSurfaceGuard)
             toolbarSurfaceGuard->refresh();
-        return excluded;
     }
 
     QVector<std::uint32_t> recordingExcludedWindowIds() const {
@@ -2558,30 +2566,18 @@ struct ScreenRecordingController::Impl {
     }
 
     void refreshAreaCaptureExclusion() {
-        if (!areaCaptureExcluded || !areaWindow)
+        if (!areaCaptureExcluded || !areaWindow || !areaWindow->internalWinId())
             return;
-        // Revalidate even an existing lease: Qt can replace the native surface.
-        if (captureExclusionSetter && captureExclusionSetter(areaWindow, true))
-            static_cast<void>(areaCaptureExclusion.exclude(areaWindow));
+        const bool excluded = areaCaptureExclusion.exclude(areaWindow, /*reapply=*/true);
+        // Native replacement can detach either control, even if the affinity retry fails.
+        if (toolbarWindow)
+            attachRecordingControls();
+        if (!excluded) {
+            reportExclusionError();
+            return;
+        }
 #ifdef Q_OS_MACOS
-        if (!recordingSession || sessionStatus.busy())
-            return;
-        const auto id = snow_shot::platform::captureWindowId(areaWindow);
-        if (!id)
-            return;
-        static_cast<void>(toolbarExclusions.canShow(
-            *id, recordingExcludedWindowIds(), [this](const auto& windows) {
-                SnowCaptureExclusions exclusions{windows.constData(),
-                                                 static_cast<size_t>(windows.size()), nullptr, 0};
-                uint64_t generation = 0;
-                if (!snow_recording_session_request_exclusions(
-                        recordingSession.get(), &exclusions, windows.constData(),
-                        static_cast<uint32_t>(windows.size()), &generation))
-                    return uint64_t{0};
-                return generation;
-            }));
-        if (toolbarExclusions.pending())
-            exclusionPollTimer.start();
+        static_cast<void>(updateRecordingExclusions(areaWindow));
 #endif
     }
 
@@ -2604,6 +2600,7 @@ struct ScreenRecordingController::Impl {
         followScreen.clear();
         followGuide.reset();
         areaCaptureExcluded = false;
+        exclusionErrorReported = false;
         areaCaptureExclusion.restore();
         restoreToolbarCaptureVisibility();
     }
@@ -2611,8 +2608,7 @@ struct ScreenRecordingController::Impl {
     void restoreToolbarCaptureVisibility() {
         exclusionPollTimer.stop();
         toolbarPopupsExcluded = false;
-        toolbarExclusionErrorReported = false;
-        toolbarExclusions = {};
+        recordingExclusions = {};
         captureExclusion.restore();
         toolbarSurfaceGuard.reset();
         if (toolbarWindow)
@@ -2826,39 +2822,51 @@ struct ScreenRecordingController::Impl {
     bool guardToolbarSurface(QWidget* surface) {
         if (!toolbarPopupsExcluded)
             return true;
-        if (!surface || !snow_shot::platform::setWindowExcludedFromCapture(surface, true)) {
-            reportToolbarExclusionError();
-            return false;
+        // A popup can create a new translucent surface on every open.
+        if (surface && surface->isWindow())
+            snow_shot::platform::prepareWindowForCaptureExclusion(surface);
+        if (!captureExclusion.exclude(surface, /*reapply=*/true)) {
+            reportExclusionError();
+            return true;
         }
-        static_cast<void>(captureExclusion.exclude(surface));
 #ifdef Q_OS_MACOS
-        if (!recordingSession || sessionStatus.busy())
-            return false;
-        const auto ids = recordingExcludedWindowIds();
-        const auto windowId = snow_shot::platform::captureWindowId(surface);
-        if (!windowId) {
-            reportToolbarExclusionError();
-            return false;
-        }
-        const bool canShow = toolbarExclusions.canShow(*windowId, ids, [this](const auto& windows) {
-            SnowCaptureExclusions exclusions{windows.constData(),
-                                             static_cast<size_t>(windows.size()), nullptr, 0};
-            uint64_t generation = 0;
-            if (!snow_recording_session_request_exclusions(
-                    recordingSession.get(), &exclusions, windows.constData(),
-                    static_cast<uint32_t>(windows.size()), &generation)) {
-                reportToolbarExclusionError();
-                return uint64_t{0};
-            }
-            return generation;
-        });
-        if (toolbarExclusions.pending() && !exclusionPollTimer.isActive())
-            exclusionPollTimer.start();
-        return canShow;
+        return updateRecordingExclusions(surface);
 #else
         return true;
 #endif
     }
+
+#ifdef Q_OS_MACOS
+    bool updateRecordingExclusions(QWidget* surface) {
+        if (!recordingSession || sessionStatus.busy())
+            return false;
+        const auto windowId = snow_shot::platform::captureWindowId(surface);
+        auto ids = recordingExcludedWindowIds();
+        if (!windowId || !ids.contains(*windowId)) {
+            reportExclusionError();
+            return true;
+        }
+        const bool canShow = recordingExclusions.canShow(
+            *windowId, std::move(ids),
+            [this](const auto& windows) {
+                SnowCaptureExclusions exclusions{windows.constData(),
+                                                 static_cast<size_t>(windows.size()), nullptr, 0};
+                uint64_t generation = 0;
+                if (!snow_recording_session_request_exclusions(
+                        recordingSession.get(), &exclusions, windows.constData(),
+                        static_cast<uint32_t>(windows.size()), &generation) ||
+                    !generation) {
+                    reportExclusionError();
+                    return uint64_t{0};
+                }
+                return generation;
+            },
+            surface->isVisible());
+        if (recordingExclusions.pending() && !exclusionPollTimer.isActive())
+            exclusionPollTimer.start();
+        return canShow;
+    }
+#endif
 
     void showRecordingWarning(const QString& key, const QString& content) {
         if (!areaWindow)
@@ -2869,35 +2877,34 @@ struct ScreenRecordingController::Impl {
         adqt::widgets::AdMessageService::warning(std::move(request), areaWindow);
     }
 
-    void reportToolbarExclusionError() {
-        if (toolbarExclusionErrorReported || !areaWindow)
+    void reportExclusionError() {
+        if (exclusionErrorReported || !areaWindow)
             return;
-        toolbarExclusionErrorReported = true;
+        exclusionErrorReported = true;
         showRecordingWarning(
             QStringLiteral("recording-toolbar-exclusion-error"),
             QCoreApplication::translate("ScreenRecordingController",
-                                        "Unable to exclude toolbar controls from recording"));
+                                        "The recording may include on-screen controls"));
     }
 
-    void pollToolbarExclusions() {
+    void pollRecordingExclusions() {
 #ifdef Q_OS_MACOS
-        if (!recordingSession || sessionStatus.busy() || !toolbarExclusions.pending()) {
+        if (!recordingSession || sessionStatus.busy() || !recordingExclusions.pending()) {
             exclusionPollTimer.stop();
             return;
         }
         SnowRecordingExclusionStatus status{};
-        if (!snow_recording_session_exclusion_status(recordingSession.get(), &status))
-            return;
-        const auto completion = toolbarExclusions.complete(
-            status.requested_generation, status.applied_generation, status.status);
+        const auto completion =
+            snow_recording_session_exclusion_status(recordingSession.get(), &status)
+                ? recordingExclusions.complete(status.requested_generation,
+                                               status.applied_generation, status.status)
+                : recordingExclusions.failPending();
         if (completion == snow_shot::presentation::RecordingPopupExclusions::Completion::Pending)
             return;
         exclusionPollTimer.stop();
-        if (completion == snow_shot::presentation::RecordingPopupExclusions::Completion::Failed &&
-            toolbarPopupsExcluded)
-            reportToolbarExclusionError();
-        // Refresh on failure too: a native identity may have changed while the
-        // failed request was in flight. Unchanged failed snapshots stay blocked.
+        if (completion == snow_shot::presentation::RecordingPopupExclusions::Completion::Failed)
+            reportExclusionError();
+        // Release waiting controls on failure too, without retrying the same filter on layout.
         if (toolbarSurfaceGuard)
             toolbarSurfaceGuard->refresh();
         if (toolbarWindow)
@@ -3372,8 +3379,8 @@ struct ScreenRecordingController::Impl {
     std::shared_future<void> audioPreviewRetirement;
     QTimer exclusionPollTimer;
     bool toolbarPopupsExcluded = false;
-    bool toolbarExclusionErrorReported = false;
-    snow_shot::presentation::RecordingPopupExclusions toolbarExclusions;
+    bool exclusionErrorReported = false;
+    snow_shot::presentation::RecordingPopupExclusions recordingExclusions;
     std::unique_ptr<adqt::widgets::AdPopupSurfaceGuard> toolbarSurfaceGuard;
     QString outputFormat = QStringLiteral("mp4");
     int startDelaySeconds = 0;
@@ -3426,18 +3433,16 @@ struct ScreenRecordingController::Impl {
     bool desktopCaptureActive = false;
     bool startScheduled = false;
     quint64 startGeneration = 0;
+    bool windowExclusionSupported = snow_shot::platform::supportsWindowCaptureExclusion();
     snow_shot::presentation::WindowCaptureExclusion::Setter captureExclusionSetter{
-#if defined(Q_OS_WIN) || defined(_WIN32) || defined(Q_OS_MACOS)
-        snow_shot::platform::setWindowExcludedFromCapture
-#endif
-    };
+        snow_shot::platform::setWindowExcludedFromCapture};
     snow_shot::presentation::WindowCaptureExclusion areaCaptureExclusion{
         [this](QWidget* window, bool excluded) {
-            return captureExclusionSetter && captureExclusionSetter(window, excluded);
+            return captureExclusionSetter(window, excluded);
         }};
     snow_shot::presentation::WindowCaptureExclusion captureExclusion{
         [this](QWidget* window, bool excluded) {
-            return captureExclusionSetter && captureExclusionSetter(window, excluded);
+            return captureExclusionSetter(window, excluded);
         }};
 };
 
@@ -3460,8 +3465,9 @@ void ScreenRecordingController::completeRecordingForTests(const QString& path) {
 #endif
 
 #ifdef SNOW_SHOT_TEST_HOOKS
-void ScreenRecordingController::setCaptureExclusionSetterForTests(
-    std::function<bool(QWidget*, bool)> setter) {
+void ScreenRecordingController::setCaptureExclusionForTests(
+    bool supported, std::function<bool(QWidget*, bool)> setter) {
+    m_impl->windowExclusionSupported = supported;
     m_impl->captureExclusionSetter = std::move(setter);
 }
 

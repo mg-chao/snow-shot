@@ -259,6 +259,14 @@ int verifyFollowAreaCaptureExclusion(QWidget& area, const std::function<void()>&
     move();
     QCoreApplication::processEvents();
     passed = verify(QStringLiteral("moved-excluded"), true) && passed;
+    // Newer Windows builds can exclude the raster window directly. Check the
+    // pixels from the replacement surface on those hosts too.
+    if (!composition::usesCaptureExclusionComposition(&area)) {
+        passed = composition::applyCaptureExclusionCompositionFallback(&area) && passed;
+        passed = snow_shot::platform::setWindowExcludedFromCapture(&area, true) && passed;
+        move();
+        passed = verify(QStringLiteral("composed-excluded"), true) && passed;
+    }
     passed = snow_shot::platform::setWindowExcludedFromCapture(&area, false) && passed;
     passed = verify(QStringLiteral("restored"), false) && passed;
     area.hide();
