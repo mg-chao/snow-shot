@@ -55,11 +55,15 @@ individual timing threshold because a few milliseconds of scheduling noise domin
 
 Settings sections retain lightweight, focusable shells. Their controls are created on viewport
 entry, keyboard entry, or explicit navigation. Newly created rows are initialized inside a hidden
-body and attached together. Toolbar editors are deferred independently, since an editor can be
-below the fold within an otherwise visible section. Estimated heights are replaced with actual
-layout heights while preserving the visible section's scroll offset or remaining at the bottom
-when the user scrolled to the end. Created controls stay alive
-until the page is destroyed; cross-page caching is unchanged.
+body and attached together. Toolbar previews can be deferred independently of their sections.
+Created controls stay alive until the page is destroyed.
+
+A section jump keeps the requested header aligned with the content's top margin. As section and
+editor estimates are replaced, the page uses the updated destination to decide what to load and
+sets the scrollbar once at the end of the pass. Later layout changes can move the header again.
+The page follows it until another navigation or an independent scroll. A temporary scroll range
+limit does not cancel the jump. Manual scrolling preserves the visible section's offset or stays
+at the bottom when the user has scrolled to the end.
 
 The page performs one value initialization pass, updates style properties only when they change,
 and avoids repolishing controls before their first normal polish. Unchanged select options retain
@@ -78,6 +82,9 @@ including a notification during a refresh, alongside existing write/reset/confli
 color, configuration-transfer, shortcut, theme, translation, custom-model, and export-dialog tests
 cover the surrounding behaviors. Tests that inspect offscreen controls explicitly navigate to the
 relevant section before inspecting them.
+
+`snow-shot-settings-navigation-tests` checks jumps across unloaded toolbars, rapid tab changes,
+manual scrolling, delayed toolbar layout and viewport sizes that clamp the destination.
 
 ## Initial-load changes (2026-10-04)
 
