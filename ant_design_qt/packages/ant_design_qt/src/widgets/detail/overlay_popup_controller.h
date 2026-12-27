@@ -94,6 +94,7 @@ class OverlayPopupController final : public QObject, private PopupInteractionOwn
   VisibilityMode visibilityMode() const { return visibilityMode_; }
   void setVisibilityMode(VisibilityMode value);
 
+  // The request stays open across guard checks and native window replacement.
   bool popupVisible() const { return popupVisible_; }
   void setPopupVisible(bool value);
   void showForHover();
@@ -119,6 +120,8 @@ class OverlayPopupController final : public QObject, private PopupInteractionOwn
   void popupOpening();
   void popupVisibleChanged(bool value);
   void popupVisibilityRequested(bool value);
+  // A layout can lose its anchor even while the surface is waiting for a guard.
+  void popupPlacementRejected();
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -139,7 +142,6 @@ class OverlayPopupController final : public QObject, private PopupInteractionOwn
 
   QRect resolvedAnchorRect(QWidget* coordinateWidget, QScreen** screen = nullptr) const;
   void tracePopup(const char* event, int detail = 0) const;
-  int geometryRejection_ = 0;
   void setReasonOpen(InternalOpenReason reason, bool enabled);
   bool reasonOpen(InternalOpenReason reason) const;
   void clearAllOpenReasons();
@@ -174,9 +176,12 @@ class OverlayPopupController final : public QObject, private PopupInteractionOwn
   void finishPopupVisibilityUpdate();
   bool preparePopupSurface();
   void syncPreparedPopupVisibility();
-  void applySurfaceVisibility(QWidget* popup, bool shouldShow, bool raiseWhenShowing);
+  bool syncPopupSurface(const QPointer<QWidget>& popup);
+  bool isRequestedSurface(const QWidget* popup) const;
+  void applySurfaceVisibility(const QPointer<QWidget>& popup, bool shouldShow);
   bool hasSurfaceShowGuard() const;
-  bool syncPopupGeometry();
+  enum class GeometryRejection { None, MissingParent, InvisibleAnchor, PlacementPolicy };
+  bool syncPopupGeometry(const QPointer<QWidget>& popup);
   bool popupUsesInWindowLayer() const;
   bool popupUsesTopLevelToolLayer() const;
   void syncPopupTooltipRoute();
@@ -251,6 +256,7 @@ class OverlayPopupController final : public QObject, private PopupInteractionOwn
   qint64 nextAnchorScrollWatchersRefreshMs_ = 0;
   bool geometryFrameSyncSubscribed_ = false;
   qint64 geometryFrameSyncDeadlineMs_ = -1;
+  GeometryRejection geometryRejection_ = GeometryRejection::None;
   QPointer<QWidget> geometrySyncParent_;
   QRect geometrySyncAnchorRect_;
   QRect geometrySyncBounds_;

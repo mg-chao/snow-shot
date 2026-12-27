@@ -1,3 +1,4 @@
+#include <QAccessible>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QHelpEvent>
@@ -11,6 +12,7 @@
 #include <QProxyStyle>
 #include <QPointer>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QSignalSpy>
 #include <QStyleOption>
@@ -20,6 +22,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <utility>
 
 #include "widgets/date_picker.h"
@@ -29,6 +32,8 @@
 #include "widgets/detail/overlay_popup_controller.h"
 #include "widgets/detail/qt_tooltip_bridge.h"
 #include "widgets/popover.h"
+#include "widgets/popup_interaction_host.h"
+#include "widgets/popup_surface_guard.h"
 #include "widgets/select.h"
 #include "widgets/tooltip.h"
 
@@ -99,6 +104,15 @@ void enterWidget(QWidget& widget) {
   QApplication::sendEvent(&widget, &event);
 }
 
+// Native show/hide can synthesize another Enter for the widget under the
+// cursor. Keep timed hover tests driven only by their explicit input.
+void placeHoverHost(QWidget& host) {
+  const auto screen = QApplication::primaryScreen()->availableGeometry();
+  host.resize(280, 80);
+  const int offset = QCursor::pos().x() <= screen.center().x() ? 20 : -host.width() - 20;
+  host.move(screen.center() + QPoint(offset, 0));
+}
+
 AdTooltip* visibleTooltip() {
   for (auto* tip : qApp->findChildren<AdTooltip*>()) {
     if (tip->isVisible()) return tip;
@@ -161,6 +175,16 @@ class QtToolPopupTest final : public QObject {
   void warmGroupReusesTooltipSurface();
   void visibleTooltipReparentsPopupInteraction();
   void liveTooltipContentTracksPresentationChanges();
+  void guardedHoverWaitsForVisibleTooltip();
+  void guardedPopupTooltipExpiresAfterApproval();
+  void guardedExplicitTooltipKeepsRequestedText();
+  void guardedTooltipCancelsOnClipping_data();
+  void guardedTooltipCancelsOnClipping();
+  void rejectedLayoutPreservesReplacementTooltip();
+  void guardedTooltipsCancelBeforeApproval();
+  void guardedTooltipSurfaceStaysWithinScope();
+  void guardedTooltipSurvivesNativeReplacement();
+  void tooltipAccessibilityReflectsSurfaceVisibility();
   void rejectedGroupTooltipReleasesAnchor();
   void resetGroupIgnoresDelayedHelpEvent();
   void reenteredTriggerKeepsTooltipOnlyForPopupFocus();
@@ -615,6 +639,8 @@ void QtToolPopupTest::itemTooltipFollowsViewportRegion() {
   QCOMPARE(tip->text(), list.item(0)->toolTip());
   QCOMPARE(tip->anchorRect(), list.visualItemRect(list.item(0)));
   QSignalSpy visibility(tip, &AdTooltip::visibleChanged);
+  list.viewport()->setToolTip(QStringLiteral("List help"));
+  QCOMPARE(tip->text(), list.item(0)->toolTip());
   help(1);
   QCOMPARE(tip->text(), list.item(1)->toolTip());
   QCOMPARE(tip->anchorRect(), list.visualItemRect(list.item(1)));
@@ -694,11 +720,9 @@ void QtToolPopupTest::warmGroupReusesTooltipSurface() {
 void QtToolPopupTest::liveTooltipContentTracksPresentationChanges() {
   AdTooltip::installApplicationTooltips();
   QWidget host;
-  host.resize(280, 80);
-  const auto screen = QApplication::primaryScreen()->availableGeometry();
-  host.move(screen.center() - host.rect().center());
+  placeHoverHost(host);
   QPushButton button(&host);
-  button.setGeometry(QCursor::pos().x() <= screen.center().x() ? 160 : 10, 10, 100, 32);
+  button.setGeometry(10, 10, 100, 32);
   const AdTooltip::Content copy{QStringLiteral("Copy"), QStringLiteral("Ctrl+C")};
   AdTooltip::setWidgetContent(&button, copy);
   host.show();
@@ -723,6 +747,405 @@ void QtToolPopupTest::liveTooltipContentTracksPresentationChanges() {
   QApplication::sendEvent(&button, &leave);
   AdTooltip::setWidgetContent(&button, {copy.text, QStringLiteral("Ctrl+Insert")});
   QTRY_VERIFY_WITH_TIMEOUT(!tip->isVisible(), 1000);
+}
+
+void QtToolPopupTest::guardedHoverWaitsForVisibleTooltip() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  placeHoverHost(host);
+  QPushButton first(&host), second(&host);
+  first.setGeometry(10, 10, 100, 32);
+  second.setGeometry(150, 10, 100, 32);
+  first.setToolTip(QStringLiteral("Pause"));
+  second.setToolTip(QStringLiteral("Stop"));
+  host.show();
+  QCoreApplication::processEvents();
+
+  bool allow = false;
+  auto guard =
+      std::make_unique<adqt::widgets::AdPopupSurfaceGuard>(&host, [&](QWidget*) { return allow; });
+  QSignalSpy requests(guard.get(), &adqt::widgets::AdPopupSurfaceGuard::surfaceRequested);
+  AdTooltip::setHoverGroupDelay(&host, AdTooltip::HoverDelay::Immediate);
+  enterWidget(first);
+  QCOMPARE(requests.size(), 1);
+  QVERIFY(!visibleTooltip());
+  AdTooltip::setWidgetContent(&first, {QStringLiteral("Resume"), QStringLiteral("F8")});
+  enterWidget(first);
+  guard->refresh();
+  QCOMPARE(requests.size(), 1);
+  QVERIFY(!visibleTooltip());
+  AdTooltip::setHoverGroupDelay(&host, AdTooltip::HoverDelay::Normal);
+  allow = true;
+  guard->refresh();
+  auto* tip = visibleTooltip();
+  QVERIFY(tip);
+  QCOMPARE(tip->targetWidget(), &first);
+  QCOMPARE(tip->text(), QStringLiteral("Resume"));
+  QCOMPARE(tip->shortcutText(), QStringLiteral("F8"));
+
+  // The delayed show warms this group just like a synchronous show.
+  enterWidget(second);
+  QVERIFY(tip->isVisible());
+  QCOMPARE(tip->targetWidget(), &second);
+  QCOMPARE(requests.size(), 1);
+
+  // Recording can stop while the current surface is waiting for a new filter.
+  allow = false;
+  guard->refresh();
+  QVERIFY(!tip->isVisible());
+  guard.reset();
+  QVERIFY(!tip->targetWidget());
+  QVERIFY(!adqt::widgets::detail::popupInteractionActive(&host));
+  QCoreApplication::processEvents();
+  QVERIFY(!visibleTooltip());
+  second.setToolTip(QStringLiteral("Finish"));
+  enterWidget(second);
+  QVERIFY(tip->isVisible());
+  QCOMPARE(tip->targetWidget(), &second);
+  QCOMPARE(tip->text(), second.toolTip());
+}
+
+void QtToolPopupTest::guardedPopupTooltipExpiresAfterApproval() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  placeHoverHost(host);
+  QPushButton trigger(&host);
+  host.show();
+  QCoreApplication::processEvents();
+  AdPopover popup;
+  popup.setSourceWidget(&trigger);
+  popup.setTriggers({});
+  popup.setPopupLayerMode(AdPopover::PopupLayerMode::QtTool);
+  auto* option = new QPushButton(QStringLiteral("Rectangle"));
+  option->setToolTip(QStringLiteral("Draw rectangle"));
+  option->setToolTipDuration(1);
+  popup.setContentWidget(option);
+  bool allowParent = false;
+  bool allowTooltip = false;
+  adqt::widgets::AdPopupSurfaceGuard guard(&host, [&](QWidget* surface) {
+    return surface == popup.surfaceWidget() ? allowParent : allowTooltip;
+  });
+  popup.show();
+  QVERIFY(!option->isVisible());
+  allowParent = true;
+  guard.refresh();
+  QCoreApplication::processEvents();
+  QVERIFY(option->isVisible());
+
+  const QPoint center = option->rect().center();
+  QHelpEvent help(QEvent::ToolTip, center, option->mapToGlobal(center));
+  QApplication::sendEvent(option, &help);
+  QVERIFY(help.isAccepted());
+  const AdTooltip::Content updated{QStringLiteral("Draw square"), QStringLiteral("Shift")};
+  AdTooltip::setWidgetContent(option, updated);
+  QTest::qWait(20);  // Longer than the requested display duration.
+  QVERIFY(!visibleTooltip());
+  allowTooltip = true;
+  guard.refresh();
+  auto* tip = visibleTooltip();
+  QVERIFY(tip && tip->targetWidget() == option);
+  QCOMPARE(tip->anchorWidget(), popup.surfaceWidget());
+  QCOMPARE(tip->text(), updated.text);
+  QCOMPARE(tip->shortcutText(), updated.shortcut);
+  QTRY_VERIFY_WITH_TIMEOUT(!tip->isVisible(), 1000);
+  QVERIFY(option->isVisible());
+
+  allowTooltip = false;
+  QApplication::sendEvent(option, &help);
+  QCOMPARE(tip->targetWidget(), option);
+  option->setToolTip({});
+  QVERIFY(!tip->targetWidget());
+  allowTooltip = true;
+  guard.refresh();
+  QVERIFY(!visibleTooltip());
+  QVERIFY(option->isVisible());
+}
+
+void QtToolPopupTest::guardedExplicitTooltipKeepsRequestedText() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  placeHoverHost(host);
+  QPushButton button(&host);
+  const QString text = QStringLiteral("Record");
+  button.setToolTip(text);
+  host.show();
+  QCoreApplication::processEvents();
+  bool allow = false;
+  adqt::widgets::AdPopupSurfaceGuard guard(&host, [&](QWidget*) { return allow; });
+  AdTooltip::setHoverGroupDelay(&host, AdTooltip::HoverDelay::Immediate);
+  enterWidget(button);
+  // Even identical text can switch from widget-owned content to an explicit request.
+  AdTooltip::showText(&button, text);
+  button.setToolTip(QStringLiteral("Pause"));
+  allow = true;
+  guard.refresh();
+  auto* tip = visibleTooltip();
+  QVERIFY(tip && tip->targetWidget() == &button);
+  QCOMPARE(tip->text(), text);
+  button.setToolTip({});
+  QVERIFY(tip->isVisible());
+  QCOMPARE(tip->text(), text);
+}
+
+void QtToolPopupTest::guardedTooltipCancelsOnClipping_data() {
+  QTest::addColumn<bool>("approved");
+  QTest::newRow("visible") << true;
+  QTest::newRow("waiting for approval") << false;
+}
+
+void QtToolPopupTest::guardedTooltipCancelsOnClipping() {
+  QFETCH(bool, approved);
+  using adqt::widgets::detail::popupInteractionActive;
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  placeHoverHost(host);
+  QPushButton button(&host);
+  button.setGeometry(10, 10, 100, 32);
+  button.setToolTip(QStringLiteral("Pause"));
+  host.show();
+  QCoreApplication::processEvents();
+  adqt::widgets::AdPopupSurfaceGuard guard(&host, [&](QWidget*) { return approved; });
+  AdTooltip::setHoverGroupDelay(&host, AdTooltip::HoverDelay::Immediate);
+  enterWidget(button);
+  auto* tip = qApp->findChild<AdTooltip*>();
+  QVERIFY(tip && tip->targetWidget() == &button);
+  QCOMPARE(tip->isVisible(), approved);
+  QVERIFY(popupInteractionActive(&host));
+
+  // A deferred layout can reject an anchor without a Leave or even a surface Hide.
+  const QPoint original = button.pos();
+  button.move(host.width() + 1, original.y());
+  QTRY_VERIFY_WITH_TIMEOUT(!popupInteractionActive(&host), 1000);
+  QVERIFY(!tip->isVisible());
+  QVERIFY(!tip->targetWidget());
+  QVERIFY(!tip->anchorWidget());
+  button.move(original);
+  approved = true;
+  guard.refresh();
+  QCoreApplication::processEvents();
+  QVERIFY(!visibleTooltip());
+  enterWidget(button);
+  QVERIFY(tip->isVisible());
+}
+
+void QtToolPopupTest::rejectedLayoutPreservesReplacementTooltip() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  placeHoverHost(host);
+  QPushButton first(&host), second(&host);
+  first.setGeometry(10, 10, 100, 32);
+  second.setGeometry(150, 10, 100, 32);
+  host.show();
+  QCoreApplication::processEvents();
+  adqt::widgets::AdPopupSurfaceGuard guard(&host, [](QWidget*) { return true; });
+  AdTooltip::showText(&first, QStringLiteral("Pause"));
+  auto* tip = visibleTooltip();
+  QVERIFY(tip && tip->targetWidget() == &first);
+  QPointer<QWidget> surface = findSurface(QStringLiteral("adtooltip-surface"), true);
+  QSignalSpy visibility(tip, &AdTooltip::visibleChanged);
+  connect(
+      tip, &AdTooltip::targetWidgetChanged, &host,
+      [&](QWidget* target) {
+        if (!target) AdTooltip::showText(&second, QStringLiteral("Stop"));
+      },
+      Qt::SingleShotConnection);
+
+  // The replacement reuses the same native window inside the first layout's callback.
+  first.move(host.width() + 1, first.y());
+  guard.refresh();
+  QCOMPARE(tip->targetWidget(), &second);
+  QVERIFY(surface && surface->isVisible());
+  QCOMPARE(visibility.count(), 2);
+}
+
+void QtToolPopupTest::guardedTooltipsCancelBeforeApproval() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  placeHoverHost(host);
+  QPushButton button(&host);
+  button.setToolTip(QStringLiteral("Record"));
+  host.show();
+  QCoreApplication::processEvents();
+  bool allow = false;
+  adqt::widgets::AdPopupSurfaceGuard guard(&host, [&](QWidget*) { return allow; });
+  QSignalSpy requests(&guard, &adqt::widgets::AdPopupSurfaceGuard::surfaceRequested);
+  AdTooltip::setHoverGroupDelay(&host, AdTooltip::HoverDelay::Immediate);
+  enterWidget(button);
+  QCOMPARE(requests.size(), 1);
+  QEvent leave(QEvent::Leave);
+  QApplication::sendEvent(&button, &leave);
+  allow = true;
+  guard.refresh();
+  QVERIFY(!visibleTooltip());
+  AdTooltip::setHoverGroupDelay(&host, AdTooltip::HoverDelay::Normal);
+  enterWidget(button);
+  QVERIFY(!visibleTooltip());  // A cancelled request does not warm the group.
+
+  allow = false;
+  AdTooltip::showText(&button, button.toolTip());
+  QCOMPARE(requests.size(), 2);
+  AdTooltip::showText(&button, {});
+  allow = true;
+  guard.refresh();
+  QVERIFY(!visibleTooltip());
+
+  allow = false;
+  AdTooltip manual;
+  manual.setLayerMode(AdTooltip::LayerMode::TopLevelTransient);
+  manual.setTargetWidget(&button);
+  manual.setText(button.toolTip());
+  manual.toggle();
+  QCOMPARE(requests.size(), 3);
+  QVERIFY(!manual.isVisible());
+  QPointer<QWidget> pending = requests.last().first().value<QWidget*>();
+  QVERIFY(pending);
+  QEvent replacement(QEvent::WinIdChange);
+  QApplication::sendEvent(pending, &replacement);
+  manual.setPopupLifetime(AdTooltip::PopupLifetime::RecreateOnOpen);
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QVERIFY(pending);
+  manual.toggle();
+  allow = true;
+  guard.refresh();
+  QVERIFY(!manual.isVisible());
+}
+
+void QtToolPopupTest::guardedTooltipSurfaceStaysWithinScope() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host, other;
+  placeHoverHost(host);
+  placeHoverHost(other);
+  other.move(other.pos() - QPoint(0, 140));
+  QPushButton first(&host), second(&other);
+  first.setToolTip(QStringLiteral("Record"));
+  second.setToolTip(QStringLiteral("Settings"));
+  host.show();
+  other.show();
+  QCoreApplication::processEvents();
+  AdTooltip::setHoverGroupDelay(&host, AdTooltip::HoverDelay::Immediate);
+  AdTooltip::setHoverGroupDelay(&other, AdTooltip::HoverDelay::Immediate);
+
+  // A tooltip may already be open when the recording guard is installed.
+  enterWidget(first);
+  QPointer<QWidget> surface = findSurface(QStringLiteral("adtooltip-surface"), true);
+  QVERIFY(surface && surface->internalWinId());
+  const auto nativeId = surface->internalWinId();
+  {
+    adqt::widgets::AdPopupSurfaceGuard guard(&host, [](QWidget*) { return true; });
+    guard.refresh();
+    AdTooltip::resetHoverGroup(&host);
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(surface && !surface->isVisible());
+    QCOMPARE(surface->internalWinId(), nativeId);
+
+    enterWidget(second);
+    auto* unrelated = findSurface(QStringLiteral("adtooltip-surface"), true);
+    QVERIFY(unrelated && unrelated != surface);
+    enterWidget(first);
+    QVERIFY(surface->isVisible());
+    QCOMPARE(surface->internalWinId(), nativeId);
+    QVERIFY(visibleTooltip());
+    QCOMPARE(visibleTooltip()->targetWidget(), &first);
+
+    // An explicit presentation can switch scopes without a preceding leave.
+    QPointer<QWidget> secondSurface;
+    {
+      adqt::widgets::AdPopupSurfaceGuard otherGuard(&other, [](QWidget*) { return true; });
+      AdTooltip::showText(&second, second.toolTip());
+      QVERIFY(surface && !surface->isVisible());
+      secondSurface = findSurface(QStringLiteral("adtooltip-surface"), true);
+      QVERIFY(secondSurface && secondSurface != surface);
+      AdTooltip::showText(&first, first.toolTip());
+      QVERIFY(secondSurface && !secondSurface->isVisible());
+    }
+    QTRY_VERIFY(!secondSurface);
+    QVERIFY(surface && surface->isVisible());
+    QCOMPARE(surface->internalWinId(), nativeId);
+    AdTooltip::resetHoverGroup(&host);
+  }
+  QTRY_VERIFY(!surface);
+}
+
+void QtToolPopupTest::guardedTooltipSurvivesNativeReplacement() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  placeHoverHost(host);
+  QPushButton button(&host);
+  button.setToolTip(QStringLiteral("Pause"));
+  button.setToolTipDuration(10);
+  host.show();
+  QCoreApplication::processEvents();
+  bool allow = false;
+  adqt::widgets::AdPopupSurfaceGuard guard(&host, [&](QWidget*) { return allow; });
+  QSignalSpy requests(&guard, &adqt::widgets::AdPopupSurfaceGuard::surfaceRequested);
+  AdTooltip::setHoverGroupDelay(&host, AdTooltip::HoverDelay::Immediate);
+  enterWidget(button);
+  QCOMPARE(requests.size(), 1);
+  QPointer<QWidget> pending = requests.first().first().value<QWidget*>();
+  QVERIFY(pending && !pending->isVisible());
+  QEvent replacement(QEvent::WinIdChange);
+  QApplication::sendEvent(pending, &replacement);
+  // The native identity changed, but the queued layout has not run yet.
+  enterWidget(button);
+  QCOMPARE(requests.size(), 1);
+  allow = true;
+  guard.refresh();
+  QVERIFY(pending && pending->isVisible());
+
+  // A second replacement interrupts display. The old timer must not cancel
+  // the open request while the new native identity is awaiting approval.
+  allow = false;
+  QApplication::sendEvent(pending, &replacement);
+  QVERIFY(!pending->isVisible());
+  QTest::qWait(40);
+  allow = true;
+  guard.refresh();
+  QCOMPARE(requests.size(), 1);
+  QVERIFY(pending && pending->isVisible());
+  QTRY_VERIFY_WITH_TIMEOUT(!pending || !pending->isVisible(), 1000);
+  QVERIFY(pending);
+}
+
+void QtToolPopupTest::tooltipAccessibilityReflectsSurfaceVisibility() {
+  QWidget host;
+  QPushButton button(&host);
+  host.show();
+  QCoreApplication::processEvents();
+  static QList<QAccessible::Event> announcements;
+  announcements.clear();
+  const bool wasActive = QAccessible::isActive();
+  QAccessible::setActive(true);
+  const auto previous = QAccessible::installUpdateHandler([](QAccessibleEvent* event) {
+    if ((event->type() == QAccessible::ObjectShow || event->type() == QAccessible::ObjectHide) &&
+        event->object() && event->object()->objectName() == QStringLiteral("adtooltip-surface"))
+      announcements.append(event->type());
+  });
+  const auto restore = qScopeGuard([&] {
+    QAccessible::installUpdateHandler(previous);
+    QAccessible::setActive(wasActive);
+  });
+  AdTooltip tip;
+  tip.setTargetWidget(&button);
+  tip.setText(QStringLiteral("Pause"));
+  tip.show();
+  tip.hide();
+  QCOMPARE(announcements, (QList{QAccessible::ObjectShow, QAccessible::ObjectHide}));
+
+  announcements.clear();
+  bool allow = false;
+  adqt::widgets::AdPopupSurfaceGuard guard(&host, [&](QWidget*) { return allow; });
+  tip.setLayerMode(AdTooltip::LayerMode::TopLevelTransient);
+  tip.show();
+  QVERIFY(announcements.isEmpty());
+  allow = true;
+  guard.refresh();
+  guard.refresh();
+  QCOMPARE(announcements, QList{QAccessible::ObjectShow});
+  allow = false;
+  guard.refresh();
+  tip.hide();
+  QCOMPARE(announcements, (QList{QAccessible::ObjectShow, QAccessible::ObjectHide}));
 }
 
 void QtToolPopupTest::rejectedGroupTooltipReleasesAnchor() {
@@ -755,8 +1178,10 @@ void QtToolPopupTest::rejectedGroupTooltipReleasesAnchor() {
   QVERIFY(tip->isVisible());
   QCOMPARE(tip->targetWidget(), &plain);
   QCOMPARE(tip->text(), plain.toolTip());
+  adqt::widgets::AdPopupSurfaceGuard guard(&host, [](QWidget*) { return true; });
   enterWidget(trigger);
   QVERIFY(!tip->isVisible());
+  QVERIFY(!tip->targetWidget());
   host.move(screen.center());
   enterWidget(trigger);
   QVERIFY(tip->isVisible());

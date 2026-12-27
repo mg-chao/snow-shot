@@ -188,30 +188,6 @@ bool widgetInTree(const QWidget* candidate, const QWidget* root) {
   return candidate == root || root->isAncestorOf(const_cast<QWidget*>(candidate));
 }
 
-void applyPopupVisibility(QWidget* popup, bool shouldShow, bool raiseWhenShowing) {
-  if (!popup) {
-    return;
-  }
-
-  if (!shouldShow) {
-    if (popup->isVisible()) {
-      qCDebug(popupLog) << "surface.hide" << popup->objectName();
-      popup->hide();
-    }
-    return;
-  }
-
-  const QPointer<QWidget> lifetime(popup);
-  const bool wasVisible = popup->isVisible();
-  if (!wasVisible) {
-    qCDebug(popupLog) << "surface.show" << popup->objectName() << popup->geometry();
-    popup->show();
-  }
-  if (lifetime && popup->isVisible() && raiseWhenShowing && !wasVisible) {
-    popup->raise();
-  }
-}
-
 QMargins popupShadowMarginsForGeometry(const QWidget* popup) {
   const auto* surface = dynamic_cast<const OverlayPopupSurface*>(popup);
   return surface ? surface->shadowMargins() : QMargins();
@@ -470,7 +446,7 @@ void OverlayPopupController::nativeSurfaceChanged() {
     return;
   }
   const QPointer<OverlayPopupController> lifetime(this);
-  applySurfaceVisibility(delegate_->popupSurfaceWidget(), false, false);
+  applySurfaceVisibility(delegate_->popupSurfaceWidget(), false);
   if (!lifetime) {
     return;
   }
@@ -1232,13 +1208,13 @@ void OverlayPopupController::setPopupVisibleInternal(bool visible, bool emitSign
         return;
       }
     }
-    syncPopupTooltipRoute();
     finishPopupVisibilityUpdate();
     return;
   }
 
   tracePopup("visibility.transition", visible);
   popupVisible_ = visible;
+  geometryRejection_ = GeometryRejection::None;
   setPopupInteractionHostOpen(this, popupVisible_);
   refreshAnchorScrollBarWatchers();
   noteGeometryActivity();
@@ -1281,7 +1257,7 @@ void OverlayPopupController::setPopupVisibleInternal(bool visible, bool emitSign
     resetGeometrySyncSnapshot();
     clearAnchorScrollBarWatchers();
     resetHoverInteraction();
-    applySurfaceVisibility(delegate_->popupSurfaceWidget(), false, false);
+    applySurfaceVisibility(delegate_->popupSurfaceWidget(), false);
     if (!lifetime) {
       return;
     }
@@ -1302,7 +1278,6 @@ void OverlayPopupController::setPopupVisibleInternal(bool visible, bool emitSign
     }
   }
   tracePopup("visibility.applied");
-  syncPopupTooltipRoute();
   finishPopupVisibilityUpdate();
 }
 
@@ -1335,69 +1310,73 @@ bool OverlayPopupController::preparePopupSurface() {
 }
 
 void OverlayPopupController::syncPreparedPopupVisibility() {
-  const QPointer<OverlayPopupController> lifetime(this);
-  const QPointer<QWidget> popup = delegate_ ? delegate_->popupSurfaceWidget() : nullptr;
-  if (!delegate_ || !popupVisible_ || pendingPopupVisible_ == false || !popup) {
-    return;
-  }
-
-  // popupPrepareToShow() has already polished and activated the popup's
-  // content chain. Repeating a recursive polish/layout pass here makes every
-  // open pay for the same tree twice.
-  const bool canShowPopup = syncPopupGeometry();
-  if (!lifetime || !popup) {
-    return;
-  }
-  applySurfaceVisibility(popup, canShowPopup, true);
-  if (!lifetime || !popup || !canShowPopup || !popup->isVisible()) {
-    return;
-  }
+  const QPointer<QWidget> popup = popupSurfaceWidget();
+  if (!syncPopupSurface(popup)) return;
 
   // Showing can change the size hint, but the tree was fully prepared by the first pass.
-  const bool updatedCanShowPopup = syncPopupGeometry();
-  if (!lifetime || !popup) {
-    return;
-  }
-  applySurfaceVisibility(popup, updatedCanShowPopup, true);
-  if (!lifetime || !popup) {
-    return;
-  }
-  if (updatedCanShowPopup && popup->isVisible()) {
-    if (popupUsesInWindowLayer()) {
-      popup->update();
-    } else {
-      popup->repaint();
-    }
+  if (!syncPopupSurface(popup)) return;
+  if (popupUsesInWindowLayer()) {
+    popup->update();
+  } else {
+    popup->repaint();
   }
 }
 
-void OverlayPopupController::applySurfaceVisibility(QWidget* popup, bool shouldShow,
-                                                    bool raiseWhenShowing) {
+bool OverlayPopupController::syncPopupSurface(const QPointer<QWidget>& popup) {
+  if (!popup || !popupVisible_ || pendingPopupVisible_ == false) return false;
   const QPointer<OverlayPopupController> lifetime(this);
-  const QPointer<QWidget> guardedPopup(popup);
+  if (!syncPopupGeometry(popup)) {
+    // A rejection handler can immediately open a new request on the same surface.
+    // Only hide a surface whose current placement is still rejected.
+    if (lifetime && geometryRejection_ != GeometryRejection::None && isRequestedSurface(popup))
+      applySurfaceVisibility(popup, false);
+    return false;
+  }
+  if (!lifetime) return false;
+  applySurfaceVisibility(popup, true);
+  return lifetime && isRequestedSurface(popup) && popup->isVisible();
+}
+
+bool OverlayPopupController::isRequestedSurface(const QWidget* popup) const {
+  return popup && popupVisible_ && pendingPopupVisible_ != false && popupSurfaceWidget() == popup;
+}
+
+void OverlayPopupController::applySurfaceVisibility(const QPointer<QWidget>& popup,
+                                                    bool shouldShow) {
+  if (!popup) return;
+  const QPointer<OverlayPopupController> lifetime(this);
   if (shouldShow) {
-    const auto surfaceCanStillOpen = [&]() {
-      return lifetime && guardedPopup && popupVisible_ && pendingPopupVisible_ != false &&
-             delegate_ && delegate_->popupSurfaceWidget() == guardedPopup;
-    };
-    if (!surfaceCanStillOpen()) return;
+    if (!isRequestedSurface(popup)) return;
     shouldShow = delegate_->popupSurfaceCanShow();
-    if (!surfaceCanStillOpen()) return;
+    if (!lifetime || !isRequestedSurface(popup)) return;
     if (shouldShow && popupUsesTopLevelToolLayer()) {
       if (auto* guard = AdPopupSurfaceGuard::forScope(popupScopeWindow())) {
         shouldShow = guard->canShow(popup);
-        if (!surfaceCanStillOpen()) return;
+        if (!lifetime || !isRequestedSurface(popup)) return;
       }
     }
   }
-  const bool wasApplying = applyingSurfaceVisibility_;
-  applyingSurfaceVisibility_ = true;
-  const auto restoreApplying = qScopeGuard([lifetime, wasApplying]() {
-    if (lifetime) {
-      lifetime->applyingSurfaceVisibility_ = wasApplying;
+  if (popup->isVisible() != shouldShow) {
+    const bool wasApplying = std::exchange(applyingSurfaceVisibility_, true);
+    const auto restoreApplying = qScopeGuard([lifetime, wasApplying]() {
+      if (lifetime) lifetime->applyingSurfaceVisibility_ = wasApplying;
+    });
+    if (shouldShow) {
+      qCDebug(popupLog) << "surface.show" << popup->objectName() << popup->geometry();
+      popup->show();
+      if (lifetime && popup && popup->isVisible()) popup->raise();
+    } else {
+      qCDebug(popupLog) << "surface.hide" << popup->objectName();
+      popup->hide();
     }
-  });
-  applyPopupVisibility(guardedPopup, shouldShow, raiseWhenShowing);
+  } else if (popupVisible_) {
+    return;
+  }
+  // Approval can arrive on a refresh with unchanged geometry. Register the
+  // route on the actual show and drop it even if Qt initiated the hide.
+  if (lifetime && popup && popupUsesTopLevelToolLayer() && popup->windowType() != Qt::ToolTip) {
+    syncPopupTooltipRoute();
+  }
 }
 
 bool OverlayPopupController::hasSurfaceShowGuard() const {
@@ -1406,13 +1385,9 @@ bool OverlayPopupController::hasSurfaceShowGuard() const {
           (popupUsesTopLevelToolLayer() && AdPopupSurfaceGuard::forScope(popupScopeWindow())));
 }
 
-bool OverlayPopupController::syncPopupGeometry() {
+bool OverlayPopupController::syncPopupGeometry(const QPointer<QWidget>& popup) {
   recordSyncPopupGeometryCallForTesting();
   const QPointer<OverlayPopupController> lifetime(this);
-  const QPointer<QWidget> popup = delegate_ ? delegate_->popupSurfaceWidget() : nullptr;
-  if (!popupVisible_ || !popup || !delegate_) {
-    return false;
-  }
 
   // Layout preparation belongs to opening/content changes. Invalidating child
   // geometry here would post another LayoutRequest and perpetuate this relayout.
@@ -1430,7 +1405,7 @@ bool OverlayPopupController::syncPopupGeometry() {
     }
     popupParent = nullptr;
     setPopupInteractionHostOpen(this, true);
-    applySurfaceVisibility(popup, wasVisible && !hasSurfaceShowGuard(), true);
+    applySurfaceVisibility(popup, wasVisible && !hasSurfaceShowGuard());
     if (!lifetime || !popup) {
       return false;
     }
@@ -1443,25 +1418,22 @@ bool OverlayPopupController::syncPopupGeometry() {
     }
     popupParent = expectedPopupParent;
     setPopupInteractionHostOpen(this, true);
-    applySurfaceVisibility(popup, wasVisible && !hasSurfaceShowGuard(), true);
+    applySurfaceVisibility(popup, wasVisible && !hasSurfaceShowGuard());
     if (!lifetime || !popup) {
       return false;
     }
   }
-  const auto rejectGeometry = [this](int reason) {
-    if (geometryRejection_ != reason) {
-      tracePopup("geometry.rejected", reason);
-    }
-    geometryRejection_ = reason;
-  };
-  if (!useTopLevelToolLayer && !popupParent) {
-    rejectGeometry(1);  // Missing in-window parent.
-    applySurfaceVisibility(popup, false, false);
-    if (!lifetime) {
-      return false;
+  const auto rejectGeometry = [this](GeometryRejection reason) {
+    const auto previous = std::exchange(geometryRejection_, reason);
+    if (previous != reason) {
+      tracePopup("geometry.rejected", static_cast<int>(reason));
     }
     resetGeometrySyncSnapshot();
+    if (previous == GeometryRejection::None) emit popupPlacementRejected();
     return false;
+  };
+  if (!useTopLevelToolLayer && !popupParent) {
+    return rejectGeometry(GeometryRejection::MissingParent);
   }
   QWidget* anchorVisibilityScope = popupScopeWindow();
   QWidget* geometrySnapshotParent = useTopLevelToolLayer ? anchorVisibilityScope : popupParent;
@@ -1470,13 +1442,7 @@ bool OverlayPopupController::syncPopupGeometry() {
   const QRect anchorRect =
       resolvedAnchorRect(useTopLevelToolLayer ? nullptr : popupParent, &toolScreen);
   if (!anchorRect.isValid()) {
-    rejectGeometry(2);  // Anchor is hidden or clipped out.
-    applySurfaceVisibility(popup, false, false);
-    if (!lifetime) {
-      return false;
-    }
-    resetGeometrySyncSnapshot();
-    return false;
+    return rejectGeometry(GeometryRejection::InvisibleAnchor);
   }
 
   const QMargins popupShadowMargins = popupShadowMarginsForGeometry(popup);
@@ -1488,7 +1454,7 @@ bool OverlayPopupController::syncPopupGeometry() {
   if (useTopLevelToolLayer) {
     if (toolScreen && popup->isWindow() && popup->screen() != toolScreen) {
       if (hasSurfaceShowGuard()) {
-        applySurfaceVisibility(popup, false, false);
+        applySurfaceVisibility(popup, false);
         if (!lifetime || !popup) {
           return false;
         }
@@ -1501,7 +1467,7 @@ bool OverlayPopupController::syncPopupGeometry() {
     if (hasSurfaceShowGuard() && anchorVisibilityScope &&
         popup->windowFlags().testFlag(Qt::WindowStaysOnTopHint) !=
             anchorVisibilityScope->windowFlags().testFlag(Qt::WindowStaysOnTopHint)) {
-      applySurfaceVisibility(popup, false, false);
+      applySurfaceVisibility(popup, false);
       if (!lifetime || !popup) {
         return false;
       }
@@ -1523,19 +1489,13 @@ bool OverlayPopupController::syncPopupGeometry() {
     return false;
   }
   if (!acceptsGeometry) {
-    rejectGeometry(3);  // Component-specific bounds policy.
-    applySurfaceVisibility(popup, false, false);
-    if (!lifetime) {
-      return false;
-    }
-    resetGeometrySyncSnapshot();
-    return false;
+    return rejectGeometry(GeometryRejection::PlacementPolicy);
   }
 
-  if (geometryRejection_ != 0) {
+  if (geometryRejection_ != GeometryRejection::None) {
     tracePopup("geometry.recovered");
+    geometryRejection_ = GeometryRejection::None;
   }
-  geometryRejection_ = 0;
 
   const bool inputsUnchanged =
       geometrySyncSnapshotValid_ && geometrySyncParent_ == geometrySnapshotParent &&
@@ -1616,7 +1576,8 @@ bool OverlayPopupController::popupUsesTopLevelToolLayer() const {
 
 void OverlayPopupController::syncPopupTooltipRoute() {
   QWidget* popup = delegate_ ? delegate_->popupSurfaceWidget() : nullptr;
-  const bool active = popupVisible_ && popupUsesTopLevelToolLayer() && popup && popup->isWindow();
+  const bool active = popupVisible_ && popupUsesTopLevelToolLayer() && popup &&
+                      popup->isVisible() && popup->isWindow() && popup->windowType() != Qt::ToolTip;
   syncTopLevelPopupTooltipRoute(this, delegate_ ? delegate_->popupTriggerWidget() : nullptr, popup,
                                 active);
 }
@@ -1936,15 +1897,7 @@ void OverlayPopupController::popupCloseFromHost(PopupCloseReason reason) {
 }
 
 void OverlayPopupController::popupRelayoutFromHost() {
-  if (!popupVisible_ || !delegate_) {
-    return;
-  }
-  const QPointer<OverlayPopupController> lifetime(this);
-  const bool canShowPopup = syncPopupGeometry();
-  if (!lifetime) {
-    return;
-  }
-  applySurfaceVisibility(delegate_->popupSurfaceWidget(), canShowPopup, true);
+  if (popupVisible_) syncPopupSurface(popupSurfaceWidget());
 }
 
 }  // namespace adqt::widgets::detail

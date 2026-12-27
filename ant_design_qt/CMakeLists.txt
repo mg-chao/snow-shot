@@ -721,14 +721,20 @@ if(ADQT_BUILD_TESTS)
         COMMAND adqt-qt-tool-popup-tests unrelatedLeaveDoesNotDismissTooltip
                 shortcutTooltipAdaptsToWidth tooltipGroupsHaveIndependentHoverCycles
                 itemTooltipFollowsViewportRegion visibleTooltipReparentsPopupInteraction
-                warmGroupReusesTooltipSurface
+                warmGroupReusesTooltipSurface guardedHoverWaitsForVisibleTooltip
+                guardedPopupTooltipExpiresAfterApproval guardedTooltipsCancelBeforeApproval
+                guardedExplicitTooltipKeepsRequestedText guardedTooltipCancelsOnClipping
+                rejectedLayoutPreservesReplacementTooltip
+                guardedTooltipSurfaceStaysWithinScope guardedTooltipSurvivesNativeReplacement
+                tooltipAccessibilityReflectsSurfaceVisibility
                 liveTooltipContentTracksPresentationChanges rejectedGroupTooltipReleasesAnchor
                 resetGroupIgnoresDelayedHelpEvent reenteredTriggerKeepsTooltipOnlyForPopupFocus
                 popupTriggerTooltipsRequireOptIn groupedTriggerTooltipFollowsPopoverPlacement
                 popupOptionTooltipsRemainVisible warmTooltipSurvivesGroupPopoverOpening
                 hoveringFromTooltipToAdjacentPopoverOpensPopover
                 pendingTooltipSurvivesGroupRouteRegistration -platform offscreen)
-    set_tests_properties(adqt-tooltip-hover-lifecycle-tests PROPERTIES LABELS "unit")
+    set_tests_properties(adqt-tooltip-hover-lifecycle-tests PROPERTIES
+        LABELS "unit" SNOW_TEST_CROSS_PLATFORM TRUE)
     add_test(NAME adqt-popup-hover-recovery-tests
         COMMAND adqt-qt-tool-popup-tests siblingPopoversReopenAfterOverdueHoverTasks
                 siblingPopoversReopenAfterScopeRecreation -platform offscreen)
