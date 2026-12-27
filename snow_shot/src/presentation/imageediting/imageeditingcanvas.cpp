@@ -25,6 +25,11 @@ QString stripDistance(int pixels) {
     return ImageEditingWindow::tr("%1 px").arg(pixels);
 }
 
+QRect stripDamage(const QRectF& view, const QRect& viewport) {
+    // Widen zero-width/height guides before clipping to the view.
+    return view.adjusted(-2, -2, 2, 2).intersected(viewport).toAlignedRect();
+}
+
 // Matches the drawing engine's Auto Filter success fill.
 constexpr QColor kExpansionFill(0x52, 0xc4, 0x1a, 0x33);
 } // namespace
@@ -187,7 +192,7 @@ void ImageEditingCanvas::mousePressEvent(QMouseEvent* event) {
     SnowCanvasWidget::mousePressEvent(event);
 }
 void ImageEditingCanvas::mouseMoveEvent(QMouseEvent* event) {
-    const auto previous = stripPreviewDamage();
+    const auto previous = m_stripDrag ? std::nullopt : previewStrip();
     m_pointerView = event->position();
     if (m_panning) {
         if (m_viewMode == ViewMode::Fit)
@@ -199,14 +204,26 @@ void ImageEditingCanvas::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
     if (m_stripDrag) {
+        const auto before = dragSelection(*m_stripDrag);
         m_stripDrag->last = pixelAt(event->position());
-        refreshCropPreview();
-        update(QRegion(previous) | stripPreviewDamage());
+        const auto after = dragSelection(*m_stripDrag);
+        if (before.last != after.last) {
+            refreshCropPreview();
+            update(stripMotionDamage(before, after));
+        }
         event->accept();
         return;
     }
     if (isStripMode(m_mode)) {
-        update(QRegion(previous) | stripPreviewDamage());
+        const auto current = previewStrip();
+        if (!previous || !current || previous->start != current->start) {
+            QRegion damage;
+            for (const auto& strip : {previous, current})
+                if (strip)
+                    damage += stripDamage(
+                        canvasToViewTransform().mapRect(m_document.stripBounds(*strip)), rect());
+            update(damage);
+        }
         event->accept();
         return;
     }
@@ -428,10 +445,30 @@ QRegion ImageEditingCanvas::stripPreviewDamage() const {
     if (!strip)
         return {};
     const auto view = canvasToViewTransform().mapRect(m_document.stripBounds(*strip));
-    // Widen a zero-width/height guide before clipping it to the view.
-    QRegion damage(view.adjusted(-2, -2, 2, 2).intersected(rect()).toAlignedRect());
+    QRegion damage(stripDamage(view, rect()));
     if (strip->expands() && strip->length() > 0)
         damage |= expansionLabelRect(view, stripDistance(strip->length())).toAlignedRect();
+    return damage;
+}
+
+QRegion ImageEditingCanvas::stripMotionDamage(const ImageEditingStripSelection& before,
+                                              const ImageEditingStripSelection& after) const {
+    // The fill changes only between the two moving guides, even across the anchor.
+    // Edge pixels and their filter dependencies are invalidated by refreshCropPreview.
+    const auto transform = canvasToViewTransform();
+    const ImageEditingStripSelection changed{before.mode, before.last, after.last};
+    const auto span = transform.mapRect(m_document.stripBounds(changed.selectedStrip()));
+    QRegion damage(stripDamage(span, rect()));
+    const QFontMetricsF metrics(font(), this);
+    for (const auto& strip : {before.selectedStrip(), after.selectedStrip()}) {
+        if (!strip.length())
+            continue;
+        const auto view = transform.mapRect(m_document.stripBounds(strip));
+        const auto text = stripDistance(strip.length());
+        const auto label = strip.expands() ? expansionLabelRect(view, text)
+                                           : metrics.boundingRect(view, Qt::AlignCenter, text);
+        damage += stripDamage(label, rect());
+    }
     return damage;
 }
 

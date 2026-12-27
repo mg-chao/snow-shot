@@ -172,6 +172,13 @@ class ImageEditingDocument final : public QObject {
     ScreenshotExportSource exportSource(ImageEditingError* error = nullptr) const;
     // Discard reproducible data without touching undo history or the saved revision.
     void releaseDerivedCaches();
+#if defined(SNOW_SHOT_TEST_HOOKS)
+    // Settle this document's previous edit without draining the shared worker pool.
+    void waitForRasterReleaseForTesting() {
+        if (m_rasterRelease.isValid())
+            m_rasterRelease.waitForFinished();
+    }
+#endif
 
   signals:
     void changed();

@@ -822,6 +822,113 @@ void cropPreviewsRepaintOnlyTheirDamageAndCancelCleanly() {
     }
 }
 
+void stripMotionRepaintsOnlyChangedPixels() {
+    for (const auto mode : {ImageEditingMode::CropRows, ImageEditingMode::CropColumns,
+                            ImageEditingMode::ExpandRows, ImageEditingMode::ExpandColumns}) {
+        Fixture fixture;
+        auto& canvas = fixture.canvas;
+        const bool filtered = mode == ImageEditingMode::CropColumns;
+        if (filtered)
+            require(
+                !fixture.document.runtime()
+                     .applyAnnotationTransaction(QByteArrayLiteral(
+                         R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[85,30,65,83],"style":{"filter":"gaussian_blur","strength":0.5}}]})"))
+                     .isEmpty(),
+                "blur the path of the moving crop edge");
+        canvas.setMode(mode);
+        canvas.setCropEffect({ImageCropEffect::Style::Wave, 8, Qt::transparent});
+        require(canvas.setViewportCamera(120.25, 80.5, 1.375), "use a fractional strip camera");
+        const bool rows = stripAxis(mode) == ImageStripAxis::Rows;
+        const auto view = [&](double coordinate) {
+            return fixture.view(rows ? QPointF(60, coordinate) : QPointF(coordinate, 60));
+        };
+        mouse(canvas, QEvent::MouseMove, view(30));
+        PaintRegions events;
+        canvas.installEventFilter(&events);
+        mouse(canvas, QEvent::MouseMove, view(30.2));
+        require(events.painted.isEmpty(), "hovering within a snapped boundary needs no paint");
+        mouse(canvas, QEvent::MouseButtonPress, view(30.2), Qt::LeftButton, Qt::LeftButton);
+        mouse(canvas, QEvent::MouseMove, view(130), Qt::NoButton, Qt::LeftButton);
+        events.painted = {};
+        mouse(canvas, QEvent::MouseMove, view(130.2), Qt::NoButton, Qt::LeftButton);
+        require(events.painted.isEmpty(), "dragging within a snapped boundary needs no paint");
+
+        auto before = renderWidget(canvas, 1);
+        for (int end : {129, 97, 29, 2, 30, 75}) {
+            events.painted = {};
+            mouse(canvas, QEvent::MouseMove, view(end), Qt::NoButton, Qt::LeftButton);
+            const auto damage = events.painted;
+            const auto after = renderWidget(canvas, 1);
+            require(before != after, "moving across a boundary changes the preview");
+            if (filtered) {
+                canvas.SnowCanvasWidget::clearRenderState();
+                require(renderWidget(canvas, 1) == after,
+                        "incremental blur replay matches a fresh render during the drag");
+            }
+            if (end == 129)
+                require(!damage.contains(view(45).toPoint()),
+                        "a short move leaves the stable fill and fixed edge alone");
+            for (int y = 0; y < before.height(); ++y)
+                for (int x = 0; x < before.width(); ++x)
+                    if (before.pixel(x, y) != after.pixel(x, y))
+                        require(
+                            damage.contains(QPoint(x, y)),
+                            "motion covers old and new labels, guides and effects across reversal");
+            before = after;
+        }
+        require(canvas.cancelDrag(), "cancel the moving strip");
+    }
+}
+
+void alignedCropPreviewMatchesClippedSource() {
+    for (const auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
+        for (const auto format : {QImage::Format_RGB32, QImage::Format_ARGB32_Premultiplied}) {
+            QImage source(142, 153, format);
+            for (int y = 0; y < source.height(); ++y)
+                for (int x = 0; x < source.width(); ++x)
+                    source.setPixelColor(x, y, QColor(x, y, x / 2 + y, (x + y) % 256));
+            ImageCropPreview preview;
+            const ImageEditingStrip strip{
+                axis,
+                47,
+                -24,
+                {ImageCropEffect::Style::TornPaper, 19, QColor(71, 104, 206, 123)},
+                291};
+            const auto plan = ImageStripPlan::make(strip, source);
+            auto whole = source.convertToFormat(plan.resultFormat);
+            for (const auto& edge : plan.edges)
+                require(paintCropEdge(whole, {}, edge, {}),
+                        "paint whole source for aligned preview");
+            require(!preview.update(source, strip, {}).isEmpty(), "prepare aligned preview");
+            // The native reference image can have disjoint damage. A filter
+            // scratch surface also translates and clips the painter to its tile.
+            for (const QPoint origin : {QPoint(), QPoint(12, 15)}) {
+                QImage actual(112, 121, QImage::Format_ARGB32_Premultiplied);
+                actual.fill(Qt::white);
+                auto expected = actual;
+                for (const QRegion& region :
+                     {QRegion(QRect(22, 30, 35, 67)) | QRect(51, 86, 70, 42),
+                      QRegion(QRect(origin, actual.size()))}) {
+                    {
+                        QPainter painter(&actual);
+                        painter.translate(-origin);
+                        painter.setClipRegion(region);
+                        preview.draw(painter, {}, region);
+                    }
+                    {
+                        QPainter painter(&expected);
+                        painter.translate(-origin);
+                        painter.setClipRegion(region);
+                        painter.drawImage(QPoint(), whole);
+                    }
+                    require(actual == expected,
+                            "aligned replay draws only exposed source and edge pixels");
+                }
+            }
+        }
+    }
+}
+
 void cropEffectsPreviewTheCommittedPixels() {
     for (const auto mode : {ImageEditingMode::CropRows, ImageEditingMode::CropColumns}) {
         Fixture fixture;
@@ -1122,6 +1229,8 @@ void runImageEditingCanvasTests() {
     cropGuidesFollowPointerAndModeChanges();
     panReleasesTheCursorWhenMouseCaptureEnds();
     cropPreviewsRepaintOnlyTheirDamageAndCancelCleanly();
+    stripMotionRepaintsOnlyChangedPixels();
+    alignedCropPreviewMatchesClippedSource();
     cropEffectsPreviewTheCommittedPixels();
     cropPreviewInvalidatesOnlyChangedBands();
     cropPreviewRestoresErasedPixels();

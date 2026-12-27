@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imagecroppreview.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 
 #include <QPainter>
 #include <QPainterStateGuard>
@@ -62,7 +63,14 @@ QRegion ImageCropPreview::update(const QImage& image, const ImageEditingStrip& s
 bool ImageCropPreview::prepareTile(Band& band, const QRect& tile) const {
     if (band.tile.contains(tile))
         return true;
-    auto pixels = m_image.copy(tile).convertToFormat(m_format);
+    auto pixels = snowCanvasCopyImage(m_image, tile);
+    if (pixels.format() == QImage::Format_RGB32 &&
+        m_format == QImage::Format_ARGB32_Premultiplied) {
+        if (!pixels.reinterpretAsFormat(m_format))
+            return false;
+    } else if (pixels.format() != m_format) {
+        pixels = snowCanvasConvertImage(pixels, m_format);
+    }
     if (pixels.isNull())
         return false;
     for (const auto& edge : std::as_const(band.edges)) {
@@ -77,15 +85,33 @@ bool ImageCropPreview::prepareTile(Band& band, const QRect& tile) const {
 void ImageCropPreview::draw(QPainter& painter, const QTransform& imageToView,
                             const QRegion& exposed) {
     const QPainterStateGuard guard(&painter);
+    painter.setTransform(imageToView, true);
+    const auto toDevice = painter.deviceTransform();
+    // The reference image shares the source pixel grid. Blit its dirty spans
+    // directly. Translated filter surfaces benefit from a single clipped draw
+    // of the untouched background, as do resampled widget previews.
+    if (imageToView.isIdentity() && toDevice.isIdentity()) {
+        auto untouched = exposed.intersected(m_image.rect());
+        for (auto& band : m_bands) {
+            const auto area = untouched.intersected(band.coverage);
+            if (area.isEmpty() || !prepareTile(band, area.boundingRect()))
+                continue;
+            for (const auto& part : area)
+                painter.drawImage(part.topLeft(), band.pixels,
+                                  part.translated(-band.tile.topLeft()));
+            untouched -= area;
+        }
+        for (const auto& part : untouched)
+            painter.drawImage(part.topLeft(), m_image, part);
+        return;
+    }
     const auto visible = imageToView.inverted()
                              .mapRect(QRectF(exposed.boundingRect()))
                              .adjusted(-1, -1, 1, 1)
                              .intersected(QRectF(m_image.rect()))
                              .toAlignedRect();
-    painter.setTransform(imageToView, true);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
     const auto world = painter.worldTransform();
-    const auto toDevice = painter.deviceTransform();
     const auto fromDevice = toDevice.inverted();
     const auto clipPixels = [&](const QRegion& pixels) {
         painter.setWorldTransform(fromDevice, true);

@@ -44,6 +44,13 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
     bool stripDragActive() const {
         return m_stripDrag.has_value();
     }
+#if defined(SNOW_SHOT_TEST_HOOKS)
+    // Set after press and before the first move so benchmarks replay the same tear.
+    void setStripDragSeedForTesting(quint32 seed) {
+        if (m_stripDrag)
+            m_stripDrag->seed = seed;
+    }
+#endif
     bool cancelDrag();
     void restoreModeCursor();
     bool undo() override;
@@ -85,6 +92,8 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
     QTransform imageToCanvas() const;
     std::optional<ImageEditingStrip> previewStrip() const;
     QRegion stripPreviewDamage() const;
+    QRegion stripMotionDamage(const ImageEditingStripSelection& before,
+                              const ImageEditingStripSelection& after) const;
     QRectF expansionLabelRect(const QRectF& view, const QString& text) const;
     std::uint64_t contentRevision() const override;
     QList<SnowCanvasBaseImageSource> baseImageSources() const override;
