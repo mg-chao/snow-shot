@@ -6,6 +6,7 @@
 #include "snow_shot/presentation/screenshotselectionmodel.h"
 #include "widgets/message.h"
 
+#include <QCoreApplication>
 #include <QWidget>
 
 #include <utility>
@@ -40,6 +41,16 @@ ScreenshotMessageService::ScreenshotMessageService(ScreenshotDisplaySession& dis
                                                    std::function<QWidget*()> toolbarFallback)
     : m_displaySession(displaySession), m_geometry(geometry), m_selection(selection),
       m_toolbarFallback(std::move(toolbarFallback)) {}
+
+void ScreenshotMessageService::showOcrGpuCrashWarning() {
+    adqt::widgets::AdMessage::Request message;
+    message.type = adqt::widgets::AdMessage::Type::Warning;
+    message.key = QStringLiteral("ocr-gpu-crash");
+    message.content = QCoreApplication::translate(
+        "ScreenshotOcrController",
+        "Hardware acceleration failed. Text recognition will use the CPU until Snow Shot restarts");
+    adqt::widgets::AdMessageService::openOnCursorScreen(std::move(message));
+}
 
 void ScreenshotMessageService::success(const QString& key, const QString& message) const {
     if (message.isEmpty())

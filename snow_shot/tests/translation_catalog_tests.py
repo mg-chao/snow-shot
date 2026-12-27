@@ -53,6 +53,17 @@ class TranslationCatalogTests(unittest.TestCase):
     def test_repository_catalogs_are_complete_and_canonical(self):
         catalogs.check(PROJECT / "i18n")
 
+    def test_ui_copy_omits_final_periods_but_allows_ellipses(self):
+        for locale, root in catalogs.merged_catalogs(PROJECT / "i18n").items():
+            for context in root.findall("context"):
+                for message in context.findall("message"):
+                    translation = message.find("translation")
+                    forms = translation.findall(".//numerusform") or [translation]
+                    for node in [message.find("source"), *forms]:
+                        text = "".join(node.itertext()).rstrip()
+                        if text.endswith(("。", ".")) and not text.endswith("..."):
+                            self.fail(f"{locale} {context.findtext('name')}: {text}")
+
     def test_split_merge_update_is_byte_and_mtime_stable(self):
         before = self.snapshot()
         catalogs.merge(self.directory, self.inputs)

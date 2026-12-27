@@ -218,8 +218,8 @@
             <translation>Очередь закрепления содержимого буфера обмена заполнена</translation>
         </message>
         <message>
-            <source>The current selection may capture the screenshot toolbar or the scrolling screenshot thumbnail preview. Exclude these elements from the scrolling screenshot? If you’re using Remote Desktop, excluding them may make them disappear from your view and prevent you from using them.</source>
-            <translation>Текущая область выделения может захватить панель инструментов скриншота или миниатюру скриншота с прокруткой. Исключить эти элементы из скриншота с прокруткой? При работе через удалённый рабочий стол эти элементы могут исчезнуть, и вы не сможете ими пользоваться.</translation>
+            <source>The current selection may capture the screenshot toolbar or the scrolling screenshot thumbnail preview. Exclude these elements from the scrolling screenshot? If you’re using Remote Desktop, excluding them may make them disappear from your view and prevent you from using them</source>
+            <translation>Текущая область выделения может захватить панель инструментов скриншота или миниатюру скриншота с прокруткой. Исключить эти элементы из скриншота с прокруткой? При работе через удалённый рабочий стол эти элементы могут исчезнуть, и вы не сможете ими пользоваться</translation>
         </message>
         <message>
             <source>The display configuration changed during capture</source>
@@ -314,8 +314,8 @@
             <translation>Загрузка в облако… %1%</translation>
         </message>
         <message>
-            <source>With this option enabled, starting text recognition in the screenshot window will immediately end the current screenshot session. Once recognition is complete, the recognized text will be copied to the clipboard. You can change this behavior later under “Auto execute after text recognition” in the screenshot settings.</source>
-            <translation>Если включить эту опцию, запуск распознавания текста в окне скриншота сразу завершит текущий сеанс съёмки. После распознавания текст будет скопирован в буфер обмена. Вы можете изменить это поведение позже в настройках скриншота в разделе «Автоматически выполнять после распознавания текста».</translation>
+            <source>With this option enabled, starting text recognition in the screenshot window will immediately end the current screenshot session. Once recognition is complete, the recognized text will be copied to the clipboard. You can change this behavior later under “Auto execute after text recognition” in the screenshot settings</source>
+            <translation>Если включить эту опцию, запуск распознавания текста в окне скриншота сразу завершит текущий сеанс съёмки. После распознавания текст будет скопирован в буфер обмена. Вы можете изменить это поведение позже в настройках скриншота в разделе «Автоматически выполнять после распознавания текста»</translation>
         </message>
         <message>
             <source>Your current screenshot will be discarded</source>

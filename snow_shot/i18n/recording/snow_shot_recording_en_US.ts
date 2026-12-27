@@ -304,20 +304,20 @@
     <context>
         <name>ScreenRecordingController</name>
         <message>
-            <source>%1 access was denied.</source>
-            <translation>%1 access was denied.</translation>
+            <source>%1 access was denied</source>
+            <translation>%1 access was denied</translation>
         </message>
         <message>
-            <source>%1 could not start in time.</source>
-            <translation>%1 could not start in time.</translation>
+            <source>%1 could not start in time</source>
+            <translation>%1 could not start in time</translation>
         </message>
         <message>
-            <source>%1 is unavailable.</source>
-            <translation>%1 is unavailable.</translation>
+            <source>%1 is unavailable</source>
+            <translation>%1 is unavailable</translation>
         </message>
         <message>
-            <source>Enable the microphone or system audio before starting an M4A recording.</source>
-            <translation>Enable the microphone or system audio before starting an M4A recording.</translation>
+            <source>Enable the microphone or system audio before starting an M4A recording</source>
+            <translation>Enable the microphone or system audio before starting an M4A recording</translation>
         </message>
         <message>
             <source>Keyboard recording failed: %1</source>
@@ -332,8 +332,8 @@
             <translation>Motion preview unavailable: %1</translation>
         </message>
         <message>
-            <source>Recorded audio was saved to %1.</source>
-            <translation>Recorded audio was saved to %1.</translation>
+            <source>Recorded audio was saved to %1</source>
+            <translation>Recorded audio was saved to %1</translation>
         </message>
         <message>
             <source>Screen recording</source>
@@ -354,8 +354,8 @@ Keep this folder to recover the recording</source>
 Keep this folder to recover the recording</translation>
         </message>
         <message>
-            <source>The recording could not be finalized. Recoverable media was saved to %1.</source>
-            <translation>The recording could not be finalized. Recoverable media was saved to %1.</translation>
+            <source>The recording could not be finalized. Recoverable media was saved to %1</source>
+            <translation>The recording could not be finalized. Recoverable media was saved to %1</translation>
         </message>
         <message>
             <source>The recording may include on-screen controls</source>

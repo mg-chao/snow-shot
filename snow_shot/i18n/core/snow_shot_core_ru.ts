@@ -782,8 +782,8 @@
             <translation>Изображение слишком велико для распознавания. Выберите меньшую область</translation>
         </message>
         <message>
-            <source>The image is too large. Select a smaller area.</source>
-            <translation>Изображение слишком велико. Выберите меньшую область.</translation>
+            <source>The image is too large. Select a smaller area</source>
+            <translation>Изображение слишком велико. Выберите меньшую область</translation>
         </message>
         <message>
             <source>The model response is too large</source>

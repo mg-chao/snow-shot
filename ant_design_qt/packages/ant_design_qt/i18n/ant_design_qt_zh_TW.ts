@@ -987,9 +987,9 @@
         <translation>此欄位</translation>
     </message>
     <message>
-        <location filename="../src/widgets/form.cpp" line="1618"/>
-        <source>%1 is required.</source>
-        <translation>%1為必填欄位。</translation>
+        <location filename="../src/widgets/form.cpp" line="1564"/>
+        <source>%1 is required</source>
+        <translation>%1為必填欄位</translation>
     </message>
     <message>
         <location filename="../src/widgets/form.cpp" line="2027"/>
@@ -1590,14 +1590,14 @@
         <translation>標籤選取</translation>
     </message>
     <message>
-        <location filename="../src/widgets/select.cpp" line="226"/>
-        <source>Use arrow keys to browse options.</source>
-        <translation>使用方向鍵瀏覽選項。</translation>
+        <location filename="../src/widgets/select.cpp" line="209"/>
+        <source>Use arrow keys to browse options</source>
+        <translation>使用方向鍵瀏覽選項</translation>
     </message>
     <message>
-        <location filename="../src/widgets/select.cpp" line="228"/>
-        <source>Use arrow keys to browse options and Space to toggle selection.</source>
-        <translation>使用方向鍵瀏覽選項，按空白鍵切換選取。</translation>
+        <location filename="../src/widgets/select.cpp" line="211"/>
+        <source>Use arrow keys to browse options and Space to toggle selection</source>
+        <translation>使用方向鍵瀏覽選項，按空白鍵切換選取</translation>
     </message>
     <message>
         <location filename="../src/widgets/select.cpp" line="4658"/>

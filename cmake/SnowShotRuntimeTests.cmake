@@ -96,6 +96,8 @@ function(snow_shot_add_ocr_runtime_tests)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-ocr-process-lifecycle-tests
         COMMAND snow-shot-ocr-recognition-service-tests --process-lifecycle)
+    add_test(NAME snow-shot-ocr-gpu-recovery-tests
+        COMMAND snow-shot-ocr-recognition-service-tests --gpu-recovery)
     add_executable(snow-shot-ocr-assets-tests
         tests/screenshot_ocr_assets_tests.cpp
         include/snow_shot/presentation/screenshotocrassets.h
@@ -133,7 +135,8 @@ function(snow_shot_add_ocr_runtime_tests)
     if(APPLE)
         set_tests_properties(snow-shot-ocr-managed-runtime-tests PROPERTIES LABELS "unit")
     endif()
-    set_tests_properties(snow-shot-ocr-process-lifecycle-tests PROPERTIES TIMEOUT 30
+    set_tests_properties(snow-shot-ocr-process-lifecycle-tests snow-shot-ocr-gpu-recovery-tests
+        PROPERTIES TIMEOUT 30 LABELS "unit"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_dependencies(snow-shot-ocr-recognition-service-tests snow_ocr_process)
     if(NOT SNOW_SHOT_BUILD_TESTS)

@@ -60,10 +60,15 @@ class ScreenshotOcrTransport final : public QObject {
   public:
     enum class StopReason { None, Cancelled, Shutdown, Failure };
 
+    struct Exit {
+        int code;
+        diagnostics::ChildExit reason;
+    };
+
     struct Callbacks {
         std::function<void(qint64)> started;
         std::function<void(QByteArray)> output;
-        std::function<void(int, QProcess::ExitStatus)> finished;
+        std::function<void(Exit)> finished;
         std::function<void(QString, QString, QJsonObject)> failed;
     };
 
@@ -132,9 +137,9 @@ class ScreenshotOcrTransport final : public QObject {
         connect(m_process.get(), qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int code, QProcess::ExitStatus status) {
                     relayStderr(true);
-                    recordExit(code, status);
+                    const auto exit = recordExit(code, status);
                     post(m_callbacks.output, m_process->readAllStandardOutput());
-                    post(m_callbacks.finished, code, status);
+                    post(m_callbacks.finished, exit);
                 });
         m_process->setWorkingDirectory(assets.runtimeDirectory);
 #ifdef Q_OS_MACOS
@@ -236,7 +241,7 @@ class ScreenshotOcrTransport final : public QObject {
         });
     }
 
-    void recordExit(int code, QProcess::ExitStatus status) {
+    Exit recordExit(int code, QProcess::ExitStatus status) {
         const auto exit =
             diagnostics::classifyChildExit(code, status, m_fatalReason, {.kill = m_killRequested});
         const auto reason = m_stopReason.load();
@@ -279,6 +284,7 @@ class ScreenshotOcrTransport final : public QObject {
                                          QStringLiteral("ocr.process_exit"), fields, level);
         if (level != QtInfoMsg)
             snow_shot::diagnostics::DiagnosticsService::instance().requestMaintenance();
+        return {code, exit};
     }
 
     void relayStderr(bool flush = false) {
@@ -315,13 +321,18 @@ class ScreenshotOcrTransport final : public QObject {
         }
         const auto structured = QJsonDocument::fromJson(line).object();
         const auto event = structured.value(QStringLiteral("event")).toString();
-        const bool workerEvent = event == u"ocr.worker_finished" || event == u"ocr.engine_ready";
+        // The published Windows 1.5.9 worker also logs ocr.paragraph_started.
+        // These events describe the worker for diagnostics only.
+        const bool workerEvent = event == u"ocr.worker_finished" || event == u"ocr.engine_ready" ||
+                                 event == u"ocr.gpu_initialization" ||
+                                 event == u"ocr.gpu_fallback" || event == u"ocr.paragraph_started";
         if (workerEvent) {
             fields = structured.value(QStringLiteral("fields")).toObject();
             fields.insert(QStringLiteral("child_pid"), m_childPid);
         }
-        const bool info =
-            workerEvent && fields.value(QStringLiteral("outcome")) != QStringLiteral("failed");
+        const auto outcome = fields.value(QStringLiteral("outcome")).toString();
+        const bool info = workerEvent && (outcome == u"succeeded" || outcome == u"started" ||
+                                          outcome == u"cancelled");
         logger.record(
             info ? QtInfoMsg : QtWarningMsg, category,
             workerEvent ? event : QStringLiteral("ocr.stderr"),

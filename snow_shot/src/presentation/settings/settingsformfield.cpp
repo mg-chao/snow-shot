@@ -167,6 +167,8 @@ struct SettingsFormField::Impl {
                     field = handle.field;
                     editor = handle.editor;
                 } else if constexpr (std::is_same_v<Payload, SettingsSwitchDefinition>) {
+                    metadata.dangerAfterFirstSentence =
+                        payload.binding == SettingsSwitchBinding::OcrHardwareAcceleration;
                     const auto handle = fields::switchField(metadata, options);
                     field = handle.field;
                     editor = handle.editor;

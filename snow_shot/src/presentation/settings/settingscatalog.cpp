@@ -607,7 +607,7 @@ SettingsItemDefinition toolbarTooltipDelayItem() {
             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Tooltip delay")),
             settingsText(QT_TRANSLATE_NOOP(
                 "SettingsCatalog", "Choose how soon the first tooltip appears on each toolbar. "
-                                   "Later tooltips appear immediately until the toolbar closes.")),
+                                   "Later tooltips appear immediately until the toolbar closes")),
             {},
             QStringLiteral("screenshot_ui/toolbar_tooltip_delay"),
             payload};
@@ -2090,7 +2090,7 @@ SettingsItemDefinition drawingAlwaysShowFirstToolbarGroupButtonItem() {
         QT_TRANSLATE_NOOP(
             "SettingsCatalog",
             "Each group's main button shows the active tool's icon and tooltip. "
-            "When the group has no active tool, it shows the first item in its popover."),
+            "When the group has no active tool, it shows the first item in its popover"),
         QStringLiteral("drawing/always_show_first_toolbar_group_button"),
         SettingsSwitchBinding::DrawingAlwaysShowFirstToolbarGroupButton,
         {settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Last used tool"))});
@@ -2125,7 +2125,7 @@ SettingsItemDefinition saveRecognitionResultAsImageItem() {
                       QT_TRANSLATE_NOOP("SettingsCatalog", "Export recognition result as image"),
                       QT_TRANSLATE_NOOP("SettingsCatalog",
                                         "Include recognition results when exporting an image with "
-                                        "the text recognition tool active."),
+                                        "the text recognition tool active"),
                       QStringLiteral("text_recognition/save_recognition_result_as_image"),
                       SettingsSwitchBinding::SaveRecognitionResultAsImage);
 }
@@ -3364,8 +3364,9 @@ SettingsItemDefinition ocrHardwareAccelerationItem() {
         QStringLiteral("text-recognition.hardware-acceleration"),
         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Hardware acceleration")),
         settingsText(QT_TRANSLATE_NOOP(
-            "SettingsCatalog", "Use GPU acceleration when available. Recognition uses the CPU "
-                               "while acceleration is unavailable")),
+            "SettingsCatalog",
+            "Use the GPU for text recognition when available. If hardware "
+            "acceleration causes a crash, Snow Shot will use the CPU until it restarts")),
         {settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "GPU"))},
         QStringLiteral("text_recognition/hardware_acceleration"),
         SettingsSwitchDefinition{SettingsSwitchBinding::OcrHardwareAcceleration},

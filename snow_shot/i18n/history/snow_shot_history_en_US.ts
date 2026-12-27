@@ -35,8 +35,8 @@
             <translation>Save selected images</translation>
         </message>
         <message>
-            <source>Succeeded %1. Failed %2.</source>
-            <translation>Succeeded %1. Failed %2.</translation>
+            <source>Succeeded %1. Failed %2</source>
+            <translation>Succeeded %1. Failed %2</translation>
         </message>
         <message>
             <source>The clipboard changed before the files could be copied</source>
@@ -713,8 +713,8 @@
             <translation>Drag image files here, or choose add images</translation>
         </message>
         <message>
-            <source>Drag to move an image. Hold %1 to snap to other images. Drag a handle to resize around the center.</source>
-            <translation>Drag to move an image. Hold %1 to snap to other images. Drag a handle to resize around the center.</translation>
+            <source>Drag to move an image. Hold %1 to snap to other images. Drag a handle to resize around the center</source>
+            <translation>Drag to move an image. Hold %1 to snap to other images. Drag a handle to resize around the center</translation>
         </message>
         <message>
             <source>Drop images to stitch</source>

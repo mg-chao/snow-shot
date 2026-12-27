@@ -7,14 +7,12 @@ $assetManifest = if ($Architecture -ceq 'x64') {
 } else { 'snow-shot-ocr-asset-manifest-arm64.json' }
 $pinned = Get-Content -LiteralPath (Join-Path $PSScriptRoot "../snow_shot/packaging/$assetManifest") -Raw |
     ConvertFrom-Json
-foreach ($version in @('1.5.5', '1.5.6', $pinned.runtime.version, '1.5.8')) {
-    Assert-SnowPackagedOcrRuntimeVersion -Version $version
-}
-foreach ($version in @('1.5.4', '1.5.06', '99.0.0')) {
+Assert-SnowPackagedOcrRuntimeVersion -Version $pinned.runtime.version
+foreach ($version in @('1.5.4', '1.5.5', '1.5.6', '1.5.8', '1.5.9', '1.5.010', '99.0.0')) {
     $rejected = $false
     try { Assert-SnowPackagedOcrRuntimeVersion -Version $version }
     catch {
-        if ($_.Exception.Message -notlike "Pinned OCR runtime '$version' must support all five recognition models.*") {
+        if ($_.Exception.Message -notlike "Pinned OCR runtime '$version' must be a supported worker with ExecutionStarted*") {
             throw
         }
         $rejected = $true

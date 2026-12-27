@@ -856,7 +856,7 @@ void AccountPageWidget::updateState() {
         if (state == u"expired" &&
             request.value(QStringLiteral("order_state")).toString() == u"paid")
             m_paymentHelp->setText(
-                tr("View your balance in the Mini Program with the WeChat account used to pay."));
+                tr("View your balance in the Mini Program with the WeChat account used to pay"));
         else if (state == u"expired")
             m_paymentHelp->setText(
                 tr("Return to registration and generate a new code. Your previous "
@@ -936,7 +936,7 @@ void AccountPageWidget::rebuildPreviousRegistrations(const QJsonArray& registrat
         if (state == u"paid" && entry.value(QStringLiteral("state")).toString() == u"expired")
             labelText +=
                 u'\n' +
-                tr("View your balance in the Mini Program with the WeChat account used to pay.");
+                tr("View your balance in the Mini Program with the WeChat account used to pay");
         else if (state == u"paid") {
             const auto username = entry.value(QStringLiteral("username")).toString();
             if (!username.isEmpty())

@@ -987,9 +987,9 @@
         <translation>Это поле</translation>
     </message>
     <message>
-        <location filename="../src/widgets/form.cpp" line="1630"/>
-        <source>%1 is required.</source>
-        <translation>%1 — обязательное поле.</translation>
+        <location filename="../src/widgets/form.cpp" line="1564"/>
+        <source>%1 is required</source>
+        <translation>%1 — обязательное поле</translation>
     </message>
     <message>
         <location filename="../src/widgets/form.cpp" line="2040"/>
@@ -1590,14 +1590,14 @@
         <translation>Выбор тегов</translation>
     </message>
     <message>
-        <location filename="../src/widgets/select.cpp" line="226"/>
-        <source>Use arrow keys to browse options.</source>
-        <translation>Используйте клавиши со стрелками для просмотра вариантов.</translation>
+        <location filename="../src/widgets/select.cpp" line="209"/>
+        <source>Use arrow keys to browse options</source>
+        <translation>Используйте клавиши со стрелками для просмотра вариантов</translation>
     </message>
     <message>
-        <location filename="../src/widgets/select.cpp" line="228"/>
-        <source>Use arrow keys to browse options and Space to toggle selection.</source>
-        <translation>Используйте клавиши со стрелками для просмотра вариантов и пробел для выбора или снятия выбора.</translation>
+        <location filename="../src/widgets/select.cpp" line="211"/>
+        <source>Use arrow keys to browse options and Space to toggle selection</source>
+        <translation>Используйте клавиши со стрелками для просмотра вариантов и пробел для выбора или снятия выбора</translation>
     </message>
     <message>
         <location filename="../src/widgets/select.cpp" line="4660"/>

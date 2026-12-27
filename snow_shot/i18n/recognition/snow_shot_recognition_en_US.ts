@@ -97,6 +97,10 @@
             <translation>Barcode recognition failed</translation>
         </message>
         <message>
+            <source>Hardware acceleration failed. Text recognition will use the CPU until Snow Shot restarts</source>
+            <translation>Hardware acceleration failed. Text recognition will use the CPU until Snow Shot restarts</translation>
+        </message>
+        <message>
             <source>Select an area to recognize</source>
             <translation>Select an area to recognize</translation>
         </message>

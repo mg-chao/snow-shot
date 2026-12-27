@@ -51,7 +51,7 @@ struct ExportUi {
 
     void expectResult(AdNotification::Type type, int succeeded, int failed) const {
         const QString summary =
-            QStringLiteral("Succeeded %1. Failed %2.").arg(succeeded).arg(failed);
+            QStringLiteral("Succeeded %1. Failed %2").arg(succeeded).arg(failed);
         require(!results.isEmpty() && results.last().first == type &&
                     results.last().second.startsWith(summary),
                 "Notification reports both batch counts with the correct severity");

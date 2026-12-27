@@ -206,9 +206,9 @@ QString defaultSelectAccessibleDescription(const AdSelect* select) {
   }
 
   if (select->mode() == AdSelect::Mode::Single) {
-    return AdSelect::tr("Use arrow keys to browse options.");
+    return AdSelect::tr("Use arrow keys to browse options");
   }
-  return AdSelect::tr("Use arrow keys to browse options and Space to toggle selection.");
+  return AdSelect::tr("Use arrow keys to browse options and Space to toggle selection");
 }
 
 QString selectAccessibleValueText(const AdSelect* select) {

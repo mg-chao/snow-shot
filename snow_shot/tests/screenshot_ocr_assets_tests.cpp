@@ -1548,8 +1548,8 @@ int main(int argc, char** argv) {
     incompleteOfflineAssetsFallBackToOnlineAcquisition();
     everyModelMapsToItsOwnFilesAndCachesAreRetained(kCurrentRuntimeVersion);
 #ifdef Q_OS_WIN
-    everyModelMapsToItsOwnFilesAndCachesAreRetained(QStringLiteral("1.5.5"));
-    everyModelMapsToItsOwnFilesAndCachesAreRetained(QStringLiteral("1.5.6"));
+    for (const char* version : snow_shot::ocr::protocol::kWindowsLegacyFullModelRuntimeVersions)
+        everyModelMapsToItsOwnFilesAndCachesAreRetained(QString::fromLatin1(version));
 #endif
     previousWindowsRuntimeSupportsV6WhileNewModelsWaitForTheUpdate();
     selectedModelFailureNeverFallsBackToSmallAndCanRetry();

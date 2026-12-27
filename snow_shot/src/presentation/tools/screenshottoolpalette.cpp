@@ -2937,17 +2937,17 @@ void ScreenshotToolPalette::refreshRecordingFollowMouseOptions() {
         checkbox->setChecked(checked);
     };
     updateCheckbox(m_recordFollowMouseSmoothMovementCheckbox, tr("Smooth movement"),
-                   tr("Animate the recording area as it follows the cursor."),
+                   tr("Animate the recording area as it follows the cursor"),
                    m_recordingFollowMouseSmoothMovement);
     updateCheckbox(
         m_recordFollowMouseReduceJitterCheckbox, tr("Reduce jitter"),
         tr("Start moving the recording area when the cursor enters the outer twelfth of its width "
-           "or height."),
+           "or height"),
         m_recordingFollowMouseReduceJitter);
-    updateCheckbox(
-        m_recordFollowMouseOptimizeFullScreenCheckbox, tr("Optimize full-screen recording"),
-        tr("When recording a full monitor, capture the entire monitor under the cursor."),
-        m_recordingFollowMouseOptimizeFullScreen);
+    updateCheckbox(m_recordFollowMouseOptimizeFullScreenCheckbox,
+                   tr("Optimize full-screen recording"),
+                   tr("When recording a full monitor, capture the entire monitor under the cursor"),
+                   m_recordingFollowMouseOptimizeFullScreen);
 }
 
 void ScreenshotToolPalette::refreshRecordingOptionRadio(adqt::widgets::AdRadio* radio,

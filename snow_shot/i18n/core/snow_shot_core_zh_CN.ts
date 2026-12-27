@@ -782,8 +782,8 @@
             <translation>图像过大，无法识别。请选择较小的区域</translation>
         </message>
         <message>
-            <source>The image is too large. Select a smaller area.</source>
-            <translation>图像过大，请选择较小的区域。</translation>
+            <source>The image is too large. Select a smaller area</source>
+            <translation>图像过大，请选择较小的区域</translation>
         </message>
         <message>
             <source>The model response is too large</source>

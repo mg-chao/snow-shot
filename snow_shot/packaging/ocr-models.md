@@ -1,7 +1,7 @@
 # OCR runtime and recognition models
 
 Snow Shot uses CPU inference and optional GPU acceleration through the `simd-paddle-ocr-rs` Git submodule.
-Runtime **1.5.8** uses protocol **8**. Initialize submodules before building.
+Runtime **1.5.10** uses protocol **8**. Initialize submodules before building.
 The worker alone uses the library's pinned `nightly-2026-09-08` compiler.
 Other Rust packages keep their existing toolchain. The runtime takes verified
 local model paths, borrows child-owned BGR pixels, and returns owned text,
@@ -56,7 +56,13 @@ shaderc compilation; deployed apps need no Vulkan SDK or shader compiler.
 
 Protocol 8 uses a reserved resize byte and an acceleration preference in
 `PrepareSession`, plus separate configuration and asynchronous readiness messages.
-The host checks the exact worker version during the handshake. See
+The host checks the exact worker version during the handshake. Starting with
+1.5.10, the worker reports its selected backend on the binary channel before
+each accelerated session preparation, recognition or grouping attempt and
+before switching to CPU. A crash during confirmed GPU work suspends acceleration
+until Snow Shot restarts. The host keeps the saved preference, warns once and
+retries live work in order on a fresh CPU worker. Earlier workers lack these
+reports and use normal crash handling. See
 [`PROTOCOL.md`](../../snow-crates/crates/snow-ocr-process/PROTOCOL.md).
 
 Recognition and callback delivery are FIFO across interactive and prefetch work.
@@ -83,7 +89,8 @@ errors. Warm-up failures are logged and retried on the next recognition.
 Windows x64 and ARM64 ZIPs contain exactly the versioned worker executable and
 `runtime-manifest.json`. There are no inference DLLs. The trusted descriptors in
 this directory are generated from the actual built bytes, including archive and
-entry hashes. Windows application packages pin the published 1.5.8 archives.
+entry hashes. Windows packages require an approved worker with `ExecutionStarted`
+support (1.5.10 or later). The two architecture manifests pin the exact releases.
 For a new runtime release, prepare and validate the new archives, publish those
 exact archives, and update the checked-in descriptors with their hashes.
 
@@ -96,6 +103,12 @@ Use `-SkipBuild` only with an already-built Release worker. The helper audits PE
 architecture, dependency imports, archive inventory and hashes, then emits the
 trusted descriptor and native-validation status. Cross-built ARM64 artifacts
 still require native validation before production publication.
+
+To test an unpublished worker in a Windows development build, configure
+`SNOW_SHOT_OCR_ASSET_MANIFEST` with the absolute path to the generated
+`snow-shot-ocr-asset-manifest-windows-<arch>.json`. The build stages the
+verified archive from the local artifacts cache. Restore the published
+descriptor when testing the release configuration.
 
 Full offline Windows packages bundle Small V6 and the independent line2para model. Online and Mini variants acquire
 the trusted runtime and selected model on demand. Offline staging and managed
@@ -155,11 +168,13 @@ payloads include the weights. The macOS runtime-only package excludes them.
 Smart merge and Smart typesetting explicitly request grouping using the source
 image and original quadrilaterals. Recognition, prefetch and warm-up never run it
 or add groups to OCR output. Successful memberships are cached separately for the
-current source. Model membership is authoritative; Snow Shot's spatial ordering
-is independent of the model's output ordering. Downloads and inference have no
-automatic grouping retries. Failure uses the original unmerged lines and one
-Message, without action buttons. Translation-only source indices survive saving;
-older saved translations remain readable without running the model.
+current source. The model determines membership and Snow Shot orders the groups
+spatially. Translation-only source indices survive saving, and older saved
+translations remain readable without running the model.
+
+Grouping selects its own backend from the available device when execution
+begins. Download and model errors are returned directly. On failure, Snow Shot
+keeps the original unmerged lines and shows a message without actions.
 
 The published export uses five ONNX inputs and the epoch-12 EMA checkpoint
 `5e5f3cda`. Its signed decoder uses threshold `1.625`, veto `-0.5` and support

@@ -1,22 +1,25 @@
 #pragma once
 
 #include <QByteArray>
+#include <QByteArrayView>
 #include <QString>
 #include <cstring>
 
 namespace snow_shot::ocr::protocol {
-constexpr quint32 kProtocolMagic = 0x52434f53; // "SOCR" in little endian.
+constexpr QByteArrayView kProtocolMagic("SOCR", 4);
+constexpr qsizetype kFrameHeaderBytes = 20;
 constexpr quint16 kProtocolVersion = 8;
 // Windows application packaging reads these full-model compatibility declarations.
-constexpr auto kRuntimeVersion = "1.5.8";
-constexpr const char* kWindowsLegacyFullModelRuntimeVersions[] = {"1.5.5", "1.5.6"};
+constexpr auto kRuntimeVersion = "1.5.10";
+constexpr const char* kWindowsLegacyFullModelRuntimeVersions[] = {"1.5.5", "1.5.6", "1.5.8",
+                                                                  "1.5.9"};
 constexpr auto kWindowsV6OnlyRuntimeVersion = "1.5.4";
 constexpr quint16 kHello = 1;
 constexpr quint16 kReady = 2;
 constexpr quint16 kSubmit = 3;
 constexpr quint16 kCancel = 4;
 constexpr quint16 kComplete = 5;
-constexpr quint16 kShutdown = 6;
+constexpr quint16 kShutdown = 6, kShutdownAck = 7;
 constexpr quint16 kPrepareSession = 8, kSessionReady = 9;
 constexpr quint16 kReleaseSession = 10, kSessionReleased = 11;
 constexpr quint16 kAttachBuffer = 12, kBufferAttached = 13;
@@ -24,6 +27,7 @@ constexpr quint16 kRecognize = 14, kImageConsumed = 15;
 constexpr quint16 kDetachBuffer = 16, kBufferDetached = 17, kDiscardImage = 18;
 constexpr quint16 kConfigureAcceleration = 19, kAccelerationReady = 20;
 constexpr quint16 kGroupParagraphs = 21, kParagraphsComplete = 22;
+constexpr quint16 kExecutionStarted = 23;
 constexpr qsizetype kSlotHeaderBytes = 32;
 constexpr unsigned long kTransportStopTimeoutMilliseconds = 5000;
 constexpr qsizetype kMaximumFrameBytes = 1024LL * 1024LL;
@@ -120,8 +124,8 @@ inline bool takeString(const QByteArray& bytes, qsizetype& offset, QString* valu
 
 inline QByteArray makeFrame(quint16 kind, quint64 requestId, const QByteArray& payload = {}) {
     QByteArray frame;
-    frame.reserve(20 + payload.size());
-    appendU32(frame, kProtocolMagic);
+    frame.reserve(kFrameHeaderBytes + payload.size());
+    frame.append(kProtocolMagic);
     frame.append(char(kProtocolVersion & 0xff));
     frame.append(char((kProtocolVersion >> 8) & 0xff));
     frame.append(char(kind & 0xff));
