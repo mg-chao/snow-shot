@@ -816,6 +816,7 @@ mod tests {
                 &mut self,
                 _: &str,
                 _: f32,
+                _: Option<snow_core::keycap_layout::InlineCount<'_>>,
             ) -> std::result::Result<crate::keyboard_overlay::Keycap, String> {
                 Ok(crate::keyboard_overlay::Keycap {
                     width: 40,
@@ -895,6 +896,7 @@ mod tests {
             state.input_effects.keyboard = Some(KeyboardOverlay::new(size, Box::new(Rasterizer)));
             for (at_ms, down) in [(0, true), (150, false)] {
                 state.input_effects.pending_keys.push_back(KeyEvent {
+                    action: snow_recording_model::input::KeyAction::Plain,
                     at_ms,
                     key: 65,
                     down,
@@ -2933,6 +2935,7 @@ mod tests {
             config.keyboard = Some(KeyboardOverlayConfig {
                 font: None,
                 keycap_size: 64,
+                merge_consecutive_text: false,
                 background_rgba: [0, 0, 0, 204],
                 text_rgba: [255; 4],
                 border_rgba: [80, 80, 80, 204],

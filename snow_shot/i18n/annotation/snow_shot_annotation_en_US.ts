@@ -879,6 +879,10 @@
             <translation>Merge cells</translation>
         </message>
         <message>
+            <source>Merge consecutive text</source>
+            <translation>Merge consecutive text</translation>
+        </message>
+        <message>
             <source>Message box</source>
             <translation>Message box</translation>
         </message>

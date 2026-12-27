@@ -384,7 +384,7 @@ impl EffectsPreview {
 }
 
 enum Command {
-    Configure(PreviewConfig),
+    Configure(Box<PreviewConfig>),
     Stop,
 }
 
@@ -435,7 +435,7 @@ impl PreviewSession {
             snow_macos::text::prepare_keyboard_layout();
         }
         // Keep only the newest configuration; rapid color/geometry updates never block Qt.
-        let command = Command::Configure(config);
+        let command = Command::Configure(Box::new(config));
         match self.sender.try_send(command) {
             Ok(()) => Ok(()),
             Err(crossbeam_channel::TrySendError::Full(command)) => {
@@ -545,7 +545,7 @@ fn run(
                 );
                 match receiver.recv() {
                     Ok(Command::Configure(next)) => {
-                        config = next;
+                        config = *next;
                         continue;
                     }
                     _ => break,
@@ -652,7 +652,7 @@ fn run(
                 recv(receiver) -> command => match command {
                     Ok(Command::Configure(next)) => {
                         let layout_only = effects.update_webcam_layout(&next);
-                        config = next;
+                        config = *next;
                         if layout_only {
                             dirty = true;
                         } else {
@@ -686,7 +686,7 @@ fn run(
         // A rasterization failure is reported once and does not cause automatic retries.
         drop(input);
         match receiver.recv() {
-            Ok(Command::Configure(next)) => config = next,
+            Ok(Command::Configure(next)) => config = *next,
             _ => break,
         }
     }
@@ -711,6 +711,7 @@ mod tests {
                 &mut self,
                 label: &str,
                 _: f32,
+                _: Option<snow_core::keycap_layout::InlineCount<'_>>,
             ) -> Result<crate::keyboard_overlay::Keycap, String> {
                 let color = match label {
                     "A" => [200, 0, 0, 255],
@@ -727,12 +728,14 @@ mod tests {
         let style = KeyboardOverlayConfig {
             font: None,
             keycap_size: 64,
+            merge_consecutive_text: false,
             background_rgba: [0; 4],
             text_rgba: [255; 4],
             border_rgba: [0; 4],
             labels: Default::default(),
         };
         let key = |at_ms, key, down, label: &str| crate::keyboard_overlay::KeyEvent {
+            action: KeyAction::Plain,
             at_ms,
             key,
             down,
@@ -825,7 +828,7 @@ mod tests {
             }
         }
     }
-    use crate::keyboard_overlay::{KeyEvent, Keycap};
+    use crate::keyboard_overlay::{KeyAction, KeyEvent, Keycap};
     use crate::laser_trail::LaserTrail;
     use crate::mouse_effects::draw_clicks_to;
     use crate::mouse_hook::{MovementSender, ObservedMouseButton};
@@ -856,7 +859,12 @@ mod tests {
     fn scrolling_preview_unchanged_bursts_do_not_publish() {
         struct Blank;
         impl KeycapRasterizer for Blank {
-            fn rasterize(&mut self, _: &str, _: f32) -> Result<Keycap, String> {
+            fn rasterize(
+                &mut self,
+                _: &str,
+                _: f32,
+                _: Option<snow_core::keycap_layout::InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
                 Ok(Keycap {
                     width: 240,
                     height: 64,
@@ -867,6 +875,7 @@ mod tests {
         let style = KeyboardOverlayConfig {
             font: None,
             keycap_size: 64,
+            merge_consecutive_text: false,
             background_rgba: [0, 0, 0, 200],
             text_rgba: [255; 4],
             border_rgba: [0; 4],
@@ -1091,7 +1100,12 @@ mod tests {
     fn desktop_points_map_to_display_pixels_without_scaling_effect_styles() {
         struct FixedSquare;
         impl KeycapRasterizer for FixedSquare {
-            fn rasterize(&mut self, _: &str, scale: f32) -> Result<Keycap, String> {
+            fn rasterize(
+                &mut self,
+                _: &str,
+                scale: f32,
+                _: Option<snow_core::keycap_layout::InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
                 assert_eq!(scale, 1.0);
                 Ok(Keycap {
                     width: 64,
@@ -1357,7 +1371,12 @@ mod tests {
     }
     struct Solid;
     impl KeycapRasterizer for Solid {
-        fn rasterize(&mut self, _: &str, _: f32) -> Result<Keycap, String> {
+        fn rasterize(
+            &mut self,
+            _: &str,
+            _: f32,
+            _: Option<snow_core::keycap_layout::InlineCount<'_>>,
+        ) -> Result<Keycap, String> {
             Ok(Keycap {
                 width: 40,
                 height: 20,
@@ -1383,6 +1402,7 @@ mod tests {
     }
     fn key(at_ms: u64, down: bool) -> KeyEvent {
         KeyEvent {
+            action: KeyAction::Plain,
             at_ms,
             down,
             key: 65,
@@ -1402,6 +1422,7 @@ mod tests {
         preview.key_event(key(10, false));
         assert!(preview.render(10).unwrap().is_empty());
         let mut shortcut = key(20, true);
+        shortcut.action = KeyAction::Shortcut;
         shortcut.modifiers = vec![(0xa2, "Left Ctrl".into())];
         preview.key_event(shortcut);
         preview.key_event(key(30, false));
@@ -1418,6 +1439,7 @@ mod tests {
         cfg.keyboard_filter.record_control_keys = false;
         let mut preview = EffectsPreview::new(cfg, None);
         let mut event = key(0, true);
+        event.action = KeyAction::Shortcut;
         event.modifiers = vec![(0xa2, "Left Ctrl".into())];
         preview.key_event(event.clone());
         event.key = 0x200;
@@ -1434,7 +1456,12 @@ mod tests {
     fn preview_keycaps_keep_fixed_size_in_capture_coordinates() {
         struct FixedSquare;
         impl KeycapRasterizer for FixedSquare {
-            fn rasterize(&mut self, _: &str, scale: f32) -> Result<Keycap, String> {
+            fn rasterize(
+                &mut self,
+                _: &str,
+                scale: f32,
+                _: Option<snow_core::keycap_layout::InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
                 assert_eq!(scale, 1.0);
                 Ok(Keycap {
                     width: 64,
@@ -1727,6 +1754,71 @@ mod tests {
         assert!(preview.render(600).unwrap().is_empty());
         assert_eq!(preview.next_frame_at(600), None);
     }
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn repeated_shortcut_preview_matches_video_as_count_grows() {
+        let (width, height) = (768, 256);
+        for size in [32, 64, 128] {
+            let style = KeyboardOverlayConfig {
+                font: None,
+                keycap_size: size,
+                merge_consecutive_text: false,
+                background_rgba: [25, 30, 40, 204],
+                text_rgba: [255; 4],
+                border_rgba: [80, 80, 80, 204],
+                labels: Default::default(),
+            };
+            let mut cfg = config();
+            cfg.region = (0, 0, width, height);
+            cfg.canvas = (width, height);
+            cfg.output = cfg.canvas;
+            cfg.keyboard = Some(style.clone());
+            let rasterizer = || crate::keyboard_rasterizer::create(&style).unwrap();
+            let mut video = KeyboardOverlay::new(cfg.output, rasterizer()).with_keycap_size(size);
+            let mut preview = EffectsPreview::new(cfg, Some(rasterizer()));
+            let mut last_width = 0;
+            for i in 0..10 {
+                let at = i * 250;
+                let mut press = key(at, true);
+                press.action = KeyAction::Shortcut;
+                press.modifiers.push((0xa2, "Left Ctrl".into()));
+                for event in [press, key(at + 10, false)] {
+                    preview.key_event(event.clone());
+                    video.model.event(event);
+                }
+                if !matches!(i, 0 | 1 | 9) {
+                    continue;
+                }
+                let frame = preview.render(at + 200).unwrap();
+                let mut rendered = [0, 0, 0, 255].repeat((width * height) as usize);
+                video.draw(&mut rendered, at + 200).unwrap();
+                let mut tiled = [0, 0, 0, 255].repeat((width * height) as usize);
+                for tile in frame.keyboard {
+                    for (index, pixel) in tile.pixels.chunks_exact(4).enumerate() {
+                        let x = tile.x + index as u32 % TILE_SIZE;
+                        let y = tile.y + index as u32 / TILE_SIZE;
+                        let dst = ((y * width + x) * 4) as usize;
+                        tiled[dst..dst + 3].copy_from_slice(&pixel[..3]);
+                    }
+                }
+                assert!(
+                    rendered == tiled,
+                    "preview differs at size {size}, press {}",
+                    i + 1
+                );
+                let y = height - 48 - size / 2;
+                let row = &rendered[(y * width * 4) as usize..][..(width * 4) as usize];
+                let ink = row.chunks_exact(4).filter(|p| p[0] > 0).count();
+                assert!(
+                    ink > last_width,
+                    "missing or stale count on press {}",
+                    i + 1
+                );
+                last_width = ink;
+            }
+        }
+    }
+
     #[test]
     fn tiled_alpha_matches_video_composition_for_clicks_and_keyboard() {
         for (button, duration) in [
@@ -1736,9 +1828,9 @@ mod tests {
         ] {
             let mut value = config();
             value.trail_duration_ms = duration;
-            value.output = (256, 128);
-            value.region = (-500, 20, 256, 128);
-            value.canvas = (256, 128);
+            value.output = (256, 256);
+            value.region = (-500, 20, 256, 256);
+            value.canvas = (256, 256);
             let mut preview = EffectsPreview::new(value.clone(), Some(Box::new(Solid)));
             let mut video_trail = LaserTrail::new(duration);
             let view = preview.trail.desktop_viewport().unwrap();
@@ -1763,9 +1855,24 @@ mod tests {
                 button,
             };
             preview.click(click);
-            preview.keyboard.as_mut().unwrap().model.event(key(0, true));
+            let mut keyboard = KeyboardOverlay::new(value.output, Box::new(Solid));
+            // The same input reaches the tiled preview and the encoded frame.
+            // Include a dimmed text run and a repeated shortcut on the newest row.
+            for at in [0, 20, 40, 60] {
+                let mut press = key(at, true);
+                if at < 40 {
+                    press.action = KeyAction::Text('a');
+                } else {
+                    press.action = KeyAction::Shortcut;
+                    press.modifiers.push((0xa2, "Left Ctrl".into()));
+                }
+                for event in [press, key(at + 10, false)] {
+                    preview.key_event(event.clone());
+                    keyboard.model.event(event);
+                }
+            }
             let frame = preview.render(200).unwrap();
-            let mut expected = [20, 40, 60, 255].repeat(256 * 128);
+            let mut expected = [20, 40, 60, 255].repeat(256 * 256);
             video_trail.draw(&mut expected, value.output, 200, value.trail);
             draw_clicks_to(
                 &mut RgbaSurface {
@@ -1777,12 +1884,10 @@ mod tests {
                 value.click,
                 value.output,
             );
-            let mut keyboard = KeyboardOverlay::new(value.output, Box::new(Solid));
-            keyboard.model.event(key(0, true));
             keyboard.draw(&mut expected, 200).unwrap();
-            let mut actual = [20, 40, 60, 255].repeat(256 * 128);
+            let mut actual = [20, 40, 60, 255].repeat(256 * 256);
             for tile in frame.mouse.into_iter().chain(frame.keyboard) {
-                for y in 0..TILE_SIZE.min(128 - tile.y) {
+                for y in 0..TILE_SIZE.min(256 - tile.y) {
                     for x in 0..TILE_SIZE.min(256 - tile.x) {
                         let src = &tile.pixels[((y * TILE_SIZE + x) * 4) as usize..][..4];
                         let dst =

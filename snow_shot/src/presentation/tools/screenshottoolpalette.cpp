@@ -175,6 +175,7 @@ namespace outlined_icons = adqt::icons::antd::outlined;
 namespace custom_outlined_icons = snow_shot::presentation::icons::custom::outlined;
 
 using snow_shot::presentation::ImageEditingMode;
+using snow_shot::presentation::RecordingKeyboardOptions;
 namespace toolbar_layout = snow_shot::presentation::toolbar_layout;
 
 constexpr int TOOLBAR_ITEM_SPACING = 8;
@@ -2720,82 +2721,37 @@ QString ScreenshotToolPalette::recordingWebcamShape() const {
     return m_recordingWebcamShape;
 }
 
-void ScreenshotToolPalette::setRecordingKeyboardSize(int value) {
-    m_recordingKeyboardSize = std::clamp(value, 32, 128);
-    if (m_recordKeyboardSizeInput != nullptr) {
+void ScreenshotToolPalette::setRecordingKeyboardOptions(RecordingKeyboardOptions options) {
+    options.size = std::clamp(options.size, 32, 128);
+    if (!options.backgroundColor.isValid())
+        options.backgroundColor = m_recordingKeyboardOptions.backgroundColor;
+    if (!options.foregroundColor.isValid())
+        options.foregroundColor = m_recordingKeyboardOptions.foregroundColor;
+    if (m_recordingKeyboardOptions == options)
+        return;
+    const auto previous = std::exchange(m_recordingKeyboardOptions, options);
+    if (previous.size != options.size && m_recordKeyboardSizeInput) {
         const QSignalBlocker blocker(m_recordKeyboardSizeInput);
-        m_recordKeyboardSizeInput->setValue(m_recordingKeyboardSize);
+        m_recordKeyboardSizeInput->setValue(options.size);
     }
-}
-
-int ScreenshotToolPalette::recordingKeyboardSize() const {
-    return m_recordingKeyboardSize;
-}
-
-void ScreenshotToolPalette::setRecordingKeyboardBackgroundColor(const QColor& value) {
-    if (!value.isValid()) {
-        return;
-    }
-    m_recordingKeyboardBackgroundColor = value;
-    if (m_recordKeyboardBackgroundPicker != nullptr) {
-        const QSignalBlocker blocker(m_recordKeyboardBackgroundPicker);
-        m_recordKeyboardBackgroundPicker->setValue(adqt::widgets::AdColorValue::solid(value));
-    }
-}
-
-QColor ScreenshotToolPalette::recordingKeyboardBackgroundColor() const {
-    return m_recordingKeyboardBackgroundColor;
-}
-
-void ScreenshotToolPalette::setRecordingKeyboardForegroundColor(const QColor& value) {
-    if (!value.isValid()) {
-        return;
-    }
-    m_recordingKeyboardForegroundColor = value;
-    if (m_recordKeyboardForegroundPicker != nullptr) {
-        const QSignalBlocker blocker(m_recordKeyboardForegroundPicker);
-        m_recordKeyboardForegroundPicker->setValue(adqt::widgets::AdColorValue::solid(value));
-    }
-}
-
-QColor ScreenshotToolPalette::recordingKeyboardForegroundColor() const {
-    return m_recordingKeyboardForegroundColor;
-}
-
-void ScreenshotToolPalette::setRecordingRecordNumberKeys(bool value) {
-    m_recordingRecordNumberKeys = value;
+    const auto updateColor = [](adqt::widgets::AdColorPicker* picker, const QColor& before,
+                                const QColor& after) {
+        if (!picker || before == after)
+            return;
+        const QSignalBlocker blocker(picker);
+        picker->setValue(adqt::widgets::AdColorValue::solid(after));
+    };
+    updateColor(m_recordKeyboardBackgroundPicker, previous.backgroundColor,
+                options.backgroundColor);
+    updateColor(m_recordKeyboardForegroundPicker, previous.foregroundColor,
+                options.foregroundColor);
+    if (previous.visible != options.visible)
+        updateRecordingExportSettingsControls();
     refreshRecordingKeyboardOptions();
 }
 
-bool ScreenshotToolPalette::recordingRecordNumberKeys() const {
-    return m_recordingRecordNumberKeys;
-}
-
-void ScreenshotToolPalette::setRecordingRecordLettersAndSymbols(bool value) {
-    m_recordingRecordLettersAndSymbols = value;
-    refreshRecordingKeyboardOptions();
-}
-
-bool ScreenshotToolPalette::recordingRecordLettersAndSymbols() const {
-    return m_recordingRecordLettersAndSymbols;
-}
-
-void ScreenshotToolPalette::setRecordingRecordControlKeys(bool value) {
-    m_recordingRecordControlKeys = value;
-    refreshRecordingKeyboardOptions();
-}
-
-bool ScreenshotToolPalette::recordingRecordControlKeys() const {
-    return m_recordingRecordControlKeys;
-}
-
-void ScreenshotToolPalette::setRecordingPreserveKeyboardShortcuts(bool value) {
-    m_recordingPreserveKeyboardShortcuts = value;
-    refreshRecordingKeyboardOptions();
-}
-
-bool ScreenshotToolPalette::recordingPreserveKeyboardShortcuts() const {
-    return m_recordingPreserveKeyboardShortcuts;
+RecordingKeyboardOptions ScreenshotToolPalette::recordingKeyboardOptions() const {
+    return m_recordingKeyboardOptions;
 }
 
 adqt::widgets::AdPopover* ScreenshotToolPalette::recordingKeyboardPopover() const {
@@ -2943,28 +2899,27 @@ void ScreenshotToolPalette::refreshRecordingMouseOptions() {
 }
 
 void ScreenshotToolPalette::refreshRecordingKeyboardOptions() {
-    if (!m_recordNumberKeysCheckbox || !m_recordLettersAndSymbolsCheckbox ||
-        !m_recordControlKeysCheckbox || !m_recordPreserveKeyboardShortcutsCheckbox) {
-        return;
-    }
-    const QSignalBlocker numbersBlocker(m_recordNumberKeysCheckbox);
-    const QSignalBlocker lettersBlocker(m_recordLettersAndSymbolsCheckbox);
-    const QSignalBlocker controlsBlocker(m_recordControlKeysCheckbox);
-    const QSignalBlocker shortcutsBlocker(m_recordPreserveKeyboardShortcutsCheckbox);
-    m_recordNumberKeysCheckbox->setText(tr("Number keys"));
-    m_recordLettersAndSymbolsCheckbox->setText(tr("Letters and symbols"));
-    m_recordControlKeysCheckbox->setText(tr("Control keys"));
-    m_recordPreserveKeyboardShortcutsCheckbox->setText(tr("Preserve keyboard shortcuts"));
-    m_recordNumberKeysCheckbox->setChecked(m_recordingRecordNumberKeys);
-    m_recordLettersAndSymbolsCheckbox->setChecked(m_recordingRecordLettersAndSymbols);
-    m_recordControlKeysCheckbox->setChecked(m_recordingRecordControlKeys);
-    m_recordPreserveKeyboardShortcutsCheckbox->setChecked(m_recordingPreserveKeyboardShortcuts);
-    m_recordPreserveKeyboardShortcutsCheckbox->setEnabled(m_recordingRecordControlKeys);
-    for (auto* checkbox :
-         {m_recordNumberKeysCheckbox.data(), m_recordLettersAndSymbolsCheckbox.data(),
-          m_recordControlKeysCheckbox.data(), m_recordPreserveKeyboardShortcutsCheckbox.data()}) {
-        checkbox->setAccessibleName(checkbox->text());
-    }
+    const auto update = [](adqt::widgets::AdCheckbox* checkbox, const QString& label, bool checked,
+                           bool enabled = true) {
+        if (!checkbox)
+            return;
+        const QSignalBlocker blocker(checkbox);
+        checkbox->setText(label);
+        checkbox->setAccessibleName(label);
+        checkbox->setChecked(checked);
+        checkbox->setEnabled(enabled);
+    };
+    update(m_recordNumberKeysCheckbox, tr("Number keys"),
+           m_recordingKeyboardOptions.recordNumberKeys);
+    update(m_recordLettersAndSymbolsCheckbox, tr("Letters and symbols"),
+           m_recordingKeyboardOptions.recordLettersAndSymbols);
+    update(m_recordControlKeysCheckbox, tr("Control keys"),
+           m_recordingKeyboardOptions.recordControlKeys);
+    update(m_recordPreserveKeyboardShortcutsCheckbox, tr("Preserve keyboard shortcuts"),
+           m_recordingKeyboardOptions.preserveKeyboardShortcuts,
+           m_recordingKeyboardOptions.recordControlKeys);
+    update(m_recordMergeConsecutiveTextCheckbox, tr("Merge consecutive text"),
+           m_recordingKeyboardOptions.mergeConsecutiveText);
 }
 
 void ScreenshotToolPalette::refreshRecordingFollowMouseOptions() {
@@ -3048,18 +3003,6 @@ void ScreenshotToolPalette::setRecordingCursorVisible(bool visible) {
     }
     m_recordingCursorVisible = visible;
     updateRecordingExportSettingsControls();
-}
-
-void ScreenshotToolPalette::setRecordingKeyboardVisible(bool visible) {
-    if (m_recordingKeyboardVisible == visible) {
-        return;
-    }
-    m_recordingKeyboardVisible = visible;
-    updateRecordingExportSettingsControls();
-}
-
-bool ScreenshotToolPalette::recordingKeyboardVisible() const {
-    return m_recordingKeyboardVisible;
 }
 
 bool ScreenshotToolPalette::recordingCursorVisible() const {
@@ -7664,27 +7607,33 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
                 addRecordingCheckbox(content, QStringLiteral("screenRecordingRecordControlKeys"));
             m_recordPreserveKeyboardShortcutsCheckbox = addRecordingCheckbox(
                 content, QStringLiteral("screenRecordingPreserveKeyboardShortcuts"));
+            m_recordMergeConsecutiveTextCheckbox = addRecordingCheckbox(
+                content, QStringLiteral("screenRecordingMergeConsecutiveText"));
             refreshRecordingKeyboardOptions();
-            connect(m_recordNumberKeysCheckbox, &QAbstractButton::toggled, this,
-                    [this](bool value) {
-                        setRecordingRecordNumberKeys(value);
-                        emit recordingRecordNumberKeysChanged(value);
-                    });
-            connect(m_recordLettersAndSymbolsCheckbox, &QAbstractButton::toggled, this,
-                    [this](bool value) {
-                        setRecordingRecordLettersAndSymbols(value);
-                        emit recordingRecordLettersAndSymbolsChanged(value);
-                    });
-            connect(m_recordControlKeysCheckbox, &QAbstractButton::toggled, this,
-                    [this](bool value) {
-                        setRecordingRecordControlKeys(value);
-                        emit recordingRecordControlKeysChanged(value);
-                    });
-            connect(m_recordPreserveKeyboardShortcutsCheckbox, &QAbstractButton::toggled, this,
-                    [this](bool value) {
-                        setRecordingPreserveKeyboardShortcuts(value);
-                        emit recordingPreserveKeyboardShortcutsChanged(value);
-                    });
+            const auto bindOption = [this](QAbstractButton* checkbox,
+                                           bool RecordingKeyboardOptions::* field,
+                                           void (ScreenshotToolPalette::*changed)(bool)) {
+                connect(checkbox, &QAbstractButton::toggled, this,
+                        [this, field, changed](bool value) {
+                            auto options = m_recordingKeyboardOptions;
+                            options.*field = value;
+                            setRecordingKeyboardOptions(options);
+                            (this->*changed)(value);
+                        });
+            };
+            bindOption(m_recordNumberKeysCheckbox, &RecordingKeyboardOptions::recordNumberKeys,
+                       &ScreenshotToolPalette::recordingRecordNumberKeysChanged);
+            bindOption(m_recordLettersAndSymbolsCheckbox,
+                       &RecordingKeyboardOptions::recordLettersAndSymbols,
+                       &ScreenshotToolPalette::recordingRecordLettersAndSymbolsChanged);
+            bindOption(m_recordControlKeysCheckbox, &RecordingKeyboardOptions::recordControlKeys,
+                       &ScreenshotToolPalette::recordingRecordControlKeysChanged);
+            bindOption(m_recordPreserveKeyboardShortcutsCheckbox,
+                       &RecordingKeyboardOptions::preserveKeyboardShortcuts,
+                       &ScreenshotToolPalette::recordingPreserveKeyboardShortcutsChanged);
+            bindOption(m_recordMergeConsecutiveTextCheckbox,
+                       &RecordingKeyboardOptions::mergeConsecutiveText,
+                       &ScreenshotToolPalette::recordingMergeConsecutiveTextChanged);
             installWheelFilters(this, content);
             emit materializedScope(content);
             return content;
@@ -7866,8 +7815,10 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
     connect(m_recordPreferencesButton, &adqt::widgets::AdButton::clicked, this,
             &ScreenshotToolPalette::recordingSettingsRequested);
     connect(m_recordKeyboardButton, &adqt::widgets::AdButton::clicked, this, [this]() {
-        setRecordingKeyboardVisible(!m_recordingKeyboardVisible);
-        emit recordingKeyboardVisibleChanged(m_recordingKeyboardVisible);
+        auto options = m_recordingKeyboardOptions;
+        options.visible = !options.visible;
+        setRecordingKeyboardOptions(options);
+        emit recordingKeyboardVisibleChanged(m_recordingKeyboardOptions.visible);
     });
 
     connect(m_recordOutputFormatSelect, &adqt::widgets::AdSelect::currentValueChanged, this,
@@ -8017,13 +7968,15 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
             });
     m_recordKeyboardSizeInput =
         addNumber(QStringLiteral("screenRecordingKeyboardSize"), tr("Keyboard size"),
-                  QStringLiteral("keyboardSize"), 32, 128, 8, m_recordingKeyboardSize);
+                  QStringLiteral("keyboardSize"), 32, 128, 8, m_recordingKeyboardOptions.size);
     connect(m_recordKeyboardSizeInput, &adqt::widgets::AdInputNumber::valueChanged, this,
             [this](double value) {
-                const int previous = m_recordingKeyboardSize;
-                setRecordingKeyboardSize(qRound(value));
-                if (previous != m_recordingKeyboardSize) {
-                    emit recordingKeyboardSizeChanged(m_recordingKeyboardSize);
+                const int previous = m_recordingKeyboardOptions.size;
+                auto options = m_recordingKeyboardOptions;
+                options.size = qRound(value);
+                setRecordingKeyboardOptions(options);
+                if (previous != m_recordingKeyboardOptions.size) {
+                    emit recordingKeyboardSizeChanged(m_recordingKeyboardOptions.size);
                 }
             });
     const auto addColorPicker = [form](const QString& name, const QString& label,
@@ -8048,10 +8001,10 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
     };
     m_recordKeyboardBackgroundPicker = addColorPicker(
         QStringLiteral("screenRecordingKeyboardBackgroundColor"), tr("Keyboard background color"),
-        QStringLiteral("background"), m_recordingKeyboardBackgroundColor);
+        QStringLiteral("background"), m_recordingKeyboardOptions.backgroundColor);
     m_recordKeyboardForegroundPicker = addColorPicker(
         QStringLiteral("screenRecordingKeyboardForegroundColor"), tr("Keyboard foreground color"),
-        QStringLiteral("foreground"), m_recordingKeyboardForegroundColor);
+        QStringLiteral("foreground"), m_recordingKeyboardOptions.foregroundColor);
     m_recordHighlightColorPicker = addColorPicker(
         QStringLiteral("screenRecordingMouseHighlightColor"), tr("Mouse highlight color"),
         QStringLiteral("highlightColor"), m_recordingMouseHighlightColor);
@@ -8148,19 +8101,19 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
     connect(m_recordKeyboardBackgroundPicker, &adqt::widgets::AdColorPicker::valueChanged, this,
             [this](const adqt::widgets::AdColorValue& value) {
                 if (value.isSolid() && value.solidColor.isValid() &&
-                    value.solidColor != m_recordingKeyboardBackgroundColor) {
-                    setRecordingKeyboardBackgroundColor(value.solidColor);
+                    value.solidColor != m_recordingKeyboardOptions.backgroundColor) {
+                    m_recordingKeyboardOptions.backgroundColor = value.solidColor;
                     emit recordingKeyboardBackgroundColorChanged(
-                        m_recordingKeyboardBackgroundColor);
+                        m_recordingKeyboardOptions.backgroundColor);
                 }
             });
     connect(m_recordKeyboardForegroundPicker, &adqt::widgets::AdColorPicker::valueChanged, this,
             [this](const adqt::widgets::AdColorValue& value) {
                 if (value.isSolid() && value.solidColor.isValid() &&
-                    value.solidColor != m_recordingKeyboardForegroundColor) {
-                    setRecordingKeyboardForegroundColor(value.solidColor);
+                    value.solidColor != m_recordingKeyboardOptions.foregroundColor) {
+                    m_recordingKeyboardOptions.foregroundColor = value.solidColor;
                     emit recordingKeyboardForegroundColorChanged(
-                        m_recordingKeyboardForegroundColor);
+                        m_recordingKeyboardOptions.foregroundColor);
                 }
             });
 
@@ -8409,7 +8362,8 @@ void ScreenshotToolPalette::updateRecordingExportSettingsControls() {
     }
     if (m_recordKeyboardButton != nullptr) {
         m_recordKeyboardButton->setEnabled(visualEditable);
-        setScreenshotToolPaletteButtonActive(m_recordKeyboardButton, m_recordingKeyboardVisible);
+        setScreenshotToolPaletteButtonActive(m_recordKeyboardButton,
+                                             m_recordingKeyboardOptions.visible);
     }
     if (m_recordPostProcessingButton != nullptr) {
         m_recordPostProcessingButton->setEnabled(visualEditable);

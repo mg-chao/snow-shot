@@ -879,6 +879,10 @@
             <translation>Объединить ячейки</translation>
         </message>
         <message>
+            <source>Merge consecutive text</source>
+            <translation>Объединять вводимый подряд текст</translation>
+        </message>
+        <message>
             <source>Message box</source>
             <translation>Рамка сообщения</translation>
         </message>

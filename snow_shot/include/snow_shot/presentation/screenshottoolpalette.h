@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLPALETTE_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLPALETTE_H
 
+#include "snow_shot/presentation/recordingkeyboardoptions.h"
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
 #include "snow_shot/presentation/imageeditingmode.h"
 #include "snow_shot/presentation/screenshotrecognitionmodel.h"
@@ -472,8 +473,6 @@ class ScreenshotToolPalette final : public QWidget,
     void setRecordingStartDelaySeconds(int seconds);
     [[nodiscard]] int recordingStartDelaySeconds() const;
     void setRecordingSettingsOwnerWindow(QWidget* owner);
-    void setRecordingKeyboardSize(int value);
-    [[nodiscard]] int recordingKeyboardSize() const;
     void setRecordingFollowMouseEnabled(bool enabled);
     [[nodiscard]] bool recordingFollowMouseEnabled() const;
     void setRecordingFollowMouseOptions(bool smoothMovement, bool reduceJitter,
@@ -487,18 +486,9 @@ class ScreenshotToolPalette final : public QWidget,
     [[nodiscard]] int recordingWebcamFrameRate() const;
     void setRecordingWebcamShape(const QString& shape);
     [[nodiscard]] QString recordingWebcamShape() const;
-    void setRecordingKeyboardBackgroundColor(const QColor& value);
-    [[nodiscard]] QColor recordingKeyboardBackgroundColor() const;
-    void setRecordingKeyboardForegroundColor(const QColor& value);
-    [[nodiscard]] QColor recordingKeyboardForegroundColor() const;
-    void setRecordingRecordNumberKeys(bool value);
-    [[nodiscard]] bool recordingRecordNumberKeys() const;
-    void setRecordingRecordLettersAndSymbols(bool value);
-    [[nodiscard]] bool recordingRecordLettersAndSymbols() const;
-    void setRecordingRecordControlKeys(bool value);
-    [[nodiscard]] bool recordingRecordControlKeys() const;
-    void setRecordingPreserveKeyboardShortcuts(bool value);
-    [[nodiscard]] bool recordingPreserveKeyboardShortcuts() const;
+    void setRecordingKeyboardOptions(snow_shot::presentation::RecordingKeyboardOptions options);
+    [[nodiscard]] snow_shot::presentation::RecordingKeyboardOptions
+    recordingKeyboardOptions() const;
     adqt::widgets::AdPopover* recordingKeyboardPopover() const;
     void setRecordingMouseTrailColor(const QColor& color);
     [[nodiscard]] QColor recordingMouseTrailColor() const;
@@ -515,8 +505,6 @@ class ScreenshotToolPalette final : public QWidget,
     void setRecordingMouseHighlightRadius(int value);
     [[nodiscard]] int recordingMouseHighlightRadius() const;
     void setRecordingCursorVisible(bool visible);
-    void setRecordingKeyboardVisible(bool visible);
-    [[nodiscard]] bool recordingKeyboardVisible() const;
     [[nodiscard]] bool recordingCursorVisible() const;
     void resetRecognitionState();
     void setOcrEnabled(bool enabled);
@@ -728,6 +716,7 @@ class ScreenshotToolPalette final : public QWidget,
     void recordingRecordLettersAndSymbolsChanged(bool value);
     void recordingRecordControlKeysChanged(bool value);
     void recordingPreserveKeyboardShortcutsChanged(bool value);
+    void recordingMergeConsecutiveTextChanged(bool value);
     void recordingMouseHighlightEnabledChanged(bool value);
     void recordingRecordMouseClicksChanged(bool value);
     void recordingRecordMouseScrollingChanged(bool value);
@@ -1181,10 +1170,8 @@ class ScreenshotToolPalette final : public QWidget,
     QPointer<adqt::widgets::AdCheckbox> m_recordLettersAndSymbolsCheckbox;
     QPointer<adqt::widgets::AdCheckbox> m_recordControlKeysCheckbox;
     QPointer<adqt::widgets::AdCheckbox> m_recordPreserveKeyboardShortcutsCheckbox;
-    bool m_recordingRecordNumberKeys = true;
-    bool m_recordingRecordLettersAndSymbols = true;
-    bool m_recordingRecordControlKeys = true;
-    bool m_recordingPreserveKeyboardShortcuts = true;
+    QPointer<adqt::widgets::AdCheckbox> m_recordMergeConsecutiveTextCheckbox;
+    snow_shot::presentation::RecordingKeyboardOptions m_recordingKeyboardOptions;
     adqt::widgets::AdButton* m_recordFollowMouseButton = nullptr;
     adqt::widgets::AdPopover* m_recordFollowMousePopover = nullptr;
     QPointer<adqt::widgets::AdCheckbox> m_recordFollowMouseSmoothMovementCheckbox;
@@ -1224,7 +1211,6 @@ class ScreenshotToolPalette final : public QWidget,
     adqt::widgets::AdInputNumber* m_recordMouseEffectsFrameRateInput = nullptr;
     QPointer<QWidget> m_recordSettingsOwnerWindow;
     adqt::widgets::AdInputNumber* m_recordKeyboardSizeInput = nullptr;
-    int m_recordingKeyboardSize = 64;
     adqt::widgets::AdColorPicker* m_recordKeyboardBackgroundPicker = nullptr;
     adqt::widgets::AdColorPicker* m_recordKeyboardForegroundPicker = nullptr;
     adqt::widgets::AdButton* m_recordCursorButton = nullptr;
@@ -1326,11 +1312,8 @@ class ScreenshotToolPalette final : public QWidget,
     int m_recordingStartDelaySeconds = 0;
     int m_recordingMouseTrailDurationMs = 500;
     int m_recordingMouseEffectsFrameRate = 60;
-    QColor m_recordingKeyboardBackgroundColor = QColor(0, 0, 0, 204);
-    QColor m_recordingKeyboardForegroundColor = QColor(Qt::white);
     QColor m_recordingMouseTrailColor = QColor(0, 0, 0, 0);
     QColor m_recordingMouseClickColor = QColor(0, 0, 0, 0);
-    bool m_recordingKeyboardVisible = false;
     bool m_recordingCursorVisible = true;
     bool m_cursorVisible = false;
     bool m_cursorAvailable = true;

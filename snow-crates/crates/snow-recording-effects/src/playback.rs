@@ -144,6 +144,7 @@ impl PlaybackRenderer {
                 &snow_recording_model::KeyboardOverlayConfig {
                     font,
                     keycap_size: 64,
+                    merge_consecutive_text: false,
                     background_rgba: [0; 4],
                     text_rgba: [255; 4],
                     border_rgba: [0; 4],
@@ -485,7 +486,12 @@ mod tests {
 
     struct Glyph;
     impl KeycapRasterizer for Glyph {
-        fn rasterize(&mut self, label: &str, _: f32) -> Result<Keycap, String> {
+        fn rasterize(
+            &mut self,
+            label: &str,
+            _: f32,
+            _: Option<snow_core::keycap_layout::InlineCount<'_>>,
+        ) -> Result<Keycap, String> {
             let width = if label == "1" { 2 } else { 4 };
             Ok(Keycap {
                 width,
@@ -558,7 +564,12 @@ mod tests {
             separator: (u32, u32),
         }
         impl KeycapRasterizer for BaselineGlyphs {
-            fn rasterize(&mut self, label: &str, _: f32) -> Result<Keycap, String> {
+            fn rasterize(
+                &mut self,
+                label: &str,
+                _: f32,
+                _: Option<snow_core::keycap_layout::InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
                 let (top, bottom) = match label {
                     "/" => self.separator,
                     ":" => (24, 30),
@@ -644,6 +655,7 @@ mod tests {
         let style = crate::keyboard_overlay::KeyboardOverlayConfig {
             font: None,
             keycap_size: 64,
+            merge_consecutive_text: false,
             background_rgba: [0; 4],
             text_rgba: [255; 4],
             border_rgba: [0; 4],
@@ -682,7 +694,12 @@ mod tests {
     fn fixed_pixel_playback_styles_do_not_depend_on_output_dimensions() {
         struct FixedFont;
         impl KeycapRasterizer for FixedFont {
-            fn rasterize(&mut self, _: &str, scale: f32) -> Result<Keycap, String> {
+            fn rasterize(
+                &mut self,
+                _: &str,
+                scale: f32,
+                _: Option<snow_core::keycap_layout::InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
                 assert_eq!(scale, 24.0 / 32.0, "timer font must remain 24 pixels");
                 Ok(Keycap {
                     width: 12,
@@ -843,7 +860,12 @@ mod tests {
     fn antialiased_glyphs_blend_over_background_and_sparse_output_matches_video() {
         struct AntialiasedGlyph;
         impl KeycapRasterizer for AntialiasedGlyph {
-            fn rasterize(&mut self, _: &str, _: f32) -> Result<Keycap, String> {
+            fn rasterize(
+                &mut self,
+                _: &str,
+                _: f32,
+                _: Option<snow_core::keycap_layout::InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
                 let mut pixels = [128; 4].repeat(4 * 12);
                 pixels[20..24].fill(0);
                 Ok(Keycap {
@@ -1044,7 +1066,12 @@ mod tests {
     fn caption_accepts_valid_glyphs_with_different_bitmap_heights() {
         struct VariableGlyphs;
         impl KeycapRasterizer for VariableGlyphs {
-            fn rasterize(&mut self, label: &str, _: f32) -> Result<Keycap, String> {
+            fn rasterize(
+                &mut self,
+                label: &str,
+                _: f32,
+                _: Option<snow_core::keycap_layout::InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
                 let height = if label == "0" { 12 } else { 6 };
                 Ok(Keycap {
                     width: 4,

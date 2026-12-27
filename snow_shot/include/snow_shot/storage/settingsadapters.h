@@ -670,6 +670,8 @@ class RecordingSettings final {
     bool setRecordControlKeys(bool enabled) const;
     [[nodiscard]] bool preserveKeyboardShortcuts() const;
     bool setPreserveKeyboardShortcuts(bool enabled) const;
+    [[nodiscard]] bool mergeConsecutiveText() const;
+    bool setMergeConsecutiveText(bool enabled) const;
     [[nodiscard]] bool mouseHighlightEnabled() const;
     bool setMouseHighlightEnabled(bool enabled) const;
     [[nodiscard]] bool recordMouseClicks() const;

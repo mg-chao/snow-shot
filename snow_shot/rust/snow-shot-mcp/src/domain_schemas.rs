@@ -431,6 +431,7 @@ recording_options! {
     record_letters_and_symbols: bool,
     record_control_keys: bool,
     preserve_keyboard_shortcuts: bool,
+    merge_consecutive_text: bool,
     mouse_highlight: bool,
     webcam: bool,
     webcam_size: WebcamSize,
@@ -1722,12 +1723,14 @@ mod keyboard_filter_tests {
         assert!(omitted.record_letters_and_symbols.0.is_none());
         assert!(omitted.record_control_keys.0.is_none());
         assert!(omitted.preserve_keyboard_shortcuts.0.is_none());
+        assert!(omitted.merge_consecutive_text.0.is_none());
         let published = model::<RecordingOptions>(None).unwrap();
         for key in [
             "record_number_keys",
             "record_letters_and_symbols",
             "record_control_keys",
             "preserve_keyboard_shortcuts",
+            "merge_consecutive_text",
         ] {
             assert_eq!(published["properties"][key]["type"], "boolean", "{key}");
             for value in [json!(true), json!(false)] {

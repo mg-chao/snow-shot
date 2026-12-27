@@ -44,7 +44,7 @@ pub struct SnowRecordingEffectsConfig {
     pub trail_duration_ms: u32,
     pub generation: u64,
     pub keyboard_size: u32,
-    pub reserved_v3: u32,
+    pub merge_consecutive_text: u32,
     pub highlight_rgba: u32,
     pub record_mouse_clicks: u32,
     pub keyboard_font_family_utf8: *const c_char,
@@ -64,7 +64,7 @@ pub struct SnowRecordingEffectsConfig {
     pub record_control_keys: u32,
     pub preserve_keyboard_shortcuts: u32,
 }
-const EFFECTS_CONFIG_VERSION: u32 = 12;
+const EFFECTS_CONFIG_VERSION: u32 = 13;
 #[repr(C)]
 pub struct SnowRecordingEffectsTile {
     pub x: u32,
@@ -135,6 +135,7 @@ unsafe fn config(raw: *const SnowRecordingEffectsConfig) -> Result<PreviewConfig
         raw.record_letters_and_symbols,
         raw.record_control_keys,
         raw.preserve_keyboard_shortcuts,
+        raw.merge_consecutive_text,
     ]
     .into_iter()
     .any(|value| value > 1)
@@ -210,6 +211,7 @@ unsafe fn config(raw: *const SnowRecordingEffectsConfig) -> Result<PreviewConfig
                     None
                 },
                 keycap_size: raw.keyboard_size,
+                merge_consecutive_text: raw.merge_consecutive_text != 0,
                 background_rgba: raw.keyboard_background_rgba.to_be_bytes(),
                 text_rgba: raw.keyboard_text_rgba.to_be_bytes(),
                 border_rgba: raw.keyboard_border_rgba.to_be_bytes(),
@@ -480,6 +482,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn merge_consecutive_text_is_opt_in_and_validated() {
+        let mut raw = valid();
+        raw.show_keyboard = 1;
+        for value in [0, 1] {
+            raw.merge_consecutive_text = value;
+            let style = unsafe { config(&raw) }.unwrap().keyboard.unwrap();
+            assert_eq!(style.merge_consecutive_text, value == 1);
+        }
+        raw.merge_consecutive_text = 2;
+        assert!(unsafe { config(&raw) }.is_err());
+    }
+
+    #[test]
     fn keyboard_filter_flags_round_trip_and_validate() {
         for mask in 0..16 {
             let mut raw = valid();
@@ -729,7 +744,7 @@ mod tests {
             trail_duration_ms: 500,
             generation: 12,
             keyboard_size: 64,
-            reserved_v3: 0,
+            merge_consecutive_text: 0,
             highlight_rgba: 0,
             record_mouse_clicks: 0,
             record_mouse_scrolling: 0,

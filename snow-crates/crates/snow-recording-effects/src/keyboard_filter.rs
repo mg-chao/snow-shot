@@ -1,7 +1,7 @@
 //! Capture-time key admission, independent of labels, locale, and rendering policy.
 use std::collections::BTreeSet;
 
-use crate::keyboard_overlay::KeyEvent;
+use snow_recording_model::input::{KeyAction, KeyEventRecord as KeyEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyboardFilterConfig {
@@ -60,6 +60,25 @@ fn category(key: u16) -> Category {
     }
 }
 
+pub(crate) fn key_action(
+    key: u16,
+    mut modifiers: impl Iterator<Item = u16>,
+    alt_gr: bool,
+) -> KeyAction {
+    if key >= 0x200 {
+        KeyAction::Plain
+    } else if category(key) == Category::Control {
+        KeyAction::Control
+    } else if modifiers.any(|code| {
+        matches!(code, 0x11 | 0x12 | 0x5b | 0x5c | 0xa2..=0xa5)
+            && !(alt_gr && matches!(code, 0xa2 | 0xa5))
+    }) {
+        KeyAction::Shortcut
+    } else {
+        KeyAction::Plain
+    }
+}
+
 impl KeyboardFilterConfig {
     fn includes(self, key: u16) -> bool {
         match category(key) {
@@ -97,10 +116,7 @@ impl KeyboardFilter {
         let accepted = if event.down {
             let shortcut = config.record_control_keys
                 && config.preserve_keyboard_shortcuts
-                && event.modifiers.iter().any(|(key, label)| {
-                    matches!(*key, 0x11 | 0x12 | 0x5b | 0x5c | 0xa2..=0xa5)
-                        && !(*key == 0xa5 && label == "AltGr")
-                });
+                && event.action == KeyAction::Shortcut;
             let accepted = category_enabled || shortcut;
             if accepted {
                 self.admitted.insert(event.key);
@@ -114,6 +130,10 @@ impl KeyboardFilter {
         }
         if !config.record_control_keys {
             event.modifiers.clear();
+            // Hiding a modifier must not turn the shortcut into typed text or a counter.
+            if event.action == KeyAction::Shortcut {
+                event.action = KeyAction::Plain;
+            }
         }
         Some(event)
     }
@@ -125,6 +145,7 @@ mod tests {
 
     fn key(key: u16, down: bool, modifiers: &[(u16, &str)]) -> KeyEvent {
         KeyEvent {
+            action: key_action(key, modifiers.iter().map(|(key, _)| *key), false),
             at_ms: 0,
             key,
             down,
@@ -226,10 +247,13 @@ mod tests {
                 .event(config, key(0x41, true, &[(0xa0, "Left Shift")]))
                 .is_none()
         );
+        let mut alt_gr = key(0x41, true, &[(0xa5, "localized legend")]);
+        alt_gr.action = key_action(0x41, [0xa2, 0xa5].into_iter(), true);
+        assert!(filter.event(config, alt_gr).is_none());
         assert!(
             filter
                 .event(config, key(0x41, true, &[(0xa5, "AltGr")]))
-                .is_none()
+                .is_some()
         );
         assert!(
             filter
