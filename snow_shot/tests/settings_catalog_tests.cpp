@@ -1231,7 +1231,7 @@ void builtInCatalogIsCompleteAndValid() {
                 QStringLiteral("Export recognition result as image") &&
             recognitionSave.description.translated() ==
                 QStringLiteral("Include recognition results when exporting an image with the text "
-                               "recognition tool active.") &&
+                               "recognition tool active") &&
             std::get<settings::SettingsSwitchDefinition>(recognitionSave.payload).binding ==
                 settings::SettingsSwitchBinding::SaveRecognitionResultAsImage &&
             storage::ConfigurationSchema::defaultValue(recognitionSave.configurationKey).toBool(),
@@ -1406,7 +1406,7 @@ void builtInCatalogIsCompleteAndValid() {
             firstToolbarGroupButton->description.translated() ==
                 QStringLiteral("Each group's main button shows the active tool's icon and tooltip. "
                                "When the group has no active tool, it shows the first item in its "
-                               "popover.") &&
+                               "popover") &&
             std::get<settings::SettingsSwitchDefinition>(firstToolbarGroupButton->payload)
                     .binding ==
                 settings::SettingsSwitchBinding::DrawingAlwaysShowFirstToolbarGroupButton &&

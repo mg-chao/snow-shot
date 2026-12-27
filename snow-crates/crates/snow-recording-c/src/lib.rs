@@ -689,6 +689,7 @@ pub struct SnowCaptureDirectRecordingConfig {
     follow_mouse_optimize_full_screen: u32,
     playback_overlay: u32,
     animation_source: u32,
+    merge_consecutive_text: u32,
 }
 
 #[repr(C)]
@@ -698,7 +699,7 @@ struct OptionsHeader {
     struct_size: u32,
 }
 
-pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 26;
+pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 27;
 // All recording options begin with the same two u32 fields. Read only that
 // header until the caller's version and allocation size have been checked.
 unsafe fn read_options<T: Copy>(options: *const T, version: u32, label: &str) -> Result<T, String> {
@@ -941,6 +942,7 @@ fn parse_keyboard_config(
     if config.show_keyboard > 1
         || config.record_mouse_clicks > 1
         || config.record_mouse_scrolling > 1
+        || config.merge_consecutive_text > 1
         || !(32..=128).contains(&config.keyboard_size)
         || config.keyboard_label_count > 256
     {
@@ -986,6 +988,7 @@ fn parse_keyboard_config(
             )
         }?,
         keycap_size: config.keyboard_size,
+        merge_consecutive_text: config.merge_consecutive_text != 0,
         background_rgba: packed_rgba(config.keyboard_background_rgba),
         text_rgba: packed_rgba(config.keyboard_text_rgba),
         border_rgba: packed_rgba(config.keyboard_border_rgba),
@@ -1586,6 +1589,23 @@ mod tests {
         }
     }
     #[test]
+    fn merge_consecutive_text_is_opt_in_and_validated() {
+        let mut raw = direct_config(c"keyboard.mp4");
+        raw.show_keyboard = 1;
+        for value in [0, 1] {
+            raw.merge_consecutive_text = value;
+            let copied = unsafe { read_direct_recording_config(&raw) }.unwrap();
+            let style = parse_direct_recording_config(&copied)
+                .unwrap()
+                .keyboard
+                .unwrap();
+            assert_eq!(style.merge_consecutive_text, value == 1);
+        }
+        raw.merge_consecutive_text = 2;
+        assert!(parse_direct_recording_config(&raw).is_err());
+    }
+
+    #[test]
     fn keyboard_filter_flags_round_trip_and_validate() {
         for mask in 0..16 {
             let mut raw = direct_config(c"keyboard-filter.mp4");
@@ -1919,7 +1939,11 @@ mod tests {
 
     #[test]
     fn direct_recording_exclusion_abi_layout() {
-        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 26);
+        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 27);
+        assert_eq!(
+            std::mem::offset_of!(SnowCaptureDirectRecordingConfig, merge_consecutive_text),
+            352
+        );
         assert_eq!(
             std::mem::offset_of!(SnowCaptureDirectRecordingConfig, animation_source),
             348
@@ -1928,7 +1952,7 @@ mod tests {
             std::mem::offset_of!(SnowCaptureDirectRecordingConfig, exclusions),
             192
         );
-        assert_eq!(DIRECT_RECORDING_CONFIG_SIZE, 352);
+        assert_eq!(DIRECT_RECORDING_CONFIG_SIZE, 360);
         assert_eq!(
             std::mem::offset_of!(SnowCaptureDirectRecordingConfig, playback_overlay),
             344
@@ -2250,6 +2274,7 @@ mod tests {
             record_letters_and_symbols: 1,
             record_control_keys: 1,
             preserve_keyboard_shortcuts: 1,
+            merge_consecutive_text: 0,
             follow_mouse: 0,
             follow_mouse_smooth_movement: 0,
             follow_mouse_reduce_jitter: 0,

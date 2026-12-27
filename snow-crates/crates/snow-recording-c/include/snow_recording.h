@@ -166,7 +166,7 @@ typedef struct SnowCaptureExclusions {
 } SnowCaptureExclusions;
 #endif
 
-#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 26u
+#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 27u
 
 /* Strings are bounded UTF-8 key names, copied during session creation. */
 typedef struct SnowCaptureKeyboardLabel {
@@ -278,6 +278,8 @@ typedef struct SnowCaptureDirectRecordingConfig {
     uint32_t playback_overlay;
     /* Preserve the logical canvas for MP4 captures that may become animations. */
     uint32_t animation_source;
+    /* Group consecutive printable keystrokes in one keycap (0 or 1). */
+    uint32_t merge_consecutive_text;
 } SnowCaptureDirectRecordingConfig;
 
 #define SNOW_RECORDING_RENDER_PROGRESS_VERSION 2u

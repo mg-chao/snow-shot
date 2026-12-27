@@ -3965,6 +3965,7 @@ fn blend_pixel(rgba: &mut [u8], size: (u32, u32), x: i32, y: i32, color: [u8; 4]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keyboard_overlay::KeyAction;
     use crate::mouse_hook::ObservedMouseButton;
     use snow_cursor::CursorShapeId;
 
@@ -4364,6 +4365,7 @@ mod tests {
             .trail
             .observe(Some((50, 50)), (100, 100), (200, 200), 10);
         state.input_effects.pending_keys.push_back(KeyEvent {
+            action: KeyAction::Plain,
             at_ms: 10,
             key: 0x41,
             down: true,
@@ -5060,6 +5062,7 @@ mod tests {
                 Box::new(KeyboardTestRasterizer),
             ));
             compositor.input_effects.pending_keys.push_back(KeyEvent {
+                action: KeyAction::Plain,
                 at_ms: 0,
                 key: 65,
                 down: true,
@@ -5067,6 +5070,7 @@ mod tests {
                 modifiers: vec![],
             });
             compositor.input_effects.pending_keys.push_back(KeyEvent {
+                action: KeyAction::Plain,
                 at_ms: 150,
                 key: 65,
                 down: false,
@@ -6090,6 +6094,7 @@ mod tests {
             &mut self,
             _: &str,
             _: f32,
+            _: Option<snow_core::keycap_layout::InlineCount<'_>>,
         ) -> std::result::Result<crate::keyboard_overlay::Keycap, String> {
             Ok(crate::keyboard_overlay::Keycap {
                 width: 40,
@@ -6113,6 +6118,7 @@ mod tests {
             Some(KeyboardOverlay::new(size, Box::new(KeyboardTestRasterizer)));
         for (at_ms, down) in [(100, true), (200, false)] {
             compositor.input_effects.pending_keys.push_back(KeyEvent {
+                action: KeyAction::Plain,
                 at_ms,
                 key: 65,
                 down,
@@ -6153,6 +6159,7 @@ mod tests {
         compositor.input_effects.keyboard =
             Some(KeyboardOverlay::new(size, Box::new(KeyboardTestRasterizer)));
         compositor.input_effects.pending_keys.push_back(KeyEvent {
+            action: KeyAction::Plain,
             at_ms: 0,
             key: 65,
             down: true,
@@ -6161,6 +6168,7 @@ mod tests {
         });
         compositor.compose(&config, &frame, 0).unwrap();
         compositor.input_effects.pending_keys.push_back(KeyEvent {
+            action: KeyAction::Plain,
             at_ms: 210,
             key: 66,
             down: true,
@@ -7191,6 +7199,7 @@ mod tests {
         let style = KeyboardOverlayConfig {
             font: None,
             keycap_size: 64,
+            merge_consecutive_text: false,
             background_rgba: [0; 4],
             text_rgba: [255; 4],
             border_rgba: [0; 4],
@@ -7358,6 +7367,7 @@ mod tests {
             let config = KeyboardOverlayConfig {
                 font: None,
                 keycap_size: 64,
+                merge_consecutive_text: false,
                 background_rgba: [0; 4],
                 text_rgba: [0; 4],
                 border_rgba: [0; 4],

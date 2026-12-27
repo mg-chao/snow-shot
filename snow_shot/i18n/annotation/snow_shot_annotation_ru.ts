@@ -139,8 +139,8 @@
             <translation>Единица измерения угла</translation>
         </message>
         <message>
-            <source>Animate the recording area as it follows the cursor.</source>
-            <translation>Плавно перемещать область записи вслед за курсором.</translation>
+            <source>Animate the recording area as it follows the cursor</source>
+            <translation>Плавно перемещать область записи вслед за курсором</translation>
         </message>
         <message>
             <source>Animated recording formats do not contain audio</source>
@@ -476,7 +476,7 @@
         </message>
         <message>
             <source>Delete annotation template "%1"? This action cannot be undone</source>
-            <translation>Удалить шаблон разметки «%1»? Это действие нельзя отменить.</translation>
+            <translation>Удалить шаблон разметки «%1»? Это действие нельзя отменить</translation>
         </message>
         <message>
             <source>Delete selected elements</source>
@@ -488,7 +488,7 @@
         </message>
         <message>
             <source>Delete template "%1"? This action cannot be undone</source>
-            <translation>Удалить шаблон «%1»? Это действие нельзя отменить.</translation>
+            <translation>Удалить шаблон «%1»? Это действие нельзя отменить</translation>
         </message>
         <message>
             <source>Diamond</source>
@@ -897,6 +897,10 @@
         <message>
             <source>Merge cells</source>
             <translation>Объединить ячейки</translation>
+        </message>
+        <message>
+            <source>Merge consecutive text</source>
+            <translation>Объединять вводимый подряд текст</translation>
         </message>
         <message>
             <source>Message box</source>
@@ -1487,8 +1491,8 @@
             <translation>Начальный наконечник: контурный треугольник</translation>
         </message>
         <message>
-            <source>Start moving the recording area when the cursor enters the outer twelfth of its width or height.</source>
-            <translation>Начинать перемещение области записи, когда курсор попадает во внешнюю двенадцатую часть её ширины или высоты.</translation>
+            <source>Start moving the recording area when the cursor enters the outer twelfth of its width or height</source>
+            <translation>Начинать перемещение области записи, когда курсор попадает во внешнюю двенадцатую часть её ширины или высоты</translation>
         </message>
         <message>
             <source>Start recording</source>
@@ -1775,8 +1779,8 @@
             <translation>Если включить эту опцию, на скриншот с прокруткой могут попасть панель инструментов скриншота и миниатюра для его предпросмотра</translation>
         </message>
         <message>
-            <source>When recording a full monitor, capture the entire monitor under the cursor.</source>
-            <translation>При полноэкранной записи захватывать весь экран монитора, на котором находится указатель.</translation>
+            <source>When recording a full monitor, capture the entire monitor under the cursor</source>
+            <translation>При полноэкранной записи захватывать весь экран монитора, на котором находится указатель</translation>
         </message>
         <message>
             <source>Yellow</source>

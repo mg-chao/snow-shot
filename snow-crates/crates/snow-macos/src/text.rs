@@ -6,6 +6,7 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::*;
 use objc2_core_text::*;
+use snow_core::keycap_layout::{self, COUNT_SCALE, FONT_SIZE, HEIGHT};
 
 pub struct KeycapImage {
     pub width: u32,
@@ -103,12 +104,13 @@ pub fn keycap(
     text: [u8; 4],
     border: [u8; 4],
 ) -> MacResult<KeycapImage> {
-    keycap_with_font(label, scale, background, text, border, None)
+    keycap_with_font(label, scale, None, background, text, border, None)
 }
 
 pub fn keycap_with_font(
     label: &str,
     scale: f32,
+    count: Option<keycap_layout::InlineCount<'_>>,
     background: [u8; 4],
     text: [u8; 4],
     border: [u8; 4],
@@ -121,14 +123,14 @@ pub fn keycap_with_font(
     }
     let scale = f64::from(scale);
     unsafe {
-        let base_font = keycap_font(font, f64::from(snow_core::keycap_layout::FONT_SIZE))?;
+        let base_font = keycap_font(font, f64::from(FONT_SIZE))?;
         let color = CGColor::new_generic_rgb(
             f64::from(text[0]) / 255.0,
             f64::from(text[1]) / 255.0,
             f64::from(text[2]) / 255.0,
             f64::from(text[3]) / 255.0,
         );
-        let make_line = |font: &CTFont| -> MacResult<CFRetained<CTLine>> {
+        let make_line = |label: &str, font: &CTFont| -> MacResult<CFRetained<CTLine>> {
             let attributes = CFDictionary::<CFType, CFType>::from_slices(
                 &[
                     kCTFontAttributeName.as_ref(),
@@ -144,21 +146,42 @@ pub fn keycap_with_font(
             .ok_or_else(|| MacError::Unsupported("text allocation failed".into()))?;
             Ok(CTLine::with_attributed_string(&value))
         };
-        let base_line = make_line(&base_font)?;
-        let measured = base_line.typographic_bounds(
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        );
-        let (logical_width, font_size) = snow_core::keycap_layout::fit(measured as f32);
-        let fitted_font = keycap_font(font, f64::from(font_size) * scale)?;
-        let line = make_line(&fitted_font)?;
-        let mut ascent = 0.0;
-        let mut descent = 0.0;
-        let measured =
-            line.typographic_bounds(&raw mut ascent, &raw mut descent, std::ptr::null_mut());
-        let height = (f64::from(snow_core::keycap_layout::HEIGHT) * scale).round() as u32;
-        let width = (f64::from(logical_width) * scale).ceil().min(4096.0) as u32;
+        let advance = |line: &CTLine| {
+            line.typographic_bounds(
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        let fit_line = |label: &str, text_scale: f32| -> MacResult<_> {
+            let base_line = make_line(label, &base_font)?;
+            let measured = advance(&base_line);
+            let (width, font_size) = keycap_layout::fit(measured as f32, text_scale);
+            let fitted_font = keycap_font(font, f64::from(font_size) * scale)?;
+            Ok((make_line(label, &fitted_font)?, width))
+        };
+        let (line, label_width) = fit_line(label, 1.0)?;
+        // CoreText may widen long shortcuts at small optical sizes. Use the
+        // fitted line's actual advance for both the outer inset and the gap.
+        let padding = f64::from(keycap_layout::PADDING) * scale;
+        let label_advance = advance(&line);
+        let label_pixels = (f64::from(label_width) * scale)
+            .max(label_advance + 2.0 * padding)
+            .ceil()
+            .min(4096.0);
+        let label_x = (label_pixels - label_advance) / 2.0;
+        let count_x = label_x + label_advance + f64::from(keycap_layout::COUNT_GAP) * scale;
+        let mut width = label_pixels as u32;
+        let mut count_line = None;
+        if let Some(count) = count.filter(|run| width < run.max_width) {
+            let (line, _) = fit_line(count.text, COUNT_SCALE)?;
+            let combined = (count_x + advance(&line) + padding).ceil() as u32;
+            if combined <= count.max_width.min(4096) {
+                width = combined;
+                count_line = Some(line);
+            }
+        }
+        let height = (f64::from(HEIGHT) * scale).round() as u32;
         let mut rgba = vec![0; width as usize * height as usize * 4];
         let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).ok_or(MacError::Inactive)?;
         let context = CGBitmapContextCreate(
@@ -198,12 +221,21 @@ pub fn keycap_with_font(
         fill(background, scale);
         // Quartz draws in y-up coordinates, but bitmap memory already exposes the
         // visual top row first. Return those rows unchanged to the RGBA compositor.
-        CGContext::set_text_position(
-            Some(&context),
-            (f64::from(width) - measured) / 2.0,
-            (f64::from(height) - ascent - descent) / 2.0 + descent,
-        );
-        line.draw(&context);
+        let draw = |line: &CTLine, x: f64| {
+            let mut ascent = 0.0;
+            let mut descent = 0.0;
+            line.typographic_bounds(&raw mut ascent, &raw mut descent, std::ptr::null_mut());
+            CGContext::set_text_position(
+                Some(&context),
+                x,
+                (f64::from(height) - ascent - descent) / 2.0 + descent,
+            );
+            line.draw(&context);
+        };
+        draw(&line, label_x);
+        if let Some(count) = count_line {
+            draw(&count, count_x);
+        }
         drop(context);
         Ok(KeycapImage {
             width,
@@ -313,6 +345,7 @@ mod tests {
                 let image = keycap_with_font(
                     label,
                     scale,
+                    None,
                     [0; 4],
                     [255; 4],
                     [0; 4],
@@ -336,6 +369,7 @@ mod tests {
             let image = keycap_with_font(
                 "F",
                 scale,
+                None,
                 [0; 4],
                 [255; 4],
                 [0; 4],
@@ -368,6 +402,7 @@ mod tests {
             keycap_with_font(
                 label,
                 scale,
+                None,
                 [0; 4],
                 [255; 4],
                 [0; 4],

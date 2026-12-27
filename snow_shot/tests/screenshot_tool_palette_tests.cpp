@@ -581,7 +581,7 @@ void recordingCursorOptionsAreIndependentAndLazy() {
                      });
     scroll->click();
     require(scrollChanges == 1 && palette.recordingRecordMouseScrolling() && !click->isChecked() &&
-                !palette.recordingKeyboardVisible(),
+                !palette.recordingKeyboardOptions().visible,
             "scrolling is independent of click and keyboard recording");
     palette.setRecordingRecordMouseScrolling(false);
     require(!scroll->isChecked() && scrollChanges == 1, "scrolling synchronization is silent");
@@ -597,7 +597,7 @@ void recordingCursorOptionsAreIndependentAndLazy() {
     highlight->click();
     click->click();
     require(highlights == 1 && clicks == 1 && cursors == 0 && palette.recordingCursorVisible() &&
-                !palette.recordingKeyboardVisible(),
+                !palette.recordingKeyboardOptions().visible,
             "checkboxes must not activate either existing toggle");
     cursor->click();
     require(cursors == 1 && !palette.recordingCursorVisible() &&
@@ -666,11 +666,12 @@ void recordingKeyboardOptionsAreIndependentAndLazy() {
                 popover->factoryContentLifetime() ==
                     adqt::widgets::AdPopover::FactoryContentLifetime::RecreateOnOpen,
             "keyboard options must match adjacent native hover popovers");
-    require(palette.recordingRecordNumberKeys() && palette.recordingRecordLettersAndSymbols() &&
-                palette.recordingRecordControlKeys() &&
-                palette.recordingPreserveKeyboardShortcuts(),
+    require(palette.recordingKeyboardOptions().recordNumberKeys &&
+                palette.recordingKeyboardOptions().recordLettersAndSymbols &&
+                palette.recordingKeyboardOptions().recordControlKeys &&
+                palette.recordingKeyboardOptions().preserveKeyboardShortcuts,
             "all keystroke filters must default to enabled");
-    int numbers = 0, letters = 0, controls = 0, shortcuts = 0, visibility = 0;
+    int numbers = 0, letters = 0, controls = 0, shortcuts = 0, merges = 0, visibility = 0;
     QObject::connect(&palette, &ScreenshotToolPalette::recordingRecordNumberKeysChanged, &palette,
                      [&](bool) { ++numbers; });
     QObject::connect(&palette, &ScreenshotToolPalette::recordingRecordLettersAndSymbolsChanged,
@@ -679,6 +680,8 @@ void recordingKeyboardOptionsAreIndependentAndLazy() {
                      [&](bool) { ++controls; });
     QObject::connect(&palette, &ScreenshotToolPalette::recordingPreserveKeyboardShortcutsChanged,
                      &palette, [&](bool) { ++shortcuts; });
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingMergeConsecutiveTextChanged,
+                     &palette, [&](bool) { ++merges; });
     QObject::connect(&palette, &ScreenshotToolPalette::recordingKeyboardVisibleChanged, &palette,
                      [&](bool) { ++visibility; });
     popover->preparePopup();
@@ -690,49 +693,63 @@ void recordingKeyboardOptionsAreIndependentAndLazy() {
     auto* letter = checkbox("screenRecordingRecordLettersAndSymbols");
     auto* control = checkbox("screenRecordingRecordControlKeys");
     auto* shortcut = checkbox("screenRecordingPreserveKeyboardShortcuts");
+    auto* merge = checkbox("screenRecordingMergeConsecutiveText");
     auto* layout = qobject_cast<QVBoxLayout*>(popover->contentWidget()->layout());
-    require(number && letter && control && shortcut && layout && layout->count() == 4 &&
+    require(number && letter && control && shortcut && merge && layout && layout->count() == 5 &&
                 layout->itemAt(0)->widget() == number && layout->itemAt(1)->widget() == letter &&
-                layout->itemAt(2)->widget() == control && layout->itemAt(3)->widget() == shortcut,
+                layout->itemAt(2)->widget() == control && layout->itemAt(3)->widget() == shortcut &&
+                layout->itemAt(4)->widget() == merge,
             "keystroke checkboxes must appear in the requested vertical order");
     require(number->text() == QStringLiteral("Number keys") &&
                 letter->text() == QStringLiteral("Letters and symbols") &&
                 control->text() == QStringLiteral("Control keys") &&
-                shortcut->text() == QStringLiteral("Preserve keyboard shortcuts"),
+                shortcut->text() == QStringLiteral("Preserve keyboard shortcuts") &&
+                merge->text() == QStringLiteral("Merge consecutive text"),
             "keystroke options must expose the requested labels");
     for (auto* option : {number, letter, control, shortcut}) {
         require(option->isChecked() && option->isEnabled() &&
                     option->accessibleName() == option->text(),
                 "keystroke defaults must be checked and accessible");
     }
+    require(!palette.recordingKeyboardOptions().mergeConsecutiveText && !merge->isChecked() &&
+                merge->isEnabled() && merge->accessibleName() == merge->text(),
+            "text merging must be accessible and unchecked by default");
+    merge->click();
+    require(merges == 1 && palette.recordingKeyboardOptions().mergeConsecutiveText &&
+                visibility == 0,
+            "text merging changes independently of keyboard recording");
     number->click();
     letter->click();
     control->click();
     shortcut->click();
     require(numbers == 1 && letters == 1 && controls == 1 && shortcuts == 0 &&
-                !palette.recordingRecordNumberKeys() &&
-                !palette.recordingRecordLettersAndSymbols() &&
-                !palette.recordingRecordControlKeys() &&
-                palette.recordingPreserveKeyboardShortcuts() && !shortcut->isEnabled() &&
-                shortcut->isChecked() && visibility == 0 && !palette.recordingKeyboardVisible(),
+                !palette.recordingKeyboardOptions().recordNumberKeys &&
+                !palette.recordingKeyboardOptions().recordLettersAndSymbols &&
+                !palette.recordingKeyboardOptions().recordControlKeys &&
+                palette.recordingKeyboardOptions().preserveKeyboardShortcuts &&
+                !shortcut->isEnabled() && shortcut->isChecked() && visibility == 0 &&
+                !palette.recordingKeyboardOptions().visible,
             "disabling controls must retain but disable shortcut preservation without toggling "
             "recording");
     control->click();
     shortcut->click();
     require(controls == 2 && shortcuts == 1 && shortcut->isEnabled() &&
-                !palette.recordingPreserveKeyboardShortcuts(),
+                !palette.recordingKeyboardOptions().preserveKeyboardShortcuts,
             "shortcut preservation becomes editable when control keys are enabled");
     keyboard->click();
-    require(visibility == 1 && palette.recordingKeyboardVisible() &&
-                !palette.recordingRecordNumberKeys() && !palette.recordingRecordLettersAndSymbols(),
+    require(visibility == 1 && palette.recordingKeyboardOptions().visible &&
+                !palette.recordingKeyboardOptions().recordNumberKeys &&
+                !palette.recordingKeyboardOptions().recordLettersAndSymbols,
             "the main keyboard button must retain its independent recording toggle");
-    palette.setRecordingRecordNumberKeys(true);
-    palette.setRecordingRecordLettersAndSymbols(true);
-    palette.setRecordingRecordControlKeys(false);
-    palette.setRecordingPreserveKeyboardShortcuts(true);
-    require(numbers == 1 && letters == 1 && controls == 2 && shortcuts == 1 &&
-                number->isChecked() && letter->isChecked() && !control->isChecked() &&
-                shortcut->isChecked() && !shortcut->isEnabled(),
+    palette.setRecordingKeyboardOptions({.recordControlKeys = false});
+    require(!palette.recordingKeyboardOptions().visible && !merge->isChecked() && merges == 1 &&
+                visibility == 1,
+            "a single snapshot updates visibility and merging without emitting user edits");
+    palette.setRecordingKeyboardOptions(
+        {.visible = true, .recordControlKeys = false, .mergeConsecutiveText = true});
+    require(numbers == 1 && letters == 1 && controls == 2 && shortcuts == 1 && merge->isChecked() &&
+                visibility == 1 && number->isChecked() && letter->isChecked() &&
+                !control->isChecked() && shortcut->isChecked() && !shortcut->isEnabled(),
             "programmatic keystroke synchronization must not emit user changes");
     require(palette.setPhysicalScale(1.5) && layout->spacing() == 8 &&
                 number->font().pixelSize() == 14,
@@ -744,7 +761,9 @@ void recordingKeyboardOptionsAreIndependentAndLazy() {
                 letter->text() == QStringLiteral("Translated Letters and symbols") &&
                 control->text() == QStringLiteral("Translated Control keys") &&
                 shortcut->text() == QStringLiteral("Translated Preserve keyboard shortcuts") &&
-                shortcut->accessibleName() == shortcut->text(),
+                shortcut->accessibleName() == shortcut->text() &&
+                merge->text() == QStringLiteral("Translated Merge consecutive text") &&
+                merge->accessibleName() == merge->text(),
             "open keyboard options must retranslate labels and accessible names");
     QCoreApplication::removeTranslator(&translator);
     QCoreApplication::processEvents();
@@ -764,9 +783,10 @@ void recordingKeyboardOptionsAreIndependentAndLazy() {
     number = checkbox("screenRecordingRecordNumberKeys");
     control = checkbox("screenRecordingRecordControlKeys");
     shortcut = checkbox("screenRecordingPreserveKeyboardShortcuts");
-    require(popover->isVisible() && number && number->isChecked() && control &&
-                !control->isChecked() && shortcut && shortcut->isChecked() &&
-                !shortcut->isEnabled(),
+    merge = checkbox("screenRecordingMergeConsecutiveText");
+    require(popover->isVisible() && merge && merge->isChecked() && merge->isEnabled() && number &&
+                number->isChecked() && control && !control->isChecked() && shortcut &&
+                shortcut->isChecked() && !shortcut->isEnabled(),
             "keyboard opening must recreate and restore all option preferences");
     QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
     QCoreApplication::sendEvent(number, &escape);
@@ -1217,7 +1237,7 @@ void recordingPostProcessingOptionsBindState() {
     button->click();
     playback->click();
     require(button->isChecked() && playback->isChecked() && !progress->isChecked() &&
-                palette.recordingCursorVisible() && !palette.recordingKeyboardVisible() &&
+                palette.recordingCursorVisible() && !palette.recordingKeyboardOptions().visible &&
                 snow_shot::storage::ApplicationStorage::instance().configuration().snapshot() ==
                     configuration,
             "palette state and exclusive effect choice must match without owning persistence");
@@ -1497,9 +1517,9 @@ void recordingEffectSettingsModal() {
                          ++sizeChanges;
                      });
     keyboardSize->setValue(96);
-    require(sizeChanges == 1 && lastSize == 96 && palette.recordingKeyboardSize() == 96,
+    require(sizeChanges == 1 && lastSize == 96 && palette.recordingKeyboardOptions().size == 96,
             "size edits apply immediately");
-    palette.setRecordingKeyboardSize(48);
+    palette.setRecordingKeyboardOptions({.size = 48});
     require(keyboardSize->value() == 48 && sizeChanges == 1,
             "size restoration must not emit edits");
     for (auto* picker : palette.findChildren<adqt::widgets::AdColorPicker*>()) {
@@ -1744,7 +1764,7 @@ void recordingEffectSettingsModal() {
     require(background->popupVisible() && modal->isOpen(),
             "nested color picker must keep settings open");
     background->commitValue(adqt::widgets::AdColorValue::solid(QColor(40, 80, 120, 128)));
-    require(palette.recordingKeyboardBackgroundColor() == QColor(40, 80, 120, 128) &&
+    require(palette.recordingKeyboardOptions().backgroundColor == QColor(40, 80, 120, 128) &&
                 modal->isOpen(),
             "color edits must preserve alpha without dismissing settings");
     background->setPopupVisible(false);
@@ -1940,7 +1960,8 @@ void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
         palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingShowCursor"));
     auto* keyboard =
         palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingShowKeyboard"));
-    require(keyboard != nullptr && !palette.recordingKeyboardVisible() && keyboard->isEnabled(),
+    require(keyboard != nullptr && !palette.recordingKeyboardOptions().visible &&
+                keyboard->isEnabled(),
             "keyboard recording should be available and initially off");
     require(exportPanel->layout()->indexOf(keyboard) == exportPanel->layout()->indexOf(cursor) + 1,
             "keyboard recording should immediately follow cursor recording");
@@ -1952,10 +1973,10 @@ void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
     QObject::connect(&palette, &ScreenshotToolPalette::recordingKeyboardVisibleChanged, &palette,
                      [&keyboardChanges](bool) { ++keyboardChanges; });
     keyboard->click();
-    require(palette.recordingKeyboardVisible() && keyboardChanges == 1,
+    require(palette.recordingKeyboardOptions().visible && keyboardChanges == 1,
             "keyboard toggle should emit one change and become active");
-    palette.setRecordingKeyboardVisible(false);
-    require(!palette.recordingKeyboardVisible() && keyboardChanges == 1,
+    palette.setRecordingKeyboardOptions({.visible = false});
+    require(!palette.recordingKeyboardOptions().visible && keyboardChanges == 1,
             "programmatic synchronization should not emit a user change");
     require(exportButton != nullptr && exportPanel != nullptr && format != nullptr &&
                 trail != nullptr && click != nullptr && cursor != nullptr,
@@ -2427,7 +2448,7 @@ void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
                 "only the export child toolbar should lock while recording or busy");
         if (!editable) {
             keyboard->click();
-            require(keyboardChanges == 1 && !palette.recordingKeyboardVisible(),
+            require(keyboardChanges == 1 && !palette.recordingKeyboardOptions().visible,
                     "a locked keyboard toggle must not change its saved selection");
         }
         verifyPresetsEditable(editable);

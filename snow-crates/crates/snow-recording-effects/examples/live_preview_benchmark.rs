@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use snow_recording_effects::keyboard_overlay::{KeyEvent, KeyboardOverlayConfig};
+use snow_recording_effects::keyboard_overlay::{KeyAction, KeyEvent, KeyboardOverlayConfig};
 use snow_recording_effects::mouse_effects::RenderClick;
 use snow_recording_effects::mouse_hook::ObservedMouseButton;
 use snow_recording_effects::preview::{EffectsPreview, PreviewConfig};
@@ -19,6 +19,7 @@ fn run(size: (u32, u32), moving: bool, enabled: bool) -> Result<(), String> {
     let style = KeyboardOverlayConfig {
         font: None,
         keycap_size: 64,
+        merge_consecutive_text: false,
         background_rgba: [31, 31, 31, 204],
         text_rgba: [255, 255, 255, 217],
         border_rgba: [66, 66, 66, 100],
@@ -71,6 +72,7 @@ fn run(size: (u32, u32), moving: bool, enabled: bool) -> Result<(), String> {
             });
             for down in [true, false] {
                 effects.key_event(KeyEvent {
+                    action: KeyAction::Shortcut,
                     at_ms: at,
                     key: 65,
                     down,

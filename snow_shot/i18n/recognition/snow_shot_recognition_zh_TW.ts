@@ -97,6 +97,10 @@
             <translation>條碼辨識失敗</translation>
         </message>
         <message>
+            <source>Hardware acceleration failed. Text recognition will use the CPU until Snow Shot restarts</source>
+            <translation>硬體加速失敗。重新啟動 Snow Shot 前，文字辨識將使用 CPU</translation>
+        </message>
+        <message>
             <source>Select an area to recognize</source>
             <translation>選取要辨識的區域</translation>
         </message>

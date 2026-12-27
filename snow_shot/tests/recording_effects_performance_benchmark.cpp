@@ -75,7 +75,8 @@ int runRecordingEffectsPerformanceBenchmark(RecordingEffectsBenchmarkApplication
             area.activateWindow();
             area.canvas()->setFocus();
             RecordingEffectPreview preview(area);
-            preview.configure(capture, output, Qt::transparent, Qt::transparent, true);
+            preview.configure(
+                {.capture = capture, .output = output, .keyboard = {.visible = true}});
             preview.setEligible(true);
             processFor(250);
             auto* label =
@@ -123,8 +124,11 @@ int runRecordingEffectsPerformanceBenchmark(RecordingEffectsBenchmarkApplication
                 // Finish the 120 ms keyboard row motion before measuring the next input.
                 processFor(180);
             }
-            preview.configure(capture, output, QColor(255, 40, 60, 180), QColor(40, 180, 255, 160),
-                              true);
+            preview.configure({.capture = capture,
+                               .output = output,
+                               .trail = QColor(255, 40, 60, 180),
+                               .click = QColor(40, 180, 255, 160),
+                               .keyboard = {.visible = true}});
             processFor(250);
             paintTimes.clear();
             maxDirty = 0;

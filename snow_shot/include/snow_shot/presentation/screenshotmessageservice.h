@@ -31,6 +31,7 @@ class ScreenshotMessageService final {
 
     static void loadingFor(QWidget* owner, const QString& key, const QString& message);
     static void destroyFor(QWidget* owner, const QString& key);
+    static void showOcrGpuCrashWarning();
 
   private:
     [[nodiscard]] QWidget* ownerFor(const QRectF& canvasRect, QWidget* preferredOwner) const;

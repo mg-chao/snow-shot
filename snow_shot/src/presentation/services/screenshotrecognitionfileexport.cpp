@@ -587,7 +587,7 @@ qint64 ScreenshotRecognitionFileExport::estimatedWorkingBytes(
 
 QString ScreenshotRecognitionFileExport::noResultMessage() {
     return QCoreApplication::translate("ScreenshotRecognitionFileExport",
-                                       "No recognition result is available to save.");
+                                       "No recognition result is available to save");
 }
 
 ScreenshotRecognitionFileKind

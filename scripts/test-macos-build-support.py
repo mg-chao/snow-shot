@@ -714,7 +714,7 @@ include([==[{(ROOT / 'cmake/SnowShotMiniMacOS.cmake').as_posix()}]==])
     def test_finder_automation_has_usage_description(self):
         plist = plistlib.loads((ROOT / 'snow_shot/packaging/macos/Info.plist.in').read_bytes())
         self.assertEqual(plist['NSAppleEventsUsageDescription'],
-                         'Snow Shot reads selected image files from Finder to pin them to the screen.')
+                         'Snow Shot reads selected image files from Finder to pin them to the screen')
 
     def test_native_languages_match_the_application_catalogs(self):
         plist = plistlib.loads((ROOT / 'snow_shot/packaging/macos/Info.plist.in').read_bytes())
@@ -758,6 +758,7 @@ class MacOSRuntimeTestContracts(unittest.TestCase):
                           'snow-shot-ocr-storage-relocation-tests',
                           'snow-shot-ocr-proxy-configuration-tests',
                           'snow-shot-ocr-process-lifecycle-tests',
+                          'snow-shot-ocr-gpu-recovery-tests',
                           'snow-shot-diagnostics-crash-tests'}
         for platform, general, focused in (('macos', False, False), ('macos', False, True),
                                            ('macos', True, False), ('macos', True, True),

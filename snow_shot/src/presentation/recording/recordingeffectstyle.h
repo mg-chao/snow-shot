@@ -1,5 +1,6 @@
 #ifndef SNOW_SHOT_RECORDINGEFFECTSTYLE_H
 #define SNOW_SHOT_RECORDINGEFFECTSTYLE_H
+#include "snow_shot/presentation/recordingkeyboardoptions.h"
 #include "snow_capture.h"
 #include "snow_recording.h"
 #include "snow_recording_effects.h"
@@ -116,4 +117,26 @@ struct RecordingKeyboardTheme {
                         blend(background.blue()), background.alpha());
     }
 };
+
+inline uint32_t recordingRgba(const QColor& color) {
+    return (static_cast<uint32_t>(color.red()) << 24U) |
+           (static_cast<uint32_t>(color.green()) << 16U) |
+           (static_cast<uint32_t>(color.blue()) << 8U) | static_cast<uint32_t>(color.alpha());
+}
+
+template <typename Config>
+void applyKeyboardOptions(Config& config,
+                          const snow_shot::presentation::RecordingKeyboardOptions& options) {
+    const RecordingKeyboardTheme theme(options.backgroundColor, options.foregroundColor);
+    config.show_keyboard = options.visible;
+    config.keyboard_size = static_cast<uint32_t>(options.size);
+    config.keyboard_background_rgba = recordingRgba(theme.background);
+    config.keyboard_text_rgba = recordingRgba(theme.text);
+    config.keyboard_border_rgba = recordingRgba(theme.border);
+    config.record_number_keys = options.recordNumberKeys;
+    config.record_letters_and_symbols = options.recordLettersAndSymbols;
+    config.record_control_keys = options.recordControlKeys;
+    config.preserve_keyboard_shortcuts = options.preserveKeyboardShortcuts;
+    config.merge_consecutive_text = options.mergeConsecutiveText;
+}
 #endif

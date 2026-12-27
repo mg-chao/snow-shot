@@ -139,8 +139,8 @@
             <translation>角度单位</translation>
         </message>
         <message>
-            <source>Animate the recording area as it follows the cursor.</source>
-            <translation>录制区域跟随鼠标指针时平滑移动。</translation>
+            <source>Animate the recording area as it follows the cursor</source>
+            <translation>录制区域跟随鼠标指针时平滑移动</translation>
         </message>
         <message>
             <source>Animated recording formats do not contain audio</source>
@@ -899,6 +899,10 @@
             <translation>合并单元格</translation>
         </message>
         <message>
+            <source>Merge consecutive text</source>
+            <translation>合并连续输入的文本</translation>
+        </message>
+        <message>
             <source>Message box</source>
             <translation>消息框</translation>
         </message>
@@ -1487,8 +1491,8 @@
             <translation>起始箭头 空心三角形</translation>
         </message>
         <message>
-            <source>Start moving the recording area when the cursor enters the outer twelfth of its width or height.</source>
-            <translation>鼠标指针进入距边缘十二分之一宽度或高度的范围时，开始移动录制区域。</translation>
+            <source>Start moving the recording area when the cursor enters the outer twelfth of its width or height</source>
+            <translation>鼠标指针进入距边缘十二分之一宽度或高度的范围时，开始移动录制区域</translation>
         </message>
         <message>
             <source>Start recording</source>
@@ -1775,8 +1779,8 @@
             <translation>启用后，滚动截图可能会捕获截图工具栏和滚动截图的缩略图预览</translation>
         </message>
         <message>
-            <source>When recording a full monitor, capture the entire monitor under the cursor.</source>
-            <translation>录制整个显示器时，捕获光标所在显示器的完整画面。</translation>
+            <source>When recording a full monitor, capture the entire monitor under the cursor</source>
+            <translation>录制整个显示器时，捕获光标所在显示器的完整画面</translation>
         </message>
         <message>
             <source>Yellow</source>

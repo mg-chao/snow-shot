@@ -61,6 +61,7 @@
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
 #include "snow_shot/presentation/selectedtexttranslationcontroller.h"
 #endif
+#include "snow_shot/presentation/screenshotmessageservice.h"
 #include "snow_shot/presentation/screenshotocrrecognitionservice.h"
 #include "snow_shot/presentation/screenshotocrproxyconfiguration.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
@@ -439,6 +440,9 @@ class ApplicationController::Impl {
         ocrOptions.textDetectionProcessing = screenshotOcrTextDetectionProcessingFromValue(
             applicationStorage.configuration().value(kOcrTextDetectionProcessingKey).toString());
         ocrRecognition = std::make_unique<ScreenshotOcrRecognitionService>(ocrOptions, &q);
+        QObject::connect(ocrRecognition.get(),
+                         &ScreenshotOcrRecognitionService::switchedToCpuAfterGpuCrash, &q,
+                         &ScreenshotMessageService::showOcrGpuCrashWarning, Qt::QueuedConnection);
         auto& configuration = applicationStorage.configuration();
         presentation::bindOcrProxyConfiguration(*ocrRecognition, configuration);
         updates = new update::UpdateService(update::defaultUpdateServiceOptions(), &app);

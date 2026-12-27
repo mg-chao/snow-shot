@@ -11,8 +11,11 @@ function Assert-SnowPackagedOcrRuntimeVersion {
     }
     $supported = @($current.Groups[1].Value) + @(
         [regex]::Matches($legacy.Groups[1].Value, '"([0-9.]+)"') | ForEach-Object { $_.Groups[1].Value })
-    if ($Version -cnotin $supported) {
-        throw "Pinned OCR runtime '$Version' must support all five recognition models. Supported versions: $($supported -join ', ')."
+    # The host can still read older protocol 8 manifests. New packages promise GPU
+    # crash recovery, which requires a backend report before each execution attempt.
+    $firstWithExecutionStarted = [version]'1.5.10'
+    if ($Version -cnotin $supported -or [version]$Version -lt $firstWithExecutionStarted) {
+        throw "Pinned OCR runtime '$Version' must be a supported worker with ExecutionStarted ($firstWithExecutionStarted or later)."
     }
 }
 

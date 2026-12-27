@@ -2188,7 +2188,7 @@ version = "0.1.0"
 
 [[package]]
 name = "snow-ocr-process"
-version = "1.5.8"
+version = "1.5.10"
 dependencies = [
  "memmap2",
  "num_cpus",

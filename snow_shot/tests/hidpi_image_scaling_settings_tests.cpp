@@ -108,21 +108,21 @@ void catalogAndPersistence(const QString& path) {
             "invalid stored HiDPI values must fall back to Disabled");
 }
 
-void hiDpiScalingWarning() {
+void settingsDescriptionWarning(const QString& id) {
     const auto& registry = settings::builtInSettingsRegistry();
     snow_shot::presentation::GlobalShortcutManager shortcuts;
     settings::BuiltInSettingsBackend backend(shortcuts);
     settings::SettingsRuntimeSession session(registry, backend);
     namespace fields = snow_shot::presentation::components::form_fields;
-    const auto* descriptor = registry.field(QStringLiteral("screenshot.hidpi-image-scaling"));
-    require(descriptor != nullptr, "HiDPI scaling must be registered");
+    const auto* descriptor = registry.field(id);
+    require(descriptor != nullptr, "the setting with a warning must be registered");
     QWidget owner;
     fields::Options options;
     options.parent = &owner;
     options.presentation = fields::Presentation::SettingsRow;
     auto* field = settings::SettingsFormField::create(*descriptor, session, options);
     auto* label = field->viewWidget()->findChild<QLabel*>(QStringLiteral("formFieldDescription"));
-    require(label && label->wordWrap(), "HiDPI scaling must have a wrapping description");
+    require(label && label->wordWrap(), "the warning needs a wrapping description");
     owner.show();
 
     auto& languages = snow_shot::presentation::LanguageManager::instance();
@@ -130,13 +130,18 @@ void hiDpiScalingWarning() {
     using snow_shot::presentation::styles::ThemeMode;
     for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
                                QStringLiteral("ru"), QStringLiteral("en_US")}) {
-        require(languages.setLanguage(locale), "load the HiDPI description language");
+        require(languages.setLanguage(locale), "load the description language");
         QCoreApplication::processEvents();
         const auto text = descriptor->definition->description.translated();
         const auto split = text.indexOf(locale.startsWith(u"zh") ? u'\u3002' : u'.') + 1;
+        if (id == u"text-recognition.hardware-acceleration" && locale == u"en_US")
+            require(text.mid(split).trimmed() ==
+                        u"If hardware acceleration causes a crash, Snow Shot will use the CPU "
+                        u"until it restarts",
+                    "the warning must explain how long the CPU fallback lasts");
         require(split > 0 && split < text.size() && field->editor()->toolTip() == text &&
                     field->editor()->accessibleDescription() == text,
-                "both HiDPI sentences must remain plain text outside the label");
+                "the complete description must remain plain text outside the label");
         for (auto mode : {ThemeMode::Light, ThemeMode::Dark}) {
             theme.setThemeMode(mode);
             const auto scheme = theme.themeColorScheme();
@@ -148,11 +153,11 @@ void hiDpiScalingWarning() {
                             scheme.map.colorTextSecondary &&
                         part.fragment().text().trimmed() == text.left(split) &&
                         part.fragment().charFormat().foreground().style() == Qt::NoBrush,
-                    "the first HiDPI sentence must retain the normal description color");
+                    "the original description must retain its normal color");
             ++part;
             require(!part.atEnd() && part.fragment().text() == text.mid(split).trimmed() &&
                         part.fragment().charFormat().foreground().color() == scheme.map.colorError,
-                    "only the blur warning must follow the theme danger color");
+                    "only the warning must follow the theme danger color");
         }
     }
 }
@@ -236,7 +241,8 @@ int main(int argc, char** argv) {
                                        temporary.filePath(QStringLiteral("data")), 60000}));
     catalogAndPersistence(temporary.filePath(QStringLiteral("data/config.json")));
     snow_shot::presentation::styles::ThemeManager::instance().initialize(application);
-    hiDpiScalingWarning();
+    settingsDescriptionWarning(QStringLiteral("screenshot.hidpi-image-scaling"));
+    settingsDescriptionWarning(QStringLiteral("text-recognition.hardware-acceleration"));
     fixedScalingUsesDisplayPercentages();
     autoUsesOnlyIntersectingMonitors();
     directCaptureUsesCapturedBounds();

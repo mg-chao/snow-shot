@@ -234,8 +234,8 @@ void allocatorPolicyAppliesOnlyToTheOcrChild() {
         bool finished = false;
         snow_shot::ocr::ScreenshotOcrTransport transport(
             &receiver, {[](qint64) {}, [&](QByteArray chunk) { output += chunk; },
-                        [&](int code, QProcess::ExitStatus status) {
-                            require(code == 0 && status == QProcess::NormalExit,
+                        [&](snow_shot::ocr::ScreenshotOcrTransport::Exit exit) {
+                            require(exit.reason == snow_shot::diagnostics::ChildExit::Clean,
                                     "the child environment probe must exit successfully");
                             finished = true;
                         },
@@ -266,12 +266,25 @@ void allocatorPolicyAppliesOnlyToTheOcrChild() {
 // A real subprocess with the OCR wire handshake, but no model or inference timing.
 // Each submit is acknowledged on disk and held until the parent ends the process.
 int runOcrLifecycleChild() {
+    using namespace snow_shot::ocr::protocol;
 #ifdef Q_OS_WIN
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     QString mappingPath;
     quint64 mappingBytes = 0, mappingGeneration = 0;
+    const auto failure = qgetenv("SNOW_TEST_OCR_CRASH_CASE");
+    bool accelerated = false;
+    bool completedInference = false;
+    quint16 crashOnFrame = 0;
+    quint64 pendingParagraph = 0;
+    const auto crash = [] {
+#ifdef Q_OS_WIN
+        TerminateProcess(GetCurrentProcess(), 0x80000003);
+#else
+        std::abort();
+#endif
+    };
     static std::mutex outputMutex;
     const auto reply = [](quint16 kind, quint64 token, const QByteArray& payload = {}) {
         std::lock_guard lock(outputMutex);
@@ -283,6 +296,13 @@ int runOcrLifecycleChild() {
         frame.append(payload);
         std::fwrite(frame.constData(), 1, static_cast<std::size_t>(frame.size()), stdout);
         std::fflush(stdout);
+    };
+    const auto started = [reply](quint16 command, quint64 id, bool gpu) {
+        QByteArray payload;
+        QDataStream output(&payload, QIODevice::WriteOnly);
+        output.setByteOrder(QDataStream::LittleEndian);
+        output << command << quint8(gpu);
+        reply(kExecutionStarted, id, payload);
     };
     const auto event = [](const QByteArray& value) {
         QFile file(qEnvironmentVariable("SNOW_TEST_OCR_LIFECYCLE_MARKER") +
@@ -317,7 +337,7 @@ int runOcrLifecycleChild() {
         } else {
             stream << quint32(0);
         }
-        reply(5, token, payload);
+        reply(kComplete, token, payload);
     };
     while (true) {
         QByteArray header(20, '\0');
@@ -334,7 +354,7 @@ int runOcrLifecycleChild() {
         QByteArray payload(size, '\0');
         if (std::fread(payload.data(), 1, size, stdin) != size)
             return 3;
-        if (kind == 1) {
+        if (kind == kHello) {
             event("start");
             if (qEnvironmentVariableIsSet("SNOW_TEST_OCR_EARLY_EXIT")) {
                 if (qEnvironmentVariableIsSet("SNOW_TEST_OCR_FATAL_EXIT")) {
@@ -366,18 +386,25 @@ int runOcrLifecycleChild() {
                 std::abort();
 #endif
             }).detach();
-            std::fputs("OCR [Error]: fragmented \xe4", stderr);
+            if (failure.isEmpty() || failure == "staged")
+                std::fputs("OCR [Error]: fragmented \xe4", stderr);
             std::fflush(stderr);
             QByteArray ready;
             QDataStream output(&ready, QIODevice::WriteOnly);
             output.setByteOrder(QDataStream::LittleEndian);
-            const QByteArray runtimeVersion(snow_shot::ocr::protocol::kRuntimeVersion);
+            const QByteArray runtimeVersion(kRuntimeVersion);
             output << quint8(1) << quint32(0) << quint32(runtimeVersion.size());
             output.writeRawData(runtimeVersion.constData(), runtimeVersion.size());
-            output << quint32(snow_shot::ocr::protocol::kProtocolVersion);
-            reply(2, 0, ready);
-        } else if (kind == 19) {
+            output << quint32(kProtocolVersion);
+            reply(kReady, 0, ready);
+        } else if (kind == kConfigureAcceleration) {
             event("acceleration " + payload.toHex());
+            if (pendingParagraph && payload == QByteArray(1, '\0')) {
+                started(kGroupParagraphs, pendingParagraph, false);
+                crash();
+            }
+            if (!failure.isEmpty() && failure != "paragraph-gpu" && payload == QByteArray(1, '\1'))
+                reply(kAccelerationReady, 0);
             if (payload == QByteArray(1, '\1') &&
                 qEnvironmentVariableIsSet("SNOW_TEST_OCR_GPU_READY")) {
                 const auto gate = QFileInfo(qEnvironmentVariable("SNOW_TEST_OCR_LIFECYCLE_MARKER"))
@@ -386,14 +413,30 @@ int runOcrLifecycleChild() {
                 std::thread([gate, reply]() {
                     while (!QFileInfo::exists(gate))
                         QThread::msleep(1);
-                    reply(20, 0);
+                    reply(kAccelerationReady, 0);
                 }).detach();
             }
-        } else if (kind == 8) {
+        } else if (kind == kPrepareSession) {
             event("prepare " + payload.toHex());
+            accelerated = !failure.isEmpty() && payload.at(2) == 1;
+            if (accelerated && failure == "legacy") {
+                // Older workers have diagnostics only. They cannot confirm this operation.
+                std::fputs("{\"event\":\"ocr.gpu_initialization\",\"fields\":{\"backend\":\"gpu\","
+                           "\"outcome\":\"succeeded\"}}\n"
+                           "{\"event\":\"ocr.engine_ready\",\"fields\":{\"backend\":\"gpu\","
+                           "\"operation\":\"0\",\"outcome\":\"succeeded\"}}\n",
+                           stderr);
+                std::fflush(stderr);
+            } else if (accelerated) {
+                started(kind, token, failure != "cpu");
+                if (failure == "prepare-fallback")
+                    started(kind, token, false);
+                if (failure == "prepare" || failure == "prepare-fallback")
+                    crash();
+            }
             if (qEnvironmentVariableIsSet("SNOW_TEST_OCR_CLOSE_INPUT")) {
                 std::fclose(stdin);
-                reply(9, token, QByteArray(1, '\1'));
+                reply(kSessionReady, token, QByteArray(1, '\1'));
                 // The parent must detect the failed write while the child is still alive.
                 QEventLoop().exec();
                 return 0;
@@ -405,18 +448,18 @@ int runOcrLifecycleChild() {
                 std::thread([gate, token, reply]() {
                     while (!QFileInfo::exists(gate))
                         QThread::msleep(1);
-                    reply(9, token, QByteArray(1, '\1'));
+                    reply(kSessionReady, token, QByteArray(1, '\1'));
                 }).detach();
             } else {
-                reply(9, token,
+                reply(kSessionReady, token,
                       QByteArray(1, qEnvironmentVariableIsSet("SNOW_TEST_OCR_PREPARE_FAIL")
                                         ? '\0'
                                         : '\1'));
             }
-        } else if (kind == 10) {
+        } else if (kind == kReleaseSession) {
             event("release");
-            reply(11, token);
-        } else if (kind == 12) {
+            reply(kSessionReleased, token);
+        } else if (kind == kAttachBuffer) {
             QDataStream buffer(payload);
             buffer.setByteOrder(QDataStream::LittleEndian);
             quint32 length = 0;
@@ -429,12 +472,12 @@ int runOcrLifecycleChild() {
             if (QFileInfo(mappingPath).size() != qint64(mappingBytes))
                 return 7;
             event("attach " + QByteArray::number(mappingBytes));
-            reply(13, token);
-        } else if (kind == 16) {
+            reply(kBufferAttached, token);
+        } else if (kind == kDetachBuffer) {
             event("detach");
             mappingPath.clear();
-            reply(17, token);
-        } else if (kind == 3) {
+            reply(kBufferDetached, token);
+        } else if (kind == kSubmit) {
             QDataStream request(payload);
             request.setByteOrder(QDataStream::LittleEndian);
             quint64 generation = 0, sequence = 0;
@@ -455,9 +498,50 @@ int runOcrLifecycleChild() {
             QDataStream ack(&consumed, QIODevice::WriteOnly);
             ack.setByteOrder(QDataStream::LittleEndian);
             ack << generation << sequence;
-            reply(15, token, consumed);
-        } else if (kind == 14) {
+            reply(kImageConsumed, token, consumed);
+            if (crashOnFrame == kind)
+                crash();
+        } else if (kind == kCancel && crashOnFrame == kind) {
+            crash();
+        } else if (kind == kRecognize) {
             event("infer " + QByteArray::number(token));
+            if (accelerated) {
+                if (failure == "legacy" || failure == "unreported" ||
+                    (failure == "between" && completedInference))
+                    crash();
+                started(failure == "wrong-command" ? kPrepareSession : kind, token,
+                        failure != "cpu");
+                if (failure == "staged" || failure == "cancelled") {
+                    crashOnFrame = failure == "staged" ? kSubmit : kCancel;
+                    continue;
+                }
+                if (failure == "nonzero")
+                    return 42;
+                if (failure == "fallback") {
+                    started(kind, token, false);
+                    const QByteArray message(9000, 'x');
+                    std::fprintf(stderr,
+                                 "{\"event\":\"ocr.gpu_fallback\",\"fields\":{\"backend\":\"cpu\","
+                                 "\"message\":\"%s\"}}\n",
+                                 message.constData());
+                    std::fflush(stderr);
+                }
+                if (failure == "between") {
+                    complete(token);
+                    completedInference = true;
+                    continue;
+                }
+                if (failure == "completed")
+                    complete(token);
+                if (failure == "invalid-transition") {
+                    started(kind, token, false);
+                    started(kind, token, true);
+                }
+                if (!failure.startsWith("paragraph-"))
+                    crash();
+            } else if (failure == "both") {
+                crash();
+            }
             if (qEnvironmentVariableIsSet("SNOW_TEST_OCR_LIFECYCLE_COMPLETE")) {
                 complete(token);
                 continue;
@@ -489,20 +573,301 @@ int runOcrLifecycleChild() {
             if (!marker.open(QIODevice::WriteOnly | QIODevice::Append))
                 return 5;
             marker.write(QByteArray::number(token) + '\n');
-        } else if (kind == 21 && qEnvironmentVariableIsSet("SNOW_TEST_OCR_PARAGRAPH_CHAIN")) {
+        } else if (kind == kGroupParagraphs &&
+                   qEnvironmentVariableIsSet("SNOW_TEST_OCR_PARAGRAPH_CHAIN")) {
             event("group " + QByteArray::number(token));
+            if (failure.startsWith("paragraph-")) {
+                QDataStream request(payload);
+                request.setByteOrder(QDataStream::LittleEndian);
+                quint32 length = 0;
+                request >> length;
+                const bool gpu = payload.at(4 + length) == 1;
+                if (gpu && failure == "paragraph-disabled") {
+                    // Hold backend selection until the command thread disables the device.
+                    pendingParagraph = token;
+                    continue;
+                }
+                if (gpu) {
+                    if (failure == "paragraph-unreported") {
+                        std::fprintf(
+                            stderr,
+                            "{\"event\":\"ocr.paragraph_started\",\"fields\":{"
+                            "\"operation\":\"%s\",\"backend\":\"gpu\",\"outcome\":\"started\"}}\n",
+                            QByteArray::number(token).constData());
+                        std::fflush(stderr);
+                    } else {
+                        started(kind, failure == "paragraph-other-token" ? token + 1 : token, true);
+                    }
+                    crash();
+                }
+            }
             QByteArray grouped;
             QDataStream output(&grouped, QIODevice::WriteOnly);
             output.setByteOrder(QDataStream::LittleEndian);
             output << quint8(1) << quint32(2) << quint32(1) << quint32(0) << quint32(1)
                    << quint32(1);
-            reply(22, token, grouped);
-        } else if (kind == 6) {
+            reply(kParagraphsComplete, token, grouped);
+        } else if (kind == kShutdown) {
             if (qEnvironmentVariableIsSet("SNOW_TEST_OCR_LIFECYCLE_COMPLETE"))
                 return 0;
             return QCoreApplication::exec();
         }
     }
+}
+
+namespace {
+ScreenshotOcrRecognitionService::Options
+initializeLifecycleFixture(const QTemporaryDir& directory) {
+    using namespace snow_shot::diagnostics;
+    const auto markerPath = directory.filePath(QStringLiteral("submitted"));
+    qputenv("SNOW_TEST_OCR_LIFECYCLE_CHILD", "1");
+    qputenv("SNOW_TEST_OCR_LIFECYCLE_MARKER", markerPath.toUtf8());
+    DiagnosticsOptions logging;
+    logging.directories = {
+        QDir(QFileInfo(directory.path()).canonicalFilePath()).filePath(QStringLiteral("logs"))};
+    logging.enableCrashCapture = false;
+    logging.mirrorToConsole = false;
+    auto& diagnostics = DiagnosticsService::instance();
+    require(diagnostics.initialize(logging), "lifecycle diagnostics must initialize");
+    ScreenshotOcrRecognitionService::Options options;
+    options.processPath = QCoreApplication::applicationFilePath();
+    options.detectorModelPath = options.processPath;
+    options.recognizerModelPath = options.processPath;
+    options.dictionaryPath = options.processPath;
+    return options;
+}
+
+QByteArrayList lifecycleEvents() {
+    QFile file(qEnvironmentVariable("SNOW_TEST_OCR_LIFECYCLE_MARKER") + QStringLiteral(".events"));
+    if (!file.exists())
+        return {};
+    require(file.open(QIODevice::ReadOnly), "child lifecycle events must be readable");
+    auto events = file.readAll().split('\n');
+    events.removeAll(QByteArray());
+    return events;
+}
+
+struct RecoveryScenario {
+    using Service = ScreenshotOcrRecognitionService;
+
+    RecoveryScenario(const Service::Options& options, const QByteArray& failure)
+        : service(options) {
+        qputenv("SNOW_TEST_OCR_CRASH_CASE", failure);
+        QObject::connect(&service, &Service::switchedToCpuAfterGpuCrash, &service,
+                         [this] { ++warnings; });
+    }
+
+    QByteArrayList events() const {
+        return lifecycleEvents().mid(start);
+    }
+
+    QByteArrayList matching(const QByteArray& prefix) const {
+        auto entries = events();
+        entries.removeIf([&](const QByteArray& entry) { return !entry.startsWith(prefix); });
+        return entries;
+    }
+
+    const qsizetype start = lifecycleEvents().size();
+    int warnings = 0;
+    Service service;
+};
+} // namespace
+
+void ocrGpuRecoveryTests() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "GPU recovery fixture directory must exist");
+    auto options = initializeLifecycleFixture(directory);
+    qputenv("SNOW_TEST_OCR_LIFECYCLE_COMPLETE", "1");
+    options.hardwareAcceleration = true;
+    QObject receiver;
+    QImage image(8, 8, QImage::Format_RGBA8888);
+    image.fill(Qt::white);
+    const ScreenshotOcrRequest request{image, QRectF(0, 0, 8, 8)};
+    for (const QByteArray failure : {"staged", "cancelled", "prepare"}) {
+        const bool cancel = failure == "cancelled";
+        RecoveryScenario scenario(options, failure);
+        QList<int> completions;
+        const auto submit = [&](int id) {
+            return scenario.service.recognize(request, &receiver, [&, id](auto result) {
+                require(result.error.isEmpty() && result.presentation,
+                        "the replacement CPU process must produce a real result");
+                completions.append(id);
+            });
+        };
+        const auto first = submit(1);
+        const auto second = submit(2);
+        require(first && second, "both jobs must be accepted before the GPU crash");
+        if (cancel) {
+            require(waitUntil([&] { return scenario.matching("infer ").size() == 1; }),
+                    "cancel while GPU inference is active");
+            scenario.service.cancel(first);
+        }
+        const QList<int> expected = cancel ? QList<int>{2} : QList<int>{1, 2};
+        require(
+            waitUntil([&] { return completions == expected && scenario.service.processId() == 0; }),
+            "GPU recovery must preserve completion order and skip cancelled jobs");
+        const auto firstAttempt = "infer " + QByteArray::number(first);
+        const auto secondAttempt = "infer " + QByteArray::number(second);
+        QByteArrayList expectedAttempts;
+        if (failure != "prepare")
+            expectedAttempts.append(firstAttempt);
+        if (!cancel)
+            expectedAttempts.append(firstAttempt);
+        expectedAttempts.append(secondAttempt);
+        const auto log = scenario.events();
+        require(scenario.matching("infer ") == expectedAttempts && scenario.warnings == 1 &&
+                    log.count("start") == 2 && log.count("acceleration 01") == 1 &&
+                    log.count("acceleration 00") == 1 &&
+                    scenario.matching("prepare 000000").size() == 1 &&
+                    scenario.service.runtimeConfiguration().hardwareAcceleration,
+                "switch once to a fresh CPU worker without changing tokens or preferences");
+        if (failure == "staged") {
+            require(log.count("transfer " + QByteArray::number(second)) == 2,
+                    "an image staged ahead must be transferred again to the new worker");
+            scenario.service.suspendStorage();
+            scenario.service.drainStorage();
+            scenario.service.resumeStorage(options.cacheRoot);
+            scenario.service.setHardwareAcceleration(false);
+            auto config = scenario.service.runtimeConfiguration();
+            config.hardwareAcceleration = true;
+            config.residentProcess = config.modelHotStart = true;
+            scenario.service.setRuntimeConfiguration(config);
+            require(submit(3) && waitUntil([&] {
+                        return completions == QList<int>{1, 2, 3} &&
+                               scenario.matching("prepare 000000").size() == 3;
+                    }) &&
+                        scenario.warnings == 1 && scenario.events().count("acceleration 00") == 2,
+                    "storage relocation and resident warm-up must preserve the CPU policy");
+        }
+    }
+
+    {
+        // An idle hot start has no request to requeue, but still needs a new CPU session.
+        RecoveryScenario scenario(options, "prepare");
+        auto config = scenario.service.runtimeConfiguration();
+        config.residentProcess = config.modelHotStart = true;
+        scenario.service.setRuntimeConfiguration(config);
+        require(waitUntil([&] { return scenario.matching("prepare 000000").size() == 1; }) &&
+                    scenario.warnings == 1 && scenario.matching("infer ").isEmpty(),
+                "a GPU crash during idle warm-up must prepare a CPU worker without a fake job");
+        bool finished = false;
+        require(scenario.service.recognize(request, &receiver,
+                                           [&](auto result) {
+                                               finished =
+                                                   result.error.isEmpty() && result.presentation;
+                                           }) &&
+                    waitUntil([&] { return finished; }) && scenario.events().count("start") == 2,
+                "the next recognition must use the replacement warm CPU session");
+    }
+    for (const QByteArray failure : {"completed", "between"}) {
+        RecoveryScenario scenario(options, failure);
+        int completions = 0;
+        require(scenario.service.recognize(
+                    request, &receiver,
+                    [&](auto result) {
+                        require(result.error.isEmpty() && result.presentation,
+                                "a complete reply must win over the subsequent crash");
+                        ++completions;
+                    }) != 0,
+                "first recognition must be accepted");
+        const int expected = failure == "between" ? 2 : 1;
+        if (expected == 2) {
+            require(scenario.service.recognize(request, &receiver,
+                                               [&](auto result) {
+                                                   require(
+                                                       !result.error.isEmpty() && completions == 1,
+                                                       "the next command has no confirmed backend");
+                                                   ++completions;
+                                               }) != 0,
+                    "a second image must be staged while the first job runs");
+        }
+        require(waitUntil(
+                    [&] { return completions == expected && scenario.service.processId() == 0; }) &&
+                    scenario.warnings == 0 && scenario.matching("infer ").size() == expected,
+                "a completed GPU command must never cause a subsequent crash to trigger recovery");
+    }
+
+    for (const QByteArray failure : {"cpu", "fallback", "prepare-fallback", "unreported", "legacy",
+                                     "wrong-command", "invalid-transition", "nonzero", "both"}) {
+        RecoveryScenario scenario(options, failure);
+        int failures = 0;
+        require(scenario.service.recognize(request, &receiver,
+                                           [&](auto result) {
+                                               require(
+                                                   !result.error.isEmpty(),
+                                                   "terminal worker failure must reach the caller");
+                                               ++failures;
+                                           }) &&
+                    waitUntil([&] { return failures && scenario.service.processId() == 0; }),
+                "a CPU crash or ordinary failure must terminate the job");
+        const int retries = failure == "both" ? 1 : 0;
+        require(failures == 1 && scenario.warnings == retries &&
+                    scenario.events().count("start") == 1 + retries,
+                "only a GPU crash may cause a single retry, even after device discovery");
+    }
+
+    qputenv("SNOW_TEST_OCR_PARAGRAPH_CHAIN", "1");
+    options.paragraphModelPath = options.processPath;
+    const QPolygonF line{{1, 1}, {7, 1}, {7, 3}, {1, 3}};
+    const ScreenshotOcrParagraphRequest paragraph{
+        image, request.canvasRect, {line, line.translated(0, 3)}};
+    for (const QByteArray failure :
+         {"paragraph-gpu", "paragraph-disabled", "paragraph-unreported", "paragraph-other-token"}) {
+        RecoveryScenario scenario(options, failure);
+        const bool retry = failure == "paragraph-gpu";
+        if (failure == "paragraph-disabled") {
+            // A GPU recognition session must not count as evidence for subsequent grouping.
+            require(scenario.service.recognize(request, &receiver,
+                                               [](auto result) {
+                                                   require(result.error.isEmpty(),
+                                                           "initial GPU recognition must succeed");
+                                               }) != 0,
+                    "recognition must precede the independently selected grouping backend");
+        }
+        int completions = 0;
+        const auto token = scenario.service.groupParagraphs(paragraph, &receiver, [&](auto result) {
+            require(result.error.isEmpty() == retry && result.groups.size() == (retry ? 2 : 0),
+                    "only a confirmed GPU grouping crash can recover on CPU");
+            ++completions;
+        });
+        require(token != 0, "paragraph grouping must be accepted");
+        const auto attempt = "group " + QByteArray::number(token);
+        if (failure == "paragraph-disabled") {
+            require(waitUntil([&] { return scenario.events().contains(attempt); }),
+                    "disable acceleration after dispatch but before backend selection");
+            scenario.service.setHardwareAcceleration(false);
+        }
+        require(waitUntil([&] { return completions && scenario.service.processId() == 0; }) &&
+                    completions == 1 && scenario.warnings == (retry ? 1 : 0) &&
+                    scenario.events().count(attempt) == (retry ? 2 : 1),
+                "grouping recovery must require GPU confirmation for the active token");
+        if (failure == "paragraph-disabled") {
+            qunsetenv("SNOW_TEST_OCR_CRASH_CASE");
+            scenario.service.setHardwareAcceleration(true);
+            bool grouped = false;
+            require(scenario.service.groupParagraphs(paragraph, &receiver,
+                                                     [&](auto result) {
+                                                         grouped = result.error.isEmpty() &&
+                                                                   result.groups.size() == 2;
+                                                     }) &&
+                        waitUntil([&] { return grouped && scenario.service.processId() == 0; }) &&
+                        scenario.events().count("acceleration 01") == 2,
+                    "a CPU grouping crash must leave acceleration available for the next worker");
+        }
+    }
+    for (const auto& name :
+         {QStringLiteral("ocr.gpu_initialization"), QStringLiteral("ocr.paragraph_started")}) {
+        const auto records = recordsFor(name);
+        require(records.size() == 1 &&
+                    records.front().value(QStringLiteral("level")) == QStringLiteral("INFO"),
+                "successful legacy GPU diagnostics must remain informational");
+    }
+    qunsetenv("SNOW_TEST_OCR_PARAGRAPH_CHAIN");
+    qunsetenv("SNOW_TEST_OCR_CRASH_CASE");
+    qunsetenv("SNOW_TEST_OCR_LIFECYCLE_COMPLETE");
+    qunsetenv("SNOW_TEST_OCR_LIFECYCLE_CHILD");
+    qunsetenv("SNOW_TEST_OCR_LIFECYCLE_MARKER");
+    snow_shot::diagnostics::DiagnosticsService::instance().shutdown();
 }
 
 void ocrProcessLifecycleTests() {
@@ -531,21 +896,9 @@ void ocrProcessLifecycleTests() {
         "OCR processing values must preserve the accuracy default for missing or invalid settings");
     QTemporaryDir directory;
     require(directory.isValid(), "lifecycle fixture directory must exist");
-    const auto markerPath = directory.filePath(QStringLiteral("submitted"));
-    qputenv("SNOW_TEST_OCR_LIFECYCLE_CHILD", "1");
-    qputenv("SNOW_TEST_OCR_LIFECYCLE_MARKER", markerPath.toUtf8());
-    DiagnosticsOptions logging;
-    logging.directories = {
-        QDir(QFileInfo(directory.path()).canonicalFilePath()).filePath(QStringLiteral("logs"))};
-    logging.enableCrashCapture = false;
-    logging.mirrorToConsole = false;
+    const auto options = initializeLifecycleFixture(directory);
+    const auto markerPath = qEnvironmentVariable("SNOW_TEST_OCR_LIFECYCLE_MARKER");
     auto& diagnostics = DiagnosticsService::instance();
-    require(diagnostics.initialize(logging), "lifecycle diagnostics must initialize");
-    ScreenshotOcrRecognitionService::Options options;
-    options.processPath = QCoreApplication::applicationFilePath();
-    options.detectorModelPath = options.processPath;
-    options.recognizerModelPath = options.processPath;
-    options.dictionaryPath = options.processPath;
     {
         QObject receiver;
         ScreenshotOcrRecognitionService service(options);
@@ -735,14 +1088,9 @@ void ocrProcessLifecycleTests() {
                 }),
                 "a restarted nonresident transport must also retire at idle");
     }
-    const auto events = [&]() {
-        QFile file(markerPath + QStringLiteral(".events"));
-        require(file.open(QIODevice::ReadOnly), "child lifecycle events must be readable");
-        return file.readAll().split('\n');
-    };
     const auto countEvent = [&](const QByteArray& prefix) {
         int count = 0;
-        for (const auto& event : events())
+        for (const auto& event : lifecycleEvents())
             if (event.startsWith(prefix))
                 ++count;
         return count;
@@ -782,7 +1130,7 @@ void ocrProcessLifecycleTests() {
                 "completed GPU discovery must promote the idle resident session");
         require(service.processId() == pid, "GPU promotion must reuse the worker");
         QByteArray lastPrepare;
-        for (const auto& event : events())
+        for (const auto& event : lifecycleEvents())
             if (event.startsWith("prepare "))
                 lastPrepare = event;
         require(lastPrepare.startsWith("prepare 000001"),
@@ -790,7 +1138,7 @@ void ocrProcessLifecycleTests() {
         service.setHardwareAcceleration(false);
         require(waitUntil([&] { return countEvent("prepare ") == initialLoads + 4; }),
                 "disabling acceleration must rebuild the idle session");
-        for (const auto& event : events())
+        for (const auto& event : lifecycleEvents())
             if (event.startsWith("prepare "))
                 lastPrepare = event;
         require(lastPrepare.startsWith("prepare 000000") && service.processId() == pid,
@@ -879,7 +1227,7 @@ void ocrProcessLifecycleTests() {
                 "one real recognition must perform exactly one transfer");
         const auto warmedPid = service.processId();
         require(pid == 0 || pid == warmedPid, "warm-up must preserve process identity");
-        const auto before = events();
+        const auto before = lifecycleEvents();
         int detachIndex = -1, lastPrepare = -1;
         for (int i = 0; i < before.size(); ++i) {
             if (before[i] == "detach")
@@ -899,7 +1247,7 @@ void ocrProcessLifecycleTests() {
         require(countEvent("release") == initialReleases + 1,
                 "configuration changes must release the previous model session before loading");
         QByteArray latestPrepare;
-        for (const auto& event : events()) {
+        for (const auto& event : lifecycleEvents()) {
             if (event.startsWith("prepare "))
                 latestPrepare = event;
         }
@@ -913,7 +1261,7 @@ void ocrProcessLifecycleTests() {
         service.setTextDetectionProcessing(configuration.textDetectionProcessing);
         require(waitUntil([&] { return countEvent("prepare ") == initialLoads + 4; }),
                 "restoring accuracy first must rebuild the warm session");
-        for (const auto& event : events()) {
+        for (const auto& event : lifecycleEvents()) {
             if (event.startsWith("prepare "))
                 latestPrepare = event;
         }
@@ -969,7 +1317,7 @@ void ocrProcessLifecycleTests() {
                 "a larger next image must transfer while inference is in flight");
         require(countEvent("infer ") == initialInference + 1 && service.processId() == pid,
                 "buffer growth must neither start another inference nor replace the process");
-        require(events().contains("attach 4128"),
+        require(lifecycleEvents().contains("attach 4128"),
                 "growth must use exactly the largest pending image capacity");
         configuration.modelType = ScreenshotOcrModelType::Medium;
         configuration.textDetectionProcessing = ScreenshotOcrTextDetectionProcessing::SpeedFirst;
@@ -985,7 +1333,7 @@ void ocrProcessLifecycleTests() {
             countEvent("prepare ") == initialLoads + 2,
             "queued inference must load the latest configuration after the old inference drains");
         QByteArray latestPrepare;
-        for (const auto& event : events()) {
+        for (const auto& event : lifecycleEvents()) {
             if (event.startsWith("prepare "))
                 latestPrepare = event;
         }
@@ -1010,6 +1358,33 @@ void ocrProcessLifecycleTests() {
             QFile::remove(directory.filePath(QStringLiteral("finish-%1").arg(token)));
     }
     qputenv("SNOW_TEST_OCR_LIFECYCLE_COMPLETE", "1");
+    {
+        // Failing the queue head must not deliver its error to the job that replaces it.
+        auto missingModel = options;
+        missingModel.paragraphModelPath = directory.filePath(QStringLiteral("missing.onnx"));
+        ScreenshotOcrRecognitionService service(missingModel);
+        QObject receiver;
+        QImage image(8, 8, QImage::Format_RGBA8888);
+        image.fill(Qt::white);
+        const QRectF canvas(0, 0, 8, 8);
+        const QPolygonF line{{1, 1}, {7, 1}, {7, 3}, {1, 3}};
+        int completions = 0;
+        require(service.groupParagraphs({image, canvas, {line, line.translated(0, 3)}}, &receiver,
+                                        [&](auto result) {
+                                            require(!result.error.isEmpty() && completions == 0,
+                                                    "only grouping must fail for a missing model");
+                                            ++completions;
+                                        }) &&
+                    service.recognize({image, canvas}, &receiver,
+                                      [&](auto result) {
+                                          require(
+                                              result.error.isEmpty() && completions == 1,
+                                              "the queued recognition must keep its own result");
+                                          ++completions;
+                                      }) &&
+                    waitUntil([&] { return completions == 2 && service.processId() == 0; }),
+                "a missing paragraph model must not corrupt the pending queue");
+    }
     {
         qputenv("SNOW_TEST_OCR_PARAGRAPH_CHAIN", "1");
         QSemaphore entered, resume;

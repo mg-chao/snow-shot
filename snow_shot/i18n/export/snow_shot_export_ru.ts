@@ -17,7 +17,7 @@
         </message>
         <message>
             <source>Could not read the selected image files. Please try again</source>
-            <translation>Не удалось прочитать выбранные файлы изображений. Повторите попытку.</translation>
+            <translation>Не удалось прочитать выбранные файлы изображений. Повторите попытку</translation>
         </message>
         <message>
             <source>Drag an image file here, or choose select image</source>
@@ -336,8 +336,8 @@
             <translation>Не выбран выходной файл</translation>
         </message>
         <message>
-            <source>No recognition result is available to save.</source>
-            <translation>Нет результата распознавания для сохранения.</translation>
+            <source>No recognition result is available to save</source>
+            <translation>Нет результата распознавания для сохранения</translation>
         </message>
         <message>
             <source>Replace</source>

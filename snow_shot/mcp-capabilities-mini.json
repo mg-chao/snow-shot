@@ -283,6 +283,7 @@
         "record_letters_and_symbols",
         "record_control_keys",
         "preserve_keyboard_shortcuts",
+        "merge_consecutive_text",
         "webcam",
         "webcam_size",
         "webcam_frame_rate",
@@ -450,6 +451,9 @@
           "type": "boolean"
         },
         "preserve_keyboard_shortcuts": {
+          "type": "boolean"
+        },
+        "merge_consecutive_text": {
           "type": "boolean"
         },
         "webcam": {

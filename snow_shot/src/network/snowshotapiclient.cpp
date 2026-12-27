@@ -927,7 +927,7 @@ void SnowShotApiClient::startDocumentUpload(RequestToken token, const QByteArray
     if (png.isEmpty() || png.size() > 10'000'000) {
         finishDocument(token, {{},
                                png.isEmpty() ? tr("The document image could not be encoded")
-                                             : tr("The image is too large. Select a smaller area."),
+                                             : tr("The image is too large. Select a smaller area"),
                                png.isEmpty() ? QStringLiteral("encoding_failed")
                                              : QStringLiteral("payload_too_large"),
                                0});
@@ -978,7 +978,7 @@ void SnowShotApiClient::startDocumentUpload(RequestToken token, const QByteArray
                 const auto problem = problemPayload(root);
                 result.code = problem.value(QStringLiteral("code")).toString();
                 if (status == 413) {
-                    result.error = tr("The image is too large. Select a smaller area.");
+                    result.error = tr("The image is too large. Select a smaller area");
                 } else if (failed) {
                     auto detail = problemDetail(problem);
                     if (detail.isEmpty() &&

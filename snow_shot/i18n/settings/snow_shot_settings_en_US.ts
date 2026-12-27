@@ -280,8 +280,8 @@
             <translation>View account benefits</translation>
         </message>
         <message>
-            <source>View your balance in the Mini Program with the WeChat account used to pay.</source>
-            <translation>View your balance in the Mini Program with the WeChat account used to pay.</translation>
+            <source>View your balance in the Mini Program with the WeChat account used to pay</source>
+            <translation>View your balance in the Mini Program with the WeChat account used to pay</translation>
         </message>
         <message>
             <source>Waiting for payment</source>
@@ -1130,8 +1130,8 @@
             <translation>Set mouse operation for "%1"</translation>
         </message>
         <message>
-            <source>The mouse operation could not be saved.</source>
-            <translation>The mouse operation could not be saved.</translation>
+            <source>The mouse operation could not be saved</source>
+            <translation>The mouse operation could not be saved</translation>
         </message>
         <message>
             <source>The unmodified left single-click is reserved for selection</source>
@@ -2409,8 +2409,8 @@
             <translation>Choose how network requests connect through a proxy</translation>
         </message>
         <message>
-            <source>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes.</source>
-            <translation>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes.</translation>
+            <source>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes</source>
+            <translation>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes</translation>
         </message>
         <message>
             <source>Choose how the area behind recognized text is filled</source>
@@ -3165,8 +3165,8 @@
             <translation>Duplicate the most recently added region at the pointer</translation>
         </message>
         <message>
-            <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover.</source>
-            <translation>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover.</translation>
+            <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover</source>
+            <translation>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover</translation>
         </message>
         <message>
             <source>Edit images</source>
@@ -3633,8 +3633,8 @@
             <translation>Import settings</translation>
         </message>
         <message>
-            <source>Include recognition results when exporting an image with the text recognition tool active.</source>
-            <translation>Include recognition results when exporting an image with the text recognition tool active.</translation>
+            <source>Include recognition results when exporting an image with the text recognition tool active</source>
+            <translation>Include recognition results when exporting an image with the text recognition tool active</translation>
         </message>
         <message>
             <source>Include saved annotation styles in the configuration archive</source>
@@ -5877,10 +5877,6 @@
             <translation>Upload to cloud (Scrolling screenshot)</translation>
         </message>
         <message>
-            <source>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</source>
-            <translation>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</translation>
-        </message>
-        <message>
             <source>Use an HTTP proxy for HTTP and HTTPS requests, for example http://127.0.0.1:7890</source>
             <translation>Use an HTTP proxy for HTTP and HTTPS requests, for example http://127.0.0.1:7890</translation>
         </message>
@@ -5903,6 +5899,10 @@
         <message>
             <source>Use system proxy</source>
             <translation>Use system proxy</translation>
+        </message>
+        <message>
+            <source>Use the GPU for text recognition when available. If hardware acceleration causes a crash, Snow Shot will use the CPU until it restarts</source>
+            <translation>Use the GPU for text recognition when available. If hardware acceleration causes a crash, Snow Shot will use the CPU until it restarts</translation>
         </message>
         <message>
             <source>Use the standard screenshot interface for these actions</source>

@@ -4,7 +4,84 @@ use simd_paddle_ocr_rs::{
     image::{ImageError, ImageResult},
 };
 
-pub(super) fn gpu_failure(kind: ErrorKind) -> bool {
+// Send on the executor itself. Enqueuing an Event would allow a native crash
+// to kill the process before the command thread had flushed the notification.
+pub(super) fn report_backend(
+    replies: &Replies<impl io::Write>,
+    command: Kind,
+    id: u64,
+    gpu: bool,
+) -> ImageResult<()> {
+    replies
+        .execution_started(command, id, gpu)
+        .map_err(|error| ImageError::caused_by(ErrorKind::Io, "OCR execution notification", error))
+}
+
+fn initialize_engine(
+    id: u64,
+    config: &Config,
+    thread_budget: usize,
+    previous: Option<Engine>,
+    acceleration: &acceleration::Acceleration,
+    replies: &Replies<impl io::Write>,
+) -> Option<Engine> {
+    let started = Instant::now();
+    let gpu = config
+        .hardware_acceleration
+        .then(|| acceleration.snapshot())
+        .flatten();
+    let previous = previous.filter(|engine| engine.uses_gpu() == gpu.is_some());
+    let reused = previous.is_some();
+    let use_gpu = gpu.is_some();
+    let prepare = || {
+        if config.hardware_acceleration {
+            report_backend(replies, Kind::PrepareSession, id, use_gpu)?;
+        }
+        match previous {
+            Some(engine) => engine.recreate(),
+            None => make_engine(config, thread_budget, gpu),
+        }
+    };
+    let result = prepare()
+        .or_else(|error| {
+            if !use_gpu || !gpu_failure(error.kind()) {
+                return Err(error);
+            }
+            acceleration.retire();
+            report_backend(replies, Kind::PrepareSession, id, false)?;
+            worker_event(
+                "ocr.gpu_fallback",
+                id,
+                "preparation",
+                "cpu",
+                "fallback",
+                0,
+                &error.to_string(),
+            );
+            make_engine(config, thread_budget, None)
+        })
+        .map_err(|e| e.to_string());
+    worker_event(
+        "ocr.engine_ready",
+        id,
+        if reused {
+            "request_reset"
+        } else {
+            "initialization"
+        },
+        result.as_ref().map_or("cpu", Engine::backend),
+        if result.is_ok() {
+            "succeeded"
+        } else {
+            "failed"
+        },
+        started.elapsed().as_millis(),
+        result.as_ref().err().map_or("", String::as_str),
+    );
+    result.ok()
+}
+
+fn gpu_failure(kind: ErrorKind) -> bool {
     matches!(
         kind,
         ErrorKind::Unsupported
@@ -42,19 +119,23 @@ fn run_session<E, T>(
     engine: &mut Option<E>,
     cancelled: &AtomicBool,
     uses_gpu: impl Fn(&E) -> bool,
+    report: impl Fn(bool) -> ImageResult<()>,
     mut prepare_cpu: impl FnMut() -> ImageResult<E>,
     mut run: impl FnMut(&mut E) -> ImageResult<T>,
     retire: impl FnOnce(&ImageError),
 ) -> ImageResult<T> {
-    let gpu = engine.as_ref().is_some_and(&uses_gpu);
+    let started_on_gpu = engine.as_ref().is_some_and(&uses_gpu);
     let mut retired = false;
     let result = with_cpu_fallback(
         cancelled,
-        gpu,
+        started_on_gpu,
         |use_gpu| {
-            if !use_gpu && engine.as_ref().is_none_or(&uses_gpu) {
-                // Drop GPU request storage before allocating the CPU replacement.
+            if started_on_gpu && !use_gpu {
+                // Destruction can still call the driver. Keep GPU attribution through teardown.
                 *engine = None;
+            }
+            report(use_gpu)?;
+            if engine.is_none() {
                 *engine = Some(prepare_cpu()?);
             }
             run(engine
@@ -93,6 +174,7 @@ fn infer(
     config: Option<&Config>,
     acceleration: &acceleration::Acceleration,
     thread_budget: usize,
+    replies: &Replies<impl io::Write>,
 ) -> Completion {
     let started = Instant::now();
     let queue_ms = job.queued_at.elapsed().as_millis();
@@ -102,6 +184,12 @@ fn infer(
         engine,
         &job.cancelled,
         Engine::uses_gpu,
+        |gpu| {
+            if config.is_some_and(|c| c.hardware_acceleration) {
+                report_backend(replies, Kind::Recognize, job.id, gpu)?;
+            }
+            Ok(())
+        },
         || {
             let config = config.ok_or_else(|| ImageError::new("OCR session is not prepared"))?;
             make_engine(config, thread_budget, None)
@@ -147,6 +235,7 @@ pub(super) fn worker_loop(
     rx: mpsc::Receiver<Work>,
     tx: mpsc::Sender<Event>,
     acceleration: acceleration::Acceleration,
+    replies: &Replies<impl io::Write>,
 ) {
     let mut session = crate::session::Session::empty();
     let mut configuration = None;
@@ -154,16 +243,17 @@ pub(super) fn worker_loop(
     for work in rx {
         let release_caches = matches!(&work, Work::Prepare(..) | Work::Release(_));
         let result = match work {
-            Work::GroupParagraphs(job, config) => {
-                WorkResult::ParagraphsComplete(crate::paragraph::infer(job, config, &acceleration))
-            }
+            Work::GroupParagraphs(job, config) => WorkResult::ParagraphsComplete(
+                crate::paragraph::infer(job, config, &acceleration, replies),
+            ),
             Work::Prepare(id, next) => {
+                let prepare = |previous| {
+                    initialize_engine(id, &next, thread_budget, previous, &acceleration, replies)
+                };
                 let ready = if configuration.as_ref() == Some(&next) && session.engine().is_some() {
-                    session.recreate(|previous| {
-                        initialize_engine(&next, thread_budget, Some(previous), &acceleration)
-                    })
+                    session.recreate(|previous| prepare(Some(previous)))
                 } else {
-                    session.prepare(|| initialize_engine(&next, thread_budget, None, &acceleration))
+                    session.prepare(|| prepare(None))
                 };
                 configuration = ready.then_some(next);
                 WorkResult::Prepared(id, ready)
@@ -180,6 +270,7 @@ pub(super) fn worker_loop(
                     configuration.as_ref(),
                     &acceleration,
                     thread_budget,
+                    replies,
                 );
                 WorkResult::Complete(Box::new(completion))
             }
@@ -200,6 +291,136 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unavailable_device_reports_cpu_only_for_acceleration_enabled_commands() {
+        // Empty model paths fail deterministically after backend selection. The same
+        // path is used when recognition has to rebuild a retired request on demand.
+        let device = acceleration::Acceleration::new();
+        let job = |id| Job {
+            id,
+            queued_at: Instant::now(),
+            input: InputImage {
+                width: 1,
+                height: 1,
+                pixels: snow_memory::RasterBuffer::try_zeroed(3).unwrap(),
+            },
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        for enabled in [false, true] {
+            let mut bytes = Vec::new();
+            let replies = Replies::new(&mut bytes);
+            let config = Config {
+                hardware_acceleration: enabled,
+                text_detection_processing: TextDetectionProcessing::default(),
+                detector_model: PathBuf::new(),
+                recognizer_model: PathBuf::new(),
+            };
+            assert!(initialize_engine(1, &config, 1, None, &device, &replies).is_none());
+            assert!(
+                infer(job(1), &mut None, Some(&config), &device, 1, &replies)
+                    .result
+                    .is_err()
+            );
+            let grouping = crate::paragraph::Config {
+                acceleration: enabled,
+                model: PathBuf::new(),
+                quads: Vec::new(),
+            };
+            assert!(
+                crate::paragraph::infer(job(2), grouping, &device, &replies)
+                    .result
+                    .is_err()
+            );
+
+            let mut input = bytes.as_slice();
+            if enabled {
+                for (command, id) in [
+                    (Kind::PrepareSession, 1),
+                    (Kind::Recognize, 1),
+                    (Kind::GroupParagraphs, 2),
+                ] {
+                    let frame = read_frame(&mut input).unwrap();
+                    assert_eq!((frame.kind, frame.request_id), (Kind::ExecutionStarted, id));
+                    assert_eq!(frame.payload, [command as u8, 0, 0]);
+                }
+            }
+            assert!(input.is_empty());
+        }
+    }
+
+    #[test]
+    fn fallback_announces_cpu_after_gpu_teardown_and_before_cpu_preparation() {
+        use std::cell::RefCell;
+
+        enum TestEngine<'a> {
+            Gpu(&'a RefCell<Vec<&'static str>>),
+            Cpu,
+        }
+        impl Drop for TestEngine<'_> {
+            fn drop(&mut self) {
+                if let Self::Gpu(events) = self {
+                    events.borrow_mut().push("drop GPU");
+                }
+            }
+        }
+
+        let events = RefCell::new(Vec::new());
+        let mut engine = Some(TestEngine::Gpu(&events));
+        run_session(
+            &mut engine,
+            &AtomicBool::new(false),
+            |engine| matches!(engine, TestEngine::Gpu(_)),
+            |gpu| {
+                events
+                    .borrow_mut()
+                    .push(if gpu { "start GPU" } else { "start CPU" });
+                Ok(())
+            },
+            || {
+                events.borrow_mut().push("prepare CPU");
+                Ok(TestEngine::Cpu)
+            },
+            |engine| {
+                if matches!(engine, TestEngine::Gpu(_)) {
+                    events.borrow_mut().push("run GPU");
+                    Err(ImageError::with_kind(ErrorKind::DeviceLost, "fixture"))
+                } else {
+                    events.borrow_mut().push("run CPU");
+                    Ok(())
+                }
+            },
+            |_| events.borrow_mut().push("retire"),
+        )
+        .unwrap();
+        assert_eq!(
+            *events.borrow(),
+            [
+                "start GPU",
+                "run GPU",
+                "retire",
+                "drop GPU",
+                "start CPU",
+                "prepare CPU",
+                "run CPU"
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_execution_notification_prevents_unreported_work() {
+        let mut engine = Some(true);
+        let result = run_session::<_, ()>(
+            &mut engine,
+            &AtomicBool::new(false),
+            |gpu| *gpu,
+            |_| Err(ImageError::with_kind(ErrorKind::Io, "closed pipe")),
+            || panic!("must not prepare a CPU engine"),
+            |_| panic!("must not start inference"),
+            |_| panic!("a pipe error is not a device failure"),
+        );
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::Io);
+    }
+
+    #[test]
     fn cancelled_gpu_failure_discards_storage_and_next_request_uses_cpu() {
         let cancelled = AtomicBool::new(false);
         let mut engine = Some(true);
@@ -208,6 +429,10 @@ mod tests {
             &mut engine,
             &cancelled,
             |gpu| *gpu,
+            |gpu| {
+                assert!(gpu);
+                Ok(())
+            },
             || panic!("cancelled retry must not prepare CPU storage"),
             |gpu| {
                 assert!(*gpu);
@@ -223,6 +448,10 @@ mod tests {
                 &mut engine,
                 &cancelled,
                 |gpu| *gpu,
+                |gpu| {
+                    assert!(!gpu);
+                    Ok(())
+                },
                 || Ok(false),
                 |gpu| {
                     assert!(!*gpu);

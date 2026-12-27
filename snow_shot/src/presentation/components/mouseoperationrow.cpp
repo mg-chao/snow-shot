@@ -197,7 +197,7 @@ void MouseOperationRow::openDialog() {
         if (field && m_session.submitDraft(field->id, mouse::encode(draft())))
             modal->accept();
         else if (validate())
-            op.field->setFeedback({tr("The mouse operation could not be saved.")});
+            op.field->setFeedback({tr("The mouse operation could not be saved")});
     });
     connect(modal, &AdModal::finished, this, [this, modal] {
         m_dialogRefresh = {};

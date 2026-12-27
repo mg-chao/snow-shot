@@ -226,8 +226,11 @@ class ScreenshotOcrRecognitionService final : public ScreenshotOcrRecognitionPor
     Options m_storageOptions;
     ScreenshotOcrRuntimeConfiguration m_runtimeConfiguration;
     bool m_deferModelDownload = false;
+    // Survives storage relocation and worker replacement without changing the saved preference.
+    bool m_accelerationSuspended = false;
 
   signals:
+    void switchedToCpuAfterGpuCrash();
 };
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTOCRRECOGNITIONSERVICE_H

@@ -782,8 +782,8 @@
             <translation>The image is too large to recognize. Select a smaller area</translation>
         </message>
         <message>
-            <source>The image is too large. Select a smaller area.</source>
-            <translation>The image is too large. Select a smaller area.</translation>
+            <source>The image is too large. Select a smaller area</source>
+            <translation>The image is too large. Select a smaller area</translation>
         </message>
         <message>
             <source>The model response is too large</source>

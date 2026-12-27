@@ -218,8 +218,8 @@
             <translation>將剪貼簿內容固定到螢幕的佇列已滿</translation>
         </message>
         <message>
-            <source>The current selection may capture the screenshot toolbar or the scrolling screenshot thumbnail preview. Exclude these elements from the scrolling screenshot? If you’re using Remote Desktop, excluding them may make them disappear from your view and prevent you from using them.</source>
-            <translation>目前選取範圍可能會擷取截圖工具列或捲動截圖的縮圖預覽。要從捲動截圖中排除這些元素嗎？如果你正在使用遠端桌面，排除後可能無法看到或使用這些元素。</translation>
+            <source>The current selection may capture the screenshot toolbar or the scrolling screenshot thumbnail preview. Exclude these elements from the scrolling screenshot? If you’re using Remote Desktop, excluding them may make them disappear from your view and prevent you from using them</source>
+            <translation>目前選取範圍可能會擷取截圖工具列或捲動截圖的縮圖預覽。要從捲動截圖中排除這些元素嗎？如果你正在使用遠端桌面，排除後可能無法看到或使用這些元素</translation>
         </message>
         <message>
             <source>The display configuration changed during capture</source>
@@ -314,8 +314,8 @@
             <translation>正在上傳至雲端… %1%</translation>
         </message>
         <message>
-            <source>With this option enabled, starting text recognition in the screenshot window will immediately end the current screenshot session. Once recognition is complete, the recognized text will be copied to the clipboard. You can change this behavior later under “Auto execute after text recognition” in the screenshot settings.</source>
-            <translation>啟用此選項後，在截圖視窗中啟動文字辨識會立即結束本次截圖。辨識完成後，辨識出的文字會複製到剪貼簿。你可以稍後在截圖設定的「文字辨識後自動執行」中變更此行為。</translation>
+            <source>With this option enabled, starting text recognition in the screenshot window will immediately end the current screenshot session. Once recognition is complete, the recognized text will be copied to the clipboard. You can change this behavior later under “Auto execute after text recognition” in the screenshot settings</source>
+            <translation>啟用此選項後，在截圖視窗中啟動文字辨識會立即結束本次截圖。辨識完成後，辨識出的文字會複製到剪貼簿。你可以稍後在截圖設定的「文字辨識後自動執行」中變更此行為</translation>
         </message>
         <message>
             <source>Your current screenshot will be discarded</source>
