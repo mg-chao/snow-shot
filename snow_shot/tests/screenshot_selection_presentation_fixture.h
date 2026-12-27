@@ -124,8 +124,8 @@ class NoopToolbarCommands final : public ScreenshotToolbarCommandSink,
         adjustSelectionEffects(radius, shadow);
     }
     std::function<void(int, int)> adjustSelectionEffects = [](int, int){};
-    void adjustSelectionBackgroundOpacityFromWheel(int delta) override {
-        adjustBackgroundOpacity(delta);
+    void adjustSelectionBackgroundOpacityFromWheel(int steps) override {
+        adjustBackgroundOpacity(steps);
     }
     std::function<void(int)> adjustBackgroundOpacity = [](int){};
 #elif defined(SNOW_SHOT_SELECTION_BASELINE_HAS_EFFECT_WHEEL)

@@ -3,6 +3,7 @@
 
 #include "icon_core.h"
 #include "snow_shot/presentation/components/colorswatchbutton.h"
+#include "snow_shot/presentation/screenshotwheelinput.h"
 #include "snow_draw_qt/snow_canvas_types.h"
 #include "widgets/button.h"
 
@@ -17,6 +18,7 @@
 
 #include <functional>
 #include <optional>
+#include <variant>
 
 class QAbstractButton;
 class QPaintEvent;
@@ -26,7 +28,6 @@ class QLabel;
 class QObject;
 class QStandardItem;
 class QWidget;
-class QWheelEvent;
 
 namespace adqt::widgets {
 class AdPopover;
@@ -65,6 +66,10 @@ struct ScreenshotToolPaletteSliderEditor {
     int baseSliderWidth = 0;
 };
 
+// Relative commands apply signed steps to a model that may be ahead of presentation.
+using PaletteSliderWheel =
+    std::variant<snow_shot::presentation::WheelStepPolicy, std::function<void(int)>>;
+
 struct ScreenshotToolPaletteSliderEditorConfig {
     QString iconObjectName;
     QString sliderObjectName;
@@ -74,6 +79,8 @@ struct ScreenshotToolPaletteSliderEditorConfig {
     int initialValue = 0;
     int baseIconSize = 0;
     int baseSliderWidth = 96;
+    PaletteSliderWheel wheel = snow_shot::presentation::WheelStepPolicy::additive(1);
+    bool wheelIncludesIcon = false;
 };
 
 inline constexpr int kScreenshotToolPaletteSelectWidth = 128;
@@ -169,6 +176,11 @@ void configureScreenshotToolPaletteSelectEditor(ScreenshotToolPaletteSelectEdito
 
 [[nodiscard]] ScreenshotToolPaletteSliderEditor
 createScreenshotToolPaletteSliderEditor(QBoxLayout* layout, QWidget* parent,
+                                        const ScreenshotToolPaletteSliderEditorConfig& config,
+                                        const ScreenshotToolPaletteButtonMetrics& metrics);
+
+[[nodiscard]] ScreenshotToolPaletteSliderEditor
+rebindScreenshotToolPaletteSliderEditor(QWidget* root,
                                         const ScreenshotToolPaletteSliderEditorConfig& config,
                                         const ScreenshotToolPaletteButtonMetrics& metrics);
 
@@ -376,6 +388,9 @@ struct ScreenshotToolPaletteNumericSliderRowConfig {
     double minimum = 0;
     double maximum = 0;
     double step = 1;
+    PaletteSliderWheel wheel = snow_shot::presentation::WheelStepPolicy::ticks(1);
+    // Compact font and symbol sliders only show the first 83 px of the model range.
+    std::optional<double> wheelMaximum;
     QString objectName;
     std::function<double()> readValue;
     std::function<QString(double)> tooltipFormatter;
@@ -383,12 +398,12 @@ struct ScreenshotToolPaletteNumericSliderRowConfig {
     std::function<bool()> finishPreview;
     std::function<void()> cancelPreview;
     std::function<void(double)> commit;
-    std::function<bool(QWidget*, QWheelEvent*)> wheel;
 };
 
 struct ScreenshotToolPaletteNumericSliderConfig : ScreenshotToolPaletteNumericSliderRowConfig {
     const char* labelContext = nullptr;
     bool keyboardEnabled = false;
+    bool wheelIncludesPresets = false;
     QPointer<QWidget> additionalEscapeWindow;
     std::optional<ScreenshotToolPaletteNumericSliderRowConfig> bottomRow;
     std::function<QWidget*(QWidget*)> createFooter;

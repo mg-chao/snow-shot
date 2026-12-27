@@ -9235,6 +9235,21 @@ void recordingChooseAtExportTests(const QString& directory) {
                         !popover->arrowVisible() && slider && slider->minimum() == 0 &&
                         slider->maximum() == 200 && slider->value() == 100,
                     "volume uses the toolbar's labeled numeric slider with the full audio range");
+            const auto adjustVolume = [](QWidget* target, int angle) {
+                const QPointF center = target->rect().center();
+                QWheelEvent wheel(center, target->mapToGlobal(center), {}, {0, angle}, Qt::NoButton,
+                                  Qt::NoModifier, Qt::NoScrollPhase, false);
+                wheel.ignore();
+                QApplication::sendEvent(target, &wheel);
+                require(wheel.isAccepted(), "the volume control consumes wheel input");
+            };
+            adjustVolume(slider, 240);
+            require(slider->value() == 102 && volume->accessibleDescription() == u"102%" &&
+                        clipPreviewVolume == 102,
+                    "the detached slider commits coalesced volume steps");
+            adjustVolume(volume, -240);
+            require(slider->value() == 100 && clipPreviewVolume == 100,
+                    "the volume trigger keeps its open slider in sync");
             const auto sendSliderPointer = [](AdSlider* target, QEvent::Type type,
                                               const QPoint& pos) {
                 const auto buttons =

@@ -93,6 +93,7 @@
 #include <QPointer>
 #include <QWheelEvent>
 #include <QWidget>
+#include <QtTest/qtestwheel.h>
 
 #include "widgets/button.h"
 #include "widgets/checkbox.h"
@@ -3565,6 +3566,22 @@ void numericSliderPointer(QWidget* widget, QEvent::Type type, const QPoint& loca
     const auto buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
     QMouseEvent event(type, local, global, button, buttons, Qt::NoModifier);
     QApplication::sendEvent(widget, &event);
+}
+
+void sendSliderWheel(QWidget* widget, int angle, int pixels = 0,
+                     Qt::ScrollPhase phase = Qt::NoScrollPhase) {
+    const QPointF local = widget->rect().center();
+    QWheelEvent event(local, widget->mapToGlobal(local), {0, pixels}, {0, angle}, Qt::NoButton,
+                      Qt::NoModifier, phase, false);
+    event.ignore();
+    QApplication::sendEvent(widget, &event);
+    if (!angle && !pixels)
+        return; // A phase boundary may reset the gesture without consuming any movement.
+    if (!event.isAccepted())
+        std::cerr << "Unhandled wheel on " << widget->accessibleName().toStdString()
+                  << " (visible=" << widget->isVisible() << ", enabled=" << widget->isEnabled()
+                  << ", angle=" << angle << ")\n";
+    require(event.isAccepted(), "the hovered control consumes the wheel event");
 }
 
 adqt::widgets::AdSlider* numericSlider(QWidget* content) {
@@ -11409,8 +11426,11 @@ void recordingEraserActivationReturnsToExportSettings() {
     ScreenshotToolPalette palette(options);
     int selectRequests = 0;
     QObject::connect(&palette, &ScreenshotToolPalette::selectRequested, [&] { ++selectRequests; });
-    auto* button = qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Eraser"));
-    require(button != nullptr, "recording exposes the generic eraser entry");
+    auto* button =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotEraserButton"));
+    const auto label = QCoreApplication::translate("ScreenshotToolPalette", "Eraser");
+    require(button && tooltipMatches(button->toolTip(), label),
+            "recording exposes the generic eraser entry in the active language");
     button->click();
     for (const auto& [tool, setting] :
          {std::pair{Tool::Eraser, QStringLiteral("eraser")},
@@ -12128,22 +12148,24 @@ void spotlightControlsMatchMaskConfigurationBehavior() {
                 opacitySlider->accessibleDescription() == QStringLiteral("55%"),
             "Spotlight opacity must commit a complete accessible configuration");
 
+    palette.setSpotlightConfig(SnowCanvasSpotlightConfig{});
     palette.show();
     QCoreApplication::processEvents();
     const QPointF local(opacitySlider->width() - 0.25, opacitySlider->height() / 2.0);
     QWheelEvent wheel(local, opacitySlider->mapToGlobal(local), QPoint(), QPoint(0, 120),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
     QCoreApplication::sendEvent(opacitySlider, &wheel);
-    require(wheel.isAccepted() && opacitySlider->value() == 60 && commits == 4,
-            "Spotlight opacity wheel input must commit five percentage point steps");
+    require(wheel.isAccepted() && opacitySlider->value() == 69 && commits == 4 &&
+                qFuzzyCompare(lastConfig.opacity + 1.0, 1.69),
+            "Spotlight slider adds five points to an off-grid opacity, like the canvas");
     const QPointF outside(local.x(), opacitySlider->height() + 20);
     QWheelEvent outsideWheel(outside, opacitySlider->mapToGlobal(outside), QPoint(), QPoint(0, 120),
                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
     require(!palette.handleToolbarWheel(&outsideWheel, opacitySlider) &&
-                opacitySlider->value() == 60 && commits == 4,
+                opacitySlider->value() == 69 && commits == 4,
             "Spotlight opacity wheel handling must reject points outside the slider");
-    require(palette.stepSpotlightOpacity(-1) && opacitySlider->value() == 55 && commits == 5 &&
-                qFuzzyCompare(lastConfig.opacity + 1.0, 1.55),
+    require(palette.stepSpotlightOpacity(-1) && opacitySlider->value() == 64 && commits == 5 &&
+                qFuzzyCompare(lastConfig.opacity + 1.0, 1.64),
             "Spotlight canvas wheel steps must update the complete mask configuration");
 
     SnowCanvasSpotlightConfig transparentMask = lastConfig;
@@ -12633,17 +12655,17 @@ void watermarkEditsCommitCompleteConfigsAndClampWheel() {
         return palette.handleToolbarWheel(&event) && event.isAccepted();
     };
     require(sendWheel(fontSize, 120), "font-size wheel changes should be handled");
-    require(committed == 5 && lastCommitted.fontSize == 18.5 &&
+    require(committed == 5 && lastCommitted.fontSize == 18.0 &&
                 lastCommitted.angle == external.angle && lastCommitted.gap == external.gap,
             "watermark font-size wheel changes should commit a complete configuration");
 
     angle->click();
-    require(committed == 6 && lastCommitted.angle == 30.0 && lastCommitted.fontSize == 18.5 &&
+    require(committed == 6 && lastCommitted.angle == 30.0 && lastCommitted.fontSize == 18.0 &&
                 lastCommitted.gap == external.gap && lastCommitted.opacity == external.opacity,
             "clicking angle should restore 30 and preserve unrelated fields");
 
     require(sendWheel(angle, 120), "angle wheel changes should be handled");
-    require(committed == 7 && lastCommitted.angle == 31.0 && angle->value() == 31,
+    require(committed == 7 && lastCommitted.angle == 35.0 && angle->value() == 35,
             "angle wheel changes should commit one discrete configuration");
     for (int index = 0; index < 200; ++index) {
         require(sendWheel(angle, -120), "angle wheel clamping should be handled");
@@ -12664,7 +12686,7 @@ void watermarkEditsCommitCompleteConfigsAndClampWheel() {
                 lastCommitted.opacity == external.opacity,
             "clicking gap should restore 56 and preserve unrelated fields");
     require(sendWheel(gap, 120), "gap wheel changes should be handled");
-    require(lastCommitted.gap == 57.0 && gap->value() == 57,
+    require(lastCommitted.gap == 60.0 && gap->value() == 60,
             "gap wheel changes should commit one discrete configuration");
     for (int index = 0; index < 250; ++index) {
         require(sendWheel(gap, -120), "gap lower clamping should be handled");
@@ -12678,17 +12700,43 @@ void watermarkEditsCommitCompleteConfigsAndClampWheel() {
             "gap wheel changes should clamp to 200");
 
     const int commitsBeforeOpacity = committed;
-    opacitySlider->setValue(65);
+    opacitySlider->setValue(63);
     require(committed == commitsBeforeOpacity + 1 &&
-                qFuzzyCompare(lastCommitted.opacity + 1.0, 1.65) &&
+                qFuzzyCompare(lastCommitted.opacity + 1.0, 1.63) &&
                 lastCommitted.angle == external.angle && lastCommitted.gap == 200.0 &&
-                opacitySlider->accessibleDescription() == QStringLiteral("65%"),
+                opacitySlider->accessibleDescription() == QStringLiteral("63%"),
             "watermark opacity changes should commit the complete configuration");
     require(sendWheel(opacitySlider, 120), "opacity wheel changes should be handled");
-    require(committed == commitsBeforeOpacity + 2 && opacitySlider->value() == 70 &&
-                qFuzzyCompare(lastCommitted.opacity + 1.0, 1.7) &&
+    require(committed == commitsBeforeOpacity + 2 && opacitySlider->value() == 64 &&
+                qFuzzyCompare(lastCommitted.opacity + 1.0, 1.64) &&
                 lastCommitted.fontSize == external.fontSize,
-            "watermark opacity wheel steps should use five percentage points");
+            "watermark opacity snaps from 63 to the next two-point tick");
+    require(sendWheel(opacitySlider, -240) && committed == commitsBeforeOpacity + 3 &&
+                opacitySlider->value() == 60 && qFuzzyCompare(lastCommitted.opacity + 1.0, 1.60),
+            "two watermark opacity notches subtract four points in one edit");
+    external.opacity = 0.16;
+    palette.setWatermarkConfig(external);
+    auto* opacityIcon =
+        palette.findChild<QLabel*>(QStringLiteral("screenshotWatermarkOpacityIcon"));
+    require(opacityIcon && sendWheel(opacityIcon, 120) && opacitySlider->value() == 18 &&
+                qFuzzyCompare(lastCommitted.opacity + 1.0, 1.18),
+            "scrolling the watermark icon uses the same two-point ticks as its slider");
+    external.angle = -13;
+    palette.setWatermarkConfig(external);
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([previousCursor] { QCursor::setPos(previousCursor); });
+    auto* anglePopup = hoverNumericTrigger(angle);
+    auto* angleSlider = numericSlider(anglePopup->contentWidget());
+    require(angleSlider && angleSlider->isVisible() && angleSlider->value() == -13,
+            "show a negative watermark angle");
+    sendSliderWheel(angleSlider, 120);
+    require(lastCommitted.angle == -10 && angle->value() == -10,
+            "up from a negative angle rounds toward the next higher tick");
+    palette.setWatermarkConfig(external);
+    sendSliderWheel(angleSlider, -120);
+    require(lastCommitted.angle == -15 && angle->value() == -15,
+            "down from a negative angle rounds toward the next lower tick");
+    anglePopup->hide();
     palette.hide();
 }
 
@@ -14631,6 +14679,30 @@ void magnifierControlsPatchIndependentProperties() {
             "factor adjustments must stop at one");
     factor()->click();
     require(emitted.factor == 2, "clicking the numeric factor must restore its default");
+    const auto verifyGestureBoundaries = [&](QWidget* surface) {
+        sendSliderWheel(surface, 0, 1, Qt::ScrollUpdate);
+        sendSliderWheel(surface, 0, 1, Qt::ScrollUpdate);
+        require(qFuzzyCompare(emitted.factor, 2.1), "small deltas share a single factor step");
+        sendSliderWheel(surface, 0, 0, Qt::ScrollEnd);
+        sendSliderWheel(surface, 0, 1, Qt::ScrollUpdate);
+        require(qFuzzyCompare(emitted.factor, 2.2), "a zero-delta end clears the remainder");
+        sendSliderWheel(surface, 0, 0, Qt::ScrollBegin);
+        sendSliderWheel(surface, 0, 1, Qt::ScrollUpdate);
+        require(qFuzzyCompare(emitted.factor, 2.3), "a zero-delta begin starts a new gesture");
+        sendSliderWheel(surface, -360);
+        require(emitted.factor == 2, "a single reverse event restores three factor steps");
+    };
+    verifyGestureBoundaries(factor());
+    auto* factorPopup = showPopoverForTrigger(factor());
+    auto* factorSlider = numericSlider(factorPopup->contentWidget());
+    require(factorSlider, "the magnifier factor exposes a popup slider");
+    verifyGestureBoundaries(factorSlider);
+    factorPopup->hide();
+
+    auto* preset = styleControlWithTooltip(palette, "Magnifier stroke width 4");
+    require(preset && wheel(preset, 120) && emitted.strokeWidth == 3 &&
+                properties == SnowCanvasMagnifierStylePropertyStrokeWidth,
+            "wheeling over a magnifier preset adjusts the current width by one");
     clickStyleControl(palette, "Magnifier stroke width 4");
     require(emitted.strokeWidth == 4 && properties == SnowCanvasMagnifierStylePropertyStrokeWidth,
             "magnifier width presets must commit independently");
@@ -15484,6 +15556,16 @@ void bracketSettingsAndIcons() {
         require(step(outward) && mask == 0, "outward wheel preserves an out-of-range width");
         require(step(-outward) && mask == 8 && emitted.symbolWidth == (width < 6.0 ? 6.0 : 512.0),
                 "inward wheel returns the selected width to the editable range");
+
+        selected.selectedElementCount = 2;
+        selected.bracketStyleMixed = static_cast<quint32>(SnowCanvasBracketStyleProperty::Width);
+        palette.setStyleToolbarState(selected);
+        mask = 0;
+        require(step(outward) && mask == 0,
+                "an outward step must not resolve a mixed, resized selection");
+        require(step(-2 * outward) && mask == 8 &&
+                    emitted.symbolWidth == (width < 6.0 ? 7.0 : 511.0),
+                "a second inward notch continues from the boundary even when coalesced");
     }
     auto* bracket =
         palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotBracketButton"));
@@ -16652,6 +16734,9 @@ void arrowOutlineEditorMatchesTextStroke() {
     require(emitted.arrowOutlineWidth == 1 && emitted.strokeWidth == initial.strokeWidth &&
                 properties == SnowCanvasShapeStylePropertyArrowOutlineWidth,
             "outline wheel edits only outline width");
+    wheel(240);
+    require(emitted.arrowOutlineWidth == 3 && changes == 2,
+            "two outline notches apply as one edit");
     for (int i = 0; i < 80; ++i)
         wheel(120);
     require(emitted.arrowOutlineWidth == 72, "outline width clamps to 72px");
@@ -18559,6 +18644,21 @@ void numericSettingsSlidersPreviewAndCommit() {
     auto* slider = numericSlider(popup->contentWidget());
     require(slider && slider->value() == 20 && previewVisible,
             "entering the opacity trigger starts its canvas preview");
+    palette.setSelectionBackgroundOpacityState(3, true);
+    sendSliderWheel(slider, 120);
+    require(slider->value() == 10 && opacity->value() == 10,
+            "one notch snaps 3 percent up to 10 on the slider and button");
+    sendSliderWheel(opacity, 120);
+    require(slider->value() == 20 && opacity->value() == 20,
+            "the matching button advances from an exact tick");
+    palette.setSelectionBackgroundOpacityState(13, true);
+    sendSliderWheel(slider, -120);
+    require(slider->value() == 10 && opacity->value() == 10,
+            "one notch snaps 13 percent down to 10");
+    palette.setSelectionBackgroundOpacityState(3, true);
+    sendSliderWheel(slider, 240);
+    require(slider->value() == 20 && opacity->value() == 20 && opacityEdits == 0,
+            "two coalesced notches take the same path as two individual notches");
     const auto globalRect = [](const QWidget* widget) {
         return QRect(widget->mapToGlobal(QPoint()), widget->size());
     };
@@ -18571,8 +18671,9 @@ void numericSettingsSlidersPreviewAndCommit() {
     require(popup->isVisible() && previewVisible, "opacity preview stays visible over the slider");
     numericSliderPointer(slider, QEvent::MouseButtonPress, slider->rect().center());
     numericSliderPointer(slider, QEvent::MouseMove, QPoint(slider->width(), slider->height() / 2));
+    sendSliderWheel(slider, -120);
     require(preview == 100 && opacity->value() == 100 && previewVisible && opacityEdits == 0,
-            "opacity slider previews the value before commit");
+            "wheel input cannot overwrite the active drag preview");
     numericSliderPointer(slider, QEvent::MouseButtonRelease,
                          QPoint(slider->width() - 2, slider->height() / 2));
     require(!preview && opacityEdits == 1 && previewVisible && opacity->value() == 100,
@@ -18615,7 +18716,7 @@ void numericSettingsSlidersPreviewAndCommit() {
     QApplication::processEvents();
 
     const auto simpleSetting = [](ScreenshotToolPalette& owner, const char* label, double minimum,
-                                  double maximum, int& commits) {
+                                  double maximum, int& commits, int firstTick, int secondTick) {
         auto* trigger =
             dynamic_cast<IconNumericValuePreviewButton*>(numericControlWithLabel(owner, label));
         require(trigger && trigger->toolTip().isEmpty() && hasWheelAdjustmentCursor(trigger),
@@ -18625,11 +18726,19 @@ void numericSettingsSlidersPreviewAndCommit() {
         require(handle && handle->minimum() == minimum && handle->maximum() == maximum,
                 "setting slider uses its valid range");
         const int before = commits;
+        sendSliderWheel(handle, 120);
+        require(handle->value() == firstTick && trigger->value() == firstTick &&
+                    commits == before + 1,
+                "scrolling over the slider commits the next tick once");
+        sendSliderWheel(trigger, 120);
+        require(handle->value() == secondTick && trigger->value() == secondTick &&
+                    commits == before + 2,
+                "the matching button follows the same grid");
         numericSliderPointer(handle, QEvent::MouseButtonPress, handle->rect().center());
-        require(trigger->value() != handle->value() && commits == before,
+        require(trigger->value() != handle->value() && commits == before + 2,
                 "setting slider updates the trigger before emitting a change");
         numericSliderPointer(handle, QEvent::MouseButtonRelease, handle->rect().center());
-        require(commits == before + 1 && trigger->value() == handle->value(),
+        require(commits == before + 3 && trigger->value() == handle->value(),
                 "setting slider emits one change on release");
         setting->hide();
     };
@@ -18639,14 +18748,16 @@ void numericSettingsSlidersPreviewAndCommit() {
                          require(enabled, "spacing preserves the explicit compaction toggle");
                          ++spacingEdits;
                      });
-    simpleSetting(palette, "Layout spacing", 0, 100, spacingEdits);
+    palette.setLayoutCompactionState({true, 13}, true, true);
+    simpleSetting(palette, "Layout spacing", 0, 100, spacingEdits, 15, 20);
     palette.setStyleToolbarAboveMain(false);
     palette.setActiveTool(Tool::ScrollingScreenshot);
     QApplication::processEvents();
     int intervalEdits = 0;
     QObject::connect(&palette, &ScreenshotToolPalette::scrollingAutoScrollIntervalMsChanged,
                      &palette, [&](int) { ++intervalEdits; });
-    simpleSetting(palette, "Auto-scroll interval", 128, 1000, intervalEdits);
+    palette.setScrollingAutoScrollIntervalMs(128);
+    simpleSetting(palette, "Auto-scroll interval", 128, 1000, intervalEdits, 130, 140);
 
     ScreenshotToolPalette::Options recordingOptions;
     recordingOptions.showRecordingControls = true;
@@ -18657,7 +18768,8 @@ void numericSettingsSlidersPreviewAndCommit() {
     int delayEdits = 0;
     QObject::connect(&recording, &ScreenshotToolPalette::recordingStartDelaySecondsChanged,
                      &recording, [&](int) { ++delayEdits; });
-    simpleSetting(recording, "Recording start delay", 0, 10, delayEdits);
+    recording.setRecordingStartDelaySeconds(0);
+    simpleSetting(recording, "Recording start delay", 0, 10, delayEdits, 1, 2);
 }
 
 void endingCaptureDiscardsAnActiveNumericPopupPreview() {
@@ -18769,9 +18881,35 @@ void selectionBackgroundBlurSliderPreviewsAndCommits() {
                 trigger->value() == 0,
             "releasing at zero turns blur off independently of opacity");
 
+    QList<int> blurSteps;
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundBlurWheelAdjusted,
+                     &palette, [&](int steps) { blurSteps.append(steps); });
     palette.setSelectionBackgroundBlurPercent(47);
     require(blur->value() == 47 && commits.size() == 2,
             "loading a saved blur updates the row without committing an edit");
+    // Send through the window so Qt can keep the initial receiver for the whole gesture.
+    const auto scroll = [](QWidget* target, int pixels, Qt::ScrollPhase phase) {
+        auto* window = target->window();
+        const auto point = target->mapTo(window, QPointF(target->rect().center()));
+        // Qt drops window-level ScrollUpdate events with a null angle delta.
+        const QPoint delta(0, pixels);
+        QTest::wheelEvent(window->windowHandle(), point, delta, delta, Qt::NoModifier, phase);
+    };
+    scroll(blur, 1, Qt::ScrollBegin);
+    scroll(blur, 1, Qt::ScrollUpdate);
+    require(blurSteps == QList<int>{1} && blur->value() == 50 && trigger->value() == 0,
+            "small scroll deltas over blur produce a single independent tick");
+    scroll(blur, 99, Qt::ScrollUpdate);
+    scroll(opacity, 1, Qt::ScrollUpdate);
+    scroll(opacity, 1, Qt::ScrollUpdate);
+    require(trigger->value() == 10 && opacity->value() == 10 && blur->value() == 60,
+            "the gesture follows the pointer to opacity and accumulates within that row");
+    scroll(blur, 1, Qt::ScrollUpdate);
+    scroll(blur, 100, Qt::ScrollMomentum);
+    scroll(blur, 1, Qt::ScrollEnd);
+    require(blurSteps == QList<int>{1, 1, 1} && blur->value() == 70 && opacity->value() == 10 &&
+                commits == QList<int>{100, 0} && !preview && opacityEdits == 0,
+            "returning to blur starts a fresh tick and ignores momentum and the end event");
     RecordingOptionsTranslator translator;
     require(QCoreApplication::installTranslator(&translator), "install fixture translator");
     QApplication::processEvents();
@@ -18779,6 +18917,175 @@ void selectionBackgroundBlurSliderPreviewsAndCommits() {
             "the open blur row retranslates with its trigger");
     QCoreApplication::removeTranslator(&translator);
     popup->hide();
+}
+
+void filterWheelsUseTheBoundStyle() {
+    using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette::Options options;
+    options.showFilterTool = true;
+    options.styleDefaults.rectangleFilter.strength = 0.5;
+    options.styleDefaults.penFilter.type = SnowCanvasFilterType::GaussianBlur;
+    ScreenshotToolPalette palette(options);
+    palette.setActiveTool(Tool::BrushFilter);
+    SnowCanvasStyleToolbarState selected;
+    selected.source = SnowCanvasStyleToolbarSource::SelectedPenFilter;
+    selected.selectedElementCount = 1;
+    selected.filterStyle = options.styleDefaults.penFilter;
+    selected.filterStyle.strength = 0.43;
+    palette.setStyleToolbarState(selected);
+    palette.show();
+    QApplication::processEvents();
+    auto* slider = palette.findChild<adqt::widgets::AdSlider*>(
+        QStringLiteral("screenshotPenFilterIntensitySlider"));
+    require(slider && slider->value() == 43, "the selected pen has its own intensity");
+    QList<double> strengths;
+    observePaletteStyleEdit<SnowCanvasFilterEdit>(
+        palette, [&](const SnowCanvasFilterStyle& style, quint32 properties) {
+            require(properties == SnowCanvasFilterStylePropertyStrength,
+                    "intensity wheels patch only strength");
+            strengths.append(style.strength);
+        });
+    sendSliderWheel(slider, 120);
+    require(strengths == QList<double>{0.5} && slider->value() == 50 &&
+                slider->accessibleDescription() == u"50%",
+            "matching the rectangle default still commits the selected pen strength");
+
+    selected.selectedElementCount = 2;
+    selected.filterStyle.strength = 1;
+    selected.filterStyleMixed = SnowCanvasFilterStylePropertyStrength;
+    palette.setStyleToolbarState(selected);
+    require(slider->property("mixed").toBool(), "the selected pens have mixed strengths");
+    RecordingOptionsTranslator translator;
+    require(QCoreApplication::installTranslator(&translator), "install fixture translator");
+    QApplication::processEvents();
+    require(slider->accessibleDescription() == u"Translated Mixed" &&
+                slider->property("mixed").toBool() && slider->value() == 100 &&
+                strengths.size() == 1,
+            "changing languages retranslates mixed intensity without editing the selection");
+    QCoreApplication::removeTranslator(&translator);
+    QApplication::processEvents();
+    require(slider->accessibleDescription() == u"Mixed",
+            "the mixed description follows the restored language");
+    sendSliderWheel(slider, 120);
+    sendSliderWheel(slider, 120);
+    require(strengths == QList<double>{0.5, 1.0} && !slider->property("mixed").toBool() &&
+                slider->accessibleDescription() == u"100%",
+            "an unchanged maximum resolves mixed strengths exactly once");
+
+    sendSliderWheel(slider, 0, -1, Qt::ScrollBegin);
+    require(slider->value() == 90, "the first precise movement takes one pen tick");
+    palette.setActiveTool(Tool::RectangleFilter);
+    SnowCanvasStyleToolbarState rectangle;
+    rectangle.source = SnowCanvasStyleToolbarSource::DefaultRectangleFilter;
+    rectangle.filterStyle.strength = 0.41;
+    palette.setStyleToolbarState(rectangle);
+    palette.resize(palette.contentSizeHint());
+    QApplication::processEvents();
+    auto* reused = palette.findChild<adqt::widgets::AdSlider*>(
+        QStringLiteral("screenshotFilterIntensitySlider"));
+    require(reused == slider && reused->value() == 41,
+            "the retained filter slider is rebound to the rectangle");
+    sendSliderWheel(reused, 0, -1, Qt::ScrollUpdate);
+    require(reused->value() == 40 && strengths.last() == 0.4,
+            "rebinding clears partial movement and uses the new editor step");
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(reused, &leave);
+    sendSliderWheel(reused, 0, -1, Qt::ScrollUpdate);
+    reused->setEnabled(false);
+    reused->setEnabled(true);
+    sendSliderWheel(reused, 0, -1, Qt::ScrollUpdate);
+    require(reused->value() == 38 && strengths.last() == 0.38,
+            "leaving or disabling the slider ends a partial gesture");
+}
+
+void inlineSliderWheelsTargetOnlyTheHoveredValue() {
+    using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette::Options options;
+    options.showFilterTool = true;
+    options.styleDefaults.penFilter.type = SnowCanvasFilterType::GaussianBlur;
+    ScreenshotToolPalette palette(options);
+    palette.show();
+    const auto sliderFor = [&](const char* name) {
+        palette.resize(palette.contentSizeHint());
+        QApplication::processEvents();
+        auto* slider = palette.findChild<adqt::widgets::AdSlider*>(QString::fromLatin1(name));
+        require(slider && slider->isVisible() && slider->isEnabled(),
+                "the inline slider is ready for hover input");
+        return slider;
+    };
+
+    palette.setActiveTool(Tool::Select);
+    SnowCanvasStyleToolbarState selected;
+    selected.source = SnowCanvasStyleToolbarSource::SelectedRectangle;
+    selected.selectedElementCount = 1;
+    selected.shapeStyle.opacity = 0.13;
+    palette.setStyleToolbarState(selected);
+    auto* opacity = sliderFor("screenshotSelectionOpacitySlider");
+    QList<qreal> changes;
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionOpacityChanged, &palette,
+                     [&](qreal opacityValue) { changes.append(opacityValue); });
+    sendSliderWheel(opacity, -120);
+    sendSliderWheel(opacity, 240);
+    require(changes == QList<qreal>{0.08, 0.18} && opacity->value() == 18,
+            "selection opacity moves by five points per notch and commits once per event");
+    require(palette.stepSelectionOpacity(-1) && opacity->value() == 13,
+            "a canvas notch reverses a slider notch even between ticks");
+
+    for (const auto tool : {Tool::RectangleFilter, Tool::AutoFilter}) {
+        palette.setActiveTool(tool);
+        auto* strength =
+            sliderFor(tool == Tool::RectangleFilter ? "screenshotFilterIntensitySlider"
+                                                    : "screenshotAutoFilterIntensitySlider");
+        strength->setValue(43);
+        sendSliderWheel(strength, 120);
+        require(strength->value() == 44 && palette.stepFilterIntensity(-1) &&
+                    strength->value() == 43,
+                "rectangle and auto filter sliders match the one-point canvas shortcut");
+        sendSliderWheel(strength, -240);
+        require(strength->value() == 41, "two filter wheel notches subtract two points");
+    }
+
+    palette.setActiveTool(Tool::BrushFilter);
+    auto* intensity = sliderFor("screenshotPenFilterIntensitySlider");
+    intensity->setValue(43);
+    QList<quint32> edits;
+    observePaletteStyleEdit<SnowCanvasFilterEdit>(
+        palette,
+        [&](const SnowCanvasFilterStyle&, quint32 properties) { edits.append(properties); });
+    sendSliderWheel(intensity, 120);
+    require(intensity->value() == 50 &&
+                edits == QList<quint32>{SnowCanvasFilterStylePropertyStrength},
+            "the brush intensity slider takes priority over the brush width shortcut");
+    auto* width =
+        palette.findChild<QWidget*>(QStringLiteral("screenshotPenFilterStrokeWidthSummary"));
+    require(width && width->isVisible(), "the pen filter also exposes its stroke width");
+    const auto hover = intensity->mapToGlobal(QPointF(intensity->rect().center()));
+    QWheelEvent redirected(width->mapFromGlobal(hover), hover, {}, {0, -120}, Qt::NoButton,
+                           Qt::NoModifier, Qt::ScrollUpdate, false);
+    require(palette.handleToolbarWheel(&redirected, width) && intensity->value() == 40 &&
+                edits.size() == 2 && edits.last() == SnowCanvasFilterStylePropertyStrength,
+            "a gesture delivered to its original receiver follows the hovered slider");
+    intensity->setEnabled(false);
+    const auto center = intensity->rect().center();
+    QWheelEvent disabled(center, intensity->mapToGlobal(center), {}, {0, 120}, Qt::NoButton,
+                         Qt::NoModifier, Qt::NoScrollPhase, false);
+    static_cast<void>(palette.handleToolbarWheel(&disabled, intensity));
+    require(edits.size() == 2, "a disabled intensity control cannot redirect input to brush width");
+    intensity->setEnabled(true);
+    intensity->setValue(100);
+    edits.clear();
+    sendSliderWheel(intensity, 120);
+    require(edits.isEmpty(), "scrolling at maximum intensity leaves the brush width unchanged");
+
+    palette.setImageEditingMode(snow_shot::presentation::ImageEditingMode::CropRows, {});
+    auto* size = sliderFor("imageEditingCropSizeSlider");
+    QList<int> sizes;
+    QObject::connect(&palette, &ScreenshotToolPalette::imageCropEffectChanged, &palette,
+                     [&](const snow_shot::ImageCropEffect& effect) { sizes.append(effect.size); });
+    sendSliderWheel(size, 120);
+    sendSliderWheel(size, -240);
+    require(sizes == QList<int>{11, 9} && size->value() == 9,
+            "the crop effect changes by one pixel per notch without activating a drawing tool");
 }
 
 void numericSlidersCoverToolbarControls() {
@@ -18981,6 +19288,11 @@ void fontSlidersShowOversizedValuesAtMaximum() {
         require(slider && slider->value() == slider->maximum() && slider->maximum() == 83 &&
                     trigger->value() == oversizedFontSize,
                 "oversized font fills the slider while displaying the actual size");
+        sendSliderWheel(slider, -120);
+        require(trigger->value() == 119 && slider->value() == 83,
+                "scrolling starts at the stored size even above the visible maximum");
+        sendSliderWheel(trigger, 120);
+        require(trigger->value() == oversizedFontSize, "the trigger restores the oversized size");
         const int baseline = commits;
         const QPoint end(slider->width() - 1, slider->height() / 2);
         numericSliderPointer(slider, QEvent::MouseButtonPress, end);
@@ -19253,7 +19565,7 @@ void numericSliderPreviewsWatermarkWithoutSaving() {
     require(palette.handleToolbarWheel(&wheel, trigger) && wheel.isAccepted(),
             "the rotated watermark accepts one angle wheel step");
     const auto steppedConfig = canvas.canvasWatermarkConfig();
-    require(steppedConfig.angle == config.angle + 1 && steppedConfig.canvasQuarterTurns == 1,
+    require(steppedConfig.angle == 35 && steppedConfig.canvasQuarterTurns == 1,
             "one wheel step edits the local angle and keeps canvas rotation");
 }
 
@@ -24057,13 +24369,9 @@ void layoutCompactionToolbar() {
                 opacity->width() == editor->width(),
             "opacity editor must match spacing and appear immediately after it");
     int opacityEdits = 0;
-    int opacityWheelDelta = 0;
+    int opacityWheelSteps = 0;
     QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundOpacityWheelAdjusted,
-                     [&](int delta) {
-                         require(delta == 10 || delta == -10,
-                                 "opacity wheel commands must carry ten percentage points");
-                         opacityWheelDelta += delta;
-                     });
+                     [&](int steps) { opacityWheelSteps += steps; });
     bool opacityPreview = false;
     QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundPreviewVisibleChanged,
                      [&](bool visible) { opacityPreview = visible; });
@@ -24106,41 +24414,41 @@ void layoutCompactionToolbar() {
                 "opacity consumes wheel input");
     };
     opacityWheel(120);
-    require(opacityEdits == 0 && opacityWheelDelta == 10 &&
+    require(opacityEdits == 0 && opacityWheelSteps == 1 &&
                 opacity->valueText() == QStringLiteral("10%"),
             "opacity increases by ten percentage points");
     opacityWheel(-120);
-    require(opacityEdits == 0 && opacityWheelDelta == 0 &&
+    require(opacityEdits == 0 && opacityWheelSteps == 0 &&
                 opacity->valueText() == QStringLiteral("0%"),
             "opacity decreases by ten percentage points");
     palette.setSelectionBackgroundOpacityState(95, true);
     opacityWheel(120);
-    require(opacityEdits == 0 && opacityWheelDelta == 10 &&
+    require(opacityEdits == 0 && opacityWheelSteps == 1 &&
                 opacity->valueText() == QStringLiteral("100%"),
             "opacity wheel clamps a partial step at 100 percent");
     opacityWheel(120);
-    require(opacityEdits == 0 && opacityWheelDelta == 20 &&
+    require(opacityEdits == 0 && opacityWheelSteps == 2 &&
                 opacity->valueText() == QStringLiteral("100%"),
-            "opacity wheels retain full deltas for authoritative model clamping");
+            "opacity wheels forward the notch count even when the display is at the limit");
     opacityWheel(-120);
-    require(opacityEdits == 0 && opacityWheelDelta == 10 &&
+    require(opacityEdits == 0 && opacityWheelSteps == 1 &&
                 opacity->valueText() == QStringLiteral("90%"),
             "opacity can decrease from its maximum");
     palette.setSelectionBackgroundOpacityState(5, true);
     opacityWheel(-120);
-    require(opacityEdits == 0 && opacityWheelDelta == 0 &&
+    require(opacityEdits == 0 && opacityWheelSteps == 0 &&
                 opacity->valueText() == QStringLiteral("0%"),
             "opacity wheel clamps a partial step at zero");
     palette.setSelectionBackgroundOpacityState(100, true);
     opacity->click();
     opacityWheel(-120);
-    require(opacityEdits == 1 && opacityWheelDelta == -10 &&
+    require(opacityEdits == 1 && opacityWheelSteps == -1 &&
                 opacity->valueText() == QStringLiteral("0%"),
             "opacity resets and clamps at zero");
     palette.setSelectionBackgroundOpacityState(37, false);
     require(!opacityPreview, "suspending opacity editing dismisses its preview");
     opacity->click();
-    require(opacityEdits == 1 && opacityWheelDelta == -10 &&
+    require(opacityEdits == 1 && opacityWheelSteps == -1 &&
                 opacity->valueText() == QStringLiteral("37%"),
             "disabled opacity preserves preference");
     palette.setSelectionBackgroundOpacityState(37, true);
@@ -24394,6 +24702,8 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--numeric-hover-sliders-only"))) {
+        filterWheelsUseTheBoundStyle();
+        inlineSliderWheelsTargetOnlyTheHoveredValue();
         numericSlidersCoverToolbarControls();
         numericPopoverMatchesToolbarColorPickerHover();
         fontSlidersShowOversizedValuesAtMaximum();

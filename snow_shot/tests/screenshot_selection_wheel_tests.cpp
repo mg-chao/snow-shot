@@ -49,9 +49,10 @@ struct WheelFixture {
         presentation.commands.adjustSelectionEffects = [this](int radius, int shadow) {
             workflow->adjustSelectionEffectsFromWheel(radius, shadow);
         };
-        presentation.commands.adjustBackgroundOpacity = [this](int delta) {
+        presentation.commands.adjustBackgroundOpacity = [this](int steps) {
             if (presentation.selection.setBackgroundOpacityPercent(
-                    presentation.selection.backgroundOpacityPercent() + delta))
+                    snow_shot::presentation::wheelBackgroundPercent(
+                        presentation.selection.backgroundOpacityPercent(), steps)))
                 presentation.services->requestSelectionEffectPresentation();
         };
         ScreenshotOverlayInputActions actions;
@@ -203,6 +204,15 @@ void opacityWheelSharesTheEffectFrame() {
     p.flushFrame();
     require(p.selection.backgroundOpacityPercent() == 10 && p.stateNotifications == 1,
             "opacity must reverse at zero and deliver the final partial burst");
+
+    p.selection.setBackgroundOpacityPercent(13);
+    wheel(-1);
+    require(p.selection.backgroundOpacityPercent() == 10 && p.stateNotifications == 1,
+            "the controller snaps the live selection even before the palette refreshes");
+    wheel(2);
+    require(p.selection.backgroundOpacityPercent() == 30,
+            "one wheel event can move the live selection by two ticks");
+    p.flushFrame();
 
     p.selection.setBackgroundOpacityPercent(95);
     p.services->updateOverlayState();

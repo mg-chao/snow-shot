@@ -2,7 +2,7 @@
 
 #include "screenshottoolbarperfinstrumentation.h"
 #include "screenshottoolpalettestylepresets.h"
-#include "snow_shot/presentation/screenshotwheelinput.h"
+#include "screenshottoolpalettewheel.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationstore.h"
 
@@ -29,7 +29,6 @@
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
-#include <QWheelEvent>
 #include <QWidget>
 
 #include <algorithm>
@@ -161,39 +160,6 @@ namespace {
 
 constexpr int kColorPickerOptionSpacing = 4;
 constexpr int kEditorItemSpacing = 4;
-
-class OutlineWidthWheelFilter final : public QObject {
-  public:
-    OutlineWidthWheelFilter(QObject* context, std::function<void(int)> stepWidth)
-        : QObject(context), m_stepWidth(std::move(stepWidth)) {}
-
-  protected:
-    bool eventFilter(QObject* watched, QEvent* event) override {
-        const auto type = event->type();
-        if (type == QEvent::Hide || type == QEvent::EnabledChange)
-            m_wheelSteps.reset();
-        if (type != QEvent::Wheel || !static_cast<QWidget*>(watched)->isEnabled())
-            return false;
-
-        const auto& wheel = *static_cast<QWheelEvent*>(event);
-        const int steps = m_wheelSteps.consume(wheel);
-        const int delta =
-            usesPreciseWheelDelta(wheel) ? wheel.pixelDelta().y() : wheel.angleDelta().y();
-        if (delta == 0)
-            return false;
-
-        event->accept();
-        if (steps != 0) {
-            const auto stepWidth = m_stepWidth;
-            stepWidth(steps);
-        }
-        return true;
-    }
-
-  private:
-    WheelStepAccumulator m_wheelSteps;
-    std::function<void(int)> m_stepWidth;
-};
 
 void configureStylePopupTrigger(QWidget* trigger, const QString& source) {
     if (trigger == nullptr) {
@@ -1278,6 +1244,7 @@ void ScreenshotToolPaletteWidthColorEditor::build(
                                       (*callback)(color);
                                   }
                               });
+    bindWidthWheel(m_picker);
     update(initialWidth, initialColor, false, false);
     finalizeRoot();
 }
@@ -1306,6 +1273,16 @@ void ScreenshotToolPaletteWidthColorEditor::update(double width, const QColor& c
         m_colorButtons.update(color, colorMixed);
 }
 
+void ScreenshotToolPaletteWidthColorEditor::bindWidthWheel(QWidget* target) {
+    PaletteWheelBinding::bind(target, callbackContext(), [this](int steps) {
+        const auto width = WheelStepPolicy::ticks(1).next(m_currentWidth, steps, 0, 72);
+        if (width && (*width != m_currentWidth || m_widthMixed)) {
+            const auto setWidth = m_setWidth;
+            setWidth(*width);
+        }
+    });
+}
+
 void ScreenshotToolPaletteWidthColorEditor::updatePreviewFill(const QColor& color, bool mixed) {
     if (m_trigger != nullptr) {
         m_trigger->setPreviewFillColor(mixed ? QColor{} : color);
@@ -1323,6 +1300,7 @@ void ScreenshotToolPaletteWidthColorEditor::rebind(
     m_config = config;
     const QString accessibleName = QString::fromUtf8(config.accessibleName);
     if (m_picker != nullptr) {
+        bindWidthWheel(m_picker);
         configureStylePopupTrigger(m_picker, accessibleName);
         if (QWidget* popup = m_picker->popupContent()) {
             popup->setObjectName(config.popupObjectName);
@@ -1341,6 +1319,7 @@ void ScreenshotToolPaletteWidthColorEditor::rebind(
     }
     if (m_widthEditor.summary()) {
         m_widthEditor.rebind(widthPresetConfig(), {}, m_setWidth);
+        bindWidthWheel(m_widthEditor.summary());
         configureStylePopupTrigger(m_widthEditor.summary(), accessibleName);
     }
     m_colorButtons.rebind(config.colorValues, config.colorTooltip, config.presetSource);
@@ -1359,10 +1338,7 @@ void ScreenshotToolPaletteWidthColorEditor::ensurePopupContent(
                              widthPresetConfig(), m_currentWidth, m_setWidth, metrics);
     auto* summary = m_widthEditor.summary();
     configureStylePopupTrigger(summary, QString::fromUtf8(m_config.accessibleName));
-    summary->installEventFilter(new OutlineWidthWheelFilter(callbackContext(), [this](int steps) {
-        const auto setWidth = m_setWidth;
-        setWidth(m_currentWidth + steps);
-    }));
+    bindWidthWheel(summary);
     if (m_widthMixed)
         m_widthEditor.update(m_currentWidth, true);
     widthRow.layout->addStretch(1);

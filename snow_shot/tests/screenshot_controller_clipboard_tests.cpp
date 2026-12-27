@@ -7909,12 +7909,22 @@ void selectionBackgroundBlurUsesCommittedCapturePreferences() {
                 settings.backgroundBlurPercent() == 61 && selection.backgroundOpacityPercent() == 0,
             "a blur commit updates the result style and preferences at zero opacity");
 
+    commands.adjustSelectionBackgroundBlurFromWheel(2);
+    commands.adjustSelectionBackgroundOpacityFromWheel(1);
+    require(selection.backgroundBlurPercent() == 80 && settings.backgroundBlurPercent() == 80 &&
+                selection.backgroundOpacityPercent() == 10 &&
+                settings.backgroundOpacityPercent() == 10,
+            "background wheels snap the live selection and store both changes before presentation");
+    commands.adjustSelectionBackgroundBlurFromWheel(-1);
+    commands.adjustSelectionBackgroundOpacityFromWheel(-1);
+    require(selection.backgroundBlurPercent() == 70 && selection.backgroundOpacityPercent() == 0,
+            "a second wheel uses the latest selection before the toolbar refreshes");
     commands.previewSelectionBackgroundBlur(84);
     selection.reset();
     interaction.beginCapture();
     Access::restoreSelectionPreferences(controller);
     require(!interaction.selectionBackgroundPreviewBlur() &&
-                selection.backgroundBlurPercent() == 61 &&
+                selection.backgroundBlurPercent() == 70 &&
                 selection.backgroundOpacityPercent() == 0,
             "capture initialization restores the committed blur and clears the abandoned preview");
 }
