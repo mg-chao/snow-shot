@@ -154,8 +154,10 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
         }
 #endif
         if (includeEntry(key) && key != snow_shot::storage::radialMenuButtonSizeKey() &&
-            key != u"screenshot_ui/toolbar_tooltip_delay" && !historyViewModeKeys().contains(key) &&
-            !selectionOffsetKeys().contains(key) && !key.startsWith(u"silent_execution/"))
+            key != u"screenshot_ui/toolbar_tooltip_delay" &&
+            key != u"screen_recording/merge_consecutive_text" &&
+            !historyViewModeKeys().contains(key) && !selectionOffsetKeys().contains(key) &&
+            !key.startsWith(u"silent_execution/"))
             actual.append(entry);
     }
     QFile file(QString::fromUtf8(SNOW_SCHEMA_BASELINE_JSON));
@@ -794,6 +796,11 @@ int main(int argc, char** argv) {
     }
 #endif
     publicMetadataMatchesOriginal(before);
+    const auto mergeText = QStringLiteral("screen_recording/merge_consecutive_text");
+    require(ConfigurationSchema::defaultValue(mergeText) == false &&
+                ConfigurationSchema::normalize(mergeText, true).valid &&
+                !ConfigurationSchema::normalize(mergeText, QStringLiteral("true")).valid,
+            "consecutive text grouping is an opt-in boolean in both editions");
     toolbarTooltipDelayIsValidatedAndPersisted();
     historyViewModesAreValidatedAndPersisted();
     customLayoutSettingsAreValidated();

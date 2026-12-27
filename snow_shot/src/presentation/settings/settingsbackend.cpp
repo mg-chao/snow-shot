@@ -2860,6 +2860,7 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
              {"screen_recording/record_number_keys", "screen_recording/record_letters_and_symbols",
               "screen_recording/record_control_keys",
               "screen_recording/preserve_keyboard_shortcuts",
+              "screen_recording/merge_consecutive_text",
               "screen_recording/follow_mouse_smooth_movement",
               "screen_recording/follow_mouse_reduce_jitter",
               "screen_recording/follow_mouse_optimize_full_screen"}) {
@@ -3300,6 +3301,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
             {QStringLiteral("screen_recording/preserve_keyboard_shortcuts"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/preserve_keyboard_shortcuts"))},
+            {QStringLiteral("screen_recording/merge_consecutive_text"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("screen_recording/merge_consecutive_text"))},
             {QStringLiteral("screen_recording/show_keyboard"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/show_keyboard"))},

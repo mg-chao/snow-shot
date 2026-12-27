@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use crate::keyboard_filter::key_action;
 #[cfg(windows)]
 use crate::keyboard_overlay::modifier;
-use crate::keyboard_overlay::{KeyEvent, KeyboardOverlayConfig};
+use crate::keyboard_overlay::{KeyAction, KeyEvent, KeyboardOverlayConfig};
 use crossbeam_channel::{Receiver, Sender};
 
 #[derive(Clone)]
@@ -64,19 +65,43 @@ impl KeyboardInput {
 
 impl KeyObservation {
     pub fn event(&self, at_ms: u64, config: &KeyboardOverlayConfig) -> KeyEvent {
-        let modifiers = MODIFIER_KEYS
+        let modifiers: Vec<_> = MODIFIER_KEYS
             .into_iter()
             .filter(|&key| self.pressed[usize::from(key)] != 0 && !(self.alt_gr && key == 0xa2))
             .map(|key| (key, key_label(key, self, config)))
             .collect();
+        let label = key_label(self.key, self, config);
+        let mut action = key_action(self.key, modifiers.iter().map(|(key, _)| *key), self.alt_gr);
+        if self.down && config.merge_consecutive_text && action == KeyAction::Plain {
+            let character = match self.key {
+                0x20 | 0x131 => Some(' '),
+                _ => {
+                    #[cfg(windows)]
+                    let character = platform::text_character(self);
+                    #[cfg(not(windows))]
+                    let character = single_character(&label);
+                    character
+                }
+            };
+            if let Some(ch) = character {
+                action = KeyAction::Text(ch);
+            }
+        }
         KeyEvent {
             at_ms,
             key: self.key,
             down: self.down,
-            label: key_label(self.key, self, config),
+            label,
+            action,
             modifiers,
         }
     }
+}
+
+fn single_character(label: &str) -> Option<char> {
+    let mut chars = label.chars();
+    let ch = chars.next()?;
+    (!ch.is_control() && chars.next().is_none()).then_some(ch)
 }
 
 /// Physical modifiers, ordered by family and then left before right.
@@ -153,7 +178,8 @@ mod platform {
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, GetKeyboardLayout, HKL, MAPVK_VK_TO_CHAR, MapVirtualKeyExW, ToUnicodeEx,
+        GetAsyncKeyState, GetKeyState, GetKeyboardLayout, HKL, MAPVK_VK_TO_CHAR, MapVirtualKeyExW,
+        ToUnicodeEx,
     };
     use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -171,6 +197,10 @@ mod platform {
         let mut keys = [0; 256];
         for (key, state) in keys.iter_mut().enumerate() {
             *state = u8::from(unsafe { GetAsyncKeyState(key as i32) } < 0) * 0x80;
+        }
+        // Mirror the low toggle bit as well as the high down bit for ToUnicodeEx.
+        for lock in [0x14, 0x90] {
+            keys[lock] |= unsafe { GetKeyState(lock as i32) } as u8 & 1;
         }
         keys
     }
@@ -197,8 +227,12 @@ mod platform {
                         context.left_ctrl_time = None;
                         context.seen_generation = generation;
                     }
-                    let repeat = down && context.pressed[key] != 0;
-                    context.pressed[key] = if down { 0x80 } else { 0 };
+                    let repeat = down && context.pressed[key] & 0x80 != 0;
+                    let toggle = context.pressed[key] & 1;
+                    context.pressed[key] = toggle | if down { 0x80 } else { 0 };
+                    if down && !repeat && matches!(key, 0x14 | 0x90) {
+                        context.pressed[key] ^= 1;
+                    }
                     if key == 0xa2 && down {
                         context.left_ctrl_time = Some(raw.time);
                     }
@@ -300,6 +334,29 @@ mod platform {
                 let _ = join.join();
             }
         }
+    }
+
+    pub fn text_character(event: &KeyObservation) -> Option<char> {
+        let mut state = event.pressed;
+        // The hook receives left/right edges, the layout expects aggregate VKs.
+        state[0x10] = state[0xa0] | state[0xa1];
+        state[0x11] = state[0xa2] | state[0xa3];
+        state[0x12] = state[0xa4] | state[0xa5];
+        let mut text = [0u16; 8];
+        // Do not mutate the foreground application's dead-key state. A negative
+        // result is a pending dead key, not a printable character.
+        let count = unsafe {
+            ToUnicodeEx(
+                u32::from(event.key),
+                event.scan,
+                &state,
+                &mut text,
+                4,
+                Some(HKL(event.layout as *mut _)),
+            )
+        };
+        let units = text.get(..usize::try_from(count).ok()?)?;
+        single_character(&String::from_utf16(units).ok()?)
     }
 
     pub fn printable_label(key: u16, event: &KeyObservation) -> Option<String> {
@@ -466,6 +523,7 @@ mod platform {
             let config = KeyboardOverlayConfig {
                 font: None,
                 keycap_size: 64,
+                merge_consecutive_text: false,
                 background_rgba: [0; 4],
                 text_rgba: [0; 4],
                 border_rgba: [0; 4],
@@ -688,11 +746,51 @@ mod tests {
         KeyboardOverlayConfig {
             font: None,
             keycap_size: 64,
+            merge_consecutive_text: false,
             background_rgba: [0; 4],
             text_rgba: [255; 4],
             border_rgba: [0; 4],
             labels: Default::default(),
         }
+    }
+
+    #[test]
+    fn grouping_only_marks_enabled_printable_presses_before_admission() {
+        use crate::keyboard_filter::{KeyboardFilter, KeyboardFilterConfig};
+        let mut style = config();
+        let mut press = KeyObservation {
+            at: Instant::now(),
+            key: 0x20,
+            scan: 0,
+            down: true,
+            layout: 0,
+            pressed: [0; 256],
+            alt_gr: false,
+            generation: 0,
+            extra_info: 0,
+        };
+        style.labels.insert(press.key, "Space".into());
+        assert_eq!(press.event(0, &style).action, KeyAction::Plain);
+        style.merge_consecutive_text = true;
+        press.pressed[0xa0] = 0x80;
+        let space = press.event(1, &style);
+        assert_eq!(space.action, KeyAction::Text(' '));
+        let mut filter = KeyboardFilter::default();
+        let restricted = KeyboardFilterConfig {
+            record_letters_and_symbols: false,
+            ..Default::default()
+        };
+        assert!(filter.event(restricted, space).is_none());
+        press.pressed[0xa2] = 0x80;
+        let shortcut = filter.event(restricted, press.event(2, &style)).unwrap();
+        assert_eq!(shortcut.action, KeyAction::Shortcut);
+        assert_eq!(shortcut.label, "Space");
+        press.pressed.fill(0);
+        press.down = false;
+        assert_eq!(press.event(3, &style).action, KeyAction::Plain);
+        assert_eq!(single_character("É"), Some('É'));
+        assert_eq!(single_character("Enter"), None);
+        assert_eq!(single_character("\t"), None);
     }
 
     #[test]
@@ -770,6 +868,7 @@ mod tests {
         let config = KeyboardOverlayConfig {
             font: None,
             keycap_size: 64,
+            merge_consecutive_text: false,
             background_rgba: [0; 4],
             text_rgba: [0; 4],
             border_rgba: [0; 4],
@@ -835,6 +934,7 @@ mod tests {
         let config = KeyboardOverlayConfig {
             font: None,
             keycap_size: 64,
+            merge_consecutive_text: false,
             background_rgba: [0; 4],
             text_rgba: [0; 4],
             border_rgba: [0; 4],
@@ -858,8 +958,10 @@ mod tests {
         };
         event.pressed[0xa2] = 128;
         event.pressed[0xa5] = 128;
+        assert_eq!(event.event(0, &config).action, KeyAction::Plain);
         assert_eq!(event.event(0, &config).modifiers, [(0xa5, "AltGr".into())]);
         event.pressed[0xa3] = 128;
+        assert_eq!(event.event(0, &config).action, KeyAction::Shortcut);
         assert_eq!(
             event.event(0, &config).modifiers,
             [

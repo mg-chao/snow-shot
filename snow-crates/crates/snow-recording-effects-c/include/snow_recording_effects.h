@@ -15,7 +15,7 @@ typedef struct SnowRecordingEffectsKeyLabel {
     const char* label_utf8;
 } SnowRecordingEffectsKeyLabel;
 
-#define SNOW_RECORDING_EFFECTS_CONFIG_VERSION 12u
+#define SNOW_RECORDING_EFFECTS_CONFIG_VERSION 13u
 typedef struct SnowRecordingEffectsConfig {
     uint32_t version;
     uint32_t struct_size;
@@ -33,7 +33,8 @@ typedef struct SnowRecordingEffectsConfig {
     uint64_t generation;
     /* Keycap height in pixels (32..128). */
     uint32_t keyboard_size;
-    uint32_t reserved_v3;
+    /* Group consecutive printable keystrokes in one keycap (0 or 1). */
+    uint32_t merge_consecutive_text;
     /* Live alpha approximation of the saved multiply highlight. */
     uint32_t highlight_rgba;
     uint32_t record_mouse_clicks;

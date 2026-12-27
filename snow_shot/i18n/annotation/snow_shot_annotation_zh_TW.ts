@@ -879,6 +879,10 @@
             <translation>合併儲存格</translation>
         </message>
         <message>
+            <source>Merge consecutive text</source>
+            <translation>合併連續輸入的文字</translation>
+        </message>
+        <message>
             <source>Message box</source>
             <translation>訊息框</translation>
         </message>

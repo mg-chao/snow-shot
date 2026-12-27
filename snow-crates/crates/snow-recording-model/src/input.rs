@@ -1,12 +1,26 @@
 //! Live keyboard and pointer observations in the capture viewport.
 pub use snow_media::geometry::{DesktopRect, DesktopSpace, PixelRect};
 
+/// Meaning of a press before filtering. Labels are display strings, never input metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    /// An individual key or mouse button without a repeat counter.
+    Plain,
+    /// One layout-derived character for opt-in grouping, not an IME transcript.
+    Text(char),
+    /// A printable key with a shortcut modifier.
+    Shortcut,
+    /// A non-printing keyboard key.
+    Control,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyEventRecord {
     pub at_ms: u64,
     pub key: u16,
     pub down: bool,
     pub label: String,
+    pub action: KeyAction,
     pub modifiers: Vec<(u16, String)>,
 }
 

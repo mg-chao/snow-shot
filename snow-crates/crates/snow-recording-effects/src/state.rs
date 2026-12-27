@@ -240,6 +240,7 @@ impl InputEffectsState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keyboard_overlay::KeyAction;
     use crate::surface::TileSurface;
 
     #[test]
@@ -279,6 +280,7 @@ mod tests {
             &mut self,
             _: &str,
             _: f32,
+            _: Option<snow_core::keycap_layout::InlineCount<'_>>,
         ) -> Result<crate::keyboard_overlay::Keycap, String> {
             Ok(crate::keyboard_overlay::Keycap {
                 width: 120,
@@ -295,6 +297,7 @@ mod tests {
             ..Default::default()
         };
         let key = |at_ms, down| KeyEvent {
+            action: KeyAction::Plain,
             at_ms,
             key: 65,
             down,
@@ -342,6 +345,7 @@ mod tests {
             ..Default::default()
         };
         let scroll = |at_ms, key| KeyEvent {
+            action: KeyAction::Plain,
             at_ms,
             key,
             down: true,
@@ -388,6 +392,7 @@ mod tests {
                 &mut self,
                 _: &str,
                 _: f32,
+                _: Option<snow_core::keycap_layout::InlineCount<'_>>,
             ) -> Result<crate::keyboard_overlay::Keycap, String> {
                 Err("this test does not rasterize".into())
             }
@@ -398,6 +403,7 @@ mod tests {
         };
         let config = EffectsConfig::default();
         effects.queue_key(KeyEvent {
+            action: KeyAction::Plain,
             at_ms: 100,
             key: 65,
             down: true,

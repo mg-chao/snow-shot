@@ -2660,6 +2660,14 @@ bool RecordingSettings::setPreserveKeyboardShortcuts(bool enabled) const {
                             enabled);
 }
 
+bool RecordingSettings::mergeConsecutiveText() const {
+    return cache().value(QStringLiteral("screen_recording/merge_consecutive_text")).toBool();
+}
+
+bool RecordingSettings::setMergeConsecutiveText(bool enabled) const {
+    return cache().setValue(QStringLiteral("screen_recording/merge_consecutive_text"), enabled);
+}
+
 bool RecordingSettings::showKeyboard() const {
     return cache().value(QStringLiteral("screen_recording/show_keyboard")).toBool();
 }

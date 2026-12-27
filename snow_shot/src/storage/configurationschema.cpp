@@ -1281,6 +1281,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Boolean},
     {u"screen_recording/preserve_keyboard_shortcuts", booleanDefault(true),
      ConfigurationValueKind::Boolean},
+    {u"screen_recording/merge_consecutive_text", booleanDefault(false),
+     ConfigurationValueKind::Boolean},
     {u"screen_recording/follow_mouse", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"screen_recording/follow_mouse_smooth_movement", booleanDefault(true),
      ConfigurationValueKind::Boolean},

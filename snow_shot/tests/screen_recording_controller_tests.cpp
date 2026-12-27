@@ -2172,7 +2172,10 @@ void effectsPreviewPhysicalPixels() {
     const qreal dpr = area.devicePixelRatioF();
     const QSize canvasSize(qRound(640 * dpr), qRound(480 * dpr));
     for (const QSize exportSize : {QSize(320, 240), QSize(1920, 1080)}) {
-        preview.configure(area.recordingRegion(), exportSize, Qt::red, Qt::transparent, true);
+        preview.configure({.capture = area.recordingRegion(),
+                           .output = exportSize,
+                           .trail = Qt::red,
+                           .keyboard = {.visible = true}});
         preview.setEligible(true);
         pumpPreview();
         require(state->output == canvasSize,
@@ -2249,9 +2252,10 @@ void playbackPreviewAtZero() {
     area.show();
     pumpPreview();
     const auto configure = [&](uint32_t overlay, const QSize& output, int size = 12) {
-        preview.configure(area.recordingRegion(), output, Qt::transparent, Qt::transparent, false,
-                          500, QColor(0, 0, 0, 204), Qt::white, 64, Qt::transparent, false, 41,
-                          overlay, QColor(22, 119, 255), size);
+        preview.configure({.capture = area.recordingRegion(),
+                           .output = output,
+                           .playbackOverlay = overlay,
+                           .progressBarSize = size});
         preview.setEligible(true);
         pumpPreview();
         require(previewError.isEmpty(),
@@ -2343,9 +2347,10 @@ void playbackPreviewAtZero() {
         configure(SNOW_RECORDING_PLAYBACK_OVERLAY_NONE, output);
         require(visibleBounds(render()).isEmpty(), "disabling playback preview must erase it");
     }
-    preview.configure(area.recordingRegion(), QSize(320, 240), Qt::red, Qt::transparent, false, 500,
-                      QColor(0, 0, 0, 204), Qt::white, 64, Qt::transparent, false, 41,
-                      SNOW_RECORDING_PLAYBACK_OVERLAY_PROGRESS_BAR);
+    preview.configure({.capture = area.recordingRegion(),
+                       .output = QSize(320, 240),
+                       .trail = Qt::red,
+                       .playbackOverlay = SNOW_RECORDING_PLAYBACK_OVERLAY_PROGRESS_BAR});
     pumpPreview();
     require(state->active && render() != referenceProgress,
             "mouse effects and playback must share the preview canvas");
@@ -2388,8 +2393,9 @@ void effectsPreviewLifecycle() {
     ScreenRecordingAreaWindow area;
     area.setRecordingRegion(QRect(40, 40, 640, 480));
     RecordingEffectPreview preview(area, std::make_unique<RecordingEffectTestSource>(state));
-    preview.configure(area.recordingRegion(), QSize(640, 480), QColor(255, 0, 0, 128),
-                      Qt::transparent, false);
+    preview.configure({.capture = area.recordingRegion(),
+                       .output = QSize(640, 480),
+                       .trail = QColor(255, 0, 0, 128)});
     preview.setEligible(true);
     require(!state->active, "hidden window must not observe input");
     area.show();
@@ -2432,7 +2438,10 @@ void effectsPreviewLifecycle() {
     for (const QSize captureSize : {QSize(640, 480), QSize(960, 720)}) {
         area.setRecordingRegion(QRect(QPoint(40, 40), captureSize));
         for (const QSize exportSize : {QSize(320, 240), QSize(1920, 1080)}) {
-            preview.configure(area.recordingRegion(), exportSize, Qt::red, Qt::transparent, true);
+            preview.configure({.capture = area.recordingRegion(),
+                               .output = exportSize,
+                               .trail = Qt::red,
+                               .keyboard = {.visible = true}});
             pumpPreview();
             state->publish(false);
             QImage keycap(64, 64, QImage::Format_RGBA8888_Premultiplied);
@@ -2463,7 +2472,8 @@ void effectsPreviewLifecycle() {
         }
     }
     area.setRecordingRegion(QRect(40, 40, 640, 480));
-    preview.configure(area.recordingRegion(), QSize(640, 480), Qt::red, Qt::transparent, false);
+    preview.configure(
+        {.capture = area.recordingRegion(), .output = QSize(640, 480), .trail = Qt::red});
     pumpPreview();
     const auto history = area.canvas()->canvasHistoryState();
     const QImage visible = previewImage(*area.canvas());
@@ -2476,12 +2486,14 @@ void effectsPreviewLifecycle() {
             "preview must not change undo history");
     state->publish();
     const auto stale = state->frame;
-    preview.configure(area.recordingRegion(), QSize(640, 480), Qt::transparent, Qt::transparent,
-                      false);
+    preview.configure({.capture = area.recordingRegion(), .output = QSize(640, 480)});
     require(!state->active && !preview.hasFrame() && !label->isVisible(),
             "disabling all effects must clear synchronously");
     pumpPreview();
-    preview.configure(area.recordingRegion(), QSize(640, 480), Qt::red, Qt::transparent, true);
+    preview.configure({.capture = area.recordingRegion(),
+                       .output = QSize(640, 480),
+                       .trail = Qt::red,
+                       .keyboard = {.visible = true}});
     pumpPreview();
     require(state->active, "enabling an effect must restart preview");
     state->frame = stale;
@@ -2557,8 +2569,7 @@ void effectsPreviewLifecycle() {
     state->frame->error = QStringLiteral("late native failure");
     state->notify();
     preview.setEligible(false);
-    preview.configure(area.recordingRegion(), QSize(320, 240), Qt::transparent, Qt::transparent,
-                      false);
+    preview.configure({.capture = area.recordingRegion(), .output = QSize(320, 240)});
     area.hide();
     area.show();
     pumpPreview();
@@ -2573,8 +2584,9 @@ void recordingKeyboardFontFollowsApplication() {
     area.setRecordingRegion(QRect(32, 32, 320, 240));
     auto state = std::make_shared<RecordingEffectTestState>();
     RecordingEffectPreview preview(area, std::make_unique<RecordingEffectTestSource>(state));
-    preview.configure(area.recordingRegion(), QSize(320, 240), Qt::transparent, Qt::transparent,
-                      true);
+    preview.configure({.capture = area.recordingRegion(),
+                       .output = QSize(320, 240),
+                       .keyboard = {.visible = true}});
     preview.setEligible(true);
     area.show();
     pumpPreview();
@@ -2626,7 +2638,8 @@ void previewIgnoresEventsOtherThanDialogVisibility() {
     area.setRecordingRegion(QRect(32, 32, 320, 240));
     auto state = std::make_shared<RecordingEffectTestState>();
     RecordingEffectPreview preview(area, std::make_unique<RecordingEffectTestSource>(state));
-    preview.configure(area.recordingRegion(), QSize(320, 240), Qt::red, Qt::transparent, false);
+    preview.configure(
+        {.capture = area.recordingRegion(), .output = QSize(320, 240), .trail = Qt::red});
     preview.setEligible(true);
     area.show();
     pumpPreview();
@@ -4116,7 +4129,11 @@ int nativeEffectsPreviewCapture() {
     background.setGeometry(area.geometry());
     background.show();
     RecordingEffectPreview preview(area);
-    preview.configure(region, region.size(), Qt::red, Qt::cyan, true);
+    preview.configure({.capture = region,
+                       .output = region.size(),
+                       .trail = Qt::red,
+                       .click = Qt::cyan,
+                       .keyboard = {.visible = true}});
     area.setInputMode(ScreenRecordingAreaWindow::InputMode::Drawing);
     area.show();
     area.raise();
@@ -4130,7 +4147,11 @@ int nativeEffectsPreviewCapture() {
         const QRect selected(targetBounds.topLeft() + QPoint(50, 50), QSize(641, 479));
         area.setRecordingRegion(selected);
         background.setGeometry(area.geometry());
-        preview.configure(selected.adjusted(0, 0, 1, 1), QSize(642, 480), Qt::red, Qt::cyan, true);
+        preview.configure({.capture = selected.adjusted(0, 0, 1, 1),
+                           .output = QSize(642, 480),
+                           .trail = Qt::red,
+                           .click = Qt::cyan,
+                           .keyboard = {.visible = true}});
         for (const auto mode : {ScreenRecordingAreaWindow::InputMode::PassThrough,
                                 ScreenRecordingAreaWindow::InputMode::Drawing,
                                 ScreenRecordingAreaWindow::InputMode::RegionEditing}) {
@@ -4195,7 +4216,8 @@ int nativeEffectsPreviewCapture() {
                 area.setInputMode(ScreenRecordingAreaWindow::InputMode::Drawing);
                 area.raise();
                 area.activateWindow();
-                preview.configure(capture, exportSize, Qt::transparent, Qt::transparent, true);
+                preview.configure(
+                    {.capture = capture, .output = exportSize, .keyboard = {.visible = true}});
                 preview.setEligible(true);
                 checkNative(waitUntil([&]() {
                                 auto* ready = area.findChild<QLabel*>(
@@ -4256,7 +4278,11 @@ int nativeEffectsPreviewCapture() {
     area.setRecordingRegion(region);
     background.setGeometry(area.geometry());
     area.setInputMode(ScreenRecordingAreaWindow::InputMode::Drawing);
-    preview.configure(region, region.size(), Qt::red, Qt::cyan, true);
+    preview.configure({.capture = region,
+                       .output = region.size(),
+                       .trail = Qt::red,
+                       .click = Qt::cyan,
+                       .keyboard = {.visible = true}});
     // Keep an annotation in the capture baseline; shutdown must preserve it exactly.
     checkNative(area.canvas()->setCanvasTool(SnowCanvasTool::Shape),
                 "native annotation tool must activate");
@@ -5033,9 +5059,9 @@ void webcamPreviewRetainsFramesAcrossLayoutUpdates() {
     RecordingEffectPreview preview(area, std::make_unique<RecordingEffectTestSource>(state));
     SnowWebcam camera;
     const auto configure = [&](int size, const QPoint& offset, uint32_t shape, SnowWebcam* source) {
-        preview.configure(area.recordingRegion(), QSize(640, 480), Qt::transparent, Qt::transparent,
-                          false, 500, QColor(0, 0, 0, 204), Qt::white, 64, Qt::transparent, false,
-                          41, 0, QColor(22, 119, 255), 12, source, size, shape, offset);
+        preview.configure(
+            {.capture = area.recordingRegion(), .output = QSize(640, 480), .webcam = source},
+            {.size = size, .shape = shape, .offset = offset});
     };
     area.show();
     configure(150, QPoint(48, 48), 0, &camera);
@@ -10884,8 +10910,9 @@ void recordingKeyboardFiltersPropagate() {
     prepareWebcamSettings(false);
     const RecordingSettings settings;
     require(settings.recordNumberKeys() && settings.recordLettersAndSymbols() &&
-                settings.recordControlKeys() && settings.preserveKeyboardShortcuts(),
-            "all keyboard filter defaults must be enabled");
+                settings.recordControlKeys() && settings.preserveKeyboardShortcuts() &&
+                !settings.mergeConsecutiveText(),
+            "keyboard filters default on and merging defaults off");
     require(settings.setShowKeyboard(true) && settings.setDeleteFilesOnRecordingClose(true) &&
                 settings.setRecordNumberKeys(false) && settings.setRecordControlKeys(false),
             "prepare persisted keyboard filters");
@@ -10896,11 +10923,19 @@ void recordingKeyboardFiltersPropagate() {
         require(state && QTest::qWaitFor([&] { return state->active; }) &&
                     !state->recordNumberKeys && state->recordLettersAndSymbols &&
                     !state->recordControlKeys && state->preserveKeyboardShortcuts &&
-                    !palette()->recordingRecordNumberKeys() &&
-                    palette()->recordingRecordLettersAndSymbols() &&
-                    !palette()->recordingRecordControlKeys() &&
-                    palette()->recordingPreserveKeyboardShortcuts(),
+                    !palette()->recordingKeyboardOptions().recordNumberKeys &&
+                    palette()->recordingKeyboardOptions().recordLettersAndSymbols &&
+                    !palette()->recordingKeyboardOptions().recordControlKeys &&
+                    palette()->recordingKeyboardOptions().preserveKeyboardShortcuts &&
+                    !palette()->recordingKeyboardOptions().mergeConsecutiveText &&
+                    !state->mergeConsecutiveText,
                 "stored keyboard filters reach the palette and idle preview");
+        const auto initial = state->generation;
+        palette()->recordingMergeConsecutiveTextChanged(true);
+        require(QTest::qWaitFor([&] { return state->generation > initial; }) &&
+                    state->mergeConsecutiveText && settings.mergeConsecutiveText() &&
+                    palette()->recordingKeyboardOptions().mergeConsecutiveText,
+                "text merging alone reconfigures the preview and persists");
         const auto generation = state->generation;
         palette()->recordingRecordNumberKeysChanged(true);
         palette()->recordingRecordLettersAndSymbolsChanged(false);
@@ -10917,8 +10952,9 @@ void recordingKeyboardFiltersPropagate() {
         require(lastDirectConfig.record_number_keys == 1 &&
                     lastDirectConfig.record_letters_and_symbols == 0 &&
                     lastDirectConfig.record_control_keys == 1 &&
-                    lastDirectConfig.preserve_keyboard_shortcuts == 0,
-                "manual startup snapshots all four keyboard filters");
+                    lastDirectConfig.preserve_keyboard_shortcuts == 0 &&
+                    lastDirectConfig.merge_consecutive_text == 1,
+                "manual startup snapshots keyboard filters and merging");
         palette()->recordingCloseRequested();
         waitForIdle(controller);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -10938,7 +10974,8 @@ void recordingKeyboardFiltersPropagate() {
                                   {QStringLiteral("record_number_keys"), false},
                                   {QStringLiteral("record_letters_and_symbols"), true},
                                   {QStringLiteral("record_control_keys"), false},
-                                  {QStringLiteral("preserve_keyboard_shortcuts"), true}};
+                                  {QStringLiteral("preserve_keyboard_shortcuts"), true},
+                                  {QStringLiteral("merge_consecutive_text"), false}};
         require(controller.startAutomation({40, 40, 320, 240}, options, &error),
                 "automation accepts keyboard filter overrides");
         waitForRecording(controller);
@@ -10947,18 +10984,21 @@ void recordingKeyboardFiltersPropagate() {
         require(lastDirectConfig.record_number_keys == 0 &&
                     lastDirectConfig.record_letters_and_symbols == 1 &&
                     lastDirectConfig.record_control_keys == 0 &&
-                    lastDirectConfig.preserve_keyboard_shortcuts == 1,
+                    lastDirectConfig.preserve_keyboard_shortcuts == 1 &&
+                    lastDirectConfig.merge_consecutive_text == 0,
                 "direct and playback automation pass all keyboard overrides to capture");
-        require(!palette()->recordingRecordNumberKeys() &&
-                    palette()->recordingRecordLettersAndSymbols() &&
-                    !palette()->recordingRecordControlKeys() &&
-                    palette()->recordingPreserveKeyboardShortcuts(),
-                "automation synchronizes keyboard filter controls");
+        require(!palette()->recordingKeyboardOptions().recordNumberKeys &&
+                    palette()->recordingKeyboardOptions().recordLettersAndSymbols &&
+                    !palette()->recordingKeyboardOptions().recordControlKeys &&
+                    palette()->recordingKeyboardOptions().preserveKeyboardShortcuts &&
+                    !palette()->recordingKeyboardOptions().mergeConsecutiveText,
+                "automation synchronizes keyboard options");
         require(!actual.value(QStringLiteral("record_number_keys")).toBool() &&
                     actual.value(QStringLiteral("record_letters_and_symbols")).toBool() &&
                     !actual.value(QStringLiteral("record_control_keys")).toBool() &&
-                    actual.value(QStringLiteral("preserve_keyboard_shortcuts")).toBool(),
-                "automation reports all four keyboard filter overrides");
+                    actual.value(QStringLiteral("preserve_keyboard_shortcuts")).toBool() &&
+                    actual.value(QStringLiteral("merge_consecutive_text")) == false,
+                "automation reports the keyboard overrides");
         const auto current = preferences();
         for (auto it = current.cbegin(); it != current.cend(); ++it) {
             if (saved.value(it.key()) != it.value())
@@ -10967,6 +11007,152 @@ void recordingKeyboardFiltersPropagate() {
         require(current == saved, "automation keyboard filters must not overwrite preferences");
         require(controller.controlAutomation(QStringLiteral("close"), {}, &error),
                 "close the keyboard filter automation fixture");
+        waitForIdle(controller);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+}
+
+void recordingKeyboardOptionsAreSessionScoped() {
+    namespace prefs = snow_shot::presentation::settings;
+    prepareWebcamSettings(false);
+    const snow_shot::storage::RecordingSettings settings;
+    require(settings.setMergeConsecutiveText(false) &&
+                settings.setDeleteFilesOnRecordingClose(true),
+            "prepare manual keyboard preferences");
+    const QRect region(40, 40, 320, 240);
+    const QJsonObject overrides{{QStringLiteral("show_keyboard"), true},
+                                {QStringLiteral("merge_consecutive_text"), true}};
+    ScreenRecordingController controller(testEffectsSource);
+    const auto original = controller.automationState();
+    bool checkedInput = false;
+    controller.setPermissionCheck([&](bool, bool, bool input, bool) {
+        checkedInput = input;
+        return false;
+    });
+    QString error;
+    require(!controller.startAutomation(region, overrides, &error) && checkedInput &&
+                error == QStringLiteral("permission_required") &&
+                controller.automationState() == original,
+            "a denied request checks the candidate and leaves the entire selection unchanged");
+    controller.setPermissionCheck({});
+    controller.open(region);
+    require(!palette()->recordingKeyboardOptions().visible &&
+                !palette()->recordingKeyboardOptions().mergeConsecutiveText,
+            "a denied request leaves the manual toolbar unchanged");
+    controller.startRecording();
+    waitForRecording(controller);
+    require(!lastDirectConfig.show_keyboard && !lastDirectConfig.merge_consecutive_text,
+            "a denied request cannot enable keystroke capture in a later manual recording");
+    const auto closeManual = [&] {
+        palette()->recordingCloseRequested();
+        waitForIdle(controller);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    };
+    closeManual();
+
+    require(controller.startAutomation(region, overrides, &error), "start with keyboard overrides");
+    waitForRecording(controller);
+    require(lastDirectConfig.show_keyboard && lastDirectConfig.merge_consecutive_text &&
+                !settings.showKeyboard() && !settings.mergeConsecutiveText(),
+            "only the automated session uses its overrides");
+    require(settings.setShowKeyboard(true) && settings.setRecordNumberKeys(false) &&
+                palette()->recordingKeyboardOptions().recordNumberKeys,
+            "external preferences cannot change the active automation selection");
+    require(controller.controlAutomation(QStringLiteral("close"), {}, &error),
+            "close the automated keyboard recording");
+    waitForIdle(controller);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    controller.open(region);
+    auto state = effectSources.back().lock();
+    require(state && QTest::qWaitFor([&] { return state->active; }) &&
+                !state->mergeConsecutiveText && !state->recordNumberKeys &&
+                !palette()->recordingKeyboardOptions().mergeConsecutiveText &&
+                !palette()->recordingKeyboardOptions().recordNumberKeys,
+            "manual reopen restores the latest preferences before preview");
+    palette()->recordingMergeConsecutiveTextChanged(true);
+    require(QTest::qWaitFor([&] { return state->mergeConsecutiveText; }),
+            "preview shows the changed preference before reset");
+    snow_shot::presentation::GlobalShortcutManager shortcuts;
+    prefs::BuiltInSettingsBackend backend(shortcuts);
+    require(backend.resetSection(prefs::SettingsSectionReset::ScreenRecordingActionToolbar) &&
+                !settings.mergeConsecutiveText() &&
+                palette()->recordingKeyboardOptions() ==
+                    snow_shot::presentation::RecordingKeyboardOptions{.visible = true} &&
+                QTest::qWaitFor(
+                    [&] { return !state->mergeConsecutiveText && state->recordNumberKeys; }),
+            "reset refreshes all keyboard options in the open toolbar and preview");
+    controller.startRecording();
+    waitForRecording(controller);
+    require(!lastDirectConfig.merge_consecutive_text && lastDirectConfig.record_number_keys,
+            "manual capture uses the reset preferences");
+    require(settings.setMergeConsecutiveText(true) &&
+                !palette()->recordingKeyboardOptions().mergeConsecutiveText,
+            "active manual recording retains its keyboard snapshot");
+    closeManual();
+    controller.open(region);
+    require(palette()->recordingKeyboardOptions().mergeConsecutiveText,
+            "edits during capture apply to the next manual session");
+    closeManual();
+}
+
+void keyboardEditsAfterAutomationRestoreManualOptions() {
+    const snow_shot::storage::RecordingSettings settings;
+    // Switching off can change the saved value or match it without emitting valueChanged.
+    for (const bool savedVisibility : {true, false}) {
+        prepareWebcamSettings(false);
+        require(settings.setShowKeyboard(savedVisibility) &&
+                    settings.setMergeConsecutiveText(false) &&
+                    settings.setDeleteFilesOnRecordingClose(true),
+                "prepare manual preferences for an automated recording");
+        ScreenRecordingController controller(testEffectsSource);
+        const QJsonObject overrides{{QStringLiteral("show_keyboard"), true},
+                                    {QStringLiteral("merge_consecutive_text"), true},
+                                    {QStringLiteral("show_cursor"), true}};
+        bool editedDuringStart = false;
+        controller.setPermissionCheck([&](bool, bool, bool, bool notify) {
+            if (notify && !editedDuringStart) {
+                // A permission prompt can dispatch UI events before the controller is busy.
+                editedDuringStart = true;
+                palette()->recordingKeyboardVisibleChanged(false);
+            }
+            return true;
+        });
+        QString error;
+        require(controller.startAutomation({40, 40, 320, 240}, overrides, &error),
+                "start an automated recording with the keyboard visible");
+        controller.setPermissionCheck({});
+        waitForRecording(controller);
+        require(editedDuringStart && settings.showKeyboard() == savedVisibility &&
+                    lastDirectConfig.show_keyboard && lastDirectConfig.merge_consecutive_text,
+                "edits during permission checks cannot take ownership of the automated start");
+        palette()->recordingKeyboardVisibleChanged(false);
+        require(settings.showKeyboard() == savedVisibility &&
+                    palette()->recordingKeyboardOptions().visible,
+                "edits during capture cannot change the automated session or preferences");
+        require(controller.controlAutomation(QStringLiteral("stop"), {}, &error),
+                "stop automation without closing the recording window");
+        waitForIdle(controller);
+        const auto preview = effectSources.back().lock();
+        auto* button = palette()->findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("screenRecordingShowKeyboard"));
+        require(button && button->isEnabled() && preview &&
+                    QTest::qWaitFor([&] { return preview->active && preview->showKeyboard; }) &&
+                    controller.automationState().value(QStringLiteral("automated")).toBool(),
+                "the idle window retains the automated preview until a manual edit");
+
+        button->click();
+        require(!controller.automationState().value(QStringLiteral("automated")).toBool() &&
+                    !settings.showKeyboard() && !palette()->recordingKeyboardOptions().visible &&
+                    !palette()->recordingKeyboardOptions().mergeConsecutiveText &&
+                    !palette()->recordingCursorVisible() && !preview->active,
+                "the first manual edit stops keyboard preview and releases automation overrides");
+        controller.startRecording();
+        waitForRecording(controller);
+        require(!lastDirectConfig.show_keyboard && !lastDirectConfig.merge_consecutive_text &&
+                    !lastDirectConfig.show_cursor,
+                "the next manual recording uses the edit and the other saved preferences");
+        palette()->recordingCloseRequested();
         waitForIdle(controller);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
@@ -12473,6 +12659,11 @@ template <typename Application> int runRecordingControllerTests(Application& app
                         [](const QJsonValue& value) {
                             palette()->recordingPreserveKeyboardShortcutsChanged(value.toBool());
                         });
+            checkOption(QStringLiteral("merge_consecutive_text"),
+                        !options.value(QStringLiteral("merge_consecutive_text")).toBool(),
+                        [](const QJsonValue& value) {
+                            palette()->recordingMergeConsecutiveTextChanged(value.toBool());
+                        });
             checkOption(QStringLiteral("keyboard_size"), 96, [](const QJsonValue& value) {
                 palette()->recordingKeyboardSizeChanged(value.toInt());
             });
@@ -12715,6 +12906,8 @@ template <typename Application> int runRecordingControllerTests(Application& app
     }
     if (app.arguments().contains(QStringLiteral("--keyboard-filter-only"))) {
         recordingKeyboardFiltersPropagate();
+        recordingKeyboardOptionsAreSessionScoped();
+        keyboardEditsAfterAutomationRestoreManualOptions();
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--effects-preview-only"))) {

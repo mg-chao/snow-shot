@@ -2795,6 +2795,7 @@ mod tests {
         let style = KeyboardOverlayConfig {
             font: None,
             keycap_size: 64,
+            merge_consecutive_text: false,
             background_rgba: [255, 0, 0, 255],
             text_rgba: [255; 4],
             border_rgba: [255; 4],
@@ -2806,6 +2807,7 @@ mod tests {
             .reserve_playback_time(true, &style)
             .unwrap();
         keyboard.model.event(KeyEvent {
+            action: snow_recording_model::input::KeyAction::Plain,
             key: 65,
             down: true,
             at_ms: 0,

@@ -57,6 +57,11 @@ int main(int argc, char** argv) {
                 recording.setFollowMouseReduceJitter(false) &&
                 recording.setFollowMouseOptimizeFullScreen(false),
             "follow motion options can be disabled independently");
+    const auto mergeKey = QStringLiteral("screen_recording/merge_consecutive_text");
+    require(storage::ConfigurationSchema::defaultValue(mergeKey) == false &&
+                !recording.mergeConsecutiveText() &&
+                !applicationStorage.configuration().setValue(mergeKey, QStringLiteral("true")),
+            "merging text must be an opt-in boolean preference");
     const QStringList keyboardKeys{QStringLiteral("screen_recording/record_number_keys"),
                                    QStringLiteral("screen_recording/record_letters_and_symbols"),
                                    QStringLiteral("screen_recording/record_control_keys"),
@@ -70,7 +75,8 @@ int main(int argc, char** argv) {
     }
     require(recording.setRecordNumberKeys(false) && recording.setRecordLettersAndSymbols(false) &&
                 recording.setRecordControlKeys(false) &&
-                recording.setPreserveKeyboardShortcuts(false),
+                recording.setPreserveKeyboardShortcuts(false) &&
+                recording.setMergeConsecutiveText(true),
             "keyboard category preferences must persist");
     require(!recording.webcamEnabled() && recording.webcamSize() == 150 &&
                 recording.webcamFrameRate() == 30 &&
@@ -175,6 +181,7 @@ int main(int argc, char** argv) {
         require(!reloaded.value(keyboardKey).toBool(),
                 "unchecked keyboard options must survive configuration reload");
     }
+    require(reloaded.value(mergeKey).toBool(), "merging text must survive configuration reload");
     require(reloaded.value(autoHideKey).toBool(),
             "recording toolbar auto-hide must survive configuration reload");
     require(!reloaded.value(promptsKey).toBool(),
@@ -191,8 +198,9 @@ int main(int argc, char** argv) {
                 backend.switchValue(deleteBinding) && backend.switchValue(autoHideBinding),
             "Action Toolbar reset must preserve the Interaction preference");
     require(recording.recordNumberKeys() && recording.recordLettersAndSymbols() &&
-                recording.recordControlKeys() && recording.preserveKeyboardShortcuts(),
-            "Action Toolbar reset must restore all keyboard options to checked");
+                recording.recordControlKeys() && recording.preserveKeyboardShortcuts() &&
+                !recording.mergeConsecutiveText(),
+            "Action Toolbar reset restores the keyboard filters and disables text merging");
     require(recording.followMouse() && recording.followMouseSmoothMovement() &&
                 recording.followMouseReduceJitter() && recording.followMouseOptimizeFullScreen(),
             "Action Toolbar reset checks all follow options and preserves Follow mouse");
@@ -220,11 +228,13 @@ int main(int argc, char** argv) {
             "external toolbar auto-hide writes must be reflected by the settings backend");
     require(recording.setRecordNumberKeys(false) && recording.setRecordLettersAndSymbols(false) &&
                 recording.setRecordControlKeys(false) &&
-                recording.setPreserveKeyboardShortcuts(false),
+                recording.setPreserveKeyboardShortcuts(false) &&
+                recording.setMergeConsecutiveText(true),
             "prepare unchecked filters before resetting recording settings");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenRecording) &&
                 recording.recordNumberKeys() && recording.recordLettersAndSymbols() &&
                 recording.recordControlKeys() && recording.preserveKeyboardShortcuts() &&
+                !recording.mergeConsecutiveText() &&
                 storage::RecordingSettings().mouseHighlightRadius() == 41,
             "recording settings reset must restore the original highlight radius");
     require(!recording.followMouse(), "recording reset restores follow mouse to disabled");
