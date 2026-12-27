@@ -12,6 +12,7 @@
 #include "snow_shot/presentation/shortcutdisplaytext.h"
 
 #include "snow_shot/app/editionfeatures.h"
+#include "snow_shot/platform/windowcaptureexclusion.h"
 
 #include "screenshottoolbarperfinstrumentation.h"
 #include "../recording/screenrecordingperfinstrumentation.h"
@@ -5002,7 +5003,7 @@ void ScreenshotToolPalette::retranslateUi() {
         m_scrollingAutoScrollIntervalEditor->setValueSuffix(tr("ms", "Auto-scroll interval unit"));
         updateScrollingAutoScrollDirection();
     }
-    if (m_scrollingCaptureInterfaceCheckbox || m_copyAfterRecognitionCheckbox) {
+    if (m_scrollingRecognitionControls || m_copyAfterRecognitionCheckbox) {
         updateActionCheckboxMetrics();
         applyCumulativeStyleLayoutMetrics(m_selectActionPanel);
         updateToolbarGeometry();
@@ -10192,20 +10193,20 @@ void ScreenshotToolPalette::createScrollingRecognitionActionFamily() {
             emit scrollingAutoScrollIntervalMsChanged(m_scrollingAutoScrollIntervalMs);
         }
     });
-    addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING);
-    m_scrollingCaptureInterfaceCheckbox =
-        new adqt::widgets::AdCheckbox(m_scrollingRecognitionControls);
-    m_scrollingCaptureInterfaceCheckbox->setObjectName(
-        QStringLiteral("screenshotScrollingCaptureInterface"));
-    m_scrollingCaptureInterfaceCheckbox->setFocusPolicy(Qt::NoFocus);
-    m_scrollingCaptureInterfaceCheckbox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    m_scrollingCaptureInterfaceCheckbox->setChecked(m_scrollingCaptureInterface);
-    layout->addWidget(m_scrollingCaptureInterfaceCheckbox);
-    connect(m_scrollingCaptureInterfaceCheckbox, &adqt::widgets::AdCheckbox::clicked, this,
-            [this](bool checked) {
-                m_scrollingCaptureInterface = checked;
-                emit scrollingCaptureInterfaceChanged(checked);
-            });
+    if (snow_shot::platform::supportsWindowCaptureExclusion()) {
+        addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING);
+        auto* checkbox = new adqt::widgets::AdCheckbox(m_scrollingRecognitionControls);
+        m_scrollingCaptureInterfaceCheckbox = checkbox;
+        checkbox->setObjectName(QStringLiteral("screenshotScrollingCaptureInterface"));
+        checkbox->setFocusPolicy(Qt::NoFocus);
+        checkbox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        checkbox->setChecked(m_scrollingCaptureInterface);
+        layout->addWidget(checkbox);
+        connect(checkbox, &adqt::widgets::AdCheckbox::clicked, this, [this](bool checked) {
+            m_scrollingCaptureInterface = checked;
+            emit scrollingCaptureInterfaceChanged(checked);
+        });
+    }
     addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING * 2);
     auto* separator = createStyleToolbarSeparator(m_scrollingRecognitionControls);
     separator->setObjectName(QStringLiteral("screenshotScrollingAutoScrollSeparator"));
@@ -10308,15 +10309,16 @@ void ScreenshotToolPalette::updateActionCheckboxMetrics() {
         updateCheckbox(checkbox, tr("Copy immediately after recognition"));
         updateWidth(checkbox, checkbox->sizeHint().width());
     }
-    auto* checkbox = m_scrollingCaptureInterfaceCheckbox;
-    if (!checkbox)
+    if (!m_scrollingRecognitionControls)
         return;
-    updateCheckbox(checkbox, tr("Capture interface"));
-    const QString description =
-        tr("When enabled, scrolling screenshots may include the screenshot toolbar and the "
-           "scrolling screenshot thumbnail preview");
-    checkbox->setToolTip(description);
-    checkbox->setAccessibleDescription(description);
+    if (auto* checkbox = m_scrollingCaptureInterfaceCheckbox) {
+        updateCheckbox(checkbox, tr("Capture interface"));
+        const QString description =
+            tr("When enabled, scrolling screenshots may include the screenshot toolbar and the "
+               "scrolling screenshot thumbnail preview");
+        checkbox->setToolTip(description);
+        checkbox->setAccessibleDescription(description);
+    }
 
     // Measure the row after its fixed controls and gaps have scaled. The expanding
     // checkbox takes up rounding slack without moving pixels between separators.

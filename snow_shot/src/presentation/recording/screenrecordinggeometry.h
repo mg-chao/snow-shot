@@ -4,6 +4,7 @@
 #include <QRect>
 #include <QMargins>
 #include <QRectF>
+#include <QRegion>
 #include <QSize>
 #include <QString>
 
@@ -35,6 +36,9 @@ struct ScreenRecordingAreaBorderGeometry {
     QRectF bottom;
     QRectF left;
     QRectF right;
+
+    // Exact raster coverage of the pixel-aligned strips, excluding the padding.
+    [[nodiscard]] QRegion physicalRegion(qreal scale) const;
 };
 
 // Geometry uses physical desktop pixels on Windows and desktop points on macOS.

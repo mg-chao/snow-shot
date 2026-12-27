@@ -10,9 +10,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/settingsadapters.h"
-#ifdef Q_OS_WIN
-#include "../../platform/windows/captureexclusioncomposition.h"
-#endif
+#include "snow_shot/platform/windowcaptureexclusion.h"
 
 #include <QJsonValue>
 #include <QPointer>
@@ -76,9 +74,7 @@ ScreenshotToolbarWindow::ScreenshotToolbarWindow(ScreenshotToolbarCommandSink& c
                                                  QWidget* parent)
     : ScreenshotFloatingToolPaletteWindow(screenshotToolbarOptions(), parent),
       m_commands(commands) {
-#ifdef Q_OS_WIN
-    snow_shot::platform::windows::detail::enableCaptureExclusionCompositionFallback(this);
-#endif
+    snow_shot::platform::prepareWindowForCaptureExclusion(this);
     setToolbarSize(snow_shot::storage::ScreenshotUiSettings().toolbarSize());
     const snow_shot::storage::ScreenshotToolbarSettings toolbarSettings;
     setToolbarLayout(

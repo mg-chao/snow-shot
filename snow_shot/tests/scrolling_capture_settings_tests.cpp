@@ -1,6 +1,7 @@
 #include "imagesplit_smart_reference.h"
 #include "presentation/capture/screenshotscrollingpipeline.h"
 #include "snow_shot/platform/screenshotnative.h"
+#include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/presentation/screenshotdisplaysession.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotoverlaycoordinator.h"
@@ -315,6 +316,7 @@ QImage scrollingTexture(const QSize& size) {
 }
 
 void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool autoScroll) {
+    const bool supportsExclusion = snow_shot::platform::supportsWindowCaptureExclusion();
     using namespace snow_shot::storage;
     const snow_shot::storage::ScreenshotSettings settings;
     require(settings.setCaptureUiInScrollingScreenshot(false), "seed excluded capture UI");
@@ -377,10 +379,20 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
     coordinator.showToolbar();
     auto* checkbox = toolbar->palette()->findChild<adqt::widgets::AdCheckbox*>(
         QStringLiteral("screenshotScrollingCaptureInterface"));
-    require(checkbox && !checkbox->isChecked(),
-            "the checkbox must load the persisted exclusion setting");
     QCoreApplication::processEvents();
     until([] { return liveSources == 1; });
+    if (!supportsExclusion) {
+        capture.refreshToolbarExclusion();
+        require(!checkbox && requests.size() == 1 && requests.back().excludedIds.isEmpty() &&
+                    excludedWindows.isEmpty() && !settings.captureUiInScrollingScreenshot(),
+                "unsupported systems omit the checkbox and ignore the saved exclusion request");
+        capture.stop(false);
+        until([] { return liveSources == 0; });
+        require(failureKind == FailureKind::None, "unsupported exclusion is not a capture failure");
+        return;
+    }
+    require(checkbox && !checkbox->isChecked(),
+            "the checkbox must load the persisted exclusion setting");
     require(requests.size() == 1 && !requests.back().excludedIds.isEmpty(),
             "initial capture must exclude the interface");
     const auto initialIds = requests.back().excludedIds;
@@ -639,6 +651,7 @@ ScrollingSourceFactory nativeScrollingSource(QRect selection, bool,
 
 namespace snow_shot::platform {
 bool snowTestSetWindowExcludedFromCapture(QWidget* window, bool excluded) {
+    require(supportsWindowCaptureExclusion(), "unsupported capture must skip all native calls");
     if (!excluded) {
         const std::lock_guard lock(exclusionMutex);
         require(

@@ -358,6 +358,10 @@ Keep this folder to recover the recording</translation>
             <translation>The recording could not be finalized. Recoverable media was saved to %1.</translation>
         </message>
         <message>
+            <source>The recording may include on-screen controls</source>
+            <translation>The recording may include on-screen controls</translation>
+        </message>
+        <message>
             <source>The recording operation failed</source>
             <translation>The recording operation failed</translation>
         </message>
@@ -368,10 +372,6 @@ Keep this folder to recover the recording</translation>
         <message>
             <source>Unable to create the recording directory</source>
             <translation>Unable to create the recording directory</translation>
-        </message>
-        <message>
-            <source>Unable to exclude toolbar controls from recording</source>
-            <translation>Unable to exclude toolbar controls from recording</translation>
         </message>
         <message>
             <source>Unknown recording error</source>

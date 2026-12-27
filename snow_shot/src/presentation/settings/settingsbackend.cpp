@@ -2810,8 +2810,8 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         return resetConfiguration.setValues(values, storage::ConfigurationWriteOrigin::Reset);
     };
     const auto resetKeys = [&resetConfiguration,
-                            &resetValues](std::initializer_list<const char*> keys) {
-        QMap<QString, QJsonValue> values;
+                            &resetValues](std::initializer_list<const char*> keys,
+                                          QMap<QString, QJsonValue> values = {}) {
         for (const char* name : keys) {
             const auto key = QString::fromLatin1(name);
             if (storage::ConfigurationSchema::contains(key))
@@ -3340,15 +3340,6 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/mouse_effects_frame_rate"))},
         });
-    case SettingsSectionReset::ScreenRecordingCapture:
-        return resetValues({
-            {QStringLiteral("screen_recording/api_mode"),
-             storage::ConfigurationSchema::defaultValue(
-                 QStringLiteral("screen_recording/api_mode"))},
-            {QStringLiteral("screen_recording/capture_toolbar_in_recording"),
-             storage::ConfigurationSchema::defaultValue(
-                 QStringLiteral("screen_recording/capture_toolbar_in_recording"))},
-        });
     case SettingsSectionReset::SilentExecution:
     case SettingsSectionReset::GlobalShortcuts:
         return resetAvailableConfigurationValues(sectionDefaults(reset));
@@ -3394,23 +3385,14 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
              {}});
         return resetResult;
     }
+    // Capture API choices have a schema-level reset even on macOS, which omits
+    // the selectors. Only reset UI inclusion preferences exposed by this device.
+    case SettingsSectionReset::ScreenRecordingCapture:
+        return resetKeys({"screen_recording/api_mode"}, sectionDefaults(reset));
     case SettingsSectionReset::ScreenshotCapture:
-        return resetValues({
-            {QStringLiteral("screenshot/api_mode"),
-             storage::ConfigurationSchema::defaultValue(QStringLiteral("screenshot/api_mode"))},
-            {QStringLiteral("screenshot/window_element_api"),
-             storage::ConfigurationSchema::defaultValue(
-                 QStringLiteral("screenshot/window_element_api"))},
-            {QStringLiteral("screenshot/restore_original_screen_colors"),
-             storage::ConfigurationSchema::defaultValue(
-                 QStringLiteral("screenshot/restore_original_screen_colors"))},
-            {QStringLiteral("screenshot/capture_cursor"),
-             storage::ConfigurationSchema::defaultValue(
-                 QStringLiteral("screenshot/capture_cursor"))},
-            {QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot"),
-             storage::ConfigurationSchema::defaultValue(
-                 QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot"))},
-        });
+        return resetKeys({"screenshot/api_mode", "screenshot/window_element_api",
+                          "screenshot/restore_original_screen_colors"},
+                         sectionDefaults(SettingsSectionReset::ScreenshotCaptureBehavior));
     case SettingsSectionReset::Network:
         return resetValues({
             {QStringLiteral("network/proxy"),

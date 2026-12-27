@@ -13170,9 +13170,39 @@ if(SNOW_SHOT_BUILD_TESTS)
     set_tests_properties(snow-shot-selection-render-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "unit")
 endif()
 
-add_library(snow_shot_window_presentation STATIC src/platform/windowpresentation.cpp)
+add_library(snow_shot_window_presentation STATIC
+    src/platform/windowpresentation.cpp
+    src/platform/windowcaptureexclusionsupport.cpp)
 target_include_directories(snow_shot_window_presentation PUBLIC include)
 target_link_libraries(snow_shot_window_presentation PUBLIC Qt6::Widgets)
+if(SNOW_SHOT_BUILD_TESTS)
+    target_compile_definitions(snow_shot_window_presentation PRIVATE SNOW_SHOT_TEST_HOOKS=1)
+    # Exercise each immutable platform profile in its own process, including the
+    # settings singleton and all widgets created before the first capture.
+    function(snow_shot_test_without_exclusion name)
+        snow_shot_offscreen_qpa_environment(_offscreen)
+        add_test(NAME snow-shot-unsupported-${name}-tests COMMAND ${ARGN})
+        set_tests_properties(snow-shot-unsupported-${name}-tests PROPERTIES
+            LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 60
+            ENVIRONMENT "${_offscreen};SNOW_SHOT_TEST_WINDOW_EXCLUSION=0"
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    endfunction()
+    snow_shot_test_without_exclusion(capture-settings
+        snow-shot-screen-recording-controller-tests --settings-dialog-only)
+    snow_shot_test_without_exclusion(capture-api-catalog
+        snow-shot-settings-catalog-tests --capture-api-only)
+    snow_shot_test_without_exclusion(capture-reset snow-shot-window-element-api-tests)
+    snow_shot_test_without_exclusion(scrolling-capture-settings
+        snow-shot-scrolling-capture-settings-tests)
+    snow_shot_test_without_exclusion(scrolling-interface snow_shot --scrolling-interface-tests)
+    snow_shot_test_without_exclusion(scrolling-toolbar
+        snow-shot-screenshot-tool-palette-tests --scrolling-only)
+    set_property(TEST snow-shot-settings-catalog-tests snow-shot-capture-api-catalog-tests
+        snow-shot-window-element-api-tests
+        snow-shot-recording-settings-dialog-tests snow-shot-scrolling-capture-settings-tests
+        snow-shot-scrolling-interface-tests snow-shot-scrolling-toolbar-tests
+        APPEND PROPERTY ENVIRONMENT "SNOW_SHOT_TEST_WINDOW_EXCLUSION=1")
+endif()
 snow_shot_link_macos_window_platform(snow_shot_window_presentation)
 if(WIN32)
     target_link_libraries(snow_shot_window_presentation PRIVATE user32)
@@ -13180,6 +13210,18 @@ endif()
 snow_shot_register_source_capability(window_presentation
     FULL_TARGET snow_shot_window_presentation MINI_TARGET snow_shot_window_presentation)
 snow_shot_source_requires(window_presentation SOURCES
+    src/platform/windows/windowchrome.cpp
+    src/presentation/capture/screenshotscrollingthumbnailwidget.cpp
+    src/presentation/recording/screenrecordingareawindow.cpp
+    src/presentation/recording/screenrecordingtoolbarwindow.cpp
+    src/presentation/toolbar/screenshottoolbarwindow.cpp
+    tests/window_capture_exclusion_tests.cpp
+    tests/capture_composition_tests.cpp
+    src/presentation/capture/screenshotscrollingcapturecontroller.cpp
+    src/presentation/recording/screenrecordingcontroller.cpp
+    src/presentation/services/screenshotcontroller.cpp
+    src/presentation/settings/settingscatalog.cpp
+    src/presentation/tools/screenshottoolpalette.cpp
     src/presentation/overlay/screenshotoverlaywindow.cpp
     src/presentation/tools/screenshotfloatingtoolpalettewindow.cpp
     src/presentation/ocr/screenshotoriginalimagepreviewwindow.cpp
@@ -13188,6 +13230,7 @@ snow_shot_source_requires(window_presentation SOURCES
 if(WIN32)
     add_library(snow_shot_capture_exclusion_composition STATIC
         src/platform/windows/captureexclusioncomposition.cpp)
+    target_include_directories(snow_shot_capture_exclusion_composition PRIVATE include)
     target_link_libraries(snow_shot_capture_exclusion_composition
         PUBLIC Qt6::Widgets PRIVATE Qt6::GuiPrivate user32 gdi32)
 
@@ -13196,6 +13239,7 @@ if(WIN32)
         MINI_TARGET snow_shot_capture_exclusion_composition)
     snow_shot_source_requires(capture_exclusion_composition SOURCES
         src/platform/windows/windowchrome.cpp
+        tests/screen_recording_follow_performance_benchmark.cpp
         tests/window_capture_exclusion_tests.cpp)
 endif()
 

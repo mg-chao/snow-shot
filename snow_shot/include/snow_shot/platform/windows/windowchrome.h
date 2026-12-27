@@ -13,7 +13,6 @@ class QObject;
 namespace snow_shot::platform::windows {
 void setupDwmShadow(QWidget* window);
 void bringWindowToForeground(QWidget* window);
-[[nodiscard]] bool supportsWindowCaptureExclusion();
 [[nodiscard]] bool setWindowExcludedFromCapture(QWidget* window, bool excluded);
 // Requires an existing layered HWND. Returns the previous state, or nullopt on failure.
 [[nodiscard]] std::optional<bool> setWindowInputTransparent(QWidget* window, bool transparent);
