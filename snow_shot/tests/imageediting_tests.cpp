@@ -4,6 +4,8 @@
 #include "screenshot_clipboard_test_output.h"
 #include "physical_key_test_support.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
+#include "snow_shot/presentation/components/icons/iconrenderutils.h"
+#include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/presentation/imageeditingwindow.h"
 #include "snow_shot/presentation/imageeditingcanvas.h"
@@ -19,8 +21,10 @@
 #include <QByteArrayView>
 #include <QFontDatabase>
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/imageeditingsettings.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationstore.h"
+#include "snow_shot/presentation/styles/themecolorscheme.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include <QClipboard>
 #include <QMimeData>
@@ -48,12 +52,15 @@
 #include <qpa/qplatformscreen.h>
 #include <qpa/qwindowsysteminterface.h>
 #include <QWindow>
+#include <QAbstractButton>
 #include <QLabel>
 #include <QPainter>
 #include "widgets/button.h"
 #include "widgets/divider.h"
 #include <QLayout>
 #include "widgets/color_picker.h"
+#include "widgets/select.h"
+#include "widgets/slider.h"
 #include "icon_renderer.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
@@ -1372,6 +1379,13 @@ void verifyCropToolHighlight(snow_shot::presentation::ImageEditingWindow& window
     require(window.canvas()->mode() == ImageEditingCanvas::Mode::Draw, "drawing exits crop mode");
     requireHighlight(nullptr);
     rows->click();
+    require(
+        window.palette()->activateToolShortcut(ScreenshotToolPalette::Tool::Shape) &&
+            window.palette()->activeTool() == ScreenshotToolPalette::Tool::Shape &&
+            window.palette()->styleToolbarVisible() &&
+            !window.palette()->findChild<QWidget*>(QStringLiteral("imageEditingCropStyleControls")),
+        "resuming the same drawing tool replaces the crop row");
+    rows->click();
     window.palette()->moveRequested();
     require(window.canvas()->mode() == ImageEditingCanvas::Mode::Pan, "pan exits crop mode");
     requireHighlight(nullptr);
@@ -1472,6 +1486,20 @@ void verifyEditingToolbar(snow_shot::presentation::ImageEditingWindow& window) {
         }
     };
     requireAnchored();
+    for (const auto& name :
+         {QStringLiteral("imageEditingCropRows"), QStringLiteral("imageEditingCropColumns")}) {
+        auto* crop = window.palette()->mainPanel()->findChild<adqt::widgets::AdButton*>(name);
+        require(crop, "the crop action is available at this scale");
+        crop->click();
+        QApplication::processEvents();
+        require(window.palette()->styleToolbarVisible(),
+                "the crop settings row opens at this scale");
+        requireAnchored();
+        crop->click();
+        QApplication::processEvents();
+        require(!window.palette()->styleToolbarVisible(), "Pan hides the crop settings");
+        requireAnchored();
+    }
     for (const bool resize : {false, true}) {
         window.palette()->setActiveTool(Tool::Shape);
         QApplication::processEvents();
@@ -2069,6 +2097,194 @@ void runImageEditingDocumentTests();
 void runImageEditingTranslationTests();
 void runImageEditingBranchTests();
 namespace {
+void verifyCropSizeKeyboardFocus(snow_shot::presentation::ImageEditingCanvas* canvas,
+                                 adqt::widgets::AdSlider* size) {
+    canvas->window()->activateWindow();
+    canvas->setFocus();
+    QApplication::processEvents();
+    auto* toolbar = size->window()->windowHandle();
+    require(canvas->hasFocus() && toolbar &&
+                toolbar->flags().testFlag(Qt::WindowDoesNotAcceptFocus),
+            "the floating toolbar initially leaves keyboard focus on the canvas");
+    const auto sliderCenter = size->rect().center();
+    mouse(size, QEvent::MouseButtonPress, sliderCenter, Qt::LeftButton, Qt::LeftButton);
+    mouse(size, QEvent::MouseButtonRelease, sliderCenter, Qt::LeftButton, Qt::NoButton);
+    QApplication::processEvents();
+    require(QApplication::focusWidget() == size && QApplication::focusWindow() == toolbar &&
+                !toolbar->flags().testFlag(Qt::WindowDoesNotAcceptFocus),
+            "clicking the crop size slider gives it keyboard focus after release");
+    const int clickedSize = canvas->cropEffect().size;
+    for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+        QKeyEvent increase(type, Qt::Key_Right, Qt::NoModifier);
+        QApplication::sendEvent(QApplication::focusWindow(), &increase);
+    }
+    require(canvas->cropEffect().size == clickedSize + 1,
+            "arrow keys adjust the focused crop size by one pixel");
+    size->clearFocus();
+    awaitCondition(
+        [&] {
+            return canvas->hasFocus() && toolbar->flags().testFlag(Qt::WindowDoesNotAcceptFocus);
+        },
+        "leaving the slider restores canvas focus and the toolbar activation policy");
+}
+
+void verifyCropToolbarAndPreferences() {
+    using snow_shot::ImageCropEffect;
+    using namespace snow_shot::presentation;
+    using namespace adqt::widgets;
+    using Style = ImageCropEffect::Style;
+    auto& settings = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const auto key = QStringLiteral("image_editing/crop_effect");
+    const auto saved = settings.value(key);
+    const auto restore = qScopeGuard([&] { settings.setValue(key, saved); });
+    require(
+        settings.setValue(key, QJsonObject{{QStringLiteral("style"), 95},
+                                           {QStringLiteral("size"), 101},
+                                           {QStringLiteral("gap_color"), QStringLiteral("???")}}),
+        "load invalid crop settings to verify defaults");
+    const auto activate = [](ImageEditingWindow& window, const QString& name) {
+        auto* item = window.palette()->mainPanel()->findChild<AdButton*>(name);
+        require(item, "the crop action is present");
+        item->click();
+        QApplication::processEvents();
+    };
+    ImageEditingWindow window;
+    auto original = source();
+    original.image = QImage(120, 80, QImage::Format_RGB32);
+    const QColor sampled(88, 137, 202);
+    original.image.fill(sampled);
+    original.canvasRect = QRectF(-20, 15, 60, 40);
+    window.present(original);
+    QApplication::processEvents();
+    activate(window, QStringLiteral("imageEditingCropRows"));
+    auto* palette = window.palette();
+    auto* row = palette->stylePanel();
+    require(row && palette->styleToolbarVisible() && !palette->activeTool(),
+            "crop owns the secondary row without activating a drawing tool");
+    auto* style = row->findChild<AdSelect*>(QStringLiteral("imageEditingCropStyle"));
+    auto* icon = row->findChild<QLabel*>(QStringLiteral("imageEditingCropSizeIcon"));
+    auto* size = row->findChild<AdSlider*>(QStringLiteral("imageEditingCropSizeSlider"));
+    auto* picker = row->findChild<AdColorPicker*>(QStringLiteral("imageEditingCropGapColorPicker"));
+    require(style && style->isVisible() && style->model()->rowCount() == 4 &&
+                style->currentValue().toInt() == 0 && icon && icon->isVisible() && size &&
+                size->minimum() == 3 && size->maximum() == 100 && size->value() == 10 && picker &&
+                picker->alphaChannelEnabled() && picker->value().solidColor.alpha() == 0 &&
+                window.canvas()->cropEffect() == ImageCropEffect{},
+            "crop defaults use the select, pixel slider, icon and transparent stroke picker");
+    const auto effectIcon = icons::renderTintedIconPixmap(
+        icons::custom::outlined::CropEffectSize(), icon->pixmap().deviceIndependentSize().toSize(),
+        icon->devicePixelRatioF(), styles::generateThemeColorScheme().map.colorText);
+    require(!effectIcon.isNull() && icon->pixmap().toImage() == effectIcon.toImage(),
+            "vertical crop shows the themed effect size icon");
+    require(style->currentText() == QStringLiteral("No effect") && style->toolTip().isEmpty() &&
+                style->lineEdit()->toolTip().isEmpty(),
+            "crop style displays No effect without a control or selection tooltip");
+    const auto sharedColor = settings.value(QStringLiteral("drawing/shared_tool_color"));
+    require(style->focusPolicy() == Qt::StrongFocus && size->focusPolicy() == Qt::StrongFocus,
+            "both crop controls participate in keyboard navigation");
+    verifyCropSizeKeyboardFocus(window.canvas(), size);
+    picker->setPopupVisible(true);
+    auto* sampler = qobject_cast<QAbstractButton*>(picker->previewContent());
+    require(sampler, "the gap color editor exposes the existing canvas eyedropper");
+    auto* clear =
+        sampler->window()->findChild<QAbstractButton*>(QStringLiteral("ad-color-picker-clear"));
+    require(clear && clear->isVisible(), "the gap color popup offers one-click transparency");
+    picker->setValue(AdColorValue::solid(Qt::red));
+    require(window.canvas()->cropEffect().gapColor == Qt::red, "the gap color starts opaque");
+    clear->click();
+    require(picker->value().isSolid() && picker->value().solidColor == Qt::transparent &&
+                window.canvas()->cropEffect().gapColor == Qt::transparent &&
+                settings.value(key).toObject().value(QStringLiteral("gap_color")).toString() ==
+                    QColor(Qt::transparent).name(QColor::HexArgb),
+            "clearing the gap color updates the picker, canvas and saved preference");
+    sampler->click();
+    const auto center = window.canvas()->canvasToViewTransform().map(original.canvasRect.center());
+    awaitCondition(
+        [&] {
+            mouse(window.canvas(), QEvent::MouseMove, center, Qt::NoButton, Qt::NoButton);
+            for (const auto* widget : QApplication::topLevelWidgets())
+                if (widget->isVisible() &&
+                    widget->objectName() == QStringLiteral("screenshotCanvasColorSamplerWindow"))
+                    return true;
+            return false;
+        },
+        "the gap eyedropper previews the canvas color");
+    mouse(window.canvas(), QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);
+    require(window.canvas()->cropEffect().gapColor == sampled,
+            "sampling changes the crop gap color");
+    const ImageCropEffect chosen{Style::TornPaper, 32, QColor(193, 50, 72, 123)};
+    style->setCurrentValue(static_cast<int>(chosen.style));
+    size->setValue(chosen.size);
+    picker->setValue(AdColorValue::solid(chosen.gapColor));
+    SnowCanvasStyleToolbarState unrelated;
+    unrelated.source = SnowCanvasStyleToolbarSource::Watermark;
+    palette->setStyleToolbarState(unrelated);
+    require(palette->styleToolbarVisible() && row->findChild<AdSelect*>() == style &&
+                !palette->activeTool(),
+            "a delayed canvas update cannot replace the crop row");
+    activate(window, QStringLiteral("imageEditingCropColumns"));
+    require(icon->pixmap().toImage() == effectIcon.toImage(),
+            "horizontal crop keeps the same effect size icon");
+    require(window.canvas()->cropEffect() == chosen && palette->styleToolbarVisible() &&
+                size->isVisible() && size->accessibleDescription() == QStringLiteral("32 px") &&
+                !window.document()->dirty() && !window.document()->runtime().canUndo() &&
+                settings.value(QStringLiteral("drawing/shared_tool_color")) == sharedColor,
+            "both axes share settings without affecting drawing colors or history");
+    for (const auto& locale :
+         {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"), QStringLiteral("ru")}) {
+        EditorCatalog catalog(locale);
+        QApplication::processEvents();
+        const auto& context = ScreenshotToolPalette::staticMetaObject;
+        require(style->accessibleName() == catalog.text("Crop style", context) &&
+                    style->toolTip().isEmpty() && style->lineEdit()->toolTip().isEmpty() &&
+                    size->accessibleName() == catalog.text("Effect size", context) &&
+                    style->model()->index(0, 0).data(AdSelect::DefaultLabelRole).toString() ==
+                        catalog.text("No effect", context) &&
+                    style->model()->index(2, 0).data(AdSelect::DefaultLabelRole).toString() ==
+                        catalog.text("Torn Paper", context) &&
+                    window.canvas()->cropEffect() == chosen,
+                "the visible crop toolbar retranslates while retaining its values");
+    }
+    activate(window, QStringLiteral("imageEditingExpandRows"));
+    require(!palette->styleToolbarVisible(), "expansion hides the crop toolbar");
+    activate(window, QStringLiteral("imageEditingCropRows"));
+    require(window.canvas()->cropEffect() == chosen && palette->styleToolbarVisible(),
+            "returning to crop restores the selected style");
+    ImageEditingWindow restored;
+    restored.present(original);
+    activate(restored, QStringLiteral("imageEditingCropColumns"));
+    require(restored.canvas()->cropEffect() == chosen &&
+                restored.palette()->stylePanel()->findChild<AdSelect*>()->currentValue().toInt() ==
+                    static_cast<int>(chosen.style),
+            "a new editor remembers the shared crop settings");
+    auto* canvas = restored.canvas();
+    auto* controls = restored.palette()->stylePanel();
+    auto* otherSize =
+        palette->stylePanel()->findChild<AdSlider*>(QStringLiteral("imageEditingCropSizeSlider"));
+    require(otherSize, "the first editor has a separate size control");
+    otherSize->setValue(19);
+    controls->findChild<AdSelect*>()->setCurrentValue(static_cast<int>(Style::Sawtooth));
+    require(snow_shot::storage::ImageEditingSettings{}.cropEffect() ==
+                    ImageCropEffect{Style::Sawtooth, 19, chosen.gapColor} &&
+                window.canvas()->cropEffect().style == chosen.style &&
+                restored.canvas()->cropEffect().size == chosen.size,
+            "concurrent editors merge only changed fields while retaining independent controls");
+    window.shutdown();
+    const auto view = canvas->canvasToViewTransform();
+    const auto from = view.map(original.canvasRect.center());
+    const auto pastLeft = view.map(original.canvasRect.topLeft() - QPointF(10, 0));
+    mouse(canvas, QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+    mouse(canvas, QEvent::MouseMove, pastLeft, Qt::NoButton, Qt::LeftButton);
+    mouse(canvas, QEvent::MouseButtonRelease, pastLeft, Qt::LeftButton, Qt::NoButton);
+    awaitCondition([&] { return restored.document()->image().size() == QSize(60, 80); },
+                   "a reverse crop extending past the boundary commits through the editor");
+    const auto& result = restored.document()->image();
+    require(result.pixelColor(0, 20).alpha() == chosen.gapColor.alpha() &&
+                result.pixelColor(59, 20) == sampled && restored.document()->runtime().canUndo(),
+            "the worker applies the selected translucent effect only to the retained cut edge");
+    restored.shutdown();
+}
+
 void verifyExpansionToolbarAndHistory() {
     using namespace snow_shot::presentation;
     ImageEditingWindow window;
@@ -2211,6 +2427,7 @@ void runImageEditingTests() {
     require(font >= 0, "editor fixtures load the bundled font");
     QApplication::setFont(QFont(QFontDatabase::applicationFontFamilies(font).first(), 12));
     if (QApplication::arguments().contains(QStringLiteral("--image-editing-strip-tools-only"))) {
+        verifyCropToolbarAndPreferences();
         verifyExpansionToolbarAndHistory();
         return;
     }

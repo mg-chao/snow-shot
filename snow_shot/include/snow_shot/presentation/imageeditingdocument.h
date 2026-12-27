@@ -3,7 +3,7 @@
 
 #include "snow_draw_qt/snow_canvas_runtime.h"
 #include "snow_shot/presentation/imageeditingerror.h"
-#include "snow_shot/presentation/imageeditingstrip.h"
+#include "snow_shot/presentation/imagecropedges.h"
 #include "snow_shot/presentation/screenshotrecognitionresults.h"
 #include "snow_shot/presentation/screenshotimagesource.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
@@ -89,7 +89,8 @@ class ImageEditingDocument final : public QObject {
         Reset
     };
     struct StripDelta {
-        ImageEditingStrip strip;
+        ImageStripPlan plan;
+        // For a styled cut this includes the two modified margins as well as the deletion.
         QImage removed;
         QByteArray sample;
     };
@@ -128,6 +129,7 @@ class ImageEditingDocument final : public QObject {
         QFuture<void> previousRelease;
         QImage sourceImage;
         QImage result;
+        ImageCropHistory cropHistory;
     };
     explicit ImageEditingDocument(QObject* parent = nullptr);
     bool load(const ImageEditingSource& source);
@@ -139,6 +141,7 @@ class ImageEditingDocument final : public QObject {
     }
     QRectF bounds() const;
     QRectF stripBounds(const ImageEditingStrip& strip) const;
+    ImageCropHistory cropHistory() const;
     QPointF imagePixelAt(QPointF canvasPoint) const;
     quint64 baseState() const {
         return m_runtime.hostHistoryState();
@@ -183,6 +186,7 @@ class ImageEditingDocument final : public QObject {
     struct ImageEntry {
         Raster raster;
         Delta delta = StripDelta{};
+        ImageCropHistory cropHistory;
     };
     Raster raster() const;
     Edit editRequest(Action action, Delta delta) const;

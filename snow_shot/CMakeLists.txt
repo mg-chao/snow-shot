@@ -776,6 +776,9 @@ set(SNOW_SHOT_STORAGE_SOURCES
     src/storage/preparedpngimage.cpp
     src/storage/mouseoperations.cpp
     src/storage/settingsadapters.cpp
+    include/snow_shot/imagecropeffect.h
+    include/snow_shot/storage/imageeditingsettings.h
+    src/storage/imageeditingsettings.cpp
     include/snow_shot/storage/radialmenusettings.h
     src/storage/radialmenusettings.cpp
     src/storage/storagedirectoryutils_p.h
@@ -2086,7 +2089,19 @@ else()
     endif()
 endif()
 
+set(SNOW_SHOT_PALETTE_EDITOR_SOURCES
+    src/presentation/tools/screenshottoolpalettestylecontrols.cpp
+    src/presentation/tools/screenshottoolpalettestylecomponents.cpp
+    src/presentation/tools/screenshottoolpalettestylemodel.cpp
+    src/presentation/tools/screenshottoolpalettestylepresets.cpp
+    src/presentation/tools/imagecropcontrols.h
+    src/presentation/tools/imagecropcontrols.cpp)
+
 set(SNOW_SHOT_IMAGE_EDITING_SOURCES
+    include/snow_shot/presentation/imagecropedges.h
+    src/presentation/imageediting/imagecropedges.cpp
+    include/snow_shot/presentation/imagecroppreview.h
+    src/presentation/imageediting/imagecroppreview.cpp
     include/snow_shot/presentation/imageeditingdocument.h
     include/snow_shot/presentation/imageeditingerror.h
     include/snow_shot/presentation/imageeditingcanvas.h
@@ -2287,10 +2302,7 @@ set(PROJECT_CXX_SOURCES
     src/presentation/tools/screenshottoolcommandworkflow.cpp
     src/presentation/tools/screenshottoolbarmainpanel.cpp
     src/presentation/tools/screenshottoolpalettebuttons.cpp
-    src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-    src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-    src/presentation/tools/screenshottoolpalettestylemodel.cpp
-    src/presentation/tools/screenshottoolpalettestylepresets.cpp
+    ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
     src/presentation/tools/screenshottoolpalette.cpp
     src/presentation/recording/recordingaudiogainpopover.cpp
     src/presentation/recording/recordingaudiogainpopover.h
@@ -5870,10 +5882,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/recording/recordingaudiogainpopover.h
         src/presentation/tools/screenshottoolpalettebuttons.cpp
         src/presentation/tools/screenshottoolpalettehost.cpp
-        src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-        src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-        src/presentation/tools/screenshottoolpalettestylemodel.cpp
-        src/presentation/tools/screenshottoolpalettestylepresets.cpp
+        ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
     )
     if(MSVC)
         set_property(SOURCE tests/screenshot_pinned_window_tests.cpp APPEND PROPERTY
@@ -7451,10 +7460,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/services/languagemanager.cpp
         src/presentation/tools/screenshottoolbarmainpanel.cpp
         src/presentation/tools/screenshottoolpalettebuttons.cpp
-        src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-        src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-        src/presentation/tools/screenshottoolpalettestylemodel.cpp
-        src/presentation/tools/screenshottoolpalettestylepresets.cpp
+        ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
         src/presentation/tools/screenshottoolpalette.cpp
         src/presentation/recording/recordingaudiogainpopover.cpp
         src/presentation/recording/recordingaudiogainpopover.h
@@ -7805,10 +7811,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/tools/screenshottoolbarmainpanel.cpp
         src/presentation/tools/screenshottoolpalettebuttons.cpp
         src/presentation/tools/screenshottoolpalettehost.cpp
-        src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-        src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-        src/presentation/tools/screenshottoolpalettestylemodel.cpp
-        src/presentation/tools/screenshottoolpalettestylepresets.cpp
+        ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
         src/presentation/tools/screenshottoolpalette.cpp
         src/presentation/recording/recordingaudiogainpopover.cpp
         src/presentation/recording/recordingaudiogainpopover.h
@@ -7888,10 +7891,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/tools/screenshottoolbarmainpanel.cpp
         src/presentation/tools/screenshottoolpalettebuttons.cpp
         src/presentation/tools/screenshottoolpalettehost.cpp
-        src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-        src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-        src/presentation/tools/screenshottoolpalettestylemodel.cpp
-        src/presentation/tools/screenshottoolpalettestylepresets.cpp
+        ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
         src/presentation/tools/screenshottoolpalette.cpp
         src/presentation/recording/recordingaudiogainpopover.cpp
         src/presentation/recording/recordingaudiogainpopover.h
@@ -8023,10 +8023,7 @@ if(SNOW_SHOT_BUILD_TESTS)
             src/presentation/tools/screenshottoolbarmainpanel.cpp
             src/presentation/tools/screenshottoolpalettebuttons.cpp
             src/presentation/tools/screenshottoolpalettehost.cpp
-            src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-            src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-            src/presentation/tools/screenshottoolpalettestylemodel.cpp
-            src/presentation/tools/screenshottoolpalettestylepresets.cpp
+            ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
             src/presentation/tools/screenshottoolpalette.cpp
             src/presentation/recording/recordingaudiogainpopover.cpp
             src/presentation/recording/recordingaudiogainpopover.h
@@ -8085,10 +8082,7 @@ if(SNOW_SHOT_BUILD_TESTS)
             src/presentation/tools/screenshottoolbarmainpanel.cpp
             src/presentation/tools/screenshottoolpalettebuttons.cpp
             src/presentation/tools/screenshottoolpalettehost.cpp
-            src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-            src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-            src/presentation/tools/screenshottoolpalettestylemodel.cpp
-            src/presentation/tools/screenshottoolpalettestylepresets.cpp
+            ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
             src/presentation/tools/screenshottoolpalette.cpp
             src/presentation/recording/recordingaudiogainpopover.cpp
             src/presentation/recording/recordingaudiogainpopover.h
@@ -8149,10 +8143,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/tools/screenshottoolbarmainpanel.cpp
         src/presentation/tools/screenshottoolpalettebuttons.cpp
         src/presentation/tools/screenshottoolpalettehost.cpp
-        src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-        src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-        src/presentation/tools/screenshottoolpalettestylemodel.cpp
-        src/presentation/tools/screenshottoolpalettestylepresets.cpp
+        ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
         src/presentation/tools/screenshottoolpalette.cpp
         src/presentation/recording/recordingaudiogainpopover.cpp
         src/presentation/recording/recordingaudiogainpopover.h
@@ -8255,10 +8246,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/tools/screenshottoolbarmainpanel.cpp
         src/presentation/tools/screenshottoolpalettebuttons.cpp
         src/presentation/tools/screenshottoolpalettehost.cpp
-        src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-        src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-        src/presentation/tools/screenshottoolpalettestylemodel.cpp
-        src/presentation/tools/screenshottoolpalettestylepresets.cpp
+        ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
         src/presentation/tools/screenshottoolpalette.cpp
         src/presentation/recording/recordingaudiogainpopover.cpp
         src/presentation/recording/recordingaudiogainpopover.h
@@ -9314,10 +9302,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/styles/themecolorscheme.cpp
         src/presentation/tools/screenshottoolbarmainpanel.cpp
         src/presentation/tools/screenshottoolpalettebuttons.cpp
-        src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-        src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-        src/presentation/tools/screenshottoolpalettestylemodel.cpp
-        src/presentation/tools/screenshottoolpalettestylepresets.cpp
+        ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
         src/presentation/tools/screenshottoolpalette.cpp
         src/presentation/recording/recordingaudiogainpopover.cpp
         src/presentation/recording/recordingaudiogainpopover.h
@@ -11324,10 +11309,7 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
         src/presentation/tools/screenshottoolbarmainpanel.cpp
         src/presentation/tools/screenshottoolpalettebuttons.cpp
         src/presentation/tools/screenshottoolpalettehost.cpp
-        src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-        src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-        src/presentation/tools/screenshottoolpalettestylemodel.cpp
-        src/presentation/tools/screenshottoolpalettestylepresets.cpp
+        ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
         src/presentation/tools/screenshottoolpalette.cpp
         src/presentation/recording/recordingaudiogainpopover.cpp
         src/presentation/recording/recordingaudiogainpopover.h
@@ -11563,10 +11545,7 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
         src/presentation/recording/recordingaudiogainpopover.h
         src/presentation/tools/screenshottoolpalettebuttons.cpp
         src/presentation/tools/screenshottoolpalettehost.cpp
-        src/presentation/tools/screenshottoolpalettestylecontrols.cpp
-        src/presentation/tools/screenshottoolpalettestylecomponents.cpp
-        src/presentation/tools/screenshottoolpalettestylemodel.cpp
-        src/presentation/tools/screenshottoolpalettestylepresets.cpp
+        ${SNOW_SHOT_PALETTE_EDITOR_SOURCES}
     )
     target_include_directories(snow-shot-file-pin-batch-performance-benchmark PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include"

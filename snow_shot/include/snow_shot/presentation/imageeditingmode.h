@@ -14,6 +14,10 @@ inline bool isStripMode(ImageEditingMode mode) {
     return mode != ImageEditingMode::Pan && mode != ImageEditingMode::Draw;
 }
 
+inline bool isCropMode(ImageEditingMode mode) {
+    return mode == ImageEditingMode::CropRows || mode == ImageEditingMode::CropColumns;
+}
+
 inline ImageStripAxis stripAxis(ImageEditingMode mode) {
     return mode == ImageEditingMode::CropRows || mode == ImageEditingMode::ExpandRows
                ? ImageStripAxis::Rows

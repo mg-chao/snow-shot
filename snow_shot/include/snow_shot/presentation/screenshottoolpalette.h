@@ -3,6 +3,7 @@
 
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
 #include "snow_shot/presentation/imageeditingmode.h"
+#include "snow_shot/imagecropeffect.h"
 #include "snow_shot/presentation/screenshotrecognitionmodel.h"
 #include "snow_shot/presentation/screenshotrecognitiontoolbarstate.h"
 #include "icon_core.h"
@@ -62,6 +63,7 @@ class AdSlider;
 } // namespace adqt::widgets
 
 namespace snow_shot::presentation {
+class ImageCropControls;
 class ScreenshotToolPaletteColorPresets;
 class ScreenshotToolPaletteColorEditor;
 } // namespace snow_shot::presentation
@@ -421,7 +423,8 @@ class ScreenshotToolPalette final : public QWidget,
     void clearActiveTool();
     [[nodiscard]] std::optional<Tool> activeTool() const;
     void setHistoryState(const SnowCanvasHistoryState& state);
-    void setImageEditingMode(snow_shot::presentation::ImageEditingMode mode);
+    void setImageEditingMode(snow_shot::presentation::ImageEditingMode mode,
+                             const snow_shot::ImageCropEffect& cropEffect);
     void setScrollingScreenshotMode(bool enabled);
     [[nodiscard]] bool scrollingScreenshotMode() const;
     void setImageAvailability(ScreenshotImageAvailability availability);
@@ -569,6 +572,7 @@ class ScreenshotToolPalette final : public QWidget,
     void redoRequested();
     void moveRequested();
     void imageEditingStripToolRequested(snow_shot::presentation::ImageEditingMode mode);
+    void imageCropEffectChanged(const snow_shot::ImageCropEffect& effect);
     void cursorVisibilityToggled(bool enabled);
     void recaptureRequested();
     void qrCodeVisibilityRequested(bool visible);
@@ -788,6 +792,7 @@ class ScreenshotToolPalette final : public QWidget,
     void createScrollingRecognitionActionFamily();
     void updateActionCheckboxMetrics();
     void createStyleFamily(Tool tool);
+    void showCropControls(const snow_shot::ImageCropEffect& effect);
     void registerStyleFamily(QWidget* controls, std::initializer_list<Tool> tools);
     void replayMaterializedState(Tool tool);
     void clearSecondaryResourceBindings();
@@ -1055,6 +1060,7 @@ class ScreenshotToolPalette final : public QWidget,
     QWidget* m_brushEraserStyleControlsWidget = nullptr;
     QWidget* m_watermarkStyleControlsWidget = nullptr;
     QWidget* m_activeStyleControlsWidget = nullptr;
+    snow_shot::presentation::ImageCropControls* m_cropControls = nullptr;
     std::optional<Tool> m_activeStyleTool;
     QVector<StyleEditorBinding> m_styleEditorBindings;
     QFrame* m_shapeStyleGroupSeparator = nullptr;

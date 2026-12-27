@@ -1634,14 +1634,6 @@ void clearScreenshotToolPaletteTooltipSources(QWidget* widget) {
     widget->setProperty(kAccessibleNameArgumentsProperty, {});
 }
 
-void setScreenshotToolPaletteTooltipSource(QWidget* widget, const char* source) {
-    if (source == nullptr || source[0] == '\0') {
-        return;
-    }
-    setTranslationSource(widget, kTooltipSourceProperty, kTooltipArgumentsProperty,
-                         ScreenshotToolPaletteTranslationText(source));
-}
-
 void setScreenshotToolPaletteAccessibleNameSource(QWidget* widget, const char* source) {
     if (source == nullptr || source[0] == '\0') {
         return;
@@ -1835,14 +1827,13 @@ createScreenshotToolPaletteSelectEditor(QWidget* parent,
 
     editor.baseWidth = config.baseWidth;
     editor.select = new adqt::widgets::AdSelect(parent);
+    editor.select->setSelectionTooltipEnabled(false);
     editor.select->setFocusPolicy(Qt::NoFocus);
     editor.select->setObjectName(config.objectName);
-    setScreenshotToolPaletteTooltipSource(editor.select, config.tooltip.toUtf8().constData());
     setScreenshotToolPaletteAccessibleNameSource(editor.select,
                                                  config.accessibleName.toUtf8().constData());
     setScreenshotToolPalettePlaceholderSource(editor.select,
                                               config.placeholder.toUtf8().constData());
-    editor.select->setToolTip(ScreenshotToolPaletteTranslationText(config.tooltip).translated());
     editor.select->setAccessibleName(
         ScreenshotToolPaletteTranslationText(config.accessibleName).translated());
     editor.select->setMode(adqt::widgets::AdSelect::Mode::Single);

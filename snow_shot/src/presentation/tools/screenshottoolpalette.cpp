@@ -19,6 +19,7 @@
 
 #include "snow_shot/presentation/screenshottoolbarmainpanel.h"
 #include "screenshottoolpalettebuttons.h"
+#include "imagecropcontrols.h"
 #include "screenshottoolpalettestylecomponents.h"
 #include "screenshottoolpalettestylecontrols.h"
 #include "screenshottoolpalettestylepresets.h"
@@ -1741,7 +1742,8 @@ void ScreenshotToolPalette::setStyleToolbarVisible(bool visible) {
     // style row, but they cannot make a style row appear for Select or another
     // tool whose secondary row has a different purpose.
     if (setSecondaryToolbarVisibility(m_actionToolbarTargetVisible,
-                                      visible && activeToolUsesStyleToolbar())) {
+                                      visible &&
+                                          (m_cropControls || activeToolUsesStyleToolbar()))) {
         updateToolbarGeometry();
         update();
         emit visibleContentChanged();
@@ -2017,6 +2019,8 @@ void ScreenshotToolPalette::refreshThemeDependentIcons() {
     updateFilterIntensityIcon(m_brushFilterEditor);
     updateFilterIntensityIcon(m_autoFilterEditor);
     m_styleControls->refreshThemeIcons(styleButtonMetrics(m_physicalScale));
+    if (m_cropControls)
+        m_cropControls->refreshThemeIcons(styleButtonMetrics(m_physicalScale));
 
     const auto scheme = snow_shot::presentation::styles::generateThemeColorScheme();
     if (m_copyButton != nullptr && !m_options.copyButtonWithNeutralIcon) {
@@ -4297,7 +4301,9 @@ void ScreenshotToolPalette::applyStyleMetricsForScope(QWidget* scope) {
 
     ScreenshotToolPaletteButtonMetrics metrics = styleButtonMetrics(m_physicalScale);
     metrics.scope = scope;
-    if (m_styleControls != nullptr) {
+    if (scope == m_cropControls) {
+        m_cropControls->refreshMetrics(metrics);
+    } else if (m_styleControls != nullptr) {
         m_styleControls->refreshToolbarMetrics(metrics);
     }
     for (adqt::widgets::AdRadioButtonGroup* group : m_highlightModeGroups) {
@@ -5024,6 +5030,8 @@ void ScreenshotToolPalette::retranslateUi() {
         m_styleControls->retranslateTextEmphasisUi();
         m_styleControls->retranslateMagnifierUi();
     }
+    if (m_cropControls)
+        m_cropControls->retranslateUi();
     if (m_mainPanel != nullptr) {
         retranslateScreenshotToolPalette(m_mainPanel);
     }
@@ -6658,7 +6666,41 @@ void ScreenshotToolPalette::setHistoryState(const SnowCanvasHistoryState& state)
     updateHistoryActionAvailability();
 }
 
-void ScreenshotToolPalette::setImageEditingMode(ImageEditingMode mode) {
+void ScreenshotToolPalette::showCropControls(const snow_shot::ImageCropEffect& effect) {
+    using snow_shot::presentation::ImageCropControls;
+    createSecondaryToolbarShell();
+    m_cropControls = new ImageCropControls(
+        m_rectangleStylePanel, effect, styleButtonMetrics(m_physicalScale),
+        [this](QBoxLayout* layout) { addStyleToolbarGroupSeparator(layout); });
+    connect(m_cropControls, &ImageCropControls::effectChanged, this,
+            &ScreenshotToolPalette::imageCropEffectChanged);
+    connect(m_cropControls, &ImageCropControls::canvasColorSamplingRequested, this,
+            &ScreenshotToolPalette::canvasColorSamplingRequested);
+    auto* layout = static_cast<QBoxLayout*>(m_cropControls->layout());
+    layout->setSpacing(scaledMetric(STYLE_ITEM_SPACING));
+    m_styleControlLayouts.push_back(layout);
+    m_activeStyleControlsWidget = m_cropControls;
+    // The row participates in the palette's normal scaling and eviction lifecycle.
+    // No canvas style or tool owns it.
+    registerStyleFamily(m_cropControls, {});
+    applyScaledToolbarMetrics();
+    m_cropControls->show();
+    applyActiveToolSecondaryToolbarVisibility();
+}
+
+void ScreenshotToolPalette::setImageEditingMode(ImageEditingMode mode,
+                                                const snow_shot::ImageCropEffect& cropEffect) {
+    const bool crop = isCropMode(mode);
+    bool rowChanged = false;
+    if (isStripMode(mode) && !(crop && m_cropControls)) {
+        rowChanged = clearActiveToolState();
+        if (crop && m_options.enableStyleToolbar && !m_releasingSecondaryResources) {
+            showCropControls(cropEffect);
+            rowChanged = true;
+        }
+    } else if (!crop && m_cropControls) {
+        rowChanged = clearActiveToolState();
+    }
     m_activeImageEditingStripId.clear();
     for (std::size_t i = 0; i < m_imageEditingStripButtons.size(); ++i) {
         if (auto* button = m_imageEditingStripButtons[i]) {
@@ -6673,6 +6715,11 @@ void ScreenshotToolPalette::setImageEditingMode(ImageEditingMode mode) {
     if (!m_activeImageEditingStripId.isEmpty())
         selectActionToolGroupEntry(m_activeImageEditingStripId);
     refreshActionToolGroups();
+    if (rowChanged) {
+        updateToolbarGeometry();
+        update();
+        emit visibleContentChanged();
+    }
 }
 
 void ScreenshotToolPalette::updateHistoryActionAvailability() {
@@ -8287,7 +8334,6 @@ void ScreenshotToolPalette::refreshRecordingExportSettingsText() {
                     recordingFormatLabel(chooseRecordingFormatAtExport)});
     m_recordOutputFormatSelect->setOptions(formats);
     m_recordOutputFormatSelect->setCurrentValue(m_recordingOutputFormat);
-    m_recordOutputFormatSelect->setToolTip(tr("Recording format"));
     m_recordOutputFormatSelect->setAccessibleName(tr("Recording format"));
 
     if (m_recordMouseTrailColorPicker != nullptr) {
@@ -8461,6 +8507,10 @@ void ScreenshotToolPalette::clearSecondaryResourceBindings() {
     m_filterEditor = {};
     m_brushFilterEditor = {};
     m_autoFilterEditor = {};
+    if (m_cropControls) {
+        m_cropControls->disconnect(this);
+        m_cropControls = nullptr;
+    }
     m_activeStyleControlsWidget = nullptr;
     m_activeStyleTool.reset();
     m_shapeStyleGroupSeparator = nullptr;
@@ -9064,7 +9114,6 @@ void ScreenshotToolPalette::createDrawTemplateSelect() {
     ScreenshotToolPaletteSelectEditorConfig config;
     config.objectName = QStringLiteral("screenshotDrawTemplateSelect");
     config.accessibleName = QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Annotation template");
-    config.tooltip = QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Annotation template");
     config.placeholder = QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Annotation template");
     config.baseWidth = TEXT_TRANSFORM_SELECT_WIDTH;
     config.compact = false;
@@ -9744,7 +9793,6 @@ void ScreenshotToolPalette::createRecognitionModelSelect() {
     modelConfig.objectName = QStringLiteral("screenshotRecognitionModelSelect");
     modelConfig.accessibleName =
         QString::fromUtf8(QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Recognition model"));
-    modelConfig.tooltip = modelConfig.accessibleName;
     modelConfig.placeholder = modelConfig.accessibleName;
     modelConfig.baseWidth = RECOGNITION_MODEL_SELECT_WIDTH;
     modelConfig.compact = false;
@@ -9894,7 +9942,7 @@ void ScreenshotToolPalette::refreshRecognitionModelSelect() {
     const QString label = selectedLabel.isEmpty() ? placeholder : selectedLabel;
     const QString description =
         state.error.isEmpty() ? label : QStringLiteral("%1\n%2").arg(label, state.error);
-    m_recognitionModelSelect->setToolTip(description);
+    m_recognitionModelSelect->setToolTip(state.error);
     m_recognitionModelSelect->setAccessibleDescription(description);
 }
 
@@ -11087,9 +11135,8 @@ bool ScreenshotToolPalette::applyActiveToolSecondaryToolbarVisibility() {
     if (m_recordTrimPanel || m_recordExportSettingsVisible) {
         return setSecondaryToolbarVisibility(false, false);
     }
-    if (!m_activeTool.has_value()) {
-        return setSecondaryToolbarVisibility(false, false);
-    }
+    if (!m_activeTool.has_value())
+        return setSecondaryToolbarVisibility(false, m_cropControls != nullptr);
     return setSecondaryToolbarVisibility(
         toolUsesActionToolbar(*m_activeTool, m_moveOptionsToolbarVisible),
         toolUsesStyleToolbar(*m_activeTool));

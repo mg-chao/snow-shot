@@ -61,6 +61,8 @@ class AdSelect final : public QWidget,
   Q_PROPERTY(Variant variant READ variant WRITE setVariant NOTIFY variantChanged)
   Q_PROPERTY(Status status READ status WRITE setStatus NOTIFY statusChanged)
   Q_PROPERTY(bool allowClear READ allowClear WRITE setAllowClear NOTIFY allowClearChanged)
+  Q_PROPERTY(bool selectionTooltipEnabled READ selectionTooltipEnabled WRITE
+                 setSelectionTooltipEnabled NOTIFY selectionTooltipEnabledChanged)
   Q_PROPERTY(bool loading READ loading WRITE setLoading NOTIFY loadingChanged)
   Q_PROPERTY(bool popupVisible READ popupVisible WRITE setPopupVisible NOTIFY popupVisibleChanged)
   Q_PROPERTY(
@@ -262,6 +264,9 @@ class AdSelect final : public QWidget,
   bool allowClear() const;
   void setAllowClear(bool value);
 
+  bool selectionTooltipEnabled() const;
+  void setSelectionTooltipEnabled(bool value);
+
   bool loading() const;
   void setLoading(bool value);
 
@@ -420,6 +425,7 @@ class AdSelect final : public QWidget,
   void variantChanged(Variant value);
   void statusChanged(Status value);
   void allowClearChanged(bool value);
+  void selectionTooltipEnabledChanged(bool value);
   void loadingChanged(bool value);
   // Emitted before opening transfers keyboard focus into the popup.
   void popupOpening();
@@ -575,6 +581,7 @@ class AdSelect final : public QWidget,
   Variant variant_ = Variant::Outlined;
   Status status_ = Status::None;
   bool allowClear_ = false;
+  bool selectionTooltipEnabled_ = true;
   bool loading_ = false;
   bool open_ = false;
   bool releasingPopup_ = false;

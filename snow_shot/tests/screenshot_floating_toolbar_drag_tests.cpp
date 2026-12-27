@@ -10,6 +10,7 @@
 #include "snow_shot/storage/settingsadapters.h"
 #include "widgets/button.h"
 #include "widgets/select.h"
+#include "widgets/slider.h"
 #include "widgets/input_number.h"
 #include "widgets/radio_button_group.h"
 #include "widgets/popover.h"
@@ -32,6 +33,7 @@
 #include <QPainter>
 #include <QLayout>
 #include <QLineEdit>
+#include <QListView>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QKeyEvent>
@@ -2702,6 +2704,44 @@ void floatingToolbarInputsAcquireKeyboardFocus() {
                 "editing, repeated clicks, focus loss and input removal must preserve the surface");
 #endif
     }
+
+    using snow_shot::presentation::ImageEditingMode;
+    palette->setImageEditingMode(ImageEditingMode::CropRows, {});
+    settleQueuedRefreshes();
+    auto* size =
+        palette->findChild<adqt::widgets::AdSlider*>(QStringLiteral("imageEditingCropSizeSlider"));
+    auto* style =
+        palette->findChild<adqt::widgets::AdSelect*>(QStringLiteral("imageEditingCropStyle"));
+    require(size && size->isVisible() && style && style->isVisible(),
+            "crop mode shows the inline slider and style selector");
+    size->setKeyboardEnabled(false);
+    click(size);
+    settleQueuedRefreshes();
+    require(!ScreenshotFloatingToolPaletteWindowTestAccess::keyboardFocusActive(window, nullptr),
+            "a mouse-only slider leaves the floating toolbar non-activating");
+    size->setKeyboardEnabled(true);
+    click(size);
+    settleQueuedRefreshes();
+    requireNativeFocus(size);
+    require(ScreenshotFloatingToolPaletteWindowTestAccess::keyboardFocusActive(window, size),
+            "a slider keeps keyboard focus after the mouse is released");
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(size, &leave);
+    click(style->lineEdit());
+    settleQueuedRefreshes();
+    require(style->popupVisible() && style->view() && style->view()->hasFocus(),
+            "leaving the slider for the style popup keeps keyboard focus on the list");
+    style->setPopupVisible(false);
+    settleQueuedRefreshes();
+    click(size);
+    settleQueuedRefreshes();
+    require(ScreenshotFloatingToolPaletteWindowTestAccess::keyboardFocusActive(window, size),
+            "the slider can resume keyboard editing after a popup closes");
+    palette->setImageEditingMode(ImageEditingMode::Pan, {});
+    settleQueuedRefreshes();
+    require(!ScreenshotFloatingToolPaletteWindowTestAccess::keyboardFocusActive(window, nullptr) &&
+                window.windowHandle()->flags().testFlag(Qt::WindowDoesNotAcceptFocus),
+            "retiring the crop row restores the non-activating toolbar");
     snow_shot::storage::ApplicationStorage::instance().shutdown();
 }
 
