@@ -280,8 +280,8 @@
             <translation>查看帳號權益</translation>
         </message>
         <message>
-            <source>View your balance in the Mini Program with the WeChat account used to pay.</source>
-            <translation>請使用付款時的微信帳號，在小程式中查看餘額。</translation>
+            <source>View your balance in the Mini Program with the WeChat account used to pay</source>
+            <translation>請使用付款時的微信帳號，在小程式中查看餘額</translation>
         </message>
         <message>
             <source>Waiting for payment</source>
@@ -1130,8 +1130,8 @@
             <translation>為「%1」設定滑鼠操作</translation>
         </message>
         <message>
-            <source>The mouse operation could not be saved.</source>
-            <translation>無法儲存滑鼠操作。</translation>
+            <source>The mouse operation could not be saved</source>
+            <translation>無法儲存滑鼠操作</translation>
         </message>
         <message>
             <source>The unmodified left single-click is reserved for selection</source>
@@ -2409,8 +2409,8 @@
             <translation>選擇網路請求連線代理的方式</translation>
         </message>
         <message>
-            <source>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes.</source>
-            <translation>選擇每個工具列首次顯示提示的等候時間。工具列隱藏前，後續提示都會立即顯示。</translation>
+            <source>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes</source>
+            <translation>選擇每個工具列首次顯示提示的等候時間。工具列隱藏前，後續提示都會立即顯示</translation>
         </message>
         <message>
             <source>Choose how the area behind recognized text is filled</source>
@@ -3165,8 +3165,8 @@
             <translation>在滑鼠指標處複製最近新增的區域</translation>
         </message>
         <message>
-            <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover.</source>
-            <translation>群組主按鈕會顯示目前工具的圖示和工具提示。群組內沒有選取的工具時，主按鈕會顯示彈出面板中的第一個項目。</translation>
+            <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover</source>
+            <translation>群組主按鈕會顯示目前工具的圖示和工具提示。群組內沒有選取的工具時，主按鈕會顯示彈出面板中的第一個項目</translation>
         </message>
         <message>
             <source>Edit images</source>
@@ -3633,8 +3633,8 @@
             <translation>匯入設定</translation>
         </message>
         <message>
-            <source>Include recognition results when exporting an image with the text recognition tool active.</source>
-            <translation>文字辨識工具啟用時，在匯出的影像中包含辨識結果。</translation>
+            <source>Include recognition results when exporting an image with the text recognition tool active</source>
+            <translation>文字辨識工具啟用時，在匯出的影像中包含辨識結果</translation>
         </message>
         <message>
             <source>Include saved annotation styles in the configuration archive</source>
@@ -5877,10 +5877,6 @@
             <translation>上傳至雲端（捲動截圖）</translation>
         </message>
         <message>
-            <source>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</source>
-            <translation>在可用時使用 GPU 加速。加速不可用時，辨識將使用 CPU</translation>
-        </message>
-        <message>
             <source>Use an HTTP proxy for HTTP and HTTPS requests, for example http://127.0.0.1:7890</source>
             <translation>使用 HTTP 代理處理 HTTP 和 HTTPS 請求，例如 http://127.0.0.1:7890</translation>
         </message>
@@ -5903,6 +5899,10 @@
         <message>
             <source>Use system proxy</source>
             <translation>使用系統代理</translation>
+        </message>
+        <message>
+            <source>Use the GPU for text recognition when available. If hardware acceleration causes a crash, Snow Shot will use the CPU until it restarts</source>
+            <translation>優先使用 GPU 辨識文字。若硬體加速導致辨識程序當機，重新啟動 Snow Shot 前將改用 CPU</translation>
         </message>
         <message>
             <source>Use the standard screenshot interface for these actions</source>

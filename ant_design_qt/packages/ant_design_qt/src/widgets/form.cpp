@@ -1561,7 +1561,7 @@ bool AdFormItem::validate() {
     if (message.isEmpty() && form_ && !form_->requiredMessageTemplate().isEmpty()) {
       message = formatRequiredMessage(form_->requiredMessageTemplate(), displayName);
     }
-    result.errors.append(message.isEmpty() ? tr("%1 is required.").arg(displayName) : message);
+    result.errors.append(message.isEmpty() ? tr("%1 is required").arg(displayName) : message);
   } else {
     if (validator_) {
       mergeValidationResult(result, validator_(currentValue, controlWidget_.data()));

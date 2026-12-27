@@ -1,4 +1,5 @@
 use std::io::{self, Read, Write};
+use std::sync::Mutex;
 
 pub const MAGIC: [u8; 4] = *b"SOCR";
 pub const VERSION: u16 = 8;
@@ -29,6 +30,7 @@ pub enum Kind {
     AccelerationReady = 20,
     GroupParagraphs = 21,
     ParagraphsComplete = 22,
+    ExecutionStarted = 23,
 }
 
 impl TryFrom<u16> for Kind {
@@ -57,6 +59,7 @@ impl TryFrom<u16> for Kind {
             20 => Ok(Self::AccelerationReady),
             21 => Ok(Self::GroupParagraphs),
             22 => Ok(Self::ParagraphsComplete),
+            23 => Ok(Self::ExecutionStarted),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "unknown OCR protocol message",
@@ -106,7 +109,30 @@ pub fn read_frame<R: Read>(reader: &mut R) -> io::Result<Frame> {
     })
 }
 
-pub fn write_frame<W: Write>(
+// The command and inference threads share stdout. Lock through the flush so even a
+// large completion cannot be interleaved with an execution notification.
+pub struct Replies<W>(Mutex<W>);
+
+impl<W: Write> Replies<W> {
+    pub fn new(writer: W) -> Self {
+        Self(Mutex::new(writer))
+    }
+
+    pub fn send(&self, kind: Kind, id: u64, payload: &[u8]) -> io::Result<()> {
+        let mut writer = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("OCR output poisoned"))?;
+        write_frame(&mut *writer, kind, id, payload)
+    }
+
+    pub fn execution_started(&self, command: Kind, id: u64, gpu: bool) -> io::Result<()> {
+        let [lo, hi] = (command as u16).to_le_bytes();
+        self.send(Kind::ExecutionStarted, id, &[lo, hi, u8::from(gpu)])
+    }
+}
+
+fn write_frame<W: Write>(
     writer: &mut W,
     kind: Kind,
     request_id: u64,
@@ -217,6 +243,28 @@ mod tests {
         assert_eq!(decoded.kind, Kind::Submit);
         assert_eq!(decoded.request_id, 42);
         assert_eq!(decoded.payload, b"payload");
+    }
+
+    #[test]
+    fn execution_notification_is_flushed_with_its_command_and_full_token() {
+        let replies = Replies::new(io::BufWriter::new(Vec::new()));
+        let id = u64::MAX - 1;
+        for (command, gpu) in [
+            (Kind::PrepareSession, true),
+            (Kind::Recognize, true),
+            (Kind::Recognize, false),
+            (Kind::GroupParagraphs, true),
+        ] {
+            replies.execution_started(command, id, gpu).unwrap();
+            let mut writer = replies.0.lock().unwrap();
+            let bytes = std::mem::take(writer.get_mut());
+            let mut stream = Cursor::new(&bytes);
+            let frame = read_frame(&mut stream).unwrap();
+            assert_eq!(frame.kind, Kind::ExecutionStarted);
+            assert_eq!(frame.request_id, id);
+            assert_eq!(frame.payload, [command as u8, 0, u8::from(gpu)]);
+            assert_eq!(stream.position() as usize, bytes.len());
+        }
     }
 
     #[test]

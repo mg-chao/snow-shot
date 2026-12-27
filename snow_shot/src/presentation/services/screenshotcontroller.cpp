@@ -1665,6 +1665,9 @@ bool ScreenshotController::Impl::ensureRecognitionFeature() {
         m_ownedOcrRecognition =
             std::make_unique<ScreenshotOcrRecognitionService>(ocrOptions, &owner);
         m_ocrRecognition = m_ownedOcrRecognition.get();
+        QObject::connect(m_ownedOcrRecognition.get(),
+                         &ScreenshotOcrRecognitionService::switchedToCpuAfterGpuCrash, &owner,
+                         &ScreenshotMessageService::showOcrGpuCrashWarning, Qt::QueuedConnection);
         if (applicationStorage.isInitialized())
             snow_shot::presentation::bindOcrProxyConfiguration(*m_ownedOcrRecognition,
                                                                applicationStorage.configuration());
@@ -3170,7 +3173,7 @@ void ScreenshotController::Impl::enableCopyAfterRecognitionFromToolbar() {
             "With this option enabled, starting text recognition in the screenshot window will "
             "immediately end the current screenshot session. Once recognition is complete, the "
             "recognized text will be copied to the clipboard. You can change this behavior later "
-            "under “Auto execute after text recognition” in the screenshot settings."));
+            "under “Auto execute after text recognition” in the screenshot settings"));
         modal->setRejectText(QCoreApplication::translate("ScreenshotController", "Cancel"));
         modal->setAcceptText(
             QCoreApplication::translate("ScreenshotController", "Copy and end screenshot"));
@@ -3620,7 +3623,7 @@ void ScreenshotController::Impl::showScrollingInterfacePrompt(
             "The current selection may capture the screenshot toolbar or the scrolling screenshot "
             "thumbnail preview. Exclude these elements from the scrolling screenshot? If you’re "
             "using Remote Desktop, excluding them may make them disappear from your view and "
-            "prevent you from using them."));
+            "prevent you from using them"));
         modal->setAcceptText(QCoreApplication::translate("ScreenshotController", "Hide interface"));
         modal->setRejectText(
             QCoreApplication::translate("ScreenshotController", "I’m using Remote Desktop"));

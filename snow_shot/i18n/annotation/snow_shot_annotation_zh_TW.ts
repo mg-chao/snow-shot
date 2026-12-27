@@ -135,8 +135,8 @@
             <translation>角度單位</translation>
         </message>
         <message>
-            <source>Animate the recording area as it follows the cursor.</source>
-            <translation>錄製區域跟隨滑鼠游標時平滑移動。</translation>
+            <source>Animate the recording area as it follows the cursor</source>
+            <translation>錄製區域跟隨滑鼠游標時平滑移動</translation>
         </message>
         <message>
             <source>Animated recording formats do not contain audio</source>
@@ -1459,8 +1459,8 @@
             <translation>起始箭頭 空心三角形</translation>
         </message>
         <message>
-            <source>Start moving the recording area when the cursor enters the outer twelfth of its width or height.</source>
-            <translation>滑鼠游標進入距邊緣十二分之一寬度或高度的範圍時，開始移動錄製區域。</translation>
+            <source>Start moving the recording area when the cursor enters the outer twelfth of its width or height</source>
+            <translation>滑鼠游標進入距邊緣十二分之一寬度或高度的範圍時，開始移動錄製區域</translation>
         </message>
         <message>
             <source>Start recording</source>
@@ -1739,8 +1739,8 @@
             <translation>啟用後，捲動截圖可能會擷取截圖工具列和捲動截圖的縮圖預覽</translation>
         </message>
         <message>
-            <source>When recording a full monitor, capture the entire monitor under the cursor.</source>
-            <translation>錄製整個顯示器時，擷取游標所在顯示器的完整畫面。</translation>
+            <source>When recording a full monitor, capture the entire monitor under the cursor</source>
+            <translation>錄製整個顯示器時，擷取游標所在顯示器的完整畫面</translation>
         </message>
         <message>
             <source>Yellow</source>

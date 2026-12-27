@@ -2807,9 +2807,9 @@ void m4aRecordingLifecycle() {
         return !automated.automationState().value(QStringLiteral("error")).toString().isEmpty();
     });
     const QString message = automated.automationState().value(QStringLiteral("error")).toString();
-    require(message.contains(QStringLiteral("System audio is unavailable.")) &&
-                message.contains(QStringLiteral("Microphone access was denied.")) &&
-                message.contains(QStringLiteral("Recorded audio was saved to partial.m4a.")),
+    require(message.contains(QStringLiteral("System audio is unavailable")) &&
+                message.contains(QStringLiteral("Microphone access was denied")) &&
+                message.endsWith(QStringLiteral("Recorded audio was saved to partial.m4a")),
             "audio failures identify each device and retain the saved recording path");
     audioInputError = false;
     failStartOperation = false;

@@ -782,8 +782,8 @@
             <translation>影像過大，無法辨識。請選擇較小的區域</translation>
         </message>
         <message>
-            <source>The image is too large. Select a smaller area.</source>
-            <translation>影像過大，請選擇較小的區域。</translation>
+            <source>The image is too large. Select a smaller area</source>
+            <translation>影像過大，請選擇較小的區域</translation>
         </message>
         <message>
             <source>The model response is too large</source>

@@ -44,7 +44,12 @@ pub struct Completion {
     pub cancelled: bool,
 }
 
-pub fn infer(job: Job, config: Config, acceleration: &acceleration::Acceleration) -> Completion {
+pub fn infer(
+    job: Job,
+    config: Config,
+    acceleration: &acceleration::Acceleration,
+    replies: &crate::protocol::Replies<impl io::Write>,
+) -> Completion {
     let result = (|| {
         if job.cancelled.load(Ordering::Acquire) {
             return Err("cancelled".to_owned());
@@ -64,6 +69,15 @@ pub fn infer(job: Job, config: Config, acceleration: &acceleration::Acceleration
             #[cfg(feature = "gpu")]
             gpu_options: Default::default(),
         };
+        if config.acceleration {
+            crate::worker::report_backend(
+                replies,
+                crate::protocol::Kind::GroupParagraphs,
+                job.id,
+                execution.target == ExecutionTarget::Gpu,
+            )
+            .map_err(|error| error.to_string())?;
+        }
         // No Auto target or CPU retry: a failed grouping leaves the original lines intact.
         let plan = ParagraphPlan::load_path(&config.model, execution).map_err(|e| e.to_string())?;
         let mut request = plan.request().map_err(|e| e.to_string())?;

@@ -226,18 +226,18 @@ QString captureError() {
         const auto append = [&details](uint32_t issue, const QString& source) {
             switch (issue) {
             case SNOW_RECORDING_AUDIO_INPUT_PERMISSION_DENIED:
-                details.append(QCoreApplication::translate("ScreenRecordingController",
-                                                           "%1 access was denied.")
-                                   .arg(source));
+                details.append(
+                    QCoreApplication::translate("ScreenRecordingController", "%1 access was denied")
+                        .arg(source));
                 break;
             case SNOW_RECORDING_AUDIO_INPUT_UNAVAILABLE:
                 details.append(
-                    QCoreApplication::translate("ScreenRecordingController", "%1 is unavailable.")
+                    QCoreApplication::translate("ScreenRecordingController", "%1 is unavailable")
                         .arg(source));
                 break;
             case SNOW_RECORDING_AUDIO_INPUT_TIMED_OUT:
                 details.append(QCoreApplication::translate("ScreenRecordingController",
-                                                           "%1 could not start in time.")
+                                                           "%1 could not start in time")
                                    .arg(source));
                 break;
             }
@@ -248,7 +248,7 @@ QString captureError() {
                QCoreApplication::translate("ScreenRecordingController", "Microphone"));
         if (audio.saved_file_utf8 && *audio.saved_file_utf8)
             details.append(QCoreApplication::translate("ScreenRecordingController",
-                                                       "Recorded audio was saved to %1.")
+                                                       "Recorded audio was saved to %1")
                                .arg(QString::fromUtf8(audio.saved_file_utf8)));
         if (!details.isEmpty())
             return details.join(u'\n');
@@ -259,7 +259,7 @@ QString captureError() {
         if (QFileInfo(path).isFile())
             return QCoreApplication::translate(
                        "ScreenRecordingController",
-                       "The recording could not be finalized. Recoverable media was saved to %1.")
+                       "The recording could not be finalized. Recoverable media was saved to %1")
                 .arg(path);
         return QCoreApplication::translate(
                    "ScreenRecordingController",
@@ -1561,7 +1561,7 @@ struct ScreenRecordingController::Impl {
         const auto sources = inputs();
         if (!sources.capturesScreen() && !sources.microphone && !sources.systemAudio) {
             showRecordingModal(
-                tr("Enable the microphone or system audio before starting an M4A recording."),
+                tr("Enable the microphone or system audio before starting an M4A recording"),
                 adqt::widgets::AdModal::Preset::Confirm);
             return StartResult::Unavailable;
         }

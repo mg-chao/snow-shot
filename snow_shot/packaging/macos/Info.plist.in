@@ -26,10 +26,10 @@
     <key>CFBundleShortVersionString</key><string>${MACOSX_BUNDLE_SHORT_VERSION_STRING}</string>
     <key>LSMinimumSystemVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSAppleEventsUsageDescription</key><string>Snow Shot reads selected image files from Finder to pin them to the screen.</string>
-    <key>NSCameraUsageDescription</key><string>Snow Shot records webcam video when you enable webcam recording for a screen recording.</string>
-    <key>NSMicrophoneUsageDescription</key><string>Snow Shot records microphone audio when you enable it for a screen recording.</string>
-    <key>NSAudioCaptureUsageDescription</key><string>Snow Shot captures system audio when you enable it for a screen recording.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Snow Shot reads selected image files from Finder to pin them to the screen</string>
+    <key>NSCameraUsageDescription</key><string>Snow Shot records webcam video when you enable webcam recording for a screen recording</string>
+    <key>NSMicrophoneUsageDescription</key><string>Snow Shot records microphone audio when you enable it for a screen recording</string>
+    <key>NSAudioCaptureUsageDescription</key><string>Snow Shot captures system audio when you enable it for a screen recording</string>
     <key>SUFeedURL</key><string>${SNOW_SPARKLE_GITHUB_FEED_BASE}/snow-shot-macos-${SNOW_SPARKLE_FEED_ARCH}.xml</string>
     <key>SnowSparkleMirrorFeedURL</key><string>${SNOW_SPARKLE_GITEE_FEED_BASE}/snow-shot-macos-${SNOW_SPARKLE_FEED_ARCH}.xml</string>
     <key>SUPublicEDKey</key><string>${SNOW_SPARKLE_PUBLIC_KEY}</string>

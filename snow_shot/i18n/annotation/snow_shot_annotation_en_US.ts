@@ -135,8 +135,8 @@
             <translation>Angle unit</translation>
         </message>
         <message>
-            <source>Animate the recording area as it follows the cursor.</source>
-            <translation>Animate the recording area as it follows the cursor.</translation>
+            <source>Animate the recording area as it follows the cursor</source>
+            <translation>Animate the recording area as it follows the cursor</translation>
         </message>
         <message>
             <source>Animated recording formats do not contain audio</source>
@@ -1459,8 +1459,8 @@
             <translation>Start arrowhead triangle outline</translation>
         </message>
         <message>
-            <source>Start moving the recording area when the cursor enters the outer twelfth of its width or height.</source>
-            <translation>Start moving the recording area when the cursor enters the outer twelfth of its width or height.</translation>
+            <source>Start moving the recording area when the cursor enters the outer twelfth of its width or height</source>
+            <translation>Start moving the recording area when the cursor enters the outer twelfth of its width or height</translation>
         </message>
         <message>
             <source>Start recording</source>
@@ -1739,8 +1739,8 @@
             <translation>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</translation>
         </message>
         <message>
-            <source>When recording a full monitor, capture the entire monitor under the cursor.</source>
-            <translation>When recording a full monitor, capture the entire monitor under the cursor.</translation>
+            <source>When recording a full monitor, capture the entire monitor under the cursor</source>
+            <translation>When recording a full monitor, capture the entire monitor under the cursor</translation>
         </message>
         <message>
             <source>Yellow</source>

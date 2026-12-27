@@ -226,7 +226,7 @@ class HistoryBatchExportSession final : public QObject {
                                               : AdNotification::Type::Success;
         result.title = QCoreApplication::translate("HistoryBatchExport", "Batch export finished");
         result.description =
-            QCoreApplication::translate("HistoryBatchExport", "Succeeded %1. Failed %2.")
+            QCoreApplication::translate("HistoryBatchExport", "Succeeded %1. Failed %2")
                 .arg(exported.succeeded)
                 .arg(exported.failed);
         if (exported.outcome == BatchExport::Outcome::Superseded)

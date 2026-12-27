@@ -664,6 +664,27 @@ QStringList desktopMessages(adqt::widgets::AdMessage::Type type) {
     return messages;
 }
 
+void ocrGpuCrashWarning() {
+    using Type = adqt::widgets::AdMessage::Type;
+    ScreenshotController controller;
+    // Create the lazy OCR service without an overlay or an actual recognition request.
+    ScreenshotSelectionParams params;
+    params.selection = QRect(10, 10, 60, 40);
+    ScreenshotControllerTestAccess::prepareSelection(controller, fixture(), params);
+    ScreenshotControllerTestAccess::commands(controller).setOcrTool();
+    auto* service = controller.findChild<ScreenshotOcrRecognitionService*>();
+    require(service != nullptr, "the standalone controller must own its OCR service");
+    adqt::widgets::AdMessageService::destroyAll();
+    emit service->switchedToCpuAfterGpuCrash();
+    waitUntil([] { return !desktopMessages(Type::Warning).isEmpty(); },
+              "GPU recovery must show a desktop warning even without a capture window");
+    require(desktopMessages(Type::Warning) ==
+                QStringList{QStringLiteral("Hardware acceleration failed. Text recognition will "
+                                           "use the CPU until Snow Shot restarts")},
+            "GPU recovery must display one CPU switch warning");
+    adqt::widgets::AdMessageService::destroyAll();
+}
+
 void ocrCopyReportsStartupFailure() {
     using Action = ScreenshotController::CaptureAction;
     using Origin = ScreenshotController::CaptureOrigin;
@@ -8924,6 +8945,7 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         if (resultCopy) {
             failedWriteAfterClipboardClearReportsError();
             captureResultCopyEntryPoints();
+            ocrGpuCrashWarning();
             backgroundRecognitionMessages();
 #if !SNOW_SHOT_EDITION_MINI
             backgroundToolMessages();

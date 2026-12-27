@@ -280,8 +280,8 @@
             <translation>查看账号权益</translation>
         </message>
         <message>
-            <source>View your balance in the Mini Program with the WeChat account used to pay.</source>
-            <translation>请使用付款时的微信账号，在小程序中查看余额。</translation>
+            <source>View your balance in the Mini Program with the WeChat account used to pay</source>
+            <translation>请使用付款时的微信账号，在小程序中查看余额</translation>
         </message>
         <message>
             <source>Waiting for payment</source>
@@ -1130,8 +1130,8 @@
             <translation>为“%1”设置鼠标操作</translation>
         </message>
         <message>
-            <source>The mouse operation could not be saved.</source>
-            <translation>无法保存鼠标操作。</translation>
+            <source>The mouse operation could not be saved</source>
+            <translation>无法保存鼠标操作</translation>
         </message>
         <message>
             <source>The unmodified left single-click is reserved for selection</source>
@@ -2409,8 +2409,8 @@
             <translation>选择网络请求连接代理的方式</translation>
         </message>
         <message>
-            <source>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes.</source>
-            <translation>选择每个工具栏首次显示提示的等待时间。在工具栏隐藏前，后续提示都会立即显示。</translation>
+            <source>Choose how soon the first tooltip appears on each toolbar. Later tooltips appear immediately until the toolbar closes</source>
+            <translation>选择每个工具栏首次显示提示的等待时间。在工具栏隐藏前，后续提示都会立即显示</translation>
         </message>
         <message>
             <source>Choose how the area behind recognized text is filled</source>
@@ -3165,8 +3165,8 @@
             <translation>在鼠标指针处复制最近添加的区域</translation>
         </message>
         <message>
-            <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover.</source>
-            <translation>分组主按钮显示当前工具的图标和工具提示。分组内没有选中的工具时，主按钮显示弹出面板中的第一项。</translation>
+            <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover</source>
+            <translation>分组主按钮显示当前工具的图标和工具提示。分组内没有选中的工具时，主按钮显示弹出面板中的第一项</translation>
         </message>
         <message>
             <source>Edit images</source>
@@ -3633,8 +3633,8 @@
             <translation>导入设置</translation>
         </message>
         <message>
-            <source>Include recognition results when exporting an image with the text recognition tool active.</source>
-            <translation>文本识别工具启用时，在导出的图像中包含识别结果。</translation>
+            <source>Include recognition results when exporting an image with the text recognition tool active</source>
+            <translation>文本识别工具启用时，在导出的图像中包含识别结果</translation>
         </message>
         <message>
             <source>Include saved annotation styles in the configuration archive</source>
@@ -5877,10 +5877,6 @@
             <translation>上传到云端（滚动截图）</translation>
         </message>
         <message>
-            <source>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</source>
-            <translation>在可用时使用 GPU 加速。加速不可用时，识别将使用 CPU</translation>
-        </message>
-        <message>
             <source>Use an HTTP proxy for HTTP and HTTPS requests, for example http://127.0.0.1:7890</source>
             <translation>使用 HTTP 代理处理 HTTP 和 HTTPS 请求，例如 http://127.0.0.1:7890</translation>
         </message>
@@ -5903,6 +5899,10 @@
         <message>
             <source>Use system proxy</source>
             <translation>使用系统代理</translation>
+        </message>
+        <message>
+            <source>Use the GPU for text recognition when available. If hardware acceleration causes a crash, Snow Shot will use the CPU until it restarts</source>
+            <translation>优先使用 GPU 识别文本。如果硬件加速导致识别进程崩溃，重启 Snow Shot 前将改用 CPU</translation>
         </message>
         <message>
             <source>Use the standard screenshot interface for these actions</source>

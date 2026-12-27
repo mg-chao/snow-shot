@@ -133,7 +133,7 @@ constexpr std::array<const char*, 8> kColorValues{"#FFFFFF", "#000000", "#8C8C8C
     QT_TRANSLATE_NOOP("ImageStitchingEditorWidget", "Free"),
     QT_TRANSLATE_NOOP("ImageStitchingEditorWidget",
                       "Drag to move an image. Hold %1 to snap to other images. Drag a handle to "
-                      "resize around the center."),
+                      "resize around the center"),
     QT_TRANSLATE_NOOP("ImageStitchingEditorWidget",
                       "Percentage of the first image’s original height after rotation"),
     QT_TRANSLATE_NOOP("ImageStitchingEditorWidget",
@@ -1415,7 +1415,7 @@ void ImageStitchingPreviewCanvas::retranslateUi() {
     setAccessibleName(text("Image stitching preview"));
     setAccessibleDescription(
         m_impl->freeMode() ? text("Drag to move an image. Hold %1 to snap to other images. Drag "
-                                  "a handle to resize around the center.")
+                                  "a handle to resize around the center")
                                  .arg(shortcuts::ShortcutDisplayService::instance().modifierText(
                                      kFreeSnapKey.keyboardModifiers()))
                            : text("Drag an image to move or swap it; drag selection handles to "
