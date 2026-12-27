@@ -2,6 +2,7 @@
 #include <QVBoxLayout>
 #include <QScrollArea>
 #include "snow_shot/app/editionfeatures.h"
+#include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/presentation/screenshotcanvastools.h"
 #include "palette_style_edit_test_support.h"
 #include "test_require.h"
@@ -7957,6 +7958,11 @@ void scrollingCaptureInterfaceCheckboxFollowsToolbarLayout() {
         QStringLiteral("screenshotScrollingCaptureInterface"));
     auto* interval =
         palette.findChild<QWidget*>(QStringLiteral("screenshotScrollingAutoScrollIntervalEditor"));
+    if (!snow_shot::platform::supportsWindowCaptureExclusion()) {
+        require(!checkbox && interval && interval->isVisible(),
+                "the interval editor stays visible without the capture interface option");
+        return;
+    }
     require(checkbox && interval && checkbox->isVisible() && checkbox->isChecked(),
             "Capture interface must be visible and checked by default");
     constexpr auto tooltipSource =
@@ -8165,7 +8171,9 @@ void scrollingScreenshotExposesAxisRecognitionModes() {
         QStringLiteral("screenshotScrollingCaptureInterface"));
     auto* editingButton = controls->findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotScrollingImageEditingButton"));
-    require(splitButton && editingButton && captureInterface && splitButton->isVisible() &&
+    require((captureInterface != nullptr) == snow_shot::platform::supportsWindowCaptureExclusion(),
+            "the capture interface option follows system support");
+    require(splitButton && editingButton && splitButton->isVisible() &&
                 editingButton->isVisible() && !editingButton->icon().isNull() &&
                 editingButton->text().isEmpty() &&
                 editingButton->toolTip() == QStringLiteral("Image editing") &&
@@ -8243,20 +8251,25 @@ void scrollingScreenshotExposesAxisRecognitionModes() {
                 "auto-scroll must use palette-driven active styling like the axis controls");
     };
     requireAutoScrollStyle(false);
-    require(controls->layout()->itemAt(0)->widget() == autoScroll &&
-                controls->layout()->itemAt(2)->widget() == interval &&
-                controls->layout()->itemAt(4)->widget() == captureInterface &&
-                controls->layout()->itemAt(6)->widget() == separator &&
-                controls->layout()->itemAt(8)->widget() == verticalButton,
-            "auto-scroll must be the leftmost control with a separator to its right");
+    const int separatorIndex = captureInterface ? 6 : 4;
+    require(
+        controls->layout()->itemAt(0)->widget() == autoScroll &&
+            controls->layout()->itemAt(2)->widget() == interval &&
+            (!captureInterface || controls->layout()->itemAt(4)->widget() == captureInterface) &&
+            controls->layout()->itemAt(separatorIndex)->widget() == separator &&
+            controls->layout()->itemAt(separatorIndex + 2)->widget() == verticalButton,
+        "auto-scroll must be the leftmost control with a separator to its right");
     const auto requireSeparatorSpacing = [&](int groupSpacing, int buttonSpacing,
                                              int checkboxSpacing) {
         controls->layout()->activate();
+        QWidget* lastControl = interval;
+        if (captureInterface) {
+            require(captureInterface->x() - (interval->x() + interval->width()) == checkboxSpacing,
+                    "the capture interface option follows the interval editor");
+            lastControl = captureInterface;
+        }
         require(interval->x() - (autoScroll->x() + autoScroll->width()) == buttonSpacing &&
-                    captureInterface->x() - (interval->x() + interval->width()) ==
-                        checkboxSpacing &&
-                    separator->x() - (captureInterface->x() + captureInterface->width()) ==
-                        groupSpacing &&
+                    separator->x() - (lastControl->x() + lastControl->width()) == groupSpacing &&
                     verticalButton->x() - (separator->x() + separator->width()) == groupSpacing,
                 "scrolling separator must match the selection toolbar's spacing on both sides");
         require(horizontalButton->x() - (verticalButton->x() + verticalButton->width()) ==

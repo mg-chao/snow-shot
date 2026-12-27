@@ -8,8 +8,10 @@
 #include <QJsonObject>
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <functional>
+#include <optional>
 
 class RecordingEffectsSource;
 namespace snow_shot::platform {
@@ -63,7 +65,10 @@ class ScreenRecordingController final : public QObject {
     void completeRecordingForTests(const QString& path);
 #endif
 #ifdef SNOW_SHOT_TEST_HOOKS
-    void setCaptureExclusionSetterForTests(std::function<bool(QWidget*, bool)> setter);
+    // Provide a resolver to exercise asynchronous window filters offscreen.
+    void setCaptureExclusionForTests(
+        bool supported, std::function<bool(QWidget*, bool)> setter,
+        std::function<std::optional<std::uint32_t>(QWidget*)> resolveId = {});
     void setFollowClockForTests(std::function<std::chrono::steady_clock::time_point()> clock);
     void pollCaptureViewportForTests();
 #endif

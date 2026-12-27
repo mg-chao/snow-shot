@@ -1,3 +1,4 @@
+#include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
 #include "snow_shot/presentation/screenshotselectorcoordinator.h"
 #include "snow_shot/presentation/settings/settingsbackend.h"
@@ -444,12 +445,13 @@ void ownUiCapturePreferencesPersistAndReset() {
     require(backend.resetSection(settings::SettingsSectionReset::ScreenRecording) &&
                 !backend.switchValue(recording) && !backend.switchValue(scrolling),
             "the Function screen recording reset must not own either capture preference");
+    const bool supported = snow_shot::platform::supportsWindowCaptureExclusion();
     require(backend.resetSection(settings::SettingsSectionReset::ScreenRecordingCapture) &&
-                backend.switchValue(recording) && !backend.switchValue(scrolling),
-            "the system Screen recording reset must restore only toolbar capture");
+                backend.switchValue(recording) == supported && !backend.switchValue(scrolling),
+            "the recording reset restores toolbar capture only where the setting is available");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotCapture) &&
-                backend.switchValue(scrolling),
-            "the system Screenshot reset must restore scrolling screenshot UI capture");
+                backend.switchValue(scrolling) == supported,
+            "the screenshot reset preserves hidden scrolling preferences");
 }
 
 void toolbarLayoutSectionResetsRemainIndependent() {

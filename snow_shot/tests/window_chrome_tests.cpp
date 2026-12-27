@@ -230,7 +230,7 @@ void customMaximizePressUsesVisibleButtonGeometry() {
 }
 
 void captureExclusionCapabilityAndNativeVisibilityAreReported() {
-    require(snow_shot::platform::windows::supportsWindowCaptureExclusion() ==
+    require(snow_shot::platform::supportsWindowCaptureExclusion() ==
                 currentWindowsSupportsCaptureExclusion(),
             "capture exclusion support must follow the native Windows build capability");
 

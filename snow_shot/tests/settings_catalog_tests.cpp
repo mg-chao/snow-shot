@@ -1,5 +1,6 @@
 #include "snow_shot/presentation/settings/settingscatalog.h"
 #include "snow_shot/app/distribution.h"
+#include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/ocrtextoptions.h"
 #include "snow_shot/presentation/settings/settingsregistry.h"
 #include "snow_shot/presentation/settings/settingssearchindex.h"
@@ -4397,6 +4398,23 @@ void memoryOptimizationPolicyCatalog() {
 } // namespace
 
 void captureApiCatalog() {
+    {
+        const bool supported = snow_shot::platform::supportsWindowCaptureExclusion();
+        const auto registry = settings::buildBuiltInSettingsRegistry();
+        require(registry.isValid(), "capture support must leave a valid settings registry");
+        for (const auto binding :
+             {settings::SettingsSwitchBinding::ScreenRecordingCaptureToolbar,
+              settings::SettingsSwitchBinding::ScreenshotCaptureUiInScrollingScreenshot}) {
+            require((registry.fieldForSwitch(binding) != nullptr) == supported,
+                    "only supported systems expose capture exclusion options");
+        }
+        require(registry.field(QStringLiteral("screenshot.capture-cursor")),
+                "cursor capture remains available independently of window exclusion");
+#ifdef Q_OS_WIN
+        require(registry.field(QStringLiteral("screen-recording.api-mode")),
+                "older Windows systems retain the recording API selector");
+#endif
+    }
     const auto& catalog = settings::builtInSettingsRegistry().catalog();
     const auto* screenshot =
         catalog.item({QStringLiteral("screenshots"), QStringLiteral("capture-compatibility"),

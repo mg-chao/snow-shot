@@ -1,6 +1,7 @@
 #include "presentation/capture/windowcaptureexclusion.h"
 #include "presentation/capture/windowinputtransparency.h"
 
+#include "snow_shot/platform/windowcaptureexclusion.h"
 #include <QApplication>
 #ifdef Q_OS_WIN
 #include "platform/windows/captureexclusioncomposition.h"
@@ -330,7 +331,7 @@ void inputTransparencyDoesNotRestoreAnObsoleteNativeWindow() {
 void compositionFallbackOnlyRetriesTheAffectedFailure() {
     using namespace snow_shot::platform::windows::detail;
     for (const int build :
-         {18363, 19041, 19044, 19045, 22000, 22621, 22631, 26099, 26100, 26200, 26300}) {
+         {-1, 18363, 19040, 19041, 19044, 19045, 22000, 22621, 22631, 26099, 26100, 26200, 26300}) {
         for (const bool excluded : {false, true}) {
             for (const DWORD error :
                  {ERROR_SUCCESS, ERROR_NOT_ENOUGH_MEMORY, ERROR_ACCESS_DENIED}) {
@@ -354,6 +355,11 @@ void compositionFallbackOnlyRetriesTheAffectedFailure() {
                                 compositionApplied = fallbackAvailable;
                                 return fallbackAvailable;
                             });
+                        if (excluded && build < 19041) {
+                            require(!actual && !attempts && !fallbacks,
+                                    "unsupported builds must never request monitor-only affinity");
+                            continue;
+                        }
                         const bool affected = build >= 19041 && build < 26100 && excluded &&
                                               error == ERROR_NOT_ENOUGH_MEMORY;
                         const bool retried = affected && fallbackAvailable;
@@ -368,13 +374,15 @@ void compositionFallbackOnlyRetriesTheAffectedFailure() {
             }
         }
     }
-    require(!supportsCaptureExclusionCompositionFallback(6, 19041) &&
+    require(!supportsDisplayAffinityExclusion(6, 19041) &&
+                supportsDisplayAffinityExclusion(11, 0) &&
+                !supportsCaptureExclusionCompositionFallback(6, 19041) &&
                 !supportsCaptureExclusionCompositionFallback(11, 19041),
             "unrelated OS major versions must not enter the compatibility path");
 
     QWidget offscreenWindow(nullptr, Qt::Tool | Qt::FramelessWindowHint);
     offscreenWindow.setAttribute(Qt::WA_TranslucentBackground);
-    enableCaptureExclusionCompositionFallback(&offscreenWindow);
+    snow_shot::platform::prepareWindowForCaptureExclusion(&offscreenWindow);
     require(!applyCaptureExclusionCompositionFallback(&offscreenWindow),
             "offscreen Qt platforms cannot apply native composition");
     require(offscreenWindow.internalWinId() == 0 && !offscreenWindow.isVisible() &&

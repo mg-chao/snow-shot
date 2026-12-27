@@ -2,8 +2,8 @@
 #ifdef Q_OS_WIN
 #include "toolbar_capture_exclusion_native_tests.h"
 #include "../src/platform/windows/captureexclusioncomposition.h"
-#include "snow_shot/platform/windowcaptureexclusion.h"
 #endif
+#include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/presentation/screenshotcanvastools.h"
 #include "snow_shot/presentation/screenshotcapturestate.h"
 #include "snow_shot/presentation/screenshotdisplaysession.h"
@@ -513,18 +513,24 @@ void scrollingIntervalRestoresAndReachesCommands() {
                 "scrolling Image editing must invoke the main editor command exactly once");
         auto* checkbox = palette->findChild<adqt::widgets::AdCheckbox*>(
             QStringLiteral("screenshotScrollingCaptureInterface"));
-        require(checkbox && !checkbox->isChecked(), "the checkbox must restore the saved value");
-        checkbox->click();
-        require(settings.captureUiInScrollingScreenshot(), "the checkbox must save on click");
-        require(settings.setCaptureUiInScrollingScreenshot(false) && !checkbox->isChecked(),
-                "a change from app settings must update the existing checkbox");
+        if (snow_shot::platform::supportsWindowCaptureExclusion()) {
+            require(checkbox && !checkbox->isChecked(),
+                    "the checkbox must restore the saved value");
+            checkbox->click();
+            require(settings.captureUiInScrollingScreenshot(), "the checkbox must save on click");
+            require(settings.setCaptureUiInScrollingScreenshot(false) && !checkbox->isChecked(),
+                    "a change from app settings must update the existing checkbox");
 
-        auto& configuration = storage::ApplicationStorage::instance().configuration();
-        configuration.suspendWrites(true);
-        checkbox->click();
-        require(!checkbox->isChecked() && !settings.captureUiInScrollingScreenshot(),
-                "a rejected write must restore the checkbox to the saved value");
-        configuration.suspendWrites(false);
+            auto& configuration = storage::ApplicationStorage::instance().configuration();
+            configuration.suspendWrites(true);
+            checkbox->click();
+            require(!checkbox->isChecked() && !settings.captureUiInScrollingScreenshot(),
+                    "a rejected write must restore the checkbox to the saved value");
+            configuration.suspendWrites(false);
+        } else {
+            require(!checkbox && !settings.captureUiInScrollingScreenshot(),
+                    "unsupported systems preserve the hidden preference");
+        }
     }
     ScreenshotToolbarWindow restored(commands);
     require(restored.palette()->scrollingAutoScrollIntervalMs() == 470,
@@ -872,7 +878,7 @@ void scrollingCompositionPreservesVisibleToolbar() {
     thumbnail.setWindowFlags(Qt::Tool | Qt::FramelessWindowHint);
     thumbnail.setAttribute(Qt::WA_TranslucentBackground);
     thumbnail.hide();
-    composition::enableCaptureExclusionCompositionFallback(&thumbnail);
+    snow_shot::platform::prepareWindowForCaptureExclusion(&thumbnail);
     require(!thumbnail.windowHandle(),
             "the scrolling thumbnail must start without a native surface");
     // Exercise the fallback even on Windows versions where native affinity succeeds.

@@ -1,7 +1,9 @@
 #ifndef SNOW_SHOT_PLATFORM_WINDOWS_CAPTUREEXCLUSIONCOMPOSITION_H
 #define SNOW_SHOT_PLATFORM_WINDOWS_CAPTUREEXCLUSIONCOMPOSITION_H
 
+#include "snow_shot/platform/windowcaptureexclusion.h"
 #include <QImage>
+#include <QOperatingSystemVersion>
 #include <QRegion>
 #include <QVariant>
 #include <QWidget>
@@ -9,8 +11,16 @@
 
 namespace snow_shot::platform::windows::detail {
 
+// Earlier Windows versions silently interpret WDA_EXCLUDEFROMCAPTURE as WDA_MONITOR.
+constexpr bool supportsDisplayAffinityExclusion(int majorVersion, int buildNumber) {
+    return majorVersion > 10 ||
+           (majorVersion == 10 &&
+            buildNumber >= QOperatingSystemVersion::Windows10_2004.microVersion());
+}
+
 constexpr bool supportsCaptureExclusionCompositionFallback(int majorVersion, int buildNumber) {
-    return majorVersion == 10 && buildNumber >= 19041 && buildNumber < 26100;
+    return majorVersion == 10 && supportsDisplayAffinityExclusion(majorVersion, buildNumber) &&
+           buildNumber < QOperatingSystemVersion::Windows11_24H2.microVersion();
 }
 
 struct CaptureExclusionResult {
@@ -48,6 +58,8 @@ class CaptureExclusionRegionCache {
 template <typename Setter, typename Fallback>
 bool setCaptureExclusionWithCompositionFallback(bool excluded, int majorVersion, int buildNumber,
                                                 Setter setAffinity, Fallback applyFallback) {
+    if (excluded && !supportsDisplayAffinityExclusion(majorVersion, buildNumber))
+        return false;
     const auto result = setAffinity();
     if (result.succeeded) {
         return true;
@@ -63,8 +75,13 @@ bool setCaptureExclusionWithCompositionFallback(bool excluded, int majorVersion,
 inline constexpr char captureExclusionCompositionFallbackProperty[] =
     "snowCaptureExclusionCompositionFallback";
 
-inline void enableCaptureExclusionCompositionFallback(QWidget* window) {
-    window->setProperty(captureExclusionCompositionFallbackProperty, true);
+inline bool allowsCaptureExclusionComposition(const QWidget* window) {
+    return window && window->property(captureExclusionCompositionFallbackProperty).isValid();
+}
+
+inline WindowCaptureRegionProvider captureExclusionRegionProvider(const QWidget* window) {
+    return window->property(captureExclusionCompositionFallbackProperty)
+        .value<WindowCaptureRegionProvider>();
 }
 
 // Native pixel coverage, including every nonzero antialiased/shadow alpha value.

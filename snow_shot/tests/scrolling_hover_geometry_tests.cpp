@@ -663,7 +663,7 @@ void thumbnailCaptureCompositionRegistration() {
     namespace composition = snow_shot::platform::windows::detail;
     QWidget parent;
     ScreenshotScrollingThumbnailWidget thumbnail(parent);
-    require(thumbnail.property(composition::captureExclusionCompositionFallbackProperty).toBool(),
+    require(composition::allowsCaptureExclusionComposition(&thumbnail),
             "scrolling thumbnail must opt into the older Windows capture exclusion fallback");
     thumbnail.setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint |
                              Qt::WindowDoesNotAcceptFocus);
@@ -677,9 +677,8 @@ void thumbnailCaptureCompositionRegistration() {
         require(thumbnail.internalWinId() == 0 && !thumbnail.isVisible() &&
                     !composition::usesCaptureExclusionComposition(&thumbnail),
                 "thumbnail registration and reset must not create a native or GPU surface");
-        require(
-            thumbnail.property(composition::captureExclusionCompositionFallbackProperty).toBool(),
-            "thumbnail fallback eligibility must survive reset and native surface release");
+        require(composition::allowsCaptureExclusionComposition(&thumbnail),
+                "thumbnail fallback eligibility must survive reset and native surface release");
     }
 }
 

@@ -395,7 +395,8 @@ struct ScreenshotScrollingCaptureController::Impl {
 
     void excludeScrollingWindowsFromCapture(ScreenshotOverlayWindow* overlay) {
 #if defined(Q_OS_WIN) || defined(_WIN32) || defined(Q_OS_MACOS)
-        if (context.captureUiInScrollingScreenshot() ||
+        if (!snow_shot::platform::supportsWindowCaptureExclusion() ||
+            context.captureUiInScrollingScreenshot() ||
             QCoreApplication::arguments().contains(QStringLiteral("--e2e-allow-overlay-capture")))
             return;
         captureExclusion = std::make_shared<snow_shot::presentation::WindowCaptureExclusion>(

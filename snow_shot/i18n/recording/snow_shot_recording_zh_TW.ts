@@ -358,6 +358,10 @@ Keep this folder to recover the recording</source>
             <translation>無法完成錄製。可復原的媒體檔案已儲存至 %1。</translation>
         </message>
         <message>
+            <source>The recording may include on-screen controls</source>
+            <translation>錄製內容中可能會出現螢幕上的控制項</translation>
+        </message>
+        <message>
             <source>The recording operation failed</source>
             <translation>錄製作業失敗</translation>
         </message>
@@ -368,10 +372,6 @@ Keep this folder to recover the recording</source>
         <message>
             <source>Unable to create the recording directory</source>
             <translation>無法建立錄製目錄</translation>
-        </message>
-        <message>
-            <source>Unable to exclude toolbar controls from recording</source>
-            <translation>無法從錄製中排除工具列控制項</translation>
         </message>
         <message>
             <source>Unknown recording error</source>

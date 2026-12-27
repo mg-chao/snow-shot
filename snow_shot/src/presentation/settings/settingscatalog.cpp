@@ -4,6 +4,7 @@
 #include "snow_shot/translation/translationlanguagecatalog.h"
 
 #include "snow_shot/app/editionfeatures.h"
+#include "snow_shot/platform/windowcaptureexclusion.h"
 
 #include "antd_icons.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
@@ -7728,14 +7729,29 @@ QStringList SettingsCatalog::validationErrors() const {
 
 SettingsCatalog buildBuiltInSettingsCatalog() {
     auto pages = builtInPages();
-    if (app::distribution::isStoreManaged()) {
+    const bool storeManaged = app::distribution::isStoreManaged();
+    const bool canExcludeWindows = platform::supportsWindowCaptureExclusion();
+    if (storeManaged || !canExcludeWindows) {
         for (auto& page : pages) {
             for (auto& section : page.sections)
-                section.items.removeIf([](const SettingsItemDefinition& item) {
-                    return item.id == u"system.launch-as-administrator" ||
-                           item.id == u"system.restart-as-administrator" ||
-                           item.configurationKey == u"updates/mode";
+                section.items.removeIf([=](const SettingsItemDefinition& item) {
+                    if (!canExcludeWindows) {
+                        const auto* toggle = std::get_if<SettingsSwitchDefinition>(&item.payload);
+                        if (toggle &&
+                            (toggle->binding ==
+                                 SettingsSwitchBinding::ScreenRecordingCaptureToolbar ||
+                             toggle->binding ==
+                                 SettingsSwitchBinding::ScreenshotCaptureUiInScrollingScreenshot))
+                            return true;
+                    }
+                    return storeManaged && (item.id == u"system.launch-as-administrator" ||
+                                            item.id == u"system.restart-as-administrator" ||
+                                            item.configurationKey == u"updates/mode");
                 });
+            // The recording API selector is Windows-only. Without the toolbar
+            // switch the recording content section can have no fields left.
+            page.sections.removeIf(
+                [](const SettingsSectionDefinition& section) { return section.items.isEmpty(); });
         }
     }
     const QHash<QString, QVector<TranslatableText>> aliases{

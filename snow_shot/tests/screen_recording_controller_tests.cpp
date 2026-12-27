@@ -32,6 +32,7 @@
 #include <QSlider>
 #include <QToolButton>
 #include <QFileDialog>
+#include <QHash>
 #include "../src/presentation/recording/recordingtrimtoolbar.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include <QAbstractButton>
@@ -66,6 +67,7 @@
 #include "antd_icons.h"
 #include "../src/presentation/recording/recordingaudiogainpopover.h"
 #include "widgets/popover.h"
+#include "widgets/tooltip.h"
 #include "widgets/radio.h"
 #include "widgets/popup_surface_guard.h"
 #include "widgets/dpi_stable_window_controller.h"
@@ -112,6 +114,8 @@
 #include "widgets/input_number.h"
 #include "widgets/switch.h"
 #include "snow_shot/presentation/settings/settingsregistry.h"
+#include "snow_shot/presentation/globalshortcutmanager.h"
+#include "snow_shot/presentation/settings/settingsbackend.h"
 #include "snow_shot/presentation/settings/settingsformfield.h"
 #include <future>
 #ifdef Q_OS_MACOS
@@ -210,6 +214,8 @@ struct SnowRecordingCaptureImpl {
 };
 struct SnowRecordingSessionImpl {
     SnowRecordingFollowSnapshot follow{};
+    SnowRecordingExclusionStatus exclusionStatus{};
+    std::vector<uint32_t> requiredWindows;
     QByteArray capturePath;
     QString stagingFile;
     QString temporaryDirectory;
@@ -1357,6 +1363,170 @@ void recordingToolbarOwnershipSurvivesSurfaceRecreation() {
 }
 
 #ifdef Q_OS_WIN
+bool setRecordingExclusionWithComposition(QWidget* window, bool excluded) {
+    namespace composition = snow_shot::platform::windows::detail;
+    // Simulate the Windows 10 raster failure even when the host accepts affinity.
+    // Offscreen we can check eligibility without creating a GPU surface.
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        return !excluded || composition::allowsCaptureExclusionComposition(window);
+    if (excluded && !composition::usesCaptureExclusionComposition(window) &&
+        !composition::applyCaptureExclusionCompositionFallback(window))
+        return false;
+    return snow_shot::platform::setWindowExcludedFromCapture(window, excluded);
+}
+
+void recordingFollowAreaCompositionPreservesControls() {
+    namespace composition = snow_shot::platform::windows::detail;
+    const snow_shot::storage::RecordingSettings settings;
+    require(settings.setFollowMouse(true) && settings.setStartDelaySeconds(0) &&
+                settings.setCaptureToolbarInRecording(true) && settings.setAutoHideToolbar(false),
+            "exercise follow area exclusion independently of the toolbar");
+    ScreenRecordingController controller(testEffectsSource);
+    controller.setCaptureExclusionForTests(true, setRecordingExclusionWithComposition);
+    controller.open({100, 100, 320, 240});
+    auto* area = recordingAreaWindow();
+    auto* toolbar = qobject_cast<ScreenRecordingToolbarWindow*>(palette()->window());
+    require(toolbar, "follow capture requires the recording toolbar");
+    auto* edge = toolbar->autoHideControlWindow();
+    controller.startRecording();
+    waitForRecording(controller);
+    const HWND handle = reinterpret_cast<HWND>(area->winId());
+    DWORD affinity = WDA_NONE;
+    require(composition::usesCaptureExclusionComposition(area) && area->isVisible() &&
+                GetWindowDisplayAffinity(handle, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE,
+            "the composed follow area must stay visible and excluded");
+    require((GetWindowLongPtrW(handle, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0,
+            "the composed follow area must pass mouse input through");
+    for (QWidget* control : {static_cast<QWidget*>(toolbar), edge}) {
+        require(control->windowHandle()->transientParent() == area->windowHandle() &&
+                    GetWindow(reinterpret_cast<HWND>(control->winId()), GW_OWNER) == handle,
+                "the replacement area must own both recording controls");
+    }
+    palette()->recordingStopRequested();
+    waitForIdle(controller);
+    require(GetWindowDisplayAffinity(handle, &affinity) && affinity == WDA_NONE,
+            "stopping must restore capture of the composed area");
+    palette()->recordingCloseRequested();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void recordingFollowToolbarPopupExclusion() {
+    const snow_shot::storage::RecordingSettings settings;
+    require(settings.setFollowMouse(true) && settings.setStartDelaySeconds(0) &&
+                settings.setCaptureToolbarInRecording(false) &&
+                settings.setAutoHideToolbar(false) && settings.setMicrophoneEnabled(true),
+            "exclude the toolbar during follow mouse recording");
+    ScreenRecordingController controller(testEffectsSource);
+    controller.setCaptureExclusionForTests(true, setRecordingExclusionWithComposition);
+    controller.open({100, 100, 520, 350});
+    controller.startRecording();
+    waitForRecording(controller);
+    auto* toolbar = palette()->window();
+    auto* stop =
+        toolbar->findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingStop"));
+    require(stop && stop->isVisible(), "Stop replaces Start under the pointer");
+    const auto verifyPopup = [toolbar](QWidget* popup) {
+        require(popup && popup->isWindow(), "the toolbar popup must have a top-level surface");
+        require(popup->isVisible(), "an excluded popup must remain usable");
+        if (QGuiApplication::platformName() == QStringLiteral("windows")) {
+            const HWND handle = reinterpret_cast<HWND>(popup->winId());
+            DWORD affinity = WDA_NONE;
+            require(GetWindowDisplayAffinity(handle, &affinity) &&
+                        affinity == WDA_EXCLUDEFROMCAPTURE,
+                    "the replacement popup surface must be excluded");
+            require(popup->windowHandle()->transientParent() == toolbar->windowHandle(),
+                    "the toolbar must still be the popup's transient parent");
+            require(GetWindow(handle, GW_OWNER) == reinterpret_cast<HWND>(toolbar->winId()),
+                    "the toolbar must still own the replacement popup");
+        }
+    };
+    auto* guard = toolbar->findChild<adqt::widgets::AdPopupSurfaceGuard*>();
+    require(guard, "the recording toolbar guards its popups");
+    QPointer<QWidget> tooltip;
+    QObject::connect(
+        guard, &adqt::widgets::AdPopupSurfaceGuard::surfaceRequested, &controller,
+        [&](QWidget* surface) { tooltip = surface; }, Qt::SingleShotConnection);
+    adqt::widgets::AdTooltip::showText(stop, stop->toolTip());
+    verifyPopup(tooltip);
+    auto* gain = palette()->recordingAudioGainPopover(true);
+    require(gain, "recording with microphone input provides a gain popover");
+    gain->openAndFocus();
+    verifyPopup(gain->popover()->surfaceWidget());
+    gain->close();
+    for (auto* message : recordingAreaWindow()->findChildren<adqt::widgets::AdMessageHandle*>())
+        require(message->key() != QStringLiteral("recording-toolbar-exclusion-error"),
+                "successful popup exclusion must not warn");
+    palette()->recordingStopRequested();
+    waitForIdle(controller);
+    palette()->recordingCloseRequested();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void recordingControlsWhenExclusionUnavailable(bool supported) {
+    const snow_shot::storage::RecordingSettings settings;
+    // Isolate toolbar failures on supported systems. On unsupported systems
+    // request both the moving frame and the toolbar to exercise both bypasses.
+    require(settings.setFollowMouse(!supported) && settings.setStartDelaySeconds(0) &&
+                settings.setCaptureToolbarInRecording(false) && settings.setAutoHideToolbar(true) &&
+                settings.setMicrophoneEnabled(true),
+            "request exclusion while recording with auto-hide enabled");
+    ScreenRecordingController controller(testEffectsSource);
+    int attempts = 0;
+    controller.setCaptureExclusionForTests(supported, [&](QWidget*, bool) {
+        ++attempts;
+        return false;
+    });
+    controller.open({100, 100, 520, 350});
+    auto* toolbar = qobject_cast<ScreenRecordingToolbarWindow*>(palette()->window());
+    require(toolbar, "recording requires a toolbar");
+    controller.startRecording();
+    waitForRecording(controller);
+    auto* guard = toolbar->findChild<adqt::widgets::AdPopupSurfaceGuard*>();
+    require((attempts > 0) == supported && (guard != nullptr) == supported &&
+                lastExcludedWindows.empty() && !settings.captureToolbarInRecording(),
+            "only supported systems attempt exclusion and the saved preference stays unchanged");
+    const auto initialWarnings =
+        recordingAreaWindow()->findChildren<adqt::widgets::AdMessageHandle*>();
+    require(initialWarnings.size() == (supported ? 1 : 0),
+            "supported exclusion failures must warn before the first popup opens");
+    if (guard) {
+        auto* stop =
+            toolbar->findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingStop"));
+        require(stop && stop->isVisible(), "recording has a stop button");
+        QPointer<QWidget> tooltip;
+        QObject::connect(
+            guard, &adqt::widgets::AdPopupSurfaceGuard::surfaceRequested, &controller,
+            [&](QWidget* surface) { tooltip = surface; }, Qt::SingleShotConnection);
+        adqt::widgets::AdTooltip::showText(stop, stop->toolTip());
+        require(tooltip && tooltip->isVisible(), "failed exclusion must not hide tooltips");
+        adqt::widgets::AdTooltip::showText(stop, {});
+    }
+    auto* gain = palette()->recordingAudioGainPopover(true);
+    require(gain, "recording with microphone input provides a gain popover");
+    gain->openAndFocus();
+    require(gain->popover()->surfaceWidget() && gain->popover()->surfaceWidget()->isVisible(),
+            "recording popovers remain usable without exclusion");
+    gain->close();
+    const QRect row = toolbar->paletteHost()->mainToolbarContentRect();
+    const QRect monitor = toolbar->screen()->geometry();
+    toolbar->moveContentTo(QPoint(monitor.left() - row.left(), toolbar->contentPosition().y()));
+    setRecordingToolbarAutoHideTestCursor(*toolbar, monitor.bottomRight() + QPoint(100, 100));
+    auto* retreat = toolbar->findChild<QTimer*>(QStringLiteral("recordingToolbarRetreatTimer"));
+    require(retreat && QMetaObject::invokeMethod(retreat, "timeout", Qt::DirectConnection) &&
+                toolbar->autoHideControlWindow()->isVisible(),
+            "the auto-hide control remains usable without exclusion");
+    const auto warnings = recordingAreaWindow()->findChildren<adqt::widgets::AdMessageHandle*>();
+    require(warnings.size() == (supported ? 1 : 0) &&
+                (!supported ||
+                 warnings.front()->key() == QStringLiteral("recording-toolbar-exclusion-error")) &&
+                !toolbar->findChild<adqt::widgets::AdMessageHandle*>(),
+            "only an actual exclusion failure warns, once per recording");
+    toolbar->palette()->recordingStopRequested();
+    waitForIdle(controller);
+    toolbar->palette()->recordingCloseRequested();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
 void recordingCaptureExclusionPreservesToolbarStacking() {
     namespace composition = snow_shot::platform::windows::detail;
     require(QGuiApplication::platformName() == QStringLiteral("windows"),
@@ -3228,6 +3398,10 @@ void recordingCaptureExclusionWiring() {
         for (int failure : {0, 1, 2}) {
             const bool fail = failure != 0;
             ScreenRecordingController controller(testEffectsSource);
+            if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+                // Model a supported platform where the native exclusion request fails.
+                controller.setCaptureExclusionForTests(true, [](QWidget*, bool) { return false; });
+            }
             ErrorObserver observer(&controller);
             qApp->installEventFilter(&observer);
             controller.open({40, 40, 320, 240});
@@ -3312,9 +3486,8 @@ void recordingCaptureExclusionWiring() {
                             requestedSurfaces == (captureToolbar ? 0 : 1),
                         "late drawing popover inherits the recording toolbar capture policy");
                 if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
-                    require(drawingPopover->surfaceWidget()->isVisible() == captureToolbar,
-                            "unavailable native exclusion keeps drawing popup hidden; capture-on "
-                            "shows it");
+                    require(drawingPopover->surfaceWidget()->isVisible(),
+                            "drawing popup remains usable even when native exclusion fails");
                     if (!captureToolbar) {
                         auto* area = recordingAreaWindow();
                         auto* messages = area->findChild<adqt::widgets::AdMessage*>();
@@ -4664,15 +4837,21 @@ uint8_t snow_recording_session_follow_snapshot(const SnowRecordingSession* sessi
     *snapshot = session->follow;
     return 1;
 }
-uint8_t snow_recording_session_request_exclusions(SnowRecordingSession*,
-                                                  const SnowCaptureExclusions*, const uint32_t*,
-                                                  uint32_t, uint64_t* generation) {
-    *generation = 1;
+uint8_t snow_recording_session_request_exclusions(SnowRecordingSession* session,
+                                                  const SnowCaptureExclusions* exclusions,
+                                                  const uint32_t* required, uint32_t count,
+                                                  uint64_t* generation) {
+    require(exclusions->window_count == count &&
+                std::equal(required, required + count, exclusions->windows),
+            "every live recording surface must be in the required filter snapshot");
+    session->requiredWindows.assign(required, required + count);
+    *generation = session->exclusionStatus.requested_generation + 1;
+    session->exclusionStatus = {*generation, *generation, 0};
     return 1;
 }
-uint8_t snow_recording_session_exclusion_status(const SnowRecordingSession*,
+uint8_t snow_recording_session_exclusion_status(const SnowRecordingSession* session,
                                                 SnowRecordingExclusionStatus* status) {
-    *status = {1, 1, 0};
+    *status = session->exclusionStatus;
     return 1;
 }
 SnowRecordingResult snow_recording_audio_monitor_create(uint32_t source, int32_t gain,
@@ -5417,6 +5596,28 @@ void recordingSettingsDialog() {
                 "recording preferences must keep descriptions out of the compact form rows");
     }
     const int apiModeCount = form->field(QStringLiteral("screen-recording.api-mode")) ? 1 : 0;
+    if (!snow_shot::platform::supportsWindowCaptureExclusion()) {
+        require(
+            !form->field(QStringLiteral("screen-recording.capture-toolbar")) &&
+                form->items().size() == 11 + apiModeCount &&
+                !registry.field(QStringLiteral("screen-recording.capture-toolbar")) &&
+                !registry.field(QStringLiteral("screenshot.capture-ui-in-scrolling-screenshot")),
+            "unsupported capture settings are absent from the dialog and main settings");
+        modal->accept();
+        toolbarPalette->recordingCloseRequested();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        const snow_shot::storage::ScreenshotSettings screenshot;
+        snow_shot::presentation::GlobalShortcutManager shortcuts;
+        settings::BuiltInSettingsBackend backend(shortcuts);
+        require(saved.setCaptureToolbarInRecording(false) &&
+                    screenshot.setCaptureUiInScrollingScreenshot(false) &&
+                    backend.resetSection(settings::SettingsSectionReset::ScreenRecordingCapture) &&
+                    backend.resetSection(settings::SettingsSectionReset::ScreenshotCapture) &&
+                    !saved.captureToolbarInRecording() &&
+                    !screenshot.captureUiInScrollingScreenshot(),
+                "resetting visible capture settings preserves hidden preferences");
+        return;
+    }
     // Video/audio (5), animation (3), encoding (3), capture (1).
     require(form->items().size() == expectedCount && expectedCount == 12 + apiModeCount,
             "recording popup must contain exactly the requested settings categories");
@@ -10698,25 +10899,74 @@ void recordingFollowAreaExclusionTests() {
         for (const bool excludeSucceeds : {false, true}) {
             QVector<QWidget*> excluded;
             QVector<QWidget*> restored;
+            QHash<QWidget*, uint32_t> identities;
             ScreenRecordingController controller(testEffectsSource);
-            controller.setCaptureExclusionSetterForTests([&](QWidget* window, bool enabled) {
-                (enabled ? excluded : restored).push_back(window);
-                return !enabled || excludeSucceeds;
-            });
+            controller.setCaptureExclusionForTests(
+                true,
+                [&](QWidget* window, bool enabled) {
+                    (enabled ? excluded : restored).push_back(window);
+                    return !enabled || excludeSucceeds;
+                },
+                [&](QWidget* window) -> std::optional<uint32_t> {
+                    const auto it = identities.constFind(window);
+                    if (it == identities.cend())
+                        return std::nullopt;
+                    return it.value();
+                });
             controller.open({40, 40, 320, 240});
             auto* area = recordingAreaWindow();
-            auto* toolbar = palette()->window();
+            auto* toolbar = qobject_cast<ScreenRecordingToolbarWindow*>(palette()->window());
+            require(toolbar, "follow capture requires the recording toolbar");
+            auto* edge = toolbar->autoHideControlWindow();
+            identities = {{area, 1}, {toolbar, 2}, {edge, 3}};
+#ifdef Q_OS_WIN
+            namespace composition = snow_shot::platform::windows::detail;
+            require(composition::allowsCaptureExclusionComposition(area) &&
+                        !composition::usesCaptureExclusionComposition(area),
+                    "the follow area must opt into composition without enabling it eagerly");
+#endif
             controller.startRecording();
             waitForRecording(controller);
             require(excluded.contains(area) && excluded.contains(toolbar) == !captureToolbar,
                     "area exclusion is attempted independently of toolbar capture");
+            const auto expectedIds = [&](uint32_t areaId) {
+                if (!excludeSucceeds)
+                    return std::vector<uint32_t>{};
+                std::vector<uint32_t> ids{areaId};
+                if (!captureToolbar)
+                    ids.insert(ids.end(), {2, 3});
+                std::sort(ids.begin(), ids.end());
+                return ids;
+            };
+            auto startupIds = lastExcludedWindows;
+            std::sort(startupIds.begin(), startupIds.end());
+            require(startupIds == expectedIds(1) &&
+                        lastCreatedSession->requiredWindows == expectedIds(1),
+                    "startup and the live filter share the same deterministic window IDs");
+            const auto warnings = area->findChildren<adqt::widgets::AdMessageHandle*>();
+            require(warnings.size() == (excludeSucceeds ? 0 : 1),
+                    "failed area exclusion warns once regardless of the toolbar preference");
             require(area->isVisible() && area->windowOpacity() == 1.0 && restored.isEmpty(),
                     "success and failure preserve the visible overlay and its active lease");
             const qsizetype attempts = excluded.count(area);
+            // Simulate the transient parents Qt clears when it replaces the area surface.
+            toolbar->windowHandle()->setTransientParent(nullptr);
+            edge->windowHandle()->setTransientParent(nullptr);
+            identities[area] = 4;
             area->captureSurfaceChanged();
             QCoreApplication::processEvents();
-            require(excluded.count(area) > attempts && area->isVisible(),
-                    "a replaced native area surface revalidates exclusion without hiding");
+            require(lastCreatedSession->requiredWindows == expectedIds(4),
+                    "the replacement filter retires the old area ID and keeps live controls");
+            require(excluded.count(area) == attempts + 1 && area->isVisible() &&
+                        toolbar->windowHandle()->transientParent() == area->windowHandle() &&
+                        edge->windowHandle()->transientParent() == area->windowHandle(),
+                    "area replacement must restore ownership and revalidate exclusion once");
+            edge->windowHandle()->setTransientParent(nullptr);
+            area->captureSurfaceChanged();
+            QCoreApplication::processEvents();
+            require(edge->windowHandle()->transientParent() == area->windowHandle() &&
+                        warnings == area->findChildren<adqt::widgets::AdMessageHandle*>(),
+                    "an orphaned edge control is reattached without repeating the warning");
             palette()->recordingStopRequested();
             waitForIdle(controller);
             require(restored.contains(area) == excludeSucceeds &&
@@ -11456,6 +11706,9 @@ void recordingFollowDisplayHandoff() {
     auto now = std::chrono::steady_clock::time_point{};
     ScreenRecordingController controller(testEffectsSource);
     controller.setFollowClockForTests([&] { return now; });
+    // Exercise the complete painted guide without an offscreen affinity failure
+    // placing an animated warning over the top border.
+    controller.setCaptureExclusionForTests(true, [](QWidget*, bool) { return true; });
     const QRect selected(firstBounds.topLeft() + QPoint(40, 40), QSize(320, 240));
     controller.open(selected);
     auto* area = recordingAreaWindow();
@@ -11625,6 +11878,8 @@ template <typename Application> int runRecordingControllerTests(Application& app
     }
 #ifdef Q_OS_WIN
     if (app.arguments().contains(QStringLiteral("--follow-area-native-only"))) {
+        recordingFollowAreaCompositionPreservesControls();
+        recordingFollowToolbarPopupExclusion();
         ScreenRecordingAreaWindow area;
         const QRect screen =
             ScreenshotGeometryMapper::physicalRectForScreen(*QGuiApplication::primaryScreen());
@@ -11633,7 +11888,7 @@ template <typename Application> int runRecordingControllerTests(Application& app
         area.setFollowCaptureActive(true);
         area.setRecordingState(ScreenshotToolPalette::RecordingState::Recording);
         return verifyFollowAreaCaptureExclusion(
-            area, [&] { area.setCaptureViewport(QRectF(selected.translated(60, 40))); });
+            area, [&] { area.setCaptureViewport(area.captureViewport().translated(60, 40)); });
     }
     if (app.arguments().contains(QStringLiteral("--toolbar-exclusion-stacking-only"))) {
         recordingCaptureExclusionPreservesToolbarStacking();
@@ -11993,7 +12248,8 @@ template <typename Application> int runRecordingControllerTests(Application& app
     }
     if (app.arguments().contains(QStringLiteral("--settings-dialog-only"))) {
         recordingSettingsDialog();
-        recordingActionToolbarPreferenceUpdatesOpenWindow();
+        if (snow_shot::platform::supportsWindowCaptureExclusion())
+            recordingActionToolbarPreferenceUpdatesOpenWindow();
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--color-sampling-only"))) {
@@ -12418,6 +12674,11 @@ template <typename Application> int runRecordingControllerTests(Application& app
     if (app.arguments().contains(QStringLiteral("--capture-exclusion-only"))) {
         recordingPopupExclusionTests();
         recordingCaptureExclusionWiring();
+#ifdef Q_OS_WIN
+        recordingFollowToolbarPopupExclusion();
+        recordingControlsWhenExclusionUnavailable(false);
+        recordingControlsWhenExclusionUnavailable(true);
+#endif
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--toolbar-auto-hide-only"))) {

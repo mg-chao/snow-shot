@@ -697,7 +697,7 @@ void surfaceGuardAndLifetime() {
     fixture.outside();
     expire(fixture.retreat());
     require(requests > 0 && fixture.toolbar.isVisible() && !fixture.control()->isVisible(),
-            "a failed or pending capture-exclusion guard must keep the expanded toolbar visible");
+            "a pending capture-exclusion guard must keep the expanded toolbar visible");
     const int pendingRequests = requests;
     QTimer* watch = nullptr;
     for (auto* candidate :

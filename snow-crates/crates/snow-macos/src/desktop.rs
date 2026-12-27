@@ -6,7 +6,10 @@ use crate::{
     compositor::{Compositor, Layer},
     content::{self, DisplayInfo, SharedSnapshot, WindowProbe},
     deadline::Deadline,
-    exclusion_update::{NativeUpdateBarrier, NativeUpdateProgress},
+    exclusion_update::{
+        ExclusionRequest, ExclusionSnapshot, ExclusionState, NativeUpdateBarrier,
+        NativeUpdateProgress,
+    },
     startup::CaptureStartup,
 };
 use objc2::rc::Retained;
@@ -36,20 +39,6 @@ pub struct DisplayId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WindowId(pub u32);
 
-#[derive(Clone)]
-struct ExclusionRequest {
-    generation: u64,
-    windows: Vec<u32>,
-    processes: Vec<i32>,
-    required: Vec<u32>,
-}
-#[derive(Default)]
-struct ExclusionState {
-    requested: u64,
-    applied: u64,
-    failed: u64,
-    pending: Option<ExclusionRequest>,
-}
 /// Latest-request mailbox. Native content discovery and update acknowledgments
 /// are handled independently of recording commands and video encoding.
 #[derive(Clone, Default)]
@@ -71,45 +60,30 @@ impl ExclusionControl {
         }
         processes.sort_unstable();
         processes.dedup();
-        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        state.requested = state
-            .requested
-            .checked_add(1)
-            .ok_or_else(|| geometry("exclusion generation overflow"))?;
-        let generation = state.requested;
-        state.pending = Some(ExclusionRequest {
-            generation,
-            windows,
-            processes,
-            required,
-        });
-        Ok(generation)
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .request(windows, processes, required)
+            .ok_or_else(|| geometry("exclusion generation overflow"))
     }
     pub fn status(&self) -> (u64, u64, u32) {
-        let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let status = if state.applied == state.requested {
-            0
-        } else if state.failed == state.requested {
-            2
-        } else {
-            1
-        };
-        (state.requested, state.applied, status)
+        self.snapshot().status()
+    }
+    fn snapshot(&self) -> ExclusionSnapshot {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot()
     }
     fn take_pending(&self) -> Option<ExclusionRequest> {
         self.0
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .pending
-            .take()
+            .take_pending()
     }
-    fn complete(&self, generation: u64, success: bool) {
+    fn complete(&self, generation: u64, applied_required: Option<Vec<u32>>) {
         let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if success {
-            state.applied = generation;
-        } else {
-            state.failed = generation;
-        }
+        state.complete(generation, applied_required);
     }
 }
 enum ExclusionFlight {
@@ -570,7 +544,6 @@ pub struct DesktopSession {
     window_snapshot: Option<WindowSnapshot>,
     exclusion_control: Option<ExclusionControl>,
     exclusion_flight: Option<ExclusionFlight>,
-    required_excluded_windows: Vec<u32>,
     follow: Option<follow::FollowState>,
 }
 /// A single desktop discovery supplies both native geometry and stream filters.
@@ -747,7 +720,6 @@ impl PreparedDesktop {
             window_snapshot,
             exclusion_control: None,
             exclusion_flight: None,
-            required_excluded_windows: Vec::new(),
             follow,
         })
     }
@@ -800,6 +772,26 @@ impl DesktopSession {
     pub fn set_exclusion_control(&mut self, control: ExclusionControl) {
         self.exclusion_control = Some(control);
     }
+    fn exclusion_snapshot(&self) -> ExclusionSnapshot {
+        self.exclusion_control
+            .as_ref()
+            .map(ExclusionControl::snapshot)
+            .unwrap_or_default()
+    }
+    fn finish_exclusions(
+        &mut self,
+        control: &ExclusionControl,
+        request: ExclusionRequest,
+        success: bool,
+    ) {
+        // The active streams may have applied only part of a failed update.
+        // Reopens and handoffs must use the last fully acknowledged configuration.
+        if success {
+            self.config.excluded_windows = request.windows;
+            self.config.excluded_processes = request.processes;
+        }
+        control.complete(request.generation, success.then_some(request.required));
+    }
     pub fn poll_exclusions(&mut self) -> MacResult<()> {
         let Some(control) = self.exclusion_control.clone() else {
             return Ok(());
@@ -808,20 +800,16 @@ impl DesktopSession {
             match flight {
                 ExclusionFlight::Preparing { request, result } => match result.try_recv() {
                     Ok(Ok(content)) => {
-                        self.config.excluded_windows.clone_from(&request.windows);
-                        self.config
-                            .excluded_processes
-                            .clone_from(&request.processes);
-                        self.required_excluded_windows.clone_from(&request.required);
                         let mut failed = false;
                         let results = self
                             .streams
                             .iter()
                             .enumerate()
                             .filter_map(|(index, stream)| {
-                                match stream
-                                    .update_exclusions(&self.capture_config(index), &content)
-                                {
+                                let mut candidate = self.capture_config(index);
+                                candidate.excluded_windows.clone_from(&request.windows);
+                                candidate.excluded_processes.clone_from(&request.processes);
+                                match stream.update_exclusions(&candidate, &content) {
                                     Ok(result) => Some(result),
                                     Err(_) => {
                                         failed = true;
@@ -836,7 +824,7 @@ impl DesktopSession {
                             self.inspected_at = Instant::now();
                         }
                         if results.is_empty() {
-                            control.complete(request.generation, !failed);
+                            self.finish_exclusions(&control, request, !failed);
                         } else {
                             self.exclusion_flight = Some(ExclusionFlight::Applying {
                                 request,
@@ -849,7 +837,7 @@ impl DesktopSession {
                         }
                     }
                     Ok(Err(_)) | Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                        control.complete(request.generation, false);
+                        control.complete(request.generation, None);
                     }
                     Err(crossbeam_channel::TryRecvError::Empty) => {
                         self.exclusion_flight =
@@ -873,7 +861,7 @@ impl DesktopSession {
                     match barrier.poll(results.len(), failed, Instant::now()) {
                         NativeUpdateProgress::Pending { report_timeout } => {
                             if report_timeout {
-                                control.complete(request.generation, false);
+                                control.complete(request.generation, None);
                             }
                             // A timeout cannot cancel a native mutation. Keep
                             // all unfinished callbacks before issuing a newer filter.
@@ -888,7 +876,7 @@ impl DesktopSession {
                             self.latest.fill(None);
                             self.generation += 1;
                             self.configuration_pending = true;
-                            control.complete(request.generation, success);
+                            self.finish_exclusions(&control, request, success);
                         }
                     }
                 }
@@ -915,7 +903,7 @@ impl DesktopSession {
                     self.exclusion_flight = Some(ExclusionFlight::Preparing { request, result });
                 }
                 Err(_) => {
-                    control.complete(request.generation, false);
+                    control.complete(request.generation, None);
                 }
             }
         }
@@ -1019,7 +1007,7 @@ impl DesktopSession {
         )?;
         // A prepared popup can disappear temporarily from discovery. Retain
         // the existing verified streams until replacements can include every ID.
-        if !content::has_required_windows(&content, &self.required_excluded_windows) {
+        if !content::has_required_windows(&content, &self.exclusion_snapshot().required) {
             if self.streams.is_empty() {
                 // A paused or new session has no verified stream to keep.
                 self.pending_content = None;
@@ -1060,11 +1048,8 @@ impl DesktopSession {
             return Ok(());
         };
         let current_topology = topology()?;
-        let (exclusions, _, status) = self
-            .exclusion_control
-            .as_ref()
-            .map_or((0, 0, 0), ExclusionControl::status);
-        let settled = status == 0 && self.exclusion_flight.is_none();
+        let filters = self.exclusion_snapshot();
+        let (exclusions, settled) = filters.handoff_filter(self.exclusion_flight.is_some());
         let follow = self.follow.as_mut().unwrap();
         follow.recover |= current_topology != self.topology;
         if let Some(prepared) =
@@ -1101,7 +1086,7 @@ impl DesktopSession {
                 current_topology,
                 cursor,
                 exclusions,
-                &self.required_excluded_windows,
+                &filters.required,
             )?;
         }
         Ok(())
@@ -1144,7 +1129,7 @@ impl DesktopSession {
                 false,
             )?),
         };
-        if !content::has_required_windows(&shared, &self.required_excluded_windows) {
+        if !content::has_required_windows(&shared, &self.exclusion_snapshot().required) {
             return Err(MacError::Inactive);
         }
         trace.record(c"filters_ready", self.plan.sources.len() as i64);
@@ -1164,6 +1149,11 @@ impl DesktopSession {
                     return Err(error);
                 }
             }
+        }
+        // A pause can retire a group while its filter callbacks are pending.
+        // This group opened with the previous, committed configuration.
+        if let Some(ExclusionFlight::Applying { barrier, .. }) = &mut self.exclusion_flight {
+            barrier.stream_group_replaced();
         }
         self.streams = group;
         Ok(())
@@ -1881,7 +1871,6 @@ mod tests {
             window_snapshot: None,
             exclusion_control: None,
             exclusion_flight: None,
-            required_excluded_windows: Vec::new(),
             follow: None,
         }
     }
@@ -2135,17 +2124,34 @@ mod tests {
         assert_eq!(first.windows, vec![7, 9]);
         assert_eq!(first.processes, vec![4]);
         assert_eq!(control.request(vec![10], vec![], vec![10]).unwrap(), 2);
-        control.complete(first.generation, true);
+        control.complete(first.generation, Some(first.required));
         assert_eq!(control.status(), (2, 1, 1));
         let second = control.take_pending().unwrap();
-        control.complete(second.generation, false);
+        control.complete(second.generation, None);
         assert_eq!(control.status(), (2, 1, 2));
         assert!(control.request(vec![10], vec![], vec![11]).is_err());
         assert_eq!(control.status(), (2, 1, 2));
         assert_eq!(control.request(vec![10], vec![], vec![10]).unwrap(), 3);
         let third = control.take_pending().unwrap();
-        control.complete(third.generation, true);
+        control.complete(third.generation, Some(third.required));
         assert_eq!(control.status(), (3, 3, 0));
+    }
+    #[test]
+    fn failed_native_filter_never_becomes_the_reopen_configuration() {
+        let display = display(1, 0.0, 100.0, 1.0);
+        let mut session = session_for_plan(region_plan(display.bounds, &[display], None).unwrap());
+        let control = ExclusionControl::default();
+        session.set_exclusion_control(control.clone());
+        control.request(vec![5, 7], vec![3], vec![5, 7]).unwrap();
+        session.finish_exclusions(&control, control.take_pending().unwrap(), true);
+        // A failed replacement must neither promote 9 nor wait for the retired 5.
+        control.request(vec![7, 9], vec![4], vec![7, 9]).unwrap();
+        session.finish_exclusions(&control, control.take_pending().unwrap(), false);
+        assert_eq!(session.capture_config(0).excluded_windows, [5, 7]);
+        assert_eq!(session.capture_config(0).excluded_processes, [3]);
+        let filters = session.exclusion_snapshot();
+        assert_eq!(&*filters.required, &[7]);
+        assert_eq!(filters.handoff_filter(false), (1, true));
     }
     #[test]
     fn exclusions_keep_only_the_latest_unstarted_request() {

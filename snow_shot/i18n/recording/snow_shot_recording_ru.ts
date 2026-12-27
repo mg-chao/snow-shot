@@ -358,6 +358,10 @@ Keep this folder to recover the recording</source>
             <translation>Не удалось завершить запись. Медиафайл для восстановления сохранён в %1.</translation>
         </message>
         <message>
+            <source>The recording may include on-screen controls</source>
+            <translation>В запись могут попасть экранные элементы управления</translation>
+        </message>
+        <message>
             <source>The recording operation failed</source>
             <translation>Не удалось выполнить операцию записи</translation>
         </message>
@@ -368,10 +372,6 @@ Keep this folder to recover the recording</source>
         <message>
             <source>Unable to create the recording directory</source>
             <translation>Не удалось создать каталог записи</translation>
-        </message>
-        <message>
-            <source>Unable to exclude toolbar controls from recording</source>
-            <translation>Не удалось исключить элементы панели инструментов из записи</translation>
         </message>
         <message>
             <source>Unknown recording error</source>

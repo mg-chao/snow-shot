@@ -15,7 +15,8 @@ namespace {
 // on this path, so keep its native region in sync with the completed image.
 class CaptureExclusionComposition final : public QRhiWidget {
   public:
-    explicit CaptureExclusionComposition(QWidget* window) {
+    explicit CaptureExclusionComposition(QWidget* window)
+        : m_regionProvider(captureExclusionRegionProvider(window)) {
         setObjectName(QStringLiteral("snowCaptureExclusionComposition"));
         setApi(Api::Direct3D11);
         setFocusPolicy(Qt::NoFocus);
@@ -68,18 +69,22 @@ class CaptureExclusionComposition final : public QRhiWidget {
         auto* store = window->backingStore();
         if (!window->internalWinId() || !store || store->size().isEmpty() || !store->handle())
             return;
-        // toImage is a shared CPU image on the Windows backing store, not a GPU
-        // readback. Keep this Qt platform dependency confined to this file.
-        const QImage image = store->handle()->toImage();
-        if (image.isNull())
-            return;
+        auto coverage = m_regionProvider ? m_regionProvider() : std::nullopt;
+        if (!coverage) {
+            // toImage shares the Windows CPU backing image. Avoid even walking
+            // its pixels for windows that already know their painted geometry.
+            const QImage image = store->handle()->toImage();
+            if (image.isNull())
+                return;
+            coverage = captureExclusionAlphaRegion(image);
+        }
         const auto hwnd = reinterpret_cast<HWND>(window->internalWinId());
         POINT clientOrigin{};
         RECT frame{};
         if (!ClientToScreen(hwnd, &clientOrigin) || !GetWindowRect(hwnd, &frame))
             return;
-        const QRegion region = captureExclusionAlphaRegion(image).translated(
-            clientOrigin.x - frame.left, clientOrigin.y - frame.top);
+        const QRegion region =
+            coverage->translated(clientOrigin.x - frame.left, clientOrigin.y - frame.top);
         if (m_regionCache.matches(hwnd, region))
             return;
         // Qt exports an empty region as nullptr; Windows interprets nullptr as
@@ -98,6 +103,7 @@ class CaptureExclusionComposition final : public QRhiWidget {
         m_regionCache.remember(hwnd, region);
     }
 
+    WindowCaptureRegionProvider m_regionProvider;
     QPointer<QWindow> m_nativeWindow;
     CaptureExclusionRegionCache m_regionCache;
     bool m_dispatching = false;
@@ -134,7 +140,7 @@ bool usesCaptureExclusionComposition(const QWidget* window) {
 
 bool applyCaptureExclusionCompositionFallback(QWidget* window) {
     if (!window || !window->isWindow() || !window->testAttribute(Qt::WA_TranslucentBackground) ||
-        !window->property(captureExclusionCompositionFallbackProperty).toBool() ||
+        !allowsCaptureExclusionComposition(window) ||
         QGuiApplication::platformName() != QStringLiteral("windows") ||
         usesCaptureExclusionComposition(window)) {
         return false;
@@ -143,8 +149,14 @@ bool applyCaptureExclusionCompositionFallback(QWidget* window) {
     // Hidden owned tools (such as the scrolling thumbnail) may not have one yet.
     // Materialize the target first, or Qt can recreate its owner's native window
     // and retire sibling toolbars and the owner's existing capture affinity.
-    window->winId();
+    if (!window->winId())
+        return false;
+    // Detached tools have no QWidget parent from which Qt can recover their
+    // owner. Preserve it across QWindow replacement, before the tool is shown.
+    const QPointer<QWindow> owner = window->windowHandle()->transientParent();
     new CaptureExclusionComposition(window);
+    if (auto* handle = window->windowHandle(); owner && handle && !handle->transientParent())
+        handle->setTransientParent(owner);
     return true;
 }
 } // namespace snow_shot::platform::windows::detail
