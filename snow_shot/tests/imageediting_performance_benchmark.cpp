@@ -22,6 +22,7 @@
 #include <utility>
 
 using namespace snow_shot::presentation;
+using snow_shot::ImageCropEffect;
 namespace {
 void require(bool value, const char* message) {
     if (!value)
@@ -30,6 +31,72 @@ void require(bool value, const char* message) {
 double milliseconds(const QElapsedTimer& timer) {
     return double(timer.nsecsElapsed()) / 1e6;
 }
+QJsonObject measureCropPreview(QSize size, ImageEditingMode mode, bool filtered, int prior = 0) {
+    ImageEditingSource source;
+    source.image = QImage(size.width(), size.height() + prior, QImage::Format_ARGB32_Premultiplied);
+    source.image.fill(QColor(230, 240, 250, 160));
+    source.canvasRect = QRectF(QPointF(), source.image.size());
+    ImageEditingDocument document;
+    require(document.load(source), "crop benchmark opens");
+    for (int i = 0; i < prior; ++i) {
+        ImageEditingStrip strip{ImageStripAxis::Rows,
+                                (i + 1) * size.height() / (prior + 1),
+                                -1,
+                                {ImageCropEffect::Style::Wave, 100, Qt::transparent}};
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                    document.stripRequest(strip))) == SnowCanvasImageEditResult::Applied,
+                "apply preceding cut");
+    }
+    require(document.image().size() == size, "same benchmark size");
+    if (filtered)
+        require(
+            !document.runtime()
+                 .applyAnnotationTransaction(QByteArrayLiteral(
+                     R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[0,0,800,600],"style":{"filter":"gaussian_blur","strength":0.5}}]})"))
+                 .isEmpty(),
+            "crop filter fixture");
+    ImageEditingCanvas canvas(document);
+    canvas.resize(1280, 800);
+    canvas.setMode(mode);
+    canvas.setCropEffect({ImageCropEffect::Style::TornPaper, 100, Qt::transparent});
+    canvas.show();
+    canvas.fit();
+    QApplication::processEvents();
+    const bool rows = mode == ImageEditingMode::CropRows;
+    const auto move = [&](double fraction, bool press) {
+        const auto view = canvas.canvasToViewTransform().map(QPointF(
+            size.width() * (rows ? 0.5 : fraction), size.height() * (rows ? fraction : 0.5)));
+        QMouseEvent event(press ? QEvent::MouseButtonPress : QEvent::MouseMove, view,
+                          canvas.mapToGlobal(view), press ? Qt::LeftButton : Qt::NoButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&canvas, &event);
+        QApplication::processEvents();
+    };
+    move(0.4, true);
+    move(0.42, false);
+    require(canvas.stripDragActive(), "crop benchmark starts a real drag");
+    const auto before = snow::test_support::memorySnapshot();
+    QElapsedTimer timer;
+    std::vector<double> frames;
+    for (int i = 0; i < 40; ++i) {
+        timer.start();
+        move(0.43 + i * 0.004, false);
+        frames.push_back(milliseconds(timer));
+    }
+    const auto after = snow::test_support::memorySnapshot();
+    require(canvas.cancelDrag(), "crop preview remains active until cancellation");
+    std::sort(frames.begin(), frames.end());
+    return {{QStringLiteral("prior_row_cuts"), prior},
+            {QStringLiteral("axis"), rows ? QStringLiteral("rows") : QStringLiteral("columns")},
+            {QStringLiteral("height"), size.height()},
+            {QStringLiteral("filtered"), filtered},
+            {QStringLiteral("drag_p50_ms"), frames[20]},
+            {QStringLiteral("drag_p95_ms"), frames[37]},
+            {QStringLiteral("peak_resident_bytes"), qint64(after.peakResidentBytes)},
+            {QStringLiteral("drag_private_bytes_delta"),
+             qint64(after.footprintBytes) - qint64(before.footprintBytes)}};
+}
+
 QJsonObject measureExpansion(const QString& name, QSize size, ImageStripAxis axis) {
     ImageEditingSource source;
     source.image = QImage(size, QImage::Format_ARGB32_Premultiplied);
@@ -316,7 +383,15 @@ int main(int argc, char** argv) {
         return 1;
     try {
         QJsonArray report;
-        if (QApplication::arguments().contains(QStringLiteral("--transforms-only"))) {
+        if (QApplication::arguments().contains(QStringLiteral("--crop-preview-only"))) {
+            for (auto size : {QSize(3840, 2160), QSize(2160, 16000)})
+                for (auto mode : {ImageEditingMode::CropRows, ImageEditingMode::CropColumns})
+                    for (bool filtered : {false, true})
+                        report.append(measureCropPreview(size, mode, filtered));
+            // Include repeated perpendicular cuts, where every contour can meet an earlier one.
+            report.append(
+                measureCropPreview(QSize(2160, 16000), ImageEditingMode::CropColumns, false, 20));
+        } else if (QApplication::arguments().contains(QStringLiteral("--transforms-only"))) {
             report.append(measureTransforms(QStringLiteral("4k"), QSize(3840, 2160)));
             report.append(measureTransforms(QStringLiteral("tall"), QSize(2160, 16000)));
             report.append(

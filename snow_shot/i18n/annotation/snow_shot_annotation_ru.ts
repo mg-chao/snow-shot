@@ -31,6 +31,10 @@
             <translation>%1 (недоступно)</translation>
         </message>
         <message>
+            <source>%1 px</source>
+            <translation>%1 px</translation>
+        </message>
+        <message>
             <source>1 decimal place</source>
             <translation>1 знак после запятой</translation>
         </message>
@@ -399,6 +403,10 @@
             <translation>Не удалось сохранить шаблон разметки</translation>
         </message>
         <message>
+            <source>Crop style</source>
+            <translation>Стиль обрезки</translation>
+        </message>
+        <message>
             <source>Cross</source>
             <translation>Крестик</translation>
         </message>
@@ -451,8 +459,8 @@
             <translation>Специализированная модель</translation>
         </message>
         <message>
-            <source>Default</source>
-            <translation>По умолчанию</translation>
+            <source>Default font</source>
+            <translation>Шрифт по умолчанию</translation>
         </message>
         <message>
             <source>Degrees</source>
@@ -545,6 +553,10 @@
         <message>
             <source>Effect settings</source>
             <translation>Настройки эффектов</translation>
+        </message>
+        <message>
+            <source>Effect size</source>
+            <translation>Размер эффекта</translation>
         </message>
         <message>
             <source>Elbow arrow</source>
@@ -673,6 +685,14 @@
         <message>
             <source>Freehand region</source>
             <translation>Область от руки</translation>
+        </message>
+        <message>
+            <source>Gap color</source>
+            <translation>Цвет зазора</translation>
+        </message>
+        <message>
+            <source>Gap color %1</source>
+            <translation>Цвет зазора %1</translation>
         </message>
         <message>
             <source>Gaussian blur</source>
@@ -971,6 +991,10 @@
             <translation>Многоязычное (быстрое)</translation>
         </message>
         <message>
+            <source>No effect</source>
+            <translation>Без эффекта</translation>
+        </message>
+        <message>
             <source>No fill</source>
             <translation>Без заливки</translation>
         </message>
@@ -1213,6 +1237,10 @@
         <message>
             <source>Save to file</source>
             <translation>Сохранить в файл</translation>
+        </message>
+        <message>
+            <source>Sawtooth</source>
+            <translation>Зубцы</translation>
         </message>
         <message>
             <source>Screen recording settings</source>
@@ -1651,6 +1679,10 @@
             <translation>Облачко мыслей</translation>
         </message>
         <message>
+            <source>Torn Paper</source>
+            <translation>Рваная бумага</translation>
+        </message>
+        <message>
             <source>Translation service</source>
             <translation>Сервис перевода</translation>
         </message>
@@ -1729,6 +1761,10 @@
         <message>
             <source>Watermark text</source>
             <translation>Текст водяного знака</translation>
+        </message>
+        <message>
+            <source>Wave</source>
+            <translation>Волна</translation>
         </message>
         <message>
             <source>Webcam frame rate</source>

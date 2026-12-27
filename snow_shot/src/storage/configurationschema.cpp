@@ -1663,6 +1663,7 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      nullptr, &kSchemaAllowed37},
     {u"screenshot_toolbar/layout", factoryDefault(SchemaDefaultFactory::DrawingToolbar),
      ConfigurationValueKind::Structured},
+    {u"image_editing/crop_effect", emptyObjectDefault(), ConfigurationValueKind::Structured},
     {u"image_editing/action_tools_layout",
      factoryDefault(SchemaDefaultFactory::ImageEditingToolbar), ConfigurationValueKind::Structured},
     {u"pin_to_screen/action_tools_layout", factoryDefault(SchemaDefaultFactory::PinnedToolbar),

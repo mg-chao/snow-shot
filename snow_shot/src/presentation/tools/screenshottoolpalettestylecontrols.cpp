@@ -692,7 +692,7 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text font size %1 (%2px)"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text font family"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Font family"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Default"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Default font"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mixed"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text alignment"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrow outline color transparent"),
@@ -3179,7 +3179,6 @@ QWidget* ScreenshotToolPaletteStyleControls::buildAngleFamily(
         ScreenshotToolPaletteSelectEditorConfig config;
         config.objectName = QStringLiteral("screenshotAngleDecimalsSelect");
         config.accessibleName = QStringLiteral("Decimal places");
-        config.tooltip = QStringLiteral("Decimal places");
         config.baseWidth = 128;
         m_angleDecimalsEditor = createScreenshotToolPaletteSelectEditor(controls, config, metrics);
         auto* model = new QStandardItemModel(m_angleDecimalsEditor.select);
@@ -3354,7 +3353,6 @@ QWidget* ScreenshotToolPaletteStyleControls::buildDistanceFamily(
         ScreenshotToolPaletteSelectEditorConfig config;
         config.objectName = QStringLiteral("screenshotDistanceDecimalsSelect");
         config.accessibleName = QStringLiteral("Decimal places");
-        config.tooltip = QStringLiteral("Decimal places");
         config.baseWidth = 128;
         m_distanceDecimalsEditor =
             createScreenshotToolPaletteSelectEditor(controls, config, metrics);
@@ -4493,6 +4491,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
         takeReusableWidget(kRoleWatermarkTemplate, kSignatureWatermarkTemplate, layout, controls));
     if (m_watermarkTemplateSelect == nullptr) {
         m_watermarkTemplateSelect = new adqt::widgets::AdSelect(controls);
+        m_watermarkTemplateSelect->setSelectionTooltipEnabled(false);
         m_watermarkTemplateCallbackContext = controlCallbackContext(m_watermarkTemplateSelect);
         layout->addWidget(m_watermarkTemplateSelect);
         m_watermarkTemplateSelect->setMode(adqt::widgets::AdSelect::Mode::Single);
@@ -4560,7 +4559,6 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
     stampScreenshotToolbarReferenceWidth(m_watermarkTemplateSelect,
                                          kScreenshotToolPaletteSelectWidth);
     setScreenshotToolPalettePlaceholderSource(m_watermarkTemplateSelect, "Template");
-    setScreenshotToolPaletteTooltipSource(m_watermarkTemplateSelect, "Template");
     setScreenshotToolPaletteAccessibleNameSource(m_watermarkTemplateSelect, "Template");
     QObject::connect(
         m_watermarkTemplateSelect, &adqt::widgets::AdSelect::popupOpening,
@@ -4607,24 +4605,23 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
                          m_watermarkTemplateCallbackContext, [this, editor]() {
                              m_watermarkTemplateEditCursor = editor->cursorPosition();
                          });
-        QObject::connect(editor, &QLineEdit::textEdited, m_watermarkTemplateCallbackContext,
-                         [this, editor](const QString& summary) {
-                             const QString value = decodeWatermarkToolbarText(summary);
-                             int cursor =
-                                 m_watermarkTemplateEditCursor.value_or(editor->cursorPosition());
-                             m_watermarkTemplateEditCursor.reset();
-                             syncWatermarkTemplateEditorValue(value);
-                             const QString displayed = editor->text();
-                             if (displayed != summary) {
-                                 // A multiline paste can expand the text before the caret.
-                                 const QString prefix =
-                                     decodeWatermarkToolbarText(summary.left(cursor));
-                                 cursor = static_cast<int>(std::min(
-                                     encodeWatermarkToolbarText(prefix).size(), displayed.size()));
-                             }
-                             editor->setCursorPosition(cursor);
-                             setWatermarkTemplateValue(value);
-                         });
+        QObject::connect(
+            editor, &QLineEdit::textEdited, m_watermarkTemplateCallbackContext,
+            [this, editor](const QString& summary) {
+                const QString value = decodeWatermarkToolbarText(summary);
+                int cursor = m_watermarkTemplateEditCursor.value_or(editor->cursorPosition());
+                m_watermarkTemplateEditCursor.reset();
+                syncWatermarkTemplateEditorValue(value);
+                const QString displayed = editor->text();
+                if (displayed != summary) {
+                    // A multiline paste can expand the text before the caret.
+                    const QString prefix = decodeWatermarkToolbarText(summary.left(cursor));
+                    cursor = static_cast<int>(
+                        std::min(encodeWatermarkToolbarText(prefix).size(), displayed.size()));
+                }
+                editor->setCursorPosition(cursor);
+                setWatermarkTemplateValue(value);
+            });
     }
     QObject::connect(m_watermarkTemplateSelect, &adqt::widgets::AdSelect::popupVisibleChanged,
                      m_watermarkTemplateCallbackContext, [this](bool visible) {
@@ -4828,7 +4825,6 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
     ScreenshotToolPaletteSelectEditorConfig typeSelectConfig;
     typeSelectConfig.objectName = prefix + QStringLiteral("TypeSelect");
     typeSelectConfig.accessibleName = QStringLiteral("Mosaic type");
-    typeSelectConfig.tooltip = QStringLiteral("Mosaic type");
     typeSelectConfig.placeholder = QStringLiteral("Mosaic type");
     result.typeSelect = dynamic_cast<adqt::widgets::AdSelect*>(
         takeReusableWidget(kRoleFilterType, typeSignature, layout, result.controls));
@@ -4973,7 +4969,6 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
         regionsConfig.objectName = QStringLiteral("screenshotFillRegionsSelect");
         regionsConfig.placeholder = QStringLiteral("Fill regions");
         regionsConfig.accessibleName = QStringLiteral("Fill regions");
-        regionsConfig.tooltip = QStringLiteral("Fill regions");
         result.fillRegionsSelect =
             createScreenshotToolPaletteSelectEditor(result.controls, regionsConfig, metrics).select;
         auto* model = new QStandardItemModel(result.fillRegionsSelect);
@@ -7547,17 +7542,14 @@ void ScreenshotToolPaletteStyleControls::syncWatermarkTemplateEditorValue(
         return;
     }
     const QString summary = encodeWatermarkToolbarText(templateValue);
-    const QString tooltip = watermarkFieldTooltip(watermarkTemplateText("Template"), summary);
     const QSignalBlocker blocker(m_watermarkTemplateSelect);
     m_watermarkTemplateSelect->setCurrentValue(summary);
     m_watermarkTemplateSelect->setSearchText(summary);
-    m_watermarkTemplateSelect->setToolTip(tooltip);
     if (QLineEdit* editor = m_watermarkTemplateSelect->lineEdit()) {
         if (editor->text() != summary) {
             const QSignalBlocker editorBlocker(editor);
             editor->setText(summary);
         }
-        editor->setToolTip(tooltip);
     }
 }
 

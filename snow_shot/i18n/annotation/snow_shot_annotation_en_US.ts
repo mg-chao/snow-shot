@@ -31,6 +31,10 @@
             <translation>%1 (unavailable)</translation>
         </message>
         <message>
+            <source>%1 px</source>
+            <translation>%1 px</translation>
+        </message>
+        <message>
             <source>1 decimal place</source>
             <translation>1 decimal place</translation>
         </message>
@@ -399,6 +403,10 @@
             <translation>Could not save the annotation template</translation>
         </message>
         <message>
+            <source>Crop style</source>
+            <translation>Crop style</translation>
+        </message>
+        <message>
             <source>Cross</source>
             <translation>Cross</translation>
         </message>
@@ -451,8 +459,8 @@
             <translation>Dedicated model</translation>
         </message>
         <message>
-            <source>Default</source>
-            <translation>Default</translation>
+            <source>Default font</source>
+            <translation>Default font</translation>
         </message>
         <message>
             <source>Degrees</source>
@@ -545,6 +553,10 @@
         <message>
             <source>Effect settings</source>
             <translation>Effect settings</translation>
+        </message>
+        <message>
+            <source>Effect size</source>
+            <translation>Effect size</translation>
         </message>
         <message>
             <source>Elbow arrow</source>
@@ -673,6 +685,14 @@
         <message>
             <source>Freehand region</source>
             <translation>Freehand region</translation>
+        </message>
+        <message>
+            <source>Gap color</source>
+            <translation>Gap color</translation>
+        </message>
+        <message>
+            <source>Gap color %1</source>
+            <translation>Gap color %1</translation>
         </message>
         <message>
             <source>Gaussian blur</source>
@@ -971,6 +991,10 @@
             <translation>Multilingual (Fast)</translation>
         </message>
         <message>
+            <source>No effect</source>
+            <translation>No effect</translation>
+        </message>
+        <message>
             <source>No fill</source>
             <translation>No fill</translation>
         </message>
@@ -1213,6 +1237,10 @@
         <message>
             <source>Save to file</source>
             <translation>Save to file</translation>
+        </message>
+        <message>
+            <source>Sawtooth</source>
+            <translation>Sawtooth</translation>
         </message>
         <message>
             <source>Screen recording settings</source>
@@ -1651,6 +1679,10 @@
             <translation>Thought bubble</translation>
         </message>
         <message>
+            <source>Torn Paper</source>
+            <translation>Torn Paper</translation>
+        </message>
+        <message>
             <source>Translation service</source>
             <translation>Translation service</translation>
         </message>
@@ -1729,6 +1761,10 @@
         <message>
             <source>Watermark text</source>
             <translation>Watermark text</translation>
+        </message>
+        <message>
+            <source>Wave</source>
+            <translation>Wave</translation>
         </message>
         <message>
             <source>Webcam frame rate</source>

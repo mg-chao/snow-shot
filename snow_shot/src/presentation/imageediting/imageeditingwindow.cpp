@@ -5,6 +5,7 @@
 #include "snow_shot/presentation/canvasdrawingpreferences.h"
 #include "imageeditingexportcontroller.h"
 #include "imageeditcontroller.h"
+#include "snow_shot/storage/imageeditingsettings.h"
 #include "../services/imageimportsourcereader_p.h"
 #include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/presentation/imageeditingcanvas.h"
@@ -448,6 +449,14 @@ struct ImageEditingWindow::Impl {
         });
         QObject::connect(palette, &ScreenshotToolPalette::imageEditingStripToolRequested, &q,
                          [this](ImageEditingMode mode) { drawing(mode); });
+        QObject::connect(
+            palette, &ScreenshotToolPalette::imageCropEffectChanged, &q,
+            [this](const ImageCropEffect& effect) {
+                const auto previous = canvas->cropEffect();
+                canvas->setCropEffect(effect);
+                if (!storage::ImageEditingSettings{}.updateCropEffect(previous, effect))
+                    qWarning("Could not save image crop settings");
+            });
         QObject::connect(fit, &AdButton::clicked, canvas, [this] { canvas->fit(true); });
         QObject::connect(actual, &AdButton::clicked, canvas, &ImageEditingCanvas::actualSize);
         QObject::connect(palette, &ScreenshotToolPalette::moveRequested, &q,
@@ -1060,13 +1069,11 @@ struct ImageEditingWindow::Impl {
         stack->setCurrentWidget(canvas);
         static_cast<void>(canvas->resetEditingStatePreservingTool());
         canvas->setMode(mode);
-        palette->setImageEditingMode(mode);
+        palette->setImageEditingMode(mode, canvas->cropEffect());
         fit->setEnabled(true);
         actual->setEnabled(true);
         if (mode == ImageEditingCanvas::Mode::Pan)
             host->setActiveTool(Tool::Move);
-        else if (mode != ImageEditingCanvas::Mode::Draw)
-            host->clearActiveTool();
         canvas->setFocus();
         syncAvailability();
         syncPalette();
@@ -1413,7 +1420,7 @@ void ImageEditingWindow::Impl::activate(
     if (!lifetime || !current || current != session)
         return;
     syncAvailability();
-    palette->setImageEditingMode(ImageEditingMode::Pan);
+    palette->setImageEditingMode(ImageEditingMode::Pan, canvas->cropEffect());
     if (translate && translateWhenReady && session->hasTextResult()) {
         translateWhenReady = false;
         session->beginTextTranslation();
@@ -1940,6 +1947,7 @@ void ImageEditingWindow::present(ImageEditingSource source) {
     const auto defaults = screenshotCanvasToolStyleDefaults();
     applyScreenshotCanvasToolStyles(*d.canvas, defaults);
     d.palette->setCreationStyleDefaults(defaults);
+    d.canvas->setCropEffect(storage::ImageEditingSettings{}.cropEffect());
     d.syncAvailability();
     d.stack->setCurrentWidget(d.canvas);
     d.canvas->fit();

@@ -102,7 +102,7 @@ void everySnowShotEntryRenders() {
     const auto registered = icons::registerWith(renderer);
     require(registered.ok(), "Snow Shot pack registration should succeed");
     const adqt::icons::IconPack* staticPack = icons::pack().staticPack();
-    require(staticPack != nullptr && staticPack->entryCount == 244,
+    require(staticPack != nullptr && staticPack->entryCount == 245,
             "Snow Shot pack should contain all project-owned icon entries");
     require(adqt::icons::describeIcon(icons::outlined::FitToWindow()).key.name ==
                 QStringLiteral("fit-to-window"),
@@ -1189,7 +1189,8 @@ void cropIconsFollowAntDesign() {
     namespace icons = snow_shot::presentation::icons::custom::outlined;
     const std::array refs{icons::CropVertical(),   icons::CropHorizontal(),
                           icons::ExpandVertical(), icons::ExpandHorizontal(),
-                          icons::ApplyCrop(),      icons::CancelCrop()};
+                          icons::ApplyCrop(),      icons::CancelCrop(),
+                          icons::CropEffectSize()};
     QImage preview(240 * static_cast<int>(refs.size()), 160, QImage::Format_ARGB32_Premultiplied);
     QPainter painter(&preview);
     for (int row = 0; row < 2; ++row) {

@@ -182,6 +182,10 @@ QString shortcutTooltip(const QString& label, const QStringList& portable) {
 
 QWidget* controlWithTooltip(ScreenshotToolPalette& palette, const char* tooltip);
 
+bool selectHasNoTooltip(const adqt::widgets::AdSelect* select) {
+    return select && select->toolTip().isEmpty() && select->lineEdit()->toolTip().isEmpty();
+}
+
 QImage renderButton(QWidget& button) {
     QImage image(button.size(), QImage::Format_RGBA8888);
     image.fill(Qt::transparent);
@@ -2547,6 +2551,7 @@ void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
     QCoreApplication::sendEvent(&palette, &languageChange);
     require(exportButton->toolTip() == QStringLiteral("Export settings") &&
                 format->accessibleName() == QStringLiteral("Recording format") &&
+                selectHasNoTooltip(format) &&
                 cursor->accessibleName() == QStringLiteral("Show cursor in recording") &&
                 keyboard->accessibleName() == QStringLiteral("Show keystrokes in recording"),
             "recording export controls should retranslate after LanguageChange");
@@ -2709,7 +2714,8 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
                 "retranslation must preserve the main toolbar's shortcut badge");
         require(mosaicButton->accessibleName() == expectation.mosaic &&
                     mosaicButton->toolTip().startsWith(expectation.mosaic) &&
-                    filterTypes->toolTip() == expectation.mosaicType,
+                    filterTypes->accessibleName() == expectation.mosaicType &&
+                    selectHasNoTooltip(filterTypes),
                 "the mosaic tool and style controls must follow language changes");
 
         ScreenshotToolPalette localizedFilterPalette(filterOptions);
@@ -2718,7 +2724,7 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
             QStringLiteral("screenshotPenFilterTypeSelect"));
         const auto* localizedIntensity = localizedFilterPalette.findChild<adqt::widgets::AdSlider*>(
             QStringLiteral("screenshotPenFilterIntensitySlider"));
-        require(localizedTypes != nullptr && localizedTypes->toolTip() == expectation.mosaicType &&
+        require(selectHasNoTooltip(localizedTypes) &&
                     localizedTypes->accessibleName() == expectation.mosaicType &&
                     localizedTypes->placeholder() == expectation.mosaicType &&
                     localizedIntensity != nullptr &&
@@ -8560,7 +8566,7 @@ void recognitionModelsDefaultToFastVision() {
                            QStringLiteral("default"), true}};
         palette.setRecognitionModelState(tool, catalog);
         require(select->currentValue().toString() == QStringLiteral("ai-model") &&
-                    select->toolTip() == QStringLiteral("Fast Model") && modelChanges == 0,
+                    select->currentText() == QStringLiteral("Fast Model") && modelChanges == 0,
                 "an empty selection defaults to Fast when the catalog arrives");
     }
 }
@@ -8592,7 +8598,7 @@ void recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections() {
             const auto* aliasSelect = aliasPalette.findChild<AdSelect*>(
                 QStringLiteral("screenshotRecognitionModelSelect"));
             require(aliasSelect && aliasSelect->currentValue() == QStringLiteral("ai-model") &&
-                        aliasSelect->toolTip() == QStringLiteral("AI Model") &&
+                        aliasSelect->currentText() == QStringLiteral("AI Model") &&
                         aliasSelect->options().size() == 2 && changes == 0,
                     "both recognition selectors resolve retired IDs to the server's AI Model "
                     "without emitting a model change or exposing standalone aliases");
@@ -8672,7 +8678,7 @@ void recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections() {
     select->setCurrentValue(QStringLiteral("vision-default"));
     require(modelChanges == 1 && lastSelection == QStringLiteral("vision-default") &&
                 select->currentValue().toString() == QStringLiteral("vision-default") &&
-                select->toolTip() == QStringLiteral("First server vision model"),
+                select->currentText() == QStringLiteral("First server vision model"),
             "choosing the first server model must emit its real ID and display its catalog name");
     tableState.selection = QStringLiteral("vision-default");
     palette.setRecognitionModelState(Tool::Table, tableState);
@@ -8681,14 +8687,15 @@ void recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections() {
             "restoring an explicit first-server selection must not turn it into a semantic alias");
     select->setCurrentValue(QStringLiteral("custom:vision"));
     require(modelChanges == 2 && lastSelection == QStringLiteral("custom:vision") &&
-                select->toolTip() == QStringLiteral("A long custom vision model name") &&
-                select->accessibleDescription() == select->toolTip(),
-            "a model change must emit once and expose the complete model name");
+                select->currentText() == QStringLiteral("A long custom vision model name") &&
+                select->accessibleDescription() == select->currentText() &&
+                selectHasNoTooltip(select),
+            "a model change exposes the complete name accessibly without repeating it on hover");
     palette.setRecognitionProgress({.table = true});
     require(select->isEnabled(), "model selection must remain available while recognition is busy");
     palette.setActiveTool(Tool::Latex);
     require(select->currentValue().toString() == QStringLiteral("vision-default") &&
-                select->toolTip() == QStringLiteral("First server vision model") &&
+                select->currentText() == QStringLiteral("First server vision model") &&
                 !select->isHidden() && modelChanges == 2,
             "LaTeX must display the default server model's real identity without emitting a model "
             "choice");
@@ -8697,14 +8704,14 @@ void recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections() {
     latexState.effectiveModel = QStringLiteral("vision-default");
     palette.setRecognitionModelState(Tool::Latex, latexState);
     require(select->currentValue().toString() == QStringLiteral("vision-default") &&
-                select->toolTip() == QStringLiteral("First server vision model") &&
+                select->currentText() == QStringLiteral("First server vision model") &&
                 modelChanges == 2,
             "a semantic default must display the active extraction model when catalog order "
             "changes without emitting a model choice");
     latexState.effectiveModel.clear();
     palette.setRecognitionModelState(Tool::Latex, latexState);
     require(select->currentValue().toString() == QStringLiteral("vision-other") &&
-                select->toolTip() == QStringLiteral("Other vision model") && modelChanges == 2,
+                select->currentText() == QStringLiteral("Other vision model") && modelChanges == 2,
             "an unbound semantic default must follow the first server vision model without "
             "emitting a model choice");
     select->setCurrentValue(QStringLiteral("vision-default"));
@@ -8716,7 +8723,7 @@ void recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections() {
     std::swap(latexState.models[1], latexState.models[2]);
     palette.setRecognitionModelState(Tool::Latex, latexState);
     require(select->currentValue().toString() == QStringLiteral("vision-default") &&
-                select->toolTip() == QStringLiteral("First server vision model") &&
+                select->currentText() == QStringLiteral("First server vision model") &&
                 modelChanges == 3,
             "an explicit first-server choice must survive catalog reordering without becoming a "
             "semantic default or replaying a signal");
@@ -8792,7 +8799,7 @@ void recognitionModelSelectorPreservesPopupStateAndScalesAndRetranslates() {
     ScreenshotRecognitionModelState state;
     state.selection = QStringLiteral("custom:vision");
     const QString longName =
-        QStringLiteral("Long custom vision model name that remains available in the full tooltip");
+        QStringLiteral("Long custom vision model name that exceeds the width of the selector");
     state.models = {
         {QStringLiteral("custom:vision"), longName, false, QStringLiteral("default"), true}};
     palette.setRecognitionModelState(Tool::Table, state);
@@ -8820,9 +8827,9 @@ void recognitionModelSelectorPreservesPopupStateAndScalesAndRetranslates() {
     state.error = QStringLiteral("Unable to load vision models");
     palette.setRecognitionModelState(Tool::Table, state);
     require(select->isEnabled() && select->loading() &&
-                select->status() == AdSelect::Status::Warning &&
-                select->toolTip().contains(state.error) && select->toolTip().contains(longName) &&
-                select->accessibleDescription() == select->toolTip() && select->width() == 200 &&
+                select->status() == AdSelect::Status::Warning && select->toolTip() == state.error &&
+                select->accessibleDescription() == longName + QLatin1Char('\n') + state.error &&
+                select->width() == 200 &&
                 select->lineEdit()->fontMetrics().horizontalAdvance(longName) >
                     select->lineEdit()->width(),
             "model loading failures must keep dedicated and cached model choices usable");
@@ -9259,6 +9266,8 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 punctuationSelect != nullptr && modelSelect != nullptr && targetSelect != nullptr &&
                 targetSelect->isHidden() && serviceSelect != nullptr && serviceSelect->isHidden(),
             "the shared action panel should contain the OCR editing controls");
+    require(std::all_of(textSelects.cbegin(), textSelects.cend(), selectHasNoTooltip),
+            "OCR and translation selectors should have no hover tooltips");
     require(
         undo->toolTip() == shortcutTooltip(QStringLiteral("Undo"), {QStringLiteral("Ctrl+Z")}) &&
             redo->toolTip() == shortcutTooltip(QStringLiteral("Redo"), {QStringLiteral("Ctrl+Y")}),
@@ -12253,7 +12262,8 @@ void watermarkToolExposesSharedStyleControls() {
                 family->model()->rowCount() ==
                     snow_shot::presentation::screenshotToolPaletteFontFamilies().size() + 2 &&
                 family->model()->index(0, 0).data(adqt::widgets::AdSelect::DefaultLabelRole) ==
-                    QStringLiteral("Default"),
+                    QStringLiteral("Default font") &&
+                selectHasNoTooltip(family),
             "Watermark font family should reuse the searchable text selector");
     require(templateSelect->searchEnabled(),
             "Watermark templates should use the editable AdSelect input mode");
@@ -12263,7 +12273,7 @@ void watermarkToolExposesSharedStyleControls() {
     require(templateSelect->popupLayerMode() == adqt::widgets::AdSelect::PopupLayerMode::QtTool,
             "Watermark template shortcuts should open in a native Qt tool window");
     require(templateSelect->placeholder() == QStringLiteral("Template") &&
-                templateSelect->toolTip() == QStringLiteral("Template") &&
+                selectHasNoTooltip(templateSelect) &&
                 templateSelect->accessibleName() == QStringLiteral("Template"),
             "Watermark templates should expose the Template label");
     require(templateSelect->variant() == adqt::widgets::AdSelect::Variant::Borderless &&
@@ -12772,10 +12782,9 @@ void watermarkTextPopoverCommitsOneUndoStepPerSession() {
     QApplication::processEvents();
     require(editor->accessibleName() == QStringLiteral("水印文本") &&
                 field->toolTip().contains(QStringLiteral("水印文本")) &&
-                field->toolTip().contains(firstSummary) &&
-                select->toolTip().contains(QStringLiteral("模板")) &&
-                select->toolTip().contains(templateSummary),
-            "the editor and toolbar should retranslate while preserving the full values");
+                field->toolTip().contains(firstSummary) && selectHasNoTooltip(select) &&
+                select->lineEdit()->text() == templateSummary,
+            "the translated template control retains its value without a tooltip");
     require(languageManager.setLanguage(QStringLiteral("en_US")), "restore English");
     click(&outside);
     require(commits == 1 && canvas.canvasWatermarkConfig().text == firstDraft &&
@@ -13032,8 +13041,7 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
     QCoreApplication::processEvents();
     addButton = findAddButton();
     auto* emptyLabel = qobject_cast<QLabel*>(select->notFoundContentWidget());
-    require(select->placeholder() == QStringLiteral("模板") &&
-                select->toolTip() == QStringLiteral("模板") &&
+    require(select->placeholder() == QStringLiteral("模板") && selectHasNoTooltip(select) &&
                 select->accessibleName() == QStringLiteral("模板"),
             "the template select should retranslate in place");
     require(select->options().at(0).group == QStringLiteral("模板"),
@@ -13385,7 +13393,7 @@ void drawTemplateSelectSavesFiltersInsertsAndDeletes() {
     require(language.setLanguage(QStringLiteral("zh_CN")),
             "Draw Template popup should load Simplified Chinese");
     QCoreApplication::processEvents();
-    require(select->placeholder() == QStringLiteral("标注模板") &&
+    require(select->placeholder() == QStringLiteral("标注模板") && selectHasNoTooltip(select) &&
                 add->text() == QStringLiteral("添加模板"),
             "an open Draw Template popup should retranslate its field and footer");
     require(language.setLanguage(QStringLiteral("en_US")),
@@ -15566,6 +15574,7 @@ void angleSettingsAndWheelPreserveIndependentProperties() {
     require(units != nullptr && units->buttons().size() == 2 && decimals != nullptr &&
                 decimals->model()->rowCount() == 4,
             "angle settings should expose two units and four precision choices");
+    require(selectHasNoTooltip(decimals), "angle precision should have no hover tooltip");
     const auto initial = palette.creationStyleDefaults().angle;
     require(initial.stroke == QColor(QStringLiteral("#f5222d")) && initial.strokeWidth == 2 &&
                 initial.unit == SnowCanvasAngleUnit::Degrees && initial.decimalPlaces == 0 &&
@@ -15808,6 +15817,7 @@ void distanceSettingsExposeIndependentPropertiesAndHoverWheel() {
         palette.findChild<QWidget*>(QStringLiteral("screenshotDistanceEndpointScaleButton")));
     require(value != nullptr && units != nullptr && decimals != nullptr && scale != nullptr,
             "distance settings should include actual value, units, precision, and endpoint scale");
+    require(selectHasNoTooltip(decimals), "distance precision should have no hover tooltip");
     const auto valueIcon = adqt::icons::describeIcon(value->prefixIconRef());
     require(valueIcon.key.pack == QStringLiteral("snow-shot") &&
                 valueIcon.key.name == QStringLiteral("distance-value-scale") &&
@@ -17090,6 +17100,9 @@ void textEmphasisButtonsToggleMixedStylesAndSurviveReuse() {
             "text styles expose independent checkable emphasis buttons");
     auto* font = numericControlWithLabel(palette, "Text font size");
     auto* alignment = controlWithAccessibleName(palette, "Text alignment");
+    auto* family = qobject_cast<adqt::widgets::AdSelect*>(
+        controlWithAccessibleName(palette, "Text font family"));
+    require(family, "the text font selector is available for language changes");
     auto* row = palette.findChild<QWidget*>(QStringLiteral("screenshotTextStyleControls"));
     require(font != nullptr && alignment != nullptr && row != nullptr &&
                 font->mapTo(row, QPoint()).x() < bold->mapTo(row, QPoint()).x() &&
@@ -17145,6 +17158,9 @@ void textEmphasisButtonsToggleMixedStylesAndSurviveReuse() {
                 "language changes retranslate names and mixed state without committing edits");
         require(locale == QStringLiteral("en_US") || translated("Bold") != QStringLiteral("Bold"),
                 "both Chinese catalogs translate emphasis controls");
+        require(family->lineEdit()->text() == translated("Default font") &&
+                    selectHasNoTooltip(family),
+                "the default font label follows language changes without a selection tooltip");
     }
     bold->click();
     require(edits == 4 && changed.bold && bold->isChecked() && !italic->isChecked() &&
@@ -17440,7 +17456,10 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
             "text font-family select should be borderless");
     require(fontSelect->popupLayerMode() == adqt::widgets::AdSelect::PopupLayerMode::QtTool,
             "text font-family select should use QtTool");
-    require(fontSelect->model()->rowCount() == 2, "text fonts remain unloaded before opening");
+    require(fontSelect->model()->rowCount() == 2 &&
+                fontSelect->lineEdit()->text() == QStringLiteral("Default font") &&
+                selectHasNoTooltip(fontSelect),
+            "the text selector shows Default font without a tooltip before fonts load");
     fontSelect->showPopup();
     fontSelect->hidePopup();
     require(fontSelect->model() != nullptr &&
@@ -17448,17 +17467,17 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
                     snow_shot::presentation::screenshotToolPaletteFontFamilies().size() + 2,
             "text font-family select should include Default and installed fonts");
     require(fontSelect->model()->index(0, 0).data(adqt::widgets::AdSelect::DefaultLabelRole) ==
-                    QStringLiteral("Default") &&
+                    QStringLiteral("Default font") &&
                 fontSelect->model()
                     ->index(0, 0)
                     .data(adqt::widgets::AdSelect::DefaultValueRole)
                     .toString()
                     .isEmpty(),
-            "text font-family select should place Default at the top");
+            "text font-family select should place Default font at the top");
     const auto fontSortComparator = fontSelect->sortComparator();
     const adqt::widgets::AdSelect::Option defaultFont{
         QVariant(),
-        QStringLiteral("Default"),
+        QStringLiteral("Default font"),
     };
     const adqt::widgets::AdSelect::Option installedFont{
         QStringLiteral("Arial"),
@@ -17466,7 +17485,7 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
     };
     require(fontSortComparator && fontSortComparator(defaultFont, installedFont) &&
                 !fontSortComparator(installedFont, defaultFont),
-            "text font-family popup should keep Default ahead of installed fonts");
+            "text font-family popup should keep Default font ahead of installed fonts");
     const auto pickerWithName = [&palette](const QString& name) {
         for (adqt::widgets::AdColorPicker* picker :
              palette.findChildren<adqt::widgets::AdColorPicker*>()) {
@@ -18220,13 +18239,19 @@ void sequenceNumberStyleControlsExposeAndEmitRequestedProperties() {
     palette.setStyleToolbarState(state);
     require(!fontSelect->isEnabled(), "uniform Circle should disable font family again");
     palette.setActiveTool(ScreenshotToolPalette::Tool::Text);
-    auto* textFamily = controlWithAccessibleName(palette, "Text font family");
-    require(textFamily != nullptr && textFamily->isEnabled(),
-            "reusing Circle font controls for Text must restore the family selector");
+    auto* textFamily = qobject_cast<adqt::widgets::AdSelect*>(
+        controlWithAccessibleName(palette, "Text font family"));
+    require(textFamily != nullptr && textFamily->isEnabled() &&
+                textFamily->model()->index(0, 0).data(adqt::widgets::AdSelect::DefaultLabelRole) ==
+                    QStringLiteral("Default font"),
+            "reusing Circle font controls for Text restores the selector and its default label");
     palette.setActiveTool(ScreenshotToolPalette::Tool::SequenceNumber);
-    auto* circleFamily = controlWithAccessibleName(palette, "Sequence number font family");
-    require(circleFamily != nullptr && !circleFamily->isEnabled(),
-            "returning to Circle must disable the reused font selector");
+    auto* circleFamily = qobject_cast<adqt::widgets::AdSelect*>(
+        controlWithAccessibleName(palette, "Sequence number font family"));
+    require(selectHasNoTooltip(circleFamily) && !circleFamily->isEnabled() &&
+                circleFamily->model()->index(0, 0).data(
+                    adqt::widgets::AdSelect::DefaultLabelRole) == QStringLiteral("Default font"),
+            "returning to Circle disables the selector and keeps the shared default font label");
 }
 
 void sequenceNumberInputCommitsEditsAndSupportsWheel() {
@@ -19729,11 +19754,11 @@ void configurationDrivenStyleEditorsShareStructuralContracts() {
                 "font and filter selects should share the configured shell");
     }
     require(fontSelect->searchEnabled() && !filterSelect->searchEnabled() &&
-                fontSelect->toolTip().isEmpty() &&
-                filterSelect->toolTip() == QStringLiteral("Mosaic type") &&
+                selectHasNoTooltip(fontSelect) && selectHasNoTooltip(filterSelect) &&
+                filterSelect->accessibleName() == QStringLiteral("Mosaic type") &&
                 fontSelect->model() != filterSelect->model() &&
                 filterSelect->model()->rowCount() == 8,
-            "select configuration should preserve search, tooltip, and model differences");
+            "font and filter selectors keep independent search and models without tooltips");
     const QSize selectReferenceSize = fontSelect->size();
     require(selectReferenceSize == filterSelect->size(),
             "font and filter selects should start with identical shared metrics");
@@ -23346,8 +23371,9 @@ void autoFilterControlsShareStylesAndKeepCategoryUnselected() {
          {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"), QStringLiteral("en_US")}) {
         require(languageManager.setLanguage(language), "Auto Filter translation catalog loads");
         QCoreApplication::processEvents();
-        require(category->placeholder() ==
-                    QCoreApplication::translate("ScreenshotToolPalette", "Fill regions"),
+        require(selectHasNoTooltip(category) && selectHasNoTooltip(type) &&
+                    category->placeholder() ==
+                        QCoreApplication::translate("ScreenshotToolPalette", "Fill regions"),
                 "category placeholder retranslates in place");
         require(category->model()
                         ->index(1, 0)

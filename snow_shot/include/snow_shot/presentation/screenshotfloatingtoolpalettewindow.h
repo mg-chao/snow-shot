@@ -15,7 +15,6 @@
 
 class QEvent;
 class QHideEvent;
-class QLineEdit;
 class QPaintEvent;
 class QScreen;
 class QShowEvent;
@@ -141,6 +140,9 @@ class ScreenshotFloatingToolPaletteWindow : public QWidget {
     void updateWindowMask();
     void registerMaterializedScope(QWidget* scope);
     void prewarmScopeIcons(QWidget* scope);
+    enum class KeyboardFocusRelease { FocusOut, EditingFinished };
+    bool registerKeyboardEditor(QWidget* scope, QWidget* editor);
+    void queueKeyboardFocusRelease(QWidget* editor, KeyboardFocusRelease reason);
     void setKeyboardFocusPolicy(bool enabled);
     QSize fixedWindowSizeHint() const;
     QPoint contentOffset() const;
@@ -160,7 +162,7 @@ class ScreenshotFloatingToolPaletteWindow : public QWidget {
     QPointer<QWidget> m_transientOwnerWindow;
     snow_shot::platform::RasterWindowPresentation m_windowPresentation{*this};
     QPointer<QWidget> m_keyboardFocusEditor;
-    QHash<QWidget*, QPointer<QLineEdit>> m_textEditorScopes;
+    QHash<QWidget*, QPointer<QWidget>> m_keyboardEditorScopes;
     quint64 m_keyboardFocusInteractionGeneration = 0;
     qreal m_referenceDevicePixelRatio = 0.0;
     qreal m_committedWindowDevicePixelRatio = 0.0;

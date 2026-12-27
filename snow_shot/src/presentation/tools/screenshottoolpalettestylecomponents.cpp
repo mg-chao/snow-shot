@@ -1607,7 +1607,7 @@ QStandardItemModel* createFontFamilyModel(QObject* parent, const QString& curren
         }
         model->appendRow(item);
     };
-    appendFont(QStringLiteral("Default"), "Default", QString(), true, false);
+    appendFont(QStringLiteral("Default font"), "Default font", QString(), true, false);
     appendFont(QStringLiteral("Mixed"), "Mixed", QStringLiteral("__mixed__"), false, false);
     if (loaded) {
         for (const QString& family : screenshotToolPaletteFontFamilies()) {

@@ -20,13 +20,16 @@
 #include "snow_shot/platform/screenshotnative.h"
 #endif
 #include "widgets/select.h"
+#include "widgets/slider.h"
 #include "icon_renderer.h"
 
 #include <QAbstractSpinBox>
 #include <QEvent>
+#include <QGuiApplication>
 #include <QHideEvent>
 #include <QJsonValue>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPointF>
@@ -51,6 +54,28 @@ namespace {
 namespace native = screenshot_floating_palette_native;
 
 constexpr QSize kToolbarWindowPresetSize(1242, 142);
+
+bool startsKeyboardInteraction(QWidget* editor, const QEvent& event) {
+    const bool mousePress =
+        event.type() == QEvent::MouseButtonPress || event.type() == QEvent::MouseButtonDblClick;
+    if ((!mousePress && event.type() != QEvent::FocusIn) || !editor->isEnabled()) {
+        return false;
+    }
+    if (const auto* lineEdit = qobject_cast<QLineEdit*>(editor)) {
+        return !lineEdit->isReadOnly();
+    }
+    if (const auto* slider = qobject_cast<adqt::widgets::AdMultiSlider*>(editor)) {
+        return slider->keyboardEnabled() &&
+               (!mousePress || static_cast<const QMouseEvent&>(event).button() == Qt::LeftButton);
+    }
+    return false;
+}
+
+void activateKeyboardWindow(QWindow* window) {
+    if (window != nullptr && !native::activateWindow(window->winId())) {
+        window->requestActivate();
+    }
+}
 } // namespace
 
 ScreenshotFloatingToolPaletteWindow::ScreenshotFloatingToolPaletteWindow(
@@ -141,7 +166,7 @@ ScreenshotFloatingToolPaletteWindow::ScreenshotFloatingToolPaletteWindow(
 ScreenshotFloatingToolPaletteWindow::~ScreenshotFloatingToolPaletteWindow() {
     // QWidget destroys its children after this class's members are gone.
     // Stop their scope-removal callbacks before destroying the registry.
-    for (QWidget* editorScope : m_textEditorScopes.keys()) {
+    for (QWidget* editorScope : m_keyboardEditorScopes.keys()) {
         disconnect(editorScope, nullptr, this, nullptr);
     }
 }
@@ -546,37 +571,28 @@ bool ScreenshotFloatingToolPaletteWindow::event(QEvent* event) {
 
 bool ScreenshotFloatingToolPaletteWindow::eventFilter(QObject* watched, QEvent* event) {
     auto* watchedWidget = qobject_cast<QWidget*>(watched);
-    QLineEdit* textEditor = nullptr;
+    QWidget* editor = nullptr;
     QWidget* editorScope = nullptr;
     for (QWidget* widget = watchedWidget; widget != nullptr && widget != this;
          widget = widget->parentWidget()) {
-        const auto registered = m_textEditorScopes.constFind(widget);
-        if (registered != m_textEditorScopes.cend()) {
-            textEditor = registered.value();
+        const auto registered = m_keyboardEditorScopes.constFind(widget);
+        if (registered != m_keyboardEditorScopes.cend()) {
+            editor = registered.value();
             editorScope = widget;
             break;
         }
     }
-    if (textEditor != nullptr && event != nullptr) {
-        if ((event->type() == QEvent::MouseButtonPress ||
-             event->type() == QEvent::MouseButtonDblClick || event->type() == QEvent::FocusIn) &&
-            textEditor->isEnabled() && !textEditor->isReadOnly()) {
-            beginKeyboardFocusInteraction(textEditor);
-        } else if ((watched == textEditor || watched == editorScope) &&
+    if (editor != nullptr && event != nullptr) {
+        if (startsKeyboardInteraction(editor, *event)) {
+            beginKeyboardFocusInteraction(editor);
+        } else if ((watched == editor || watched == editorScope) &&
                    event->type() == QEvent::FocusOut) {
-            const QPointer<QWidget> editor = textEditor;
-            const quint64 generation = m_keyboardFocusInteractionGeneration;
-            QTimer::singleShot(0, this, [this, editor, generation]() {
-                if (generation == m_keyboardFocusInteractionGeneration && editor != nullptr &&
-                    !editor->hasFocus()) {
-                    endKeyboardFocusInteraction(editor);
-                }
-            });
+            queueKeyboardFocusRelease(editor, KeyboardFocusRelease::FocusOut);
         }
     }
 
     if (event != nullptr && event->type() == QEvent::Wheel &&
-        handleToolbarWheel(static_cast<QWheelEvent*>(event), qobject_cast<QWidget*>(watched))) {
+        handleToolbarWheel(static_cast<QWheelEvent*>(event), watchedWidget)) {
         return true;
     }
 
@@ -1204,6 +1220,28 @@ void ScreenshotFloatingToolPaletteWindow::prewarmScopeIcons(QWidget* scope) {
     adqt::icons::prewarm(requests);
 }
 
+bool ScreenshotFloatingToolPaletteWindow::registerKeyboardEditor(QWidget* scope, QWidget* editor) {
+    // Enabled and read-only states can change while the row remains materialized.
+    if (scope->focusPolicy() == Qt::NoFocus || m_keyboardEditorScopes.value(scope) == editor) {
+        return false;
+    }
+    m_keyboardEditorScopes.insert(scope, editor);
+    scope->installEventFilter(this);
+    for (QWidget* child : scope->findChildren<QWidget*>()) {
+        child->installEventFilter(this);
+    }
+    connect(scope, &QObject::destroyed, this,
+            [this, scope]() { m_keyboardEditorScopes.remove(scope); });
+    connect(editor, &QObject::destroyed, this, [this]() {
+        QTimer::singleShot(0, this, [this]() {
+            if (m_keyboardFocusInteractionActive && m_keyboardFocusEditor == nullptr) {
+                endKeyboardFocusInteraction();
+            }
+        });
+    });
+    return true;
+}
+
 void ScreenshotFloatingToolPaletteWindow::registerMaterializedScope(QWidget* scope) {
     if (scope == nullptr) {
         return;
@@ -1214,46 +1252,28 @@ void ScreenshotFloatingToolPaletteWindow::registerMaterializedScope(QWidget* sco
         const bool selectEditor =
             std::any_of(selects.cbegin(), selects.cend(),
                         [editor](const auto* select) { return select->isAncestorOf(editor); });
+        // Spin boxes own focus, editing completion and affixes outside the line edit.
         auto* spinBox = qobject_cast<QAbstractSpinBox*>(editor->parentWidget());
         QWidget* editorScope = spinBox != nullptr ? static_cast<QWidget*>(spinBox) : editor;
-        if (selectEditor || editorScope->focusPolicy() == Qt::NoFocus ||
-            m_textEditorScopes.value(editorScope) == editor) {
+        if (selectEditor || !registerKeyboardEditor(editorScope, editor)) {
             continue;
         }
-        // Register by input ownership, not its temporary enabled/read-only state.
-        // Spin boxes own focus, editing completion and affixes outside the line edit.
-        m_textEditorScopes.insert(editorScope, editor);
-        editorScope->installEventFilter(this);
-        for (QWidget* child : editorScope->findChildren<QWidget*>()) {
-            child->installEventFilter(this);
-        }
-        connect(editorScope, &QObject::destroyed, this,
-                [this, editorScope]() { m_textEditorScopes.remove(editorScope); });
         const QPointer<QWidget> guardedEditor = editor;
         const auto finishEditing = [this, guardedEditor]() {
-            if (!m_keyboardFocusInteractionActive || m_keyboardFocusEditor != guardedEditor) {
-                return;
-            }
-            const quint64 generation = m_keyboardFocusInteractionGeneration;
-            QTimer::singleShot(0, this, [this, guardedEditor, generation]() {
-                if (generation == m_keyboardFocusInteractionGeneration &&
-                    guardedEditor != nullptr) {
-                    endKeyboardFocusInteraction(guardedEditor);
-                }
-            });
+            queueKeyboardFocusRelease(guardedEditor, KeyboardFocusRelease::EditingFinished);
         };
         if (spinBox != nullptr) {
             connect(spinBox, &QAbstractSpinBox::editingFinished, this, finishEditing);
         } else {
             connect(editor, &QLineEdit::editingFinished, this, finishEditing);
         }
-        connect(editor, &QObject::destroyed, this, [this]() {
-            QTimer::singleShot(0, this, [this]() {
-                if (m_keyboardFocusInteractionActive && m_keyboardFocusEditor == nullptr) {
-                    endKeyboardFocusInteraction();
-                }
-            });
-        });
+    }
+    for (auto* slider : scope->findChildren<adqt::widgets::AdMultiSlider*>()) {
+        // Detached popups own their activation. Inline sliders keep focus after a drag
+        // so the user can fine-tune the value with the arrow keys.
+        if (slider->window() == this) {
+            registerKeyboardEditor(slider, slider);
+        }
     }
     for (adqt::widgets::AdSelect* select : selects) {
         if (select == nullptr || !select->searchEnabled() || select->lineEdit() == nullptr ||
@@ -1314,14 +1334,26 @@ void ScreenshotFloatingToolPaletteWindow::beginKeyboardFocusInteraction(QWidget*
     m_keyboardFocusEditor = editor;
     m_keyboardFocusInteractionActive = true;
     setKeyboardFocusPolicy(true);
-#if defined(Q_OS_WIN) || defined(_WIN32)
-    static_cast<void>(native::activateWindow(winId()));
-#else
-    if (QWindow* handle = windowHandle()) {
-        handle->requestActivate();
-    }
-#endif
+    activateKeyboardWindow(windowHandle());
     editor->setFocus(Qt::MouseFocusReason);
+}
+
+void ScreenshotFloatingToolPaletteWindow::queueKeyboardFocusRelease(QWidget* editor,
+                                                                    KeyboardFocusRelease reason) {
+    if (editor == nullptr || m_keyboardFocusEditor != editor) {
+        return;
+    }
+    const quint64 generation = m_keyboardFocusInteractionGeneration;
+    QTimer::singleShot(0, this, [this, generation, reason]() {
+        if (generation != m_keyboardFocusInteractionGeneration || !m_keyboardFocusEditor) {
+            return;
+        }
+        // Return commits text even if the editor retains focus. A transient focus
+        // change within a compound editor should leave the interaction active.
+        if (reason == KeyboardFocusRelease::EditingFinished || !m_keyboardFocusEditor->hasFocus()) {
+            endKeyboardFocusInteraction();
+        }
+    });
 }
 
 void ScreenshotFloatingToolPaletteWindow::endKeyboardFocusInteraction(QWidget* editor) {
@@ -1338,14 +1370,15 @@ void ScreenshotFloatingToolPaletteWindow::endKeyboardFocusInteraction(QWidget* e
     const bool acceptsFocus = !windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus);
     setKeyboardFocusPolicy(acceptsFocus);
 
+    // A popup or another window can take focus before the queued FocusOut runs.
+    // Restore the owner only while the toolbar still owns activation.
+    if (QGuiApplication::focusWindow() != windowHandle()) {
+        return;
+    }
     QWidget* owner =
         m_transientOwnerWindow != nullptr ? m_transientOwnerWindow.data() : parentWidget();
-    if (owner != nullptr && owner->windowHandle() != nullptr && owner->isVisible()) {
-#if defined(Q_OS_WIN) || defined(_WIN32)
-        static_cast<void>(native::activateWindow(owner->winId()));
-#else
-        owner->windowHandle()->requestActivate();
-#endif
+    if (owner != nullptr && owner->isVisible()) {
+        activateKeyboardWindow(owner->windowHandle());
     }
 }
 

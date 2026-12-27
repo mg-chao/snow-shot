@@ -31,6 +31,10 @@
             <translation>%1（無法使用）</translation>
         </message>
         <message>
+            <source>%1 px</source>
+            <translation>%1 px</translation>
+        </message>
+        <message>
             <source>1 decimal place</source>
             <translation>1 位小數</translation>
         </message>
@@ -399,6 +403,10 @@
             <translation>無法儲存標註範本</translation>
         </message>
         <message>
+            <source>Crop style</source>
+            <translation>裁剪樣式</translation>
+        </message>
+        <message>
             <source>Cross</source>
             <translation>叉號</translation>
         </message>
@@ -451,8 +459,8 @@
             <translation>專用模型</translation>
         </message>
         <message>
-            <source>Default</source>
-            <translation>預設</translation>
+            <source>Default font</source>
+            <translation>預設字型</translation>
         </message>
         <message>
             <source>Degrees</source>
@@ -545,6 +553,10 @@
         <message>
             <source>Effect settings</source>
             <translation>效果設定</translation>
+        </message>
+        <message>
+            <source>Effect size</source>
+            <translation>效果大小</translation>
         </message>
         <message>
             <source>Elbow arrow</source>
@@ -673,6 +685,14 @@
         <message>
             <source>Freehand region</source>
             <translation>自由繪製區域</translation>
+        </message>
+        <message>
+            <source>Gap color</source>
+            <translation>間隙顏色</translation>
+        </message>
+        <message>
+            <source>Gap color %1</source>
+            <translation>間隙顏色 %1</translation>
         </message>
         <message>
             <source>Gaussian blur</source>
@@ -971,6 +991,10 @@
             <translation>多語言（快速）</translation>
         </message>
         <message>
+            <source>No effect</source>
+            <translation>無效果</translation>
+        </message>
+        <message>
             <source>No fill</source>
             <translation>無填滿</translation>
         </message>
@@ -1213,6 +1237,10 @@
         <message>
             <source>Save to file</source>
             <translation>儲存至檔案</translation>
+        </message>
+        <message>
+            <source>Sawtooth</source>
+            <translation>鋸齒</translation>
         </message>
         <message>
             <source>Screen recording settings</source>
@@ -1651,6 +1679,10 @@
             <translation>思考氣泡</translation>
         </message>
         <message>
+            <source>Torn Paper</source>
+            <translation>撕紙</translation>
+        </message>
+        <message>
             <source>Translation service</source>
             <translation>翻譯服務</translation>
         </message>
@@ -1729,6 +1761,10 @@
         <message>
             <source>Watermark text</source>
             <translation>浮水印文字</translation>
+        </message>
+        <message>
+            <source>Wave</source>
+            <translation>波浪</translation>
         </message>
         <message>
             <source>Webcam frame rate</source>

@@ -86,7 +86,6 @@ struct ScreenshotToolPaletteSelectEditor {
 struct ScreenshotToolPaletteSelectEditorConfig {
     QString objectName;
     QString accessibleName;
-    QString tooltip;
     QString placeholder;
     int baseWidth = kScreenshotToolPaletteSelectWidth;
     bool searchEnabled = false;
@@ -408,8 +407,6 @@ void configureScreenshotToolPaletteTooltip(QWidget* trigger, const char* source)
 void configureScreenshotToolPaletteTooltip(QWidget* trigger,
                                            const ScreenshotToolPaletteTranslationText& text);
 void clearScreenshotToolPaletteTooltipSources(QWidget* widget);
-
-void setScreenshotToolPaletteTooltipSource(QWidget* widget, const char* source);
 
 void setScreenshotToolPaletteAccessibleNameSource(QWidget* widget, const char* source);
 
