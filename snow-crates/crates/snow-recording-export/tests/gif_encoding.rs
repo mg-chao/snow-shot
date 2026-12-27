@@ -284,6 +284,112 @@ fn gif_palette_changes_keep_sparse_frames_and_unchanged_background() {
 }
 
 #[test]
+fn gif_compacts_sparse_local_palettes_without_changing_later_frames() {
+    // Put the same two edits on distant rows and then on a single wide row.
+    for (width, height) in [(16, 8), (128, 1)] {
+        check_sparse_local_palettes(width, height);
+    }
+}
+
+fn check_sparse_local_palettes(width: u32, height: u32) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("compact-local.gif");
+    let mut encoder = StreamingEncoder::create(config(&path, width, height)).unwrap();
+    // Separate RGB bins give the first scene 64 exact colors and the second
+    // 128. The same sparse swap should only need a table in the second scene.
+    let scene: Vec<_> = (0..128u8)
+        .map(|i| [i % 8 * 32, i / 8 % 8 * 32, i / 64 * 32, 255])
+        .collect();
+    let global: Vec<_> = scene.iter().map(|&[r, g, _, a]| [r, g, 255, a]).collect();
+    let mut global_update = global.clone();
+    global_update.swap(1, 126);
+    let mut update = scene.clone();
+    update.swap(1, 126);
+    let mut later = update.clone();
+    later.swap(3, 117);
+    let sources = [global, global_update, scene, update.clone(), update, later];
+    for (pts, pixels) in sources.iter().enumerate() {
+        encoder
+            .push_rgba_frame_at_pts(pts as u64, pixels.as_flattened())
+            .unwrap();
+    }
+    encoder.finish_at_pts(sources.len() as u64).unwrap();
+
+    let decoded = decode(&path);
+    assert_eq!(decoded.len(), sources.len());
+    for (i, ((pts, pixels), source)) in decoded.iter().zip(&sources).enumerate() {
+        assert_eq!(*pts, i as i64 * 5);
+        assert_eq!(pixels, source.as_flattened(), "frame {i}");
+    }
+    let mut input = gif::DecodeOptions::new()
+        .read_info(std::fs::File::open(&path).unwrap())
+        .unwrap();
+    // The new scene uses all 128 entries for color. Two colors plus
+    // transparency pad to four entries. A hold needs no local table.
+    for entries in [0, 0, 128, 4, 0, 4] {
+        let frame = input.read_next_frame().unwrap().unwrap();
+        assert_eq!(frame.palette.as_ref().map_or(0, Vec::len), entries * 3);
+    }
+}
+
+#[test]
+fn gif_local_tables_fit_the_used_colors_and_only_reserve_transparency_for_gaps() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("local-boundaries.gif");
+    // Fill the 253 quantizer bins and both protected endpoints. Repeating
+    // the two bin centers keeps their averages exact alongside black and white.
+    let mut row = vec![[0, 0, 0, 255], [4, 4, 4, 255]];
+    for i in 0..251u8 {
+        row.push([16 + i % 8 * 24, 16 + i / 8 % 8 * 24, 16 + i / 64 * 48, 255]);
+    }
+    row.extend([[252, 252, 252, 255], [255; 4]]);
+    row.extend([[4, 4, 4, 255]; 8]);
+    row.extend([[252, 252, 252, 255]; 8]);
+    let scene = row.repeat(2);
+    let mut settings = config(&path, row.len() as u32, 2);
+    settings.video.quality = 100;
+    let mut encoder = StreamingEncoder::create(settings).unwrap();
+    let mut sources = vec![vec![[30, 40, 250, 255]; scene.len()], scene.clone()];
+    let mut tables = vec![(0, Some(1)), (256, None)];
+    for count in [2usize, 3, 63, 64, 65, 127, 128, 129, 255] {
+        for gaps in [false, true] {
+            let mut changed = scene.clone();
+            changed[..count].rotate_left(1);
+            if gaps {
+                changed[row.len()] = changed[0];
+            }
+            let size = (count + usize::from(gaps)).next_power_of_two();
+            let table = (size, gaps.then_some(0));
+            sources.extend([changed.clone(), changed, scene.clone()]);
+            tables.extend([table, (0, Some(1)), table]);
+        }
+    }
+    for (pts, source) in sources.iter().enumerate() {
+        encoder
+            .push_rgba_frame_at_pts(pts as u64, source.as_flattened())
+            .unwrap();
+    }
+    encoder.finish_at_pts(sources.len() as u64).unwrap();
+
+    let decoded = decode(&path);
+    assert_eq!(decoded.len(), sources.len());
+    let mut input = gif::DecodeOptions::new()
+        .read_info(std::fs::File::open(&path).unwrap())
+        .unwrap();
+    for (i, (entries, transparent)) in tables.into_iter().enumerate() {
+        let frame = input.read_next_frame().unwrap().unwrap();
+        assert_eq!(
+            frame.palette.as_ref().map_or(0, Vec::len),
+            entries * 3,
+            "table {i}"
+        );
+        assert_eq!(frame.transparent, transparent, "transparency {i}");
+        assert_eq!(decoded[i].0, i as i64 * 5);
+        assert_eq!(decoded[i].1, sources[i].as_flattened(), "pixels {i}");
+    }
+}
+
+#[test]
 fn gif_quality_controls_color_budget_and_size() {
     let directory = tempfile::tempdir().unwrap();
     let mut measurements = Vec::new();
@@ -331,29 +437,22 @@ fn gif_prepared_and_rgba_paths_share_quality_deltas_and_replacement_timing() {
         // Preparing a frame that is subsequently replaced must not advance
         // palette or RGB-difference state. Repeat the last source as a hold.
         for (index, pts) in [0, 0, 3, 8, 13].into_iter().enumerate() {
-            let pixels = frame(193, 109, index.min(3), Scene::Gradient);
+            let mut pixels = frame(193, 109, index.min(3), Scene::Gradient);
             if prepared {
+                // Changing only source alpha must leave both the indexed
+                // updates and the final transparent hold identical.
+                for (i, alpha) in pixels.iter_mut().skip(3).step_by(4).enumerate() {
+                    *alpha = (i + index) as u8;
+                }
                 let mut rgba = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 193, 109);
                 let stride = rgba.stride(0);
                 for y in 0..109 {
                     rgba.data_mut(0)[y * stride..][..193 * 4]
                         .copy_from_slice(&pixels[y * 193 * 4..][..193 * 4]);
                 }
-                let format = encoder.input_pixel_format();
-                let mut scaler = ffmpeg::software::scaling::Context::get(
-                    ffmpeg::format::Pixel::RGBA,
-                    193,
-                    109,
-                    format,
-                    193,
-                    109,
-                    ffmpeg::software::scaling::Flags::BICUBIC,
-                )
-                .unwrap();
-                let mut converted = ffmpeg::frame::Video::new(format, 193, 109);
-                scaler.run(&rgba, &mut converted).unwrap();
+                assert_eq!(encoder.input_pixel_format(), rgba.format());
                 encoder
-                    .push_prepared_video_frame_ref_at_pts(pts, &converted)
+                    .push_prepared_video_frame_ref_at_pts(pts, &rgba)
                     .unwrap();
             } else {
                 encoder.push_rgba_frame_at_pts(pts, &pixels).unwrap();

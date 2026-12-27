@@ -1,5 +1,5 @@
 //! Fixed-work animation encoding and MP4 replay. Verify output with support/check_animation.py.
-//! Usage: OUTPUT.{gif,apng,webp} ui|cursor|gradient|idle WIDTH HEIGHT FRAMES FPS
+//! Usage: OUTPUT.{gif,apng,webp} ui|cursor|corners|sparse64|gradient|idle WIDTH HEIGHT FRAMES FPS
 //!        live|offline|bar|plain [veryfast|medium|ultrafast|placebo] [quality] [conversion-workers]
 use anyhow::{Result, bail};
 use snow_recording_export::{
@@ -17,6 +17,29 @@ fn paint(pixels: &mut [u8], width: usize, i: usize, scene: &str) {
         for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
             let tile = ((x / 48 + y / 48) % 2) as u8 * 24;
             let color = match scene {
+                // Start flat to force a local palette for the second scene.
+                "corners" | "sparse64" if i == 0 => [40, 70, 100, 255],
+                // At 640x360 the scene establishes 135 colors. Rotate exactly
+                // 64 colors in an opaque row at the color table size boundary.
+                "sparse64" => {
+                    let t = if i >= 2 && y == 0 && x < 64 {
+                        64 + (x + i) % 64
+                    } else {
+                        (x / 8 + y / 8 * 11) % 135
+                    };
+                    [
+                        ((t % 6) * 40) as u8,
+                        ((t / 6 % 5) * 48) as u8,
+                        ((t / 30) * 60) as u8,
+                        255,
+                    ]
+                }
+                // Two small edits whose rectangle covers the entire canvas.
+                "corners" if (x < 14 && y < 14) || (x >= width - 14 && y >= height - 14) => {
+                    let level = if (x < 14) == (i % 2 == 1) { 255 } else { 0 };
+                    [level, level, level, 255]
+                }
+                "corners" => [((x / 8 % 8) * 32) as u8, ((y / 8 % 8) * 32) as u8, 128, 255],
                 "gradient" => [
                     (x + y + i * 3) as u8,
                     (2 * x + y / 2 + i * 5) as u8,
@@ -54,7 +77,10 @@ fn main() -> Result<()> {
     let count: u64 = args[4].parse()?;
     let fps = args[5].parse()?;
     let mode = args[6].as_str();
-    if !matches!(scene, "ui" | "gradient" | "cursor" | "idle")
+    if !matches!(
+        scene,
+        "ui" | "gradient" | "cursor" | "corners" | "sparse64" | "idle"
+    ) || (scene == "sparse64" && width < 64)
         || width < 32
         || height < 44
         || count == 0

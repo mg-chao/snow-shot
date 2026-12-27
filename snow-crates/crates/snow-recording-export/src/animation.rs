@@ -1,10 +1,41 @@
-//! Retain animation endpoints and the timing/loop metadata of one-frame clips.
+//! Shared animation input, compression policy and container timing.
 use crate::codec::VideoEncoderPurpose;
 use crate::config::{ExportFormat, VideoEncodingSpeed};
 use crate::error::{RecordingExportError, Result};
+use crate::ffmpeg_util::CpuVideoFrame;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+
+/// Borrow the visible RGBA rows of a pending animation frame. Prepared frames
+/// may have padding or a negative stride, packed input has neither.
+pub(crate) enum RgbaFrame<'a> {
+    Packed {
+        pixels: &'a [u8],
+        width: usize,
+        height: usize,
+    },
+    Prepared(CpuVideoFrame<'a>),
+}
+
+impl RgbaFrame<'_> {
+    pub(crate) fn dimensions(&self) -> (usize, usize) {
+        match self {
+            Self::Packed { width, height, .. } => (*width, *height),
+            Self::Prepared(frame) => frame.dimensions(),
+        }
+    }
+
+    pub(crate) fn row(&self, y: usize) -> &[u8] {
+        match self {
+            Self::Packed { pixels, width, .. } => {
+                let stride = width * 4;
+                &pixels[y * stride..][..stride]
+            }
+            Self::Prepared(frame) => frame.row(0, y),
+        }
+    }
+}
 
 /// Map the recording speed to the native compression range. Keep medium at
 /// the normal zlib and libwebp levels. GIF uses a palette budget instead.
@@ -48,21 +79,6 @@ pub(super) fn png_chunk(
     output.write_all(data)?;
     let crc = zlib_rs::crc32::crc32(0, kind);
     output.write_all(&zlib_rs::crc32::crc32(crc, data).to_be_bytes())
-}
-
-// Narrow long mostly static rows in blocks. Exact pixel checks below also
-// handle disjoint updates, partial blocks and comparisons inside the bounds.
-pub(super) fn changed_span<const PIXEL: usize>(row: &[u8], prior: &[u8]) -> std::ops::Range<usize> {
-    let block = 32 * PIXEL;
-    let mut start = 0;
-    let mut end = row.len();
-    while end - start >= block && row[start..start + block] == prior[start..start + block] {
-        start += block;
-    }
-    while end - start >= block && row[end - block..end] == prior[end - block..end] {
-        end -= block;
-    }
-    start / PIXEL..end / PIXEL
 }
 
 pub fn preserve_timing(

@@ -7,7 +7,7 @@ from contextlib import redirect_stdout
 
 from PIL import Image
 
-from check_animation import check
+from check_animation import check, paint
 
 
 class AnimationTimingTests(unittest.TestCase):
@@ -31,6 +31,26 @@ class AnimationTimingTests(unittest.TestCase):
         args = Namespace(scene=scene, width=width, height=44, frames=slots, fps=10, bar=bar)
         with redirect_stdout(io.StringIO()):
             check(stream, args)
+
+    def test_corner_updates_are_sparse_after_a_scene_change(self):
+        first, second, third = (paint("corners", 137, 71, i) for i in range(3))
+        self.assertTrue((first == [40, 70, 100]).all())
+        changed = (second != third).any(axis=2)
+        self.assertEqual(changed.sum(), 2 * 14 * 14)
+        self.assertTrue(changed[0, 0] and changed[-1, -1])
+        self.assertTrue((second[0, 0] == third[-1, -1]).all())
+
+    def test_sparse64_rotates_only_a_single_row_of_existing_colors(self):
+        background, first, second = (paint("sparse64", 640, 360, i) for i in range(1, 4))
+        colors = set(map(tuple, background[::8, ::8].reshape(-1, 3)))
+        self.assertEqual(len(colors), 135)
+        for old, new in [(background, first), (first, second)]:
+            changed = (old != new).any(axis=2)
+            self.assertEqual(changed.sum(), 64)
+            self.assertTrue(changed[0, :64].all())
+            row = set(map(tuple, new[0, :64]))
+            self.assertEqual(len(row), 64)
+            self.assertTrue(row <= colors)
 
     def test_idle_bar_holds_until_the_next_pixel_change(self):
         self.check_gif([200] * 31 + [100, 100], 64)
