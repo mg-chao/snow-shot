@@ -888,9 +888,18 @@ class SettingsPageWidget::Impl {
                          });
 
         if (scrollArea != nullptr && scrollArea->verticalScrollBar() != nullptr) {
-            QObject::connect(scrollArea->verticalScrollBar(), &QScrollBar::valueChanged, &q,
-                             [this](int) { requestVisibleSectionSync(); });
-            QObject::connect(scrollArea->verticalScrollBar(), &QScrollBar::rangeChanged, &q,
+            auto* bar = scrollArea->verticalScrollBar();
+            QObject::connect(bar, &QScrollBar::valueChanged, &q, [this, bar](int value) {
+                // A shrinking range clamps the old position. Only an independent
+                // scroll should release a header awaiting further layout updates.
+                if (!syncingViewport &&
+                    value != qBound(bar->minimum(), lastScrollValue, bar->maximum())) {
+                    revealedSection = nullptr;
+                }
+                lastScrollValue = value;
+                requestVisibleSectionSync();
+            });
+            QObject::connect(bar, &QScrollBar::rangeChanged, &q,
                              [this](int, int) { requestVisibleSectionSync(); });
         }
 
@@ -1446,69 +1455,86 @@ class SettingsPageWidget::Impl {
         contentLayout->activate();
     }
 
+    static bool atBottom(const QScrollBar& bar) {
+        return bar.maximum() > bar.minimum() && bar.value() == bar.maximum();
+    }
+
+    const RuntimeSection& visibleSection(const QScrollBar& bar) const {
+        if (revealedSection != nullptr) {
+            return *revealedSection;
+        }
+        if (atBottom(bar)) {
+            return sections.constLast();
+        }
+        // Use the same inset for tab tracking and for anchoring a manual scroll.
+        const int line = bar.value() + sectionViewportInset() + 1;
+        const RuntimeSection* active = &sections.constFirst();
+        for (const RuntimeSection& section : sections) {
+            if (sectionTop(section) > line) {
+                break;
+            }
+            active = &section;
+        }
+        return *active;
+    }
+
     void materializeVisibleSections() {
-        if (!q.isVisible() || materializing || scrollArea == nullptr || sections.isEmpty()) {
+        if (!q.isVisible() || syncingViewport || scrollArea == nullptr || sections.isEmpty()) {
             return;
         }
-        const QScopedValueRollback<bool> guard(materializing, true);
+        const QScopedValueRollback<bool> guard(syncingViewport, true);
         settleLayout();
         auto* bar = scrollArea->verticalScrollBar();
-        const int viewportHeight = scrollArea->viewport()->height();
-        // One control-height of overscan hides creation during ordinary scrolling,
-        // without constructing another entire screen of expensive editors.
+
+        // Keep one anchor through both rounds of height changes. A tab jump may
+        // hit a temporary maximum even when the final header fits at the inset.
+        const auto& anchor = visibleSection(*bar);
+        const bool followBottom = revealedSection == nullptr && atBottom(*bar);
+        const int offset = revealedSection != nullptr ? -sectionViewportInset()
+                                                      : bar->value() - sectionTop(anchor);
+        const auto viewportTop = [&] {
+            return followBottom
+                       ? bar->maximum()
+                       : qBound(bar->minimum(), sectionTop(anchor) + offset, bar->maximum());
+        };
+
+        // Test against the destination viewport as each estimate is replaced.
+        // Keep one control-height of overscan and commit the scroll only once.
+        const int height = scrollArea->viewport()->height();
         const int overscan = colorScheme.metricAlias.controlHeight;
+        const auto nearViewport = [&](const QWidget* widget) {
+            const int top = widget->mapTo(contentWidget, QPoint()).y();
+            const int start = viewportTop();
+            return top <= start + height + overscan && top + widget->height() >= start - overscan;
+        };
         for (RuntimeSection& section : sections) {
-            if (section.materialized || !section.expanded) {
-                continue;
+            if (!section.materialized && section.expanded && nearViewport(section.list)) {
+                materializeSection(section);
+                settleLayout();
             }
-            const int top = section.list->y();
-            if (top > bar->value() + viewportHeight + overscan ||
-                top + section.list->height() < bar->value() - overscan) {
-                continue;
-            }
-            // Keep the section currently at the top of the viewport stationary
-            // when an estimated height above it is replaced with its actual height.
-            RuntimeSection* anchor = &sections.first();
-            for (RuntimeSection& candidate : sections) {
-                if (sectionTop(candidate) > bar->value()) {
-                    break;
-                }
-                anchor = &candidate;
-            }
-            const int offset = bar->value() - sectionTop(*anchor);
-            const bool atBottom = bar->maximum() > 0 && bar->value() == bar->maximum();
-            materializeSection(section);
-            settleLayout();
-            bar->setValue(atBottom ? bar->maximum() : sectionTop(*anchor) + offset);
         }
         for (RuntimeItem& item : items) {
-            if (!item.deferredRenderer.has_value()) {
-                continue;
+            if (item.deferredRenderer.has_value() && nearViewport(item.anchor)) {
+                materializeCustom(item);
+                settleLayout();
             }
-            const int top = item.anchor->mapTo(contentWidget, QPoint()).y();
-            if (top > bar->value() + viewportHeight + overscan ||
-                top + item.anchor->height() < bar->value() - overscan) {
-                continue;
-            }
-            RuntimeSection* anchor = &sections.first();
-            for (RuntimeSection& candidate : sections) {
-                if (sectionTop(candidate) > bar->value()) {
-                    break;
-                }
-                anchor = &candidate;
-            }
-            const int offset = bar->value() - sectionTop(*anchor);
-            const bool atBottom = bar->maximum() > 0 && bar->value() == bar->maximum();
-            materializeCustom(item);
-            settleLayout();
-            bar->setValue(atBottom ? bar->maximum() : sectionTop(*anchor) + offset);
         }
+        bar->setValue(viewportTop());
     }
 
     bool filterEvent(QObject* watched, QEvent* event) {
-        if ((watched == contentWidget && event->type() == QEvent::LayoutRequest) ||
-            (scrollArea != nullptr && watched == scrollArea->viewport() &&
-             event->type() == QEvent::Resize)) {
+        if (watched == contentWidget && event->type() == QEvent::LayoutRequest) {
+            if (revealedSection != nullptr && q.isVisible() && !syncingViewport) {
+                // Nested editors can finish sizing later. Update the range and
+                // heading together before paint, keeping widget creation queued.
+                const QScopedValueRollback<bool> guard(syncingViewport, true);
+                settleLayout();
+                scrollArea->verticalScrollBar()->setValue(sectionTop(*revealedSection) -
+                                                          sectionViewportInset());
+            }
+            requestVisibleSectionSync();
+        } else if (scrollArea != nullptr && watched == scrollArea->viewport() &&
+                   event->type() == QEvent::Resize) {
             requestVisibleSectionSync();
         }
         if (event->type() == QEvent::FocusIn) {
@@ -1565,24 +1591,7 @@ class SettingsPageWidget::Impl {
             scrollArea->verticalScrollBar() == nullptr) {
             return {};
         }
-
-        const QScrollBar* scrollBar = scrollArea->verticalScrollBar();
-        int activeIndex = 0;
-        if (scrollBar->maximum() > scrollBar->minimum() &&
-            scrollBar->value() >= scrollBar->maximum()) {
-            activeIndex = static_cast<int>(sections.size()) - 1;
-        } else {
-            const int activationLine = scrollBar->value() + sectionViewportInset() + 1;
-            for (int index = 1; index < sections.size(); ++index) {
-                if (sectionTop(sections.at(index)) > activationLine) {
-                    break;
-                }
-                activeIndex = index;
-            }
-        }
-
-        const RuntimeSection& section = sections.at(activeIndex);
-        return section.definition != nullptr ? section.definition->id : QString();
+        return visibleSection(*scrollArea->verticalScrollBar()).definition->id;
     }
 
     void syncVisibleSection() {
@@ -1600,15 +1609,6 @@ class SettingsPageWidget::Impl {
         emit q.visibleSectionChanged(sectionId);
     }
 
-    void scrollToSection(const RuntimeSection& section) {
-        if (scrollArea == nullptr || scrollArea->verticalScrollBar() == nullptr) {
-            return;
-        }
-        QScrollBar* scrollBar = scrollArea->verticalScrollBar();
-        const int target = sectionTop(section) - sectionViewportInset();
-        scrollBar->setValue(qBound(scrollBar->minimum(), target, scrollBar->maximum()));
-    }
-
     void reveal(const settings::SettingsLocation& requested) {
         if (page == nullptr) {
             return;
@@ -1617,52 +1617,33 @@ class SettingsPageWidget::Impl {
         if (location.pageId != page->id || scrollArea == nullptr) {
             return;
         }
+        const QScopedValueRollback<bool> guard(suppressVisibleSectionTracking, true);
         delete searchHighlight.data();
-        if (!requested.sectionId.isEmpty() || !requested.itemId.isEmpty()) {
-            if (RuntimeSection* section = runtimeSection(location.sectionId)) {
-                section->header->setExpanded(true);
-                materializeSection(*section);
-                if (RuntimeItem* item = runtimeItem(location.itemId)) {
-                    materializeCustom(*item);
-                }
-                settleLayout();
-            }
-        }
+        revealedSection = nullptr;
         QWidget* target = nullptr;
         QWidget* focus = nullptr;
-        RuntimeSection* targetSection = nullptr;
-        const bool pageLevelNavigation =
-            requested.sectionId.isEmpty() && requested.itemId.isEmpty();
-        if (!pageLevelNavigation && !location.itemId.isEmpty()) {
-            if (RuntimeItem* item = runtimeItem(location.itemId)) {
+        if (requested.sectionId.isEmpty() && requested.itemId.isEmpty()) {
+            auto* bar = scrollArea->verticalScrollBar();
+            bar->setValue(bar->minimum());
+        } else if (auto* section = runtimeSection(location.sectionId)) {
+            section->header->setExpanded(true);
+            materializeSection(*section);
+            if (auto* item = runtimeItem(location.itemId);
+                item != nullptr && item->anchor != nullptr) {
+                materializeCustom(*item);
                 target = item->anchor;
                 focus = item->focusTarget;
-            }
-        }
-        if (!pageLevelNavigation && target == nullptr) {
-            targetSection = runtimeSection(location.sectionId);
-            if (targetSection != nullptr) {
-                target = targetSection->header;
-            }
-        }
-        const bool previousSuppression = suppressVisibleSectionTracking;
-        suppressVisibleSectionTracking = true;
-        if (pageLevelNavigation) {
-            QScrollBar* scrollBar = scrollArea->verticalScrollBar();
-            scrollBar->setValue(scrollBar->minimum());
-        } else if (target != nullptr) {
-            if (targetSection != nullptr) {
-                scrollToSection(*targetSection);
-            } else {
+                settleLayout();
                 scrollArea->ensureWidgetVisible(target, scrollMarginX, scrollMarginY);
+            } else {
+                revealedSection = section;
+                target = section->header;
             }
         }
         // Finish viewport materialization before handing focus to an editor.
         // A later geometry change must not dismiss a popup opened at the target.
         materializeVisibleSections();
-        if (targetSection != nullptr) {
-            scrollToSection(*targetSection);
-        } else if (target != nullptr) {
+        if (target != nullptr && revealedSection == nullptr) {
             scrollArea->ensureWidgetVisible(target, scrollMarginX, scrollMarginY);
         }
         if (focus != nullptr) {
@@ -1683,7 +1664,6 @@ class SettingsPageWidget::Impl {
             searchHighlight->show();
             QTimer::singleShot(1500, searchHighlight, &QObject::deleteLater);
         }
-        suppressVisibleSectionTracking = previousSuppression;
         lastVisibleSectionId = visibleSectionId();
     }
 
@@ -1707,11 +1687,13 @@ class SettingsPageWidget::Impl {
     snow_shot::presentation::styles::ThemeColorScheme colorScheme;
     int scrollMarginX = 0;
     int scrollMarginY = 0;
+    const RuntimeSection* revealedSection = nullptr;
+    int lastScrollValue = 0;
     QString lastVisibleSectionId;
     bool suppressVisibleSectionTracking = false;
     bool visibleSectionSyncPending = false;
     bool initialized = false;
-    bool materializing = false;
+    bool syncingViewport = false;
     QPointer<adqt::widgets::AdAlert> permissionBanner;
     int contentTopMarginWithoutPermissionBanner = 0;
     QPointer<adqt::widgets::AdButton> permissionButton;

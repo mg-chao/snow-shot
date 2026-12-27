@@ -824,6 +824,97 @@ void deferredStateAndKeyboard(const settings::SettingsRegistry& registry,
     require(session.submitDraft(trayId, original), "restore the tray value");
 }
 
+void sectionJumpsAcrossDeferredToolbars(const settings::SettingsRegistry& registry,
+                                        settings::SettingsRuntimeSession& session) {
+    SettingsPageWidget page(registry, QStringLiteral("screenshots"), session);
+    page.resize(880, 420);
+    page.show();
+    drainEvents();
+    auto* scroll = page.findChild<adqt::widgets::AdScrollArea*>();
+    require(scroll, "the settings page has a scroll area");
+    auto* content = scroll->contentWidget();
+    auto* bar = scroll->verticalScrollBar();
+    const auto tools = QStringLiteral("drawing-settings");
+    auto* header = page.findChild<SectionHeaderWidget*>(settings::generatedObjectName(
+        QStringLiteral("settings-section"), page.pageId() + u'-' + tools));
+    const auto preview = QStringLiteral("settings-screenshot-toolbar-surface");
+    require(header && !page.findChild<QWidget*>(preview),
+            "the action toolbar above Annotation tools starts unloaded");
+    QStringList changes;
+    QObject::connect(&page, &SettingsPageWidget::visibleSectionChanged, &page,
+                     [&](const QString& sectionId) { changes.push_back(sectionId); });
+    const auto aligned = [&] {
+        return header->mapTo(scroll->viewport(), QPoint()).y() ==
+               content->layout()->contentsMargins().top();
+    };
+    page.reveal({page.pageId(), tools, {}});
+    require(aligned(), "the tab jump places the requested heading at the content inset");
+    drainEvents();
+    require(aligned() && changes.isEmpty(),
+            "loading the preceding toolbar must not shift the heading or select a different tab");
+    require(!page.findChild<QWidget*>(QStringLiteral("settings-drawing-toolbar-surface")),
+            "a jump leaves distant toolbar previews deferred");
+
+    page.reveal({page.pageId(), QStringLiteral("drawing"), {}});
+    page.reveal({page.pageId(), tools, {}});
+    drainEvents();
+    require(aligned() && changes.isEmpty(), "the latest tab jump wins before layout settles");
+
+    page.reveal({page.pageId(), QStringLiteral("drawing"), {}});
+    bar->setValue(bar->minimum());
+    drainEvents();
+    require(bar->value() == bar->minimum() &&
+                changes == QStringList{QStringLiteral("screenshot-settings")},
+            "manual scrolling resumes section tracking after a jump");
+}
+
+void sectionJumpSurvivesLateLayout(const settings::SettingsRegistry& registry,
+                                   settings::SettingsRuntimeSession& session) {
+    SettingsPageWidget page(registry, QStringLiteral("desktop-tools"), session);
+    page.resize(880, 760);
+    page.show();
+    drainEvents();
+    auto* scroll = page.findChild<adqt::widgets::AdScrollArea*>();
+    auto* header = page.findChild<SectionHeaderWidget*>(
+        QStringLiteral("settings-section-desktop-tools-wheel-menu"));
+    auto* toolbar = page.findChild<QWidget*>(
+        QStringLiteral("settings-section-list-desktop-tools-floating-toolbar"));
+    require(scroll && header && toolbar, "Wheel Menu follows the floating toolbar");
+    auto* bar = scroll->verticalScrollBar();
+    auto* content = scroll->contentWidget();
+    const auto target = [&] {
+        return header->mapTo(content, QPoint()).y() - content->layout()->contentsMargins().top();
+    };
+    page.reveal({page.pageId(), QStringLiteral("wheel-menu"), {}});
+    drainEvents();
+    // Model a later layout request without depending on font metrics or on how
+    // many event-loop turns the platform needs to finish the toolbar preview.
+    const int previousTarget = target();
+    toolbar->setFixedHeight(toolbar->height() + 40);
+    QCoreApplication::sendPostedEvents(content, QEvent::LayoutRequest);
+    if (target() <= previousTarget || bar->value() != qMin(target(), bar->maximum())) {
+        std::cerr << "Wheel Menu moved from " << previousTarget << " to " << target()
+                  << ", scroll position " << bar->value() << "/" << bar->maximum() << '\n';
+    }
+    require(target() > previousTarget && bar->value() == qMin(target(), bar->maximum()),
+            "the last tab follows a late toolbar layout before the next paint");
+    drainEvents();
+    require(bar->value() == qMin(target(), bar->maximum()),
+            "queued viewport updates preserve the adjusted position");
+
+    page.resize(880, 300);
+    drainEvents();
+    require(bar->value() == target() && bar->value() < bar->maximum(),
+            "a previously clamped jump aligns the heading once there is room");
+    page.resize(880, 900);
+    drainEvents();
+    require(bar->value() == bar->maximum() && target() > bar->maximum(),
+            "an enlarged viewport clamps the requested heading to the end");
+    page.resize(880, 300);
+    drainEvents();
+    require(bar->value() == target(), "range clamping does not cancel a tab jump");
+}
+
 void scrollingLoadsSections(const settings::SettingsRegistry& registry,
                             settings::SettingsRuntimeSession& session) {
     SettingsPageWidget page(registry, QStringLiteral("files-history"), session);
@@ -3140,6 +3231,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--navigation-only"))) {
+        sectionJumpsAcrossDeferredToolbars(registry, session);
+        sectionJumpSurvivesLateLayout(registry, session);
         inputSettingsPanelsNavigate(registry, session);
         relatedSettingsLayoutAndKeyboard(registry, session);
         reorganizedSettingsPreserveIndependentState(registry, session);
