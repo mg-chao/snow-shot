@@ -41,6 +41,12 @@ Each submission includes all live excluded windows.
 Removals reconcile against the last submitted filter and acknowledged IDs.
 Obsolete completions cannot authorize a replacement or reopen a cancelled popup.
 
+The application tooltip reuses one native window per recording guard. Dismissing
+the tooltip must leave its ID available when a paused stream resumes with the
+same filter. A tooltip in another window must use a separate surface so it does
+not inherit the recording exclusion. Ending the guard releases the window and
+cancels any tooltip still waiting for approval.
+
 Windows uses `WDA_EXCLUDEFROMCAPTURE`. macOS 15+ saves the actual NSWindow sharing
 policy and temporarily sets it to `NSWindowSharingNone`; **ScreenCaptureKit content
 filters enforce omission in Snow Shot's captures**. Changing an NSWindow sharing
@@ -103,9 +109,13 @@ test verifies the toolbar preference reaches the C configuration and native
 sharing is restored after failure, stop and controller destruction. It also
 exercises the platform-independent popup acknowledgment state and real nested
 popup lifecycles with delayed/failed updates, superseded generations, rejected
-requests, native replacement, removal and cancellation. The scrolling pipeline
-test exercises actual asynchronous source creation, mode replacement, export
-pause/resume, failed replacement and destruction with every combination
+requests, native replacement, removal and cancellation. The Stop tooltip test
+checks its first delayed appearance, reuse across pause and resume without a
+new filter request, and release after stop. It uses a simulated recording
+session with real WindowServer IDs on Cocoa and synthetic IDs offscreen.
+
+The scrolling pipeline test exercises actual asynchronous source creation,
+mode replacement, export pause/resume, failed replacement and destruction with every combination
 of successful and failed window exclusions. It checks each C stream configuration
 and verifies streams are joined before restoration. Run the native tests on
 both Apple Silicon and Intel and on macOS 15 before platform-wide qualification;

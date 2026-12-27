@@ -3381,6 +3381,95 @@ void recordingToolbarAutoHideFollowsSession() {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+void recordingTooltipWaitsForCaptureExclusion() {
+    using adqt::widgets::AdTooltip;
+    AdTooltip::installApplicationTooltips();
+    const snow_shot::storage::RecordingSettings settings;
+    const snow_shot::storage::ScreenshotUiSettings ui;
+    const auto delay = ui.toolbarTooltipDelay();
+    const auto startDelay = settings.startDelaySeconds();
+    const bool captureToolbar = settings.captureToolbarInRecording();
+    const auto restore = qScopeGuard([&] {
+        ui.setToolbarTooltipDelay(delay);
+        settings.setStartDelaySeconds(startDelay);
+        settings.setCaptureToolbarInRecording(captureToolbar);
+    });
+    require(settings.setCaptureToolbarInRecording(false) && settings.setStartDelaySeconds(0) &&
+                ui.setToolbarTooltipDelay(QStringLiteral("immediate")),
+            "exclude the recording toolbar and request tooltips on entry");
+
+    // Use real WindowServer IDs on Cocoa and model the same asynchronous path offscreen.
+    QHash<QWidget*, uint32_t> ids;
+    ScreenRecordingController controller(testEffectsSource);
+    if (QGuiApplication::platformName() != QStringLiteral("cocoa")) {
+        controller.setCaptureExclusionForTests(
+            true, [](QWidget*, bool) { return true; },
+            [&](QWidget* window) {
+                if (!ids.contains(window))
+                    ids.insert(window, static_cast<uint32_t>(ids.size() + 1));
+                return ids.value(window);
+            });
+    }
+    controller.open({40, 40, 320, 240});
+    controller.startRecording();
+    waitForRecording(controller);
+    auto* toolbar = palette()->window();
+    auto* guard = toolbar->findChild<adqt::widgets::AdPopupSurfaceGuard*>();
+    QPointer<adqt::widgets::AdButton> stop =
+        toolbar->findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingStop"));
+    require(guard && stop && stop->isVisible() && !stop->toolTip().isEmpty(),
+            "the live recording toolbar has a guarded Stop button");
+    QPointer<QWidget> tooltip;
+    QObject::connect(
+        guard, &adqt::widgets::AdPopupSurfaceGuard::surfaceRequested, &controller,
+        [&](QWidget* surface) { tooltip = surface; }, Qt::SingleShotConnection);
+    const auto hoverStop = [&] {
+        require(stop && stop->isVisible(), "Stop remains available while recording");
+        const QPoint center = stop->rect().center();
+        QEnterEvent enter(center, stop->mapTo(toolbar, center), stop->mapToGlobal(center));
+        QApplication::sendEvent(stop, &enter);
+    };
+    hoverStop();
+    require(tooltip && !tooltip->isVisible(), "the tooltip must wait for capture exclusion");
+    const auto tooltipId = [&] {
+        return snow_shot::platform::captureWindowId(tooltip).value_or(ids.value(tooltip));
+    };
+    const auto id = tooltipId();
+    const auto& required = lastCreatedSession->requiredWindows;
+    require(id && std::ranges::find(required, id) != required.end(),
+            "the tooltip stays hidden while its native ID awaits exclusion");
+    require(QTest::qWaitFor([&] { return !tooltip || tooltip->isVisible(); }) && tooltip && stop &&
+                tooltip->accessibleName() == stop->toolTip(),
+            "the same Stop tooltip must appear after acknowledgment without another hover");
+    const auto generation = lastCreatedSession->exclusionStatus.requested_generation;
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(stop, &leave);
+    require(QTest::qWaitFor([&] { return !tooltip || !tooltip->isVisible(); }),
+            "leaving Stop dismisses the tooltip");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    palette()->recordingPauseRequested();
+    QCoreApplication::processEvents();
+    require(palette()->recordingSession().state() == ScreenshotToolPalette::RecordingState::Paused,
+            "the recording is paused with the tooltip hidden");
+    palette()->recordingResumeRequested();
+    QCoreApplication::processEvents();
+    require(palette()->recordingSession().state() ==
+                    ScreenshotToolPalette::RecordingState::Recording &&
+                tooltip && tooltip->internalWinId() && tooltipId() == id &&
+                std::ranges::find(required, id) != required.end(),
+            "resuming capture must still be able to discover the required tooltip window");
+    hoverStop();
+    require(tooltip && tooltip->isVisible() && tooltipId() == id &&
+                lastCreatedSession->exclusionStatus.requested_generation == generation,
+            "the acknowledged Stop tooltip reopens without another filter request");
+    palette()->recordingStopRequested();
+    waitForIdle(controller);
+    require(QTest::qWaitFor([&] { return !tooltip || !tooltip->internalWinId(); }),
+            "stopping recording releases the retained tooltip window");
+    palette()->recordingCloseRequested();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
 void recordingCaptureExclusionWiring() {
     using snow_shot::storage::RecordingSettings;
     const RecordingSettings settings;
@@ -12673,6 +12762,7 @@ template <typename Application> int runRecordingControllerTests(Application& app
     }
     if (app.arguments().contains(QStringLiteral("--capture-exclusion-only"))) {
         recordingPopupExclusionTests();
+        recordingTooltipWaitsForCaptureExclusion();
         recordingCaptureExclusionWiring();
 #ifdef Q_OS_WIN
         recordingFollowToolbarPopupExclusion();

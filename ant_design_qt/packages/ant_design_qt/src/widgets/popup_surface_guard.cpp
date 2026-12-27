@@ -82,7 +82,7 @@ void AdPopupSurfaceGuard::refresh() {
   // A refresh can materialize more controllers; iterate a stable weak snapshot.
   const auto snapshot = controllers();
   for (const auto& controller : snapshot) {
-    if (controller && controller->delegate() &&
+    if (controller && controller->popupVisible() && controller->delegate() &&
         forScope(controller->delegate()->popupScopeWindow()) == this) {
       controller->refreshVisiblePopup();
     }

@@ -8,6 +8,7 @@
 class QWidget;
 
 namespace adqt::widgets {
+class AdTooltipPrivate;
 namespace detail {
 class OverlayPopupController;
 class OverlayPopupSurface;
@@ -31,6 +32,7 @@ class AdPopupSurfaceGuard final : public QObject {
   void surfaceRequested(QWidget* surface);
 
  private:
+  friend class AdTooltipPrivate;
   friend class detail::OverlayPopupController;
   static AdPopupSurfaceGuard* forScope(QWidget* scope);
   static void registerController(detail::OverlayPopupController* controller);

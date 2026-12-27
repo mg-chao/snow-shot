@@ -4,6 +4,7 @@
 #include "detail/overlay_popup_controller.h"
 #include "detail/overlay_popup_surface.h"
 #include "detail/qt_tooltip_bridge.h"
+#include "popup_surface_guard.h"
 #include "theme/theme.h"
 #include "tooltip_style.h"
 
@@ -25,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -295,6 +297,8 @@ class AdTooltipPrivate final : public QObject, private detail::OverlayPopupContr
   void applyPresentation(const Presentation& next);
   void updateWidgets(QWidget* target, QWidget* anchor);
   void refreshPresentation();
+  void prepareApplicationPresentation(QWidget* anchor);
+  void bindApplicationSurface(QWidget* scope);
   void releasePopupSurface();
   void syncPopupContent();
   void updateStyle();
@@ -370,6 +374,13 @@ class AdTooltipPrivate final : public QObject, private detail::OverlayPopupContr
   std::optional<detail::PopupScreenRect> topLevelTransientAnchorSnapshot;
 
   TooltipPopupView popupView;
+  // The application bridge shares one presenter across windows. Each guard
+  // needs its own native identity, including while the tooltip is hidden.
+  struct ApplicationSurfaces {
+    AdPopupSurfaceGuard* activeGuard = nullptr;
+    QHash<AdPopupSurfaceGuard*, TooltipPopupView> hidden;
+  };
+  std::unique_ptr<ApplicationSurfaces> applicationSurfaces;
   TooltipStyleState styleState;
   bool visible = false;
 
@@ -470,6 +481,9 @@ AdTooltipPrivate::~AdTooltipPrivate() {
   // than leaving its child controller active through QObject destruction callbacks.
   delete controller.data();
   releasePopupSurface();
+  if (applicationSurfaces) {
+    for (auto& view : applicationSurfaces->hidden) view.releaseSurface(this);
+  }
 }
 
 bool AdTooltipPrivate::eventFilter(QObject* watched, QEvent* event) {
@@ -578,16 +592,58 @@ void AdTooltipPrivate::syncActualVisible() {
     return;
   }
   visible = nextVisible;
+  // QWidget omits ObjectShow for Qt::ToolTip windows. It already announces
+  // ordinary child widgets and all hides.
+  if (visible && popupView.surface->windowType() == Qt::ToolTip) {
+    detail::notifyAccessibilityEvent(popupView.surface, QAccessible::ObjectShow);
+  }
   emit q_ptr->visibleChanged(visible);
+}
+
+void AdTooltipPrivate::prepareApplicationPresentation(QWidget* anchor) {
+  if (!applicationSurfaces) {
+    applicationSurfaces = std::make_unique<ApplicationSurfaces>();
+    // Application tips end on placement failure. Manual tips keep their request
+    // so a temporarily clipped anchor can return to view.
+    connect(controller, &detail::OverlayPopupController::popupPlacementRejected, q_ptr,
+            &AdTooltip::presentationRejected);
+  } else if (logicalVisible()) {
+    auto* guard = AdPopupSurfaceGuard::forScope(detail::resolvePopupScopeWindow(anchor));
+    if (applicationSurfaces->activeGuard != guard) q_ptr->hide();
+  }
+}
+
+void AdTooltipPrivate::bindApplicationSurface(QWidget* scope) {
+  if (!applicationSurfaces || applicationSurfaces->activeGuard) return;
+  auto* guard = AdPopupSurfaceGuard::forScope(scope);
+  if (!guard) return;
+  applicationSurfaces->activeGuard = guard;
+  if (applicationSurfaces->hidden.contains(guard)) {
+    popupView = applicationSurfaces->hidden.take(guard);
+    return;
+  }
+  // Use the guard as an identity only. QObject has already cleared weak
+  // references by the time destroyed() runs.
+  connect(guard, &QObject::destroyed, this, [this, guard] {
+    if (applicationSurfaces->activeGuard == guard) {
+      applicationSurfaces->activeGuard = nullptr;
+      q_ptr->clearPresentation();
+    } else {
+      applicationSurfaces->hidden.take(guard).releaseSurface(this);
+    }
+  });
 }
 
 void AdTooltipPrivate::releasePopupSurface() {
   clearTransientOwner();
-  popupView.releaseSurface(this);
-  if (controller) {
-    controller->popupSurfaceChanged();
-    controller->invalidatePopupGeometry();
+  if (applicationSurfaces && applicationSurfaces->activeGuard && !logicalVisible()) {
+    applicationSurfaces->hidden.insert(applicationSurfaces->activeGuard,
+                                       std::exchange(popupView, {}));
+    applicationSurfaces->activeGuard = nullptr;
+  } else {
+    popupView.releaseSurface(this);
   }
+  if (controller) controller->popupSurfaceChanged();
   syncActualVisible();
 }
 
@@ -964,16 +1020,11 @@ void AdTooltipPrivate::clearTransientOwner() {
 }
 
 void AdTooltipPrivate::handleControllerPopupVisibleChanged(bool value) {
-  if (!value && popupView.surface) updateStyle();
-  if (popupView.surface) {
-    detail::notifyAccessibilityEvent(popupView.surface,
-                                     value ? QAccessible::ObjectShow : QAccessible::ObjectHide);
-  }
-  if (!value) {
-    topLevelTransientAnchorSnapshot.reset();
-    clearTransientOwner();
-    syncActualVisible();
-  }
+  if (value) return;
+  if (popupView.surface) updateStyle();
+  topLevelTransientAnchorSnapshot.reset();
+  clearTransientOwner();
+  syncActualVisible();
 }
 
 QObject* AdTooltipPrivate::popupOwnerObject() const { return q_ptr; }
@@ -995,7 +1046,10 @@ QWidget* AdTooltipPrivate::popupSurfaceWidget() const { return popupView.surface
 
 QWidget* AdTooltipPrivate::popupEnsureSurface() {
   const auto* previous = popupView.surface.data();
-  popupView.ensureSurface(this, popupScopeWindow());
+  QWidget* scope = popupScopeWindow();
+  // A guard can also be installed while an ordinary tooltip is already open.
+  bindApplicationSurface(scope);
+  popupView.ensureSurface(this, scope);
   if (previous != popupView.surface && controller) controller->popupSurfaceChanged();
   return popupView.surface;
 }
@@ -1160,6 +1214,11 @@ bool AdTooltip::isVisible() const {
   return d->visible;
 }
 
+bool AdTooltip::hasActivePresentation() const {
+  Q_D(const AdTooltip);
+  return d->logicalVisible();
+}
+
 void AdTooltip::setVisible(bool value) {
   Q_D(AdTooltip);
   if (!d->controller) {
@@ -1179,7 +1238,10 @@ void AdTooltip::show() { setVisible(true); }
 
 void AdTooltip::hide() { setVisible(false); }
 
-void AdTooltip::toggle() { setVisible(!isVisible()); }
+void AdTooltip::toggle() {
+  Q_D(AdTooltip);
+  setVisible(!d->logicalVisible());
+}
 
 AdTooltip::ActivationMode AdTooltip::activationMode() const {
   Q_D(const AdTooltip);
@@ -1211,7 +1273,7 @@ void AdTooltip::setPopupLifetime(PopupLifetime value) {
   }
   d->popupLifetime = value;
   emit popupLifetimeChanged(d->popupLifetime);
-  if (!d->actualVisible() && d->popupLifetime == PopupLifetime::RecreateOnOpen) {
+  if (!d->logicalVisible() && d->popupLifetime == PopupLifetime::RecreateOnOpen) {
     d->releasePopupSurface();
   }
 }
@@ -1428,8 +1490,14 @@ void AdTooltipPrivate::refreshPresentation() {
 void AdTooltip::present(QWidget* target, QWidget* anchor, const QRect& rect,
                         const Content& content) {
   Q_D(AdTooltip);
-  d->applyPresentation({target, anchor, rect, content,
-                        !target->property(detail::kPopupTriggerTooltipEnabledProperty).toBool()});
+  const AdTooltipPrivate::Presentation next{
+      target, anchor, rect, content,
+      !target->property(detail::kPopupTriggerTooltipEnabledProperty).toBool()};
+  // Switching guards can synchronously hide the previous window and dispatch
+  // user callbacks. Keep weak references across that transition.
+  d->prepareApplicationPresentation(anchor);
+  if (!next.target || !next.anchor) return;
+  d->applyPresentation(next);
   d->captureTopLevelTransientAnchor();
   show();
 }

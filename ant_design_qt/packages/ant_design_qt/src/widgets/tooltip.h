@@ -239,6 +239,8 @@ class AdTooltip final : public QObject {
   Q_DECLARE_PRIVATE(AdTooltip)
   friend class detail::QtTooltipBridge;
 
+  Q_SIGNAL void presentationRejected();
+  bool hasActivePresentation() const;
   void present(QWidget* target, QWidget* anchor, const QRect& rect, const Content& content);
   void clearPresentation();
 

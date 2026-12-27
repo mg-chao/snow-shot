@@ -79,7 +79,12 @@ bool routeAllowsTriggerTooltip(const PopupTooltipRoute& route) {
 }
 
 struct TooltipRequest {
+  // Only QWidget::toolTip follows ToolTipChange, even when the other sources
+  // have the same text and cover the same rectangle.
+  enum class Source { Widget, Item, Explicit };
+
   QPointer<QWidget> target;
+  Source source = Source::Widget;
   QString text;
   QRect activeRect;
   int duration = -1;
@@ -87,13 +92,17 @@ struct TooltipRequest {
 
   QWidget* anchor() const { return route ? route->popupSurface.data() : target.data(); }
 
+  bool tracksWidgetText(const QWidget* widget) const {
+    return target == widget && source == Source::Widget;
+  }
+
   bool contains(QWidget* widget, const QPoint& localPosition) const {
     return target == widget && (activeRect.isNull() || activeRect.contains(localPosition));
   }
 
   bool matches(const TooltipRequest& other) const {
-    return target == other.target && text == other.text && activeRect == other.activeRect &&
-           route == other.route;
+    return target == other.target && source == other.source && text == other.text &&
+           activeRect == other.activeRect && route == other.route;
   }
 };
 
@@ -158,8 +167,9 @@ class QtTooltipBridge final : public QObject {
       return;
     }
     if (!canPresent(widget)) return;
-    const TooltipRequest request{widget, text, {}, displayTimeMs, popupRouteFor(widget)};
-    if (tooltip_->isVisible() && active_.matches(request)) return;
+    const TooltipRequest request{
+        widget, TooltipRequest::Source::Explicit, text, {}, displayTimeMs, popupRouteFor(widget)};
+    if (tooltip_->hasActivePresentation() && active_.matches(request)) return;
     clearHover();
     showTooltip(request);
   }
@@ -246,8 +256,7 @@ class QtTooltipBridge final : public QObject {
         if (rejected_ && pointerInWidgetTree(hover_.target, widget)) clearHover();
         break;
       case QEvent::ToolTipChange:
-        if (widget && (widget == active_.target || widget == hover_.target) && groupFor(widget))
-          updateWidgetContent(widget);
+        if (widget) updateWidgetContent(widget);
         break;
 #ifdef Q_OS_MACOS
       case QEvent::KeyPress:
@@ -346,6 +355,18 @@ class QtTooltipBridge final : public QObject {
     tooltip_->setPopupLifetime(AdTooltip::PopupLifetime::RecreateOnOpen);
     tooltip_->setPlacement(AdTooltip::Placement::Bottom);
     tooltip_->setArrowPointAtCenter(true);
+    connect(tooltip_, &AdTooltip::presentationRejected, this,
+            &QtTooltipBridge::rejectActiveTooltip);
+    connect(tooltip_, &AdTooltip::visibleChanged, this, [this](bool visible) {
+      if (visible)
+        startDisplayTimer();
+      else
+        expireTimer_.stop();
+    });
+    connect(tooltip_, &AdTooltip::targetWidgetChanged, this, [this](QWidget* target) {
+      // A guard can end a pending presentation without a visibility change.
+      if (!target && active_.target) hideImmediately();
+    });
   }
 
   static TooltipRequest resolveRequest(QWidget* widget, const QPoint& globalPosition,
@@ -356,10 +377,12 @@ class QtTooltipBridge final : public QObject {
       const QString text = index.data(Qt::ToolTipRole).toString();
       if (!text.isEmpty()) {
         const QRect rect = view->visualRect(index);
-        return {widget, text, rect.isValid() ? rect : QRect(), -1, route};
+        return {widget, TooltipRequest::Source::Item, text, rect.isValid() ? rect : QRect(), -1,
+                route};
       }
     }
-    return {widget, widget->toolTip(), {}, widget->toolTipDuration(), route};
+    return {widget, TooltipRequest::Source::Widget, widget->toolTip(),
+            {},     widget->toolTipDuration(),      route};
   }
 
   void clearHover() {
@@ -408,16 +431,17 @@ class QtTooltipBridge final : public QObject {
     if (grouped) {
       // One wake-up per hovered control. Propagated moves must neither defer
       // the timer nor repeatedly construct a tip that cannot fit on screen.
-      if (hover_.matches(request) && (wakeTimer_.isActive() || rejected_ ||
-                                      (tooltip_->isVisible() && active_.matches(request))))
+      const bool alreadyRequested = active_.matches(request) && tooltip_->hasActivePresentation();
+      if (hover_.matches(request) && (wakeTimer_.isActive() || rejected_ || alreadyRequested))
         return;
       hover_ = request;
       rejected_ = false;
-      if (tooltip_->isVisible() && active_.matches(request)) {
+      if (alreadyRequested) {
         hideTimer_.stop();
         return;
       }
-      if (tooltip_->isVisible() && groupFor(active_.target) != groupFor(widget))
+      if (active_.target &&
+          (!tooltip_->isVisible() || groupFor(active_.target) != groupFor(widget)))
         hideActiveTooltip();
       hoverElapsed_.start();
       scheduleWake();
@@ -489,12 +513,12 @@ class QtTooltipBridge final : public QObject {
       event->ignore();
       return true;
     }
-    if (tooltip_->isVisible()) {
+    if (tooltip_->hasActivePresentation()) {
       if (!active_.matches(request)) {
         clearHover();
         showTooltip(request);
       }
-      event->setAccepted(tooltip_->isVisible());
+      event->setAccepted(tooltip_->hasActivePresentation());
       return true;
     }
     if (hover_.target && hoverElapsed_.isValid()) {
@@ -527,8 +551,11 @@ class QtTooltipBridge final : public QObject {
   }
 
   void updateWidgetContent(QWidget* widget) {
+    const bool hovering = hover_.tracksWidgetText(widget);
+    const bool presenting = active_.tracksWidgetText(widget);
+    if (!hovering && !presenting) return;
     const QString text = widget->toolTip();
-    if (hover_.target == widget && hover_.activeRect.isNull()) {
+    if (hovering) {
       if (text.isEmpty()) {
         clearHover();
       } else {
@@ -536,15 +563,16 @@ class QtTooltipBridge final : public QObject {
         rejected_ = false;
       }
     }
-    if (active_.target != widget || !active_.activeRect.isNull()) return;
+    if (!presenting) return;
     if (text.isEmpty()) {
       hideActiveTooltip();
       return;
     }
-    // Refresh the visible contents without extending expiry or cancelling a leave.
+    // Update an open or waiting tip without extending expiry or cancelling a leave.
     active_.text = text;
     tooltip_->setContent(AdTooltip::widgetContent(widget));
-    if (active_.target == widget && !tooltip_->isVisible()) rejectActiveTooltip();
+    if (active_.tracksWidgetText(widget) && !tooltip_->hasActivePresentation())
+      rejectActiveTooltip();
   }
 
   void rejectActiveTooltip() {
@@ -566,29 +594,42 @@ class QtTooltipBridge final : public QObject {
                              ? AdTooltip::widgetContent(request.target)
                              : AdTooltip::Content{request.text, {}};
     hideTimer_.stop();
+    expireTimer_.stop();
     active_ = request;
     tooltip_->present(request.target, anchor, rect, content);
     // Presentation can dispatch synchronous window, focus and lifecycle events.
     if (!active_.target || !active_.matches(request)) return;
-    if (!tooltip_->isVisible()) {
+    // Reusing an already visible surface doesn't emit visibleChanged.
+    if (tooltip_->isVisible())
+      startDisplayTimer();
+    else if (!tooltip_->hasActivePresentation())
       rejectActiveTooltip();
-      return;
+  }
+
+  void startDisplayTimer() {
+    // A guard can hold the surface until a later refresh. Only actual display
+    // starts the expiry clock and makes subsequent group hovers immediate.
+    if (!active_.target || expireTimer_.isActive()) return;
+    if (!active_.route) {
+      if (auto* group = groupFor(active_.target)) group->shown = true;
     }
-    if (!request.route) {
-      if (auto* group = groupFor(request.target)) group->shown = true;
-    }
-    expireTimer_.start(tooltipDisplayTime(request.duration, request.text));
+    expireTimer_.start(tooltipDisplayTime(active_.duration, active_.text));
   }
 
   void scheduleHide() {
-    if (tooltip_->isVisible() && !hideTimer_.isActive()) hideTimer_.start(kLeaveHideDelayMs);
+    if (!tooltip_->isVisible()) {
+      // A late approval must never show a tip the pointer already left.
+      hideActiveTooltip();
+    } else if (!hideTimer_.isActive()) {
+      hideTimer_.start(kLeaveHideDelayMs);
+    }
   }
 
   void hideActiveTooltip() {
     expireTimer_.stop();
     hideTimer_.stop();
     active_ = {};
-    if (tooltip_ && (tooltip_->targetWidget() || tooltip_->isVisible()))
+    if (tooltip_ && (tooltip_->targetWidget() || tooltip_->hasActivePresentation()))
       tooltip_->clearPresentation();
   }
 
