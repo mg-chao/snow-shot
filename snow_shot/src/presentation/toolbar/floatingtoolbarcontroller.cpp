@@ -470,7 +470,6 @@ class FloatingToolbarController::Impl {
     std::unique_ptr<DropSurface> surface(const QString& name) {
         auto result = std::make_unique<DropSurface>();
         result->setObjectName(name);
-        result->setWindowOpacity(idleOpacity);
         result->hoverChanged = [this] { syncOpacity(); };
         result->dropReadyChanged = [this] {
             if (icon)
@@ -557,10 +556,10 @@ class FloatingToolbarController::Impl {
         return {};
     }
     void invoke(const QString& id) {
-        expanded = false;
+        closeMenus();
         reveal.stop();
         retreat.stop();
-        closeMenus();
+        expanded = false;
         place();
         emit q.actionRequested(id);
     }
@@ -785,9 +784,10 @@ class FloatingToolbarController::Impl {
             return;
         }
         ensureIcon();
-        if (toolbarMode)
+        if (toolbarMode) {
+            expanded = false;
             ensureToolbar();
-        syncOpacity();
+        }
         if (contentDirty)
             rebuild();
         applyScale();
@@ -928,11 +928,12 @@ class FloatingToolbarController::Impl {
                (toolbarWindow && toolbarWindow->isDropReady());
     }
     void syncOpacity() {
-        // The icon, expanded toolbar, and owned popups form one interaction surface.
-        const bool hovered =
-            menuDepth > 0 || (iconWindow && iconWindow->isVisible() && iconWindow->isHovered()) ||
+        // Expansion keeps both surfaces opaque across pointer gaps and the retreat delay.
+        const bool active =
+            expanded || menuDepth > 0 || dropReady() ||
+            (iconWindow && iconWindow->isVisible() && iconWindow->isHovered()) ||
             (toolbarWindow && toolbarWindow->isVisible() && toolbarWindow->isHovered());
-        const qreal opacity = hovered || dropReady() ? 1.0 : idleOpacity;
+        const qreal opacity = active ? 1.0 : idleOpacity;
         if (iconWindow)
             iconWindow->setWindowOpacity(opacity);
         if (toolbarWindow)
@@ -946,16 +947,19 @@ class FloatingToolbarController::Impl {
             closeMenus();
             expanded = false;
             cancelDrag();
-            if (iconWindow)
-                iconWindow->hide();
-            if (toolbarWindow)
-                toolbarWindow->hide();
-            return;
         }
-        if (iconWindow)
-            iconWindow->setVisible(!toolbarMode);
-        if (toolbarWindow)
-            toolbarWindow->setVisible(toolbarMode || (expanded && !dragging));
+        const bool iconVisible = allowed && !toolbarMode;
+        const bool toolbarVisible = allowed && (toolbarMode || (expanded && !dragging));
+        // Hide outgoing windows before dimming and set opacity before the first visible frame.
+        if (iconWindow && !iconVisible)
+            iconWindow->hide();
+        if (toolbarWindow && !toolbarVisible)
+            toolbarWindow->hide();
+        syncOpacity();
+        if (iconWindow && iconVisible)
+            iconWindow->show();
+        if (toolbarWindow && toolbarVisible)
+            toolbarWindow->show();
 #ifdef Q_OS_MACOS
         if (iconWindow && iconWindow->isVisible())
             platform::configureFloatingToolbarWindow(iconWindow.get(), !activities.isEmpty());
@@ -1065,8 +1069,8 @@ class FloatingToolbarController::Impl {
             if (!dragging && delta.manhattanLength() >= QApplication::startDragDistance()) {
                 dragRight = right();
                 dragging = true;
-                expanded = false;
                 closeMenus();
+                expanded = false;
                 static_cast<QAbstractButton*>(watched)->setDown(false);
                 static_cast<QWidget*>(watched)->setCursor(Qt::ClosedHandCursor);
             }
