@@ -130,6 +130,7 @@
 #include "snow_shot/presentation/screenshottoolbarcommands.h"
 #include "snow_shot/presentation/screenshottoolbarpresenter.h"
 #include "snow_shot/presentation/screenshottoolbarwindow.h"
+#include "snow_shot/presentation/screenshotwheelinput.h"
 #include "snow_shot/presentation/screenshottoolcommandworkflow.h"
 #include "snow_shot/presentation/screenrecordingcontroller.h"
 #include "snow_shot/presentation/screenrecordingfolder.h"
@@ -597,9 +598,10 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
         if (m_interaction.setSelectionBackgroundPreviewOpacity(percent))
             m_presentationServices->requestSelectionEffectPresentation();
     }
-    void adjustSelectionBackgroundOpacityFromWheel(int delta) override {
-        updateSelectionBackgroundOpacity(
-            m_selection.backgroundOpacityPercent() + std::clamp(delta, -100, 100), true);
+    void adjustSelectionBackgroundOpacityFromWheel(int steps) override {
+        updateSelectionBackgroundOpacity(snow_shot::presentation::wheelBackgroundPercent(
+                                             m_selection.backgroundOpacityPercent(), steps),
+                                         true);
     }
     void updateSelectionBackgroundOpacity(int percent, bool continuous) {
         if (!canEditSelectionBackground())
@@ -613,11 +615,22 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
                 m_presentationServices->updateOverlayState();
         }
     }
+    void adjustSelectionBackgroundBlurFromWheel(int steps) override {
+        updateSelectionBackgroundBlur(snow_shot::presentation::wheelBackgroundPercent(
+                                          m_selection.backgroundBlurPercent(), steps),
+                                      true);
+    }
     void setSelectionBackgroundBlurPercent(int percent) override {
+        updateSelectionBackgroundBlur(percent, false);
+    }
+    void updateSelectionBackgroundBlur(int percent, bool continuous) {
         const bool clearedPreview = m_interaction.setSelectionBackgroundPreviewBlur(std::nullopt);
         if (canEditSelectionBackground() && m_selection.setBackgroundBlurPercent(percent)) {
             m_selectionSettings->setBackgroundBlurPercent(m_selection.backgroundBlurPercent());
-            m_presentationServices->updateOverlayState();
+            if (continuous)
+                m_presentationServices->requestSelectionEffectPresentation();
+            else
+                m_presentationServices->updateOverlayState();
         } else if (clearedPreview) {
             m_presentationServices->requestSelectionEffectPresentation();
         }

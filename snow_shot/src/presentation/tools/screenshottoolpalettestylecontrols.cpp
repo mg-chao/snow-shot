@@ -60,6 +60,8 @@
 #include <type_traits>
 
 namespace {
+using snow_shot::presentation::WheelStepPolicy;
+
 [[maybe_unused]] quint64 propertyGroupCount(quint32 groups, quint32 allGroups) {
     quint64 count = 0;
     for (quint32 remaining = groups & allGroups; remaining != 0; remaining &= remaining - 1) {
@@ -969,15 +971,11 @@ const char* arrowheadOptionTooltipSource(bool start, SnowCanvasArrowhead arrowhe
     }
     return options[0];
 }
-} // namespace
 
-bool ScreenshotToolPaletteWheelPosition::isOver(const QWidget* widget) const {
-    if (widget == nullptr || !widget->isVisible() || widget->window() != &window)
-        return false;
-    const QPointF local = widget->mapFrom(&window, position);
-    return local.x() >= 0 && local.y() >= 0 && local.x() < widget->width() &&
-           local.y() < widget->height();
+bool wheelTargetsEditor(const QWidget* target, const QWidget* editor) {
+    return editor && target && (editor == target || editor->isAncestorOf(target));
 }
+} // namespace
 
 ScreenshotToolPaletteStyleControls::ScreenshotToolPaletteStyleControls(
     ScreenshotToolPaletteStyleControlCallbacks callbacks, const SnowCanvasStyleDefaults& defaults,
@@ -2601,6 +2599,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
     widthConfig.slider =
         numericSlider(NumericProperty::MagnifierWidth,
                       QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Magnifier stroke width"), 1, 72);
+    widthConfig.slider.wheelIncludesPresets = true;
     widthConfig.summaryObjectName = QStringLiteral("screenshotMagnifierStrokeWidthButton");
     widthConfig.values = style_presets::strokePresetWidths();
     widthConfig.strokePreview = true;
@@ -2848,31 +2847,6 @@ bool ScreenshotToolPaletteStyleControls::stepMagnifierFactor(int direction) {
     return true;
 }
 
-bool ScreenshotToolPaletteStyleControls::handleMagnifierWheel(
-    const ScreenshotToolPaletteWheelPosition& position, int direction) {
-    if (direction == 0)
-        return false;
-    if (position.isOver(m_magnifierArrowRatioEditor) && m_magnifierArrowRatioEditor->isEnabled()) {
-        const int tenths = qRound(m_state.magnifierStyle.arrowRatio * 10.0);
-        setMagnifierArrowRatio(std::clamp(tenths + (direction > 0 ? 1 : -1), 5, 30) / 10.0);
-        return true;
-    }
-    if (position.isOver(m_magnifierCornerRadiusEditor) &&
-        m_magnifierCornerRadiusEditor->isEnabled()) {
-        setMagnifierCornerRadius(qRound(m_state.magnifierStyle.cornerRadii.topLeft) +
-                                 (direction > 0 ? 1 : -1));
-        return true;
-    }
-    if (position.isOver(m_magnifierFactorEditor))
-        return stepMagnifierFactor(direction);
-    if (m_magnifierWidthEditor != nullptr &&
-        position.isOver(m_magnifierWidthEditor->rootWidget())) {
-        setMagnifierStrokeWidth(m_state.magnifierStyle.strokeWidth + (direction > 0 ? 1.0 : -1.0));
-        return true;
-    }
-    return false;
-}
-
 QWidget* ScreenshotToolPaletteStyleControls::buildBracketFamily(
     QWidget* panel, const ScreenshotToolPaletteStyleFamilyHost& host,
     const ScreenshotToolPaletteButtonMetrics& metrics) {
@@ -2997,6 +2971,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildBracketFamily(
     sizeConfig.slider = numericSlider(
         NumericProperty::SymbolWidth, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Symbol width"),
         snow_canvas_style_limits::minimumSymbolWidth, kFontSizeSliderMaximum);
+    sizeConfig.slider.wheelMaximum = snow_canvas_style_limits::maximumSymbolWidth;
     const auto setSize = [this](double value) { setSymbolWidth(value); };
     const auto cycleSize = [this] {
         const auto& values = style_presets::fontSizes();
@@ -3659,6 +3634,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildSpotlightFamily(
     opacityConfig.iconRef = custom_outlined_icons::Opacity();
     opacityConfig.initialValue =
         qRound(std::clamp(m_state.spotlightConfig.opacity, 0.0, 1.0) * 100.0);
+    opacityConfig.wheel = snow_shot::presentation::opacityWheelStep;
     opacityConfig.baseIconSize = kCompactSliderIconSize;
     opacityConfig.baseSliderWidth = kCompactSliderWidth;
     QWidget* opacityRoot = takeReusableWidget(kRoleOpacity, kSignatureOpacity, layout, controls);
@@ -3668,19 +3644,8 @@ QWidget* ScreenshotToolPaletteStyleControls::buildSpotlightFamily(
             static_cast<QBoxLayout*>(opacityRoot->layout()), opacityRoot, opacityConfig, metrics);
         finalizeRawEditorRoot(opacityRoot);
     } else {
-        const QList<QLabel*> labels = opacityRoot->findChildren<QLabel*>();
-        const QList<adqt::widgets::AdSlider*> sliders =
-            opacityRoot->findChildren<adqt::widgets::AdSlider*>();
-        m_spotlightOpacityEditor.icon = labels.isEmpty() ? nullptr : labels.constFirst();
-        m_spotlightOpacityEditor.slider = sliders.isEmpty() ? nullptr : sliders.constFirst();
-        m_spotlightOpacityEditor.iconRef = opacityConfig.iconRef;
-        m_spotlightOpacityEditor.baseIconSize = opacityConfig.baseIconSize;
-        m_spotlightOpacityEditor.baseSliderWidth = opacityConfig.baseSliderWidth;
-        m_spotlightOpacityEditor.icon->setObjectName(opacityConfig.iconObjectName);
-        m_spotlightOpacityEditor.slider->setObjectName(opacityConfig.sliderObjectName);
-        m_spotlightOpacityEditor.slider->setAccessibleName(opacityConfig.accessibleName);
-        m_spotlightOpacityEditor.slider->setToolTip(opacityConfig.sliderTooltip);
-        configureScreenshotToolPaletteSliderEditor(m_spotlightOpacityEditor, metrics);
+        m_spotlightOpacityEditor =
+            rebindScreenshotToolPaletteSliderEditor(opacityRoot, opacityConfig, metrics);
     }
     QObject::disconnect(m_spotlightOpacityEditor.slider, nullptr,
                         controlCallbackContext(opacityRoot), nullptr);
@@ -3692,12 +3657,6 @@ QWidget* ScreenshotToolPaletteStyleControls::buildSpotlightFamily(
                              spotlightCallbacks.setOpacity(std::clamp(value / 100.0, 0.0, 1.0));
                          }
                      });
-    {
-        const QSignalBlocker blocker(m_spotlightOpacityEditor.slider);
-        m_spotlightOpacityEditor.slider->setValue(opacityConfig.initialValue);
-        m_spotlightOpacityEditor.slider->setAccessibleDescription(
-            QStringLiteral("%1%").arg(opacityConfig.initialValue));
-    }
     buildCornerRadiusEditor(controls, qRound(m_state.spotlightCornerRadii.topLeft), host, metrics);
     updateSpotlightShapeControls();
     return controls;
@@ -3745,6 +3704,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildTextFamily(
     textFontConfig.slider = numericSlider(
         NumericProperty::TextFontSize, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text font size"),
         snow_canvas_style_limits::minimumFontSize, kFontSizeSliderMaximum);
+    textFontConfig.slider.wheelMaximum = snow_canvas_style_limits::maximumTextFontSize;
     textFontConfig.sizeValues = m_state.m_textStyle.fontSizeValues();
     textFontConfig.observePopup = true;
     textFontConfig.presetTooltip = [](int index, double value) {
@@ -4128,6 +4088,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildSequenceNumberFamily(
         numericSlider(NumericProperty::SequenceFontSize,
                       QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Sequence number font size"),
                       snow_canvas_style_limits::minimumFontSize, kFontSizeSliderMaximum);
+    sequenceNumberFontConfig.slider.wheelMaximum = snow_canvas_style_limits::maximumBadgeFontSize;
     sequenceNumberFontConfig.sizeValues = m_state.m_textStyle.fontSizeValues();
     sequenceNumberFontConfig.observePopup = true;
     sequenceNumberFontConfig.presetTooltip = [](int, double value) {
@@ -4418,6 +4379,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
         numericSlider(NumericProperty::WatermarkFontSize,
                       QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Watermark font size"),
                       kMinWatermarkFontSize, kFontSizeSliderMaximum);
+    watermarkFontConfig.slider.wheelMaximum = kMaxWatermarkFontSize;
     watermarkFontConfig.summaryObjectName =
         QStringLiteral("screenshotWatermarkFontSizeSummaryButton");
     watermarkFontConfig.sizeValues = style_presets::watermarkFontSizes();
@@ -4649,11 +4611,12 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
     m_watermarkAngleEditor->setProperty("screenshotStyleEditorRoot", true);
     m_watermarkAngleEditor->setProperty("screenshotStyleEditorRole", kRoleAngle);
     m_watermarkAngleEditor->setProperty("screenshotStyleEditorSignature", kSignatureAngle);
-    bindScreenshotToolPaletteNumericSlider(
-        m_watermarkAngleEditor,
+    auto angleSlider =
         numericSlider(NumericProperty::WatermarkAngle,
                       QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Watermark angle"), -90, 90, 1,
-                      [this](double value) { setWatermarkAngle(value); }));
+                      [this](double value) { setWatermarkAngle(value); });
+    angleSlider.wheel = WheelStepPolicy::ticks(5);
+    bindScreenshotToolPaletteNumericSlider(m_watermarkAngleEditor, angleSlider);
     QObject::connect(m_watermarkAngleEditor, &adqt::widgets::AdButton::clicked,
                      controlCallbackContext(controls), [this]() { setWatermarkAngle(30.0); });
 
@@ -4669,11 +4632,11 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
     m_watermarkGapEditor->setProperty("screenshotStyleEditorRoot", true);
     m_watermarkGapEditor->setProperty("screenshotStyleEditorRole", kRoleGap);
     m_watermarkGapEditor->setProperty("screenshotStyleEditorSignature", kSignatureGap);
-    bindScreenshotToolPaletteNumericSlider(
-        m_watermarkGapEditor,
-        numericSlider(NumericProperty::WatermarkSpacing,
-                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Watermark spacing"), 10, 200, 1,
-                      [this](double value) { setWatermarkGap(value); }));
+    auto gapSlider = numericSlider(NumericProperty::WatermarkSpacing,
+                                   QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Watermark spacing"),
+                                   10, 200, 1, [this](double value) { setWatermarkGap(value); });
+    gapSlider.wheel = WheelStepPolicy::ticks(5);
+    bindScreenshotToolPaletteNumericSlider(m_watermarkGapEditor, gapSlider);
     QObject::connect(m_watermarkGapEditor, &adqt::widgets::AdButton::clicked,
                      controlCallbackContext(controls), [this]() { setWatermarkGap(56.0); });
 
@@ -4689,6 +4652,8 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
     opacityConfig.iconRef = custom_outlined_icons::Opacity();
     opacityConfig.initialValue = qRound(std::clamp(config.opacity, 0.0, 1.0) * 100.0);
     opacityConfig.baseIconSize = metrics.iconSize;
+    opacityConfig.wheel = WheelStepPolicy::ticks(2);
+    opacityConfig.wheelIncludesIcon = true;
     opacityConfig.baseSliderWidth = kOpacitySliderWidth;
     QWidget* opacityRoot = takeReusableWidget(kRoleOpacity, kSignatureOpacity, layout, controls);
     if (opacityRoot == nullptr) {
@@ -4697,19 +4662,8 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
             static_cast<QBoxLayout*>(opacityRoot->layout()), opacityRoot, opacityConfig, metrics);
         finalizeRawEditorRoot(opacityRoot);
     } else {
-        const QList<QLabel*> labels = opacityRoot->findChildren<QLabel*>();
-        const QList<adqt::widgets::AdSlider*> sliders =
-            opacityRoot->findChildren<adqt::widgets::AdSlider*>();
-        m_watermarkOpacityEditor.icon = labels.isEmpty() ? nullptr : labels.constFirst();
-        m_watermarkOpacityEditor.slider = sliders.isEmpty() ? nullptr : sliders.constFirst();
-        m_watermarkOpacityEditor.iconRef = opacityConfig.iconRef;
-        m_watermarkOpacityEditor.baseIconSize = opacityConfig.baseIconSize;
-        m_watermarkOpacityEditor.baseSliderWidth = opacityConfig.baseSliderWidth;
-        m_watermarkOpacityEditor.icon->setObjectName(opacityConfig.iconObjectName);
-        m_watermarkOpacityEditor.slider->setObjectName(opacityConfig.sliderObjectName);
-        m_watermarkOpacityEditor.slider->setAccessibleName(opacityConfig.accessibleName);
-        m_watermarkOpacityEditor.slider->setToolTip(opacityConfig.sliderTooltip);
-        configureScreenshotToolPaletteSliderEditor(m_watermarkOpacityEditor, metrics);
+        m_watermarkOpacityEditor =
+            rebindScreenshotToolPaletteSliderEditor(opacityRoot, opacityConfig, metrics);
     }
     QObject::disconnect(m_watermarkOpacityEditor.slider, nullptr,
                         controlCallbackContext(opacityRoot), nullptr);
@@ -4891,6 +4845,7 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
     intensityConfig.sliderTooltip = QStringLiteral("Adjust mosaic intensity");
     intensityConfig.iconRef = custom_outlined_icons::Blur();
     intensityConfig.initialValue = 50;
+    intensityConfig.wheel = callbacks.stepStrength;
     intensityConfig.baseIconSize = kCompactSliderIconSize;
     intensityConfig.baseSliderWidth = kCompactSliderWidth;
     QWidget* intensityRoot = takeReusableWidget(kRoleFilterIntensity, kSignatureFilterIntensity,
@@ -4904,15 +4859,8 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
             metrics);
         finalizeRawEditorRoot(intensityRoot);
     } else {
-        const QList<QLabel*> labels = intensityRoot->findChildren<QLabel*>();
-        const QList<adqt::widgets::AdSlider*> sliders =
-            intensityRoot->findChildren<adqt::widgets::AdSlider*>();
-        intensityEditor.icon = labels.isEmpty() ? nullptr : labels.constFirst();
-        intensityEditor.slider = sliders.isEmpty() ? nullptr : sliders.constFirst();
-        intensityEditor.iconRef = intensityConfig.iconRef;
-        intensityEditor.baseIconSize = intensityConfig.baseIconSize;
-        intensityEditor.baseSliderWidth = intensityConfig.baseSliderWidth;
-        configureScreenshotToolPaletteSliderEditor(intensityEditor, metrics);
+        intensityEditor =
+            rebindScreenshotToolPaletteSliderEditor(intensityRoot, intensityConfig, metrics);
     }
     ScreenshotToolPaletteColorEditorConfig colorConfig;
     colorConfig.accessibleName = QStringLiteral("Solid fill color");
@@ -4939,8 +4887,6 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
     result.colorEditor = m_filterColorEditor.get();
     result.intensityIcon = intensityEditor.icon;
     result.intensitySlider = intensityEditor.slider;
-    result.intensityIcon->setObjectName(intensityConfig.iconObjectName);
-    result.intensitySlider->setObjectName(intensityConfig.sliderObjectName);
     QObject::disconnect(result.intensitySlider, nullptr, controlCallbackContext(intensityRoot),
                         nullptr);
 
@@ -5626,10 +5572,10 @@ void ScreenshotToolPaletteStyleControls::registerWatermarkEntries() {
                  syncWatermarkTemplateEditorValue(config.templateValue);
              }
              if (m_watermarkAngleEditor != nullptr) {
-                 m_watermarkAngleEditor->setValue(qBound(-90, qRound(config.angle), 90));
+                 m_watermarkAngleEditor->setValue(std::clamp(config.angle, -90.0, 90.0));
              }
              if (m_watermarkGapEditor != nullptr) {
-                 m_watermarkGapEditor->setValue(qBound(10, qRound(config.gap), 200));
+                 m_watermarkGapEditor->setValue(std::clamp(config.gap, 10.0, 200.0));
              }
              if (m_watermarkOpacityEditor.slider != nullptr) {
                  const QSignalBlocker blocker(m_watermarkOpacityEditor.slider);
@@ -6070,22 +6016,16 @@ bool ScreenshotToolPaletteStyleControls::cycleDistanceUnit() {
     return m_distanceUnitEditor && m_distanceUnitEditor->cycleUnit();
 }
 
-bool ScreenshotToolPaletteStyleControls::handleDistanceWheel(
-    const ScreenshotToolPaletteWheelPosition& position, int direction) {
+bool ScreenshotToolPaletteStyleControls::handleDistanceWheel(const QWidget* target, int direction) {
     if (direction == 0)
         return false;
-    if (position.isOver(m_distanceValueInput)) {
+    if (wheelTargetsEditor(target, m_distanceValueInput)) {
         if (m_distanceValueInput->isEnabled()) {
             if (direction > 0)
                 m_distanceValueInput->stepUp();
             else
                 m_distanceValueInput->stepDown();
         }
-        return true;
-    }
-    if (position.isOver(m_distanceScaleEditor) && m_distanceScaleEditor->isEnabled()) {
-        setDistanceEndpointScale(m_state.distanceStyle.endpointScale +
-                                 (direction > 0 ? 0.1 : -0.1));
         return true;
     }
     return false;
@@ -6212,7 +6152,7 @@ ScreenshotToolPaletteStyleControls::numericSlider(NumericProperty property, cons
     config.finishPreview = m_callbacks.finishStylePreview;
     config.cancelPreview = m_callbacks.cancelStylePreview;
     config.commit = std::move(commit);
-    config.wheel = m_callbacks.numericSliderWheel;
+    config.wheel = WheelStepPolicy::ticks(step);
     if (property == NumericProperty::TextFontSize || property == NumericProperty::TextRadius ||
         property == NumericProperty::DistanceWidth || property == NumericProperty::DistanceScale) {
         config.popupInteractionChanged = [this](adqt::widgets::AdPopover* popup, bool opening) {
@@ -6355,25 +6295,6 @@ SnowCanvasStyleEdit ScreenshotToolPaletteStyleControls::numericStyleEdit(Numeric
     Q_UNREACHABLE();
 }
 
-bool ScreenshotToolPaletteStyleControls::handleSymbolSizeWheel(
-    const ScreenshotToolPaletteWheelPosition& position, int direction) {
-    if (!m_state.bracketControlsActive || !m_symbolSizeEditor ||
-        !m_symbolSizeEditor->rootWidget()->isEnabled() ||
-        !position.isOver(m_symbolSizeEditor->summary()))
-        return false;
-    if (const auto next = snowCanvasSteppedSymbolWidth(m_state.bracketStyle.symbolWidth, direction))
-        setSymbolWidth(*next);
-    return true;
-}
-
-bool ScreenshotToolPaletteStyleControls::handleAngleStrokeWidthWheel(
-    const ScreenshotToolPaletteWheelPosition& position, int direction) {
-    if (direction == 0 || !m_angleWidthEditor || !position.isOver(m_angleWidthEditor->summary()))
-        return false;
-    setAngleStrokeWidth(m_state.angleStyle.strokeWidth + (direction > 0 ? 1.0 : -1.0));
-    return true;
-}
-
 bool ScreenshotToolPaletteStyleControls::stepStrokeWidth(int direction) {
     if (m_state.bracketControlsActive) {
         if (direction == 0)
@@ -6427,69 +6348,12 @@ bool ScreenshotToolPaletteStyleControls::stepTextFontSize(int direction) {
     return true;
 }
 
-bool ScreenshotToolPaletteStyleControls::handleArrowRatioWheel(
-    const ScreenshotToolPaletteWheelPosition& position, int direction) {
-    if (direction == 0 || !position.isOver(m_arrowRatioEditor)) {
-        return false;
-    }
-    const int tenths = qRound(m_state.m_arrowStyle.arrowRatio * 10.0);
-    setArrowRatio(std::clamp(tenths + (direction > 0 ? 1 : -1), 5, 30) / 10.0);
-    return true;
-}
-
-bool ScreenshotToolPaletteStyleControls::handleCornerRadiusWheel(
-    const ScreenshotToolPaletteWheelPosition& position, int direction) {
-    if (direction == 0 || !position.isOver(m_cornerRadiusEditor)) {
-        return false;
-    }
-    // Consume the wheel here so it cannot fall through to the stroke width.
-    if (!m_cornerRadiusEditor->isEnabled())
-        return true;
-
-    const int current = m_spotlightShapeButtonGroup != nullptr
-                            ? qRound(m_state.spotlightCornerRadii.topLeft)
-                            : activeShapeStyle().cornerRadius();
-    setCornerRadius(current + (direction > 0 ? 1 : -1));
-    return true;
-}
-
-bool ScreenshotToolPaletteStyleControls::handleArrowOutlineWidthWheel(
-    const ScreenshotToolPaletteWheelPosition& position, int direction) {
-    if (direction == 0 || m_arrowOutlineEditor == nullptr ||
-        !position.isOver(m_arrowOutlineEditor->picker())) {
-        return false;
-    }
-    setArrowOutlineWidth(m_state.m_arrowStyle.arrowOutlineWidth + (direction > 0 ? 1.0 : -1.0));
-    return true;
-}
-
-bool ScreenshotToolPaletteStyleControls::handleTextStrokeWidthWheel(
-    const ScreenshotToolPaletteWheelPosition& position, int direction) {
-    if (direction == 0 || m_textStrokeEditor == nullptr ||
-        !position.isOver(m_textStrokeEditor->picker())) {
-        return false;
-    }
-    setTextStrokeWidth(m_state.m_textStyle.textStyle().strokeWidth + (direction > 0 ? 1.0 : -1.0));
-    return true;
-}
-
-bool ScreenshotToolPaletteStyleControls::handleTextCornerRadiusWheel(
-    const ScreenshotToolPaletteWheelPosition& position, int direction) {
-    if (direction == 0 || !position.isOver(m_textCornerRadiusEditor)) {
-        return false;
-    }
-
-    setTextCornerRadius(qRound(m_state.m_textStyle.textStyle().cornerRadii.topLeft) +
-                        (direction > 0 ? 1 : -1));
-    return true;
-}
-
-bool ScreenshotToolPaletteStyleControls::handleSequenceNumberWheel(
-    const ScreenshotToolPaletteWheelPosition& position, int direction) {
+bool ScreenshotToolPaletteStyleControls::handleSequenceNumberWheel(const QWidget* target,
+                                                                   int direction) {
     if (direction == 0) {
         return false;
     }
-    if (position.isOver(m_sequenceNumberEditor) && m_sequenceNumberEditor->isEnabled()) {
+    if (wheelTargetsEditor(target, m_sequenceNumberEditor) && m_sequenceNumberEditor->isEnabled()) {
         bool valid = false;
         const qint64 editedNumber = m_sequenceNumberEditor->text().toLongLong(&valid);
         const qint64 number =
@@ -6501,43 +6365,7 @@ bool ScreenshotToolPaletteStyleControls::handleSequenceNumberWheel(
         updateSequenceNumberStyleControls(SequenceNumberValueRefresh);
         return true;
     }
-    if (m_sequenceNumberFontEditor != nullptr &&
-        position.isOver(m_sequenceNumberFontEditor->sizeSummary())) {
-        setSequenceNumberFontSize(m_state.m_sequenceNumberStyle.fontSize +
-                                  (direction > 0 ? 1.0 : -1.0));
-        return true;
-    }
     return false;
-}
-
-bool ScreenshotToolPaletteStyleControls::handleWatermarkWheel(
-    const ScreenshotToolPaletteWheelPosition& position, int direction) {
-    if (direction == 0) {
-        return false;
-    }
-    if (position.isOver(m_watermarkAngleEditor)) {
-        setWatermarkAngle(qBound(-90.0,
-                                 static_cast<double>(qRound(m_state.m_watermarkConfig.angle)) +
-                                     (direction > 0 ? 1.0 : -1.0),
-                                 90.0));
-        return true;
-    }
-    if (position.isOver(m_watermarkGapEditor)) {
-        setWatermarkGap(qBound(10.0,
-                               static_cast<double>(qRound(m_state.m_watermarkConfig.gap)) +
-                                   (direction > 0 ? 1.0 : -1.0),
-                               200.0));
-        return true;
-    }
-    if (m_watermarkOpacityEditor.slider != nullptr &&
-        (position.isOver(m_watermarkOpacityEditor.icon) ||
-         position.isOver(m_watermarkOpacityEditor.slider))) {
-        const int current = qRound(m_watermarkOpacityEditor.slider->value());
-        m_watermarkOpacityEditor.slider->setValue(
-            std::clamp(current + (direction > 0 ? 5 : -5), 0, 100));
-        return true;
-    }
-    return stepWatermarkFontSize(direction);
 }
 
 bool ScreenshotToolPaletteStyleControls::stepWatermarkFontSize(int direction) {

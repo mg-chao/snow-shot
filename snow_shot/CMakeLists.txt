@@ -7479,6 +7479,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         ant_design_icons_qt
         ant_design_qt
         Qt6::Widgets
+        Qt6::Test
         snow_draw_qt
     )
     target_sources(snow-shot-screenshot-tool-palette-tests PRIVATE

@@ -410,6 +410,7 @@ class ScreenshotToolPaletteWidthColorEditor final
   private:
     void ensurePopupContent(const ScreenshotToolPaletteButtonMetrics& metrics);
     ScreenshotToolPaletteNumericPresetEditorConfig widthPresetConfig() const;
+    void bindWidthWheel(QWidget* target);
 
     adqt::widgets::AdColorPicker* m_picker = nullptr;
     ColorPickerTrigger* m_trigger = nullptr;

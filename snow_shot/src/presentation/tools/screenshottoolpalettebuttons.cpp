@@ -1,4 +1,5 @@
 #include "screenshottoolpalettebuttons.h"
+#include "screenshottoolpalettewheel.h"
 
 #include "snow_shot/presentation/components/icons/iconrenderutils.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
@@ -43,6 +44,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <utility>
 
 ScreenshotToolPaletteTranslationText::ScreenshotToolPaletteTranslationText(const char* sourceText)
@@ -81,6 +83,10 @@ ScreenshotToolPaletteTranslationText::arg(double value, int fieldWidth, char for
 }
 
 namespace {
+using snow_shot::presentation::PaletteWheelBinding;
+using snow_shot::presentation::PaletteWheelRouter;
+using snow_shot::presentation::WheelStepPolicy;
+
 constexpr const char* kTooltipSourceProperty = "snowShotTranslationTooltipSource";
 constexpr const char* kTooltipArgumentsProperty = "snowShotTranslationTooltipArguments";
 constexpr const char* kAccessibleNameSourceProperty = "snowShotTranslationAccessibleNameSource";
@@ -141,6 +147,9 @@ class NumericSliderBinding final : public QObject {
             if (!guard)
                 return;
         }
+        PaletteWheelBinding::bind(
+            m_trigger, this, [this](int steps) { stepRow(m_primary, steps); },
+            config.wheelIncludesPresets);
         m_trigger->setProperty("screenshotNumericSliderTrigger", true);
         m_trigger->setProperty(kTooltipSourceProperty, QVariant());
         m_trigger->setProperty(kTooltipArgumentsProperty, QVariant());
@@ -211,6 +220,25 @@ class NumericSliderBinding final : public QObject {
         return *m_config.bottomRow;
     }
 
+    void stepRow(const Row& row, int steps) {
+        if (m_dragRow || m_finishing || !m_trigger->isEnabled())
+            return;
+        const auto& config = rowConfig(row);
+        if (const auto* relative = std::get_if<PaletteWheelBinding::Step>(&config.wheel)) {
+            const auto apply = *relative;
+            apply(steps);
+            return;
+        }
+        const double current = rowValue(row);
+        const auto next =
+            std::get<WheelStepPolicy>(config.wheel)
+                .next(current, steps, config.minimum, config.wheelMaximum.value_or(config.maximum));
+        if (next && config.commit && (*next != current || (&row == &m_primary && triggerMixed()))) {
+            const auto commit = config.commit;
+            commit(*next);
+        }
+    }
+
     QWidget* createContent() {
         auto* content = new QWidget;
         content->setObjectName(QStringLiteral("screenshotNumericSliderRow"));
@@ -219,6 +247,7 @@ class NumericSliderBinding final : public QObject {
         layout->setHorizontalSpacing(12);
         layout->setVerticalSpacing(6);
         layout->setColumnStretch(0, 1);
+        m_rowWheelRouter = m_config.bottomRow ? std::make_unique<PaletteWheelRouter>() : nullptr;
         createRow(m_primary, 0, *layout, content);
         if (m_config.bottomRow)
             createRow(m_bottom, 1, *layout, content);
@@ -250,6 +279,12 @@ class NumericSliderBinding final : public QObject {
         slider->setTooltipEnabled(bool(config.tooltipFormatter));
         if (config.tooltipFormatter)
             slider->setTooltipFormatter(config.tooltipFormatter);
+        auto* binding = PaletteWheelBinding::bind(slider, this, [this, &row](int steps) {
+            if (visible())
+                stepRow(row, steps);
+        });
+        if (m_rowWheelRouter)
+            m_rowWheelRouter->add(binding);
         slider->installEventFilter(this);
         layout.addWidget(slider, index, 1);
         connect(slider, &adqt::widgets::AdSlider::sliderPressed, this, [this, &row] {
@@ -376,11 +411,15 @@ class NumericSliderBinding final : public QObject {
         if (!row)
             return false;
         if (type == QEvent::Wheel) {
-            auto* wheel = static_cast<QWheelEvent*>(event);
-            const auto& routeWheel = rowConfig(*row).wheel;
-            if (m_dragRow || (routeWheel && routeWheel(m_trigger, wheel))) {
-                wheel->accept();
+            if (m_dragRow) {
+                event->accept();
                 return true;
+            }
+            if (m_rowWheelRouter) {
+                auto& wheel = *static_cast<QWheelEvent*>(event);
+                const auto hit =
+                    m_rowWheelRouter->resolve(row->slider->window(), row->slider, wheel);
+                return hit.binding && hit.binding->handle(wheel);
             }
         } else if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) {
             if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton &&
@@ -559,6 +598,7 @@ class NumericSliderBinding final : public QObject {
     ScreenshotToolPaletteNumericSliderConfig m_config;
     Row m_primary;
     Row m_bottom;
+    std::unique_ptr<PaletteWheelRouter> m_rowWheelRouter;
     Row* m_dragRow = nullptr;
     double m_start = 0;
     double m_thumbStart = 0;
@@ -1775,44 +1815,81 @@ int screenshotToolbarReferenceWidth(const QWidget* widget) {
     return value.isValid() ? std::max(0, value.toInt()) : 0;
 }
 
+namespace {
+void bindSliderEditor(ScreenshotToolPaletteSliderEditor& editor,
+                      const ScreenshotToolPaletteSliderEditorConfig& config,
+                      const ScreenshotToolPaletteButtonMetrics& metrics) {
+    editor.iconRef = config.iconRef;
+    editor.baseIconSize = config.baseIconSize > 0 ? config.baseIconSize : metrics.iconSize;
+    editor.baseSliderWidth = config.baseSliderWidth;
+    editor.icon->setObjectName(config.iconObjectName);
+    configureScreenshotToolPaletteTooltip(
+        editor.icon, ScreenshotToolPaletteTranslationText(config.accessibleName));
+
+    auto* slider = editor.slider;
+    slider->setObjectName(config.sliderObjectName);
+    configureScreenshotToolPaletteTooltip(
+        slider, ScreenshotToolPaletteTranslationText(config.sliderTooltip));
+    setScreenshotToolPaletteAccessibleNameSource(slider,
+                                                 config.accessibleName.toUtf8().constData());
+    slider->setAccessibleName(
+        ScreenshotToolPaletteTranslationText(config.accessibleName).translated());
+    slider->setAccessibleDescription(QStringLiteral("%1%").arg(config.initialValue));
+    {
+        const QSignalBlocker blocker(slider);
+        slider->setValue(config.initialValue);
+    }
+    // The icon is transparent to mouse events. Its row owns the combined hit area.
+    PaletteWheelBinding::bind(
+        slider, slider,
+        [slider, wheel = config.wheel](int steps) {
+            if (slider->sliderDown())
+                return;
+            if (const auto* relative = std::get_if<PaletteWheelBinding::Step>(&wheel)) {
+                (*relative)(steps);
+            } else if (const auto next = std::get<WheelStepPolicy>(wheel).next(
+                           slider->value(), steps, slider->minimum(), slider->maximum())) {
+                slider->setValue(*next);
+            }
+        },
+        config.wheelIncludesIcon);
+    configureScreenshotToolPaletteSliderEditor(editor, metrics);
+}
+} // namespace
+
 ScreenshotToolPaletteSliderEditor
 createScreenshotToolPaletteSliderEditor(QBoxLayout* layout, QWidget* parent,
                                         const ScreenshotToolPaletteSliderEditorConfig& config,
                                         const ScreenshotToolPaletteButtonMetrics& metrics) {
     ScreenshotToolPaletteSliderEditor editor;
-    if (layout == nullptr || parent == nullptr) {
+    if (!layout || !parent)
         return editor;
-    }
-
-    editor.iconRef = config.iconRef;
-    editor.baseIconSize = config.baseIconSize > 0 ? config.baseIconSize : metrics.iconSize;
-    editor.baseSliderWidth = config.baseSliderWidth;
     editor.icon = new QLabel(parent);
-    editor.icon->setObjectName(config.iconObjectName);
     editor.icon->setAlignment(Qt::AlignCenter);
-    configureScreenshotToolPaletteTooltip(
-        editor.icon, ScreenshotToolPaletteTranslationText(config.accessibleName));
     editor.icon->setAttribute(Qt::WA_TransparentForMouseEvents);
     layout->addWidget(editor.icon);
 
     editor.slider = new adqt::widgets::AdSlider(parent);
     editor.slider->setFocusPolicy(Qt::NoFocus);
-    editor.slider->setObjectName(config.sliderObjectName);
     editor.slider->setRange(0, 100);
     editor.slider->setSingleStep(1);
     editor.slider->setPageStep(5);
-    editor.slider->setValue(config.initialValue);
     editor.slider->setTooltipFormatter(
         [](double value) { return QStringLiteral("%1%").arg(qRound(value)); });
-    configureScreenshotToolPaletteTooltip(
-        editor.slider, ScreenshotToolPaletteTranslationText(config.sliderTooltip));
-    setScreenshotToolPaletteAccessibleNameSource(editor.slider,
-                                                 config.accessibleName.toUtf8().constData());
-    editor.slider->setAccessibleName(
-        ScreenshotToolPaletteTranslationText(config.accessibleName).translated());
-    editor.slider->setAccessibleDescription(QStringLiteral("%1%").arg(config.initialValue));
     layout->addWidget(editor.slider);
-    configureScreenshotToolPaletteSliderEditor(editor, metrics);
+    bindSliderEditor(editor, config, metrics);
+    return editor;
+}
+
+ScreenshotToolPaletteSliderEditor
+rebindScreenshotToolPaletteSliderEditor(QWidget* root,
+                                        const ScreenshotToolPaletteSliderEditorConfig& config,
+                                        const ScreenshotToolPaletteButtonMetrics& metrics) {
+    ScreenshotToolPaletteSliderEditor editor;
+    editor.icon = root->findChild<QLabel*>(Qt::FindDirectChildrenOnly);
+    editor.slider = root->findChild<adqt::widgets::AdSlider*>(Qt::FindDirectChildrenOnly);
+    Q_ASSERT(editor.icon && editor.slider);
+    bindSliderEditor(editor, config, metrics);
     return editor;
 }
 

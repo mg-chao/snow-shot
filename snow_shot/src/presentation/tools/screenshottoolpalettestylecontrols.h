@@ -79,13 +79,6 @@ using ScreenshotToolPaletteFontEditorConfig =
 using ScreenshotToolPaletteIconOptionEditorConfig =
     snow_shot::presentation::ScreenshotToolPaletteIconOptionEditorConfig;
 
-struct ScreenshotToolPaletteWheelPosition {
-    const QWidget& window;
-    QPointF position;
-
-    [[nodiscard]] bool isOver(const QWidget* widget) const;
-};
-
 struct ScreenshotToolPaletteStyleControlCallbacks {
     std::function<void(const SnowCanvasShapeStyle& style, quint32 properties,
                        SnowCanvasShapeKind kind)>
@@ -113,7 +106,6 @@ struct ScreenshotToolPaletteStyleControlCallbacks {
     std::function<bool(const SnowCanvasStyleEdit&)> previewStyleEdit;
     std::function<bool()> finishStylePreview;
     std::function<void()> cancelStylePreview;
-    std::function<bool(QWidget*, QWheelEvent*)> numericSliderWheel;
 };
 
 // Palette-owned row services used by the family builders. The palette supplies
@@ -177,6 +169,7 @@ struct ScreenshotToolPaletteFilterCallbacks {
     std::function<void(const QColor&)> setColor;
     std::function<void(const QColor&)> previewColor;
     std::function<void(double strength)> setStrength;
+    std::function<void(int steps)> stepStrength;
     std::function<void()> cycleStrokeWidth;
     std::function<void(double strokeWidth)> setStrokeWidth;
 };
@@ -273,9 +266,6 @@ class ScreenshotToolPaletteStyleControls final {
     void closeWatermarkTextEditor(bool commit = true);
     void refreshWatermarkTextPreview();
     [[nodiscard]] bool stepStrokeWidth(int direction);
-    bool handleSymbolSizeWheel(const ScreenshotToolPaletteWheelPosition& position, int direction);
-    bool handleAngleStrokeWidthWheel(const ScreenshotToolPaletteWheelPosition& position,
-                                     int direction);
     void setLineControlsActive(bool active);
     void setSpeechBubbleControlsActive(bool active);
     void setBrushControlsActive(bool active);
@@ -287,28 +277,12 @@ class ScreenshotToolPaletteStyleControls final {
     void setBracketControlsActive(bool active);
     [[nodiscard]] bool canCycleDistanceUnit() const;
     bool cycleDistanceUnit();
-    [[nodiscard]] bool handleDistanceWheel(const ScreenshotToolPaletteWheelPosition& position,
-                                           int direction);
-    [[nodiscard]] bool handleMagnifierWheel(const ScreenshotToolPaletteWheelPosition& position,
-                                            int direction);
+    [[nodiscard]] bool handleDistanceWheel(const QWidget* target, int direction);
     [[nodiscard]] bool stepMagnifierFactor(int direction);
     void setTextControlsActive(bool active);
     void clearTextStylePopupInteractions();
     [[nodiscard]] bool stepTextFontSize(int direction);
-    [[nodiscard]] bool handleArrowRatioWheel(const ScreenshotToolPaletteWheelPosition& position,
-                                             int direction);
-    [[nodiscard]] bool handleCornerRadiusWheel(const ScreenshotToolPaletteWheelPosition& position,
-                                               int direction);
-    [[nodiscard]] bool
-    handleArrowOutlineWidthWheel(const ScreenshotToolPaletteWheelPosition& position, int direction);
-    [[nodiscard]] bool
-    handleTextStrokeWidthWheel(const ScreenshotToolPaletteWheelPosition& position, int direction);
-    [[nodiscard]] bool
-    handleTextCornerRadiusWheel(const ScreenshotToolPaletteWheelPosition& position, int direction);
-    [[nodiscard]] bool handleSequenceNumberWheel(const ScreenshotToolPaletteWheelPosition& position,
-                                                 int direction);
-    [[nodiscard]] bool handleWatermarkWheel(const ScreenshotToolPaletteWheelPosition& position,
-                                            int direction);
+    [[nodiscard]] bool handleSequenceNumberWheel(const QWidget* target, int direction);
     [[nodiscard]] bool stepWatermarkFontSize(int direction);
     [[nodiscard]] SnowCanvasShapeStyle rectangleStyle() const;
     [[nodiscard]] SnowCanvasStyleDefaults creationStyleDefaults() const;

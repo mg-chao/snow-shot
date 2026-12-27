@@ -204,7 +204,9 @@ void ScreenshotToolbarWindow::initializePalette() {
         toolPalette, &ScreenshotToolPalette::selectionBackgroundBlurPreviewChanged, this,
         [this](std::optional<int> percent) { m_commands.previewSelectionBackgroundBlur(percent); });
     connect(toolPalette, &ScreenshotToolPalette::selectionBackgroundOpacityWheelAdjusted, this,
-            [this](int delta) { m_commands.adjustSelectionBackgroundOpacityFromWheel(delta); });
+            [this](int steps) { m_commands.adjustSelectionBackgroundOpacityFromWheel(steps); });
+    connect(toolPalette, &ScreenshotToolPalette::selectionBackgroundBlurWheelAdjusted, this,
+            [this](int steps) { m_commands.adjustSelectionBackgroundBlurFromWheel(steps); });
     connect(toolPalette, &ScreenshotToolPalette::selectionBackgroundPreviewVisibleChanged, this,
             [this](bool visible) { m_commands.setSelectionBackgroundPreviewVisible(visible); });
     connect(toolPalette, &ScreenshotToolPalette::addScreenshotRegionRequested, this,
