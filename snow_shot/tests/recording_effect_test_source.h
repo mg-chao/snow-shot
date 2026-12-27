@@ -28,6 +28,7 @@ struct RecordingEffectTestState {
     bool recordLettersAndSymbols = true;
     bool recordControlKeys = true;
     bool preserveKeyboardShortcuts = true;
+    bool mergeConsecutiveText = false;
     uint32_t trailDurationMs = 0;
     uint32_t keyboardBackground = 0;
     uint32_t keyboardForeground = 0;
@@ -93,6 +94,7 @@ class RecordingEffectTestSource final : public RecordingEffectsSource {
         state->recordLettersAndSymbols = config.record_letters_and_symbols != 0;
         state->recordControlKeys = config.record_control_keys != 0;
         state->preserveKeyboardShortcuts = config.preserve_keyboard_shortcuts != 0;
+        state->mergeConsecutiveText = config.merge_consecutive_text != 0;
         state->trailDurationMs = config.trail_duration_ms;
         state->keyboardBackground = config.keyboard_background_rgba;
         state->keyboardForeground = config.keyboard_text_rgba;

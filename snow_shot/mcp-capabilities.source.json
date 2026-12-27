@@ -410,6 +410,9 @@
           "preserve_keyboard_shortcuts": {
             "type": "boolean"
           },
+          "merge_consecutive_text": {
+            "type": "boolean"
+          },
           "webcam": {
             "type": "boolean"
           },

@@ -899,6 +899,10 @@
             <translation>合并单元格</translation>
         </message>
         <message>
+            <source>Merge consecutive text</source>
+            <translation>合并连续输入的文本</translation>
+        </message>
+        <message>
             <source>Message box</source>
             <translation>消息框</translation>
         </message>

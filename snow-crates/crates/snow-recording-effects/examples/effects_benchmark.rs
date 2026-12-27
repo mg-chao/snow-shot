@@ -1,5 +1,7 @@
-//! Run through the windows-msvc-performance target, with native font rendering.
-use snow_recording_effects::keyboard_overlay::{KeyEvent, KeyboardOverlayConfig};
+//! Run via snow-shot-recording-effects-performance-benchmark with native font rendering.
+use snow_recording_effects::keyboard_overlay::{
+    KeyAction, KeyEvent, KeyboardOverlay, KeyboardOverlayConfig,
+};
 use snow_recording_effects::mouse_effects::RenderClick;
 use snow_recording_effects::mouse_hook::ObservedMouseButton;
 use snow_recording_effects::preview::{EffectsPreview, PreviewConfig};
@@ -31,16 +33,102 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 }
 
-fn main() -> Result<(), String> {
-    for size in [(1920, 1080), (3840, 2160)] {
-        let style = KeyboardOverlayConfig {
-            font: None,
-            keycap_size: 64,
-            background_rgba: [31, 31, 31, 204],
-            text_rgba: [255, 255, 255, 217],
-            border_rgba: [66, 66, 66, 100],
-            labels: Default::default(),
+// Measure a changing legend separately from animation frames that can reuse its pixels.
+fn measure_keyboard_updates(
+    style: &KeyboardOverlayConfig,
+    width: u32,
+    text: bool,
+) -> Result<(), String> {
+    let style = KeyboardOverlayConfig {
+        merge_consecutive_text: text,
+        ..style.clone()
+    };
+    let mut overlay = KeyboardOverlay::new(
+        (width, 480),
+        snow_recording_effects::keyboard_rasterizer::create(&style)?,
+    );
+    let mut pixels = [0, 0, 0, 255].repeat(width as usize * 480);
+    let mut updates = Vec::with_capacity(300);
+    let mut warmed = Vec::with_capacity(300);
+    for i in 0..320_u64 {
+        let at_ms = i * 100;
+        let ch = char::from(b'a' + (i % 26) as u8);
+        let event = if text {
+            KeyEvent {
+                action: KeyAction::Text(ch),
+                at_ms,
+                key: ch.to_ascii_uppercase() as u16,
+                down: true,
+                label: ch.to_ascii_uppercase().into(),
+                modifiers: vec![],
+            }
+        } else {
+            KeyEvent {
+                action: KeyAction::Shortcut,
+                at_ms,
+                key: 90,
+                down: true,
+                label: "Z".into(),
+                modifiers: vec![(0xa2, "Ctrl".into())],
+            }
         };
+        let start = Instant::now();
+        overlay.model.event(event.clone());
+        overlay.model.event(KeyEvent {
+            at_ms: at_ms + 20,
+            down: false,
+            ..event
+        });
+        overlay.draw(&mut pixels, at_ms + 20)?;
+        let update = start.elapsed();
+        let allocations = ALLOCATIONS.load(Ordering::Relaxed);
+        let start = Instant::now();
+        overlay.draw(&mut pixels, at_ms + 40)?;
+        let warm = start.elapsed();
+        if i >= 20 {
+            if ALLOCATIONS.load(Ordering::Relaxed) != allocations {
+                return Err("warmed keyboard composition allocated memory".into());
+            }
+            updates.push(update);
+            warmed.push(warm);
+        }
+    }
+    std::hint::black_box(&pixels);
+    updates.sort_unstable();
+    warmed.sort_unstable();
+    println!(
+        "keyboard {} width={width} p95 update={:?} warmed={:?}",
+        if text { "text" } else { "repeat" },
+        updates[285],
+        warmed[285]
+    );
+    #[cfg(feature = "bench-timing")]
+    {
+        let (hits, misses) = overlay.cache_stats();
+        println!("keyboard cap hits={hits} misses={misses}");
+        if misses != 320 || hits < 320 {
+            return Err(
+                "expected one rasterization per changing row and none for warmed rows".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), String> {
+    let style = KeyboardOverlayConfig {
+        font: None,
+        keycap_size: 64,
+        merge_consecutive_text: false,
+        background_rgba: [31, 31, 31, 204],
+        text_rgba: [255, 255, 255, 217],
+        border_rgba: [66, 66, 66, 100],
+        labels: Default::default(),
+    };
+    measure_keyboard_updates(&style, 1280, true)?;
+    measure_keyboard_updates(&style, 1280, false)?;
+    measure_keyboard_updates(&style, 192, false)?;
+    for size in [(1920, 1080), (3840, 2160)] {
         let config = PreviewConfig {
             keyboard_filter: Default::default(),
             webcam: None,
@@ -65,6 +153,7 @@ fn main() -> Result<(), String> {
         for (index, label) in ["S", "Space", "Enter", "Backspace"].iter().enumerate() {
             let model = &mut preview.keyboard.as_mut().unwrap().model;
             let event = KeyEvent {
+                action: KeyAction::Shortcut,
                 at_ms: index as u64 * 100,
                 key: 65 + index as u16,
                 down: true,
@@ -147,6 +236,7 @@ fn main() -> Result<(), String> {
             );
             if index % 15 == 0 {
                 let event = KeyEvent {
+                    action: KeyAction::Plain,
                     at_ms: now,
                     key: 65,
                     down: true,

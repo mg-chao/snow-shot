@@ -148,6 +148,9 @@ inline const QJsonObject& recordingAutomationOptionContracts() {
         {QStringLiteral("preserve_keyboard_shortcuts"),
          QJsonObject{
              {QStringLiteral("type"), QStringLiteral("boolean")}}},
+        {QStringLiteral("merge_consecutive_text"),
+         QJsonObject{
+             {QStringLiteral("type"), QStringLiteral("boolean")}}},
         {QStringLiteral("webcam"),
          QJsonObject{
              {QStringLiteral("type"), QStringLiteral("boolean")}}},

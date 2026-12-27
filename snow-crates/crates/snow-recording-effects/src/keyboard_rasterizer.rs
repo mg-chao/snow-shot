@@ -1,14 +1,105 @@
 //! Native, cached grayscale text rendering. No font files or GUI thread dependency.
 use crate::keyboard_overlay::{KeyboardOverlayConfig, KeycapRasterizer};
+#[cfg(any(windows, target_os = "macos"))]
+use snow_core::keycap_layout::InlineCount;
 
 pub fn create(config: &KeyboardOverlayConfig) -> Result<Box<dyn KeycapRasterizer>, String> {
     platform::create(config)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn inline_counts_keep_native_glyph_size_and_share_one_background() {
+    use crate::keyboard_overlay::Keycap;
+    use snow_core::keycap_layout::COUNT_SCALE;
+
+    // Compare ink bounds to a standalone count on the same platform. A change
+    // of pixel origin can shift the antialiased edge by a pixel.
+    fn ink(cap: &Keycap, start: u32, end: u32) -> (u32, u32, u32, u32) {
+        let mut bounds = (cap.width, cap.height, 0, 0);
+        for (i, pixel) in cap.pixels.chunks_exact(4).enumerate() {
+            let (x, y) = (i as u32 % cap.width, i as u32 / cap.width);
+            if (start..end).contains(&x) && pixel[0] > 32 {
+                bounds.0 = bounds.0.min(x);
+                bounds.1 = bounds.1.min(y);
+                bounds.2 = bounds.2.max(x + 1);
+                bounds.3 = bounds.3.max(y + 1);
+            }
+        }
+        assert!(bounds.2 > bounds.0 && bounds.3 > bounds.1);
+        bounds
+    }
+
+    let mut rasterizer = create(&KeyboardOverlayConfig {
+        font: None,
+        keycap_size: 64,
+        merge_consecutive_text: false,
+        background_rgba: [0, 0, 0, 255],
+        text_rgba: [255; 4],
+        border_rgba: [0; 4],
+        labels: Default::default(),
+    })
+    .unwrap();
+    for scale in [0.5, 1.0, 2.0] {
+        for label in [
+            "Backspace",
+            "Left Ctrl+Left Shift+S",
+            "Left Control+Left Option+Left Shift+Left Command+S",
+        ] {
+            let plain = rasterizer.rasterize(label, scale, None).unwrap();
+            let plain_ink = ink(&plain, 0, plain.width);
+            assert!(
+                plain_ink.0 >= (16.0 * scale) as u32,
+                "missing left inset for {label}"
+            );
+            let split = plain_ink.2;
+            for suffix in ["×3", "×12"] {
+                let mut render = |max_width| {
+                    rasterizer
+                        .rasterize(
+                            label,
+                            scale,
+                            Some(InlineCount {
+                                text: suffix,
+                                max_width,
+                            }),
+                        )
+                        .unwrap()
+                };
+                let cap = render(u32::MAX);
+                assert_eq!(render(cap.width).pixels, cap.pixels);
+                assert_eq!(render(cap.width - 1).pixels, plain.pixels);
+                let reference = rasterizer
+                    .rasterize(suffix, scale * COUNT_SCALE, None)
+                    .unwrap();
+                assert_eq!(cap.height, plain.height);
+                let legend = ink(&cap, 0, split);
+                assert_eq!(legend, plain_ink);
+                let (left, top, right, bottom) = ink(&cap, split, cap.width);
+                let (x, y, end_x, end_y) = ink(&reference, 0, reference.width);
+                assert!((right - left).abs_diff(end_x - x) <= 2);
+                assert!((bottom - top).abs_diff(end_y - y) <= 2);
+                assert!((top + bottom).abs_diff(cap.height) <= cap.height / 4);
+                assert!(left - legend.2 >= (6.0 * scale) as u32);
+                let row = (cap.height / 2 * cap.width * 4) as usize;
+                assert!(
+                    cap.pixels[row..]
+                        .chunks_exact(4)
+                        .skip(legend.2 as usize)
+                        .take((left - legend.2) as usize)
+                        .all(|p| p[3] == 255),
+                    "the gap must stay inside the keycap"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
 mod platform {
     use super::*;
     use crate::keyboard_overlay::{KEYCAP_SIZE, Keycap};
+    use snow_core::keycap_layout::{self, COUNT_SCALE};
     use windows::Win32::Foundation::CO_E_NOTINITIALIZED;
     use windows::Win32::Graphics::Direct2D::Common::*;
     use windows::Win32::Graphics::Direct2D::*;
@@ -148,7 +239,7 @@ mod platform {
         };
         native().and_then(|value| {
             // Validate the complete rendering path before recording startup reports success.
-            value.render("M", config.keycap_size as f32 / KEYCAP_SIZE as f32)?;
+            value.render("M", config.keycap_size as f32 / KEYCAP_SIZE as f32, None)?;
             Ok(value)
         })
     }
@@ -163,7 +254,11 @@ mod platform {
     }
 
     impl Rasterizer {
-        fn text_layout(&self, label: &str) -> windows::core::Result<(IDWriteTextLayout, u32)> {
+        fn text_layout(
+            &self,
+            label: &str,
+            text_scale: f32,
+        ) -> windows::core::Result<(IDWriteTextLayout, u32)> {
             unsafe {
                 let format = self.write.CreateTextFormat(
                     PCWSTR(self.family.as_ptr()),
@@ -171,7 +266,7 @@ mod platform {
                     self.weight,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
-                    snow_core::keycap_layout::FONT_SIZE,
+                    keycap_layout::FONT_SIZE,
                     w!(""),
                 )?;
                 format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -183,7 +278,7 @@ mod platform {
                 let mut metrics = DWRITE_TEXT_METRICS::default();
                 layout.GetMetrics(&mut metrics)?;
                 let (width, font_size) =
-                    snow_core::keycap_layout::fit(metrics.widthIncludingTrailingWhitespace);
+                    keycap_layout::fit(metrics.widthIncludingTrailingWhitespace, text_scale);
                 layout.SetFontSize(
                     font_size,
                     DWRITE_TEXT_RANGE {
@@ -199,20 +294,37 @@ mod platform {
             }
         }
 
-        fn render(&self, label: &str, scale: f32) -> windows::core::Result<Keycap> {
-            let (layout, width) = self.text_layout(label)?;
-            self.render_layout(&layout, width, scale)
+        fn render(
+            &self,
+            label: &str,
+            scale: f32,
+            count: Option<InlineCount<'_>>,
+        ) -> windows::core::Result<Keycap> {
+            let (layout, width) = self.text_layout(label, 1.0)?;
+            self.render_layout(&layout, width, scale, count)
         }
 
         fn render_layout(
             &self,
             layout: &IDWriteTextLayout,
-            width: u32,
+            label_width: u32,
             scale: f32,
+            count: Option<InlineCount<'_>>,
         ) -> windows::core::Result<Keycap> {
+            let pixels = |logical: u32| (logical as f32 * scale).ceil() as u32;
+            let offset = keycap_layout::count_offset(label_width);
+            let mut logical_width = label_width;
+            let mut count_layout = None;
+            if let Some(count) = count.filter(|run| pixels(label_width) < run.max_width) {
+                let (layout, run_width) = self.text_layout(count.text, COUNT_SCALE)?;
+                let combined = offset + run_width;
+                if pixels(combined) <= count.max_width {
+                    logical_width = combined;
+                    count_layout = Some(layout);
+                }
+            }
+            let width = pixels(logical_width);
             unsafe {
-                let logical_width = width;
-                let width = (width as f32 * scale).ceil() as u32;
                 let height = (KEYCAP_SIZE as f32 * scale).round() as u32;
                 let bitmap = self.imaging.CreateBitmap(
                     width,
@@ -253,12 +365,12 @@ mod platform {
                 };
                 target.FillRoundedRectangle(&rect, &background);
                 target.DrawRoundedRectangle(&rect, &border, 2.0, None);
-                target.DrawTextLayout(
-                    Default::default(),
-                    layout,
-                    &foreground,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                );
+                let mut origin = Default::default();
+                target.DrawTextLayout(origin, layout, &foreground, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                if let Some(count) = count_layout {
+                    origin.X = offset as f32;
+                    target.DrawTextLayout(origin, &count, &foreground, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
                 target.EndDraw(None, None)?;
                 let mut pixels = vec![0; width as usize * height as usize * 4];
                 bitmap.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
@@ -274,12 +386,17 @@ mod platform {
         }
     }
     impl KeycapRasterizer for Rasterizer {
-        fn rasterize(&mut self, label: &str, scale: f32) -> Result<Keycap, String> {
-            self.render(label, scale.clamp(0.5, 2.0))
+        fn rasterize(
+            &mut self,
+            label: &str,
+            scale: f32,
+            count: Option<InlineCount<'_>>,
+        ) -> Result<Keycap, String> {
+            self.render(label, scale.clamp(0.25, 2.0), count)
                 .map_err(|e| e.to_string())
         }
         fn rasterize_glyph(&mut self, label: &str, font_pixels: f32) -> Result<Keycap, String> {
-            self.render(label, (font_pixels / 32.0).clamp(0.25, 4.0))
+            self.render(label, (font_pixels / 32.0).clamp(0.25, 4.0), None)
                 .map_err(|error| error.to_string())
         }
     }
@@ -304,6 +421,7 @@ mod platform {
                     let config = KeyboardOverlayConfig {
                         font: None,
                         keycap_size: 64,
+                        merge_consecutive_text: false,
                         background_rgba: [0; 4],
                         border_rgba: [0; 4],
                         text_rgba: [255; 4],
@@ -383,6 +501,7 @@ mod platform {
                     .unwrap(),
                 ),
                 keycap_size: 64,
+                merge_consecutive_text: false,
                 background_rgba: [0; 4],
                 border_rgba: [0; 4],
                 text_rgba: [255; 4],
@@ -400,8 +519,8 @@ mod platform {
                 ("Ctrl", w!("Snow Recording Test Sans"), 0),
             ] {
                 for scale in [0.5, 1.0, 1.5, 2.0] {
-                    let actual = rasterizer.render(label, scale).unwrap();
-                    let (layout, width) = rasterizer.text_layout(label).unwrap();
+                    let actual = rasterizer.render(label, scale, None).unwrap();
+                    let (layout, width) = rasterizer.text_layout(label, 1.0).unwrap();
                     unsafe {
                         layout
                             .cast::<IDWriteTextLayout2>()
@@ -418,7 +537,9 @@ mod platform {
                             )
                             .unwrap();
                     }
-                    let expected = rasterizer.render_layout(&layout, width, scale).unwrap();
+                    let expected = rasterizer
+                        .render_layout(&layout, width, scale, None)
+                        .unwrap();
                     assert!(actual.pixels.iter().any(|value| *value != 0));
                     assert_eq!(
                         (actual.width, actual.height),
@@ -446,6 +567,7 @@ mod platform {
                         .unwrap(),
                     ),
                     keycap_size: 64,
+                    merge_consecutive_text: false,
                     background_rgba: [0; 4],
                     border_rgba: [0; 4],
                     text_rgba: [255; 4],
@@ -453,8 +575,8 @@ mod platform {
                 };
                 let rasterizer = fixture_rasterizer(&config);
                 for (label, expected_family) in [("Ctrl", family), ("鼠标左键", cjk_family)] {
-                    let actual = rasterizer.render(label, 1.0).unwrap();
-                    let (layout, width) = rasterizer.text_layout(label).unwrap();
+                    let actual = rasterizer.render(label, 1.0, None).unwrap();
+                    let (layout, width) = rasterizer.text_layout(label, 1.0).unwrap();
                     let name: Vec<_> = expected_family.encode_utf16().chain(Some(0)).collect();
                     let range = DWRITE_TEXT_RANGE {
                         startPosition: 0,
@@ -473,7 +595,7 @@ mod platform {
                             .SetFontWeight(DWRITE_FONT_WEIGHT(weight as i32), range)
                             .unwrap();
                     }
-                    let expected = rasterizer.render_layout(&layout, width, 1.0).unwrap();
+                    let expected = rasterizer.render_layout(&layout, width, 1.0, None).unwrap();
                     assert!(
                         actual.pixels == expected.pixels,
                         "{label}: {expected_family}, {weight}"
@@ -495,13 +617,14 @@ mod platform {
                         .unwrap(),
                     ),
                     keycap_size: 64,
+                    merge_consecutive_text: false,
                     background_rgba: [0; 4],
                     border_rgba: [0; 4],
                     text_rgba: [255; 4],
                     labels: Default::default(),
                 };
                 fixture_rasterizer(&config)
-                    .render(label, 1.0)
+                    .render(label, 1.0, None)
                     .unwrap()
                     .pixels
             };
@@ -529,6 +652,7 @@ mod platform {
                     .unwrap(),
                 ),
                 keycap_size: 64,
+                merge_consecutive_text: false,
                 background_rgba: [0, 0, 0, 255],
                 border_rgba: [20, 20, 20, 255],
                 text_rgba: [255, 255, 255, 255],
@@ -536,14 +660,16 @@ mod platform {
             };
             let mut rasterizer = fixture_rasterizer(&config);
             for size in [32, 64, 96, 128] {
-                let cap = rasterizer.rasterize("Ctrl", size as f32 / 64.0).unwrap();
+                let cap = rasterizer
+                    .rasterize("Ctrl", size as f32 / 64.0, None)
+                    .unwrap();
                 assert_eq!(cap.height, size);
                 assert_eq!(cap.pixels.len(), (cap.width * cap.height * 4) as usize);
                 assert!(cap.pixels.chunks_exact(4).any(|p| p[0] > 100));
             }
             let widths: Vec<_> = ["WW", "WWWW", "WWWWWW"]
                 .iter()
-                .map(|label| rasterizer.rasterize(label, 1.0).unwrap().width)
+                .map(|label| rasterizer.rasterize(label, 1.0, None).unwrap().width)
                 .collect();
             assert!(widths[0] < widths[1] && widths[1] < widths[2]);
             assert!(
@@ -562,7 +688,7 @@ mod platform {
                 "退格鍵",
                 "←",
             ] {
-                let reference = rasterizer.rasterize(label, 1.0).unwrap();
+                let reference = rasterizer.rasterize(label, 1.0, None).unwrap();
                 assert_eq!(reference.height, 64, "{label}");
                 assert!(reference.width > 40, "{label}");
                 if matches!(label, "A" | "←") {
@@ -597,13 +723,13 @@ mod platform {
                         .count();
                     assert_eq!(lines, 1, "multiword labels should remain on one line");
                 }
-                for scale in [0.5, 2.0, 4.0, 8.0] {
-                    let cap = rasterizer.rasterize(label, scale).unwrap();
+                for scale in [0.36, 0.5, 2.0, 4.0, 8.0] {
+                    let cap = rasterizer.rasterize(label, scale, None).unwrap();
                     assert_eq!(
                         (cap.width, cap.height),
                         (
-                            (reference.width as f32 * scale.clamp(0.5, 2.0)).ceil() as u32,
-                            (64.0 * scale.clamp(0.5, 2.0)) as u32
+                            (reference.width as f32 * scale.clamp(0.25, 2.0)).ceil() as u32,
+                            (64.0 * scale.clamp(0.25, 2.0)).round() as u32
                         ),
                         "{label} at {scale}"
                     );
@@ -631,10 +757,12 @@ mod platform {
             &mut self,
             label: &str,
             scale: f32,
+            count: Option<InlineCount<'_>>,
         ) -> Result<crate::keyboard_overlay::Keycap, String> {
             let image = snow_macos::text::keycap_with_font(
                 label,
                 scale,
+                count,
                 self.0.background_rgba,
                 self.0.text_rgba,
                 self.0.border_rgba,
@@ -657,7 +785,7 @@ mod platform {
     }
     pub fn create(config: &KeyboardOverlayConfig) -> Result<Box<dyn KeycapRasterizer>, String> {
         let mut rasterizer = Rasterizer(config.clone());
-        rasterizer.rasterize("M", config.keycap_size as f32 / 64.0)?;
+        rasterizer.rasterize("M", config.keycap_size as f32 / 64.0, None)?;
         Ok(Box::new(rasterizer))
     }
 }

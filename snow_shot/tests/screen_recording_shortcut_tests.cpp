@@ -735,7 +735,8 @@ void recordingOptionPopoversOwnKeyboardInput() {
     };
     verifyPopover(palette->recordingKeyboardPopover(),
                   QStringLiteral("screenRecordingRecordNumberKeys"));
-    require(!palette->recordingRecordNumberKeys(), "Space updates the keystroke option");
+    require(!palette->recordingKeyboardOptions().recordNumberKeys,
+            "Space updates the keystroke option");
     verifyPopover(palette->recordingFollowMousePopover(),
                   QStringLiteral("screenRecordingFollowMouseSmoothMovement"));
     require(!palette->recordingFollowMouseEnabled(), "editing options leaves Follow mouse off");

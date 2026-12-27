@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 pub struct KeyboardOverlayConfig {
     pub font: Option<KeyboardOverlayFont>,
     pub keycap_size: u32,
+    pub merge_consecutive_text: bool,
     pub background_rgba: [u8; 4],
     pub text_rgba: [u8; 4],
     pub border_rgba: [u8; 4],

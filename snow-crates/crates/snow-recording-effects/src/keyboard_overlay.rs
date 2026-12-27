@@ -1,13 +1,14 @@
 //! Recording-time key state and bounded, output-pixel overlay composition.
 //! Native input and font APIs are adapters; animation uses only explicit timestamps.
 use crate::surface::{RgbaSurface, Surface};
+use snow_core::keycap_layout::InlineCount;
 pub use snow_recording_model::{
     KeyEventRecord as KeyEvent, KeyboardOverlayConfig, KeyboardOverlayFont,
 };
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub use snow_recording_model::input::ScrollDirection;
+pub use snow_recording_model::input::{KeyAction, ScrollDirection};
 pub const SCROLL_GAP_MS: u64 = 250;
 
 pub const MOVE_MS: u64 = 180;
@@ -18,7 +19,8 @@ pub const KEYCAP_SIZE: u32 = snow_core::keycap_layout::HEIGHT;
 const KEYCAP_GAP: f32 = 10.0;
 const KEYCAP_MARGIN: f32 = 48.0;
 const ROW_PITCH: f32 = KEYCAP_SIZE as f32 + 12.0;
-const MAX_ROWS: usize = 4;
+const HISTORY_OPACITY: [f32; 4] = [1.0, 0.8, 0.65, 0.5];
+const MAX_ROWS: usize = HISTORY_OPACITY.len();
 const MAX_CACHE: usize = 256;
 const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -26,222 +28,9 @@ pub fn modifier(key: u16) -> bool {
     matches!(key, 0x10..=0x12 | 0x5b..=0x5c | 0xa0..=0xa5)
 }
 
-fn modifier_order(key: u16) -> u16 {
-    match key {
-        0x11 | 0xa2 | 0xa3 => 0,
-        0x12 | 0xa4 | 0xa5 => 1,
-        0x10 | 0xa0 | 0xa1 => 2,
-        _ => 3,
-    }
-}
-
-#[derive(Debug)]
-struct Row {
-    keys: Vec<(u16, String)>,
-    is_scroll: bool,
-    scroll_last: Option<u64>,
-    born: u64,
-    released: Option<u64>,
-    from: f32,
-    target: f32,
-    moved: u64,
-}
-
-impl Row {
-    fn y(&self, now: u64) -> f32 {
-        let t = (now.saturating_sub(self.moved) as f32 / MOVE_MS as f32).min(1.0);
-        self.from + (self.target - self.from) * (1.0 - (1.0 - t).powi(3))
-    }
-
-    fn opacity(&self, now: u64) -> f32 {
-        self.released.map_or(1.0, |released| {
-            1.0 - (now.saturating_sub(released + HOLD_MS) as f32 / FADE_MS as f32).min(1.0)
-        })
-    }
-}
-
-#[derive(Default)]
-pub struct KeyboardModel {
-    rows: VecDeque<Row>,
-    held: BTreeSet<u16>,
-    dirty: bool,
-}
-
-impl KeyboardModel {
-    pub fn reset(&mut self, now: u64) {
-        self.held.clear();
-        for row in &mut self.rows {
-            row.scroll_last = None;
-            if row.released.is_none() || (row.is_scroll && row.released.is_some_and(|at| at > now))
-            {
-                row.released = Some(now);
-            }
-        }
-        self.dirty = true;
-    }
-
-    fn retarget(&mut self, now: u64) {
-        for (index, row) in self.rows.iter_mut().rev().enumerate() {
-            let target = index as f32;
-            if row.target != target {
-                row.from = row.y(now);
-                row.target = target;
-                row.moved = now;
-            }
-        }
-    }
-
-    fn make_room(&mut self, now: u64) {
-        if self.rows.len() < MAX_ROWS {
-            return;
-        }
-        // Keep the visible scroll indicator and a held chord when inputs add history.
-        let oldest_history = self
-            .rows
-            .iter()
-            .position(|row| {
-                if row.is_scroll {
-                    row.scroll_last.is_none() || row.opacity(now) == 0.0
-                } else {
-                    row.released.is_some()
-                }
-            })
-            .unwrap_or(0);
-        self.rows.remove(oldest_history);
-    }
-
-    pub fn scroll_event(&mut self, event: KeyEvent) -> bool {
-        let now = event.at_ms;
-        if let Some(row) = self.rows.iter_mut().rev().find(|row| row.is_scroll)
-            && row.scroll_last.is_some_and(|last| now >= last)
-            && row.opacity(now) > 0.0
-        {
-            // A new burst can begin while the previous one is holding or fading.
-            // Reuse that row so a brief pause never creates stacked scroll history.
-            let content_changed = row.keys[0].0 != event.key || row.keys[0].1 != event.label;
-            let changed = content_changed || row.opacity(now) < 1.0;
-            if content_changed {
-                row.keys[0] = (event.key, event.label);
-            }
-            row.scroll_last = Some(now);
-            row.released = Some(now.saturating_add(SCROLL_GAP_MS));
-            self.dirty |= changed;
-            return changed;
-        }
-        // Reset or expired rows may still be present before the next rendered frame.
-        self.rows.retain(|row| !row.is_scroll);
-        self.make_room(now);
-        self.rows.push_back(Row {
-            keys: vec![(event.key, event.label)],
-            is_scroll: true,
-            scroll_last: Some(now),
-            born: now,
-            released: Some(now.saturating_add(SCROLL_GAP_MS)),
-            from: -0.3,
-            target: 0.0,
-            moved: now,
-        });
-        self.retarget(now);
-        self.dirty = true;
-        true
-    }
-
-    pub fn event(&mut self, event: KeyEvent) {
-        if ScrollDirection::from_key(event.key).is_some() {
-            self.scroll_event(event);
-            return;
-        }
-        let now = event.at_ms;
-        if !event.down {
-            self.held.remove(&event.key);
-            if let Some(row) = self
-                .rows
-                .iter_mut()
-                .rev()
-                .find(|row| !row.is_scroll && row.released.is_none())
-            {
-                let non_modifiers: Vec<_> =
-                    row.keys.iter().filter(|(key, _)| !modifier(*key)).collect();
-                let active = if non_modifiers.is_empty() {
-                    !event.modifiers.is_empty()
-                } else {
-                    non_modifiers.iter().any(|(key, _)| self.held.contains(key))
-                };
-                if !active {
-                    row.released = Some(now);
-                    self.dirty = true;
-                }
-            }
-            return;
-        }
-        if !self.held.insert(event.key) {
-            return;
-        }
-        let mut modifiers = event.modifiers;
-        modifiers.sort_by_key(|(key, _)| (modifier_order(*key), *key));
-        modifiers.dedup_by_key(|(key, _)| *key);
-        let extend = self
-            .rows
-            .iter()
-            .any(|row| !row.is_scroll && row.released.is_none());
-        if !extend {
-            self.make_room(now);
-            self.rows.push_back(Row {
-                keys: vec![],
-                is_scroll: false,
-                scroll_last: None,
-                born: now,
-                released: None,
-                from: -0.3,
-                target: 0.0,
-                moved: now,
-            });
-        }
-        let row = self
-            .rows
-            .iter_mut()
-            .rev()
-            .find(|row| !row.is_scroll && row.released.is_none())
-            .expect("row was created");
-        // Modifier snapshots also collapse Windows' synthetic Ctrl + right Alt into AltGr.
-        row.keys.retain(|(key, _)| !modifier(*key));
-        modifiers.append(&mut row.keys);
-        row.keys = modifiers;
-        if !modifier(event.key) && !row.keys.iter().any(|(key, _)| *key == event.key) {
-            row.keys.push((event.key, event.label));
-        }
-        self.dirty = true;
-        self.retarget(now);
-    }
-
-    pub fn needs_frame(&self, now: u64) -> bool {
-        self.dirty
-            || self.rows.iter().any(|row| {
-                now.saturating_sub(row.moved) < MOVE_MS
-                    || row.released.is_some_and(|at| now >= at + HOLD_MS)
-            })
-    }
-
-    /// Absolute deadline; stable held keys require no timer.
-    pub fn next_frame_at(&self, now: u64) -> Option<u64> {
-        if self.needs_frame(now) {
-            return Some(now.saturating_add(16));
-        }
-        self.rows
-            .iter()
-            .filter_map(|row| row.released.map(|at| at.saturating_add(HOLD_MS)))
-            .min()
-    }
-
-    fn advance(&mut self, now: u64) {
-        let previous = self.rows.len();
-        self.rows.retain(|row| row.opacity(now) > 0.0);
-        if previous != self.rows.len() {
-            self.retarget(now);
-        }
-        self.dirty = false;
-    }
-}
+mod history;
+pub use history::KeyboardModel;
+use history::{ContentId, Row, RowContent};
 
 pub struct Keycap {
     pub width: u32,
@@ -322,8 +111,14 @@ fn paint_keycap_icon(cap: &mut Keycap, icon: KeycapIcon, color: [u8; 4]) {
 }
 
 pub trait KeycapRasterizer {
-    /// Scale is relative to the default 64-pixel keycap height.
-    fn rasterize(&mut self, label: &str, scale: f32) -> Result<Keycap, String>;
+    /// Scale is relative to the default 64-pixel keycap height. Draw an optional
+    /// repeat count as a second run only if the entire keycap fits its budget.
+    fn rasterize(
+        &mut self,
+        label: &str,
+        scale: f32,
+        count: Option<InlineCount<'_>>,
+    ) -> Result<Keycap, String>;
     fn rasterize_scroll(
         &mut self,
         label: &str,
@@ -331,7 +126,7 @@ pub trait KeycapRasterizer {
         direction: ScrollDirection,
         color: [u8; 4],
     ) -> Result<Keycap, String> {
-        let mut cap = self.rasterize(&format!("\u{2003}\u{2003}{label}"), scale)?;
+        let mut cap = self.rasterize(&format!("\u{2003}\u{2003}{label}"), scale, None)?;
         paint_keycap_icon(&mut cap, KeycapIcon::Scroll(direction), color);
         Ok(cap)
     }
@@ -341,21 +136,35 @@ pub trait KeycapRasterizer {
         scale: f32,
         color: [u8; 4],
     ) -> Result<Keycap, String> {
-        let mut cap = self.rasterize(&format!("\u{2003}\u{2003}{label}"), scale)?;
+        let mut cap = self.rasterize(&format!("\u{2003}\u{2003}{label}"), scale, None)?;
         paint_keycap_icon(&mut cap, KeycapIcon::Mouse, color);
         Ok(cap)
     }
     /// A single playback-time glyph. Native adapters keep the requested font size.
     /// Bitmaps must share a vertical origin so numerals and punctuation retain one baseline.
     fn rasterize_glyph(&mut self, label: &str, font_pixels: f32) -> Result<Keycap, String> {
-        self.rasterize(label, font_pixels / 32.0)
+        self.rasterize(label, font_pixels / 32.0, None)
     }
+}
+
+// Composed labels and text stay out of the long-lived physical keycap cache.
+// Only the current visible revisions retain their pixels.
+struct RenderedRow {
+    id: ContentId,
+    caps: Vec<Arc<Keycap>>,
 }
 
 pub struct KeyboardOverlay {
     pub model: KeyboardModel,
+    renderer: KeycapRenderer,
+    output: (u32, u32),
+    top_reservation: u32,
+}
+
+struct KeycapRenderer {
     rasterizer: Box<dyn KeycapRasterizer>,
     cache: BTreeMap<(Option<KeycapIcon>, String), (Arc<Keycap>, u64)>,
+    rendered_rows: Vec<RenderedRow>,
     icon_color: [u8; 4],
     cache_bytes: usize,
     cache_clock: u64,
@@ -363,9 +172,8 @@ pub struct KeyboardOverlay {
     cache_hits: u64,
     #[cfg(feature = "bench-timing")]
     cache_misses: u64,
-    output: (u32, u32),
     scale: f32,
-    top_reservation: u32,
+    max_width: u32,
 }
 
 struct TopClippedSurface<'a, S> {
@@ -391,28 +199,32 @@ impl KeyboardOverlay {
     pub fn new(output: (u32, u32), rasterizer: Box<dyn KeycapRasterizer>) -> Self {
         Self {
             model: KeyboardModel::default(),
-            rasterizer,
-            cache: BTreeMap::new(),
-            icon_color: [255; 4],
-            cache_bytes: 0,
-            cache_clock: 0,
-            #[cfg(feature = "bench-timing")]
-            cache_hits: 0,
-            #[cfg(feature = "bench-timing")]
-            cache_misses: 0,
+            renderer: KeycapRenderer {
+                rasterizer,
+                cache: BTreeMap::new(),
+                rendered_rows: Vec::with_capacity(MAX_ROWS),
+                icon_color: [255; 4],
+                cache_bytes: 0,
+                cache_clock: 0,
+                #[cfg(feature = "bench-timing")]
+                cache_hits: 0,
+                #[cfg(feature = "bench-timing")]
+                cache_misses: 0,
+                scale: 1.0,
+                max_width: output.0.saturating_sub(KEYCAP_MARGIN as u32),
+            },
             output,
-            scale: 1.0,
             top_reservation: 0,
         }
     }
 
     pub fn with_keycap_size(mut self, size: u32) -> Self {
-        self.scale = size.clamp(32, 128) as f32 / KEYCAP_SIZE as f32;
+        self.renderer.scale = size.clamp(32, 128) as f32 / KEYCAP_SIZE as f32;
         self
     }
 
     pub fn with_icon_color(mut self, color: [u8; 4]) -> Self {
-        self.icon_color = color;
+        self.renderer.icon_color = color;
         self
     }
 
@@ -439,9 +251,11 @@ impl KeyboardOverlay {
 
     #[cfg(feature = "bench-timing")]
     pub fn cache_stats(&self) -> (u64, u64) {
-        (self.cache_hits, self.cache_misses)
+        (self.renderer.cache_hits, self.renderer.cache_misses)
     }
+}
 
+impl KeycapRenderer {
     fn keycap(&mut self, key: u16, label: &str) -> Result<Arc<Keycap>, String> {
         let icon = KeycapIcon::from_key(key);
         let cache_key = (icon, label.to_owned());
@@ -467,7 +281,7 @@ impl KeyboardOverlay {
                 self.rasterizer
                     .rasterize_mouse(label, self.scale, self.icon_color)?
             }
-            None => self.rasterizer.rasterize(label, self.scale)?,
+            None => self.rasterizer.rasterize(label, self.scale, None)?,
         });
         let bytes = cap.pixels.len();
         if bytes <= MAX_CACHE_BYTES {
@@ -490,6 +304,86 @@ impl KeyboardOverlay {
         Ok(cap)
     }
 
+    fn composed(&mut self, label: &str, count: u32) -> Result<Arc<Keycap>, String> {
+        let suffix = (count > 1).then(|| format!("×{count}"));
+        let run = suffix.as_deref().map(|text| InlineCount {
+            text,
+            max_width: self.max_width,
+        });
+        #[cfg(feature = "bench-timing")]
+        {
+            self.cache_misses += 1;
+        }
+        self.rasterizer
+            .rasterize(label, self.scale, run)
+            .map(Arc::new)
+    }
+
+    fn chord_cap(&mut self, keys: &[(u16, String)], count: u32) -> Result<Arc<Keycap>, String> {
+        let (key, first) = &keys[0];
+        if keys.len() == 1 {
+            return if count == 1 {
+                self.keycap(*key, first)
+            } else {
+                self.composed(first, count)
+            };
+        }
+        let mut label = first.clone();
+        for (_, next) in &keys[1..] {
+            label.push('+');
+            label.push_str(next);
+        }
+        self.composed(&label, count)
+    }
+
+    fn row_caps(&mut self, row: &Row) -> Result<&[Arc<Keycap>], String> {
+        if let Some(i) = self
+            .rendered_rows
+            .iter()
+            .position(|cached| cached.id == row.content_id)
+        {
+            #[cfg(feature = "bench-timing")]
+            {
+                self.cache_hits += self.rendered_rows[i].caps.len() as u64;
+            }
+            return Ok(&self.rendered_rows[i].caps);
+        }
+
+        let caps = match &row.content {
+            RowContent::Text {
+                value,
+                space_label: None,
+            } => vec![self.composed(value, 1)?],
+            RowContent::Text {
+                value,
+                space_label: Some(label),
+            } => {
+                // Preserve whitespace runs even when there is no ink to draw.
+                let count = value.chars().count() as u32;
+                vec![if count == 1 {
+                    self.keycap(0x20, label)?
+                } else {
+                    self.composed(label, count)?
+                }]
+            }
+            RowContent::Chord { keys, count } => {
+                // Join adjacent keyboard labels without folding mouse icons into the text.
+                let keyboard = |key: u16| KeycapIcon::from_key(key).is_none();
+                keys.chunk_by(|a, b| keyboard(a.0) && keyboard(b.0))
+                    .map(|group| self.chord_cap(group, *count))
+                    .collect::<Result<_, _>>()?
+            }
+            RowContent::Scroll { key, label, .. } => vec![self.keycap(*key, label)?],
+        };
+        self.rendered_rows.push(RenderedRow {
+            id: row.content_id,
+            caps,
+        });
+        Ok(&self.rendered_rows.last().unwrap().caps)
+    }
+}
+
+impl KeyboardOverlay {
     pub fn draw(&mut self, rgba: &mut [u8], now: u64) -> Result<(), String> {
         self.draw_to(
             &mut RgbaSurface {
@@ -504,6 +398,7 @@ impl KeyboardOverlay {
         self.model.advance(now);
         let available_height = self.output.1.saturating_sub(self.top_reservation);
         if available_height == 0 {
+            self.renderer.rendered_rows.clear();
             return Ok(());
         }
         if self.top_reservation == 0 {
@@ -525,33 +420,34 @@ impl KeyboardOverlay {
         now: u64,
         available_height: f32,
     ) -> Result<(), String> {
-        let row_pitch = ROW_PITCH * self.scale;
-        let keycap_size = KEYCAP_SIZE as f32 * self.scale;
-        let gap = KEYCAP_GAP * self.scale;
+        let row_pitch = ROW_PITCH * self.renderer.scale;
+        let keycap_size = KEYCAP_SIZE as f32 * self.renderer.scale;
+        let gap = KEYCAP_GAP * self.renderer.scale;
         let margin = KEYCAP_MARGIN;
         let row_limit = ((available_height - 2.0 * margin + row_pitch - keycap_size) / row_pitch)
             .floor()
             .max(1.0) as usize;
-        for index in (0..self.model.rows.len()).rev().take(row_limit) {
-            let row = &self.model.rows[index];
-            if row.born > now {
-                continue;
-            }
+        let visible = || {
+            self.model
+                .visible_rows()
+                .take(row_limit)
+                .filter(|row| row.born <= now)
+        };
+        self.renderer
+            .rendered_rows
+            .retain(|cached| visible().any(|row| row.content_id == cached.id));
+        for row in visible() {
             let row_y = row.y(now);
-            let opacity = row.opacity(now);
-            let labels: Vec<_> = row.keys.clone();
-            let caps: Vec<_> = labels
-                .iter()
-                .map(|(key, label)| self.keycap(*key, label))
-                .collect::<Result<_, _>>()?;
+            let opacity = row.opacity(now) * Row::history_opacity(row_y);
+            let bottom = self.output.1 as f32 - margin - row_y * row_pitch;
+            let right = self.output.0 as f32 - margin;
+
+            let caps = self.renderer.row_caps(row)?;
             let width = caps.iter().map(|cap| cap.width as f32).sum::<f32>()
                 + gap * caps.len().saturating_sub(1) as f32;
-            // Keep the most recent key at the right edge. Narrow outputs clip the chord
-            // through the surface instead of shrinking every key below its fixed size.
-            let mut x = self.output.0 as f32 - margin - width;
-            let bottom = self.output.1 as f32 - margin - row_y * row_pitch;
+            let mut x = right - width;
             for cap in caps {
-                blend_keycap_to(surface, &cap, x, bottom - cap.height as f32, 1.0, opacity);
+                blend_keycap_to(surface, cap, x, bottom - cap.height as f32, 1.0, opacity);
                 x += cap.width as f32 + gap;
             }
         }
@@ -776,11 +672,12 @@ fn blend_faded_pixel<const OPAQUE: bool>(dst: &mut [u8], src: &[u8], opacity: u3
 }
 
 #[cfg(test)]
-mod tests {
+mod test_input {
     use super::*;
 
-    fn scroll(at_ms: u64, direction: ScrollDirection) -> KeyEvent {
+    pub(super) fn scroll(at_ms: u64, direction: ScrollDirection) -> KeyEvent {
         KeyEvent {
+            action: KeyAction::Plain,
             at_ms,
             key: direction.key(),
             down: true,
@@ -788,137 +685,46 @@ mod tests {
             modifiers: vec![],
         }
     }
-    #[test]
-    fn scrolling_visible_indicator_is_reused_across_wheel_gaps() {
-        let mut model = KeyboardModel::default();
-        assert!(model.scroll_event(scroll(0, ScrollDirection::Down)));
-        model.advance(MOVE_MS);
-        for at in [400, 800, 1800, 2800] {
-            assert!(!model.scroll_event(scroll(at, ScrollDirection::Down)));
-            assert_eq!(
-                model.rows.len(),
-                1,
-                "visible scroll indicators must not stack"
-            );
-            assert_eq!((model.rows[0].born, model.rows[0].moved), (0, 0));
-            assert!(!model.needs_frame(at));
-            assert_eq!(model.next_frame_at(at), Some(at + SCROLL_GAP_MS + HOLD_MS));
+    pub(super) fn event(at: u64, key: u16, down: bool, mods: &[u16]) -> KeyEvent {
+        KeyEvent {
+            action: crate::keyboard_filter::key_action(key, mods.iter().copied(), false),
+            at_ms: at,
+            key,
+            down,
+            label: format!("{key}"),
+            modifiers: mods.iter().map(|key| (*key, format!("{key}"))).collect(),
         }
-        assert!(model.scroll_event(scroll(3200, ScrollDirection::Up)));
-        assert_eq!(model.rows.len(), 1);
-        assert_eq!((model.rows[0].born, model.rows[0].moved), (0, 0));
-        assert_eq!(model.rows[0].keys[0].0, ScrollDirection::Up.key());
+    }
+    pub(super) fn tap(model: &mut KeyboardModel, at: u64, key: u16, mods: &[u16]) {
+        model.event(event(at, key, true, mods));
+        model.event(event(at + 1, key, false, mods));
     }
 
-    #[test]
-    fn scrolling_during_fade_restores_one_indicator_and_expired_rows_restart() {
-        let mut model = KeyboardModel::default();
-        model.scroll_event(scroll(0, ScrollDirection::Down));
-        let fading_at = SCROLL_GAP_MS + HOLD_MS + FADE_MS / 2;
-        model.advance(fading_at);
-        assert_eq!(model.rows[0].opacity(fading_at), 0.5);
-        assert!(model.scroll_event(scroll(fading_at, ScrollDirection::Down)));
-        assert_eq!(model.rows.len(), 1);
-        assert_eq!(model.rows[0].opacity(fading_at), 1.0);
-        assert_eq!((model.rows[0].born, model.rows[0].moved), (0, 0));
-        assert!(model.dirty);
-        model.advance(fading_at);
-        assert!(!model.scroll_event(scroll(fading_at + 1, ScrollDirection::Down)));
-        assert!(!model.dirty);
-
-        let expired_at = fading_at + 1 + SCROLL_GAP_MS + HOLD_MS + FADE_MS;
-        // Expiration must work even if no frame has pruned the old row yet.
-        assert!(model.scroll_event(scroll(expired_at, ScrollDirection::Down)));
-        assert_eq!(model.rows.len(), 1);
-        assert_eq!(
-            (model.rows[0].born, model.rows[0].moved),
-            (expired_at, expired_at)
-        );
-        let next_at = expired_at + SCROLL_GAP_MS + HOLD_MS + FADE_MS;
-        model.advance(next_at);
-        assert!(model.rows.is_empty());
-        assert!(model.scroll_event(scroll(next_at, ScrollDirection::Down)));
-        assert_eq!(model.rows.len(), 1);
-        assert_eq!(model.rows[0].born, next_at);
-    }
-
-    #[test]
-    fn scrolling_coalesces_without_restarting_or_dirtying_and_reverses_in_place() {
-        let mut model = KeyboardModel::default();
-        assert!(model.scroll_event(scroll(0, ScrollDirection::Up)));
-        model.advance(180);
-        assert!(!model.needs_frame(180));
-        for at in (200..=2000).step_by(200) {
-            assert!(!model.scroll_event(scroll(at, ScrollDirection::Up)));
-            assert!(!model.needs_frame(at));
-            assert_eq!(model.rows.len(), 1);
-            assert_eq!((model.rows[0].born, model.rows[0].moved), (0, 0));
+    pub(super) fn typed(at: u64, key: u16, ch: char) -> KeyEvent {
+        KeyEvent {
+            action: KeyAction::Text(ch),
+            ..event(at, key, true, &[])
         }
-        assert!(model.scroll_event(scroll(2250, ScrollDirection::Down)));
-        assert_eq!(model.rows.len(), 1);
-        assert_eq!((model.rows[0].born, model.rows[0].moved), (0, 0));
-        assert_eq!(model.rows[0].keys[0].0, ScrollDirection::Down.key());
-        model.advance(2250);
-        assert_eq!(model.rows[0].opacity(3700), 1.0);
-        assert!((model.rows[0].opacity(3900) - 0.5).abs() < 0.001);
-        model.advance(4100);
-        assert!(model.rows.is_empty());
     }
-    #[test]
-    fn scrolling_gap_reset_and_held_keys_are_independent() {
-        let mut model = KeyboardModel::default();
-        model.event(KeyEvent {
-            at_ms: 0,
-            key: 65,
-            down: true,
-            label: "A".into(),
-            modifiers: vec![],
-        });
-        model.scroll_event(scroll(10, ScrollDirection::Up));
-        model.event(KeyEvent {
-            at_ms: 20,
-            key: 65,
-            down: false,
-            label: "A".into(),
-            modifiers: vec![],
-        });
-        assert!(model.held.is_empty());
-        assert_eq!(model.rows[0].released, Some(20));
-        assert!(!model.scroll_event(scroll(260, ScrollDirection::Up)));
-        assert!(!model.scroll_event(scroll(511, ScrollDirection::Up)));
-        assert_eq!(model.rows.len(), 2);
-        model.reset(520);
-        assert!(model.scroll_event(scroll(530, ScrollDirection::Up)));
-        assert_eq!(model.rows.len(), 2);
-        assert_eq!(model.rows.back().unwrap().born, 530);
-    }
-    #[test]
-    fn scrolling_survives_input_history_pressure_without_renewing_old_rows_on_reset() {
-        let mut model = KeyboardModel::default();
-        model.scroll_event(scroll(0, ScrollDirection::Up));
-        for at in (100..1000).step_by(100) {
-            model.event(KeyEvent {
-                at_ms: at,
-                key: 65,
-                down: true,
-                label: "A".into(),
-                modifiers: vec![],
-            });
-            model.event(KeyEvent {
-                at_ms: at + 1,
-                key: 65,
-                down: false,
-                label: "A".into(),
-                modifiers: vec![],
-            });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_input::*;
+    use super::*;
+
+    impl KeyboardOverlay {
+        // Inspect pixels that actually reached the draw path without populating the cache.
+        fn rendered_caps(&self, depth: usize) -> &[Arc<Keycap>] {
+            let row = self.model.visible_rows().nth(depth).unwrap();
+            &self
+                .renderer
+                .rendered_rows
+                .iter()
+                .find(|entry| entry.id == row.content_id)
+                .unwrap()
+                .caps
         }
-        assert!(!model.scroll_event(scroll(1000, ScrollDirection::Up)));
-        assert_eq!(model.rows.iter().find(|r| r.is_scroll).unwrap().born, 0);
-        model.reset(2000);
-        assert_eq!(
-            model.rows.iter().find(|r| r.is_scroll).unwrap().released,
-            Some(1250)
-        );
     }
 
     #[cfg(windows)]
@@ -927,6 +733,7 @@ mod tests {
         let style = KeyboardOverlayConfig {
             font: None,
             keycap_size: 64,
+            merge_consecutive_text: false,
             background_rgba: [0, 0, 0, 204],
             text_rgba: [255; 4],
             border_rgba: [64, 64, 64, 204],
@@ -966,25 +773,32 @@ mod tests {
         }
     }
 
+    // Leave text transparent so only the renderer's mouse and scroll icons produce pixels.
+    struct Blank;
+    impl KeycapRasterizer for Blank {
+        fn rasterize(
+            &mut self,
+            _: &str,
+            scale: f32,
+            _: Option<InlineCount<'_>>,
+        ) -> Result<Keycap, String> {
+            let height = (KEYCAP_SIZE as f32 * scale) as u32;
+            Ok(Keycap {
+                width: height * 4,
+                height,
+                pixels: vec![0; (height * height * 16) as usize],
+            })
+        }
+    }
+
     #[test]
     fn mouse_icons_are_scaled_tinted_and_distinct_from_keyboard_and_scroll() {
-        struct Blank;
-        impl KeycapRasterizer for Blank {
-            fn rasterize(&mut self, _: &str, scale: f32) -> Result<Keycap, String> {
-                let height = (64.0 * scale) as u32;
-                Ok(Keycap {
-                    width: height * 4,
-                    height,
-                    pixels: vec![0; (height * height * 16) as usize],
-                })
-            }
-        }
         for size in [32, 64, 128] {
             let mut overlay = KeyboardOverlay::new((640, 480), Box::new(Blank))
                 .with_keycap_size(size)
                 .with_icon_color([240, 80, 40, 128]);
-            let keyboard = overlay.keycap(0x25, "Left").unwrap();
-            let mouse = overlay.keycap(0x200, "Left").unwrap();
+            let keyboard = overlay.renderer.keycap(0x25, "Left").unwrap();
+            let mouse = overlay.renderer.keycap(0x200, "Left").unwrap();
             assert_eq!(mouse.height, size);
             assert_ne!(mouse.pixels, keyboard.pixels);
             assert!(
@@ -1006,11 +820,14 @@ mod tests {
                     .all(|row| row[(size * 4) as usize..].iter().all(|v| *v == 0))
             );
             for key in 0x200..=0x204 {
-                assert!(Arc::ptr_eq(&mouse, &overlay.keycap(key, "Left").unwrap()));
+                assert!(Arc::ptr_eq(
+                    &mouse,
+                    &overlay.renderer.keycap(key, "Left").unwrap()
+                ));
             }
-            let scroll = overlay.keycap(0x205, "Left").unwrap();
+            let scroll = overlay.renderer.keycap(0x205, "Left").unwrap();
             assert_ne!(mouse.pixels, scroll.pixels);
-            assert_eq!(overlay.cache.len(), 3);
+            assert_eq!(overlay.renderer.cache.len(), 3);
         }
     }
 
@@ -1020,6 +837,7 @@ mod tests {
         let style = KeyboardOverlayConfig {
             font: None,
             keycap_size: 64,
+            merge_consecutive_text: false,
             background_rgba: [0, 0, 0, 204],
             text_rgba: [255; 4],
             border_rgba: [64, 64, 64, 204],
@@ -1036,7 +854,7 @@ mod tests {
             {
                 let scale = size as f32 / 64.0;
                 let plain = rasterizer
-                    .rasterize(&format!("\u{2003}\u{2003}{label}"), scale)
+                    .rasterize(&format!("\u{2003}\u{2003}{label}"), scale, None)
                     .unwrap();
                 let cap = rasterizer
                     .rasterize_mouse(label, scale, style.text_rgba)
@@ -1069,231 +887,59 @@ mod tests {
 
     #[test]
     fn scrolling_icons_are_geometric_and_cached_by_direction() {
-        struct Blank;
-        impl KeycapRasterizer for Blank {
-            fn rasterize(&mut self, _: &str, _: f32) -> Result<Keycap, String> {
-                Ok(Keycap {
-                    width: 300,
-                    height: 64,
-                    pixels: vec![0; 300 * 64 * 4],
-                })
-            }
-        }
         let mut overlay = KeyboardOverlay::new((640, 480), Box::new(Blank));
-        let up = overlay.keycap(0x205, "Same localized label").unwrap();
-        let same = overlay.keycap(0x205, "Same localized label").unwrap();
-        let down = overlay.keycap(0x206, "Same localized label").unwrap();
+        let up = overlay
+            .renderer
+            .keycap(0x205, "Same localized label")
+            .unwrap();
+        let same = overlay
+            .renderer
+            .keycap(0x205, "Same localized label")
+            .unwrap();
+        let down = overlay
+            .renderer
+            .keycap(0x206, "Same localized label")
+            .unwrap();
         assert!(Arc::ptr_eq(&up, &same));
         assert_ne!(up.pixels, down.pixels);
         assert!(up.pixels.iter().any(|v| *v != 0));
         assert!(
             up.pixels
-                .chunks_exact(300 * 4)
-                .all(|row| row[64 * 4..].iter().all(|v| *v == 0))
+                .chunks_exact(up.width as usize * 4)
+                .all(|row| row[up.height as usize * 4..].iter().all(|v| *v == 0))
         );
-        assert_eq!(overlay.cache.len(), 2);
-    }
-    fn event(at: u64, key: u16, down: bool, mods: &[u16]) -> KeyEvent {
-        KeyEvent {
-            at_ms: at,
-            key,
-            down,
-            label: format!("{key}"),
-            modifiers: mods.iter().map(|key| (*key, format!("{key}"))).collect(),
-        }
-    }
-    #[test]
-    fn mouse_and_keyboard_holds_share_a_chord_and_release_independently() {
-        let mut model = KeyboardModel::default();
-        let key = |key, down, at_ms| KeyEvent {
-            at_ms,
-            key,
-            down,
-            label: format!("{key}"),
-            modifiers: vec![],
-        };
-        model.event(key(65, true, 0));
-        model.event(key(0x200, true, 10));
-        assert_eq!(model.rows.len(), 1);
-        assert_eq!(model.rows[0].keys.len(), 2);
-        model.event(key(65, false, 20));
-        assert!(model.rows[0].released.is_none());
-        model.event(key(0x200, false, 30));
-        assert_eq!(model.rows[0].released, Some(30));
+        assert_eq!(overlay.renderer.cache.len(), 2);
     }
 
     #[test]
-    fn physical_modifiers_are_not_deduplicated_by_their_labels() {
-        let mut model = KeyboardModel::default();
-        let mut input = event(0, 65, true, &[0xa2, 0xa3]);
-        for (_, label) in &mut input.modifiers {
-            *label = "Ctrl".into();
-        }
-        model.event(input);
-        assert_eq!(
-            model.rows[0]
-                .keys
-                .iter()
-                .map(|key| key.0)
-                .collect::<Vec<_>>(),
-            [0xa2, 0xa3, 65]
+    fn scrolling_stays_visible_in_a_single_row_across_modifier_release() {
+        let mut overlay = KeyboardOverlay::new((640, 200), Box::new(Blank));
+        let mut pixels = vec![0; 640 * 200 * 4];
+        overlay.model.event(event(0, 0xa2, true, &[0xa2]));
+        overlay.model.event(scroll(10, ScrollDirection::Up));
+        overlay.draw(&mut pixels, 10 + MOVE_MS).unwrap();
+        assert!(
+            pixels.iter().any(|v| *v != 0),
+            "wheel icon while Ctrl is held"
+        );
+
+        pixels.fill(0);
+        overlay.model.event(event(200, 0xa2, false, &[]));
+        overlay.draw(&mut pixels, 200 + MOVE_MS).unwrap();
+        assert!(
+            pixels.iter().any(|v| *v != 0),
+            "wheel icon after Ctrl release"
         );
     }
 
-    #[test]
-    fn mouse_chords_preserve_both_modifier_sides() {
-        use crate::keyboard_hook::MODIFIER_KEYS;
-        use crate::mouse_hook::{MouseClickObservation, ObservedMouseButton};
-        let style = KeyboardOverlayConfig {
-            font: None,
-            keycap_size: 64,
-            background_rgba: [0; 4],
-            text_rgba: [255; 4],
-            border_rgba: [0; 4],
-            labels: Default::default(),
-        };
-        let click = MouseClickObservation {
-            at: std::time::Instant::now(),
-            x: 0,
-            y: 0,
-            button: ObservedMouseButton::Left,
-            down: true,
-            modifiers: [true; 8],
-        };
-        let input = click.event(0, &style, true);
-        assert_eq!(
-            input
-                .modifiers
-                .iter()
-                .map(|(key, _)| *key)
-                .collect::<Vec<_>>(),
-            MODIFIER_KEYS
-        );
-        for pair in input.modifiers.chunks_exact(2) {
-            assert!(pair[0].1.starts_with("Left "));
-            assert!(pair[1].1.starts_with("Right "));
-        }
-        let mut model = KeyboardModel::default();
-        model.event(input);
-        assert_eq!(model.rows[0].keys.len(), 9);
-        assert!(click.event(1, &style, false).modifiers.is_empty());
-    }
-
-    #[test]
-    fn mouse_buttons_share_hold_release_and_fade_without_colliding_with_keys() {
-        use crate::mouse_hook::{MouseClickObservation, ObservedMouseButton};
-        let style = KeyboardOverlayConfig {
-            font: None,
-            keycap_size: 64,
-            background_rgba: [0; 4],
-            text_rgba: [255; 4],
-            border_rgba: [0; 4],
-            labels: [(0xa2, "Left Ctrl".into()), (0x203, "Side four".into())].into(),
-        };
-        for button in [
-            ObservedMouseButton::Left,
-            ObservedMouseButton::Right,
-            ObservedMouseButton::Middle,
-            ObservedMouseButton::Button4,
-            ObservedMouseButton::Button5,
-        ] {
-            let mut model = KeyboardModel::default();
-            let mut observation = MouseClickObservation {
-                at: std::time::Instant::now(),
-                x: 0,
-                y: 0,
-                button,
-                down: true,
-                modifiers: [true, false, false, false, false, false, false, false],
-            };
-            let mut default_style = style.clone();
-            default_style.labels.clear();
-            assert!(
-                observation
-                    .event(0, &default_style, true)
-                    .modifiers
-                    .iter()
-                    .all(|(_, label)| !label.is_empty())
-            );
-            let event = observation.event(10, &style, false);
-            assert!(event.key >= 0x200 && event.modifiers.is_empty());
-            model.event(event.clone());
-            model.event(event);
-            assert_eq!(model.rows.len(), 1);
-            assert_eq!(model.rows[0].keys.len(), 1);
-            assert!(model.rows[0].released.is_none());
-            assert_eq!(
-                observation.event(20, &style, true).modifiers,
-                [(0xa2, "Left Ctrl".into())]
-            );
-            observation.down = false;
-            model.event(observation.event(100, &style, false));
-            assert_eq!(model.rows[0].released, Some(100));
-            assert_eq!(model.rows[0].opacity(100 + HOLD_MS), 1.0);
-            assert_eq!(model.rows[0].opacity(100 + HOLD_MS + FADE_MS), 0.0);
-            observation.down = true;
-            model.event(observation.event(200, &style, false));
-            assert_eq!(model.rows.len(), 2, "double clicks remain distinct");
-            model.reset(300);
-            assert!(model.held.is_empty());
-            assert!(model.rows.iter().all(|row| row.released.is_some()));
-        }
-    }
-
-    #[test]
-    fn shortcuts_are_combined_but_successive_actions_are_separate() {
-        let mut m = KeyboardModel::default();
-        m.event(event(0, 0xa2, true, &[0xa2]));
-        m.event(event(10, 0xa0, true, &[0xa2, 0xa0]));
-        m.event(event(20, 83, true, &[0xa2, 0xa0]));
-        assert_eq!(m.rows.len(), 1);
-        assert_eq!(
-            m.rows[0].keys.iter().map(|k| k.0).collect::<Vec<_>>(),
-            [0xa2, 0xa0, 83]
-        );
-        m.event(event(30, 83, false, &[0xa2, 0xa0]));
-        m.event(event(40, 86, true, &[0xa2, 0xa0]));
-        assert_eq!(m.rows.len(), 2);
-        assert_eq!(m.rows[0].released, Some(30));
-        assert_eq!(m.rows[1].keys.last().unwrap().0, 86);
-    }
-    #[test]
-    fn held_keys_ignore_repeats_and_overlapping_keys_form_a_chord() {
-        let mut m = KeyboardModel::default();
-        m.event(event(0, 65, true, &[]));
-        m.event(event(50, 65, true, &[]));
-        m.event(event(100, 66, true, &[]));
-        m.event(event(150, 65, false, &[]));
-        assert_eq!(m.rows.len(), 1);
-        assert_eq!(m.rows[0].keys.len(), 2);
-        assert_eq!(m.rows[0].opacity(20_000), 1.0);
-        m.event(event(200, 66, false, &[]));
-        assert_eq!(m.rows[0].opacity(1400), 1.0);
-        assert_eq!(m.rows[0].opacity(1600), 0.5);
-        assert!(m.needs_frame(1800));
-        m.advance(1800);
-        assert!(m.rows.is_empty());
-        assert!(!m.needs_frame(1800));
-    }
-    #[test]
-    fn movement_retargets_continuously_and_history_is_bounded() {
-        let mut m = KeyboardModel::default();
-        for index in 0..20 {
-            m.event(event(index * 30, 65, true, &[]));
-            m.event(event(index * 30 + 1, 65, false, &[]));
-        }
-        assert_eq!(m.rows.len(), MAX_ROWS);
-        let at = 580;
-        let position = m.rows.back().unwrap().y(at);
-        m.event(event(at, 66, true, &[]));
-        assert!((m.rows[m.rows.len() - 2].y(at) - position).abs() < 0.001);
-        m.reset(590);
-        assert!(m.held.is_empty());
-        assert!(m.rows.iter().all(|row| row.released.is_some()));
-    }
     struct Solid;
     impl KeycapRasterizer for Solid {
-        fn rasterize(&mut self, _: &str, _: f32) -> Result<Keycap, String> {
+        fn rasterize(
+            &mut self,
+            _: &str,
+            _: f32,
+            _: Option<InlineCount<'_>>,
+        ) -> Result<Keycap, String> {
             Ok(Keycap {
                 width: 40,
                 height: 20,
@@ -1304,13 +950,209 @@ mod tests {
 
     struct FixedSquare;
     impl KeycapRasterizer for FixedSquare {
-        fn rasterize(&mut self, label: &str, scale: f32) -> Result<Keycap, String> {
+        fn rasterize(
+            &mut self,
+            label: &str,
+            scale: f32,
+            count: Option<InlineCount<'_>>,
+        ) -> Result<Keycap, String> {
             assert_eq!(scale, 1.0, "output resolution must not scale keycaps");
+            assert_eq!(count, None);
+            let red = match label {
+                "65+66" => 66,
+                "Left Ctrl+Left Shift+S" => 83,
+                _ => label.parse().unwrap(),
+            };
             Ok(Keycap {
                 width: 64,
                 height: 64,
-                pixels: [label.parse().unwrap(), 0, 0, 255].repeat(64 * 64),
+                pixels: [red, 0, 0, 255].repeat(64 * 64),
             })
+        }
+    }
+
+    struct HistoryCaps;
+    impl KeycapRasterizer for HistoryCaps {
+        fn rasterize(
+            &mut self,
+            label: &str,
+            scale: f32,
+            count: Option<InlineCount<'_>>,
+        ) -> Result<Keycap, String> {
+            assert_eq!(scale, 1.0);
+            let (width, color) = match label {
+                "8" => (64, [255, 0, 0, 255]),
+                "162+8" | "162+90" => (128, [255, 0, 0, 255]),
+                "162+89" => (128, [255, 255, 0, 255]),
+                "aa" => (64, [0, 0, 255, 255]),
+                _ => panic!("unexpected legend {label}"),
+            };
+            let mut row = color.repeat(width);
+            if let Some(count) = count.filter(|run| width as u32 + 32 <= run.max_width) {
+                assert_eq!(count.text, "×2");
+                row.extend([0, 255, 0, 255].repeat(32));
+            }
+            Ok(Keycap {
+                width: (row.len() / 4) as u32,
+                height: 64,
+                pixels: row.repeat(64),
+            })
+        }
+    }
+
+    #[test]
+    fn repeated_key_and_text_are_cached_and_fade_as_complete_caps() {
+        let mut overlay = KeyboardOverlay::new((320, 260), Box::new(HistoryCaps));
+        tap(&mut overlay.model, 0, 8, &[]);
+        let mut pixels = [0, 0, 0, 255].repeat(320 * 260);
+        let pixel = |image: &[u8], x: usize, y: usize| {
+            let start = (320 * y + x) * 4;
+            <[u8; 3]>::try_from(&image[start..start + 3]).unwrap()
+        };
+        overlay.draw(&mut pixels, 20).unwrap();
+        assert_eq!(overlay.rendered_caps(0)[0].width, 64);
+        tap(&mut overlay.model, 40, 8, &[]);
+        pixels.fill(0);
+        overlay.draw(&mut pixels, 250).unwrap();
+        let [cap] = overlay.rendered_caps(0) else {
+            panic!("expected one keycap")
+        };
+        let cap = Arc::clone(cap);
+        assert_eq!((cap.width, cap.height), (96, 64));
+        assert_eq!(pixel(&pixels, 239, 180), [255, 0, 0]);
+        assert_eq!(pixel(&pixels, 240, 180), [0, 255, 0]);
+        assert_eq!(pixel(&pixels, 272, 180), [0; 3]);
+
+        for at in [300, 350] {
+            overlay.model.event(typed(at, 65, 'a'));
+            overlay.model.event(event(at + 1, 65, false, &[]));
+        }
+        for (at, intensity) in [(600, 204), (41 + HOLD_MS + FADE_MS / 2, 102)] {
+            pixels.fill(0);
+            overlay.draw(&mut pixels, at).unwrap();
+            assert_eq!(pixel(&pixels, 215, 104), [intensity, 0, 0]);
+            assert_eq!(pixel(&pixels, 271, 104), [0, intensity, 0]);
+            assert_eq!(pixel(&pixels, 271, 180), [0, 0, 255]);
+            assert!(Arc::ptr_eq(&cap, &overlay.rendered_caps(1)[0]));
+        }
+        assert_eq!(overlay.renderer.rendered_rows.len(), 2);
+        overlay.draw(&mut pixels, 2_000).unwrap();
+        assert!(overlay.renderer.rendered_rows.is_empty());
+        assert_eq!(
+            overlay.renderer.cache.len(),
+            1,
+            "only the physical key legend persists"
+        );
+        assert!(overlay.renderer.cache.contains_key(&(None, "8".into())));
+    }
+
+    #[test]
+    fn repeated_shortcuts_with_equal_counts_keep_their_own_labels() {
+        let mut overlay = KeyboardOverlay::new((320, 260), Box::new(HistoryCaps));
+        for (at, key) in [(0, 90), (40, 90), (80, 89), (120, 89)] {
+            tap(&mut overlay.model, at, key, &[0xa2]);
+        }
+        let mut pixels = [0, 0, 0, 255].repeat(320 * 260);
+        overlay.draw(&mut pixels, 400).unwrap();
+        for (i, color) in [[255, 0, 0, 255], [255, 255, 0, 255]]
+            .into_iter()
+            .enumerate()
+        {
+            let [cap] = overlay.rendered_caps(1 - i) else {
+                panic!("expected one shortcut")
+            };
+            assert_eq!(cap.width, 160);
+            assert_eq!(&cap.pixels[..4], &color);
+        }
+        assert!(overlay.renderer.cache.is_empty());
+    }
+
+    #[test]
+    fn whitespace_keeps_its_count_until_the_run_contains_visible_text() {
+        struct Spaces;
+        impl KeycapRasterizer for Spaces {
+            fn rasterize(
+                &mut self,
+                label: &str,
+                _: f32,
+                count: Option<InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
+                let width = match (label, count.map(|run| run.text)) {
+                    ("Space", None) => 1,
+                    ("Space", Some("×2")) => 2,
+                    ("  a", None) => 3,
+                    _ => panic!("unexpected run {label:?} {count:?}"),
+                };
+                Ok(Keycap {
+                    width,
+                    height: 1,
+                    pixels: vec![255; 4 * width as usize],
+                })
+            }
+        }
+        let mut overlay = KeyboardOverlay::new((320, 160), Box::new(Spaces));
+        let mut pixels = vec![0; 320 * 160 * 4];
+        for (i, ch) in [' ', ' ', 'a'].into_iter().enumerate() {
+            let at = i as u64 * 100;
+            let mut input = typed(at, ch as u16, ch);
+            if ch == ' ' {
+                input.label = "Space".into();
+            }
+            overlay.model.event(input);
+            overlay.model.event(event(at + 1, ch as u16, false, &[]));
+            overlay.draw(&mut pixels, at + 20).unwrap();
+            assert_eq!(overlay.renderer.rendered_rows.len(), 1);
+            assert_eq!(
+                overlay.renderer.rendered_rows[0].caps[0].width,
+                i as u32 + 1
+            );
+        }
+    }
+
+    #[cfg(feature = "bench-timing")]
+    #[test]
+    fn cache_counters_track_visible_caps_and_ignore_scroll_deadline_changes() {
+        let mut overlay = KeyboardOverlay::new((320, 480), Box::new(Solid));
+        let mut pixels = vec![0; 320 * 480 * 4];
+        tap(&mut overlay.model, 0, 90, &[0xa2]);
+        overlay.draw(&mut pixels, 10).unwrap();
+        assert_eq!(overlay.cache_stats(), (0, 1));
+        tap(&mut overlay.model, 20, 90, &[0xa2]);
+        overlay.model.event(typed(30, 65, 'a'));
+        overlay.model.scroll_event(scroll(40, ScrollDirection::Up));
+        overlay.draw(&mut pixels, 50).unwrap();
+        assert_eq!(overlay.cache_stats(), (0, 4));
+        assert!(!overlay.model.scroll_event(scroll(60, ScrollDirection::Up)));
+        overlay.draw(&mut pixels, 70).unwrap();
+        assert_eq!(overlay.cache_stats(), (3, 4));
+        overlay
+            .model
+            .scroll_event(scroll(80, ScrollDirection::Down));
+        overlay.draw(&mut pixels, 90).unwrap();
+        assert_eq!(overlay.cache_stats(), (5, 5));
+        overlay.set_top_reservation(480);
+        overlay.draw(&mut pixels, 100).unwrap();
+        assert!(overlay.renderer.rendered_rows.is_empty());
+    }
+
+    #[test]
+    fn narrow_outputs_prioritize_the_action_over_its_counter() {
+        for (label_width, mods) in [(64, &[][..]), (128, &[0xa2][..])] {
+            for (extra, show_count) in [(0, false), (31, false), (32, true)] {
+                let width = label_width + extra + 48;
+                let mut overlay = KeyboardOverlay::new((width, 160), Box::new(HistoryCaps));
+                tap(&mut overlay.model, 0, 8, mods);
+                tap(&mut overlay.model, 40, 8, mods);
+                let mut pixels = [0, 0, 0, 255].repeat(width as usize * 160);
+                overlay.draw(&mut pixels, 250).unwrap();
+                #[cfg(feature = "bench-timing")]
+                assert_eq!(overlay.cache_stats(), (0, 1));
+                assert_eq!(
+                    pixels.chunks_exact(4).filter(|px| px[0] == 255).count(),
+                    label_width as usize * 64
+                );
+                assert_eq!(pixels.chunks_exact(4).any(|px| px[1] == 255), show_count);
+            }
         }
     }
 
@@ -1318,7 +1160,12 @@ mod tests {
     fn animated_keycaps_and_history_clip_below_the_top_badge() {
         struct ScaledSquare;
         impl KeycapRasterizer for ScaledSquare {
-            fn rasterize(&mut self, _: &str, scale: f32) -> Result<Keycap, String> {
+            fn rasterize(
+                &mut self,
+                _: &str,
+                scale: f32,
+                _: Option<InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
                 let side = (KEYCAP_SIZE as f32 * scale).round() as u32;
                 Ok(Keycap {
                     width: side,
@@ -1329,7 +1176,12 @@ mod tests {
         }
         struct BadgeGlyph;
         impl KeycapRasterizer for BadgeGlyph {
-            fn rasterize(&mut self, _: &str, _: f32) -> Result<Keycap, String> {
+            fn rasterize(
+                &mut self,
+                _: &str,
+                _: f32,
+                _: Option<InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
                 Ok(Keycap {
                     width: 4,
                     height: 12,
@@ -1395,7 +1247,7 @@ mod tests {
     }
 
     #[test]
-    fn keycaps_remain_64_square_with_fixed_chord_spacing_at_every_resolution() {
+    fn shortcut_uses_one_cap_with_joined_labels_in_modifier_order_at_every_resolution() {
         for size in [
             (320, 240),
             (1280, 720),
@@ -1404,32 +1256,19 @@ mod tests {
             (1080, 1920),
         ] {
             let mut overlay = KeyboardOverlay::new(size, Box::new(FixedSquare));
-            for key in 65..=67 {
-                overlay.model.event(event(0, key, true, &[]));
-            }
+            overlay.model.event(KeyEvent {
+                label: "S".into(),
+                action: KeyAction::Shortcut,
+                modifiers: vec![(0xa0, "Left Shift".into()), (0xa2, "Left Ctrl".into())],
+                ..event(0, 83, true, &[])
+            });
             let mut pixels = [0, 0, 0, 255].repeat(size.0 as usize * size.1 as usize);
             overlay.draw(&mut pixels, MOVE_MS).unwrap();
-            let rows: Vec<_> = pixels
-                .chunks_exact(size.0 as usize * 4)
-                .filter(|row| row.chunks_exact(4).any(|p| p[0] != 0))
-                .collect();
-            assert_eq!(rows.len(), 64, "key height at {size:?}");
-            for row in rows {
-                let mut previous_end = None;
-                for key in 65..=67 {
-                    let columns: Vec<_> = row
-                        .chunks_exact(4)
-                        .enumerate()
-                        .filter_map(|(x, p)| (p[0] == key).then_some(x))
-                        .collect();
-                    assert_eq!(columns.len(), 64, "key width at {size:?}");
-                    assert_eq!(columns[63] - columns[0], 63);
-                    if let Some(end) = previous_end {
-                        assert_eq!(columns[0] - end - 1, 10, "fixed gap at {size:?}");
-                    }
-                    previous_end = Some(columns[63]);
-                }
-            }
+            assert_eq!(overlay.rendered_caps(0).len(), 1);
+            assert_eq!(
+                pixels.chunks_exact(4).filter(|p| p[0] == 83).count(),
+                64 * 64
+            );
         }
     }
 
@@ -1461,46 +1300,51 @@ mod tests {
     }
 
     #[test]
-    fn mixed_width_keycaps_keep_native_width_spacing_and_right_alignment() {
+    fn mouse_icons_keep_their_own_cap_next_to_a_shortcut() {
         struct VariableWidth;
         impl KeycapRasterizer for VariableWidth {
-            fn rasterize(&mut self, label: &str, scale: f32) -> Result<Keycap, String> {
+            fn rasterize(
+                &mut self,
+                label: &str,
+                scale: f32,
+                count: Option<InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
                 assert_eq!(scale, 1.0);
-                let key: u8 = label.parse().unwrap();
-                let width = match key {
-                    65 => 64,
-                    66 => 113,
-                    _ => 187,
+                assert_eq!(count, None);
+                let (width, red) = match label {
+                    "162+65" => (113, 65),
+                    "\u{2003}\u{2003}512" => (187, 66),
+                    _ => panic!("unexpected legend {label}"),
                 };
                 Ok(Keycap {
                     width,
                     height: 64,
-                    pixels: [key, 0, 0, 255].repeat(width as usize * 64),
+                    pixels: [red, 0, 0, 255].repeat(width as usize * 64),
                 })
             }
         }
         for size in [(100, 180), (640, 480), (1920, 1080), (3840, 2160)] {
             let mut overlay = KeyboardOverlay::new(size, Box::new(VariableWidth));
-            for key in 65..=67 {
-                overlay.model.event(event(0, key, true, &[]));
-            }
+            overlay.model.event(event(0, 65, true, &[0xa2]));
+            overlay.model.event(event(0, 0x200, true, &[0xa2]));
             let mut pixels = [0, 0, 0, 255].repeat(size.0 as usize * size.1 as usize);
             overlay.draw(&mut pixels, MOVE_MS).unwrap();
+            let caps = overlay.rendered_caps(0);
+            assert_eq!(caps.len(), 2);
+            assert!(
+                caps[1].pixels.chunks_exact(4).any(|p| p[1] > 0),
+                "missing icon"
+            );
             let right = size.0 as usize - 48;
-            let rows: Vec<_> = pixels
-                .chunks_exact(size.0 as usize * 4)
-                .filter(|row| row.chunks_exact(4).any(|p| p[0] != 0))
-                .collect();
-            assert_eq!(rows.len(), 64);
-            for row in rows {
-                let mut end = right;
-                for (key, width) in [(67, 187), (66, 113), (65, 64)] {
-                    let start = end.saturating_sub(width);
-                    for (x, pixel) in row.chunks_exact(4).enumerate() {
-                        assert_eq!(pixel[0] == key, (start..end).contains(&x));
-                    }
-                    end = start.saturating_sub(10);
+            let top = size.1 as usize - 48 - 64;
+            let row = &pixels[top * size.0 as usize * 4..][..size.0 as usize * 4];
+            let mut end = right;
+            for (key, width) in [(66, 187), (65, 113)] {
+                let start = end.saturating_sub(width);
+                for (x, pixel) in row.chunks_exact(4).enumerate() {
+                    assert_eq!(pixel[0] == key, (start..end).contains(&x));
                 }
+                end = start.saturating_sub(10);
             }
         }
     }
@@ -1546,11 +1390,14 @@ mod tests {
         let mut pixels = [0, 0, 0, 255].repeat(size.0 as usize * size.1 as usize);
         overlay.draw(&mut pixels, 300).unwrap();
         let mut previous_bottom = None;
-        for key in 65..=68 {
+        // Oldest to newest, the four rows retain their heights and gaps at
+        // 50%, 65%, 80% and 100% opacity over black.
+        for (key, alpha) in [(65u32, 128u32), (66, 166), (67, 204), (68, 255)] {
+            let red = ((key * alpha + 127) / 255) as u8;
             let rows: Vec<_> = pixels
                 .chunks_exact(size.0 as usize * 4)
                 .enumerate()
-                .filter_map(|(y, row)| row.chunks_exact(4).any(|p| p[0] == key).then_some(y))
+                .filter_map(|(y, row)| row.chunks_exact(4).any(|p| p[0] == red).then_some(y))
                 .collect();
             assert_eq!(rows.len(), 64);
             if let Some(bottom) = previous_bottom {
@@ -1564,19 +1411,37 @@ mod tests {
     fn keycap_cache_is_bounded_and_keeps_recent_labels() {
         let mut overlay = KeyboardOverlay::new((3840, 2160), Box::new(Solid));
         for index in 0..1000 {
-            overlay.keycap(0, &format!("Label {index}")).unwrap();
+            overlay
+                .renderer
+                .keycap(0, &format!("Label {index}"))
+                .unwrap();
         }
-        assert_eq!(overlay.cache.len(), MAX_CACHE);
-        assert!(overlay.cache_bytes <= MAX_CACHE_BYTES);
-        assert!(overlay.cache.contains_key(&(None, "Label 999".into())));
-        assert!(!overlay.cache.contains_key(&(None, "Label 0".into())));
+        assert_eq!(overlay.renderer.cache.len(), MAX_CACHE);
+        assert!(overlay.renderer.cache_bytes <= MAX_CACHE_BYTES);
+        assert!(
+            overlay
+                .renderer
+                .cache
+                .contains_key(&(None, "Label 999".into()))
+        );
+        assert!(
+            !overlay
+                .renderer
+                .cache
+                .contains_key(&(None, "Label 0".into()))
+        );
     }
 
     #[test]
     fn cache_evicts_by_bytes_and_does_not_retain_oversized_keycaps() {
         struct Large;
         impl KeycapRasterizer for Large {
-            fn rasterize(&mut self, label: &str, _: f32) -> Result<Keycap, String> {
+            fn rasterize(
+                &mut self,
+                label: &str,
+                _: f32,
+                _: Option<InlineCount<'_>>,
+            ) -> Result<Keycap, String> {
                 let height = if label == "oversized" { 8193 } else { 4096 };
                 Ok(Keycap {
                     width: 1024,
@@ -1586,18 +1451,23 @@ mod tests {
             }
         }
         let mut overlay = KeyboardOverlay::new((3840, 2160), Box::new(Large));
-        overlay.keycap(0, "a").unwrap();
-        overlay.keycap(0, "b").unwrap();
-        overlay.keycap(0, "a").unwrap();
-        overlay.keycap(0, "c").unwrap();
-        assert_eq!(overlay.cache_bytes, MAX_CACHE_BYTES);
-        assert_eq!(overlay.cache.len(), 2);
-        assert!(overlay.cache.contains_key(&(None, "a".into())));
-        assert!(!overlay.cache.contains_key(&(None, "b".into())));
-        let cap = overlay.keycap(0, "oversized").unwrap();
+        overlay.renderer.keycap(0, "a").unwrap();
+        overlay.renderer.keycap(0, "b").unwrap();
+        overlay.renderer.keycap(0, "a").unwrap();
+        overlay.renderer.keycap(0, "c").unwrap();
+        assert_eq!(overlay.renderer.cache_bytes, MAX_CACHE_BYTES);
+        assert_eq!(overlay.renderer.cache.len(), 2);
+        assert!(overlay.renderer.cache.contains_key(&(None, "a".into())));
+        assert!(!overlay.renderer.cache.contains_key(&(None, "b".into())));
+        let cap = overlay.renderer.keycap(0, "oversized").unwrap();
         assert!(cap.pixels.len() > MAX_CACHE_BYTES);
-        assert!(!overlay.cache.contains_key(&(None, "oversized".into())));
-        assert_eq!(overlay.cache_bytes, MAX_CACHE_BYTES);
+        assert!(
+            !overlay
+                .renderer
+                .cache
+                .contains_key(&(None, "oversized".into()))
+        );
+        assert_eq!(overlay.renderer.cache_bytes, MAX_CACHE_BYTES);
     }
 
     #[test]
@@ -1736,27 +1606,8 @@ mod tests {
     }
 
     #[test]
-    fn modifier_release_does_not_dismantle_chord_and_sides_release_independently() {
-        let mut m = KeyboardModel::default();
-        m.event(event(0, 0xa2, true, &[0xa2]));
-        m.event(event(10, 0xa3, true, &[0xa2, 0xa3]));
-        assert_eq!(
-            m.rows[0].keys.iter().map(|key| key.0).collect::<Vec<_>>(),
-            [0xa2, 0xa3]
-        );
-        m.event(event(20, 0xa2, false, &[0xa3]));
-        assert!(m.rows[0].released.is_none());
-        m.event(event(30, 83, true, &[0xa3]));
-        m.event(event(40, 0xa3, false, &[]));
-        assert_eq!(m.rows[0].keys.len(), 2);
-        assert!(m.rows[0].released.is_none());
-        m.event(event(50, 83, false, &[]));
-        assert_eq!(m.rows[0].released, Some(50));
-    }
-
-    #[test]
     fn premultiplied_blend_handles_clipping_and_fades_without_dark_fringe() {
-        let cap = Solid.rasterize("A", 1.0).unwrap();
+        let cap = Solid.rasterize("A", 1.0, None).unwrap();
         let mut pixels = [20, 40, 60, 255].repeat(100);
         let original = pixels.clone();
         blend_keycap(&mut pixels, (10, 10), &cap, -100.0, 0.0, 1.0, 1.0);

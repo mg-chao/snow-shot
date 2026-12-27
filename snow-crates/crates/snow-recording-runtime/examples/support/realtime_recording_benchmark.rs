@@ -1117,6 +1117,7 @@ fn run_sample(
     let keyboard = scenario.keyboard_overlay.then(|| KeyboardOverlayConfig {
         font: None,
         keycap_size: 64,
+        merge_consecutive_text: false,
         background_rgba: KEYBOARD_BACKGROUND_RGBA,
         text_rgba: KEYBOARD_TEXT_RGBA,
         border_rgba: KEYBOARD_BORDER_RGBA,

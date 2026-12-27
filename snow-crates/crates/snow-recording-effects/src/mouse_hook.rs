@@ -69,6 +69,7 @@ impl MouseClickObservation {
             .map(|(key, _)| (key, modifier_label(key, style).expect("physical modifier")))
             .collect();
         crate::keyboard_overlay::KeyEvent {
+            action: snow_recording_model::input::KeyAction::Plain,
             at_ms,
             key,
             down: self.down,

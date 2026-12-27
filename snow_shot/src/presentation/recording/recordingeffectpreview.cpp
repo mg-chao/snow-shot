@@ -1,7 +1,7 @@
 #include "recordingeffectpreview.h"
+#include "recordingeffectstyle.h"
 #include "snow_shot/presentation/recordinginputs.h"
 #include "widgets/detail/window_modality.h"
-#include "recordingeffectstyle.h"
 #include "recordingeffectgeometry.h"
 #include "screenrecordingperfinstrumentation.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
@@ -122,15 +122,6 @@ class RecordingStatusPrompt final : public QWidget {
     QRectF m_bounds;
 };
 
-namespace {
-uint32_t rgba(const QColor& color) {
-    return (static_cast<uint32_t>(color.red()) << 24) |
-           (static_cast<uint32_t>(color.green()) << 16) |
-           (static_cast<uint32_t>(color.blue()) << 8) | static_cast<uint32_t>(color.alpha());
-}
-
-} // namespace
-
 RecordingEffectPreview::RecordingEffectPreview(ScreenRecordingAreaWindow& area,
                                                std::unique_ptr<RecordingEffectsSource> source)
     : QObject(&area), m_area(area),
@@ -161,35 +152,14 @@ RecordingEffectPreview::~RecordingEffectPreview() {
     delete m_statusPrompt;
 }
 
-void RecordingEffectPreview::configure(
-    const QRect& capture, const QSize& output, const QColor& trail, const QColor& click,
-    bool keyboard, int trailDurationMs, const QColor& keyboardBackground,
-    const QColor& keyboardForeground, int keyboardSize, const QColor& highlight,
-    bool recordMouseClicks, int highlightRadius, uint32_t playbackOverlay,
-    const QColor& progressBarColor, int progressBarSize, SnowWebcam* webcam, int webcamSize,
-    uint32_t webcamShape, const QPoint& webcamOffset, bool recordMouseScrolling,
-    uint32_t webcamOrientation, bool recordNumberKeys, bool recordLettersAndSymbols,
-    bool recordControlKeys, bool preserveKeyboardShortcuts) {
+void RecordingEffectPreview::configure(const RecordingPreviewScene& scene,
+                                       const RecordingPreviewWebcamLayout& layout) {
     if (m_sessionEnding)
         return;
-    const bool sameScene =
-        m_capture == capture && m_output == output && m_trail == trail && m_click == click &&
-        m_keyboard == keyboard && m_trailDurationMs == trailDurationMs &&
-        m_keyboardBackground == keyboardBackground && m_keyboardForeground == keyboardForeground &&
-        m_keyboardSize == keyboardSize && m_highlight == highlight &&
-        m_recordMouseClicks == recordMouseClicks &&
-        m_recordMouseScrolling == recordMouseScrolling && m_highlightRadius == highlightRadius &&
-        m_playbackOverlay == playbackOverlay && m_progressBarColor == progressBarColor &&
-        m_progressBarSize == progressBarSize && m_webcam == webcam &&
-        m_recordNumberKeys == recordNumberKeys &&
-        m_recordLettersAndSymbols == recordLettersAndSymbols &&
-        m_recordControlKeys == recordControlKeys &&
-        m_preserveKeyboardShortcuts == preserveKeyboardShortcuts;
-    if (sameScene && m_webcamSize == webcamSize && m_webcamShape == webcamShape &&
-        m_webcamOffset == webcamOffset && m_webcamOrientation == webcamOrientation) {
+    const bool sameScene = m_scene == scene;
+    if (sameScene && m_webcamLayout == layout)
         return;
-    }
-    if (sameScene && webcam) {
+    if (sameScene && scene.webcam) {
         // Layout edits share the active stream's generation. Keep its displayed frame
         // until the worker replaces it; rapid gestures must not starve presentation.
         m_webcamLayoutDirty = true;
@@ -200,37 +170,12 @@ void RecordingEffectPreview::configure(
         ++m_generation;
         m_configurationDirty = true;
     }
-    m_playbackOverlay = playbackOverlay;
-    m_progressBarSize = progressBarSize;
-    m_progressBarColor = progressBarColor;
-    m_capture = capture;
-    m_output = output;
-    m_trail = trail;
-    m_click = click;
-    m_highlight = highlight;
-    m_highlightRadius = highlightRadius;
-    m_recordMouseClicks = recordMouseClicks;
-    m_recordMouseScrolling = recordMouseScrolling;
-    m_keyboard = keyboard;
-    m_recordNumberKeys = recordNumberKeys;
-    m_recordLettersAndSymbols = recordLettersAndSymbols;
-    m_recordControlKeys = recordControlKeys;
-    m_preserveKeyboardShortcuts = preserveKeyboardShortcuts;
-    m_webcam = webcam;
-    m_webcamSize = webcamSize;
-    m_webcamOffset = webcamOffset;
-    m_webcamShape = webcamShape;
-    m_webcamOrientation = webcamOrientation;
+    m_scene = scene;
+    m_webcamLayout = layout;
     updateWebcamControl();
-    m_keyboardSize = keyboardSize;
-    m_trailDurationMs = trailDurationMs;
-    m_keyboardBackground = keyboardBackground;
-    m_keyboardForeground = keyboardForeground;
     m_failed = false;
-    if (trail.alpha() == 0 && click.alpha() == 0 && !keyboard && highlight.alpha() == 0 &&
-        !recordMouseClicks && !recordMouseScrolling && playbackOverlay == 0 && !webcam) {
+    if (!scene.motionEnabled() && scene.playbackOverlay == 0)
         stopAndClear();
-    }
     // Status prompts remain available even when no native effect observer is needed.
     m_configurationTimer.start();
 }
@@ -264,7 +209,7 @@ void RecordingEffectPreview::synchronize() {
     SNOW_SHOT_RECORDING_PERF_SCOPE("preview.synchronize");
     const bool enabled = m_eligible && m_area.isVisible() && !m_windowBlocked &&
                          !adqt::widgets::detail::blockingModalWindow(m_area.windowHandle()) &&
-                         m_capture.isValid() && m_output.isValid();
+                         m_scene.capture.isValid() && m_scene.output.isValid();
     if (!enabled) {
         stopAndClear();
         return;
@@ -281,14 +226,15 @@ void RecordingEffectPreview::synchronize() {
     if (m_configurationDirty || m_playbackDirty) {
         clearPlaybackFrame();
         m_playbackDirty = false;
-        if (m_playbackOverlay != 0) {
+        if (m_scene.playbackOverlay != 0) {
             const RecordingKeyboardFont font;
             m_playbackFrame =
                 takeRecordingEffectsFrame(snow_recording_effects_playback_preview_with_size(
-                    static_cast<uint32_t>(m_capture.width()),
-                    static_cast<uint32_t>(m_capture.height()), canvasScale, m_playbackOverlay,
-                    rgba(m_progressBarColor), static_cast<uint32_t>(m_progressBarSize),
-                    font.family.constData(), font.cjkFamily.constData(), font.weight));
+                    static_cast<uint32_t>(m_scene.capture.width()),
+                    static_cast<uint32_t>(m_scene.capture.height()), canvasScale,
+                    m_scene.playbackOverlay, recordingRgba(m_scene.progressBarColor),
+                    static_cast<uint32_t>(m_scene.progressBarSize), font.family.constData(),
+                    font.cjkFamily.constData(), font.weight));
             if (m_playbackFrame) {
                 m_area.canvas()->update(frameRegion(*m_playbackFrame));
             } else {
@@ -298,10 +244,7 @@ void RecordingEffectPreview::synchronize() {
             }
         }
     }
-    const bool motionEnabled = m_trail.alpha() != 0 || m_click.alpha() != 0 || m_keyboard ||
-                               m_highlight.alpha() != 0 || m_recordMouseClicks ||
-                               m_recordMouseScrolling || m_webcam != nullptr;
-    if (!motionEnabled) {
+    if (!m_scene.motionEnabled()) {
         m_running = false;
         m_source->stop();
         clearFrame();
@@ -317,48 +260,36 @@ void RecordingEffectPreview::synchronize() {
         ++m_generation;
         clearFrame();
     }
-    const RecordingKeyboardLabels labels(m_keyboard || m_recordMouseClicks ||
-                                         m_recordMouseScrolling);
-    const RecordingKeyboardTheme theme(m_keyboardBackground, m_keyboardForeground);
+    const RecordingKeyboardLabels labels(m_scene.keyboard.visible || m_scene.recordMouseClicks ||
+                                         m_scene.recordMouseScrolling);
     const RecordingKeyboardFont font;
-    SnowRecordingEffectsConfig config{SNOW_RECORDING_EFFECTS_CONFIG_VERSION,
-                                      sizeof(SnowRecordingEffectsConfig),
-                                      m_capture.x(),
-                                      m_capture.y(),
-                                      static_cast<uint32_t>(m_capture.width()),
-                                      static_cast<uint32_t>(m_capture.height()),
-                                      static_cast<uint32_t>(m_output.width()),
-                                      static_cast<uint32_t>(m_output.height()),
-                                      rgba(m_trail),
-                                      rgba(m_click),
-                                      static_cast<uint32_t>(m_keyboard),
-                                      rgba(theme.background),
-                                      rgba(theme.text),
-                                      rgba(theme.border),
-                                      labels.previewEntries.constData(),
-                                      static_cast<uint32_t>(labels.previewEntries.size()),
-                                      static_cast<uint32_t>(m_trailDurationMs),
-                                      m_generation,
-                                      static_cast<uint32_t>(m_keyboardSize),
-                                      0u,
-                                      rgba(m_highlight),
-                                      static_cast<uint32_t>(m_recordMouseClicks),
-                                      nullptr,
-                                      nullptr,
-                                      0u,
-                                      canvasScale,
-                                      static_cast<uint32_t>(m_highlightRadius),
-                                      m_webcam,
-                                      static_cast<uint32_t>(m_webcamSize),
-                                      m_webcamShape,
-                                      static_cast<uint32_t>(m_webcamOffset.x()),
-                                      static_cast<uint32_t>(m_webcamOffset.y()),
-                                      static_cast<uint32_t>(m_recordMouseScrolling),
-                                      m_webcamOrientation,
-                                      static_cast<uint32_t>(m_recordNumberKeys),
-                                      static_cast<uint32_t>(m_recordLettersAndSymbols),
-                                      static_cast<uint32_t>(m_recordControlKeys),
-                                      static_cast<uint32_t>(m_preserveKeyboardShortcuts)};
+    SnowRecordingEffectsConfig config{};
+    config.version = SNOW_RECORDING_EFFECTS_CONFIG_VERSION;
+    config.struct_size = sizeof(config);
+    config.x = m_scene.capture.x();
+    config.y = m_scene.capture.y();
+    config.width = static_cast<uint32_t>(m_scene.capture.width());
+    config.height = static_cast<uint32_t>(m_scene.capture.height());
+    config.output_width = static_cast<uint32_t>(m_scene.output.width());
+    config.output_height = static_cast<uint32_t>(m_scene.output.height());
+    config.trail_rgba = recordingRgba(m_scene.trail);
+    config.click_rgba = recordingRgba(m_scene.click);
+    config.labels = labels.previewEntries.constData();
+    config.label_count = static_cast<uint32_t>(labels.previewEntries.size());
+    config.trail_duration_ms = static_cast<uint32_t>(m_scene.trailDurationMs);
+    config.generation = m_generation;
+    config.highlight_rgba = recordingRgba(m_scene.highlight);
+    config.record_mouse_clicks = m_scene.recordMouseClicks;
+    config.canvas_scale = canvasScale;
+    config.highlight_radius = static_cast<uint32_t>(m_scene.highlightRadius);
+    config.webcam_source = m_scene.webcam;
+    config.webcam_size = static_cast<uint32_t>(m_webcamLayout.size);
+    config.webcam_shape = m_webcamLayout.shape;
+    config.webcam_offset_left = static_cast<uint32_t>(m_webcamLayout.offset.x());
+    config.webcam_offset_bottom = static_cast<uint32_t>(m_webcamLayout.offset.y());
+    config.record_mouse_scrolling = m_scene.recordMouseScrolling;
+    config.webcam_orientation = m_webcamLayout.orientation;
+    applyKeyboardOptions(config, m_scene.keyboard);
     font.applyTo(config);
     QString error;
     const bool success = m_running ? m_source->configure(config, error)
@@ -470,7 +401,7 @@ void RecordingEffectPreview::clearPlaybackFrame() {
 }
 
 QTransform RecordingEffectPreview::outputToCanvas(const QSize& output) const {
-    return recordingEffectsOutputTransform(m_capture, m_area.recordingRegion(),
+    return recordingEffectsOutputTransform(m_scene.capture, m_area.recordingRegion(),
                                            m_area.selectionRect(),
                                            m_area.canvasGeometry().topLeft(),
 #ifdef Q_OS_MACOS
@@ -495,7 +426,7 @@ QRegion RecordingEffectPreview::frameRegion(const RecordingEffectsFrame& frame) 
 }
 
 void RecordingEffectPreview::updateWebcamControl() {
-    if (!m_previewVisible || !m_eligible || !m_webcam || m_capture.isEmpty()) {
+    if (!m_previewVisible || !m_eligible || !m_scene.webcam || m_scene.capture.isEmpty()) {
         m_area.setWebcamOverlay({});
         return;
     }
@@ -504,20 +435,22 @@ void RecordingEffectPreview::updateWebcamControl() {
 #else
     const qreal scale = 1;
 #endif
-    const QSize physical(qRound(m_capture.width() * scale), qRound(m_capture.height() * scale));
-    const auto placement = snow_webcam_placement(
-        static_cast<uint32_t>(physical.width()), static_cast<uint32_t>(physical.height()),
-        static_cast<uint32_t>(m_webcamSize), static_cast<uint32_t>(m_webcamOffset.x()),
-        static_cast<uint32_t>(m_webcamOffset.y()));
+    const QSize physical(qRound(m_scene.capture.width() * scale),
+                         qRound(m_scene.capture.height() * scale));
+    const auto placement = snow_webcam_placement(static_cast<uint32_t>(physical.width()),
+                                                 static_cast<uint32_t>(physical.height()),
+                                                 static_cast<uint32_t>(m_webcamLayout.size),
+                                                 static_cast<uint32_t>(m_webcamLayout.offset.x()),
+                                                 static_cast<uint32_t>(m_webcamLayout.offset.y()));
     const QRectF bounds =
         outputToCanvas(physical)
             .mapRect(QRectF(placement.x, placement.y, placement.size, placement.size))
             .translated(m_area.canvasGeometry().topLeft());
     m_area.setWebcamOverlay(
-        bounds, physical, m_webcamSize, m_webcamOffset,
+        bounds, physical, m_webcamLayout.size, m_webcamLayout.offset,
         QPoint(static_cast<int>(placement.x),
                physical.height() - static_cast<int>(placement.y + placement.size)),
-        m_webcamShape == 1);
+        m_webcamLayout.shape == 1);
 }
 
 void RecordingEffectPreview::updateReadout() {
