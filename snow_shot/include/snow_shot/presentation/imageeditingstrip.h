@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "snow_shot/presentation/imagecropeffect.h"
 #include <QSize>
 #include <limits>
 #include <cstdlib>
@@ -18,6 +19,8 @@ struct ImageEditingStrip {
     ImageStripAxis axis = ImageStripAxis::Rows;
     int start = 0;
     int offset = 0;
+    ImageCropEffect effect{};
+    quint32 seed = 0;
 
     bool rows() const {
         return axis == ImageStripAxis::Rows;

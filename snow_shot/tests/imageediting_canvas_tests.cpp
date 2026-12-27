@@ -821,6 +821,82 @@ void cropPreviewsRepaintOnlyTheirDamageAndCancelCleanly() {
     }
 }
 
+void cropEffectsPreviewTheCommittedPixels() {
+    for (const auto mode : {ImageEditingMode::CropRows, ImageEditingMode::CropColumns}) {
+        Fixture fixture;
+        const bool rows = mode == ImageEditingMode::CropRows;
+        if (!rows) {
+            require(
+                !fixture.document.runtime()
+                     .applyAnnotationTransaction(QByteArrayLiteral(
+                         R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[5,5,12,15],"style":{"filter":"gaussian_blur","strength":0.5}}]})"))
+                     .isEmpty(),
+                "include the filtered reference scene in preview coverage");
+        }
+        auto& canvas = fixture.canvas;
+        canvas.setMode(mode);
+        const auto point = [rows](int i, int j) { return rows ? QPoint(i, j) : QPoint(j, i); };
+        const auto view = [&](int j) { return fixture.view(point(60, j)); };
+        const auto original = fixture.document.image();
+        const auto checkpoint = fixture.document.checkpoint();
+        const auto before = renderWidget(canvas, 1);
+        const auto snapshot = canvas.renderContentToImage(canvas.size());
+        // Applying a strip can refit the camera. Sample both previews in the original view.
+        const auto previewView = canvas.canvasToViewTransform();
+        const auto pixel = [&](const QImage& image, int i, int j) {
+            return image.pixel(previewView.map(point(i, j)));
+        };
+        const QColor gap(7, 145, 99);
+        canvas.setCropEffect({ImageCropEffect::Style::Wave, 10});
+        mouse(canvas, QEvent::MouseButtonPress, view(66), Qt::LeftButton, Qt::LeftButton);
+        mouse(canvas, QEvent::MouseMove, view(-20), Qt::NoButton, Qt::LeftButton);
+        const auto overdraw = renderWidget(canvas, 1);
+        require(pixel(overdraw, 48, 69) == before.pixel(0, 0) &&
+                    pixel(overdraw, 48, 78) == pixel(before, 48, 78) && canvas.cancelDrag(),
+                "a transparent reverse overdrag exposes the background at the retained edge");
+        canvas.setCropEffect({ImageCropEffect::Style::Sawtooth, 10, gap});
+        mouse(canvas, QEvent::MouseButtonPress, view(55), Qt::LeftButton, Qt::LeftButton);
+        mouse(canvas, QEvent::MouseMove, view(90), Qt::NoButton, Qt::LeftButton);
+        const auto preview = renderWidget(canvas, 1);
+        require(pixel(preview, 41, 50) == gap.rgb() && pixel(preview, 49, 94) == gap.rgb(),
+                "both retained edges show the selected gap color while dragging");
+        mouse(canvas, QEvent::MouseMove, view(105), Qt::NoButton, Qt::LeftButton);
+        require(pixel(renderWidget(canvas, 1), 49, 109) == gap.rgb() &&
+                    canvas.renderContentToImage(canvas.size()) == snapshot &&
+                    fixture.document.checkpoint() == checkpoint,
+                "moving the preview refreshes the background but leaves snapshots intact");
+        require(canvas.cancelDrag() &&
+                    pixel(renderWidget(canvas, 1), 41, 50) == pixel(before, 41, 50),
+                "cancel clears preview pixels even in the filtered scene");
+        canvas.setCropEffect({ImageCropEffect::Style::TornPaper, 16, gap});
+        mouse(canvas, QEvent::MouseButtonPress, view(55), Qt::LeftButton, Qt::LeftButton);
+        mouse(canvas, QEvent::MouseMove, view(90), Qt::NoButton, Qt::LeftButton);
+        const auto tear = renderWidget(canvas, 1);
+        mouse(canvas, QEvent::MouseMove, view(105), Qt::NoButton, Qt::LeftButton);
+        const auto moved = renderWidget(canvas, 1);
+        ImageEditingStrip request;
+        canvas.stripRequested = [&](ImageEditingStrip strip, QPoint) { request = strip; };
+        canvas.setCropEffect({});
+        mouse(canvas, QEvent::MouseButtonRelease, view(105), Qt::LeftButton);
+        require(request.effect.style == ImageCropEffect::Style::TornPaper &&
+                    fixture.document.image() == original,
+                "release uses the options at press time");
+        require(fixture.document.applyEdit(ImageEditingDocument::prepareEdit(
+                    fixture.document.stripRequest(request))) == SnowCanvasImageEditResult::Applied,
+                "commit previewed strip");
+        for (int i = 30; i < 149; ++i) {
+            for (int j = 2; j < 16; ++j) {
+                const auto left = pixel(tear, i, 54 - j);
+                const auto right = pixel(tear, i, 90 + j);
+                require(left == pixel(moved, i, 54 - j) && right == pixel(moved, i, 105 + j) &&
+                            left == fixture.document.image().pixel(point(i, 54 - j)) &&
+                            right == fixture.document.image().pixel(point(i, 55 + j)),
+                        "the same torn contours survive motion and match the committed pixels");
+            }
+        }
+    }
+}
+
 void expansionPreviewFollowsTheDrag() {
     for (const auto mode : {ImageEditingMode::ExpandRows, ImageEditingMode::ExpandColumns}) {
         Fixture fixture;
@@ -928,6 +1004,7 @@ void runImageEditingCanvasTests() {
     cropGuidesFollowPointerAndModeChanges();
     panReleasesTheCursorWhenMouseCaptureEnds();
     cropPreviewsRepaintOnlyTheirDamageAndCancelCleanly();
+    cropEffectsPreviewTheCommittedPixels();
     expansionPreviewFollowsTheDrag();
 }
 

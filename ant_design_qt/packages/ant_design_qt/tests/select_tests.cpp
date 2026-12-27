@@ -75,6 +75,29 @@ class SelectTest final : public QObject {
   Q_OBJECT
 
  private slots:
+  void selectionTooltipsCanBeDisabledWithoutChangingTheControlTooltip() {
+    for (const auto mode :
+         {AdSelect::Mode::Single, AdSelect::Mode::Multiple, AdSelect::Mode::Tags}) {
+      AdSelect select;
+      select.setMode(mode);
+      select.setToolTip(QStringLiteral("Choose a letter"));
+      select.setOptions({makeOption("a", "Alpha"), makeOption("b", "Beta")});
+      select.setCurrentValue(QStringLiteral("a"));
+      QWidget* display = mode == AdSelect::Mode::Single
+                             ? select.lineEdit()
+                             : select.findChild<QWidget*>(QStringLiteral("adselect-tags"));
+      QVERIFY(display);
+      QCOMPARE(display->toolTip(), QStringLiteral("Alpha"));
+      select.setSelectionTooltipEnabled(false);
+      QVERIFY(display->toolTip().isEmpty());
+      select.setCurrentValue(QStringLiteral("b"));
+      QVERIFY(display->toolTip().isEmpty());
+      QCOMPARE(select.toolTip(), QStringLiteral("Choose a letter"));
+      select.setSelectionTooltipEnabled(true);
+      QCOMPARE(display->toolTip(), QStringLiteral("Beta"));
+    }
+  }
+
   void normalizedSelectionOnlyPublishesValueChanges() {
     AdSelect select;
     select.setMode(AdSelect::Mode::Multiple);

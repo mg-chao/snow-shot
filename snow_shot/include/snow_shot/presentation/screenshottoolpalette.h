@@ -3,6 +3,7 @@
 
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
 #include "snow_shot/presentation/imageeditingmode.h"
+#include "snow_shot/presentation/imagecropeffect.h"
 #include "snow_shot/presentation/screenshotrecognitionmodel.h"
 #include "snow_shot/presentation/screenshotrecognitiontoolbarstate.h"
 #include "icon_core.h"
@@ -114,6 +115,7 @@ class ScreenshotToolPalette final : public QWidget,
         Bracket,
         Document,
         SmartEraser,
+        ImageCrop,
     };
 
     [[nodiscard]] static constexpr bool isEraserVariant(Tool tool) {
@@ -422,6 +424,7 @@ class ScreenshotToolPalette final : public QWidget,
     [[nodiscard]] std::optional<Tool> activeTool() const;
     void setHistoryState(const SnowCanvasHistoryState& state);
     void setImageEditingMode(snow_shot::presentation::ImageEditingMode mode);
+    void setImageCropEffect(const snow_shot::presentation::ImageCropEffect& effect);
     void setScrollingScreenshotMode(bool enabled);
     [[nodiscard]] bool scrollingScreenshotMode() const;
     void setImageAvailability(ScreenshotImageAvailability availability);
@@ -569,6 +572,7 @@ class ScreenshotToolPalette final : public QWidget,
     void redoRequested();
     void moveRequested();
     void imageEditingStripToolRequested(snow_shot::presentation::ImageEditingMode mode);
+    void imageCropEffectChanged(const snow_shot::presentation::ImageCropEffect& effect);
     void cursorVisibilityToggled(bool enabled);
     void recaptureRequested();
     void qrCodeVisibilityRequested(bool visible);

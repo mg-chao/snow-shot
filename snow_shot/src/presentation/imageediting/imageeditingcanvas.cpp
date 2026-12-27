@@ -12,10 +12,12 @@
 #include <QEnterEvent>
 #include <QWheelEvent>
 #include <QPointer>
+#include <QRandomGenerator>
 #include <QKeyEvent>
 #include <QResizeEvent>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace snow_shot::presentation {
 namespace {
@@ -48,6 +50,7 @@ ImageEditingCanvas::~ImageEditingCanvas() {
 }
 void ImageEditingCanvas::setMode(Mode mode) {
     m_stripDrag.reset();
+    refreshCropPreview();
     m_panning = false;
     m_mode = mode;
     setInteractionEnabled(mode == Mode::Draw);
@@ -152,6 +155,7 @@ void ImageEditingCanvas::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::MiddleButton ||
         (m_mode == Mode::Pan && event->button() == Qt::LeftButton)) {
         m_stripDrag.reset();
+        refreshCropPreview();
         m_panning = true;
         m_last = event->position();
         restoreModeCursor();
@@ -170,6 +174,12 @@ void ImageEditingCanvas::mousePressEvent(QMouseEvent* event) {
         const QPoint sample(std::min(qFloor(pixel.x()), size.width() - 1),
                             std::min(qFloor(pixel.y()), size.height() - 1));
         m_stripDrag = StripDrag{pixel, pixel, size, sample};
+        if (isCropMode(m_mode)) {
+            m_stripDrag->effect = m_cropEffect;
+            if (m_cropEffect.style == ImageCropEffect::Style::TornPaper)
+                m_stripDrag->seed = QRandomGenerator::global()->generate();
+        }
+        refreshCropPreview();
         event->accept();
         update(QRegion(previous) | stripPreviewDamage());
         return;
@@ -190,6 +200,7 @@ void ImageEditingCanvas::mouseMoveEvent(QMouseEvent* event) {
     }
     if (m_stripDrag) {
         m_stripDrag->last = pixelAt(event->position());
+        refreshCropPreview();
         update(QRegion(previous) | stripPreviewDamage());
         event->accept();
         return;
@@ -212,8 +223,9 @@ void ImageEditingCanvas::mouseReleaseEvent(QMouseEvent* event) {
     if (m_stripDrag && event->button() == Qt::LeftButton) {
         auto drag = *m_stripDrag;
         m_stripDrag.reset();
+        refreshCropPreview();
         drag.last = pixelAt(event->position());
-        const auto strip = dragSelection(drag).edit();
+        const auto strip = dragEdit(drag);
         update(QRegion(previous) | stripPreviewDamage());
         event->accept();
         if (strip.canApply(drag.imageSize) && stripRequested)
@@ -270,6 +282,7 @@ bool ImageEditingCanvas::cancelDrag() {
         return false;
     const auto previous = stripPreviewDamage();
     m_stripDrag.reset();
+    refreshCropPreview();
     if (m_panning) {
         m_panning = false;
         restoreModeCursor();
@@ -313,7 +326,11 @@ void ImageEditingCanvas::renderBeforeCanvas(QPainter& painter,
     if (recognition && !m_showImage)
         return;
     painter.save();
-    renderOriginalBackground(painter, context);
+    if (!recognition && context.purpose == SnowCanvasRenderContext::Purpose::Widget &&
+        !m_previewBands.isEmpty())
+        drawCropPreview(painter, context);
+    else
+        renderOriginalBackground(painter, context);
     painter.restore();
     if (recognition && m_showFiltered) {
         painter.save();
@@ -339,6 +356,86 @@ ImageEditingStripSelection ImageEditingCanvas::dragSelection(const StripDrag& dr
     return ImageEditingStripSelection::fromDrag(m_mode, drag.imageSize,
                                                 rows ? drag.first.y() : drag.first.x(),
                                                 rows ? drag.last.y() : drag.last.x());
+}
+
+ImageEditingStrip ImageEditingCanvas::dragEdit(const StripDrag& drag) const {
+    auto strip = dragSelection(drag).edit();
+    strip.effect = drag.effect;
+    strip.seed = drag.seed;
+    return strip;
+}
+
+QTransform ImageEditingCanvas::imageToCanvas() const {
+    const auto bounds = m_document.bounds();
+    const auto size = m_document.image().size();
+    return QTransform::fromTranslate(bounds.x(), bounds.y())
+        .scale(bounds.width() / size.width(), bounds.height() / size.height());
+}
+
+void ImageEditingCanvas::refreshCropPreview() {
+    if (m_previewBands.isEmpty() && (!m_stripDrag || !isCropMode(m_mode)))
+        return;
+    auto previous = std::exchange(m_previewBands, {});
+    if (m_document.image().isNull())
+        return;
+    const auto transform = imageToCanvas();
+    const auto invalidate = [&](const ImageCropEdge& edge) {
+        updateBackdrop(transform.mapRect(QRectF(edge.bounds)));
+    };
+    if (m_stripDrag) {
+        // Usually one edge stays fixed. Keep its pixels and the filtered tiles that
+        // depend on them until the geometry changes (including thin-strip adaptation).
+        const auto edges = cropEdges(dragEdit(*m_stripDrag), m_stripDrag->imageSize);
+        for (const auto& edge : edges) {
+            const auto found = std::ranges::find(previous, edge, &PreviewBand::edge);
+            if (found != previous.end()) {
+                m_previewBands.append(std::move(*found));
+                previous.erase(found);
+            } else {
+                m_previewBands.append(PreviewBand{edge, {}, {}});
+                invalidate(edge);
+            }
+        }
+    }
+    for (const auto& band : std::as_const(previous))
+        invalidate(band.edge);
+}
+
+void ImageEditingCanvas::drawCropPreview(QPainter& painter,
+                                         const SnowCanvasRenderContext& context) {
+    const auto& image = m_document.image();
+    const auto toView = imageToCanvas() * context.canvasToViewTransform;
+    const auto visible = toView.inverted()
+                             .mapRect(QRectF(context.exposedRegion.boundingRect()))
+                             .adjusted(-1, -1, 1, 1)
+                             .intersected(QRectF(image.rect()))
+                             .toAlignedRect();
+    const auto existing = m_document.activeCropEdges();
+    painter.setTransform(toView, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    // Replace these bands in the base pass. Drawing transparent paint over the original
+    // image would leave it visible. One extra texel keeps interpolation continuous at zoom.
+    QRegion untouched(image.rect());
+    for (auto& band : m_previewBands) {
+        const auto area = band.edge.bounds.intersected(visible);
+        if (area.isEmpty())
+            continue;
+        const auto tile = area.adjusted(-1, -1, 1, 1).intersected(image.rect());
+        if (!band.tile.contains(tile)) {
+            auto pixels = image.copy(tile).convertToFormat(cropImageFormat(image.format()));
+            if (pixels.isNull() || !paintCropEdge(pixels, tile.topLeft(), band.edge, existing))
+                continue;
+            band.tile = tile;
+            band.pixels = std::move(pixels);
+        }
+        painter.save();
+        painter.setClipRect(area, Qt::IntersectClip);
+        painter.drawImage(band.tile.topLeft(), band.pixels);
+        painter.restore();
+        untouched -= area;
+    }
+    painter.setClipRegion(untouched, Qt::IntersectClip);
+    painter.drawImage(QPoint(), image);
 }
 
 std::optional<ImageEditingStrip> ImageEditingCanvas::previewStrip() const {

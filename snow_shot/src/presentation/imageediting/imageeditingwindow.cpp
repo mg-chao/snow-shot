@@ -67,6 +67,7 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QDataStream>
+#include <QJsonObject>
 #include <QCryptographicHash>
 #include <algorithm>
 #include <chrono>
@@ -85,6 +86,41 @@ using Session = ScreenshotRecognitionSessionController;
 using Tool = ScreenshotToolPalette::Tool;
 using ExportOperation = ImageEditingExportController::Operation;
 namespace {
+const QString kCropPreference = QStringLiteral("image_editing/crop_effect");
+
+ImageCropEffect cropPreference() {
+    ImageCropEffect effect;
+    auto& storage = storage::ApplicationStorage::instance();
+    if (!storage.isInitialized())
+        return effect;
+    const auto values = storage.configuration().value(kCropPreference).toObject();
+    const int style = values.value(QStringLiteral("style")).toInt();
+    if (style >= 0 && style <= static_cast<int>(ImageCropEffect::Style::Wave))
+        effect.style = static_cast<ImageCropEffect::Style>(style);
+    const int size = values.value(QStringLiteral("size")).toInt();
+    if (size >= ImageCropEffect::minimumSize && size <= ImageCropEffect::maximumSize)
+        effect.size = size;
+    const QColor color(values.value(QStringLiteral("gap_color")).toString());
+    if (color.isValid())
+        effect.gapColor = color;
+    return effect;
+}
+
+void saveCropPreference(const ImageCropEffect& old, const ImageCropEffect& effect) {
+    auto& storage = storage::ApplicationStorage::instance();
+    if (!storage.isInitialized() || old == effect)
+        return;
+    // Keep unrelated changes made by another editor window.
+    auto values = storage.configuration().value(kCropPreference).toObject();
+    if (old.style != effect.style)
+        values.insert(QStringLiteral("style"), static_cast<int>(effect.style));
+    if (old.size != effect.size)
+        values.insert(QStringLiteral("size"), effect.size);
+    if (old.gapColor != effect.gapColor)
+        values.insert(QStringLiteral("gap_color"), effect.gapColor.name(QColor::HexArgb));
+    storage.configuration().setValue(kCropPreference, values);
+}
+
 ImageEditingError selectedFileError(platform::SelectedFileError error) {
     switch (error) {
     case platform::SelectedFileError::PermissionDenied:
@@ -448,6 +484,12 @@ struct ImageEditingWindow::Impl {
         });
         QObject::connect(palette, &ScreenshotToolPalette::imageEditingStripToolRequested, &q,
                          [this](ImageEditingMode mode) { drawing(mode); });
+        QObject::connect(palette, &ScreenshotToolPalette::imageCropEffectChanged, &q,
+                         [this](const ImageCropEffect& effect) {
+                             const auto previous = canvas->cropEffect();
+                             canvas->setCropEffect(effect);
+                             saveCropPreference(previous, effect);
+                         });
         QObject::connect(fit, &AdButton::clicked, canvas, [this] { canvas->fit(true); });
         QObject::connect(actual, &AdButton::clicked, canvas, &ImageEditingCanvas::actualSize);
         QObject::connect(palette, &ScreenshotToolPalette::moveRequested, &q,
@@ -1065,6 +1107,8 @@ struct ImageEditingWindow::Impl {
         actual->setEnabled(true);
         if (mode == ImageEditingCanvas::Mode::Pan)
             host->setActiveTool(Tool::Move);
+        else if (isCropMode(mode))
+            host->setActiveTool(Tool::ImageCrop);
         else if (mode != ImageEditingCanvas::Mode::Draw)
             host->clearActiveTool();
         canvas->setFocus();
@@ -1940,6 +1984,8 @@ void ImageEditingWindow::present(ImageEditingSource source) {
     const auto defaults = screenshotCanvasToolStyleDefaults();
     applyScreenshotCanvasToolStyles(*d.canvas, defaults);
     d.palette->setCreationStyleDefaults(defaults);
+    d.canvas->setCropEffect(cropPreference());
+    d.palette->setImageCropEffect(d.canvas->cropEffect());
     d.syncAvailability();
     d.stack->setCurrentWidget(d.canvas);
     d.canvas->fit();

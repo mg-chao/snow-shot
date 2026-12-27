@@ -6,6 +6,7 @@
 
 #include "snow_draw_qt/snow_canvas_style_edit.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/presentation/imagecropeffect.h"
 
 #include <QColor>
 #include <QByteArray>
@@ -241,6 +242,12 @@ class ScreenshotToolPaletteStyleControls final {
     [[nodiscard]] QWidget* buildHighlightFamily(int tool, QWidget* panel,
                                                 const ScreenshotToolPaletteStyleFamilyHost& host,
                                                 const ScreenshotToolPaletteButtonMetrics& metrics);
+    [[nodiscard]] QWidget* buildCropFamily(
+        QWidget* panel, const ScreenshotToolPaletteStyleFamilyHost& host,
+        const std::function<void(const snow_shot::presentation::ImageCropEffect&)>& changed,
+        const ScreenshotToolPaletteButtonMetrics& metrics);
+    void setCropEffect(const snow_shot::presentation::ImageCropEffect& effect);
+    void retranslateCropUi();
     [[nodiscard]] QWidget*
     buildSpotlightFamily(QWidget* panel, const ScreenshotToolPaletteStyleFamilyHost& host,
                          const ScreenshotToolPaletteSpotlightCallbacks& spotlightCallbacks,
@@ -622,6 +629,10 @@ class ScreenshotToolPaletteStyleControls final {
     QWidget* m_shapeControlsContainer = nullptr;
     std::unique_ptr<ScreenshotToolPaletteColorEditor> m_highlightColorEditor;
     std::unique_ptr<ScreenshotToolPaletteColorEditor> m_spotlightColorEditor;
+    snow_shot::presentation::ImageCropEffect m_cropEffect;
+    ScreenshotToolPaletteSelectEditor m_cropStyle;
+    ScreenshotToolPaletteSliderEditor m_cropSize;
+    std::unique_ptr<ScreenshotToolPaletteColorEditor> m_cropColor;
     adqt::widgets::AdRadioButtonGroup* m_shapeButtonGroup = nullptr;
     QWidget* m_spotlightShapeControlsContainer = nullptr;
     adqt::widgets::AdRadioButtonGroup* m_spotlightShapeButtonGroup = nullptr;

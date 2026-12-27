@@ -692,7 +692,7 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text font size %1 (%2px)"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text font family"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Font family"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Default"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Default font"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mixed"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text alignment"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrow outline color transparent"),
@@ -1118,6 +1118,7 @@ void ScreenshotToolPaletteStyleControls::rebuildRegisteredComponents() {
     append(m_shapeFillEditor);
     append(m_highlightColorEditor);
     append(m_spotlightColorEditor);
+    append(m_cropColor);
     append(m_highlightStrokeEditor);
     append(m_brushHighlightColorEditor);
     append(m_brushHighlightStrokeWidthEditor);
@@ -3179,7 +3180,6 @@ QWidget* ScreenshotToolPaletteStyleControls::buildAngleFamily(
         ScreenshotToolPaletteSelectEditorConfig config;
         config.objectName = QStringLiteral("screenshotAngleDecimalsSelect");
         config.accessibleName = QStringLiteral("Decimal places");
-        config.tooltip = QStringLiteral("Decimal places");
         config.baseWidth = 128;
         m_angleDecimalsEditor = createScreenshotToolPaletteSelectEditor(controls, config, metrics);
         auto* model = new QStandardItemModel(m_angleDecimalsEditor.select);
@@ -3354,7 +3354,6 @@ QWidget* ScreenshotToolPaletteStyleControls::buildDistanceFamily(
         ScreenshotToolPaletteSelectEditorConfig config;
         config.objectName = QStringLiteral("screenshotDistanceDecimalsSelect");
         config.accessibleName = QStringLiteral("Decimal places");
-        config.tooltip = QStringLiteral("Decimal places");
         config.baseWidth = 128;
         m_distanceDecimalsEditor =
             createScreenshotToolPaletteSelectEditor(controls, config, metrics);
@@ -3608,6 +3607,123 @@ QWidget* ScreenshotToolPaletteStyleControls::buildHighlightFamily(
     updateHighlightStyleControls();
     updateBrushHighlightStyleControls();
     return controls;
+}
+
+QWidget* ScreenshotToolPaletteStyleControls::buildCropFamily(
+    QWidget* panel, const ScreenshotToolPaletteStyleFamilyHost& host,
+    const std::function<void(const snow_shot::presentation::ImageCropEffect&)>& changed,
+    const ScreenshotToolPaletteButtonMetrics& metrics) {
+    using Effect = snow_shot::presentation::ImageCropEffect;
+    using Style = Effect::Style;
+    auto* controls = createRowWidget(panel, QStringLiteral("imageEditingCropStyleControls"), host);
+    auto* layout = static_cast<QHBoxLayout*>(controls->layout());
+    auto* context = controlCallbackContext(controls);
+
+    ScreenshotToolPaletteSelectEditorConfig select;
+    select.objectName = QStringLiteral("imageEditingCropStyle");
+    select.baseWidth = 132;
+    select.accessibleName =
+        QString::fromLatin1(QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Crop style"));
+    select.placeholder = select.accessibleName;
+    m_cropStyle = createScreenshotToolPaletteSelectEditor(controls, select, metrics);
+    m_cropStyle.select->setFocusPolicy(Qt::StrongFocus);
+    auto* model = new QStandardItemModel(m_cropStyle.select);
+    const auto addStyle = [model](Style style, const char* label) {
+        auto* item = new QStandardItem;
+        item->setData(static_cast<int>(style), adqt::widgets::AdSelect::DefaultValueRole);
+        setScreenshotToolPaletteItemTranslationSource(item, label);
+        model->appendRow(item);
+    };
+    addStyle(Style::None, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "No effect"));
+    addStyle(Style::Sawtooth, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Sawtooth"));
+    addStyle(Style::TornPaper, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Torn Paper"));
+    addStyle(Style::Wave, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Wave"));
+    m_cropStyle.select->setModel(model);
+    m_cropStyle.select->setCurrentValue(static_cast<int>(m_cropEffect.style));
+    layout->addWidget(m_cropStyle.select);
+    QObject::connect(m_cropStyle.select, &adqt::widgets::AdSelect::currentValueChanged, context,
+                     [this, changed](const QVariant& value) {
+                         if (!value.isValid())
+                             return;
+                         m_cropEffect.style = static_cast<Style>(value.toInt());
+                         changed(m_cropEffect);
+                     });
+
+    host.addGroupSeparator(layout);
+    ScreenshotToolPaletteSliderEditorConfig size;
+    size.iconObjectName = QStringLiteral("imageEditingCropSizeIcon");
+    size.sliderObjectName = QStringLiteral("imageEditingCropSizeSlider");
+    size.accessibleName =
+        QString::fromLatin1(QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Effect size"));
+    size.sliderTooltip = size.accessibleName;
+    size.iconRef = custom_outlined_icons::CropEffectSize();
+    size.initialValue = m_cropEffect.size;
+    size.baseIconSize = kCompactSliderIconSize;
+    m_cropSize = createScreenshotToolPaletteSliderEditor(layout, controls, size, metrics);
+    m_cropSize.slider->setRange(Effect::minimumSize, Effect::maximumSize);
+    m_cropSize.slider->setFocusPolicy(Qt::StrongFocus);
+    m_cropSize.slider->setTooltipFormatter([](double value) {
+        return QCoreApplication::translate("ScreenshotToolPalette", "%1 px").arg(qRound(value));
+    });
+    retranslateCropUi();
+    QObject::connect(m_cropSize.slider, &adqt::widgets::AdSlider::valueChanged, context,
+                     [this, changed](double value) {
+                         m_cropEffect.size = qRound(value);
+                         retranslateCropUi();
+                         changed(m_cropEffect);
+                     });
+
+    host.addGroupSeparator(layout);
+    ScreenshotToolPaletteColorEditorConfig color;
+    color.accessibleName =
+        QString::fromLatin1(QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Gap color"));
+    color.pickerObjectName = QStringLiteral("imageEditingCropGapColorPicker");
+    color.triggerObjectName = QStringLiteral("imageEditingCropGapColorTrigger");
+    color.presetValues = style_presets::strokeColors();
+    color.presetSource = snow_shot::presentation::ScreenshotToolPaletteColorPresetSource::Stroke;
+    color.presetTooltip = [](const QColor& swatch) {
+        return ScreenshotToolPaletteTranslationText(
+                   QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Gap color %1"))
+            .arg(swatch.name());
+    };
+    const auto setGapColor = [this, changed](const QColor& value) {
+        if (!value.isValid())
+            return;
+        m_cropEffect.gapColor = value;
+        m_cropColor->update(value, false);
+        changed(m_cropEffect);
+    };
+    m_cropColor = std::make_unique<ScreenshotToolPaletteColorEditor>();
+    m_cropColor->build(layout, controls, controls, color, m_cropEffect.gapColor, setGapColor, {},
+                       editorServices(), metrics);
+    auto* picker = m_cropColor->picker();
+    picker->setAllowClear(true);
+    QObject::connect(picker, &adqt::widgets::AdColorPicker::cleared, context,
+                     [setGapColor] { setGapColor(Qt::transparent); });
+    registerEditor(m_cropColor.get());
+    return controls;
+}
+
+void ScreenshotToolPaletteStyleControls::setCropEffect(
+    const snow_shot::presentation::ImageCropEffect& effect) {
+    m_cropEffect = effect;
+    if (m_cropStyle.select) {
+        const QSignalBlocker block(m_cropStyle.select);
+        m_cropStyle.select->setCurrentValue(static_cast<int>(effect.style));
+    }
+    if (m_cropSize.slider) {
+        const QSignalBlocker block(m_cropSize.slider);
+        m_cropSize.slider->setValue(effect.size);
+        retranslateCropUi();
+    }
+    if (m_cropColor)
+        m_cropColor->update(effect.gapColor, false);
+}
+
+void ScreenshotToolPaletteStyleControls::retranslateCropUi() {
+    if (m_cropSize.slider)
+        m_cropSize.slider->setAccessibleDescription(
+            m_cropSize.slider->tooltipFormatter()(m_cropEffect.size));
 }
 
 QWidget* ScreenshotToolPaletteStyleControls::buildSpotlightFamily(
@@ -4493,6 +4609,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
         takeReusableWidget(kRoleWatermarkTemplate, kSignatureWatermarkTemplate, layout, controls));
     if (m_watermarkTemplateSelect == nullptr) {
         m_watermarkTemplateSelect = new adqt::widgets::AdSelect(controls);
+        m_watermarkTemplateSelect->setSelectionTooltipEnabled(false);
         m_watermarkTemplateCallbackContext = controlCallbackContext(m_watermarkTemplateSelect);
         layout->addWidget(m_watermarkTemplateSelect);
         m_watermarkTemplateSelect->setMode(adqt::widgets::AdSelect::Mode::Single);
@@ -4560,7 +4677,6 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
     stampScreenshotToolbarReferenceWidth(m_watermarkTemplateSelect,
                                          kScreenshotToolPaletteSelectWidth);
     setScreenshotToolPalettePlaceholderSource(m_watermarkTemplateSelect, "Template");
-    setScreenshotToolPaletteTooltipSource(m_watermarkTemplateSelect, "Template");
     setScreenshotToolPaletteAccessibleNameSource(m_watermarkTemplateSelect, "Template");
     QObject::connect(
         m_watermarkTemplateSelect, &adqt::widgets::AdSelect::popupOpening,
@@ -4607,24 +4723,23 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
                          m_watermarkTemplateCallbackContext, [this, editor]() {
                              m_watermarkTemplateEditCursor = editor->cursorPosition();
                          });
-        QObject::connect(editor, &QLineEdit::textEdited, m_watermarkTemplateCallbackContext,
-                         [this, editor](const QString& summary) {
-                             const QString value = decodeWatermarkToolbarText(summary);
-                             int cursor =
-                                 m_watermarkTemplateEditCursor.value_or(editor->cursorPosition());
-                             m_watermarkTemplateEditCursor.reset();
-                             syncWatermarkTemplateEditorValue(value);
-                             const QString displayed = editor->text();
-                             if (displayed != summary) {
-                                 // A multiline paste can expand the text before the caret.
-                                 const QString prefix =
-                                     decodeWatermarkToolbarText(summary.left(cursor));
-                                 cursor = static_cast<int>(std::min(
-                                     encodeWatermarkToolbarText(prefix).size(), displayed.size()));
-                             }
-                             editor->setCursorPosition(cursor);
-                             setWatermarkTemplateValue(value);
-                         });
+        QObject::connect(
+            editor, &QLineEdit::textEdited, m_watermarkTemplateCallbackContext,
+            [this, editor](const QString& summary) {
+                const QString value = decodeWatermarkToolbarText(summary);
+                int cursor = m_watermarkTemplateEditCursor.value_or(editor->cursorPosition());
+                m_watermarkTemplateEditCursor.reset();
+                syncWatermarkTemplateEditorValue(value);
+                const QString displayed = editor->text();
+                if (displayed != summary) {
+                    // A multiline paste can expand the text before the caret.
+                    const QString prefix = decodeWatermarkToolbarText(summary.left(cursor));
+                    cursor = static_cast<int>(
+                        std::min(encodeWatermarkToolbarText(prefix).size(), displayed.size()));
+                }
+                editor->setCursorPosition(cursor);
+                setWatermarkTemplateValue(value);
+            });
     }
     QObject::connect(m_watermarkTemplateSelect, &adqt::widgets::AdSelect::popupVisibleChanged,
                      m_watermarkTemplateCallbackContext, [this](bool visible) {
@@ -4828,7 +4943,6 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
     ScreenshotToolPaletteSelectEditorConfig typeSelectConfig;
     typeSelectConfig.objectName = prefix + QStringLiteral("TypeSelect");
     typeSelectConfig.accessibleName = QStringLiteral("Mosaic type");
-    typeSelectConfig.tooltip = QStringLiteral("Mosaic type");
     typeSelectConfig.placeholder = QStringLiteral("Mosaic type");
     result.typeSelect = dynamic_cast<adqt::widgets::AdSelect*>(
         takeReusableWidget(kRoleFilterType, typeSignature, layout, result.controls));
@@ -4973,7 +5087,6 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
         regionsConfig.objectName = QStringLiteral("screenshotFillRegionsSelect");
         regionsConfig.placeholder = QStringLiteral("Fill regions");
         regionsConfig.accessibleName = QStringLiteral("Fill regions");
-        regionsConfig.tooltip = QStringLiteral("Fill regions");
         result.fillRegionsSelect =
             createScreenshotToolPaletteSelectEditor(result.controls, regionsConfig, metrics).select;
         auto* model = new QStandardItemModel(result.fillRegionsSelect);
@@ -5763,6 +5876,9 @@ void ScreenshotToolPaletteStyleControls::releaseControlBindings() {
     m_shapeControlsContainer = nullptr;
     m_highlightColorEditor.reset();
     m_spotlightColorEditor.reset();
+    m_cropColor.reset();
+    m_cropStyle = {};
+    m_cropSize = {};
     m_shapeButtonGroup = nullptr;
     m_spotlightShapeControlsContainer = nullptr;
     m_spotlightShapeButtonGroup = nullptr;
@@ -5888,6 +6004,11 @@ void ScreenshotToolPaletteStyleControls::discardBindingsExcept(int destinationTo
     resetUnless(keepShape, m_shapeFillEditor);
     resetUnless(keepRectangleHighlight, m_highlightColorEditor);
     resetUnless(keepSpotlight, m_spotlightColorEditor);
+    if (destination != Tool::ImageCrop) {
+        m_cropColor.reset();
+        m_cropStyle = {};
+        m_cropSize = {};
+    }
     resetUnless(keepRectangleHighlight || keepBrushHighlight, m_highlightStrokeEditor);
     resetUnless(keepBrushHighlight, m_brushHighlightColorEditor);
     resetUnless(keepRectangleHighlight || keepBrushHighlight, m_brushHighlightStrokeWidthEditor);
@@ -6801,6 +6922,8 @@ void ScreenshotToolPaletteStyleControls::refreshToolbarMetrics(
     configureScreenshotToolPaletteStyleRadioButtonGroup(m_arrowTypeButtonGroup, metrics);
     configureScreenshotToolPaletteIconNumericValueButton(m_distanceScaleEditor, metrics);
     configureScreenshotToolPaletteSelectEditor(m_distanceDecimalsEditor, metrics);
+    configureScreenshotToolPaletteSelectEditor(m_cropStyle, metrics);
+    configureScreenshotToolPaletteSliderEditor(m_cropSize, metrics);
     configureScreenshotToolPaletteStyleRadioButtonGroup(m_angleTypeGroup, metrics, true);
     configureScreenshotToolPaletteStyleRadioButtonGroup(m_angleUnitGroup, metrics, true);
     configureScreenshotToolPaletteStyleRadioButtonGroup(m_symbolTypeGroup, metrics);
@@ -6864,6 +6987,7 @@ void ScreenshotToolPaletteStyleControls::refreshToolbarMetrics(
 
 void ScreenshotToolPaletteStyleControls::refreshThemeIcons(
     const ScreenshotToolPaletteButtonMetrics& metrics) {
+    configureScreenshotToolPaletteSliderEditor(m_cropSize, metrics);
     refreshWatermarkOpacityMetrics(metrics);
     refreshSpotlightOpacityMetrics(metrics);
 }
@@ -7547,17 +7671,14 @@ void ScreenshotToolPaletteStyleControls::syncWatermarkTemplateEditorValue(
         return;
     }
     const QString summary = encodeWatermarkToolbarText(templateValue);
-    const QString tooltip = watermarkFieldTooltip(watermarkTemplateText("Template"), summary);
     const QSignalBlocker blocker(m_watermarkTemplateSelect);
     m_watermarkTemplateSelect->setCurrentValue(summary);
     m_watermarkTemplateSelect->setSearchText(summary);
-    m_watermarkTemplateSelect->setToolTip(tooltip);
     if (QLineEdit* editor = m_watermarkTemplateSelect->lineEdit()) {
         if (editor->text() != summary) {
             const QSignalBlocker editorBlocker(editor);
             editor->setText(summary);
         }
-        editor->setToolTip(tooltip);
     }
 }
 

@@ -15,6 +15,12 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
     explicit ImageEditingCanvas(ImageEditingDocument& document, QWidget* parent = nullptr);
     ~ImageEditingCanvas() override;
     void setMode(Mode mode);
+    void setCropEffect(const ImageCropEffect& effect) {
+        m_cropEffect = effect;
+    }
+    ImageCropEffect cropEffect() const {
+        return m_cropEffect;
+    }
     Mode mode() const {
         return m_mode;
     }
@@ -63,12 +69,23 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
         QPointF last;
         QSize imageSize;
         QPoint sample;
+        ImageCropEffect effect{};
+        quint32 seed = 0;
+    };
+    struct PreviewBand {
+        ImageCropEdge edge;
+        QRect tile;
+        QImage pixels;
     };
     void syncImage(const QTransform& transform);
     void syncCamera(bool showZoomReadout = false);
     double actualSizeZoom() const;
     QPointF pixelAt(QPointF view) const;
     ImageEditingStripSelection dragSelection(const StripDrag& drag) const;
+    ImageEditingStrip dragEdit(const StripDrag& drag) const;
+    void refreshCropPreview();
+    void drawCropPreview(QPainter& painter, const SnowCanvasRenderContext& context);
+    QTransform imageToCanvas() const;
     std::optional<ImageEditingStrip> previewStrip() const;
     QRegion stripPreviewDamage() const;
     QRectF expansionLabelRect(const QRectF& view, const QString& text) const;
@@ -88,6 +105,8 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
     bool m_panning = false;
     std::optional<QPointF> m_pointerView;
     std::optional<StripDrag> m_stripDrag;
+    ImageCropEffect m_cropEffect;
+    QList<PreviewBand> m_previewBands;
     QPointF m_last;
     QImage m_recognitionBackground;
     QRectF m_recognitionBackgroundRect;

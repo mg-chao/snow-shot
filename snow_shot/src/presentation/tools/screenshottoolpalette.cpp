@@ -443,6 +443,7 @@ actionFamilyForTool(ScreenshotToolPalette::Tool tool) {
 
 bool toolUsesStandardStyleToolbar(ScreenshotToolPalette::Tool tool) {
     switch (tool) {
+    case ScreenshotToolPalette::Tool::ImageCrop:
     case ScreenshotToolPalette::Tool::Shape:
     case ScreenshotToolPalette::Tool::SpeechBubble:
     case ScreenshotToolPalette::Tool::Arrow:
@@ -3483,7 +3484,7 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
     // Canvas style state and palette tool state are delivered independently.
     // Style state synchronizes values, but only a style-capable active tool may
     // choose an editor. The active tool alone owns secondary-row visibility.
-    const bool styleToolbarActive = activeToolUsesStyleToolbar();
+    const bool styleToolbarActive = activeToolUsesStyleToolbar() && m_activeTool != Tool::ImageCrop;
     if (state.source == SnowCanvasStyleToolbarSource::Watermark) {
         if (!styleToolbarActive) {
             return;
@@ -5023,6 +5024,7 @@ void ScreenshotToolPalette::retranslateUi() {
         m_styleControls->retranslateWatermarkTemplateUi();
         m_styleControls->retranslateTextEmphasisUi();
         m_styleControls->retranslateMagnifierUi();
+        m_styleControls->retranslateCropUi();
     }
     if (m_mainPanel != nullptr) {
         retranslateScreenshotToolPalette(m_mainPanel);
@@ -5933,8 +5935,9 @@ void ScreenshotToolPalette::refreshActionToolGroup(int groupIndex) {
         return;
     }
     ActionToolGroup& group = m_actionToolGroups[groupIndex];
-    const QString activeItemId =
-        m_activeTool ? actionToolItemId(*m_activeTool) : m_activeImageEditingStripId;
+    const QString activeItemId = m_activeTool && m_activeTool != Tool::ImageCrop
+                                     ? actionToolItemId(*m_activeTool)
+                                     : m_activeImageEditingStripId;
     QString entryItemId = toolbarGroupEntryItemId(group, activeItemId);
     if (m_imageAvailability == ScreenshotImageAvailability::FileOnly) {
         const QString save = QStringLiteral("save-as-file");
@@ -6444,7 +6447,7 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         m_mainPanel->addTrailingDragHandle();
     }
 
-    if (m_activeTool) {
+    if (m_activeTool && m_activeTool != Tool::ImageCrop) {
         selectDynamicEntryTool(*m_activeTool);
         setActiveToolButton(toolEntryButton(*m_activeTool));
     } else if (!m_activeImageEditingStripId.isEmpty()) {
@@ -6656,6 +6659,11 @@ bool ScreenshotToolPalette::addMainToolButtons(const Options& options, QBoxLayou
 void ScreenshotToolPalette::setHistoryState(const SnowCanvasHistoryState& state) {
     m_canvasHistoryState = state;
     updateHistoryActionAvailability();
+}
+
+void ScreenshotToolPalette::setImageCropEffect(
+    const snow_shot::presentation::ImageCropEffect& effect) {
+    m_styleControls->setCropEffect(effect);
 }
 
 void ScreenshotToolPalette::setImageEditingMode(ImageEditingMode mode) {
@@ -8287,7 +8295,6 @@ void ScreenshotToolPalette::refreshRecordingExportSettingsText() {
                     recordingFormatLabel(chooseRecordingFormatAtExport)});
     m_recordOutputFormatSelect->setOptions(formats);
     m_recordOutputFormatSelect->setCurrentValue(m_recordingOutputFormat);
-    m_recordOutputFormatSelect->setToolTip(tr("Recording format"));
     m_recordOutputFormatSelect->setAccessibleName(tr("Recording format"));
 
     if (m_recordMouseTrailColorPicker != nullptr) {
@@ -9064,7 +9071,6 @@ void ScreenshotToolPalette::createDrawTemplateSelect() {
     ScreenshotToolPaletteSelectEditorConfig config;
     config.objectName = QStringLiteral("screenshotDrawTemplateSelect");
     config.accessibleName = QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Annotation template");
-    config.tooltip = QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Annotation template");
     config.placeholder = QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Annotation template");
     config.baseWidth = TEXT_TRANSFORM_SELECT_WIDTH;
     config.compact = false;
@@ -9744,7 +9750,6 @@ void ScreenshotToolPalette::createRecognitionModelSelect() {
     modelConfig.objectName = QStringLiteral("screenshotRecognitionModelSelect");
     modelConfig.accessibleName =
         QString::fromUtf8(QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Recognition model"));
-    modelConfig.tooltip = modelConfig.accessibleName;
     modelConfig.placeholder = modelConfig.accessibleName;
     modelConfig.baseWidth = RECOGNITION_MODEL_SELECT_WIDTH;
     modelConfig.compact = false;
@@ -9894,7 +9899,6 @@ void ScreenshotToolPalette::refreshRecognitionModelSelect() {
     const QString label = selectedLabel.isEmpty() ? placeholder : selectedLabel;
     const QString description =
         state.error.isEmpty() ? label : QStringLiteral("%1\n%2").arg(label, state.error);
-    m_recognitionModelSelect->setToolTip(description);
     m_recognitionModelSelect->setAccessibleDescription(description);
 }
 
@@ -10519,6 +10523,14 @@ void ScreenshotToolPalette::createStyleFamily(Tool tool) {
                                                           : m_brushHighlightStyleControlsWidget;
         controls = m_styleControls->buildHighlightFamily(
             static_cast<int>(tool), m_rectangleStylePanel, makeHost(m_highlightModeGroups),
+            styleButtonMetrics(m_physicalScale));
+        registerStyleFamily(controls, {tool});
+        return;
+    }
+    if (tool == Tool::ImageCrop && !styleControlsForTool(tool)) {
+        auto* controls = m_styleControls->buildCropFamily(
+            m_rectangleStylePanel, makeHost(m_highlightModeGroups),
+            [this](const auto& effect) { emit imageCropEffectChanged(effect); },
             styleButtonMetrics(m_physicalScale));
         registerStyleFamily(controls, {tool});
         return;

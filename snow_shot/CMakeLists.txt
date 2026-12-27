@@ -2087,6 +2087,9 @@ else()
 endif()
 
 set(SNOW_SHOT_IMAGE_EDITING_SOURCES
+    include/snow_shot/presentation/imagecropeffect.h
+    include/snow_shot/presentation/imagecropedges.h
+    src/presentation/imageediting/imagecropedges.cpp
     include/snow_shot/presentation/imageeditingdocument.h
     include/snow_shot/presentation/imageeditingerror.h
     include/snow_shot/presentation/imageeditingcanvas.h
