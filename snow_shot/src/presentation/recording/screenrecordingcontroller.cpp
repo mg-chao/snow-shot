@@ -145,6 +145,14 @@ uint32_t recordingCaptureBackendPreference(const snow_shot::storage::RecordingSe
 #endif
 }
 
+uint32_t recordingPlaybackOverlay(const RecordingOptions& options) {
+    if (!options.postProcessingEnabled)
+        return SNOW_RECORDING_PLAYBACK_OVERLAY_NONE;
+    if (options.postProcessingEffect == QStringLiteral("playback_time"))
+        return SNOW_RECORDING_PLAYBACK_OVERLAY_PLAYBACK_TIME;
+    return SNOW_RECORDING_PLAYBACK_OVERLAY_PROGRESS_BAR;
+}
+
 struct RecordingOutputSettings {
     snow_shot::presentation::recording::RecordingExportProfile profile;
     RecordingInputs inputs{RecordingMedia::VideoWithAudio, false, false};
@@ -1696,11 +1704,9 @@ struct ScreenRecordingController::Impl {
 #endif
             const auto sources = sessionOutputSettings.inputs;
             sessionPlayback = {};
-            if (options.postProcessingEnabled && sources.capturesScreen()) {
-                sessionPlayback.overlay =
-                    options.postProcessingEffect == QStringLiteral("playback_time")
-                        ? SNOW_RECORDING_PLAYBACK_OVERLAY_PLAYBACK_TIME
-                        : SNOW_RECORDING_PLAYBACK_OVERLAY_PROGRESS_BAR;
+            if (sources.capturesScreen())
+                sessionPlayback.overlay = recordingPlaybackOverlay(options);
+            if (sessionPlayback.enabled()) {
                 sessionPlayback.barSize = static_cast<uint32_t>(options.progressBarSize);
                 sessionPlayback.barColor = recordingRgba(options.progressBarColor);
             }
@@ -3021,11 +3027,7 @@ struct ScreenRecordingController::Impl {
              .recordMouseClicks = options.recordMouseClicks,
              .recordMouseScrolling = options.recordMouseScrolling,
              .highlightRadius = options.mouseHighlightRadius,
-             .playbackOverlay = !options.postProcessingEnabled
-                                    ? SNOW_RECORDING_PLAYBACK_OVERLAY_NONE
-                                : options.postProcessingEffect == QStringLiteral("playback_time")
-                                    ? SNOW_RECORDING_PLAYBACK_OVERLAY_PLAYBACK_TIME
-                                    : SNOW_RECORDING_PLAYBACK_OVERLAY_PROGRESS_BAR,
+             .playbackOverlay = recordingPlaybackOverlay(options),
              .progressBarColor = options.progressBarColor,
              .progressBarSize = options.progressBarSize,
              .webcam = options.webcamEnabled && !webcamFailed ? webcam.get() : nullptr},

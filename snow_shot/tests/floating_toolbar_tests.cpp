@@ -47,6 +47,7 @@
 #include <QDir>
 #include <QFile>
 #include <QUrl>
+#include <QWindow>
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -273,6 +274,8 @@ void verifyHoverMovementWithoutEnter() {
         timer(controller, "floatingToolbarRevealTimer");
         auto* toolbar = window("floatingToolbarWindow");
         require(toolbar && toolbar->isVisible(), "the hover deadline must reveal the toolbar");
+        require(qAbs(toolbar->windowOpacity() - 1.0) < 0.005,
+                "the first reveal must create a fully opaque toolbar");
         stored.setEnabled(false);
         pump();
     }
@@ -337,8 +340,12 @@ void verifyOpacity() {
     timer(controller, "floatingToolbarRevealTimer");
     require(toolbar->isVisible(), "hover reveals the expanded toolbar");
     expectOpacity(toolbar, 1.0, "icon hover keeps the newly revealed toolbar opaque");
-    enter(toolbar);
+    auto* retreat = controller.findChild<QTimer*>(QStringLiteral("floatingToolbarRetreatTimer"));
     leave(icon);
+    require(retreat && retreat->isActive(), "leaving the icon schedules collapse");
+    expectOpacity(toolbar, 1.0, "crossing from the icon to the toolbar must not dim it");
+    enter(toolbar);
+    require(!retreat->isActive(), "entering the expanded toolbar cancels collapse");
     expectOpacity(icon, 1.0, "toolbar hover keeps the icon opaque after leaving the icon");
     expectOpacity(toolbar, 1.0, "expanded toolbar remains opaque on hover");
     stored.setOpacity(25);
@@ -349,20 +356,29 @@ void verifyOpacity() {
     leave(toolbar);
     expectOpacity(toolbar, 1.0, "returning to the icon keeps the expanded toolbar opaque");
     leave(icon);
-    expectOpacity(icon, 0.25, "leaving both surfaces restores idle icon opacity");
-    expectOpacity(toolbar, 0.25, "leaving both surfaces restores idle toolbar opacity");
+    require(retreat->isActive() && toolbar->isVisible(), "collapse waits for the retreat timer");
+    expectOpacity(icon, 1.0, "the icon stays opaque until collapse");
+    expectOpacity(toolbar, 1.0, "the expanded toolbar stays opaque until collapse");
+    const auto opacityCheck = QObject::connect(
+        toolbar->windowHandle(), &QWindow::opacityChanged, toolbar, [toolbar](qreal opacity) {
+            require(!toolbar->isVisible() || opacity == 1.0,
+                    "collapse must hide the toolbar before lowering its opacity");
+        });
+    timer(controller, "floatingToolbarRetreatTimer");
+    QObject::disconnect(opacityCheck);
+    require(!toolbar->isVisible(), "the retreat deadline hides the expanded toolbar");
+    expectOpacity(icon, 0.25, "collapse restores the configured idle icon opacity");
 
     QPointer<adqt::widgets::AdContextMenu> menu = context(icon);
     require(menu && menu->isVisible(), "toolbar context menu opens for opacity test");
     leave(icon);
-    leave(toolbar);
     expectOpacity(icon, 1.0, "context menu interaction keeps the icon opaque");
-    expectOpacity(toolbar, 1.0, "context menu interaction keeps the expanded toolbar opaque");
     menu->dismissPopup();
     pump();
     expectOpacity(icon, 0.25, "closing the context menu restores idle icon opacity");
-    expectOpacity(toolbar, 0.25, "closing the context menu restores idle toolbar opacity");
 
+    enter(icon);
+    timer(controller, "floatingToolbarRevealTimer");
     const auto popovers = toolbar->findChildren<adqt::widgets::AdPopover*>();
     require(!popovers.isEmpty(), "toolbar has a grouped tool popover for opacity test");
     auto* popover = popovers.front();
@@ -375,8 +391,8 @@ void verifyOpacity() {
     expectOpacity(toolbar, 1.0, "tool group popover interaction keeps the toolbar opaque");
     popover->hide();
     pump();
-    expectOpacity(icon, 0.25, "closing the tool group popover restores idle icon opacity");
-    expectOpacity(toolbar, 0.25, "closing the tool group popover restores idle toolbar opacity");
+    expectOpacity(icon, 1.0, "closing the popover keeps the icon opaque until collapse");
+    expectOpacity(toolbar, 1.0, "closing the popover keeps the toolbar opaque until collapse");
     enter(toolbar);
     const auto waitForHide = controller.beginCaptureActivity(QStringLiteral("opacity-test"));
 #ifdef Q_OS_WIN
@@ -390,6 +406,13 @@ void verifyOpacity() {
     pump();
     leave(icon);
     expectOpacity(icon, 0.25, "restored idle icon has no stale toolbar hover state");
+
+    enter(icon);
+    timer(controller, "floatingToolbarRevealTimer");
+    stored.setToolbarMode(true);
+    pump();
+    leave(toolbar);
+    expectOpacity(toolbar, 0.25, "toolbar mode does not inherit the icon's expanded state");
     stored.setEnabled(false);
     pump();
 }
