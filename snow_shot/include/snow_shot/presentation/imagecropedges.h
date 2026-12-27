@@ -56,6 +56,7 @@ class ImageCropHistory {
     void append(const QTransform& orientation);
     qsizetype size() const;
     ImageCropEdges crossings(QRect region, ImageStripAxis axis) const;
+    bool hasOnlyTransparentGaps() const;
 
   private:
     struct Step;

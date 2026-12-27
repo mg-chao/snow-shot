@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
 #include <QThread>
 #include <chrono>
 #include <cmath>
@@ -618,6 +619,132 @@ void clippedCropIntersectionsMatchWholeImage() {
     }
 }
 
+void transparentCropKeepsEarlierGapColors() {
+    using Axis = ImageStripAxis;
+    using Style = ImageCropEffect::Style;
+    const ImageCropEffect clear{Style::Sawtooth, 10};
+    const ImageCropEffect blue{Style::Sawtooth, 10, QColor(0, 0, 255, 128)};
+    ImageEditingDocument document;
+    auto original = source();
+    original.image = QImage(128, 128, QImage::Format_ARGB32_Premultiplied);
+    original.image.fill(Qt::white);
+    original.canvasRect = original.image.rect();
+    require(document.load(original), "open mixed transparent and colored crossing fixture");
+    applyStrip(document, {Axis::Rows, 0, -10, clear});
+    applyStrip(document, {Axis::Columns, 0, -8, blue});
+    // The new edge crosses a transparent row, but that row's raster now also
+    // contains the blue of the previous parallel edge. It must not be cleared.
+    const auto previous = document.image().pixelColor(1, 4);
+    applyStrip(document, {Axis::Columns, 0, -1, clear});
+    const auto mixed = document.image();
+    const auto corner = mixed.pixelColor(0, 4);
+    require(corner.blue() == 255 && corner.alpha() > 0 && corner.alpha() < previous.alpha() &&
+                document.undo() && document.redo() && document.image() == mixed,
+            "a transparent crossing preserves the earlier color weighted by distance");
+    require(document.undo() && document.undo() && document.cropHistory().hasOnlyTransparentGaps(),
+            "undo restores the transparent history before the colored cut");
+    applyStrip(document, {Axis::Columns, 0, -20, clear});
+    for (int i = 0; i < 10; ++i)
+        require(document.image().pixelColor(i, i).alpha() == 0,
+                "a new branch of complementary transparent teeth has no seam");
+}
+
+void largeStripCopiesMatchNativePixels() {
+    // Odd sizes exercise padding and partial chunks. Both retained spans change on every row.
+    QImage pattern(1103, 713, QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < pattern.height(); ++y) {
+        auto* row = reinterpret_cast<QRgb*>(pattern.scanLine(y));
+        for (int x = 0; x < pattern.width(); ++x)
+            row[x] = qPremultiply(qRgba(x % 256, y % 256, (x + y) % 256, (3 * x + y) % 256));
+    }
+    pattern.setDotsPerMeterX(4280);
+    pattern.setOffset({9, 11});
+    pattern.setText(QStringLiteral("test"), QStringLiteral("crop"));
+    for (const auto format :
+         {QImage::Format_ARGB32_Premultiplied, QImage::Format_RGB32, QImage::Format_RGB888,
+          QImage::Format_BGR888, QImage::Format_Grayscale8, QImage::Format_Grayscale16}) {
+        auto original = source();
+        original.image = pattern.convertToFormat(format);
+        original.image.setColorSpace(QColorSpace::SRgb);
+        original.canvasRect = original.image.rect();
+        for (auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
+            ImageEditingDocument document;
+            require(document.load(original), "open padded strip copy fixture");
+            const ImageEditingStrip strip{
+                axis, 287, -73, {ImageCropEffect::Style::TornPaper, 26}, 697};
+            const auto plan = ImageStripPlan::make(strip, original.image);
+            if (format == QImage::Format_RGB888 || format == QImage::Format_BGR888 ||
+                format == QImage::Format_Grayscale8) {
+                require(document.stripRequest(strip).workingBytes() ==
+                            snowCanvasImageStorageBytes(plan.resultSize, plan.resultFormat),
+                        "direct alpha promotion reserves only the final output");
+            }
+            // Paint the reference through Qt's generic pixel accessors. The two
+            // 32-bit premultiplied formats differ only in channel order.
+            const auto referenceFormat = plan.resultFormat == QImage::Format_ARGB32_Premultiplied
+                                             ? QImage::Format_RGBA8888_Premultiplied
+                                             : plan.resultFormat;
+            auto whole = original.image.convertToFormat(referenceFormat);
+            for (const auto& edge : plan.edges)
+                require(paintCropEdge(whole, {}, edge, {}), "paint full reference image");
+            whole = whole.convertToFormat(plan.resultFormat);
+            applyStrip(document, strip);
+            const auto result = document.image();
+            auto prefix = result.rect();
+            auto suffix = result.rect();
+            if (strip.rows()) {
+                prefix.setHeight(strip.start);
+                suffix.setTop(strip.start);
+            } else {
+                prefix.setWidth(strip.start);
+                suffix.setLeft(strip.start);
+            }
+            require(result.format() == plan.resultFormat && result.size() == plan.resultSize &&
+                        result.copy(prefix) == whole.copy(prefix) &&
+                        result.copy(suffix) ==
+                            whole.copy(suffix.translated(-plan.suffixOffset())) &&
+                        result.colorSpace() == whole.colorSpace() &&
+                        result.offset() == whole.offset() &&
+                        result.dotsPerMeterX() == whole.dotsPerMeterX() &&
+                        result.text() == whole.text(),
+                    "cut and conversion match both retained spans and their metadata");
+            if (plan.needsConversion())
+                require(document.historyTransition(false).workingBytes() == 0,
+                        "undo after conversion shares the full original raster");
+            require(document.undo() && document.image() == original.image &&
+                        document.image().format() == format && document.redo() &&
+                        document.image() == result,
+                    "large styled crops round-trip exactly");
+        }
+    }
+
+    auto original = source();
+    original.image = pattern;
+    original.canvasRect = pattern.rect();
+    ImageEditingDocument document;
+    require(document.load(original), "open large strip cancellation fixture");
+    const auto caller = QThread::currentThread();
+    for (auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
+        for (int offset : {-33, 33}) {
+            const ImageEditingStrip strip{axis, 100, offset};
+            int polls = 0;
+            const auto cancelled = [&] {
+                require(QThread::currentThread() == caller,
+                        "only the preparing thread polls cancellation");
+                return ++polls >= 3;
+            };
+            const auto edit =
+                ImageEditingDocument::prepareEdit(document.stripRequest(strip), cancelled);
+            require(!edit.prepared() && polls >= 3 && document.image() == pattern &&
+                        !document.dirty(),
+                    "cancellation discards partial rows");
+            applyStrip(document, strip);
+            require(document.undo() && document.image() == pattern,
+                    "a subsequent strip can reuse workers and undo exactly");
+        }
+    }
+}
+
 void cropIntersectionsAndConversions() {
     using Style = ImageCropEffect::Style;
     ImageEditingDocument document;
@@ -736,10 +863,10 @@ void transformsRespectPixelAndCanvasCoordinates() {
 }
 
 void largeReplacedImagesReleaseOffTheOwnerThread() {
-    auto released = std::make_shared<std::promise<Qt::HANDLE>>();
+    auto released = std::make_shared<std::promise<QPointer<QThread>>>();
     auto done = released->get_future();
     auto resource = std::shared_ptr<void>(
-        released.get(), [released](void*) { released->set_value(QThread::currentThreadId()); });
+        released.get(), [released](void*) { released->set_value(QThread::currentThread()); });
     auto input = source();
     input.image = QImage(1024, 512, QImage::Format_ARGB32);
     input.image.fill(Qt::red);
@@ -749,12 +876,18 @@ void largeReplacedImagesReleaseOffTheOwnerThread() {
     require(document.load(input), "load a tracked large raster");
     input.image = {};
     transform(document, Transform::RotateClockwise);
-    require(done.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
-                done.get() != QThread::currentThreadId(),
+    require(done.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+            "the replaced raster is released");
+    const auto worker = done.get();
+    require(worker && worker != QThread::currentThread(),
             "the last reference to a replaced large raster retires on a worker");
+    const auto rotated = document.image();
     require(document.undo() && document.image().size() == QSize(1024, 512) &&
                 document.image().pixelColor(0, 0) == QColor(Qt::red),
             "undo reconstructs the image without retaining the released allocation");
+    document.waitForRasterReleaseForTesting();
+    require(rotated.isDetached(), "waiting for undo releases the document's rotated raster");
+    require(!worker.isNull(), "waiting for a raster release keeps the pool worker alive");
 }
 
 void orientationsRestoreExactAnnotatedCheckpoints() {
@@ -1040,6 +1173,8 @@ void runImageEditingDocumentTests() {
     cropHistoryPreservesPixelsAndCancellation();
     cropEffectsPreserveGeometryAndHistory();
     cropIntersectionsAndConversions();
+    transparentCropKeepsEarlierGapColors();
+    largeStripCopiesMatchNativePixels();
     cropHistoryTracksOnlySurvivingPixels();
     clippedCropIntersectionsMatchWholeImage();
     transformsRespectPixelAndCanvasCoordinates();

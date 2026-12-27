@@ -77,6 +77,36 @@ QColor cornerColor(const QColor& pixel, QPoint at, const ImageCropEdge& old, dou
                        current / (previous + current));
 }
 
+// At a perpendicular crossing the old contour varies only across the new band.
+// Cache its depth once per source pixel across that band, including the old phase
+// and any rotation or reflection. Keep the table only while the crossing is active.
+struct Crossing {
+    const ImageCropEdge* edge;
+    QList<double> depths;
+    double normal;
+
+    explicit Crossing(const ImageCropEdge* old)
+        : edge(old), normal(old->rows() ? old->toLocal.m22() : old->toLocal.m12()) {
+        const auto bounds = old->bounds;
+        const auto first = QPointF(bounds.topLeft()) + QPointF(0.5, 0.5);
+        const bool rows = old->rows();
+        const int count = rows ? bounds.width() : bounds.height();
+        depths.reserve(count);
+        for (int i = 0; i < count; ++i) {
+            const auto pixel = first + (rows ? QPointF(i, 0) : QPointF(0, i));
+            depths.append(old->depth(old->toLocal.map(pixel).x()));
+        }
+    }
+
+    double coverage(QPoint source) const {
+        const bool rows = edge->rows();
+        const int index = rows ? source.x() - edge->bounds.left() : source.y() - edge->bounds.top();
+        const double distance =
+            normal * ((rows ? source.y() : source.x()) + 0.5) + edge->toLocal.dy();
+        return depths.at(index) - distance;
+    }
+};
+
 // Sweep the scanlines in order. Only update the active contours at an endpoint,
 // preserving the newest-first priority returned by the history even for overlapping cuts.
 class CrossingSweep {
@@ -91,13 +121,13 @@ class CrossingSweep {
         std::ranges::sort(m_events, {}, &Event::position);
     }
 
-    const QList<const ImageCropEdge*>& at(int position) {
+    const QList<Crossing>& at(int position) {
         while (m_next < m_events.size() && m_events.at(m_next).position <= position) {
             const auto& event = m_events.at(m_next++);
             // The pointers all refer to the same immutable, contiguous edge array.
-            auto it = std::lower_bound(m_active.begin(), m_active.end(), event.edge);
+            auto it = std::ranges::lower_bound(m_active, event.edge, {}, &Crossing::edge);
             if (event.enter)
-                m_active.insert(it, event.edge);
+                m_active.insert(it, Crossing(event.edge));
             else
                 m_active.erase(it);
         }
@@ -112,22 +142,53 @@ class CrossingSweep {
     };
     const ImageCropEdges m_edges;
     QList<Event> m_events;
-    QList<const ImageCropEdge*> m_active;
+    QList<Crossing> m_active;
     qsizetype m_next = 0;
 };
 
-bool paintCorner(QImage& target, QPoint point, QPoint source, const ImageCropEdge& edge,
-                 double current, const QList<const ImageCropEdge*>& crossings) {
+// Use Qt's 16-bit premultiplication and rounding for the common screenshot format.
+// Other formats keep QImage's native color handling, including floating-point pixels.
+struct EdgePixel {
+    QImage& image;
+    QPoint point;
+    QRgb* packed;
+
+    QColor read() const {
+        return packed ? QColor(QRgba64::fromArgb32(*packed).unpremultiplied())
+                      : image.pixelColor(point);
+    }
+
+    void write(QColor color) const {
+        if (packed)
+            *packed = color.rgba64().premultiplied().toArgb32();
+        else
+            image.setPixelColor(point, color);
+    }
+
+    void blend(const QColor& gap, double fraction) const {
+        if (packed && gap.alphaF() == 0) {
+            // Fading into transparency preserves the straight RGB channels.
+            auto color = QRgba64::fromArgb32(*packed).unpremultiplied();
+            const auto alpha =
+                static_cast<float>((1 - fraction) * double(color.alpha() / 65535.0f));
+            color.setAlpha(static_cast<quint16>(qRound(alpha * 65535.0f)));
+            *packed = color.premultiplied().toArgb32();
+        } else {
+            write(interpolate(read(), gap, fraction));
+        }
+    }
+};
+
+bool paintCorner(const EdgePixel& pixel, QPoint source, const ImageCropEdge& edge, double current,
+                 const QList<Crossing>& crossings) {
     // The latest cut owns the pixels where parallel bands overlap.
-    for (const auto* crossing : crossings) {
-        const auto& old = *crossing;
+    for (const auto& crossing : crossings) {
+        const auto& old = *crossing.edge;
         if (!old.bounds.contains(source))
             continue;
-        const auto p = old.toLocal.map(QPointF(source) + QPointF(0.5, 0.5));
-        const double previous = old.depth(p.x()) - p.y();
+        const double previous = crossing.coverage(source);
         if (previous > -0.5) {
-            target.setPixelColor(
-                point, cornerColor(target.pixelColor(point), source, old, previous, edge, current));
+            pixel.write(cornerColor(pixel.read(), source, old, previous, edge, current));
             return true;
         }
     }
@@ -285,7 +346,12 @@ struct ImageCropHistory::Step {
     };
     std::shared_ptr<const Step> previous;
     std::variant<Cut, QTransform> operation;
+    bool transparentOnly;
 };
+
+bool ImageCropHistory::hasOnlyTransparentGaps() const {
+    return !m_latest || m_latest->transparentOnly;
+}
 
 void ImageCropHistory::append(const ImageStripPlan& plan) {
     if (!m_latest && plan.edges.isEmpty())
@@ -296,12 +362,13 @@ void ImageCropHistory::append(const ImageStripPlan& plan) {
     const Step::Cut cut{stripRect(strip.rows(), plan.resultSize, 0, strip.start),
                         stripRect(strip.rows(), plan.resultSize, seam, extent - seam),
                         plan.suffixOffset(), plan.edges};
-    m_latest = std::make_shared<Step>(m_latest, cut);
+    const bool transparent = plan.edges.isEmpty() || strip.effect.gapColor.alphaF() == 0;
+    m_latest = std::make_shared<Step>(m_latest, cut, transparent && hasOnlyTransparentGaps());
 }
 
 void ImageCropHistory::append(const QTransform& orientation) {
     if (m_latest)
-        m_latest = std::make_shared<Step>(m_latest, orientation);
+        m_latest = std::make_shared<Step>(m_latest, orientation, hasOnlyTransparentGaps());
 }
 
 qsizetype ImageCropHistory::size() const {
@@ -380,6 +447,13 @@ bool paintCropEdge(QImage& target, QPoint origin, const ImageCropEdge& edge,
         return false;
     fill.fill(color);
     const qsizetype bytes = target.depth() / 8;
+    const bool packed = target.format() == QImage::Format_ARGB32_Premultiplied;
+    // A prior colored gap can survive in the raster even underneath a newer cut.
+    // With only transparent gaps the solid run always clears the entire pixel.
+    const bool clearRun = packed && color.alphaF() == 0 && history.hasOnlyTransparentGaps();
+    auto* data = target.bits();
+    if (!data)
+        return false;
     const auto step = rows ? target.bytesPerLine() : bytes;
     const auto stride = edge.reverse ? -step : step;
 
@@ -398,11 +472,11 @@ bool paintCropEdge(QImage& target, QPoint origin, const ImageCropEdge& edge,
         const auto center = toImage.map(QPointF(i + 0.5, local.top() + 0.5));
         const QPoint pixel(qFloor(center.x()), qFloor(center.y()));
         const auto start = pixel - origin;
-        auto* line = target.scanLine(start.y()) + start.x() * bytes;
+        auto* line = data + start.y() * target.bytesPerLine() + start.x() * bytes;
         const auto& active = crossings.at(i);
         const bool crosses = !active.isEmpty();
         int j = local.top();
-        if (!crosses && bytes == 4) {
+        if (bytes == 4 && (!crosses || clearRun)) {
             const int count = std::min(qFloor(depth), stop) - j;
             if (count > 0) {
                 fillRun32(line, stride, count, fill);
@@ -412,15 +486,15 @@ bool paintCropEdge(QImage& target, QPoint origin, const ImageCropEdge& edge,
         for (; j < stop; ++j) {
             const int index = j - local.top();
             const auto offset = rows ? QPoint(0, direction * index) : QPoint(direction * index, 0);
-            if (crosses &&
-                paintCorner(target, start + offset, pixel + offset, edge, depth - j - 0.5, active))
+            auto* address = line + index * stride;
+            const EdgePixel destination{target, start + offset,
+                                        packed ? reinterpret_cast<QRgb*>(address) : nullptr};
+            if (crosses && paintCorner(destination, pixel + offset, edge, depth - j - 0.5, active))
                 continue;
             if (depth - j >= 1) {
-                std::memcpy(line + index * stride, fill.constBits(), static_cast<size_t>(bytes));
+                std::memcpy(address, fill.constBits(), static_cast<size_t>(bytes));
             } else {
-                const auto point = start + offset;
-                target.setPixelColor(point,
-                                     interpolate(target.pixelColor(point), color, depth - j));
+                destination.blend(color, depth - j);
             }
         }
     }
