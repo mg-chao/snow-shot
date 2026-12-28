@@ -11,7 +11,7 @@ use objc2_avf_audio::{AVAudioPCMBuffer, AVAudioTime};
 use objc2_core_audio::*;
 use objc2_core_foundation::{CFRetained, CFString};
 use objc2_core_media::CMClock;
-use objc2_foundation::NSError;
+use objc2_foundation::{NSError, NSOSStatusErrorDomain};
 use snow_media::time::{ClockDomain, MediaTime};
 use std::{ffi::c_void, ptr::NonNull, sync::Mutex, time::Duration};
 
@@ -29,6 +29,17 @@ fn address(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
         mElement: kAudioObjectPropertyElementMain,
     }
 }
+fn check_property_status(status: i32, selector: u32) -> MacResult<()> {
+    if status == 0 {
+        return Ok(());
+    }
+    Err(classify_microphone_error(MacError::Native {
+        domain: unsafe { NSOSStatusErrorDomain }.to_string(),
+        code: status as isize,
+        message: format!("reading CoreAudio property {selector:#x} failed"),
+    }))
+}
+
 fn property<T: Copy + Default>(id: u32, selector: u32) -> MacResult<T> {
     let mut result = T::default();
     let mut size = size_of::<T>() as u32;
@@ -43,7 +54,8 @@ fn property<T: Copy + Default>(id: u32, selector: u32) -> MacResult<T> {
             NonNull::from(&mut result).cast(),
         )
     };
-    if status != 0 || size != size_of::<T>() as u32 {
+    check_property_status(status, selector)?;
+    if size != size_of::<T>() as u32 {
         return Err(MacError::TargetUnavailable);
     }
     Ok(result)
@@ -73,7 +85,8 @@ pub fn input_devices() -> MacResult<Vec<InputDevice>> {
             NonNull::from(&mut size),
         )
     };
-    if status != 0 || size % 4 != 0 {
+    check_property_status(status, kAudioHardwarePropertyDevices)?;
+    if size % 4 != 0 {
         return Err(MacError::TargetUnavailable);
     }
     let mut ids = vec![0u32; size as usize / 4];
@@ -90,7 +103,8 @@ pub fn input_devices() -> MacResult<Vec<InputDevice>> {
             NonNull::new(ids.as_mut_ptr().cast()).unwrap(),
         )
     };
-    if status != 0 || size as usize > ids.len() * 4 {
+    check_property_status(status, kAudioHardwarePropertyDevices)?;
+    if size as usize > ids.len() * 4 || size % 4 != 0 {
         return Err(MacError::TargetUnavailable);
     }
     let mut devices = Vec::new();
@@ -106,14 +120,35 @@ pub fn input_devices() -> MacResult<Vec<InputDevice>> {
                 NonNull::from(&mut size),
             )
         };
-        if status == 0 && size > 0 {
-            devices.push(InputDevice {
-                id,
-                uid: string_property(id, kAudioDevicePropertyDeviceUID)?,
-                name: string_property(id, kAudioObjectPropertyName)?,
-                is_default: id == default,
-            });
+        if status == kAudioHardwareUnknownPropertyError {
+            continue;
         }
+        // Skip endpoints that disappeared during the scan. Other failures must reach
+        // the caller so that permission errors cannot trigger an input substitution.
+        match check_property_status(status, kAudioDevicePropertyStreams) {
+            Ok(()) if size == 0 => continue,
+            Ok(()) => {}
+            Err(MacError::TargetUnavailable) => continue,
+            Err(error) => return Err(error),
+        }
+        let uid = match string_property(id, kAudioDevicePropertyDeviceUID) {
+            Ok(uid) => uid,
+            Err(MacError::TargetUnavailable) => continue,
+            Err(error) => return Err(error),
+        };
+        if uid.is_empty() {
+            continue;
+        }
+        let name = string_property(id, kAudioObjectPropertyName)
+            .ok()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| uid.clone());
+        devices.push(InputDevice {
+            id,
+            uid,
+            name,
+            is_default: id == default,
+        });
     }
     Ok(devices)
 }
@@ -180,6 +215,39 @@ unsafe extern "C" {
 // fails. All throwing operations and cleanup stay inside the native boundary.
 struct NativeCapture(NonNull<c_void>);
 
+// Only known CoreAudio device failures allow retrying with another input. Preserve
+// other domains (including Objective-C exceptions) and the original diagnostics.
+fn classify_microphone_error(error: MacError) -> MacError {
+    let MacError::Native { domain, code, .. } = &error else {
+        return error;
+    };
+    if *domain != unsafe { NSOSStatusErrorDomain }.to_string() {
+        return error;
+    }
+    let Ok(status) = i32::try_from(*code) else {
+        return error;
+    };
+    if [
+        kAudioHardwareBadDeviceError,
+        kAudioHardwareBadObjectError,
+        kAudioHardwareNotRunningError,
+        kAudioHardwareNotReadyError,
+    ]
+    .contains(&status)
+    {
+        MacError::TargetUnavailable
+    } else if [
+        kAudioDevicePermissionsError,
+        objc2_audio_toolbox::kAudioUnitErr_Unauthorized,
+    ]
+    .contains(&status)
+    {
+        MacError::MicrophonePermissionDenied
+    } else {
+        error
+    }
+}
+
 fn native_result(error: *mut NSError) -> MacResult<()> {
     // SAFETY: the bridge transfers a retained NSError, or null on success.
     let Some(error) = (unsafe { Retained::from_raw(error) }) else {
@@ -187,7 +255,7 @@ fn native_result(error: *mut NSError) -> MacResult<()> {
     };
     let error = MacError::from_native(&error);
     report_native_error(&error);
-    Err(error)
+    Err(classify_microphone_error(error))
 }
 
 impl NativeCapture {
@@ -437,6 +505,53 @@ mod tests {
                 assert_eq!(frame, [i as f32, -(i as f32)]);
             }
         }
+    }
+
+    #[test]
+    fn microphone_startup_classifies_only_known_core_audio_errors() {
+        use super::*;
+        let native = |status: i32| MacError::Native {
+            domain: unsafe { NSOSStatusErrorDomain }.to_string(),
+            code: status as isize,
+            message: "selecting input device failed".into(),
+        };
+        for status in [
+            kAudioHardwareBadDeviceError,
+            kAudioHardwareBadObjectError,
+            kAudioHardwareNotRunningError,
+            kAudioHardwareNotReadyError,
+        ] {
+            assert!(matches!(
+                classify_microphone_error(native(status)),
+                MacError::TargetUnavailable
+            ));
+        }
+        for status in [
+            kAudioDevicePermissionsError,
+            objc2_audio_toolbox::kAudioUnitErr_Unauthorized,
+        ] {
+            assert!(matches!(
+                classify_microphone_error(native(status)),
+                MacError::MicrophonePermissionDenied
+            ));
+            assert!(matches!(
+                check_property_status(status, kAudioDevicePropertyDeviceUID),
+                Err(MacError::MicrophonePermissionDenied)
+            ));
+        }
+        assert!(matches!(
+            classify_microphone_error(native(kAudioHardwareUnspecifiedError)),
+            MacError::Native { .. }
+        ));
+        let exception = MacError::Native {
+            domain: "snow.microphone.exception".into(),
+            code: kAudioHardwareBadDeviceError as isize,
+            message: "exception".into(),
+        };
+        assert!(matches!(
+            classify_microphone_error(exception),
+            MacError::Native { .. }
+        ));
     }
 
     #[test]

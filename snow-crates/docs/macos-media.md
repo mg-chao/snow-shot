@@ -401,6 +401,15 @@ the current recording config include this structure. Recompile C callers after
 layout changes.
 
 Use `SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION` and the matching structure size.
+Call `snow_recording_enumerate_microphones` on a worker to list active input IDs
+and display names. Copy both strings during the callback. Set
+`microphone_device_id_utf8` to the preferred ID or leave it null for the system
+default. Pass the same preference to `snow_recording_audio_monitor_create`.
+If the preferred input is unavailable at startup, the audio worker tries the
+default once. Permission denial and cancellation stop acquisition. The worker
+keeps the resolved selector for recovery, and the next recording tries the saved
+preference again.
+
 The `system_audio_gain_db` and `microphone_gain_db` fields accept integer gains
 from -24 to 24 dB. Gain is applied before mixing or separate-track encoding.
 Live controls use `snow_recording_session_set_audio_gain`. Opt-in metering uses

@@ -62,7 +62,7 @@ enum class SettingsSelectSource {
     Fixed,
     LanguageCatalog,
     FontFamilies,
-    TranslationServices,
+    RefreshOnOpen,
 };
 
 enum class SettingsSelectBinding {
@@ -101,6 +101,7 @@ enum class SettingsSelectBinding {
     PinDoubleClickAction,
     PinMiddleClickAction,
     ScreenRecordingClarity,
+    ScreenRecordingMicrophoneDevice,
     ScreenRecordingAudioQuality,
     ScreenRecordingFrameRate,
     AnimatedImageClarity,
@@ -136,6 +137,8 @@ struct SettingsSelectDefinition {
     SettingsSelectBinding binding = SettingsSelectBinding::Theme;
     SettingsSelectSource source = SettingsSelectSource::Fixed;
     QVector<SettingsOptionDefinition> options;
+    TranslatableText placeholder{};
+    bool fitPopupToContents = false;
 };
 
 enum class SettingsSwitchBinding {

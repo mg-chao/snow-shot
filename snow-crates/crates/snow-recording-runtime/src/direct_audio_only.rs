@@ -230,12 +230,7 @@ fn open_sources(
     changes: &Receiver<()>,
     cancellation: &CancellationToken,
 ) -> Result<AudioStreamHandle> {
-    let mut options = AudioStreamConfig {
-        cancellation: cancellation.clone(),
-        ..Default::default()
-    };
-    options.system.enabled = config.enable_system_audio;
-    options.microphone.enabled = config.enable_microphone;
+    let mut options = config.audio_stream_config(cancellation);
     options.microphone.output_format = AudioFormat::new(AUDIO_SAMPLE_RATE, AUDIO_CHANNELS);
     // Let both devices report their own startup result before admitting the recording.
     options.system.required = false;
@@ -297,7 +292,18 @@ mod tests {
         fn enumerate_devices(&self, _: DeviceFlow) -> AudioResult<Vec<AudioDeviceInfo>> {
             Ok(vec![])
         }
-        fn create_engine(&self, _: AudioStreamConfig) -> AudioResult<Box<dyn AudioRecorderEngine>> {
+        fn create_engine(
+            &self,
+            config: AudioStreamConfig,
+            _: &snow_audio_recorder::AudioControlHandle,
+        ) -> AudioResult<Box<dyn AudioRecorderEngine>> {
+            use snow_audio_recorder::DeviceSelector;
+            let expected = if config.microphone.enabled {
+                DeviceSelector::Id("usb".into())
+            } else {
+                DeviceSelector::DefaultCapture
+            };
+            assert_eq!(config.microphone.device, expected);
             Ok(Box::new(SilentEndpoints(self.0)))
         }
     }
@@ -324,6 +330,7 @@ mod tests {
             let mut config = DirectRecordingConfig::audio_only("test.m4a".into());
             config.enable_system_audio = states[0] != Disabled;
             config.enable_microphone = states[1] != Disabled;
+            config.microphone_device_id = Some("usb".into());
             let (tx, rx) = crossbeam_channel::bounded(1);
             let controls = AudioControlHandle::new().with_status_observer(move || {
                 let _ = tx.try_send(());
@@ -373,7 +380,11 @@ mod tests {
         fn enumerate_devices(&self, _: DeviceFlow) -> AudioResult<Vec<AudioDeviceInfo>> {
             Ok(vec![])
         }
-        fn create_engine(&self, _: AudioStreamConfig) -> AudioResult<Box<dyn AudioRecorderEngine>> {
+        fn create_engine(
+            &self,
+            _: AudioStreamConfig,
+            _: &snow_audio_recorder::AudioControlHandle,
+        ) -> AudioResult<Box<dyn AudioRecorderEngine>> {
             Ok(Box::new(self.0.lock().unwrap().take().unwrap()))
         }
     }

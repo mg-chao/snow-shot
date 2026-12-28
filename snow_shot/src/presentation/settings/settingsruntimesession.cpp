@@ -116,6 +116,11 @@ SettingsRuntimeSession::SettingsRuntimeSession(const SettingsRegistry& registry,
             &SettingsRuntimeSession::operationMessage);
     connect(&m_backend, &SettingsBackend::actionFinished, this,
             &SettingsRuntimeSession::actionFinished);
+    connect(&m_backend, &SettingsBackend::selectOptionsChanged, this,
+            [this](SettingsSelectBinding binding) {
+                if (const auto* descriptor = descriptorForSelect(binding))
+                    refreshOptions(*descriptor);
+            });
     connect(&m_backend, &SettingsBackend::synchronized, this, [this] {
         // A reset/import may notify once per key. Read the final backend snapshot once
         // after the burst, without reentering the write that emitted the notification.

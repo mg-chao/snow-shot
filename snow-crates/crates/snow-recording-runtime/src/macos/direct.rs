@@ -101,9 +101,7 @@ fn native_config(
     let audio = (config.format == ExportFormat::Mp4
         && (config.enable_microphone || config.enable_system_audio))
         .then(|| {
-            let mut audio = AudioStreamConfig::default();
-            audio.system.enabled = config.enable_system_audio;
-            audio.microphone.enabled = config.enable_microphone;
+            let mut audio = config.audio_stream_config(&session.config().cancellation);
             audio.system.required = config.enable_system_audio;
             audio.microphone.required = config.enable_microphone;
             audio
@@ -491,6 +489,7 @@ mod tests {
             quality: 80,
             prefer_hardware_encoder: true,
             enable_microphone: false,
+            microphone_device_id: None,
             enable_system_audio: false,
             show_cursor: true,
             keyboard: None,

@@ -6,12 +6,16 @@ use crate::device::{AudioDeviceInfo, DeviceFlow, DeviceSelector};
 use crate::error::AudioResult;
 use crate::format::AudioFormat;
 use crate::streaming::AudioStreamHandle;
+#[cfg(any(windows, target_os = "macos", test))]
+use crate::{AudioControlHandle, AudioError, AudioSourceKind, AudioSourceStatus};
+use snow_core::cancellation::CancellationToken;
 
 #[derive(Clone, Debug)]
 pub struct SourceConfig {
     pub enabled: bool,
     pub required: bool,
     pub device: DeviceSelector,
+    startup_fallback: Option<DeviceSelector>,
     pub output_format: AudioFormat,
     pub packet_duration: Duration,
 }
@@ -22,6 +26,7 @@ impl SourceConfig {
             enabled: true,
             required: true,
             device,
+            startup_fallback: None,
             output_format: AudioFormat::new(48_000, channels),
             packet_duration: Duration::from_millis(10),
         }
@@ -33,6 +38,39 @@ impl SourceConfig {
 
     pub fn default_microphone() -> Self {
         Self::with_defaults(DeviceSelector::DefaultCapture, 1)
+    }
+
+    pub(crate) fn prefer_microphone(&mut self, id: Option<&str>) {
+        if let Some(id) = id.filter(|id| !id.is_empty()) {
+            self.device = DeviceSelector::Id(id.to_owned());
+            self.startup_fallback = Some(DeviceSelector::DefaultCapture);
+        } else {
+            self.device = DeviceSelector::DefaultCapture;
+            self.startup_fallback = None;
+        }
+    }
+
+    /// Only the first open may switch to the default. Recovery retries the resolved device.
+    #[cfg(any(windows, target_os = "macos", test))]
+    fn open_initial<T>(
+        &mut self,
+        cancellation: &CancellationToken,
+        mut start: impl FnMut(&Self) -> AudioResult<T>,
+    ) -> AudioResult<T> {
+        let mut open = |source: &Self| {
+            if cancellation.is_canceled() {
+                Err(AudioError::Canceled)
+            } else {
+                start(source)
+            }
+        };
+        match (open(self), self.startup_fallback.take()) {
+            (Err(AudioError::DeviceUnavailable(_) | AudioError::DeviceLost), Some(default)) => {
+                self.device = default;
+                open(self)
+            }
+            (result, _) => result,
+        }
     }
 
     pub fn validate(&self) -> AudioResult<()> {
@@ -48,6 +86,55 @@ impl SourceConfig {
         }
         Ok(())
     }
+}
+
+/// Classify the native result before optional-source errors are suppressed. The
+/// publication is short and ordered against cancellation; native creation never
+/// runs while holding the token's publication lock.
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn start_source<T>(
+    source: AudioSourceKind,
+    config: &mut SourceConfig,
+    cancellation: &CancellationToken,
+    control: &AudioControlHandle,
+    status: &mut AudioSourceStatus,
+    start: impl FnMut(&SourceConfig) -> AudioResult<T>,
+) -> AudioResult<Option<T>> {
+    let opened = if config.enabled {
+        config.open_initial(cancellation, start).map(Some)
+    } else {
+        Ok(None)
+    };
+    let result = match opened {
+        Ok(stream) => {
+            *status = if stream.is_some() {
+                AudioSourceStatus::Ready
+            } else {
+                AudioSourceStatus::Disabled
+            };
+            Ok(stream)
+        }
+        Err(error) => {
+            *status = match error {
+                AudioError::AccessDenied => AudioSourceStatus::PermissionDenied,
+                AudioError::Canceled => AudioSourceStatus::Stopped,
+                _ => AudioSourceStatus::Unavailable,
+            };
+            if config.required || matches!(error, AudioError::Canceled) {
+                Err(error)
+            } else {
+                Ok(None)
+            }
+        }
+    };
+    if cancellation
+        .commit(|| control.set_source_status(source, *status))
+        .is_err()
+    {
+        *status = AudioSourceStatus::Stopped;
+        return Err(AudioError::Canceled);
+    }
+    result
 }
 
 #[derive(Clone, Debug)]
@@ -73,7 +160,7 @@ impl Default for RestartPolicy {
 pub struct AudioStreamConfig {
     /// Controller-accepted stop, visible even while the consumer is busy finalizing video.
     pub recording_stop: Option<Arc<OnceLock<Instant>>>,
-    pub cancellation: snow_core::cancellation::CancellationToken,
+    pub cancellation: CancellationToken,
     pub system: SourceConfig,
     pub microphone: SourceConfig,
     pub event_buffer_depth: usize,
@@ -96,6 +183,25 @@ impl Default for AudioStreamConfig {
 }
 
 impl AudioStreamConfig {
+    /// Both recording and preview honor a saved input only when the microphone is enabled.
+    pub fn for_sources(
+        system: bool,
+        microphone: bool,
+        microphone_id: Option<&str>,
+        cancellation: CancellationToken,
+    ) -> Self {
+        let mut config = Self {
+            cancellation,
+            ..Self::default()
+        };
+        config.system.enabled = system;
+        config.microphone.enabled = microphone;
+        if microphone {
+            config.microphone.prefer_microphone(microphone_id);
+        }
+        config
+    }
+
     pub fn validate(&self) -> AudioResult<()> {
         if self.cancellation.is_canceled() {
             return Err(crate::error::AudioError::Canceled);
@@ -208,9 +314,7 @@ impl AudioSession {
     }
 
     pub fn start_streaming(&self, config: AudioStreamConfig) -> AudioResult<AudioStreamHandle> {
-        config.validate()?;
-        let engine = self.backend.create_engine(config.clone())?;
-        AudioStreamHandle::start(engine, config)
+        self.start_streaming_with_controls(config, crate::AudioControlHandle::new())
     }
 
     pub fn start_streaming_with_controls(
@@ -229,7 +333,7 @@ impl AudioSession {
         }
         let engine = self
             .backend
-            .create_engine_with_controls(config.clone(), &control)
+            .create_engine(config.clone(), &control)
             .inspect_err(|error| {
                 let _ = config
                     .cancellation
@@ -238,7 +342,7 @@ impl AudioSession {
                     control.mark_stopped();
                 }
             })?;
-        AudioStreamHandle::start_with_controls(engine, config, control)
+        AudioStreamHandle::start(engine, config, control)
     }
 }
 
@@ -246,6 +350,145 @@ impl AudioSession {
 mod tests {
     use super::*;
     use crate::{AudioControlHandle, AudioError, AudioSourceKind, AudioSourceStatus};
+
+    fn open_microphone(
+        config: &mut AudioStreamConfig,
+        control: &AudioControlHandle,
+        open: impl FnMut(&SourceConfig) -> AudioResult<()>,
+    ) -> AudioResult<Option<()>> {
+        start_source(
+            AudioSourceKind::Microphone,
+            &mut config.microphone,
+            &config.cancellation,
+            control,
+            &mut AudioSourceStatus::Starting,
+            open,
+        )
+    }
+
+    #[test]
+    fn microphone_preference_only_falls_back_during_initial_open() {
+        let saved =
+            AudioStreamConfig::for_sources(false, true, Some("headset"), Default::default());
+        let headset = DeviceSelector::Id("headset".into());
+        let control = AudioControlHandle::new();
+        control.initialize_sources(false, true);
+        let mut first = saved.clone();
+        let mut attempts = Vec::new();
+        open_microphone(&mut first, &control, |config| {
+            attempts.push(config.device.clone());
+            assert_eq!(
+                control.source_status(AudioSourceKind::Microphone),
+                AudioSourceStatus::Starting
+            );
+            if config.device == headset {
+                Err(AudioError::DeviceLost)
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, [headset.clone(), DeviceSelector::DefaultCapture]);
+        assert_eq!(first.microphone.device, DeviceSelector::DefaultCapture);
+        assert_eq!(
+            control.source_status(AudioSourceKind::Microphone),
+            AudioSourceStatus::Ready
+        );
+
+        let mut next = saved;
+        open_microphone(&mut next, &control, |config| {
+            assert_eq!(config.device, headset);
+            Ok(())
+        })
+        .unwrap();
+        let mut attempts = 0;
+        let result = open_microphone(&mut next, &control, |_| {
+            attempts += 1;
+            Err(AudioError::DeviceLost)
+        });
+        assert!(matches!(result, Err(AudioError::DeviceLost)));
+        assert_eq!(attempts, 1);
+        assert_eq!(next.microphone.device, headset);
+    }
+
+    #[test]
+    fn microphone_retry_keeps_the_default_after_both_startup_opens_fail() {
+        let mut config =
+            AudioStreamConfig::for_sources(false, true, Some("headset"), Default::default());
+        let control = AudioControlHandle::new();
+        control.initialize_sources(false, true);
+        let mut attempts = Vec::new();
+        let result = open_microphone(&mut config, &control, |source| {
+            attempts.push(source.device.clone());
+            Err(AudioError::DeviceLost)
+        });
+        assert!(matches!(result, Err(AudioError::DeviceLost)));
+        assert_eq!(
+            control.source_status(AudioSourceKind::Microphone),
+            AudioSourceStatus::Unavailable
+        );
+
+        open_microphone(&mut config, &control, |source| {
+            attempts.push(source.device.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            attempts,
+            [
+                DeviceSelector::Id("headset".into()),
+                DeviceSelector::DefaultCapture,
+                DeviceSelector::DefaultCapture,
+            ]
+        );
+        assert_eq!(
+            control.source_status(AudioSourceKind::Microphone),
+            AudioSourceStatus::Ready
+        );
+    }
+
+    #[test]
+    fn microphone_fallback_is_bounded_and_respects_denial_and_cancellation() {
+        let control = AudioControlHandle::new();
+        for (failure, expected, status) in [
+            (
+                AudioError::DeviceUnavailable("busy".into()),
+                2,
+                AudioSourceStatus::Unavailable,
+            ),
+            (
+                AudioError::AccessDenied,
+                1,
+                AudioSourceStatus::PermissionDenied,
+            ),
+            (AudioError::Canceled, 1, AudioSourceStatus::Stopped),
+        ] {
+            let mut config =
+                AudioStreamConfig::for_sources(false, true, Some("mic"), Default::default());
+            let mut attempts = 0;
+            let result = open_microphone(&mut config, &control, |_| {
+                attempts += 1;
+                Err(failure.clone())
+            });
+            assert!(result.is_err());
+            assert_eq!(attempts, expected);
+            assert_eq!(control.source_status(AudioSourceKind::Microphone), status);
+        }
+        control.initialize_sources(false, true);
+        let cancellation = CancellationToken::default();
+        let mut config =
+            AudioStreamConfig::for_sources(false, true, Some("mic"), cancellation.clone());
+        let result = open_microphone(&mut config, &control, |source| {
+            assert!(!source.device.is_default());
+            cancellation.cancel();
+            Err(AudioError::DeviceLost)
+        });
+        assert!(matches!(result, Err(AudioError::Canceled)));
+        assert_eq!(
+            control.source_status(AudioSourceKind::Microphone),
+            AudioSourceStatus::Starting
+        );
+    }
 
     #[test]
     fn all_optional_startup_failures_keep_individual_source_statuses() {
@@ -255,12 +498,6 @@ mod tests {
                 Ok(Vec::new())
             }
             fn create_engine(
-                &self,
-                _: AudioStreamConfig,
-            ) -> AudioResult<Box<dyn crate::backend::AudioRecorderEngine>> {
-                Err(AudioError::DeviceUnavailable("no sources".into()))
-            }
-            fn create_engine_with_controls(
                 &self,
                 config: AudioStreamConfig,
                 control: &AudioControlHandle,
@@ -279,7 +516,7 @@ mod tests {
                         );
                     })
                     .unwrap();
-                self.create_engine(config)
+                Err(AudioError::DeviceUnavailable("no sources".into()))
             }
         }
         let session = AudioSession::builder()
@@ -318,12 +555,6 @@ mod tests {
             }
             fn create_engine(
                 &self,
-                _: AudioStreamConfig,
-            ) -> AudioResult<Box<dyn crate::backend::AudioRecorderEngine>> {
-                Ok(Box::new(SilentEngine))
-            }
-            fn create_engine_with_controls(
-                &self,
                 config: AudioStreamConfig,
                 control: &AudioControlHandle,
             ) -> AudioResult<Box<dyn crate::backend::AudioRecorderEngine>> {
@@ -338,7 +569,7 @@ mod tests {
                         );
                     })
                     .unwrap();
-                self.create_engine(config)
+                Ok(Box::new(SilentEngine))
             }
         }
         let session = AudioSession::builder()

@@ -22,6 +22,5 @@ pub struct AudioDeviceInfo {
     pub id: String,
     pub name: String,
     pub is_default: bool,
-    pub is_active: bool,
     pub flow: DeviceFlow,
 }

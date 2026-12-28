@@ -126,18 +126,12 @@ pub(crate) fn record_drain_error(
 
 pub trait AudioBackend: Send + Sync {
     fn enumerate_devices(&self, flow: DeviceFlow) -> AudioResult<Vec<AudioDeviceInfo>>;
-    fn create_engine(&self, config: AudioStreamConfig)
-    -> AudioResult<Box<dyn AudioRecorderEngine>>;
-
-    /// Publish source-specific initialization failures even when no engine starts.
-    /// Backends that do not report startup state retain the existing creation path.
-    fn create_engine_with_controls(
+    /// Publish each source's startup status even if the engine delivers no packets.
+    fn create_engine(
         &self,
         config: AudioStreamConfig,
-        _control: &crate::AudioControlHandle,
-    ) -> AudioResult<Box<dyn AudioRecorderEngine>> {
-        self.create_engine(config)
-    }
+        control: &crate::AudioControlHandle,
+    ) -> AudioResult<Box<dyn AudioRecorderEngine>>;
 }
 
 pub fn backend_for_kind(kind: AudioBackendKind) -> AudioResult<Arc<dyn AudioBackend>> {

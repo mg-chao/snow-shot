@@ -5251,6 +5251,9 @@ void recordingGainSettingsPersistAndValidate() {
     const storage::RecordingSettings settings;
     require(settings.microphoneGainDb() == 0 && settings.systemAudioGainDb() == 0,
             "both new and legacy recording gains default to zero");
+    require(settings.microphoneDeviceId().isEmpty() &&
+                settings.setMicrophoneDeviceId(QStringLiteral("usb-headset")),
+            "recordings follow the default microphone until a device is chosen");
     require(settings.setMicrophoneGainDb(-24) && settings.setSystemAudioGainDb(24),
             "independent gains accept symmetric endpoints");
     require(!settings.setMicrophoneGainDb(-25) && !settings.setSystemAudioGainDb(25) &&
@@ -5260,6 +5263,10 @@ void recordingGainSettingsPersistAndValidate() {
     initialize(executable, temporary.filePath(QStringLiteral("settings")));
     require(settings.microphoneGainDb() == -24 && settings.systemAudioGainDb() == 24,
             "independent gain preferences survive restart");
+    require(settings.microphoneDeviceId() == QStringLiteral("usb-headset") &&
+                settings.setMicrophoneDeviceId(QStringLiteral("")) &&
+                settings.microphoneDeviceId().isEmpty(),
+            "an offline microphone preference survives restart and can be cleared");
     require(appStorage.configuration().setValues(
                 {{QStringLiteral("screen_recording/microphone_gain_db"),
                   storage::ConfigurationSchema::defaultValue(

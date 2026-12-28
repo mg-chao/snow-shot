@@ -9,9 +9,8 @@ use crate::{
     device::{AudioDeviceInfo, DeviceFlow, DeviceSelector},
     error::{AudioError, AudioResult},
     packet::{AudioEvent, AudioPacket, AudioPacketMetadata, AudioSourceKind},
-    session::{AudioStreamConfig, SourceConfig},
+    session::{AudioStreamConfig, start_source},
 };
-use snow_core::cancellation::CancellationToken;
 use snow_core::timestamp::{MediaTime, StreamTimestamp, TickFormat};
 use snow_macos::{
     MacError,
@@ -46,55 +45,6 @@ fn selected_input<'a>(
         })
         .ok_or(AudioError::DeviceLost)
 }
-/// Classify the native result before optional-source errors are suppressed. The
-/// publication is short and ordered against cancellation; native creation never
-/// runs while holding the token's publication lock.
-fn start_source<T>(
-    source: AudioSourceKind,
-    config: &SourceConfig,
-    cancellation: &CancellationToken,
-    control: Option<&AudioControlHandle>,
-    status: &mut AudioSourceStatus,
-    start: impl FnOnce() -> snow_macos::MacResult<T>,
-) -> AudioResult<Option<T>> {
-    let result = if !config.enabled {
-        *status = AudioSourceStatus::Disabled;
-        Ok(None)
-    } else {
-        match start() {
-            Ok(stream) => {
-                *status = AudioSourceStatus::Ready;
-                Ok(Some(stream))
-            }
-            Err(error) => {
-                *status = match error {
-                    MacError::PermissionDenied | MacError::MicrophonePermissionDenied => {
-                        AudioSourceStatus::PermissionDenied
-                    }
-                    MacError::Canceled => AudioSourceStatus::Stopped,
-                    _ => AudioSourceStatus::Unavailable,
-                };
-                if config.required || matches!(error, MacError::Canceled) {
-                    Err(map_error(error))
-                } else {
-                    Ok(None)
-                }
-            }
-        }
-    };
-    if cancellation
-        .commit(|| {
-            if let Some(control) = control {
-                control.set_source_status(source, *status);
-            }
-        })
-        .is_err()
-    {
-        *status = AudioSourceStatus::Stopped;
-        return Err(AudioError::Canceled);
-    }
-    result
-}
 impl AudioBackend for MacAudioBackend {
     fn enumerate_devices(&self, flow: DeviceFlow) -> AudioResult<Vec<AudioDeviceInfo>> {
         if flow == DeviceFlow::Render {
@@ -102,7 +52,6 @@ impl AudioBackend for MacAudioBackend {
                 id: "sck:system".into(),
                 name: "System audio".into(),
                 is_default: true,
-                is_active: true,
                 flow,
             }]);
         }
@@ -113,7 +62,6 @@ impl AudioBackend for MacAudioBackend {
                 id: d.uid,
                 name: d.name,
                 is_default: d.is_default,
-                is_active: true,
                 flow,
             })
             .collect())
@@ -121,16 +69,10 @@ impl AudioBackend for MacAudioBackend {
     fn create_engine(
         &self,
         config: AudioStreamConfig,
-    ) -> AudioResult<Box<dyn AudioRecorderEngine>> {
-        Self::create_engine_impl(config, None)
-    }
-    fn create_engine_with_controls(
-        &self,
-        config: AudioStreamConfig,
         control: &AudioControlHandle,
     ) -> AudioResult<Box<dyn AudioRecorderEngine>> {
         let cancellation = config.cancellation.clone();
-        Self::create_engine_impl(config, Some(control)).inspect_err(|_| {
+        Self::create_engine_impl(config, control).inspect_err(|_| {
             // Successful sources were dropped with the failed session. Preserve
             // classified failures, while stopping those that cannot deliver PCM.
             if cancellation.commit(|| control.mark_stopped()).is_err() {
@@ -141,8 +83,8 @@ impl AudioBackend for MacAudioBackend {
 }
 impl MacAudioBackend {
     fn create_engine_impl(
-        config: AudioStreamConfig,
-        control: Option<&AudioControlHandle>,
+        mut config: AudioStreamConfig,
+        control: &AudioControlHandle,
     ) -> AudioResult<Box<dyn AudioRecorderEngine>> {
         config.validate()?;
         if config.system.enabled && !matches!(config.system.device, DeviceSelector::DefaultRender) {
@@ -153,40 +95,39 @@ impl MacAudioBackend {
         let mut source_states = [AudioSourceStatus::Disabled; 2];
         let system = start_source(
             AudioSourceKind::System,
-            &config.system,
+            &mut config.system,
             &config.cancellation,
             control,
             &mut source_states[0],
-            || {
+            |_| {
                 SystemAudioStream::start_cancelable(
                     config.cancellation.clone(),
                     Duration::from_secs(5),
                 )
+                .map_err(map_error)
             },
         )?;
         if config.cancellation.is_canceled() {
             return Err(AudioError::Canceled);
         }
-        let uid = if config.microphone.enabled {
-            match &config.microphone.device {
-                DeviceSelector::DefaultCapture => None,
-                DeviceSelector::Id(id) => Some(id.as_str()),
-                _ => {
-                    return Err(AudioError::InvalidConfig(
-                        "invalid microphone selector".into(),
-                    ));
-                }
-            }
-        } else {
-            None
-        };
         let microphone = start_source(
             AudioSourceKind::Microphone,
-            &config.microphone,
+            &mut config.microphone,
             &config.cancellation,
             control,
             &mut source_states[1],
-            || MicrophoneStream::start_cancelable(uid, &config.cancellation),
+            |source| {
+                let uid = match &source.device {
+                    DeviceSelector::DefaultCapture => None,
+                    DeviceSelector::Id(id) => Some(id.as_str()),
+                    _ => {
+                        return Err(AudioError::InvalidConfig(
+                            "invalid microphone selector".into(),
+                        ));
+                    }
+                };
+                MicrophoneStream::start_cancelable(uid, &config.cancellation).map_err(map_error)
+            },
         )?;
         if system.is_none() && microphone.is_none() {
             return Err(AudioError::DeviceUnavailable(
@@ -648,6 +589,8 @@ impl AudioRecorderEngine for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::SourceConfig;
+    use snow_core::cancellation::CancellationToken;
 
     fn engine_with_optional_sources() -> Engine {
         let mut config = AudioStreamConfig::default();
@@ -843,11 +786,11 @@ mod tests {
         assert!(
             start_source::<()>(
                 AudioSourceKind::Microphone,
-                &config,
+                &mut config,
                 &cancellation,
-                Some(&control),
+                &control,
                 &mut status,
-                || Err(MacError::MicrophonePermissionDenied),
+                |_| Err(map_error(MacError::MicrophonePermissionDenied)),
             )
             .unwrap()
             .is_none()
@@ -860,11 +803,11 @@ mod tests {
         assert!(
             start_source::<()>(
                 AudioSourceKind::System,
-                &config,
+                &mut config,
                 &cancellation,
-                Some(&control),
+                &control,
                 &mut status,
-                || Err(MacError::TargetUnavailable),
+                |_| Err(map_error(MacError::TargetUnavailable)),
             )
             .unwrap()
             .is_none()
@@ -879,6 +822,40 @@ mod tests {
     }
 
     #[test]
+    fn preferred_microphone_fallback_publishes_only_the_final_startup_status() {
+        let control = AudioControlHandle::new();
+        control.initialize_sources(false, true);
+        let mut config = SourceConfig::default_microphone();
+        config.prefer_microphone(Some("offline"));
+        let mut status = AudioSourceStatus::Starting;
+        let stream = start_source(
+            AudioSourceKind::Microphone,
+            &mut config,
+            &CancellationToken::default(),
+            &control,
+            &mut status,
+            |source| match &source.device {
+                DeviceSelector::Id(_) => Err(map_error(MacError::TargetUnavailable)),
+                DeviceSelector::DefaultCapture => {
+                    assert_eq!(
+                        control.take_levels().microphone.status,
+                        AudioSourceStatus::Starting
+                    );
+                    Ok(())
+                }
+                _ => panic!("unresolved device"),
+            },
+        )
+        .unwrap();
+        assert_eq!(stream, Some(()));
+        assert_eq!(config.device, DeviceSelector::DefaultCapture);
+        assert_eq!(
+            control.take_levels().microphone.status,
+            AudioSourceStatus::Ready
+        );
+    }
+
+    #[test]
     fn native_microphone_failure_is_classified_without_losing_required_error() {
         for required in [false, true] {
             let control = AudioControlHandle::new();
@@ -888,16 +865,16 @@ mod tests {
             let mut status = AudioSourceStatus::Starting;
             let result = start_source::<()>(
                 AudioSourceKind::Microphone,
-                &config,
+                &mut config,
                 &CancellationToken::default(),
-                Some(&control),
+                &control,
                 &mut status,
-                || {
-                    Err(MacError::Native {
+                |_| {
+                    Err(map_error(MacError::Native {
                         domain: "com.apple.coreaudio.avfaudio".into(),
                         code: 0,
                         message: "microphone install-tap: hardware format mismatch".into(),
-                    })
+                    }))
                 },
             );
             assert_eq!(status, AudioSourceStatus::Unavailable);
@@ -925,11 +902,11 @@ mod tests {
         assert!(matches!(
             start_source::<()>(
                 AudioSourceKind::Microphone,
-                &config,
+                &mut config,
                 &cancellation,
-                Some(&control),
+                &control,
                 &mut status,
-                || Err(MacError::MicrophonePermissionDenied),
+                |_| Err(map_error(MacError::MicrophonePermissionDenied)),
             ),
             Err(AudioError::AccessDenied)
         ));
@@ -938,11 +915,11 @@ mod tests {
         assert!(
             start_source::<()>(
                 AudioSourceKind::System,
-                &config,
+                &mut config,
                 &cancellation,
-                Some(&control),
+                &control,
                 &mut status,
-                || panic!("disabled source must not invoke native creation"),
+                |_| panic!("disabled source must not invoke native creation"),
             )
             .unwrap()
             .is_none()
@@ -964,11 +941,11 @@ mod tests {
         let mut status = AudioSourceStatus::Starting;
         let result = start_source(
             AudioSourceKind::Microphone,
-            &SourceConfig::default_microphone(),
+            &mut SourceConfig::default_microphone(),
             &cancellation,
-            Some(&control),
+            &control,
             &mut status,
-            || {
+            |_| {
                 cancellation.cancel();
                 control.mark_stopped();
                 Ok(())

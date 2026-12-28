@@ -710,6 +710,7 @@ mod tests {
             fn create_engine(
                 &self,
                 _: AudioStreamConfig,
+                _: &snow_audio_recorder::AudioControlHandle,
             ) -> AudioResult<Box<dyn AudioRecorderEngine>> {
                 Ok(Box::new(Self(self.0.clone())))
             }

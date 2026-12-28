@@ -2436,8 +2436,7 @@ SettingsItemDefinition translationServiceItem() {
         QT_TRANSLATE_NOOP("SettingsCatalog", "Choose the translation service or AI model"),
         QStringLiteral("screenshot_translation/model"), SettingsSelectBinding::TranslationService,
         {});
-    std::get<SettingsSelectDefinition>(item.payload).source =
-        SettingsSelectSource::TranslationServices;
+    std::get<SettingsSelectDefinition>(item.payload).source = SettingsSelectSource::RefreshOnOpen;
     return item;
 }
 
@@ -2491,6 +2490,14 @@ QVector<SettingsOptionDefinition> frameRateOptions(std::initializer_list<int> fr
 }
 
 QVector<SettingsItemDefinition> screenRecordingVideoItems() {
+    constexpr auto defaultDevice =
+        settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Default device"));
+    SettingsSelectDefinition microphone;
+    microphone.binding = SettingsSelectBinding::ScreenRecordingMicrophoneDevice;
+    microphone.source = SettingsSelectSource::RefreshOnOpen;
+    microphone.placeholder = defaultDevice;
+    microphone.fitPopupToContents = true;
+    microphone.options = {{QByteArrayLiteral(""), defaultDevice}};
     return {
         fixedSelectItem(
             QStringLiteral("screen-recording.clarity"),
@@ -2512,6 +2519,13 @@ QVector<SettingsItemDefinition> screenRecordingVideoItems() {
          QStringLiteral("screen_recording/video_quality"),
          SettingsSliderDefinition{SettingsSliderBinding::ScreenRecordingVideoQuality,
                                   settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "%"))}},
+        {QStringLiteral("screen-recording.microphone-device"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Microphone device")),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog",
+                                        "Choose the microphone for MP4 and M4A recordings")),
+         {},
+         QStringLiteral("screen_recording/microphone_device_id"),
+         microphone},
         fixedSelectItem(
             QStringLiteral("screen-recording.audio-quality"),
             QT_TRANSLATE_NOOP("SettingsCatalog", "Audio quality"),
@@ -6799,6 +6813,10 @@ QStringList SettingsCatalog::validationErrors() const {
                     case SettingsSelectBinding::PinMouseWheelZoomMode:
                         expectedKey = QStringLiteral("pin_to_screen/mouse_wheel_zoom_mode");
                         break;
+                    case SettingsSelectBinding::ScreenRecordingMicrophoneDevice:
+                        expectedKey = QStringLiteral("screen_recording/microphone_device_id");
+                        expectedSource = SettingsSelectSource::RefreshOnOpen;
+                        break;
                     case SettingsSelectBinding::ScreenRecordingAudioQuality:
                         expectedKey = QStringLiteral("screen_recording/audio_quality");
                         break;
@@ -6865,7 +6883,7 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSelectBinding::TranslationService:
                         expectedKey = QStringLiteral("screenshot_translation/model");
-                        expectedSource = SettingsSelectSource::TranslationServices;
+                        expectedSource = SettingsSelectSource::RefreshOnOpen;
                         break;
                     case SettingsSelectBinding::ScreenshotHiDpiImageScaling:
                         expectedKey = QStringLiteral("screenshot/hidpi_image_scaling");
@@ -6878,7 +6896,7 @@ QStringList SettingsCatalog::validationErrors() const {
                         (schemaEntry->valueKind != storage::ConfigurationValueKind::String &&
                          schemaEntry->valueKind != storage::ConfigurationValueKind::Integer) ||
                         (select->options.isEmpty() &&
-                         select->source != SettingsSelectSource::TranslationServices)) {
+                         select->binding != SettingsSelectBinding::TranslationService)) {
                         errors.push_back(
                             QStringLiteral("select item is incomplete: %1").arg(itemDefinition.id));
                     }
@@ -6894,9 +6912,14 @@ QStringList SettingsCatalog::validationErrors() const {
                             errors.push_back(QStringLiteral("select option text is incomplete: %1")
                                                  .arg(itemDefinition.id));
                         }
+                        // Native IDs are byte arrays in the editor and UTF-8 strings in storage.
+                        // QJsonValue::fromVariant maps an empty byte array to JSON null.
+                        const auto stored =
+                            option.value.typeId() == QMetaType::QByteArray
+                                ? QJsonValue(QString::fromUtf8(option.value.toByteArray()))
+                                : QJsonValue::fromVariant(option.value);
                         if (schemaEntry != nullptr && !storage::ConfigurationSchema::normalize(
-                                                           itemDefinition.configurationKey,
-                                                           QJsonValue::fromVariant(option.value))
+                                                           itemDefinition.configurationKey, stored)
                                                            .valid) {
                             errors.push_back(QStringLiteral("select option is invalid: %1")
                                                  .arg(itemDefinition.id));

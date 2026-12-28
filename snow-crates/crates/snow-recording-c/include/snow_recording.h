@@ -166,7 +166,7 @@ typedef struct SnowCaptureExclusions {
 } SnowCaptureExclusions;
 #endif
 
-#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 27u
+#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 28u
 
 /* Strings are bounded UTF-8 key names, copied during session creation. */
 typedef struct SnowCaptureKeyboardLabel {
@@ -280,6 +280,9 @@ typedef struct SnowCaptureDirectRecordingConfig {
     uint32_t animation_source;
     /* Group consecutive printable keystrokes in one keycap (0 or 1). */
     uint32_t merge_consecutive_text;
+    /* Optional UTF-8 input ID, copied during creation. NULL or empty follows the default.
+       An unavailable preferred input falls back only at startup. */
+    const char* microphone_device_id_utf8;
 } SnowCaptureDirectRecordingConfig;
 
 #define SNOW_RECORDING_RENDER_PROGRESS_VERSION 2u
@@ -422,8 +425,16 @@ uint8_t snow_recording_session_take_audio_levels(const SnowRecordingSession* ses
                                                  SnowRecordingAudioLevels* levels);
 
 typedef struct SnowRecordingAudioMonitorImpl SnowRecordingAudioMonitor;
-/* Returns before native acquisition finishes. Inspect source status for startup errors. */
+/* Visits active capture inputs synchronously, without starting capture. Both strings
+   are borrowed for the callback only. Call on a worker thread. */
+typedef void (*SnowRecordingMicrophoneCallback)(void* context, const char* id_utf8,
+                                                const char* name_utf8);
+SnowRecordingResult snow_recording_enumerate_microphones(SnowRecordingMicrophoneCallback callback,
+                                                         void* context);
+/* Same input preference as recording. Returns before native acquisition finishes.
+   Inspect source status for startup errors. */
 SnowRecordingResult snow_recording_audio_monitor_create(uint32_t source, int32_t gain_db,
+                                                        const char* microphone_device_id_utf8,
                                                         SnowRecordingAudioMonitor** monitor);
 void snow_recording_audio_monitor_cancel(SnowRecordingAudioMonitor* monitor);
 /* Joins acquisition/teardown; call on a worker thread. */

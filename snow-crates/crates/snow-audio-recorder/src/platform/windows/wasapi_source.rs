@@ -575,8 +575,8 @@ fn estimate_batch_times(packets: &mut [AudioPacket]) {
 impl WasapiSource {
     pub fn new(
         kind: AudioSourceKind,
-        config: SourceConfig,
-        enumerator: IMMDeviceEnumerator,
+        config: &SourceConfig,
+        enumerator: &IMMDeviceEnumerator,
     ) -> AudioResult<Self> {
         let flow = match kind {
             AudioSourceKind::System => DeviceFlow::Render,
@@ -584,9 +584,8 @@ impl WasapiSource {
         };
 
         let event = EventHandle::new_auto_reset(false)?;
-        let selector = config.device.clone();
         let (runtime, converter) =
-            init_runtime(kind, flow, &selector, &config, &enumerator, event.raw())?;
+            init_runtime(kind, flow, &config.device, config, enumerator, event.raw())?;
 
         let accumulator =
             PacketAccumulator::new(kind, config.output_format, config.packet_duration)?;

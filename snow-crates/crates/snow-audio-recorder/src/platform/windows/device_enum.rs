@@ -1,20 +1,21 @@
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATE_NOTPRESENT,
-    DEVICE_STATE_UNPLUGGED, EDataFlow, IMMDevice, IMMDeviceCollection, IMMDeviceEnumerator,
-    MMDeviceEnumerator, eCapture, eConsole, eRender,
+    DEVICE_STATE_ACTIVE, EDataFlow, IMMDevice, IMMDeviceCollection, IMMDeviceEnumerator,
+    IMMEndpoint, MMDeviceEnumerator, eCapture, eConsole, eRender,
 };
 use windows::Win32::System::Com::STGM_READ;
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PropVariantClear, PropVariantToStringAlloc,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
-use windows::core::HSTRING;
+use windows::core::{HSTRING, Interface};
 
 use crate::device::{AudioDeviceInfo, DeviceFlow, DeviceSelector};
 use crate::error::{AudioError, AudioResult};
 
 use super::com::{platform_err, pwstr_to_string_and_free};
+use super::hresult::map_hresult;
 
 pub(crate) fn create_device_enumerator() -> AudioResult<IMMDeviceEnumerator> {
     let enumerator =
@@ -29,15 +30,8 @@ pub(crate) fn enumerate_devices(
     let flow_native = flow_to_native(flow);
     let default_id = default_device_id(enumerator, flow_native).ok();
 
-    let state_mask = DEVICE_STATE(
-        DEVICE_STATE_ACTIVE.0
-            | DEVICE_STATE_DISABLED.0
-            | DEVICE_STATE_NOTPRESENT.0
-            | DEVICE_STATE_UNPLUGGED.0,
-    );
-
-    let collection =
-        unsafe { enumerator.EnumAudioEndpoints(flow_native, state_mask) }.map_err(platform_err)?;
+    let collection = unsafe { enumerator.EnumAudioEndpoints(flow_native, DEVICE_STATE_ACTIVE) }
+        .map_err(platform_err)?;
 
     collect_device_infos(&collection, flow, default_id.as_deref())
 }
@@ -66,13 +60,29 @@ pub(crate) fn resolve_device(
         }
         DeviceSelector::Id(id) => {
             let id_h = HSTRING::from(id);
-            unsafe { enumerator.GetDevice(&id_h) }.map_err(platform_err)
+            let device = unsafe { enumerator.GetDevice(&id_h) }.map_err(|err| {
+                if err.code() == E_INVALIDARG {
+                    AudioError::DeviceLost
+                } else {
+                    map_hresult(err.code(), "IMMDeviceEnumerator::GetDevice")
+                }
+            })?;
+            let endpoint: IMMEndpoint = device.cast().map_err(platform_err)?;
+            let flow = unsafe { endpoint.GetDataFlow() }
+                .map_err(|err| map_hresult(err.code(), "IMMEndpoint::GetDataFlow"))?;
+            let state = unsafe { device.GetState() }
+                .map_err(|err| map_hresult(err.code(), "IMMDevice::GetState"))?;
+            if flow != flow_to_native(expected_flow) || state.0 & DEVICE_STATE_ACTIVE.0 == 0 {
+                return Err(AudioError::DeviceLost);
+            }
+            Ok(device)
         }
     }
 }
 
 pub(crate) fn device_id(device: &IMMDevice) -> AudioResult<String> {
-    let id = unsafe { device.GetId() }.map_err(platform_err)?;
+    let id =
+        unsafe { device.GetId() }.map_err(|err| map_hresult(err.code(), "IMMDevice::GetId"))?;
     pwstr_to_string_and_free(id)
 }
 
@@ -101,18 +111,26 @@ fn collect_device_infos(
     let mut out = Vec::with_capacity(count as usize);
 
     for idx in 0..count {
-        let device = unsafe { collection.Item(idx) }.map_err(platform_err)?;
-        let id = device_id(&device)?;
+        // An endpoint may disappear between EnumAudioEndpoints and the property query.
+        let device = match unsafe { collection.Item(idx) }
+            .map_err(|error| map_hresult(error.code(), "IMMDeviceCollection::Item"))
+        {
+            Ok(device) => device,
+            Err(AudioError::DeviceLost) => continue,
+            Err(error) => return Err(error),
+        };
+        let id = match device_id(&device) {
+            Ok(id) => id,
+            Err(AudioError::DeviceLost) => continue,
+            Err(error) => return Err(error),
+        };
         let name = friendly_name_or_id(&device, &id);
-        let state = unsafe { device.GetState() }.map_err(platform_err)?;
-        let is_active = (state.0 & DEVICE_STATE_ACTIVE.0) != 0;
         let is_default = default_id.is_some_and(|candidate| candidate == id.as_str());
 
         out.push(AudioDeviceInfo {
             id,
             name,
             is_default,
-            is_active,
             flow,
         });
     }

@@ -135,10 +135,13 @@ struct SettingsFormField::Impl {
                 if constexpr (std::is_same_v<Payload, SettingsSelectDefinition>) {
                     metadata.dangerAfterFirstSentence =
                         payload.binding == SettingsSelectBinding::ScreenshotHiDpiImageScaling;
+                    metadata.placeholder = payload.placeholder;
                     const auto handle = fields::select(metadata, {}, options);
+                    if (payload.fitPopupToContents)
+                        handle.editor->setPopupMatchSelectWidth(false);
                     field = handle.field;
                     editor = handle.editor;
-                    if (payload.binding == SettingsSelectBinding::TranslationService) {
+                    if (payload.source == SettingsSelectSource::RefreshOnOpen) {
                         QTimer::singleShot(0, &q, [this, binding = payload.binding] {
                             session.requestSelectOptions(binding);
                         });
@@ -382,14 +385,9 @@ struct SettingsFormField::Impl {
                          [this](const QString& id, const SettingsOptions& optionsState) {
                              if (id != descriptor.id)
                                  return;
-                             optionsError = optionsState.error;
-                             optionsLoading = optionsState.loading;
-                             syncChoices();
+                             syncChoices(&optionsState);
                              sync();
                          });
-        const auto initialOptions = session.options(descriptor.id);
-        optionsError = initialOptions.error;
-        optionsLoading = initialOptions.loading;
         retranslateUi();
     }
 
@@ -439,13 +437,17 @@ struct SettingsFormField::Impl {
         field->notifyCommitted();
     }
 
-    QVector<fields::Choice> selectChoices(const SettingsSelectDefinition& definition) const {
+    QVector<fields::Choice> selectChoices(const SettingsSelectDefinition& definition,
+                                          const SettingsOptions& snapshot) const {
         QVector<fields::Choice> choices;
-        for (const auto& option : definition.options)
-            choices.push_back({option.value, option.label});
         const bool font = definition.source == SettingsSelectSource::FontFamilies;
-        if (!font || fontOptionsLoaded) {
-            for (const auto& option : session.dynamicSelectOptions(definition.binding))
+        if (font && !fontOptionsLoaded) {
+            // Another editor may have loaded the catalog. Keep this model lazy until opened.
+            for (const auto& option : definition.options)
+                choices.push_back({option.value, option.label});
+        } else {
+            choices.reserve(snapshot.values.size());
+            for (const auto& option : snapshot.values)
                 choices.push_back({option.value, {}, option.label});
         }
         if (font) {
@@ -466,12 +468,17 @@ struct SettingsFormField::Impl {
         return choices;
     }
 
-    void syncChoices() {
+    void syncChoices(const SettingsOptions* updated = nullptr) {
         const auto& payload = descriptor.definition->payload;
         if (const auto* select = std::get_if<SettingsSelectDefinition>(&payload)) {
-            field->setChoices(selectChoices(*select));
+            const auto snapshot = updated ? *updated : session.options(descriptor.id);
+            optionsError = snapshot.error;
+            field->setChoices(selectChoices(*select, snapshot));
+            // Refreshed choices can resolve a previously missing value without a draft change.
+            if (select->source == SettingsSelectSource::RefreshOnOpen)
+                field->syncValue(session.state(descriptor.id).draftValue);
             if (auto* control = qobject_cast<adqt::widgets::AdSelect*>(editor))
-                control->setLoading(optionsLoading);
+                control->setLoading(snapshot.loading);
         } else if (const auto* multi = std::get_if<SettingsMultiSelectDefinition>(&payload)) {
             QVector<fields::Choice> choices;
             for (const auto& option : multi->options)
@@ -618,7 +625,6 @@ struct SettingsFormField::Impl {
     bool fontModelInitialized = false;
     QVector<adqt::widgets::AdSelect::Option> presentedFontOptions;
     QString optionsError;
-    bool optionsLoading = false;
 };
 
 bool SettingsFormField::supports(const SettingsFieldDescriptor& descriptor) {

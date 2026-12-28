@@ -42,9 +42,10 @@ settings::SettingsRegistry recordingRegistry() {
 
 class ScreenRecordingSettingsBody final : public QWidget {
   public:
-    explicit ScreenRecordingSettingsBody(AdModal& modal)
+    ScreenRecordingSettingsBody(AdModal& modal, RecordingMicrophoneProvider microphones)
         : m_modal(modal), m_registry(recordingRegistry()), m_backend(m_shortcuts),
           m_session(m_registry, m_backend) {
+        m_backend.setMicrophoneProvider(microphones);
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(
@@ -95,7 +96,8 @@ class ScreenRecordingSettingsBody final : public QWidget {
             m_form->layout()->removeWidget(item);
             const auto& id = field->descriptor().id;
             const bool singleFieldRow =
-                id == videoQualityId || (exportPreset && id == exportPreset->id);
+                id == videoQualityId || (exportPreset && id == exportPreset->id) ||
+                id == QStringLiteral("screen-recording.separate-audio-tracks");
             const bool startsRow =
                 singleFieldRow || id == QStringLiteral("screen-recording.api-mode");
             if (startsRow && cell % 2)
@@ -147,13 +149,15 @@ class ScreenRecordingSettingsBody final : public QWidget {
 };
 } // namespace
 
-adqt::widgets::AdModal* createScreenRecordingSettingsDialog(QWidget* owner, QObject* parent) {
+adqt::widgets::AdModal*
+createScreenRecordingSettingsDialog(QWidget* owner, QObject* parent,
+                                    RecordingMicrophoneProvider microphones) {
     using namespace adqt::widgets;
     auto* modal = snow_shot::presentation::createScreenRecordingModal(parent, owner);
     modal->setObjectName(QStringLiteral("screenRecordingSettingsModal"));
     modal->setStandardButtons(AdModal::StandardButton::Ok);
     modal->setPreferredWidth(kScreenRecordingSettingsWidth);
-    modal->setContentWidget(new ScreenRecordingSettingsBody(*modal));
+    modal->setContentWidget(new ScreenRecordingSettingsBody(*modal, microphones));
     QObject::connect(modal, &AdModal::finished, modal, &QObject::deleteLater);
     return modal;
 }
