@@ -135,10 +135,16 @@ struct SettingsFormField::Impl {
                 if constexpr (std::is_same_v<Payload, SettingsSelectDefinition>) {
                     metadata.dangerAfterFirstSentence =
                         payload.binding == SettingsSelectBinding::ScreenshotHiDpiImageScaling;
-                    const auto handle = fields::select(metadata, {}, options);
+                    metadata.placeholder = payload.placeholder;
+                    const auto key = payload.source == SettingsSelectSource::LocalDevices
+                                         ? fields::SelectKey::ExactString
+                                         : fields::SelectKey::Standard;
+                    const auto handle = fields::select(metadata, {}, options, key);
+                    if (payload.fitPopupToContents)
+                        handle.editor->setPopupMatchSelectWidth(false);
                     field = handle.field;
                     editor = handle.editor;
-                    if (payload.binding == SettingsSelectBinding::TranslationService) {
+                    if (payload.refreshOnOpen()) {
                         QTimer::singleShot(0, &q, [this, binding = payload.binding] {
                             session.requestSelectOptions(binding);
                         });
@@ -382,14 +388,9 @@ struct SettingsFormField::Impl {
                          [this](const QString& id, const SettingsOptions& optionsState) {
                              if (id != descriptor.id)
                                  return;
-                             optionsError = optionsState.error;
-                             optionsLoading = optionsState.loading;
-                             syncChoices();
+                             syncChoices(&optionsState);
                              sync();
                          });
-        const auto initialOptions = session.options(descriptor.id);
-        optionsError = initialOptions.error;
-        optionsLoading = initialOptions.loading;
         retranslateUi();
     }
 
@@ -439,13 +440,17 @@ struct SettingsFormField::Impl {
         field->notifyCommitted();
     }
 
-    QVector<fields::Choice> selectChoices(const SettingsSelectDefinition& definition) const {
+    QVector<fields::Choice> selectChoices(const SettingsSelectDefinition& definition,
+                                          const SettingsOptions& snapshot) const {
         QVector<fields::Choice> choices;
-        for (const auto& option : definition.options)
-            choices.push_back({option.value, option.label});
         const bool font = definition.source == SettingsSelectSource::FontFamilies;
-        if (!font || fontOptionsLoaded) {
-            for (const auto& option : session.dynamicSelectOptions(definition.binding))
+        if (font && !fontOptionsLoaded) {
+            // Another editor may have loaded the catalog. Keep this model lazy until opened.
+            for (const auto& option : definition.options)
+                choices.push_back({option.value, option.label});
+        } else {
+            choices.reserve(snapshot.values.size());
+            for (const auto& option : snapshot.values)
                 choices.push_back({option.value, {}, option.label});
         }
         if (font) {
@@ -466,12 +471,33 @@ struct SettingsFormField::Impl {
         return choices;
     }
 
-    void syncChoices() {
+    void syncDraftValue(const QVariant& draft, const SettingsOptions* updated = nullptr) {
+        QVariant displayed = draft;
+        const auto* select = std::get_if<SettingsSelectDefinition>(&descriptor.definition->payload);
+        if (select && select->source == SettingsSelectSource::LocalDevices) {
+            // AdSelect displays unlisted values as custom text. Keep an unavailable ID in
+            // the draft, leaving the editor empty so the explicit default stays selectable.
+            const auto snapshot = updated ? *updated : session.options(descriptor.id);
+            if (std::none_of(snapshot.values.cbegin(), snapshot.values.cend(),
+                             [&draft](const auto& option) { return option.value == draft; }))
+                displayed.clear();
+        }
+        field->syncValue(displayed);
+        lastDraft = draft;
+        hasState = true;
+    }
+
+    void syncChoices(const SettingsOptions* updated = nullptr) {
         const auto& payload = descriptor.definition->payload;
         if (const auto* select = std::get_if<SettingsSelectDefinition>(&payload)) {
-            field->setChoices(selectChoices(*select));
+            const auto snapshot = updated ? *updated : session.options(descriptor.id);
+            optionsError = snapshot.error;
+            field->setChoices(selectChoices(*select, snapshot));
+            // Refreshed choices can resolve a previously missing value without a draft change.
+            if (select->refreshOnOpen())
+                syncDraftValue(session.state(descriptor.id).draftValue, &snapshot);
             if (auto* control = qobject_cast<adqt::widgets::AdSelect*>(editor))
-                control->setLoading(optionsLoading);
+                control->setLoading(snapshot.loading);
         } else if (const auto* multi = std::get_if<SettingsMultiSelectDefinition>(&payload)) {
             QVector<fields::Choice> choices;
             for (const auto& option : multi->options)
@@ -522,9 +548,7 @@ struct SettingsFormField::Impl {
                     std::get_if<SettingsSelectDefinition>(&descriptor.definition->payload);
                 select != nullptr && select->source == SettingsSelectSource::FontFamilies)
                 syncChoices();
-            field->syncValue(state.draftValue);
-            lastDraft = state.draftValue;
-            hasState = true;
+            syncDraftValue(state.draftValue);
         }
         bool enabled = state.enabled;
         if (const auto* toggle =
@@ -618,7 +642,6 @@ struct SettingsFormField::Impl {
     bool fontModelInitialized = false;
     QVector<adqt::widgets::AdSelect::Option> presentedFontOptions;
     QString optionsError;
-    bool optionsLoading = false;
 };
 
 bool SettingsFormField::supports(const SettingsFieldDescriptor& descriptor) {

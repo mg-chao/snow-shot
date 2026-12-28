@@ -1321,15 +1321,25 @@ void builtInCatalogIsCompleteAndValid() {
                      [&](const auto& item) { return item.id == videoQuality->id; });
     require(!itemIds.contains(QStringLiteral("screen-recording.mouse-effects-frame-rate")),
             "mouse effects frame rate belongs only in the effect settings dialog");
-    require(std::distance(videoQualityPosition, recordingItems.cend()) >= 3 &&
+    require(std::distance(videoQualityPosition, recordingItems.cend()) >= 4 &&
                 std::next(videoQualityPosition)->configurationKey ==
-                    QStringLiteral("screen_recording/audio_quality") &&
+                    QStringLiteral("screen_recording/microphone_device_id") &&
                 std::next(videoQualityPosition, 2)->configurationKey ==
+                    QStringLiteral("screen_recording/audio_quality") &&
+                std::next(videoQualityPosition, 3)->configurationKey ==
                     QStringLiteral("screen_recording/separate_audio_tracks") &&
                 storage::ConfigurationSchema::defaultValue(
-                    std::next(videoQualityPosition)->configurationKey)
+                    std::next(videoQualityPosition, 2)->configurationKey)
                         .toString() == QStringLiteral("high"),
-            "audio quality and separate tracks immediately follow video quality");
+            "microphone, audio quality and separate tracks follow video quality in order");
+    const auto& microphone =
+        std::get<settings::SettingsSelectDefinition>(std::next(videoQualityPosition)->payload);
+    require(microphone.source == settings::SettingsSelectSource::LocalDevices &&
+                microphone.refreshOnOpen() && microphone.fitPopupToContents &&
+                microphone.options.size() == 1 &&
+                microphone.options.first().value == QStringLiteral("") &&
+                microphone.options.first().label.translated() == QStringLiteral("Default device"),
+            "microphone choices start with a translated default before dynamic inputs");
     const auto& encodingPresetOptions =
         std::get<settings::SettingsSelectDefinition>(encodingPreset->payload).options;
     require(encodingPresetOptions.size() == 5 &&

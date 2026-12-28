@@ -21,6 +21,7 @@
 #include <QFile>
 #include <QDir>
 #include <QJsonDocument>
+#include <QList>
 #include <QPointer>
 #include <QTemporaryDir>
 #include <QScopeGuard>
@@ -28,6 +29,7 @@
 #include <QUuid>
 #include <QtEndian>
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <iostream>
 #ifdef Q_OS_WIN
@@ -62,6 +64,49 @@ void require(bool value, const char* message) {
         std::exit(1);
     }
 }
+ScreenshotMcpResponse finishSharedMicrophoneScan(McpApplicationService& service,
+                                                 const McpApplicationService::Ports& ports,
+                                                 const QJsonObject& scope,
+                                                 QSemaphore& releaseScan) {
+    // The same request ID on different connections identifies independent readers.
+    const auto scanId = QStringLiteral("shared-scan");
+    const auto joinScan = [&](McpApplicationService& reader, quint64 owner,
+                              QList<ScreenshotMcpResponse>& replies) {
+        ScreenshotMcpRequest request;
+        request.connectionId = owner;
+        request.requestId = scanId;
+        request.idempotencyKey = scanId;
+        request.method = QStringLiteral("snow_shot_settings_get");
+        request.params = scope;
+        reader.request(request, [&replies](auto reply) { replies.append(std::move(reply)); });
+    };
+    QList<ScreenshotMcpResponse> canceledReplies, retiredReplies, scanReplies;
+    McpApplicationService stopping(ports);
+    joinScan(service, 71, canceledReplies);
+    joinScan(service, 72, retiredReplies);
+    joinScan(service, 73, scanReplies);
+    joinScan(stopping, 71, retiredReplies);
+    require(service.cancelRequest(71, scanId) && canceledReplies.size() == 1 &&
+                !canceledReplies.first().ok && canceledReplies.first().requestId == scanId &&
+                canceledReplies.first().errorCode == QStringLiteral("canceled") &&
+                !service.cancelRequest(71, scanId) && scanReplies.isEmpty(),
+            "canceling a settings read immediately releases only that reader");
+    service.disconnected(72);
+    require(!service.cancelRequest(72, scanId) && retiredReplies.isEmpty(),
+            "disconnect retires a settings read without replying");
+    stopping.shutdown();
+    require(!stopping.cancelRequest(71, scanId) && retiredReplies.isEmpty(),
+            "shutdown retires a settings read without replying");
+
+    releaseScan.release();
+    translation_tests::waitUntil([&] { return !scanReplies.isEmpty(); },
+                                 "the remaining reader receives the shared scan");
+    require(canceledReplies.size() == 1 && retiredReplies.isEmpty() && scanReplies.size() == 1 &&
+                scanReplies.first().ok && !service.cancelRequest(73, scanId),
+            "only the remaining reader receives the final snapshot, exactly once");
+    return scanReplies.first();
+}
+
 template <typename Call>
 void translationRetries(Call&& call, translation::TranslationService& translation,
                         McpJobRegistry& jobs, translation_tests::Server& provider,
@@ -399,12 +444,73 @@ void runMcpApplicationTests() {
         require(result.has_value(), "application request completes");
         return *result;
     };
+    static std::atomic_int scans{0};
+    static QSemaphore releaseScan;
+    backend.setMicrophoneProvider([]() -> presentation::RecordingMicrophoneList {
+        const int attempt = ++scans;
+        if (attempt == 2 || (attempt == 3 && !releaseScan.tryAcquire(1, 10000)))
+            return std::nullopt;
+        return QVector<presentation::RecordingMicrophone>{
+            {QStringLiteral(" USB \u03a9 "), QStringLiteral("Headset")}};
+    });
     const auto snapshot = call(QStringLiteral("settings_get"));
     require(snapshot.ok && snapshot.result.value(QStringLiteral("fields")).toArray().size() ==
                                registry.fields().size() + 1,
             "every catalog field has discoverable runtime state");
     require(!QJsonDocument(snapshot.result).toJson().contains("api_key"),
             "settings discovery never exposes credential keys");
+    const auto microphone = QStringLiteral("screen-recording.microphone-device");
+    const auto microphoneField = [&](const ScreenshotMcpResponse& response) {
+        for (const auto& field : response.result.value(QStringLiteral("fields")).toArray()) {
+            if (field.toObject().value(QStringLiteral("id")) == microphone)
+                return field.toObject();
+        }
+        return QJsonObject{};
+    };
+    const auto initial = microphoneField(snapshot);
+    require(scans == 0 && initial.value(QStringLiteral("value")) == QStringLiteral("") &&
+                initial.value(QStringLiteral("options")).toArray().size() == 1,
+            "global settings expose the explicit default without enumerating hardware");
+    const QJsonObject scope{{QStringLiteral("section"), QStringLiteral("screen-recording")}};
+    const auto connected = microphoneField(call(QStringLiteral("settings_get"), scope));
+    const auto options = connected.value(QStringLiteral("options")).toArray();
+    const auto device = QStringLiteral(" USB \u03a9 ");
+    require(scans == 1 && options.size() == 2 &&
+                options.first().toObject().value(QStringLiteral("value")) == QStringLiteral("") &&
+                options.last().toObject().value(QStringLiteral("value")) == device &&
+                !connected.contains(QStringLiteral("options_loading")),
+            "scoped discovery awaits local devices without constructing a widget");
+    const auto failed = microphoneField(call(QStringLiteral("settings_get"), scope));
+    require(scans == 2 &&
+                failed.value(QStringLiteral("options_error")) == QStringLiteral("unavailable") &&
+                failed.value(QStringLiteral("options")).toArray() == options,
+            "a failed scan preserves the last successful options and reports its error");
+    const auto timedOut = call(QStringLiteral("settings_get"), scope);
+    const auto loading = microphoneField(timedOut);
+    require(loading.value(QStringLiteral("options_loading")).toBool() &&
+                loading.value(QStringLiteral("options")).toArray() == options &&
+                !service.cancelRequest(71, timedOut.requestId),
+            "the read deadline returns the cache and retires the reader while scanning continues");
+    const auto resumed =
+        microphoneField(finishSharedMicrophoneScan(service, ports, scope, releaseScan));
+    require(scans == 3 && !resumed.contains(QStringLiteral("options_loading")) &&
+                !resumed.contains(QStringLiteral("options_error")) &&
+                resumed.value(QStringLiteral("options")).toArray() == options,
+            "scoped readers share the in-flight scan and receive the final options");
+    for (const auto& value : {device, QStringLiteral("")}) {
+        const auto result = call(QStringLiteral("settings_update"),
+                                 {{QStringLiteral("values"), QJsonObject{{microphone, value}}}},
+                                 configuration.revision());
+        QCoreApplication::processEvents();
+        const auto state = session.state(microphone);
+        require(result.ok && !result.result.contains(QStringLiteral("job_id")) && !state.dirty &&
+                    !state.conflicted && state.phase == settings::SettingsWritePhase::Clean &&
+                    state.acceptedValue == value &&
+                    storage::RecordingSettings().microphoneDeviceId() == value &&
+                    microphoneField(call(QStringLiteral("settings_get")))
+                            .value(QStringLiteral("value")) == value,
+                "MCP writes and resets preserve exact microphone IDs without false conflicts");
+    }
     // Verify each editable configuration field has a lossless public representation.
     for (const auto& field : registry.fields()) {
         if (field.kind == settings::SettingsFieldKind::Action ||
@@ -933,6 +1039,21 @@ void runMcpApplicationTests() {
     require(publishedHistory.storage.success, "publish history image fixture");
     const QJsonObject historyRequest{{QStringLiteral("history_id"), publishedHistory.record.id},
                                      {QStringLiteral("include_image"), true}};
+    ScreenshotMcpRequest imageRead;
+    imageRead.connectionId = 71;
+    imageRead.requestId = QStringLiteral("cancel-history-image");
+    imageRead.method = QStringLiteral("snow_shot_history_get");
+    imageRead.params = historyRequest;
+    std::optional<ScreenshotMcpResponse> imageReply;
+    service.request(imageRead, [&](auto response) { imageReply = std::move(response); });
+    require(service.cancelRequest(imageRead.connectionId, imageRead.requestId),
+            "a background image read can be canceled before its result is dispatched");
+    translation_tests::waitUntil([&] { return imageReply.has_value(); },
+                                 "the canceled image read completes");
+    require(!imageReply->ok && imageReply->errorCode == QStringLiteral("canceled") &&
+                historyPng.isEmpty() &&
+                !service.cancelRequest(imageRead.connectionId, imageRead.requestId),
+            "canceling a background read retires its request without publishing an artifact");
     require(call(QStringLiteral("history_get"), historyRequest).ok && historyPng == originalPng,
             "history delivers original stored PNG bytes without recompression");
     const auto historyAssets = storage.captureHistory().displayAssets(publishedHistory.record);

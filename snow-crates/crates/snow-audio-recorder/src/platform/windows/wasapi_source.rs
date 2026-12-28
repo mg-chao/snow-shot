@@ -18,7 +18,7 @@ use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORM
 use windows::Win32::System::Com::{CLSCTX_ALL, CoTaskMemFree};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
-use crate::device::{DeviceFlow, DeviceSelector};
+use crate::device::DeviceFlow;
 use crate::error::{AudioError, AudioResult};
 use crate::format::AudioFormat;
 use crate::packet::{
@@ -575,8 +575,9 @@ fn estimate_batch_times(packets: &mut [AudioPacket]) {
 impl WasapiSource {
     pub fn new(
         kind: AudioSourceKind,
-        config: SourceConfig,
-        enumerator: IMMDeviceEnumerator,
+        config: &SourceConfig,
+        device_id: Option<&str>,
+        enumerator: &IMMDeviceEnumerator,
     ) -> AudioResult<Self> {
         let flow = match kind {
             AudioSourceKind::System => DeviceFlow::Render,
@@ -584,9 +585,8 @@ impl WasapiSource {
         };
 
         let event = EventHandle::new_auto_reset(false)?;
-        let selector = config.device.clone();
         let (runtime, converter) =
-            init_runtime(kind, flow, &selector, &config, &enumerator, event.raw())?;
+            init_runtime(kind, flow, device_id, config, enumerator, event.raw())?;
 
         let accumulator =
             PacketAccumulator::new(kind, config.output_format, config.packet_duration)?;
@@ -784,12 +784,12 @@ impl Drop for WasapiSource {
 fn init_runtime(
     kind: AudioSourceKind,
     flow: DeviceFlow,
-    selector: &DeviceSelector,
+    device_id: Option<&str>,
     config: &SourceConfig,
     enumerator: &IMMDeviceEnumerator,
     event_handle: windows::Win32::Foundation::HANDLE,
 ) -> AudioResult<(SourceRuntime, AudioConverter)> {
-    let device = device_enum::resolve_device(enumerator, selector, flow)?;
+    let device = device_enum::resolve_device(enumerator, device_id, flow)?;
     let device_id = device_enum::device_id(&device)?;
     let audio_client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
         .map_err(|err| map_hresult(err.code(), "IMMDevice::Activate(IAudioClient)"))?;

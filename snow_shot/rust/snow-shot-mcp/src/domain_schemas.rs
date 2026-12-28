@@ -629,7 +629,7 @@ pub const TOOLS: &[(&str, &str, bool)] = &[
     ),
     (
         "snow_shot_settings_get",
-        "Read settings with typed field metadata; credentials are never returned.",
+        "Read settings and typed options without credentials. Use section \"screen-recording\" to refresh microphones. An empty microphone ID follows the system default.",
         true,
     ),
     (

@@ -21,7 +21,7 @@ pub use control::{
     AudioControlHandle, AudioLevelSnapshot, AudioLevelsSnapshot, AudioSourceStatus, MAX_GAIN_DB,
     METER_STALE_MS, MIN_GAIN_DB,
 };
-pub use device::{AudioDeviceInfo, DeviceFlow, DeviceSelector};
+pub use device::{AudioDeviceInfo, DeviceFlow, MicrophoneSelection};
 pub use error::{
     AudioError, AudioErrorClass, AudioResult, RecvError, RecvTimeoutError, TryRecvError,
 };

@@ -16,8 +16,12 @@ pub struct AudioMonitor {
 
 impl AudioMonitor {
     /// Returns before native device initialization. Read source status from control().
-    pub fn start(source: AudioSourceKind, gain_db: i32) -> AudioResult<Self> {
-        Self::spawn(source, gain_db, || {
+    pub fn start(
+        source: AudioSourceKind,
+        gain_db: i32,
+        microphone_id: Option<&str>,
+    ) -> AudioResult<Self> {
+        Self::spawn(source, gain_db, microphone_id, || {
             crate::backend::backend_for_kind(AudioBackendKind::Auto)
         })
     }
@@ -25,14 +29,18 @@ impl AudioMonitor {
     fn spawn(
         source: AudioSourceKind,
         gain_db: i32,
+        microphone_id: Option<&str>,
         backend: impl FnOnce() -> AudioResult<Arc<dyn AudioBackend>> + Send + 'static,
     ) -> AudioResult<Self> {
         let control = AudioControlHandle::new();
         control.set_gain_db(source, gain_db)?;
         control.set_metering(source, true);
-        let mut config = AudioStreamConfig::default();
-        config.system.enabled = source == AudioSourceKind::System;
-        config.microphone.enabled = source == AudioSourceKind::Microphone;
+        let mut config = AudioStreamConfig::for_sources(
+            source == AudioSourceKind::System,
+            source == AudioSourceKind::Microphone,
+            microphone_id,
+            Default::default(),
+        );
         config.system.output_format = AudioFormat::new(48_000, 2);
         config.microphone.output_format = AudioFormat::new(48_000, 2);
         config.validate()?;
@@ -49,9 +57,9 @@ impl AudioMonitor {
                 }
                 // Creation, first WASAPI poll/COM initialization, and destruction all
                 // belong to this worker. No samples enter a delivery queue or a file.
-                match backend().and_then(|backend| {
-                    backend.create_engine_with_controls(config.clone(), &worker_control)
-                }) {
+                match backend()
+                    .and_then(|backend| backend.create_engine(config.clone(), &worker_control))
+                {
                     Ok(mut engine) => run_monitor(&mut engine, &config, &worker_control),
                     Err(error) => {
                         if config
@@ -195,7 +203,11 @@ mod tests {
         fn enumerate_devices(&self, _: DeviceFlow) -> AudioResult<Vec<AudioDeviceInfo>> {
             Ok(Vec::new())
         }
-        fn create_engine(&self, _: AudioStreamConfig) -> AudioResult<Box<dyn AudioRecorderEngine>> {
+        fn create_engine(
+            &self,
+            _: AudioStreamConfig,
+            _: &crate::AudioControlHandle,
+        ) -> AudioResult<Box<dyn AudioRecorderEngine>> {
             self.owner.send(std::thread::current().id()).unwrap();
             self.entered.send(()).unwrap();
             self.release.lock().unwrap().recv().unwrap();
@@ -214,7 +226,7 @@ mod tests {
             owner: owner_tx,
         });
         let monitor =
-            AudioMonitor::spawn(AudioSourceKind::Microphone, 3, move || Ok(backend)).unwrap();
+            AudioMonitor::spawn(AudioSourceKind::Microphone, 3, None, move || Ok(backend)).unwrap();
         let control = monitor.control();
         entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_ne!(owner_rx.recv().unwrap(), std::thread::current().id());
@@ -308,8 +320,13 @@ mod tests {
             }
             fn create_engine(
                 &self,
-                _: AudioStreamConfig,
+                config: AudioStreamConfig,
+                _: &crate::AudioControlHandle,
             ) -> AudioResult<Box<dyn AudioRecorderEngine>> {
+                assert_eq!(
+                    config.microphone_selection,
+                    crate::MicrophoneSelection::Preferred("usb".into())
+                );
                 let mut engine = self.0.lock().unwrap().take().unwrap();
                 engine.owner = std::thread::current().id();
                 Ok(Box::new(engine))
@@ -327,7 +344,10 @@ mod tests {
                 owner: std::thread::current().id(),
             }))));
         let monitor =
-            AudioMonitor::spawn(AudioSourceKind::Microphone, -6, move || Ok(backend)).unwrap();
+            AudioMonitor::spawn(AudioSourceKind::Microphone, -6, Some("usb"), move || {
+                Ok(backend)
+            })
+            .unwrap();
         measured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let control = monitor.control();
         let levels = control.take_levels();

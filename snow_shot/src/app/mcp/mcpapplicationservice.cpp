@@ -26,11 +26,15 @@
 #include <QJsonDocument>
 #include <QPointer>
 #include <QScreen>
+#include <QSet>
 #include <QSysInfo>
 #include <QThreadPool>
 #include <QTimer>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <optional>
+#include <utility>
 
 namespace snow_shot::app::mcp {
 namespace {
@@ -137,7 +141,8 @@ struct McpApplicationService::Impl {
     QString activeUpdateJob;
     quint64 activeUpdateOwner = 0;
     int admittedWork = 0;
-    QHash<QString, std::shared_ptr<std::atomic_bool>> pendingReads;
+    using ReadKey = std::pair<quint64, QString>;
+    QHash<ReadKey, std::function<void()>> pendingReads;
     McpReplayRegistry requests;
 
     Impl(McpApplicationService& owner, Ports value)
@@ -148,6 +153,22 @@ struct McpApplicationService::Impl {
 
     storage::ConfigurationStore& configuration() const {
         return ports.storage->configuration();
+    }
+
+    bool cancelRead(const ReadKey& key) {
+        // Completion may reenter the service with the same request ID.
+        auto cancel = pendingReads.take(key);
+        if (!cancel)
+            return false;
+        cancel();
+        return true;
+    }
+
+    void retireReads(std::optional<quint64> connection) {
+        for (const auto& key : pendingReads.keys()) {
+            if (!connection || key.first == *connection)
+                cancelRead(key);
+        }
     }
 
     QJsonObject settingsSnapshot(const QString& section) const {
@@ -179,14 +200,20 @@ struct McpApplicationService::Impl {
                     item.insert(QStringLiteral("allowed_values"),
                                 QJsonArray::fromStringList(schema->allowedStringValues));
             }
-            if (const auto* select =
-                    std::get_if<settings::SettingsSelectDefinition>(&field.definition->payload)) {
+            if (std::holds_alternative<settings::SettingsSelectDefinition>(
+                    field.definition->payload)) {
+                const auto snapshot = session.options(field.id);
                 QJsonArray options;
-                for (const auto& option : session.dynamicSelectOptions(select->binding))
+                for (const auto& option : snapshot.values)
                     options.append(
                         QJsonObject{{QStringLiteral("value"), settingsJson(option.value)},
                                     {QStringLiteral("label"), option.label}});
                 item.insert(QStringLiteral("options"), options);
+                if (snapshot.loading)
+                    item.insert(QStringLiteral("options_loading"), true);
+                // Provider diagnostics can contain private service details.
+                if (!snapshot.error.isEmpty())
+                    item.insert(QStringLiteral("options_error"), QStringLiteral("unavailable"));
             }
             fields.append(item);
             if (const auto auxiliary = auxiliaryIntegerSetting(field)) {
@@ -212,6 +239,60 @@ struct McpApplicationService::Impl {
         }
         return {{QStringLiteral("revision"), static_cast<qint64>(configuration().revision())},
                 {QStringLiteral("fields"), fields}};
+    }
+
+    void readSettings(const ScreenshotMcpRequest& request,
+                      ScreenshotMcpServer::Completion completion) {
+        const auto section = request.params.value(QStringLiteral("section")).toString();
+        // Only a scoped read refreshes local devices. General discovery must stay
+        // cheap and must never start network requests for remote select options.
+        auto& session = *ports.settings;
+        QSet<QString> pending;
+        if (!section.isEmpty()) {
+            for (const auto& field : session.registry().fields()) {
+                if (section != field.sectionId && section != field.pageId)
+                    continue;
+                const auto* select =
+                    std::get_if<settings::SettingsSelectDefinition>(&field.definition->payload);
+                if (!select || select->source != settings::SettingsSelectSource::LocalDevices)
+                    continue;
+                session.requestSelectOptions(select->binding);
+                if (session.options(field.id).loading)
+                    pending.insert(field.id);
+            }
+        }
+        if (pending.isEmpty()) {
+            completion(reply(request, settingsSnapshot(section)));
+            return;
+        }
+
+        // Share an in-flight scan with other readers and the UI. A slow driver
+        // can outlive this read, in which case return the cache with options_loading.
+        const ReadKey key{request.connectionId, request.requestId};
+        auto* deadline = new QTimer(&q);
+        deadline->setSingleShot(true);
+        const auto finish = [this, deadline, request, section,
+                             completion = std::move(completion)](bool canceled) {
+            deadline->stop();
+            deadline->deleteLater();
+            if (!stopping)
+                completion(canceled ? failure(request, QStringLiteral("canceled"))
+                                    : reply(request, settingsSnapshot(section)));
+        };
+        pendingReads.insert(key, [finish] { finish(true); });
+        const auto respond = [this, key, finish] {
+            pendingReads.remove(key);
+            finish(false);
+        };
+        QObject::connect(deadline, &QTimer::timeout, deadline, respond);
+        QObject::connect(&session, &settings::SettingsRuntimeSession::optionsChanged, deadline,
+                         [deadline, pending = std::move(pending), respond](
+                             const QString& id, const settings::SettingsOptions& options) mutable {
+                             if (deadline->isActive() && !options.loading && pending.remove(id) &&
+                                 pending.isEmpty())
+                                 respond();
+                         });
+        deadline->start(std::chrono::seconds(2));
     }
 
     void observeSettings(const ScreenshotMcpRequest& request, const QString& settingsJob,
@@ -276,23 +357,24 @@ struct McpApplicationService::Impl {
             return;
         }
         ++admittedWork;
-        const QString key = QString::number(request.connectionId) + u':' + request.requestId;
+        const ReadKey key{request.connectionId, request.requestId};
         auto canceled = std::make_shared<std::atomic_bool>(false);
         if (cancellable)
-            pendingReads.insert(key, canceled);
+            pendingReads.insert(key, [canceled] { canceled->store(true); });
         auto* watcher = new QFutureWatcher<ScreenshotMcpResponse>(&q);
-        QObject::connect(
-            watcher, &QFutureWatcher<ScreenshotMcpResponse>::finished, &q,
-            [this, watcher, request, key, canceled, completion = std::move(completion)]() mutable {
-                auto response = watcher->result();
-                watcher->deleteLater();
-                --admittedWork;
-                if (pendingReads.value(key) == canceled)
-                    pendingReads.remove(key);
-                if (stopping || canceled->load())
-                    response = failure(request, QStringLiteral("canceled"));
-                completion(std::move(response));
-            });
+        QObject::connect(watcher, &QFutureWatcher<ScreenshotMcpResponse>::finished, &q,
+                         [this, watcher, request, key, cancellable, canceled,
+                          completion = std::move(completion)]() mutable {
+                             auto response = watcher->result();
+                             watcher->deleteLater();
+                             --admittedWork;
+                             // Cancellation already removed the key, which may now be reused.
+                             if (stopping || canceled->load())
+                                 response = failure(request, QStringLiteral("canceled"));
+                             else if (cancellable)
+                                 pendingReads.remove(key);
+                             completion(std::move(response));
+                         });
         watcher->setFuture(runMcpWork(&workers, [request, canceled, work = std::move(work)] {
             if (canceled->load())
                 return failure(request, QStringLiteral("canceled"));
@@ -474,26 +556,19 @@ void McpApplicationService::request(const ScreenshotMcpRequest& request,
 }
 void McpApplicationService::disconnected(quint64 connection) {
     m_impl->requests.disconnected(connection);
-    const auto prefix = QString::number(connection) + u':';
-    for (auto it = m_impl->pendingReads.begin(); it != m_impl->pendingReads.end(); ++it)
-        if (it.key().startsWith(prefix))
-            it.value()->store(true);
+    m_impl->retireReads(connection);
 }
 bool McpApplicationService::cancelRequest(quint64 connection, const QString& requestId) {
     if (m_impl->requests.cancelAlias(connection, requestId))
         return true;
-    const auto canceled =
-        m_impl->pendingReads.value(QString::number(connection) + u':' + requestId);
-    if (!canceled)
-        return false;
-    canceled->store(true);
-    return true;
+    return m_impl->cancelRead({connection, requestId});
 }
 void McpApplicationService::shutdown() {
     if (!m_impl || m_impl->stopping)
         return;
     m_impl->stopping = true;
     m_impl->requests.shutdown();
+    m_impl->retireReads(std::nullopt);
     m_impl->workers.waitForDone();
 }
 
@@ -569,7 +644,7 @@ void McpApplicationService::Impl::handle(const ScreenshotMcpRequest& request,
         } else
             error(QStringLiteral("invalid_parameters"), QStringLiteral("action"));
     } else if (method == u"snow_shot_settings_get") {
-        finish(settingsSnapshot(params.value(QStringLiteral("section")).toString()));
+        readSettings(request, std::move(completion));
     } else if (method == u"snow_shot_settings_update") {
         const auto values = params.value(QStringLiteral("values")).toObject();
         QMap<QString, QVariant> drafts;

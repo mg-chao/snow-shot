@@ -14,6 +14,7 @@
 #include <QLineEdit>
 #include <QScopeGuard>
 #include <QScopedValueRollback>
+#include <QStringDecoder>
 #include <QTextBoundaryFinder>
 #include <QVBoxLayout>
 
@@ -28,11 +29,28 @@ QString choiceText(const Choice& choice) {
     return choice.label.isValid() ? choice.label.translated() : choice.text;
 }
 
-QVector<AdSelect::Option> nativeChoices(const QVector<Choice>& choices) {
+// AdSelect normalizes text values with trimmed(). Keep its binary key private
+// to the widget so storage, settings, and form observers all see the same QString.
+QVariant editorKey(const QVariant& value, SelectKey key) {
+    if (key != SelectKey::ExactString || !value.isValid())
+        return value;
+    const auto text = value.toString();
+    return text.isEmpty() ? QByteArrayLiteral("") : text.toUtf8();
+}
+
+QVariant fieldKey(const QVariant& value, SelectKey key) {
+    if (key != SelectKey::ExactString || !value.isValid())
+        return value;
+    QStringDecoder decode(QStringDecoder::Utf8, QStringDecoder::Flag::ConvertInitialBom);
+    const QString text = decode(value.toByteArray());
+    return text;
+}
+
+QVector<AdSelect::Option> nativeChoices(const QVector<Choice>& choices, SelectKey key) {
     QVector<AdSelect::Option> result;
     result.reserve(choices.size());
     for (const auto& choice : choices) {
-        result.append({choice.value, choiceText(choice), !choice.enabled});
+        result.append({editorKey(choice.value, key), choiceText(choice), !choice.enabled});
     }
     return result;
 }
@@ -747,7 +765,8 @@ namespace {
 enum class SelectField { Single, ComboBox, Multiple };
 
 Handle<AdSelect> makeSelectField(SelectField kind, const Metadata& metadata,
-                                 const QVector<Choice>& choices, const Options& options) {
+                                 const QVector<Choice>& choices, const Options& options,
+                                 SelectKey key = SelectKey::Standard) {
     auto* editor = new AdSelect;
     if (kind == SelectField::Multiple) {
         editor->setMode(AdSelect::Mode::Multiple);
@@ -770,22 +789,22 @@ Handle<AdSelect> makeSelectField(SelectField kind, const Metadata& metadata,
     auto* field = new FormField(metadata, options,
                                 {editor,
                                  editor,
-                                 [editor] {
+                                 [editor, key] {
                                      return editor->mode() == AdSelect::Mode::Single
-                                                ? editor->currentValue()
+                                                ? fieldKey(editor->currentValue(), key)
                                                 : QVariant(editor->currentValues());
                                  },
-                                 [editor](const QVariant& value) {
+                                 [editor, key](const QVariant& value) {
                                      if (editor->mode() == AdSelect::Mode::Single) {
-                                         editor->setCurrentValue(value);
+                                         editor->setCurrentValue(editorKey(value, key));
                                      } else {
                                          editor->setCurrentValues(value.toList());
                                      }
                                  },
                                  {}},
                                 false);
-    field->setChoiceUpdater([editor](const QVector<Choice>& next) {
-        const auto nativeOptions = nativeChoices(next);
+    field->setChoiceUpdater([editor, key](const QVector<Choice>& next) {
+        const auto nativeOptions = nativeChoices(next, key);
         if (sameChoices(editor->options(), nativeOptions)) {
             return;
         }
@@ -828,8 +847,8 @@ Handle<AdSelect> makeSelectField(SelectField kind, const Metadata& metadata,
 } // namespace
 
 Handle<AdSelect> select(const Metadata& metadata, const QVector<Choice>& choices,
-                        const Options& options) {
-    return makeSelectField(SelectField::Single, metadata, choices, options);
+                        const Options& options, SelectKey key) {
+    return makeSelectField(SelectField::Single, metadata, choices, options, key);
 }
 
 Handle<AdSelect> comboBox(const Metadata& metadata, const QVector<Choice>& choices,

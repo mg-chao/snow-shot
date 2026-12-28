@@ -111,18 +111,6 @@ pub struct AudioStreamHandle {
 
 impl AudioStreamHandle {
     pub(crate) fn start(
-        engine: Box<dyn AudioRecorderEngine>,
-        config: AudioStreamConfig,
-    ) -> AudioResult<Self> {
-        let control = AudioControlHandle::new();
-        config
-            .cancellation
-            .commit(|| control.initialize_sources(config.system.enabled, config.microphone.enabled))
-            .map_err(|_| AudioError::Canceled)?;
-        Self::start_with_controls(engine, config, control)
-    }
-
-    pub(crate) fn start_with_controls(
         mut engine: Box<dyn AudioRecorderEngine>,
         config: AudioStreamConfig,
         control: AudioControlHandle,
@@ -737,7 +725,9 @@ mod tests {
             event_buffer_depth: 1,
             ..Default::default()
         };
-        let handle = AudioStreamHandle::start(Box::new(engine), config).unwrap();
+        let control = AudioControlHandle::new();
+        control.initialize_sources(config.system.enabled, config.microphone.enabled);
+        let handle = AudioStreamHandle::start(Box::new(engine), config, control).unwrap();
         waiting.recv_timeout(Duration::from_secs(5)).unwrap();
         // Stop while the second poll is in flight. The first packet already fills the queue.
         recording_stop

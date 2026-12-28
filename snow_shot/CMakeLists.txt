@@ -1345,7 +1345,7 @@ target_compile_definitions(snow_shot_settings PRIVATE
     SNOW_SHOT_PROJECT_URL="${SNOW_SHOT_PROJECT_URL}"
     SNOW_SHOT_QQ_GROUP_4_URL="${SNOW_SHOT_QQ_GROUP_4_URL}"
 )
-target_link_libraries(snow_shot_settings PRIVATE snow_shot_image_codec Qt6::Network snow_shot_administrator)
+target_link_libraries(snow_shot_settings PRIVATE snow_shot_image_codec Qt6::Network Qt6::Concurrent snow_shot_administrator)
 add_library(snow_shot_global_mouse STATIC
     include/snow_shot/presentation/globalmousemanager.h
     include/snow_shot/presentation/globalmousegesture.h
@@ -2320,6 +2320,7 @@ set(PROJECT_CXX_SOURCES
     src/presentation/recording/recordingrenderdialog.h
     src/presentation/recording/recordingrenderjob.cpp
     src/presentation/recording/recordingrenderjob.h
+    src/presentation/recording/recordingmicrophones.cpp
     src/presentation/recording/screenrecordingcontroller.cpp
     src/presentation/recording/recordingcolorsampler.cpp
     src/presentation/recording/recordingcolorsampler.h
@@ -3817,6 +3818,8 @@ if(SNOW_SHOT_BUILD_TESTS)
         LABELS "unit" TIMEOUT 60
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    add_test(NAME snow-shot-settings-microphone-tests
+        COMMAND snow-shot-settings-page-loading-tests --microphone-only -platform offscreen)
     add_test(NAME snow-shot-settings-navigation-tests
         COMMAND snow-shot-settings-page-loading-tests --navigation-only)
     add_test(NAME snow-shot-fullscreen-settings-tests
@@ -3836,7 +3839,8 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-settings-page-loading-tests --catalog-resets-only)
     add_test(NAME snow-shot-wheel-menu-settings-tests
         COMMAND snow-shot-settings-page-loading-tests --wheel-menu-only -platform offscreen)
-    set_tests_properties(snow-shot-settings-navigation-tests snow-shot-action-toolbar-settings-tests
+    set_tests_properties(snow-shot-settings-microphone-tests
+        snow-shot-settings-navigation-tests snow-shot-action-toolbar-settings-tests
         snow-shot-image-editing-toolbar-settings-tests
         snow-shot-settings-layout-stability-tests snow-shot-tray-selection-settings-tests
         snow-shot-settings-catalog-reset-tests snow-shot-fullscreen-settings-tests
@@ -9458,6 +9462,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/recording/recordingrenderdialog.h
         src/presentation/recording/recordingrenderjob.cpp
         src/presentation/recording/recordingrenderjob.h
+        src/presentation/recording/recordingmicrophones.cpp
         src/presentation/recording/screenrecordingcontroller.cpp
         src/presentation/recording/recordingcolorsampler.cpp
         src/presentation/recording/recordingcolorsampler.h
@@ -9511,16 +9516,14 @@ if(SNOW_SHOT_BUILD_TESTS)
     # opening capture devices, recording the desktop, or exporting media.
     target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
         screenshotWindowNamesAtPoint=test_recording_window_names_at_point)
-    foreach(_operation create_direct destroy start pause resume request_stop stop state set_audio_gain set_audio_metering take_audio_levels follow_snapshot request_exclusions exclusion_status)
+    foreach(_operation create_direct destroy start cancellation pause resume request_stop stop state set_audio_gain set_audio_metering take_audio_levels follow_snapshot request_exclusions exclusion_status)
         target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
             "snow_recording_session_${_operation}=test_recording_session_${_operation}")
     endforeach()
-    if(APPLE)
-        foreach(_operation cancellation cancel cancellation_destroy)
-            target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
-                "snow_recording_macos_${_operation}=test_recording_macos_${_operation}")
-        endforeach()
-    endif()
+    foreach(_operation cancel destroy)
+        target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
+            "snow_recording_cancellation_${_operation}=test_recording_cancellation_${_operation}")
+    endforeach()
     foreach(_operation create cancel destroy set_gain set_metering take_levels)
         target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
             "snow_recording_audio_monitor_${_operation}=test_recording_audio_monitor_${_operation}")
@@ -9540,6 +9543,7 @@ if(SNOW_SHOT_BUILD_TESTS)
             "snow_recording_clip_${_operation}=test_recording_clip_${_operation}")
     endforeach()
     target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
+        snow_recording_enumerate_microphones=test_recording_enumerate_microphones
         snow_recording_session_take_capture=test_recording_session_take_capture
         snow_recording_capture_destroy=test_recording_capture_destroy
         snow_recording_capture_open_clip=test_recording_capture_open_clip
@@ -13792,7 +13796,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     set_tests_properties(snow-shot-recording-audio-settings-tests PROPERTIES LABELS "unit")
     add_test(NAME snow-shot-recording-audio-controller-tests
         COMMAND snow-shot-screen-recording-controller-tests --audio-gain-only -platform offscreen)
-    set_tests_properties(snow-shot-recording-audio-controller-tests PROPERTIES LABELS "unit" TIMEOUT 60
+    add_test(NAME snow-shot-recording-microphone-tests
+        COMMAND snow-shot-screen-recording-controller-tests --microphone-only -platform offscreen)
+    set_tests_properties(snow-shot-recording-audio-controller-tests
+        snow-shot-recording-microphone-tests PROPERTIES LABELS "unit" TIMEOUT 60
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()
 

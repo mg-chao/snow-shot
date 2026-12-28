@@ -66,6 +66,7 @@
 #include "snow_shot/presentation/screenshotocrproxyconfiguration.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include "snow_shot/presentation/screenrecordingfolder.h"
+#include "snow_shot/presentation/recordingmicrophones.h"
 #include "snow_shot/presentation/systemtraycontroller.h"
 #include "snow_shot/presentation/floatingtoolbarcontroller.h"
 #include "snow_shot/presentation/globalactiontraits.h"
@@ -1889,6 +1890,7 @@ class ApplicationController::Impl {
         if (settingsBackend == nullptr) {
             settingsBackend = std::make_unique<presentation::settings::BuiltInSettingsBackend>(
                 globalShortcutManager, nullptr, &globalMouseManager, &permissions);
+            settingsBackend->setMicrophoneProvider(presentation::enumerateRecordingMicrophones);
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
             settingsBackend->setTranslationService(translationService);
 #endif

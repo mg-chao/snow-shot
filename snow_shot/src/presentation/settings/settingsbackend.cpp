@@ -32,6 +32,7 @@
 #include "snow_shot/shortcuts/menuaccesskey.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
+#include "snow_shot/runtime/runtimeactivitytracker.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -45,6 +46,7 @@
 #include <QMimeData>
 #include <QPalette>
 #include <QTimer>
+#include <QtConcurrentRun>
 #include <QUrl>
 #include <QUuid>
 
@@ -475,6 +477,26 @@ void BuiltInSettingsBackend::setTranslationService(translation::TranslationServi
 #endif
 
 void BuiltInSettingsBackend::requestSelectOptions(SettingsSelectBinding binding) {
+    if (binding == SettingsSelectBinding::ScreenRecordingMicrophoneDevice) {
+        if (!m_microphoneProvider || m_microphoneScan == MicrophoneScan::Loading)
+            return;
+        m_microphoneScan = MicrophoneScan::Loading;
+        emit selectOptionsChanged(binding);
+        // Only the function pointer travels to the worker. Closing the dialog cancels
+        // the context-bound continuation without waiting for the native device query.
+        QtConcurrent::run(runtime::trackRuntimeWork(m_microphoneProvider))
+            .then(this, [this, binding](const RecordingMicrophoneList& devices) {
+                if (devices) {
+                    m_microphoneOptions.clear();
+                    m_microphoneOptions.reserve(devices->size());
+                    for (const auto& device : *devices)
+                        m_microphoneOptions.append({device.id, device.name});
+                }
+                m_microphoneScan = devices ? MicrophoneScan::Idle : MicrophoneScan::Failed;
+                emit selectOptionsChanged(binding);
+            });
+        return;
+    }
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     if (binding == SettingsSelectBinding::TranslationService && m_translationService != nullptr)
         m_translationService->refreshModels();
@@ -484,6 +506,8 @@ void BuiltInSettingsBackend::requestSelectOptions(SettingsSelectBinding binding)
 }
 
 bool BuiltInSettingsBackend::selectOptionsLoading(SettingsSelectBinding binding) const {
+    if (binding == SettingsSelectBinding::ScreenRecordingMicrophoneDevice)
+        return m_microphoneScan == MicrophoneScan::Loading;
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     return binding == SettingsSelectBinding::TranslationService &&
            m_translationService != nullptr && m_translationService->loadingModels();
@@ -494,6 +518,10 @@ bool BuiltInSettingsBackend::selectOptionsLoading(SettingsSelectBinding binding)
 }
 
 QString BuiltInSettingsBackend::selectOptionsError(SettingsSelectBinding binding) const {
+    if (binding == SettingsSelectBinding::ScreenRecordingMicrophoneDevice &&
+        m_microphoneScan == MicrophoneScan::Failed)
+        return QCoreApplication::translate(
+            "SettingsBackend", "Could not load microphones. Reopen the list to try again.");
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     if (binding == SettingsSelectBinding::TranslationService)
         return m_translationService != nullptr
@@ -684,6 +712,8 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
         return storage::PinToScreenSettings().textSelectionOnRecognitionResults();
     case SettingsSelectBinding::PinMouseWheelZoomMode:
         return storage::PinToScreenSettings().mouseWheelZoomMode();
+    case SettingsSelectBinding::ScreenRecordingMicrophoneDevice:
+        return storage::RecordingSettings().microphoneDeviceId();
     case SettingsSelectBinding::ScreenRecordingAudioQuality:
         return storage::RecordingSettings().audioQuality();
     case SettingsSelectBinding::ScreenRecordingClarity:
@@ -728,6 +758,8 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
 
 QVector<SettingsRuntimeOption>
 BuiltInSettingsBackend::dynamicSelectOptions(SettingsSelectBinding binding) const {
+    if (binding == SettingsSelectBinding::ScreenRecordingMicrophoneDevice)
+        return m_microphoneOptions;
     QVector<SettingsRuntimeOption> result;
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     if (binding == SettingsSelectBinding::TranslationService && m_translationService != nullptr) {
@@ -969,6 +1001,8 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
             value.toString());
     case SettingsSelectBinding::PinMouseWheelZoomMode:
         return storage::PinToScreenSettings().setMouseWheelZoomMode(value.toString());
+    case SettingsSelectBinding::ScreenRecordingMicrophoneDevice:
+        return storage::RecordingSettings().setMicrophoneDeviceId(value.toString());
     case SettingsSelectBinding::ScreenRecordingAudioQuality:
         return storage::RecordingSettings().setAudioQuality(value.toString());
     case SettingsSelectBinding::ScreenRecordingClarity:
@@ -3334,6 +3368,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
             {QStringLiteral("screen_recording/export_encoding_preset"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/export_encoding_preset"))},
+            {QStringLiteral("screen_recording/microphone_device_id"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("screen_recording/microphone_device_id"))},
             {QStringLiteral("screen_recording/audio_quality"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/audio_quality"))},

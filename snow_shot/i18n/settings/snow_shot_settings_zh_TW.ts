@@ -1734,6 +1734,10 @@
             <translation>其他剪貼簿操作取代了記錄匯出</translation>
         </message>
         <message>
+            <source>Could not load microphones. Reopen the list to try again.</source>
+            <translation>無法載入麥克風清單。請重新開啟清單以重試。</translation>
+        </message>
+        <message>
             <source>Could not restore the Windows context menu preference</source>
             <translation>無法還原 Windows 右鍵選單偏好設定</translation>
         </message>
@@ -2489,6 +2493,10 @@
             <translation>選擇影像在此介面內的對齊位置</translation>
         </message>
         <message>
+            <source>Choose the microphone for MP4 and M4A recordings</source>
+            <translation>選擇錄製 MP4 和 M4A 時使用的麥克風</translation>
+        </message>
+        <message>
             <source>Choose the page size for manually and automatically saved PDF files</source>
             <translation>選擇手動和自動儲存 PDF 檔案時使用的頁面大小</translation>
         </message>
@@ -2975,6 +2983,10 @@
         <message>
             <source>Default</source>
             <translation>預設</translation>
+        </message>
+        <message>
+            <source>Default device</source>
+            <translation>預設裝置</translation>
         </message>
         <message>
             <source>Default formatting</source>
@@ -3935,6 +3947,10 @@
         <message>
             <source>Microphone</source>
             <translation>麥克風</translation>
+        </message>
+        <message>
+            <source>Microphone device</source>
+            <translation>麥克風裝置</translation>
         </message>
         <message>
             <source>Middle mouse button action</source>

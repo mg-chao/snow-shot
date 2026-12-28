@@ -60,9 +60,6 @@
 
 #include "snow_capture.h"
 #include "snow_recording.h"
-#ifdef Q_OS_MACOS
-#include "snow_recording_macos.h"
-#endif
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_draw_qt/snow_canvas_runtime.h"
 #include <QJsonArray>
@@ -180,17 +177,11 @@ struct RecordingSessionDeleter {
 using RecordingSessionHandle = std::unique_ptr<SnowRecordingSession, RecordingSessionDeleter>;
 
 bool startNativeSession(SnowRecordingSession* session, std::stop_token stop) {
-#ifdef Q_OS_MACOS
     // The Rust worker exclusively borrows the session during start. Only an
     // independent cancellation token may cross back to the GUI thread.
-    const std::unique_ptr<SnowMacRecordingCancellation,
-                          decltype(&snow_recording_macos_cancellation_destroy)>
-        token(snow_recording_macos_cancellation(session),
-              snow_recording_macos_cancellation_destroy);
-    const std::stop_callback cancel(stop, [&] { snow_recording_macos_cancel(token.get()); });
-#else
-    Q_UNUSED(stop);
-#endif
+    const std::unique_ptr<SnowRecordingCancellation, decltype(&snow_recording_cancellation_destroy)>
+        token(snow_recording_session_cancellation(session), snow_recording_cancellation_destroy);
+    const std::stop_callback cancel(stop, [&] { snow_recording_cancellation_cancel(token.get()); });
     return snow_recording_session_start(session) != 0;
 }
 
@@ -513,7 +504,19 @@ struct ScreenRecordingController::Impl {
         if (storage.isInitialized()) {
             QObject::connect(
                 &storage.configuration(), &snow_shot::storage::ConfigurationStore::valueChanged,
-                &owner, [this](const QString& key, const QJsonValue&) {
+                &owner, [this](const QString& key, const QJsonValue& value) {
+                    if (key == QStringLiteral("screen_recording/microphone_device_id")) {
+                        // A pending start owns its inputs. An idle preview follows the saved
+                        // device even while the toolbar retains the last automation options.
+                        if (!automationOwned())
+                            setOption(options.microphoneDeviceId, value.toString());
+                        if (!recordingSession &&
+                            audioMeterSource == SNOW_RECORDING_AUDIO_MICROPHONE) {
+                            retireAudioPreview();
+                            syncAudioMeter();
+                        }
+                        return;
+                    }
                     if (key != QStringLiteral("screen_recording/system_audio_gain_db") &&
                         key != QStringLiteral("screen_recording/microphone_gain_db"))
                         return;
@@ -954,7 +957,8 @@ struct ScreenRecordingController::Impl {
                     return;
                 if (!uiSession->settingsModal) {
                     auto* modal = snow_shot::presentation::createScreenRecordingSettingsDialog(
-                        areaWindow, uiSession);
+                        areaWindow, uiSession,
+                        snow_shot::presentation::enumerateRecordingMicrophones);
                     uiSession->settingsModal = modal;
                     toolbarWindow->setAutoHideBlocked(modal, true);
                     QObject::connect(modal, &adqt::widgets::AdModal::finished,
@@ -1702,7 +1706,7 @@ struct ScreenRecordingController::Impl {
 #else
             sessionCaptureBackendPreference = settings.apiMode();
 #endif
-            const auto sources = sessionOutputSettings.inputs;
+            const auto& sources = sessionOutputSettings.inputs;
             sessionPlayback = {};
             if (sources.capturesScreen())
                 sessionPlayback.overlay = recordingPlaybackOverlay(options);
@@ -1728,8 +1732,8 @@ struct ScreenRecordingController::Impl {
             config.version = SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION;
             config.struct_size = sizeof(config);
             config.output_format = capture.format;
-            config.enable_microphone = sessionOutputSettings.inputs.microphone;
-            config.enable_system_audio = sessionOutputSettings.inputs.systemAudio;
+            config.enable_microphone = sources.microphone;
+            config.enable_system_audio = sources.systemAudio;
             config.microphone_gain_db = options.microphoneGainDb;
             config.system_audio_gain_db = options.systemAudioGainDb;
             config.audio_bitrate_kbps = sessionOutputSettings.profile.audioBitrateKbps;
@@ -1812,9 +1816,10 @@ struct ScreenRecordingController::Impl {
             startFuture = std::async(
                 std::launch::async,
                 snow_shot::runtime::trackRuntimeWork(
-                    [config, excludedWindowIds, directoryTemplate, filenameTemplate,
-                     outputTimestamp, context, extension, keyboard, keyboardFont, requestedPath,
-                     previewRetirement, postProcess = sessionPlayback.enabled(),
+                    [config, microphoneId = sources.microphoneDeviceId.toUtf8(), excludedWindowIds,
+                     directoryTemplate, filenameTemplate, outputTimestamp, context, extension,
+                     keyboard, keyboardFont, requestedPath, previewRetirement,
+                     postProcess = sessionPlayback.enabled(),
                      webcamLease = config.webcam_source ? webcam : nullptr,
                      stop = startCancellation.get_token(),
                      areaHistory = pendingAreaHistory]() mutable -> StartAttemptResult {
@@ -1868,6 +1873,8 @@ struct ScreenRecordingController::Impl {
                             QDir::toNativeSeparators(capturePath).toUtf8();
                         const RecordingKeyboardLabels labels(keyboard);
                         config.output_file_utf8 = outputUtf8.constData();
+                        config.microphone_device_id_utf8 =
+                            microphoneId.isEmpty() ? nullptr : microphoneId.constData();
                         if (keyboardFont) {
                             keyboardFont->applyTo(config);
                             config.keyboard_labels = labels.entries.constData();
@@ -2544,6 +2551,8 @@ struct ScreenRecordingController::Impl {
             return;
         auto* retiring = std::exchange(audioPreview, nullptr);
         audioPreviewSource = -1;
+        displayedAudioPeak = 0;
+        audioClipDeadline = 0;
         snow_recording_audio_monitor_cancel(retiring);
         std::promise<void> completion;
         audioPreviewRetirement = completion.get_future().share();
@@ -2659,12 +2668,17 @@ struct ScreenRecordingController::Impl {
                     control->setLevel(0, false, RecordingAudioGainPopover::LevelStatus::Starting);
                     return;
                 }
-                const auto source = audioMeterSource == 1 ? SNOW_RECORDING_AUDIO_MICROPHONE
-                                                          : SNOW_RECORDING_AUDIO_SYSTEM;
-                const int gain =
-                    audioMeterSource == 1 ? options.microphoneGainDb : options.systemAudioGainDb;
-                if (snow_recording_audio_monitor_create(source, gain, &audioPreview) !=
-                    SNOW_RECORDING_RESULT_OK) {
+                const bool microphone = audioMeterSource == SNOW_RECORDING_AUDIO_MICROPHONE;
+                const auto source =
+                    microphone ? SNOW_RECORDING_AUDIO_MICROPHONE : SNOW_RECORDING_AUDIO_SYSTEM;
+                const int gain = microphone ? options.microphoneGainDb : options.systemAudioGainDb;
+                const auto microphoneId =
+                    microphone
+                        ? snow_shot::storage::RecordingSettings().microphoneDeviceId().toUtf8()
+                        : QByteArray{};
+                if (snow_recording_audio_monitor_create(
+                        source, gain, microphoneId.isEmpty() ? nullptr : microphoneId.constData(),
+                        &audioPreview) != SNOW_RECORDING_RESULT_OK) {
                     control->setLevel(0, false,
                                       RecordingAudioGainPopover::LevelStatus::Unavailable);
                     audioMeterTimer.stop();

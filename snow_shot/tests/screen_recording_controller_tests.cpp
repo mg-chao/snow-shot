@@ -59,9 +59,6 @@
 #include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/platform/screenshotwindownames.h"
 #include "snow_recording.h"
-#ifdef Q_OS_MACOS
-#include "snow_recording_macos.h"
-#endif
 #include "widgets/button.h"
 #include "widgets/detail/window_modality.h"
 #include "antd_icons.h"
@@ -213,6 +210,7 @@ struct SnowRecordingCaptureImpl {
     qint64 originalSize;
 };
 struct SnowRecordingSessionImpl {
+    std::shared_ptr<std::atomic_bool> canceled = std::make_shared<std::atomic_bool>(false);
     SnowRecordingFollowSnapshot follow{};
     SnowRecordingExclusionStatus exclusionStatus{};
     std::vector<uint32_t> requiredWindows;
@@ -276,6 +274,10 @@ QString clipPath;
 quint64 clipFirst = 0, clipEnd = 0;
 std::atomic<int> starts = 0;
 std::atomic<int> audioMonitorCreates = 0;
+std::atomic<bool> microphoneConnected = true;
+std::atomic<int> microphoneEnumerations = 0;
+QByteArray lastMonitorMicrophoneId;
+QByteArray lastRecordingMicrophoneId;
 std::atomic<int> audioMonitorDestroys = 0;
 std::atomic<int> audioMonitorsActive = 0;
 std::atomic<bool> holdAudioMonitorDestroy = false;
@@ -328,9 +330,10 @@ std::shared_future<void> sessionDestroyGate;
 std::atomic<bool> sessionDestroyEntered = false;
 std::shared_future<void> sessionCreateGate;
 std::atomic<bool> sessionCreateEntered = false;
-#ifdef Q_OS_MACOS
 std::atomic<int> startupCancellations = 0;
-#endif
+std::shared_future<void> microphoneOpenGate;
+std::atomic_bool microphoneOpenEntered = false;
+std::atomic_bool microphoneFallbackAttempted = false;
 std::atomic<bool> observeFollowAreaVisibility = false;
 std::atomic<bool> observedFollowAreaVisible = false;
 std::atomic<bool> observedFollowAreaTransparent = false;
@@ -869,9 +872,7 @@ void recordingDeleteOnCloseTests(const QString& directory) {
             const QString output =
                 QDir(directory).filePath(QStringLiteral("starting-%1.mp4").arg(++fixture));
             const int beforeExports = exports, beforeDestroyed = destroyedSessions;
-#ifdef Q_OS_MACOS
             const int beforeCancellations = startupCancellations;
-#endif
             auto controller = std::make_unique<ScreenRecordingController>(testEffectsSource);
             std::promise<void> releaseStart, releaseDestroy;
             sessionCreateGate = releaseStart.get_future().share();
@@ -899,10 +900,8 @@ void recordingDeleteOnCloseTests(const QString& directory) {
                 return enabled ? sessionDestroyEntered.load() : destroyedSessions > beforeDestroyed;
             });
             sessionCreateGate = {};
-#ifdef Q_OS_MACOS
             require(startupCancellations == beforeCancellations + (enabled ? 1 : 0),
                     "only discard cancels native acquisition before its first picture");
-#endif
             if (enabled) {
                 controller.reset();
                 requireMemoryAdmissionBlocked(
@@ -2758,14 +2757,15 @@ void m4aRecordingLifecycle() {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     controls->recordingMicrophoneToggled(true);
     checkPrompt(true, false);
+    require(settings.setMicrophoneDeviceId(QStringLiteral("usb-b")), "select M4A microphone");
     controller.startRecording();
     waitForRecording(controller);
     checkPrompt(true, false);
     require(lastDirectConfig.output_format == SNOW_RECORDING_OUTPUT_FORMAT_M4A &&
-                lastDirectConfig.enable_microphone && !lastDirectConfig.enable_system_audio &&
-                !lastDirectConfig.width && !lastDirectConfig.height &&
-                !lastDirectConfig.capture_fps && !lastDirectConfig.output_fps &&
-                !lastDirectConfig.maximum_width &&
+                lastRecordingMicrophoneId == "usb-b" && lastDirectConfig.enable_microphone &&
+                !lastDirectConfig.enable_system_audio && !lastDirectConfig.width &&
+                !lastDirectConfig.height && !lastDirectConfig.capture_fps &&
+                !lastDirectConfig.output_fps && !lastDirectConfig.maximum_width &&
                 !controller.automationState().contains(QStringLiteral("effective_frame_rate")) &&
                 !controller.automationState().contains(QStringLiteral("maximum_output_size")) &&
                 !controller.automationState().contains(QStringLiteral("region")) &&
@@ -4465,6 +4465,8 @@ snow_recording_session_create_direct(const SnowCaptureDirectRecordingConfig* con
         gate.wait();
     }
     lastDirectConfig = *config;
+    lastRecordingMicrophoneId = config->microphone_device_id_utf8;
+    lastDirectConfig.microphone_device_id_utf8 = nullptr;
     // The FFI receives native paths; compare captured destinations using Qt's path spelling.
     recordingOutputPath = QDir::fromNativeSeparators(QString::fromUtf8(config->output_file_utf8));
     liveSystemGain = config->system_audio_gain_db;
@@ -4661,24 +4663,29 @@ void snow_recording_session_destroy(SnowRecordingSession* recording) {
     if (completion)
         completion->set_value();
 }
-#ifdef Q_OS_MACOS
-struct SnowMacRecordingCancellation {
-    mutable std::atomic_bool canceled{false};
+struct SnowRecordingCancellation {
+    std::shared_ptr<std::atomic_bool> canceled;
 };
-SnowMacRecordingCancellation* snow_recording_macos_cancellation(const SnowRecordingSession*) {
-    return new SnowMacRecordingCancellation;
+SnowRecordingCancellation*
+snow_recording_session_cancellation(const SnowRecordingSession* session) {
+    return new SnowRecordingCancellation{session->canceled};
 }
-void snow_recording_macos_cancel(const SnowMacRecordingCancellation* token) {
-    if (token && !token->canceled.exchange(true))
+void snow_recording_cancellation_cancel(const SnowRecordingCancellation* token) {
+    if (token && !token->canceled->exchange(true))
         ++startupCancellations;
 }
-void snow_recording_macos_cancellation_destroy(SnowMacRecordingCancellation* token) {
+void snow_recording_cancellation_destroy(SnowRecordingCancellation* token) {
     delete token;
 }
-#endif
-uint8_t snow_recording_session_start(SnowRecordingSession*) {
+uint8_t snow_recording_session_start(SnowRecordingSession* session) {
     ++starts;
-    return failStartOperation ? 0 : 1;
+    if (const auto gate = microphoneOpenGate; gate.valid()) {
+        microphoneOpenEntered = true;
+        gate.wait();
+        if (!session->canceled->load())
+            microphoneFallbackAttempted = true;
+    }
+    return failStartOperation || session->canceled->load() ? 0 : 1;
 }
 uint8_t snow_recording_session_pause(SnowRecordingSession*) {
     return 1;
@@ -4969,8 +4976,19 @@ uint8_t snow_recording_session_exclusion_status(const SnowRecordingSession* sess
     *status = session->exclusionStatus;
     return 1;
 }
+SnowRecordingResult snow_recording_enumerate_microphones(SnowRecordingMicrophoneCallback callback,
+                                                         void* context) {
+    if (microphoneConnected) {
+        callback(context, "usb-b", "USB microphone");
+        callback(context, "usb-a", "USB microphone");
+    }
+    ++microphoneEnumerations;
+    return SNOW_RECORDING_RESULT_OK;
+}
 SnowRecordingResult snow_recording_audio_monitor_create(uint32_t source, int32_t gain,
+                                                        const char* microphoneId,
                                                         SnowRecordingAudioMonitor** monitor) {
+    lastMonitorMicrophoneId = microphoneId;
     *monitor = new SnowRecordingAudioMonitorImpl{source, gain};
     ++audioMonitorCreates;
     ++audioMonitorsActive;
@@ -5714,7 +5732,7 @@ void recordingSettingsDialog() {
     if (!snow_shot::platform::supportsWindowCaptureExclusion()) {
         require(
             !form->field(QStringLiteral("screen-recording.capture-toolbar")) &&
-                form->items().size() == 11 + apiModeCount &&
+                form->items().size() == 12 + apiModeCount &&
                 !registry.field(QStringLiteral("screen-recording.capture-toolbar")) &&
                 !registry.field(QStringLiteral("screenshot.capture-ui-in-scrolling-screenshot")),
             "unsupported capture settings are absent from the dialog and main settings");
@@ -5733,9 +5751,20 @@ void recordingSettingsDialog() {
                 "resetting visible capture settings preserves hidden preferences");
         return;
     }
-    // Video/audio (5), animation (3), encoding (3), capture (1).
-    require(form->items().size() == expectedCount && expectedCount == 12 + apiModeCount,
+    // Video/audio (6), animation (3), encoding (3), capture (1).
+    require(form->items().size() == expectedCount && expectedCount == 13 + apiModeCount,
             "recording popup must contain exactly the requested settings categories");
+    auto* microphone =
+        form->findChild<AdSelect*>(QStringLiteral("screen-recording.microphone-device"));
+    require(microphone && QTest::qWaitFor([&] { return microphone->options().size() == 3; }),
+            "the dialog lists the default and both connected microphones");
+    require(microphone->currentIndex() == 0 && saved.microphoneDeviceId().isEmpty() &&
+                microphone->options().first().label == QStringLiteral("Default device"),
+            "a fresh installation selects the system default first");
+    require(microphone->options()[1].value == QByteArrayLiteral("usb-a") &&
+                microphone->options()[2].value == QByteArrayLiteral("usb-b") &&
+                microphone->options()[1].label != microphone->options()[2].label,
+            "identically named microphones remain selectable by their opaque IDs");
     auto* recordingToolbar = qobject_cast<ScreenRecordingToolbarWindow*>(toolbarPalette->window());
     require(recordingToolbar != nullptr, "recording settings have their recording toolbar");
     const QRect toolbarMonitor = recordingToolbar->screen()->geometry();
@@ -5770,6 +5799,12 @@ void recordingSettingsDialog() {
             "install recording settings translations");
     QCoreApplication::processEvents();
     require(modal->windowTitle() == QStringLiteral("Translated: Screen recording settings") &&
+                form->field(QStringLiteral("screen-recording.microphone-device"))->label() ==
+                    QStringLiteral("Translated: Microphone device") &&
+                microphone->options().first().label ==
+                    QStringLiteral("Translated: Default device") &&
+                microphone->placeholder() == microphone->options().first().label &&
+                microphone->options()[1].label == QStringLiteral("USB microphone (1)") &&
                 form->field(QStringLiteral("screen-recording.audio-quality"))->label() ==
                     QStringLiteral("Translated: Audio quality") &&
                 form->field(QStringLiteral("screen-recording.audio-quality"))->tooltipText() ==
@@ -5798,12 +5833,14 @@ void recordingSettingsDialog() {
     auto* encoderRow = form->field(QStringLiteral("screen-recording.encoder"));
     auto* presetRow = form->field(QStringLiteral("screen-recording.encoding-preset"));
     auto* exportRow = form->field(QStringLiteral("screen-recording.export-encoding-preset"));
+    auto* microphoneRow = form->field(QStringLiteral("screen-recording.microphone-device"));
     auto* audioRow = form->field(QStringLiteral("screen-recording.audio-quality"));
     auto* tracksRow = form->field(QStringLiteral("screen-recording.separate-audio-tracks"));
     require(items.indexOf(encoderRow) == items.indexOf(videoRow) + 1 &&
                 items.indexOf(presetRow) == items.indexOf(encoderRow) + 1 &&
                 items.indexOf(exportRow) == items.indexOf(presetRow) + 1 &&
-                items.indexOf(audioRow) == items.indexOf(exportRow) + 1 &&
+                items.indexOf(microphoneRow) == items.indexOf(exportRow) + 1 &&
+                items.indexOf(audioRow) == items.indexOf(microphoneRow) + 1 &&
                 items.indexOf(tracksRow) == items.indexOf(audioRow) + 1 &&
                 videoRow->geometry().bottom() < encoderRow->geometry().top() &&
                 videoRow->geometry().left() == encoderRow->geometry().left() &&
@@ -5814,8 +5851,13 @@ void recordingSettingsDialog() {
                 encoderRow->geometry().left() == exportRow->geometry().left() &&
                 encoderRow->geometry().width() == exportRow->geometry().width() &&
                 exportRow->geometry().bottom() < audioRow->geometry().top() &&
-                audioRow->geometry().right() < tracksRow->geometry().left() &&
-                audioRow->geometry().top() == tracksRow->geometry().top(),
+                microphoneRow->geometry().right() < audioRow->geometry().left() &&
+                microphoneRow->geometry().top() == audioRow->geometry().top() &&
+                tracksRow->geometry().top() > audioRow->geometry().bottom() &&
+                tracksRow->geometry().left() == microphoneRow->geometry().left() &&
+                tracksRow->geometry().width() == microphoneRow->geometry().width() &&
+                items.at(items.indexOf(tracksRow) + 1)->geometry().top() >
+                    tracksRow->geometry().bottom(),
             "video quality stays above the encoder, export preset and audio rows");
     for (int index = 0; index < items.size(); ++index) {
         require(form->rect().contains(items[index]->geometry()),
@@ -5845,6 +5887,32 @@ void recordingSettingsDialog() {
         require(control != nullptr, "recording select must exist");
         control->setCurrentValue(value);
     };
+    const auto refreshDevices = [&](bool connected) {
+        microphoneConnected = connected;
+        const int before = microphoneEnumerations;
+        microphone->popupOpening();
+        require(QTest::qWaitFor(
+                    [&] { return microphoneEnumerations > before && !microphone->loading(); }),
+                "reopening the dropdown completes a fresh microphone query");
+    };
+    select("screen-recording.microphone-device", QByteArrayLiteral("usb-b"));
+    require(saved.microphoneDeviceId() == QStringLiteral("usb-b") && microphoneEnumerations == 1,
+            "saving an input and unrelated settings changes do not scan for devices");
+    refreshDevices(false);
+    require(microphone->options().size() == 1 && microphone->currentIndex() == -1 &&
+                microphone->lineEdit()->text().isEmpty() &&
+                microphone->lineEdit()->placeholderText() == microphone->options().first().label &&
+                saved.microphoneDeviceId() == QStringLiteral("usb-b"),
+            "a missing microphone shows the default label without changing storage");
+    refreshDevices(true);
+    require(microphone->currentValue() == QByteArrayLiteral("usb-b"),
+            "a returning input restores the preferred selection");
+    refreshDevices(false);
+    microphone->setCurrentIndex(0);
+    require(saved.microphoneDeviceId().isEmpty(),
+            "the explicit default can clear a missing device preference");
+    refreshDevices(true);
+    select("screen-recording.microphone-device", QByteArrayLiteral("usb-a"));
     select("screen-recording.audio-quality", QStringLiteral("highest"));
     select("screen-recording.clarity", QStringLiteral("4k"));
     select("screen-recording.frame-rate", 60);
@@ -5887,6 +5955,7 @@ void recordingSettingsDialog() {
             saved.exportEncodingPreset() == QStringLiteral("veryslow") &&
             saved.videoQuality() == 65 && saved.mouseEffectsFrameRate() == 85 &&
             !saved.loopAnimatedImages() && saved.separateAudioTracks() &&
+            saved.microphoneDeviceId() == QStringLiteral("usb-a") &&
             !saved.captureToolbarInRecording() && saved.audioQuality() == QStringLiteral("highest"),
         "every recording popup editor must persist through the shared settings backend");
     require(saved.setFrameRate(30) && saved.setAudioQuality(QStringLiteral("medium")),
@@ -5951,6 +6020,11 @@ void recordingSettingsDialog() {
     button->click();
     modal = controller.findChild<AdModal*>(QStringLiteral("screenRecordingSettingsModal"));
     require(modal != nullptr && modal->isOpen(), "recording settings must reopen after dismissal");
+    auto* restored = modal->contentWidget()->findChild<AdSelect*>(
+        QStringLiteral("screen-recording.microphone-device"));
+    require(restored && QTest::qWaitFor(
+                            [&] { return restored->currentValue() == QByteArrayLiteral("usb-a"); }),
+            "reopening preferences restores the saved microphone after enumeration");
     requireModalCenteredOnArea(modal, modal->ownerWindow()->frameGeometry(),
                                modal->ownerWindow()->screen());
     require(modal->contentWidget()
@@ -11111,6 +11185,68 @@ void recordingKeyboardOptionsAreSessionScoped() {
     closeManual();
 }
 
+void discardDuringMicrophoneOpenCancelsFallback() {
+    const snow_shot::storage::RecordingSettings settings;
+    const bool previous = settings.deleteFilesOnRecordingClose();
+    require(settings.setDeleteFilesOnRecordingClose(true) && settings.setStartDelaySeconds(0) &&
+                settings.setMicrophoneEnabled(true) &&
+                settings.setMicrophoneDeviceId(QStringLiteral("blocked")),
+            "prepare a recording with a preferred microphone and discard on close");
+    std::promise<void> release;
+    microphoneOpenGate = release.get_future().share();
+    const int before = startupCancellations;
+    ScreenRecordingController controller(testEffectsSource);
+    controller.open(QRect(10, 10, 320, 240));
+    controller.startRecording();
+    require(QTest::qWaitFor([] { return microphoneOpenEntered.load(); }),
+            "the native worker waits inside microphone startup");
+    palette()->recordingCloseRequested();
+    require(startupCancellations == before + 1 && !controller.isOpen(),
+            "discard signals the independent cancellation handle while start is blocked");
+    release.set_value();
+    waitForIdle(controller);
+    microphoneOpenGate = {};
+    require(!microphoneFallbackAttempted && settings.setDeleteFilesOnRecordingClose(previous),
+            "closing a blocked input cannot initiate a new default microphone acquisition");
+}
+
+void microphonePreviewAfterAutomationUsesSavedDevice() {
+    const snow_shot::storage::RecordingSettings settings;
+    require(settings.setMicrophoneEnabled(true) && settings.setStartDelaySeconds(0) &&
+                settings.setAutoExitAfterRecordingEnds(false) &&
+                settings.setMicrophoneDeviceId(QStringLiteral("usb-a")),
+            "prepare the microphone for an automated recording");
+    ScreenRecordingController controller(testEffectsSource);
+    QString error;
+    require(controller.startAutomation({40, 40, 320, 240}, {}, &error),
+            "start an automated recording with the saved microphone");
+    waitForRecording(controller);
+    require(lastRecordingMicrophoneId == "usb-a" && settings.setMicrophoneDeviceId({}),
+            "select the default microphone while automation owns the recording");
+    require(controller.controlAutomation(QStringLiteral("stop"), {}, &error),
+            "stop automation without closing the recording window");
+    waitForIdle(controller);
+
+    auto* microphone = palette()->recordingAudioGainPopover(true);
+    microphone->popover()->setPopupLayerMode(adqt::widgets::AdPopover::PopupLayerMode::InWindow);
+    const int before = audioMonitorCreates;
+    microphone->openAndFocus();
+    require(QTest::qWaitFor([before] { return audioMonitorCreates > before; }) &&
+                lastMonitorMicrophoneId.isEmpty(),
+            "the first idle preview uses the preference saved during automation");
+    require(settings.setMicrophoneDeviceId(QStringLiteral("usb-b")) &&
+                QTest::qWaitFor([] { return lastMonitorMicrophoneId == "usb-b"; }),
+            "a manual selection after automation replaces the open microphone preview");
+
+    controller.startRecording();
+    waitForRecording(controller);
+    require(lastRecordingMicrophoneId == "usb-b" && audioMonitorsActive == 0,
+            "the manual recording takes over the microphone that was previewed");
+    palette()->recordingCloseRequested();
+    waitForIdle(controller);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
 void keyboardEditsAfterAutomationRestoreManualOptions() {
     const snow_shot::storage::RecordingSettings settings;
     // Switching off can change the saved value or match it without emitting valueChanged.
@@ -12344,6 +12480,44 @@ template <typename Application> int runRecordingControllerTests(Application& app
         recordingAutoExitAfterSuccessfulFinalization(true);
         return 0;
     }
+    if (app.arguments().contains(QStringLiteral("--microphone-only"))) {
+        const RecordingSettings settings;
+        microphoneConnected = false;
+        require(settings.setCaptureToolbarInRecording(true),
+                "avoid unrelated capture exclusion warnings");
+        for (const int delay : {0, 1}) {
+            require(settings.setMicrophoneEnabled(true) && settings.setStartDelaySeconds(delay) &&
+                        settings.setMicrophoneDeviceId(QStringLiteral("usb-a")),
+                    "prepare a preferred microphone before requesting a start");
+            ScreenRecordingController controller(testEffectsSource);
+            controller.open(QRect(10, 10, 320, 240));
+            controller.startRecording();
+            require(settings.setMicrophoneDeviceId(QStringLiteral("usb-b")),
+                    "change the preference before native startup runs");
+            waitForRecording(controller);
+            require(lastRecordingMicrophoneId == "usb-a",
+                    "queued and delayed recordings keep the input requested at Start");
+            require(!recordingAreaWindow()->findChild<adqt::widgets::AdMessageHandle*>() &&
+                        settings.microphoneDeviceId() == QStringLiteral("usb-b"),
+                    "starting with a missing microphone stays silent and preserves the preference");
+            require(microphoneEnumerations == 0 && audioLevelReads == 0 && audioMeterMask == 0,
+                    "starting a recording does not probe devices or activate the meter");
+            controller.stopRecordingAndCopy();
+            waitForIdle(controller);
+            controller.startRecording();
+            waitForRecording(controller);
+            require(lastRecordingMicrophoneId == "usb-b",
+                    "the next recording picks up the newer preference");
+            controller.stopRecordingAndCopy();
+            waitForIdle(controller);
+            palette()->recordingCloseRequested();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
+        microphoneConnected = true;
+        discardDuringMicrophoneOpenCancelsFallback();
+        microphonePreviewAfterAutomationUsesSavedDevice();
+        return 0;
+    }
     if (app.arguments().contains(QStringLiteral("--audio-gain-only"))) {
         const auto waitFor = [](auto predicate) {
             QElapsedTimer deadline;
@@ -12356,6 +12530,7 @@ template <typename Application> int runRecordingControllerTests(Application& app
         };
         require(RecordingSettings().setMicrophoneEnabled(true) &&
                     RecordingSettings().setSystemAudioEnabled(true) &&
+                    RecordingSettings().setMicrophoneDeviceId(QStringLiteral("usb-a")) &&
                     RecordingSettings().setMicrophoneGainDb(-6) &&
                     RecordingSettings().setSystemAudioGainDb(9),
                 "recording audio fixture preferences save");
@@ -12375,10 +12550,15 @@ template <typename Application> int runRecordingControllerTests(Application& app
                     "recording UI reloads independent gain preferences");
             microphone->openAndFocus();
             waitFor([] { return audioMonitorCreates == 1; });
+            require(lastMonitorMicrophoneId == "usb-a",
+                    "the meter previews the preferred microphone");
             auto* slider =
                 microphone->popover()->contentWidget()->findChild<adqt::widgets::AdSlider*>(
                     QStringLiteral("recordingAudioGainSlider"));
             require(slider != nullptr, "microphone gain slider exists");
+            waitFor([&] { return slider->trackFillRatio() > 0; });
+            require(microphone->popover()->title().isEmpty(),
+                    "the microphone preview shows only the gain slider");
             slider->setValue(12);
             require(RecordingSettings().microphoneGainDb() == 12 && system->gainDb() == 9,
                     "gain changes save independently before recording");
@@ -12410,6 +12590,10 @@ template <typename Application> int runRecordingControllerTests(Application& app
             microphone->trigger()->click();
             slider->setValue(12);
             waitFor([offMonitorCreates] { return audioMonitorCreates == offMonitorCreates + 1; });
+            require(RecordingSettings().setMicrophoneDeviceId(QStringLiteral("usb-b")),
+                    "change the previewed microphone externally");
+            waitFor([offMonitorCreates] { return audioMonitorCreates == offMonitorCreates + 2; });
+            require(lastMonitorMicrophoneId == "usb-b", "an idle meter follows settings changes");
             holdAudioMonitorDestroy = true;
             const int oldStarts = starts;
             controller.startRecording();
@@ -12419,10 +12603,13 @@ template <typename Application> int runRecordingControllerTests(Application& app
             holdAudioMonitorDestroy = false;
             waitForRecording(controller);
             require(lastDirectConfig.system_audio_gain_db == 9 &&
+                        lastRecordingMicrophoneId == "usb-b" &&
                         lastDirectConfig.microphone_gain_db == 12 && audioMonitorsActive == 0,
                     "native configuration captures gains after preview retirement");
             microphone->openAndFocus();
-            waitFor([] { return audioMeterMask == 2; });
+            waitFor([] { return audioMeterMask == 2 && audioLevelReads > 0; });
+            require(slider->trackFillRatio() > 0 && microphone->popover()->title().isEmpty(),
+                    "the live microphone meter shows only the gain slider");
             QKeyEvent escapePress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
             QApplication::sendEvent(slider, &escapePress);
             QKeyEvent escapeRelease(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);

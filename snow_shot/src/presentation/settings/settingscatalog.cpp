@@ -2491,6 +2491,14 @@ QVector<SettingsOptionDefinition> frameRateOptions(std::initializer_list<int> fr
 }
 
 QVector<SettingsItemDefinition> screenRecordingVideoItems() {
+    constexpr auto defaultDevice =
+        settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Default device"));
+    SettingsSelectDefinition microphone;
+    microphone.binding = SettingsSelectBinding::ScreenRecordingMicrophoneDevice;
+    microphone.source = SettingsSelectSource::LocalDevices;
+    microphone.placeholder = defaultDevice;
+    microphone.fitPopupToContents = true;
+    microphone.options = {{QStringLiteral(""), defaultDevice}};
     return {
         fixedSelectItem(
             QStringLiteral("screen-recording.clarity"),
@@ -2512,6 +2520,13 @@ QVector<SettingsItemDefinition> screenRecordingVideoItems() {
          QStringLiteral("screen_recording/video_quality"),
          SettingsSliderDefinition{SettingsSliderBinding::ScreenRecordingVideoQuality,
                                   settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "%"))}},
+        {QStringLiteral("screen-recording.microphone-device"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Microphone device")),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog",
+                                        "Choose the microphone for MP4 and M4A recordings")),
+         {},
+         QStringLiteral("screen_recording/microphone_device_id"),
+         microphone},
         fixedSelectItem(
             QStringLiteral("screen-recording.audio-quality"),
             QT_TRANSLATE_NOOP("SettingsCatalog", "Audio quality"),
@@ -6798,6 +6813,10 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSelectBinding::PinMouseWheelZoomMode:
                         expectedKey = QStringLiteral("pin_to_screen/mouse_wheel_zoom_mode");
+                        break;
+                    case SettingsSelectBinding::ScreenRecordingMicrophoneDevice:
+                        expectedKey = QStringLiteral("screen_recording/microphone_device_id");
+                        expectedSource = SettingsSelectSource::LocalDevices;
                         break;
                     case SettingsSelectBinding::ScreenRecordingAudioQuality:
                         expectedKey = QStringLiteral("screen_recording/audio_quality");

@@ -22,15 +22,11 @@ fn default_endpoints_enumerate_stream_and_stop() {
     for (source, available) in [
         (
             AudioSourceKind::System,
-            render
-                .iter()
-                .any(|device| device.is_default && device.is_active),
+            render.iter().any(|device| device.is_default),
         ),
         (
             AudioSourceKind::Microphone,
-            capture
-                .iter()
-                .any(|device| device.is_default && device.is_active),
+            capture.iter().any(|device| device.is_default),
         ),
     ] {
         if !available {
