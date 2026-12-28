@@ -1027,6 +1027,10 @@
             <translation>Open document file</translation>
         </message>
         <message>
+            <source>Open in another app</source>
+            <translation>Open in another app</translation>
+        </message>
+        <message>
             <source>Open recording folder</source>
             <translation>Open recording folder</translation>
         </message>

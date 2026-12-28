@@ -6,6 +6,7 @@
 
 #include "snow_shot/presentation/globalshortcuttypes.h"
 #include "snow_shot/presentation/globalmousedragkeys.h"
+#include "snow_shot/presentation/screenshotcapturecommands.h"
 #include "snow_shot/presentation/screenshotinteractionstate.h"
 #include "snow_shot/presentation/screenshotintelligentselectionmodel.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
@@ -265,8 +266,7 @@ struct ScreenshotOverlayShortcutController::Impl {
                 });
             screenshotBindings.insert(actionId, shortcutManager.addBinding(&q, std::move(binding)));
         }
-        const QStringList screenshotIds = {
-            QStringLiteral("move_tool"),
+        QStringList screenshotIds = {
             QStringLiteral("move_cursor_up"),
             QStringLiteral("move_cursor_down"),
             QStringLiteral("move_cursor_left"),
@@ -280,28 +280,18 @@ struct ScreenshotOverlayShortcutController::Impl {
             QStringLiteral("duplicate_latest_region"),
             QStringLiteral("select_previously_selected_area"),
             QStringLiteral("select_next_previously_selected_area"),
-            QStringLiteral("recapture"),
             QStringLiteral("toggle_cursor_visibility"),
             QStringLiteral("copy_color"),
             QStringLiteral("toggle_coordinate_mode"),
             QStringLiteral("toggle_guides"),
-            QStringLiteral("table_recognition"),
-            QStringLiteral("qr_code_recognition"),
-            QStringLiteral("video_recording"),
-            QStringLiteral("text_recognition"),
-            QStringLiteral("text_recognition_copy"),
-            QStringLiteral("text_translation"),
-            QStringLiteral("scrolling_screenshot"),
-            QStringLiteral("quick_save"),
-            QStringLiteral("print"),
-            QStringLiteral("save_as_file"),
-            QStringLiteral("image_editing"),
-            QStringLiteral("upload_to_cloud"),
-            QStringLiteral("pin_to_screen"),
-            QStringLiteral("pin_window_to_screen"),
-            QStringLiteral("cancel_screenshot"),
-            QStringLiteral("copy_to_clipboard"),
         };
+        // CanvasHistoryShortcuts owns Undo and Redo in every drawing surface.
+        for (const auto& command : snow_shot::presentation::screenshotCaptureCommands) {
+            if (!command.shortcut.isEmpty() &&
+                command.execute != &ScreenshotToolbarCommandSink::undoCanvasEdit &&
+                command.execute != &ScreenshotToolbarCommandSink::redoCanvasEdit)
+                screenshotIds.append(QString(command.shortcut));
+        }
         snow_shot::presentation::CursorMovementShortcuts cursorMovement;
         for (const QString& actionId : screenshotIds) {
             ShortcutManager::Binding binding;

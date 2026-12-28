@@ -1,10 +1,11 @@
-#include "snow_draw_qt/snow_canvas_export_types.h"
-#include "snow_draw_qt/snow_canvas_smart_erase.h"
-#include "snow_draw_qt/snow_canvas_image_source_types.h"
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTEXPORTARTIFACT_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTEXPORTARTIFACT_H
 
+#include "snow_draw_qt/snow_canvas_export_types.h"
+#include "snow_draw_qt/snow_canvas_smart_erase.h"
+#include "snow_draw_qt/snow_canvas_image_source_types.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
+#include "snow_shot/storage/exportfilecache.h"
 #include "snow_shot/presentation/screenshotexportcoordinator.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotimagerowsource.h"
@@ -312,6 +313,16 @@ class ScreenshotExportArtifact final : public QObject {
         QString filenameFormat, ScreenshotImageEncodingOptions encoding,
         ScreenshotExportCoordinator::Completion callback, ScreenshotPdfOptions pdf = {},
         QDateTime requestedAt = {}, bool retainFile = false);
+    struct StagedPng {
+        std::shared_ptr<snow_shot::storage::ExportFileCache::ExportDirectory> directory;
+        // The immutable encoder output survives edits to the staged file.
+        std::optional<snow_shot::storage::PreparedPngPayload> original;
+    };
+    using StagedPngCallback = std::function<void(ScreenshotExportTaskResult, StagedPng)>;
+    // Write a disposable PNG at the artifact's configured compression. The recipient
+    // decides whether the staged file needs to survive the request.
+    [[nodiscard]] bool requestStagedPng(QObject* receiver, QString filenameFormat,
+                                        QDateTime requestedAt, StagedPngCallback callback);
     [[nodiscard]] bool requestQuickSave(QObject* receiver,
                                         ScreenshotExportCoordinator::Completion callback,
                                         QDateTime requestedAt = {}, bool retainFile = false);
@@ -335,8 +346,11 @@ class ScreenshotExportArtifact final : public QObject {
                                          FileSourceCallback callback);
     void requestPreparedFile(ScreenshotImageRowSource rows, ScreenshotImageFileFormat format,
                              ScreenshotImageEncodingOptions encoding, FileSourceCallback callback);
-    struct ClipboardFileDestination {};
-    using FileSaveDestination = std::variant<QStringList, QString, ClipboardFileDestination>;
+    struct CachedFileDestination {
+        // Clipboard publications retain immediately. Staged files transfer the lease.
+        std::shared_ptr<StagedPng> staged;
+    };
+    using FileSaveDestination = std::variant<QStringList, QString, CachedFileDestination>;
     [[nodiscard]] bool requestFileSave(QObject* receiver, FileSaveDestination destination,
                                        ScreenshotImageFileFormat format, QString filenameFormat,
                                        ScreenshotImageEncodingOptions encoding,

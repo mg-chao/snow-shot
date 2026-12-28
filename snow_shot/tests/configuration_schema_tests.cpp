@@ -5,7 +5,7 @@
 #include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/exporttasks.h"
-#include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/screenshottoolbarlayout.h"
 #include "snow_shot/app/edition.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
 
@@ -157,7 +157,9 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
             key != u"screenshot_ui/toolbar_tooltip_delay" &&
             key != u"screen_recording/merge_consecutive_text" &&
             !historyViewModeKeys().contains(key) && !selectionOffsetKeys().contains(key) &&
-            !key.startsWith(u"silent_execution/") && key != u"image_editing/crop_effect")
+            !key.startsWith(u"silent_execution/") && key != u"image_editing/crop_effect" &&
+            key != u"screenshot_shortcuts/open_in_another_app" &&
+            key != u"pin_to_screen_shortcuts/open_in_another_app")
             actual.append(entry);
     }
     QFile file(QString::fromUtf8(SNOW_SCHEMA_BASELINE_JSON));
@@ -211,6 +213,41 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
     require(metadata.size() == ConfigurationSchema::entries().size(),
             "every native entry must expose complete metadata");
 #endif
+}
+
+void toolbarLayoutsNormalizeOnce() {
+    using Kind = snow_shot::storage::ScreenshotToolbarLayoutKind;
+    namespace toolbar = snow_shot::storage::toolbar;
+    for (const auto kind :
+         {Kind::DrawingTools, Kind::ActionTools, Kind::PinnedActionTools,
+          Kind::ImageEditingActionTools, Kind::FloatingTools, Kind::RecordingActionTools}) {
+        const auto key = toolbar::key(kind);
+        const auto& defaults = toolbar::defaultLayout(kind);
+        require(toolbar::kindForKey(key) == kind &&
+                    ConfigurationSchema::defaultValue(key) == toolbar::toJson(defaults),
+                "the schema and toolbar must have the same defaults");
+        auto ids = toolbar::itemIds(kind);
+        auto input = defaults;
+        input.positions[0].append(QStringLiteral("obsolete-tool"));
+        input.positions[0].append(input.positions.last().first());
+        input.hidden.append(input.positions.first().first());
+        const auto first = ConfigurationSchema::normalize(key, toolbar::toJson(input));
+        const auto second = ConfigurationSchema::normalize(key, first.value);
+        require(first.valid && second.valid && second.value == first.value,
+                "normalizing a customized toolbar twice must preserve the first result");
+        const auto layout = toolbar::fromJson(first.value.toObject());
+        auto actual = layout.hidden;
+        for (const auto& position : layout.positions) {
+            for (const auto& id : position)
+                require(!toolbar::requiresOwnPosition(id, kind) || position.size() == 1,
+                        "separators and duration must stay standalone");
+            actual.append(position);
+        }
+        actual.sort();
+        ids.sort();
+        require(actual == ids && actual.removeDuplicates() == 0,
+                "each supported control must appear exactly once in positions or hidden");
+    }
 }
 
 void toolbarTooltipDelayIsValidatedAndPersisted() {
@@ -396,7 +433,7 @@ void cloudSyncConfiguration() {
             "microphone IDs default to empty and preserve opaque device identifiers");
     const auto exportPresetKey = QStringLiteral("screen_recording/export_encoding_preset");
     require(
-        keys.size() == 375 &&
+        keys.size() == 377 &&
             unique.contains(QStringLiteral("screenshot_ui/toolbar_tooltip_delay")) &&
             unique.contains(QStringLiteral("global_shortcuts/screenshot_repeat_last_capture")) &&
             unique.contains(QStringLiteral("screen_recording/audio_quality")) &&
@@ -405,8 +442,8 @@ void cloudSyncConfiguration() {
             unique.contains(QStringLiteral("global_shortcuts/radial_menu")) &&
             unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
             unique.size() == keys.size() &&
-            std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 205,
-        "cloud allowlist requires all 375 unique schema keys and 205 platform records");
+            std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 207,
+        "cloud allowlist requires all 377 unique schema keys and 207 platform records");
     for (const auto& key :
          {QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"),
           QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"),
@@ -460,13 +497,15 @@ void cloudSyncConfiguration() {
             "shutter sound export timing syncs across platforms in Full");
     for (const auto& key : {QStringLiteral("screenshot_shortcuts/add_screenshot_region"),
                             QStringLiteral("screenshot_shortcuts/subtract_screenshot_region"),
-                            QStringLiteral("screenshot_shortcuts/image_editing")}) {
+                            QStringLiteral("screenshot_shortcuts/image_editing"),
+                            QStringLiteral("screenshot_shortcuts/open_in_another_app"),
+                            QStringLiteral("pin_to_screen_shortcuts/open_in_another_app")}) {
         const auto* entry = ConfigurationSchema::entry(key);
         require(entry && entry->valueKind == ConfigurationValueKind::ShortcutList &&
                     entry->maximumListItems == 2 && entry->defaultValue == QJsonArray{} &&
                     unique.contains(key) && cloudSettingPlatformSpecific(key) &&
                     cloudSettingSupported(key) == !snow_shot::app::edition::isMini,
-                "these capture actions default to unbound shortcuts and sync per platform in Full");
+                "these actions default to unbound shortcuts and sync per platform in Full");
     }
     const QString gridGuideKey = QStringLiteral("screenshot_ui/selection_grid_guide_line_color");
     require(unique.contains(gridGuideKey) && !cloudSettingPlatformSpecific(gridGuideKey) &&
@@ -814,6 +853,7 @@ int main(int argc, char** argv) {
                 ConfigurationSchema::normalize(mergeText, true).valid &&
                 !ConfigurationSchema::normalize(mergeText, QStringLiteral("true")).valid,
             "consecutive text grouping is an opt-in boolean in both editions");
+    toolbarLayoutsNormalizeOnce();
     toolbarTooltipDelayIsValidatedAndPersisted();
     historyViewModesAreValidatedAndPersisted();
     customLayoutSettingsAreValidated();

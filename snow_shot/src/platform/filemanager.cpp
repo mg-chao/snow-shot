@@ -1,4 +1,5 @@
 #include "snow_shot/platform/filemanager.h"
+#include "snow_shot/platform/openwith.h"
 #include "filemanagerbackend_p.h"
 
 #include <QDesktopServices>
@@ -7,6 +8,10 @@
 namespace snow_shot::platform {
 
 #if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+QFuture<OpenWithResult> showOpenWith(const QString&) {
+    return QtFuture::makeReadyValueFuture(OpenWithResult::Failed);
+}
+
 bool detail::isSystemFileManager(const QString&) {
     return false;
 }

@@ -1,4 +1,4 @@
-#include "snow_shot/storage/clipboardfilecache.h"
+#include "snow_shot/storage/exportfilecache.h"
 #include "snow_shot/app/distribution.h"
 
 #include <QCoreApplication>
@@ -13,7 +13,7 @@
 #include <iostream>
 
 namespace {
-using snow_shot::storage::ClipboardFileCache;
+using snow_shot::storage::ExportFileCache;
 
 void require(bool condition, const char* message) {
     if (!condition) {
@@ -26,30 +26,30 @@ QDateTime fixtureTime() {
     return QDateTime::fromString(QStringLiteral("2026-10-14T12:00:00Z"), Qt::ISODate);
 }
 
-QString writeFile(const ClipboardFileCache::ExportDirectory& directory) {
+QString writeFile(const ExportFileCache::ExportDirectory& directory) {
     const QString path = QDir(directory.path()).filePath(QStringLiteral("image.png"));
     QFile file(path);
     require(file.open(QIODevice::WriteOnly) && file.write("image") == 5,
-            "clipboard cache fixture must be writable");
+            "export cache fixture must be writable");
     return path;
 }
 
 void stagingAndRetainedFilesHaveSeparateLifetimes() {
     QTemporaryDir root;
-    require(root.isValid(), "clipboard cache fixture root must be available");
+    require(root.isValid(), "export cache fixture root must be available");
     QString retainedPath;
     {
-        ClipboardFileCache cache(root.path());
+        ExportFileCache cache(root.path());
         QString error = QStringLiteral("stale error");
         auto staged = cache.createDirectory(&error, fixtureTime());
-        require(staged && error.isEmpty(), "clipboard staging must clear previous errors");
+        require(staged && error.isEmpty(), "file staging must clear previous errors");
         const QString discardedPath = writeFile(*staged);
         staged.reset();
         require(!QFileInfo::exists(QFileInfo(discardedPath).path()),
                 "failed or cancelled staging must remove its entire directory");
 
         auto retained = cache.createDirectory(&error, fixtureTime());
-        require(bool(retained), "completed clipboard export must have a staging directory");
+        require(bool(retained), "completed file export must have a staging directory");
         retainedPath = writeFile(*retained);
         retained->retain();
         retained.reset();
@@ -61,14 +61,14 @@ void stagingAndRetainedFilesHaveSeparateLifetimes() {
 
 void expiryPreservesRecentAndActiveExports() {
     QTemporaryDir root;
-    require(root.isValid(), "clipboard cache fixture root must be available");
-    ClipboardFileCache cache(root.path());
+    require(root.isValid(), "export cache fixture root must be available");
+    ExportFileCache cache(root.path());
     QString error;
     const QDateTime createdAt = fixtureTime();
     auto first = cache.createDirectory(&error, createdAt);
     auto second = cache.createDirectory(&error, createdAt.addSecs(1));
     auto active = cache.createDirectory(&error, createdAt);
-    require(first && second && active, "clipboard exports must have independent directories");
+    require(first && second && active, "file exports must have independent directories");
     const QString firstPath = writeFile(*first);
     const QString secondPath = writeFile(*second);
     const QString activePath = writeFile(*active);
@@ -79,7 +79,7 @@ void expiryPreservesRecentAndActiveExports() {
     first.reset();
     second.reset();
 
-    const QDateTime expiresAt = createdAt.addDays(ClipboardFileCache::RetentionDays);
+    const QDateTime expiresAt = createdAt.addDays(ExportFileCache::RetentionDays);
     cache.removeExpired(expiresAt.addMSecs(-1));
     require(QFileInfo::exists(firstPath) && QFileInfo::exists(secondPath),
             "cache cleanup must preserve the full retention interval");
@@ -96,11 +96,11 @@ void expiryPreservesRecentAndActiveExports() {
 
 void newExportsCleanExpiredFilesWithoutRemovingOtherDirectories() {
     QTemporaryDir root;
-    require(root.isValid(), "clipboard cache fixture root must be available");
-    ClipboardFileCache cache(root.path());
+    require(root.isValid(), "export cache fixture root must be available");
+    ExportFileCache cache(root.path());
     QString error;
     auto old = cache.createDirectory(&error, fixtureTime());
-    require(bool(old), "old clipboard fixture must be available");
+    require(bool(old), "old export fixture must be available");
     const QString oldPath = writeFile(*old);
     old->retain();
     old.reset();
@@ -109,7 +109,7 @@ void newExportsCleanExpiredFilesWithoutRemovingOtherDirectories() {
     require(QDir().mkpath(unrelated) && QDir().mkpath(malformed),
             "unrelated cache fixtures must be available");
     auto next =
-        cache.createDirectory(&error, fixtureTime().addDays(ClipboardFileCache::RetentionDays));
+        cache.createDirectory(&error, fixtureTime().addDays(ExportFileCache::RetentionDays));
     require(next && !QFileInfo::exists(oldPath) && QFileInfo::exists(unrelated) &&
                 QFileInfo::exists(malformed),
             "new exports must reclaim expired files without deleting other directories");
@@ -117,67 +117,67 @@ void newExportsCleanExpiredFilesWithoutRemovingOtherDirectories() {
 
 void abandonedWritersAreReclaimedAfterExpiry() {
     QTemporaryDir root;
-    require(root.isValid(), "abandoned clipboard cache fixture must be available");
+    require(root.isValid(), "abandoned export cache fixture must be available");
     QProcess child;
     child.start(QCoreApplication::applicationFilePath(),
                 {QStringLiteral("--abandon-directory"), root.path()});
     require(child.waitForStarted(2000) && child.waitForFinished(5000) && child.exitCode() == 0 &&
                 child.exitStatus() == QProcess::NormalExit,
-            "abandoned clipboard staging process must finish");
+            "abandoned file staging process must finish");
     const QString path = QString::fromUtf8(child.readAllStandardOutput()).trimmed();
     require(QDir::fromNativeSeparators(path).startsWith(QDir::fromNativeSeparators(root.path()) +
                                                         u'/') &&
                 QFileInfo::exists(path),
             "abandoned process must leave its own staging file");
-    ClipboardFileCache cache(root.path());
-    cache.removeExpired(fixtureTime().addDays(ClipboardFileCache::RetentionDays));
+    ExportFileCache cache(root.path());
+    cache.removeExpired(fixtureTime().addDays(ExportFileCache::RetentionDays));
     require(!QFileInfo::exists(QFileInfo(path).path()),
             "expiry must reclaim abandoned directories and stale process locks");
 }
 
 void unavailableCacheReportsFilesystemFailure() {
     QTemporaryDir root;
-    require(root.isValid(), "unavailable clipboard cache fixture must be available");
+    require(root.isValid(), "unavailable export cache fixture must be available");
     const QString path = root.filePath(QStringLiteral("file"));
     QFile file(path);
-    require(file.open(QIODevice::WriteOnly), "clipboard cache blocker must be writable");
+    require(file.open(QIODevice::WriteOnly), "export cache blocker must be writable");
     file.close();
-    ClipboardFileCache cache(path);
+    ExportFileCache cache(path);
     QString error;
     require(!cache.createDirectory(&error, fixtureTime()) && !error.isEmpty(),
-            "an unavailable clipboard cache must report its filesystem error");
+            "an unavailable export cache must report its filesystem error");
 }
 
 void emptyRootDoesNotUseTheWorkingDirectory() {
     QTemporaryDir root;
-    require(root.isValid(), "empty clipboard cache fixture must be available");
+    require(root.isValid(), "empty export cache fixture must be available");
     const QString previousDirectory = QDir::currentPath();
     const auto restoreDirectory = qScopeGuard([&] { QDir::setCurrent(previousDirectory); });
-    require(QDir::setCurrent(root.path()), "empty clipboard cache fixture must become current");
-    ClipboardFileCache fixture(root.path());
+    require(QDir::setCurrent(root.path()), "empty export cache fixture must become current");
+    ExportFileCache fixture(root.path());
     QString error;
     auto retained = fixture.createDirectory(&error, fixtureTime());
-    require(bool(retained), "unrelated clipboard export must be available");
+    require(bool(retained), "unrelated file export must be available");
     const QString path = writeFile(*retained);
     retained->retain();
     retained.reset();
-    ClipboardFileCache empty{QString()};
+    ExportFileCache empty{QString()};
     require(!empty.createDirectory(&error, fixtureTime()) && !error.isEmpty(),
-            "an empty clipboard cache root must fail without a relative fallback");
-    empty.removeExpired(fixtureTime().addDays(ClipboardFileCache::RetentionDays));
+            "an empty export cache root must fail without a relative fallback");
+    empty.removeExpired(fixtureTime().addDays(ExportFileCache::RetentionDays));
     require(QFileInfo::exists(path), "empty cache expiry must preserve working-directory exports");
 }
 
 void defaultRootFollowsTheDistributionPolicy() {
     namespace distribution = snow_shot::app::distribution;
     if (!distribution::isStoreManaged()) {
-        require(ClipboardFileCache::defaultRootDirectory() ==
+        require(ExportFileCache::defaultRootDirectory() ==
                     QDir::temp().filePath(QStringLiteral("snow-shot-clipboard")),
-                "standalone clipboard cache must retain its native temporary root");
+                "standalone export cache must retain its native temporary root");
         return;
     }
     QTemporaryDir root;
-    require(root.isValid(), "Store clipboard fixture must be available");
+    require(root.isValid(), "Store export fixture must be available");
     const bool hadLocal = qEnvironmentVariableIsSet("LOCALAPPDATA");
     const QByteArray previousLocal = qgetenv("LOCALAPPDATA");
     const auto restoreLocal = qScopeGuard([&] {
@@ -187,48 +187,48 @@ void defaultRootFollowsTheDistributionPolicy() {
             qunsetenv("LOCALAPPDATA");
     });
     require(qputenv("LOCALAPPDATA", root.path().toUtf8()),
-            "Store clipboard LOCALAPPDATA fixture must be set");
-    const QString storeRoot = ClipboardFileCache::defaultRootDirectory();
+            "Store export LOCALAPPDATA fixture must be set");
+    const QString storeRoot = ExportFileCache::defaultRootDirectory();
     require(!distribution::writableDataDirectory().isEmpty() &&
                 storeRoot == QDir(distribution::writableDataDirectory())
                                  .filePath(QStringLiteral("cache/clipboard")),
-            "Store clipboard exports must use package LocalState cache storage");
-    ClipboardFileCache native(root.filePath(QStringLiteral("native-clipboard")));
-    ClipboardFileCache store(storeRoot);
+            "Store file exports must use package LocalState cache storage");
+    ExportFileCache native(root.filePath(QStringLiteral("native-clipboard")));
+    ExportFileCache store(storeRoot);
     QString error;
-    auto sharedDirectory = ClipboardFileCache::shared().createDirectory(&error, fixtureTime());
+    auto sharedDirectory = ExportFileCache::shared().createDirectory(&error, fixtureTime());
     require(sharedDirectory && sharedDirectory->path().startsWith(storeRoot + u'/'),
-            "shared Store clipboard exports must use the package cache root");
+            "shared Store file exports must use the package cache root");
     sharedDirectory.reset();
     auto nativeDirectory = native.createDirectory(&error, fixtureTime());
     auto storeDirectory = store.createDirectory(&error, fixtureTime());
-    require(nativeDirectory && storeDirectory, "channel clipboard exports must be available");
+    require(nativeDirectory && storeDirectory, "channel file exports must be available");
     const QString nativePath = writeFile(*nativeDirectory);
     const QString storePath = writeFile(*storeDirectory);
     nativeDirectory->retain();
     storeDirectory->retain();
     nativeDirectory.reset();
     storeDirectory.reset();
-    store.removeExpired(fixtureTime().addDays(ClipboardFileCache::RetentionDays));
+    store.removeExpired(fixtureTime().addDays(ExportFileCache::RetentionDays));
     require(!QFileInfo::exists(storePath) && QFileInfo::exists(nativePath),
-            "Store expiry must preserve standalone clipboard exports");
-    require(qunsetenv("LOCALAPPDATA"), "Store clipboard LOCALAPPDATA fixture must be unset");
-    require(ClipboardFileCache::defaultRootDirectory().isEmpty(),
-            "missing Store storage must not fall back to the shared clipboard root");
+            "Store expiry must preserve standalone file exports");
+    require(qunsetenv("LOCALAPPDATA"), "Store export LOCALAPPDATA fixture must be unset");
+    require(ExportFileCache::defaultRootDirectory().isEmpty(),
+            "missing Store storage must not fall back to the shared export root");
     require(qputenv("LOCALAPPDATA", "relative-store-data"),
-            "relative Store clipboard LOCALAPPDATA fixture must be set");
-    require(ClipboardFileCache::defaultRootDirectory().isEmpty(),
-            "relative Store storage must not create working-directory clipboard exports");
+            "relative Store export LOCALAPPDATA fixture must be set");
+    require(ExportFileCache::defaultRootDirectory().isEmpty(),
+            "relative Store storage must not create working-directory file exports");
 }
 } // namespace
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     if (app.arguments().contains(QStringLiteral("--abandon-directory"))) {
-        ClipboardFileCache cache(app.arguments().last());
+        ExportFileCache cache(app.arguments().last());
         QString error;
         auto directory = cache.createDirectory(&error, fixtureTime());
-        require(bool(directory), "abandoned clipboard staging directory must be available");
+        require(bool(directory), "abandoned file staging directory must be available");
         std::cout << writeFile(*directory).toStdString() << std::endl;
         // Simulate process termination before the writer can release its staging lock.
         std::_Exit(EXIT_SUCCESS);

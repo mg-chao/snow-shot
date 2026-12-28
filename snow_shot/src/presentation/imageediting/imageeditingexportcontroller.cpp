@@ -5,11 +5,13 @@
 #include "snow_shot/presentation/screenshotairdropservice.h"
 #include "snow_shot/presentation/screenshotclouduploadservice.h"
 #include "snow_shot/presentation/screenshotmanualsave.h"
+#include "snow_shot/presentation/screenshotopenwith.h"
 #include "snow_shot/presentation/screenshotprintservice.h"
 #include "snow_shot/presentation/screenshotsaveasfiledialog.h"
 #include <QApplication>
 #include <QAbstractButton>
 #include <QClipboard>
+#include <QCursor>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>
@@ -60,6 +62,7 @@ struct ImageEditingExportController::Impl {
     QPointer<ScreenshotPrintService> printing;
     QPointer<ScreenshotAirDropService> airDrop;
     Pin pin;
+    platform::OpenWithLauncher openWith;
     QPointer<Request> active;
     QPointer<Request> copy;
 
@@ -376,6 +379,25 @@ struct ImageEditingExportController::Impl {
                 }))
                 startFailed(request);
             break;
+        case Operation::OpenInAnotherApp: {
+            auto completed = [this, request](ScreenshotOpenWith::Result result) {
+                using Status = ScreenshotOpenWith::Status;
+                if (result.status == Status::LaunchFailed)
+                    finish(request, false, ImageEditingError::OpenWithLaunchFailed);
+                else
+                    finish(request, result.status == Status::Accepted,
+                           ImageEditingError(std::move(result.detail)));
+            };
+            auto prepared = [this, request](auto) {
+                if (!current(request))
+                    return false;
+                request->artifact.reset();
+                return true;
+            };
+            if (!ScreenshotOpenWith(openWith).start(request, artifact, completed, prepared))
+                startFailed(request);
+            break;
+        }
         case Operation::AirDrop: {
             request->interaction = std::make_unique<ScreenshotPrintInteractionGuard>(
                 QList<QWidget*>{owner, stackingOwner});
@@ -430,8 +452,10 @@ struct ImageEditingExportController::Impl {
 
 ImageEditingExportController::ImageEditingExportController(ScreenshotPrintService* printing,
                                                            QObject* parent, Pin pin,
-                                                           ScreenshotAirDropService* airDrop)
-    : QObject(parent), m_impl(std::make_unique<Impl>(*this, printing, airDrop, std::move(pin))) {}
+                                                           ScreenshotAirDropService* airDrop,
+                                                           platform::OpenWithLauncher openWith)
+    : QObject(parent), m_impl(std::make_unique<Impl>(*this, printing, airDrop, std::move(pin),
+                                                     std::move(openWith))) {}
 ImageEditingExportController::~ImageEditingExportController() {
     cancel();
 }

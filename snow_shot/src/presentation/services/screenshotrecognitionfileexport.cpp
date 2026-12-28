@@ -5,7 +5,7 @@
 
 #include <QAbstractButton>
 #include <QCoreApplication>
-#include "snow_shot/storage/clipboardfilecache.h"
+#include "snow_shot/storage/exportfilecache.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -351,7 +351,7 @@ ScreenshotRecognitionFileExport::copyDocumentFile(const ScreenshotRecognitionFil
                                                   const std::function<bool()>& cancelled) {
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
     QString error;
-    auto directory = snow_shot::storage::ClipboardFileCache::shared().createDirectory(&error);
+    auto directory = snow_shot::storage::ExportFileCache::shared().createDirectory(&error);
     if (!directory)
         return {{}, error};
     auto html = snapshot;

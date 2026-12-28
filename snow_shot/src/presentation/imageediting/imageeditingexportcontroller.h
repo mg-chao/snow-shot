@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "snow_shot/platform/openwith.h"
 #include "snow_shot/presentation/imageeditingerror.h"
 #include "snow_shot/presentation/screenshotclouduploadservice.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
@@ -20,7 +21,7 @@ namespace snow_shot::presentation {
 // Content selection and saved checkpoints remain the editor's responsibility.
 class ImageEditingExportController final : public QObject {
   public:
-    enum class Operation { Copy, Save, QuickSave, Print, Upload, AirDrop, Pin };
+    enum class Operation { Copy, Save, QuickSave, Print, Upload, AirDrop, OpenInAnotherApp, Pin };
     using Content = std::variant<ScreenshotExportSource, ScreenshotRecognitionFileSnapshot>;
     using CopyPrepared = std::function<void(std::unique_ptr<QMimeData>, QString)>;
     using PrepareCopy = std::function<bool(QObject* request, CopyPrepared prepared)>;
@@ -34,8 +35,8 @@ class ImageEditingExportController final : public QObject {
     using Pin = std::function<bool(QImage, std::function<void(bool)>)>;
 
     explicit ImageEditingExportController(ScreenshotPrintService* printing, QObject* parent,
-                                          Pin pin = {},
-                                          ScreenshotAirDropService* airDrop = nullptr);
+                                          Pin pin = {}, ScreenshotAirDropService* airDrop = nullptr,
+                                          platform::OpenWithLauncher openWith = {});
     ~ImageEditingExportController() override;
     bool busy() const;
     bool canStart(Operation operation) const;

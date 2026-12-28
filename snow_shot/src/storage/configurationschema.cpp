@@ -6,8 +6,7 @@
 #include "snow_shot/ocrtextoptions.h"
 #include "snow_shot/proxyconfiguration.h"
 #include "snow_shot/selectiontransitionanimation.h"
-#include "snow_shot/storage/floatingtoolbarsettings.h"
-#include "snow_shot/storage/imageeditingtoolbarsettings.h"
+#include "snow_shot/storage/screenshottoolbarlayout.h"
 #include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/app/edition.h"
 #include "snow_shot/clouduploadconfiguration.h"
@@ -86,30 +85,6 @@ consteval auto joinedSchemaStrings(const SchemaString (&first)[N],
     std::array<SchemaString, N + M> result;
     std::copy_n(first, N, result.begin());
     std::copy_n(second, M, result.begin() + N);
-    return result;
-}
-
-template <std::size_t N, std::size_t M, std::size_t K>
-consteval auto joinedSchemaStrings(const SchemaString (&first)[N], const SchemaString (&second)[M],
-                                   const SchemaString (&third)[K]) {
-    std::array<SchemaString, N + M + K> result;
-    std::copy_n(first, N, result.begin());
-    std::copy_n(second, M, result.begin() + N);
-    std::copy_n(third, K, result.begin() + N + M);
-    return result;
-}
-
-struct SchemaPosition {
-    const SchemaString* items;
-    std::size_t size;
-};
-
-Q_NEVER_INLINE QVector<QStringList> schemaPositions(const SchemaPosition* positions,
-                                                    std::size_t count) {
-    QVector<QStringList> result;
-    result.reserve(static_cast<qsizetype>(count));
-    for (std::size_t i = 0; i < count; ++i)
-        result.push_back(schemaStrings(positions[i].items, positions[i].size));
     return result;
 }
 
@@ -237,223 +212,19 @@ static_assert(std::is_trivially_copyable_v<SchemaEntryDescriptor>);
 static_assert(std::is_trivially_destructible_v<SchemaEntryDescriptor>);
 static_assert(sizeof(SchemaEntryDescriptor) <= 40);
 
-QStringList editionActionIds(QStringList ids) {
-    ids.removeIf([](const QString& id) { return !app::editionActionToolAvailable(id); });
-    return ids;
-}
-QVector<QStringList> editionActionPositions(QVector<QStringList> positions) {
-    for (QStringList& position : positions) {
-        position.removeIf([](const QString& id) {
-            return !app::editionActionToolAvailable(id) ||
-                   (app::edition::isMini && id == QStringLiteral("text-recognition"));
-        });
-    }
-    positions.removeIf([](const QStringList& position) { return position.isEmpty(); });
-    return positions;
-}
 constexpr SchemaString kDrawingToolIdsData[] = {
     u"shape",     u"arrow",       u"line",      u"bracket",      u"angle", u"distance",
     u"free-draw", u"highlighter", u"spotlight", u"magnifier",    u"text",  u"serial-number",
     u"filter",    u"eraser",      u"watermark", u"speech-bubble"};
 
-constexpr SchemaString kDrawingPrefix[] = {u"select", u"select-separator"};
-constexpr SchemaString kDrawingSuffix[] = {u"separator", u"undo", u"redo"};
 constexpr SchemaString kDrawingEmpty[] = {u""};
-constexpr auto kDrawingToolbarIdsData =
-    joinedSchemaStrings(kDrawingPrefix, kDrawingToolIdsData, kDrawingSuffix);
 constexpr auto kLastDrawingToolIdsData = joinedSchemaStrings(kDrawingEmpty, kDrawingToolIdsData);
-const QStringList kDrawingToolbarItemIds =
-    schemaStrings(kDrawingToolbarIdsData.data(), kDrawingToolbarIdsData.size());
 const QStringList kLastDrawingToolIds =
     schemaStrings(kLastDrawingToolIdsData.data(), kLastDrawingToolIdsData.size());
 constexpr SchemaString kSkinPositionsData[] = {u"top_left",    u"top_center",    u"top_right",
                                                u"center_left", u"center",        u"center_right",
                                                u"bottom_left", u"bottom_center", u"bottom_right"};
 const QStringList kSkinPositions = schemaStrings(kSkinPositionsData);
-
-constexpr SchemaString kActionToolbarItemIdsData[] = {u"barcode-recognition",
-                                                      u"table-recognition",
-                                                      u"document-recognition",
-                                                      u"convert-to-markdown",
-                                                      u"latex-recognition",
-                                                      u"convert-to-html",
-                                                      u"record-screen",
-                                                      u"pin-to-screen",
-                                                      u"pin-window-to-screen",
-                                                      u"text-recognition",
-                                                      u"text-translation",
-                                                      u"scrolling-screenshot",
-                                                      u"quick-save",
-                                                      u"print",
-                                                      u"airdrop",
-                                                      u"save-as-file",
-                                                      u"image-editing",
-                                                      u"upload-to-cloud",
-                                                      u"separator",
-                                                      u"cancel",
-                                                      u"copy"};
-const QStringList kActionToolbarItemIds =
-    editionActionIds(schemaStrings(kActionToolbarItemIdsData));
-
-QJsonArray jsonArray(const QStringList& values) {
-    QJsonArray result;
-    for (const QString& value : values) {
-        result.push_back(value);
-    }
-    return result;
-}
-
-QJsonArray jsonArray(const QVector<QStringList>& values) {
-    QJsonArray result;
-    for (const QStringList& value : values) {
-        result.push_back(jsonArray(value));
-    }
-    return result;
-}
-
-constexpr SchemaString defaultDrawingToolbarPositionsGroup0[] = {u"select"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup1[] = {u"select-separator"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup2[] = {u"shape"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup3[] = {u"bracket", u"angle", u"distance",
-                                                                 u"line", u"arrow"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup4[] = {u"free-draw"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup5[] = {u"magnifier", u"spotlight",
-                                                                 u"highlighter"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup6[] = {u"text"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup7[] = {u"speech-bubble",
-                                                                 u"serial-number"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup8[] = {u"filter"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup9[] = {u"eraser"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup10[] = {u"watermark"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup11[] = {u"separator"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup12[] = {u"undo"};
-constexpr SchemaString defaultDrawingToolbarPositionsGroup13[] = {u"redo"};
-constexpr SchemaPosition defaultDrawingToolbarPositionsData[] = {
-    {defaultDrawingToolbarPositionsGroup0, std::size(defaultDrawingToolbarPositionsGroup0)},
-    {defaultDrawingToolbarPositionsGroup1, std::size(defaultDrawingToolbarPositionsGroup1)},
-    {defaultDrawingToolbarPositionsGroup2, std::size(defaultDrawingToolbarPositionsGroup2)},
-    {defaultDrawingToolbarPositionsGroup3, std::size(defaultDrawingToolbarPositionsGroup3)},
-    {defaultDrawingToolbarPositionsGroup4, std::size(defaultDrawingToolbarPositionsGroup4)},
-    {defaultDrawingToolbarPositionsGroup5, std::size(defaultDrawingToolbarPositionsGroup5)},
-    {defaultDrawingToolbarPositionsGroup6, std::size(defaultDrawingToolbarPositionsGroup6)},
-    {defaultDrawingToolbarPositionsGroup7, std::size(defaultDrawingToolbarPositionsGroup7)},
-    {defaultDrawingToolbarPositionsGroup8, std::size(defaultDrawingToolbarPositionsGroup8)},
-    {defaultDrawingToolbarPositionsGroup9, std::size(defaultDrawingToolbarPositionsGroup9)},
-    {defaultDrawingToolbarPositionsGroup10, std::size(defaultDrawingToolbarPositionsGroup10)},
-    {defaultDrawingToolbarPositionsGroup11, std::size(defaultDrawingToolbarPositionsGroup11)},
-    {defaultDrawingToolbarPositionsGroup12, std::size(defaultDrawingToolbarPositionsGroup12)},
-    {defaultDrawingToolbarPositionsGroup13, std::size(defaultDrawingToolbarPositionsGroup13)}};
-QVector<QStringList> defaultDrawingToolbarPositions() {
-    return schemaPositions(defaultDrawingToolbarPositionsData,
-                           std::size(defaultDrawingToolbarPositionsData));
-}
-
-constexpr SchemaString defaultActionToolbarPositionsGroup0[] = {
-    u"convert-to-html",     u"convert-to-markdown",  u"latex-recognition",
-    u"barcode-recognition", u"document-recognition", u"table-recognition"};
-constexpr SchemaString defaultActionToolbarPositionsGroup1[] = {u"record-screen"};
-constexpr SchemaString defaultActionToolbarPositionsGroup2[] = {u"pin-window-to-screen",
-                                                                u"pin-to-screen"};
-constexpr SchemaString defaultActionToolbarPositionsGroup3[] = {u"text-recognition"};
-constexpr SchemaString defaultActionToolbarPositionsGroup4[] = {u"text-translation"};
-constexpr SchemaString defaultActionToolbarPositionsGroup5[] = {u"scrolling-screenshot"};
-constexpr SchemaString defaultActionToolbarPositionsGroup6[] = {
-    u"image-editing", u"upload-to-cloud", u"airdrop", u"print", u"quick-save", u"save-as-file"};
-constexpr SchemaString defaultActionToolbarPositionsGroup7[] = {u"separator"};
-constexpr SchemaString defaultActionToolbarPositionsGroup8[] = {u"cancel"};
-constexpr SchemaString defaultActionToolbarPositionsGroup9[] = {u"copy"};
-constexpr SchemaPosition defaultActionToolbarPositionsData[] = {
-    {defaultActionToolbarPositionsGroup0, std::size(defaultActionToolbarPositionsGroup0)},
-    {defaultActionToolbarPositionsGroup1, std::size(defaultActionToolbarPositionsGroup1)},
-    {defaultActionToolbarPositionsGroup2, std::size(defaultActionToolbarPositionsGroup2)},
-    {defaultActionToolbarPositionsGroup3, std::size(defaultActionToolbarPositionsGroup3)},
-    {defaultActionToolbarPositionsGroup4, std::size(defaultActionToolbarPositionsGroup4)},
-    {defaultActionToolbarPositionsGroup5, std::size(defaultActionToolbarPositionsGroup5)},
-    {defaultActionToolbarPositionsGroup6, std::size(defaultActionToolbarPositionsGroup6)},
-    {defaultActionToolbarPositionsGroup7, std::size(defaultActionToolbarPositionsGroup7)},
-    {defaultActionToolbarPositionsGroup8, std::size(defaultActionToolbarPositionsGroup8)},
-    {defaultActionToolbarPositionsGroup9, std::size(defaultActionToolbarPositionsGroup9)}};
-QVector<QStringList> defaultActionToolbarPositions() {
-    return editionActionPositions(schemaPositions(defaultActionToolbarPositionsData,
-                                                  std::size(defaultActionToolbarPositionsData)));
-}
-
-constexpr SchemaString kPinnedActionToolbarItemIdsData[] = {u"barcode-recognition",
-                                                            u"table-recognition",
-                                                            u"document-recognition",
-                                                            u"convert-to-markdown",
-                                                            u"latex-recognition",
-                                                            u"convert-to-html",
-                                                            u"text-recognition",
-                                                            u"text-translation",
-                                                            u"separator",
-                                                            u"print",
-                                                            u"airdrop",
-                                                            u"quick-save",
-                                                            u"save-as-file",
-                                                            u"image-editing",
-                                                            u"upload-to-cloud",
-                                                            u"copy",
-                                                            u"confirm",
-                                                            u"confirm-separator"};
-const QStringList kPinnedActionToolbarItemIds =
-    editionActionIds(schemaStrings(kPinnedActionToolbarItemIdsData));
-
-constexpr SchemaString defaultPinnedActionToolbarPositionsGroup0[] = {
-    u"convert-to-html",     u"convert-to-markdown",  u"latex-recognition",
-    u"barcode-recognition", u"document-recognition", u"table-recognition"};
-constexpr SchemaString defaultPinnedActionToolbarPositionsGroup1[] = {u"text-recognition"};
-constexpr SchemaString defaultPinnedActionToolbarPositionsGroup2[] = {u"text-translation"};
-constexpr SchemaString defaultPinnedActionToolbarPositionsGroup3[] = {u"separator"};
-constexpr SchemaString defaultPinnedActionToolbarPositionsGroup4[] = {
-    u"image-editing", u"upload-to-cloud", u"airdrop", u"print", u"quick-save", u"save-as-file"};
-constexpr SchemaString defaultPinnedActionToolbarPositionsGroup5[] = {u"copy"};
-constexpr SchemaString defaultPinnedActionToolbarPositionsGroup6[] = {u"confirm-separator"};
-constexpr SchemaString defaultPinnedActionToolbarPositionsGroup7[] = {u"confirm"};
-constexpr SchemaPosition defaultPinnedActionToolbarPositionsData[] = {
-    {defaultPinnedActionToolbarPositionsGroup0,
-     std::size(defaultPinnedActionToolbarPositionsGroup0)},
-    {defaultPinnedActionToolbarPositionsGroup1,
-     std::size(defaultPinnedActionToolbarPositionsGroup1)},
-    {defaultPinnedActionToolbarPositionsGroup2,
-     std::size(defaultPinnedActionToolbarPositionsGroup2)},
-    {defaultPinnedActionToolbarPositionsGroup3,
-     std::size(defaultPinnedActionToolbarPositionsGroup3)},
-    {defaultPinnedActionToolbarPositionsGroup4,
-     std::size(defaultPinnedActionToolbarPositionsGroup4)},
-    {defaultPinnedActionToolbarPositionsGroup5,
-     std::size(defaultPinnedActionToolbarPositionsGroup5)},
-    {defaultPinnedActionToolbarPositionsGroup6,
-     std::size(defaultPinnedActionToolbarPositionsGroup6)},
-    {defaultPinnedActionToolbarPositionsGroup7,
-     std::size(defaultPinnedActionToolbarPositionsGroup7)}};
-QVector<QStringList> defaultPinnedActionToolbarPositions() {
-    return editionActionPositions(
-        schemaPositions(defaultPinnedActionToolbarPositionsData,
-                        std::size(defaultPinnedActionToolbarPositionsData)));
-}
-
-QJsonObject defaultToolbarLayout(const QVector<QStringList>& positions, bool actionTools = false) {
-    return {{QStringLiteral("positions"), jsonArray(positions)},
-            {QStringLiteral("hidden"), actionTools && app::edition::isMini
-                                           ? QJsonArray{QStringLiteral("text-recognition")}
-                                           : QJsonArray()}};
-}
-
-constexpr SchemaString kRecordingActionToolbarItemIdsData[] = {
-    u"start-stop",  u"pause-resume", u"duration", u"microphone", u"system-audio", u"separator",
-    u"open-folder", u"close",        u"trim",     u"save",       u"copy"};
-const QStringList kRecordingActionToolbarItemIds =
-    schemaStrings(kRecordingActionToolbarItemIdsData);
-
-QVector<QStringList> defaultRecordingActionToolbarPositions() {
-    QVector<QStringList> positions;
-    positions.reserve(kRecordingActionToolbarItemIds.size());
-    for (const QString& id : kRecordingActionToolbarItemIds) {
-        positions.push_back({id});
-    }
-    return positions;
-}
 
 QString defaultOutputDirectory(QStandardPaths::StandardLocation primary) {
     QString root = QStandardPaths::writableLocation(primary);
@@ -1516,6 +1287,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screenshot_shortcuts/image_editing", emptyArrayDefault(), ConfigurationValueKind::StringList,
      nullptr, nullptr, 2},
+    {u"screenshot_shortcuts/open_in_another_app", emptyArrayDefault(),
+     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screenshot_shortcuts/pin_to_screen", stringsDefault(kSchemaStrings75),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screenshot_shortcuts/pin_window_to_screen", stringsDefault(kSchemaStrings76),
@@ -1561,6 +1334,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"pin_to_screen_shortcuts/split_image", emptyArrayDefault(),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"pin_to_screen_shortcuts/image_editing", emptyArrayDefault(),
+     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
+    {u"pin_to_screen_shortcuts/open_in_another_app", emptyArrayDefault(),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"pin_to_screen_shortcuts/image_compression", emptyArrayDefault(),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
@@ -1966,9 +1741,7 @@ QJsonValue materializeFactory(SchemaDefaultFactory factory) {
     case SchemaDefaultFactory::CloudUpload:
         return cloudUploadSettingsToJson({});
     case SchemaDefaultFactory::FloatingToolbar:
-        return QJsonObject{
-            {QStringLiteral("positions"), jsonArray(defaultFloatingToolbarLayout().positions)},
-            {QStringLiteral("hidden"), jsonArray(defaultFloatingToolbarLayout().hidden)}};
+        return toolbar::toJson(toolbar::defaultLayout(ScreenshotToolbarLayoutKind::FloatingTools));
     case SchemaDefaultFactory::RadialMenu:
         return radialMenuLayoutToJson(defaultRadialMenuLayout());
     case SchemaDefaultFactory::MoviesDirectory:
@@ -1976,18 +1749,18 @@ QJsonValue materializeFactory(SchemaDefaultFactory factory) {
     case SchemaDefaultFactory::PicturesDirectory:
         return defaultOutputDirectory(QStandardPaths::PicturesLocation);
     case SchemaDefaultFactory::DrawingToolbar:
-        return defaultToolbarLayout(defaultDrawingToolbarPositions());
-    case SchemaDefaultFactory::ImageEditingToolbar: {
-        const auto layout = defaultImageEditingToolbarLayout();
-        return QJsonObject{{QStringLiteral("positions"), jsonArray(layout.positions)},
-                           {QStringLiteral("hidden"), jsonArray(layout.hidden)}};
-    }
+        return toolbar::toJson(toolbar::defaultLayout(ScreenshotToolbarLayoutKind::DrawingTools));
+    case SchemaDefaultFactory::ImageEditingToolbar:
+        return toolbar::toJson(
+            toolbar::defaultLayout(ScreenshotToolbarLayoutKind::ImageEditingActionTools));
     case SchemaDefaultFactory::PinnedToolbar:
-        return defaultToolbarLayout(defaultPinnedActionToolbarPositions(), true);
+        return toolbar::toJson(
+            toolbar::defaultLayout(ScreenshotToolbarLayoutKind::PinnedActionTools));
     case SchemaDefaultFactory::ActionToolbar:
-        return defaultToolbarLayout(defaultActionToolbarPositions(), true);
+        return toolbar::toJson(toolbar::defaultLayout(ScreenshotToolbarLayoutKind::ActionTools));
     case SchemaDefaultFactory::RecordingToolbar:
-        return defaultToolbarLayout(defaultRecordingActionToolbarPositions());
+        return toolbar::toJson(
+            toolbar::defaultLayout(ScreenshotToolbarLayoutKind::RecordingActionTools));
     case SchemaDefaultFactory::NextSelectionType:
         return QJsonArray{
             QKeySequence(screenshotRegionTypeCycleKey()).toString(QKeySequence::PortableText)};
@@ -2517,377 +2290,6 @@ ConfigurationNormalization normalizeTranslationLanguage(const ConfigurationSchem
 }
 #endif
 
-ConfigurationNormalization
-normalizeToolbarLayout(const QJsonValue& value, const QStringList& itemIds,
-                       const QVector<QStringList>& defaultPositions,
-                       bool migrateScreenshotLayout = false, const QStringList& defaultHidden = {},
-                       bool legacyDefaults = true, const QStringList& standaloneItemIds = {}) {
-    if (!value.isObject()) {
-        return {};
-    }
-    const QJsonObject object = value.toObject();
-    const QSet<QString> known(itemIds.cbegin(), itemIds.cend());
-    QVector<QStringList> positions;
-    QSet<QString> positioned;
-    QStringList hidden;
-    QSet<QString> hiddenSet;
-    const auto appendPosition = [&positions, &positioned, &hiddenSet, &known,
-                                 &standaloneItemIds](const QStringList& ids) {
-        QStringList position;
-        for (const QString& id : ids) {
-            if (known.contains(id) && !positioned.contains(id) && !hiddenSet.contains(id)) {
-                if (id == QStringLiteral("separator") || id == QStringLiteral("select-separator") ||
-                    id == QStringLiteral("confirm-separator") || standaloneItemIds.contains(id)) {
-                    if (!position.isEmpty()) {
-                        positions.push_back(position);
-                        position.clear();
-                    }
-                    positions.push_back({id});
-                    positioned.insert(id);
-                    continue;
-                }
-                position.push_back(id);
-                positioned.insert(id);
-            }
-        }
-        if (!position.isEmpty()) {
-            positions.push_back(position);
-        }
-    };
-    const auto appendHidden = [&hidden, &hiddenSet, &positioned, &known](const QStringList& ids) {
-        for (const QString& id : ids) {
-            if (known.contains(id) && !positioned.contains(id) && !hiddenSet.contains(id)) {
-                hidden.push_back(id);
-                hiddenSet.insert(id);
-            }
-        }
-    };
-
-    if (object.value(QStringLiteral("positions")).isArray()) {
-        for (const QJsonValue& positionValue :
-             object.value(QStringLiteral("positions")).toArray()) {
-            if (!positionValue.isArray()) {
-                continue;
-            }
-            QStringList ids;
-            for (const QJsonValue& item : positionValue.toArray()) {
-                if (item.isString()) {
-                    ids.push_back(item.toString());
-                }
-            }
-            appendPosition(ids);
-        }
-        if (object.value(QStringLiteral("hidden")).isArray()) {
-            QStringList hiddenIds;
-            for (const QJsonValue& item : object.value(QStringLiteral("hidden")).toArray()) {
-                if (item.isString()) {
-                    hiddenIds.push_back(item.toString());
-                }
-            }
-            appendHidden(hiddenIds);
-        }
-    } else {
-        return {};
-    }
-
-    appendHidden(defaultHidden);
-    // Upgrade only the previous default drawing layout; custom stacks remain intact.
-    auto previousDrawingDefaults = defaultPositions;
-    QStringList missingAnnotations;
-    for (const QString& id : {QStringLiteral("bracket"), QStringLiteral("angle"),
-                              QStringLiteral("distance"), QStringLiteral("magnifier")}) {
-        if (known.contains(id) && !positioned.contains(id) && !hiddenSet.contains(id)) {
-            missingAnnotations.push_back(id);
-            for (auto& position : previousDrawingDefaults)
-                position.removeAll(id);
-        }
-    }
-    const auto visibleDefaults = [&hidden](QVector<QStringList> defaults) {
-        for (auto& position : defaults) {
-            for (const QString& id : hidden)
-                position.removeAll(id);
-        }
-        defaults.removeIf([](const QStringList& position) { return position.isEmpty(); });
-        return defaults;
-    };
-    if (!missingAnnotations.isEmpty() && positions == visibleDefaults(previousDrawingDefaults)) {
-        positions = visibleDefaults(defaultPositions);
-        for (const QString& id : missingAnnotations)
-            positioned.insert(id);
-    }
-    if (legacyDefaults && app::edition::isMini &&
-        known.contains(QStringLiteral("text-recognition")) &&
-        !positioned.contains(QStringLiteral("text-recognition")) &&
-        !hiddenSet.contains(QStringLiteral("text-recognition"))) {
-        appendHidden({QStringLiteral("text-recognition")});
-    }
-
-    if (known.contains(QStringLiteral("upload-to-cloud")) &&
-        !positioned.contains(QStringLiteral("upload-to-cloud")) &&
-        !hiddenSet.contains(QStringLiteral("upload-to-cloud"))) {
-        for (QStringList& position : positions) {
-            if (position.contains(QStringLiteral("save-as-file"))) {
-                position.prepend(QStringLiteral("upload-to-cloud"));
-                positioned.insert(QStringLiteral("upload-to-cloud"));
-                break;
-            }
-        }
-        if (!positioned.contains(QStringLiteral("upload-to-cloud")) &&
-            hiddenSet.contains(QStringLiteral("save-as-file"))) {
-            hidden.push_back(QStringLiteral("upload-to-cloud"));
-            hiddenSet.insert(QStringLiteral("upload-to-cloud"));
-        }
-    }
-    if (known.contains(QStringLiteral("quick-save")) &&
-        !positioned.contains(QStringLiteral("quick-save")) &&
-        !hiddenSet.contains(QStringLiteral("quick-save"))) {
-        for (QStringList& position : positions) {
-            const qsizetype saveIndex = position.indexOf(QStringLiteral("save-as-file"));
-            if (saveIndex >= 0) {
-                position.insert(saveIndex, QStringLiteral("quick-save"));
-                positioned.insert(QStringLiteral("quick-save"));
-                break;
-            }
-        }
-        if (!positioned.contains(QStringLiteral("quick-save")) &&
-            hiddenSet.contains(QStringLiteral("save-as-file"))) {
-            hidden.push_back(QStringLiteral("quick-save"));
-            hiddenSet.insert(QStringLiteral("quick-save"));
-        }
-    }
-    if (known.contains(QStringLiteral("print")) && !positioned.contains(QStringLiteral("print")) &&
-        !hiddenSet.contains(QStringLiteral("print"))) {
-        for (QStringList& position : positions) {
-            const qsizetype saveIndex = position.indexOf(QStringLiteral("save-as-file"));
-            if (saveIndex >= 0) {
-                const qsizetype quickIndex = position.indexOf(QStringLiteral("quick-save"));
-                position.insert(quickIndex >= 0 ? std::min(quickIndex, saveIndex) : saveIndex,
-                                QStringLiteral("print"));
-                positioned.insert(QStringLiteral("print"));
-                break;
-            }
-        }
-        if (!positioned.contains(QStringLiteral("print")) &&
-            hiddenSet.contains(QStringLiteral("save-as-file"))) {
-            hidden.push_back(QStringLiteral("print"));
-            hiddenSet.insert(QStringLiteral("print"));
-        }
-    }
-    if (known.contains(QStringLiteral("pin-window-to-screen")) &&
-        !positioned.contains(QStringLiteral("pin-window-to-screen")) &&
-        !hiddenSet.contains(QStringLiteral("pin-window-to-screen"))) {
-        for (QStringList& position : positions) {
-            const qsizetype pin = position.indexOf(QStringLiteral("pin-to-screen"));
-            if (pin >= 0) {
-                position.insert(pin, QStringLiteral("pin-window-to-screen"));
-                positioned.insert(QStringLiteral("pin-window-to-screen"));
-                break;
-            }
-        }
-        if (!positioned.contains(QStringLiteral("pin-window-to-screen")) &&
-            hiddenSet.contains(QStringLiteral("pin-to-screen"))) {
-            hidden.push_back(QStringLiteral("pin-window-to-screen"));
-            hiddenSet.insert(QStringLiteral("pin-window-to-screen"));
-        }
-    }
-    if (known.contains(QStringLiteral("airdrop")) &&
-        !positioned.contains(QStringLiteral("airdrop")) &&
-        !hiddenSet.contains(QStringLiteral("airdrop"))) {
-        for (QStringList& position : positions) {
-            const qsizetype save = position.indexOf(QStringLiteral("save-as-file"));
-            if (save < 0)
-                continue;
-            const qsizetype print = position.indexOf(QStringLiteral("print"));
-            const qsizetype quick = position.indexOf(QStringLiteral("quick-save"));
-            position.insert(print >= 0   ? print
-                            : quick >= 0 ? quick
-                                         : save,
-                            QStringLiteral("airdrop"));
-            positioned.insert(QStringLiteral("airdrop"));
-            break;
-        }
-        if (!positioned.contains(QStringLiteral("airdrop")) &&
-            hiddenSet.contains(QStringLiteral("save-as-file"))) {
-            hidden.push_back(QStringLiteral("airdrop"));
-            hiddenSet.insert(QStringLiteral("airdrop"));
-        }
-    }
-    const QString imageEditing = QStringLiteral("image-editing");
-    const QString saveAsFile = QStringLiteral("save-as-file");
-    if (known.contains(imageEditing) && !positioned.contains(imageEditing) &&
-        !hiddenSet.contains(imageEditing)) {
-        for (QStringList& position : positions) {
-            if (position.contains(saveAsFile)) {
-                // The popover displays the saved stack in reverse.
-                position.prepend(imageEditing);
-                positioned.insert(imageEditing);
-                break;
-            }
-        }
-        if (hiddenSet.contains(saveAsFile)) {
-            hidden.push_back(imageEditing);
-            hiddenSet.insert(imageEditing);
-        }
-    }
-    if (migrateScreenshotLayout && !positions.isEmpty() &&
-        known.contains(QStringLiteral("convert-to-markdown"))) {
-        // Upgrade earlier defaults without changing custom placements.
-        auto previousScreenshotDefault = defaultPositions;
-        if (known.contains(QStringLiteral("cancel"))) {
-            previousScreenshotDefault.removeIf([](const QStringList& position) {
-                return position == QStringList{QStringLiteral("separator")} ||
-                       position == QStringList{QStringLiteral("cancel")} ||
-                       position == QStringList{QStringLiteral("copy")};
-            });
-        }
-        auto previousDefault = previousScreenshotDefault;
-        previousDefault[0] = {QStringLiteral("barcode-recognition"),
-                              QStringLiteral("table-recognition")};
-        previousDefault.insert(1, QStringList{QStringLiteral("convert-to-markdown")});
-        previousDefault.insert(2, QStringList{QStringLiteral("convert-to-html")});
-        auto previousGroupedDefault = previousScreenshotDefault;
-        previousGroupedDefault[0] = {
-            QStringLiteral("table-recognition"), QStringLiteral("barcode-recognition"),
-            QStringLiteral("convert-to-markdown"), QStringLiteral("convert-to-html")};
-        if (hidden.isEmpty() &&
-            (positions == previousDefault || positions == previousGroupedDefault)) {
-            positions = defaultPositions;
-            for (const QStringList& position : defaultPositions) {
-                for (const QString& id : position) {
-                    positioned.insert(id);
-                }
-            }
-        }
-        qsizetype recognitionPosition = -1;
-        for (const QString& anchor :
-             {QStringLiteral("barcode-recognition"), QStringLiteral("table-recognition")}) {
-            for (qsizetype index = 0; index < positions.size(); ++index) {
-                if (positions.at(index).contains(anchor)) {
-                    recognitionPosition = index;
-                    break;
-                }
-            }
-            if (recognitionPosition >= 0) {
-                break;
-            }
-        }
-        for (const QString& id :
-             {QStringLiteral("convert-to-markdown"), QStringLiteral("convert-to-html")}) {
-            if (recognitionPosition >= 0 && !positioned.contains(id) && !hiddenSet.contains(id)) {
-                positions[recognitionPosition].push_back(id);
-                positioned.insert(id);
-            }
-        }
-    }
-    // Upgrade the previous default recognition group, preserving custom arrangements.
-    for (QStringList& position : positions) {
-        if (legacyDefaults && position == QStringList{QStringLiteral("convert-to-html"),
-                                                      QStringLiteral("latex-recognition"),
-                                                      QStringLiteral("convert-to-markdown"),
-                                                      QStringLiteral("barcode-recognition"),
-                                                      QStringLiteral("table-recognition")}) {
-            position.swapItemsAt(1, 2);
-        }
-    }
-    if (legacyDefaults && known.contains(QStringLiteral("latex-recognition")) &&
-        !positioned.contains(QStringLiteral("latex-recognition")) &&
-        !hiddenSet.contains(QStringLiteral("latex-recognition"))) {
-        for (QStringList& position : positions) {
-            if (position.contains(QStringLiteral("latex-recognition"))) {
-                positioned.insert(QStringLiteral("latex-recognition"));
-                break;
-            }
-            const auto index = position.indexOf(QStringLiteral("convert-to-markdown"));
-            if (index >= 0) {
-                // Popup buttons reverse the saved stack: insert after Markdown to appear to its
-                // left.
-                position.insert(index + 1, QStringLiteral("latex-recognition"));
-                positioned.insert(QStringLiteral("latex-recognition"));
-                break;
-            }
-        }
-        if (!positioned.contains(QStringLiteral("latex-recognition")) &&
-            hiddenSet.contains(QStringLiteral("convert-to-markdown"))) {
-            hidden.push_back(QStringLiteral("latex-recognition"));
-            hiddenSet.insert(QStringLiteral("latex-recognition"));
-        }
-    }
-    if (known.contains(QStringLiteral("document-recognition")) &&
-        !positioned.contains(QStringLiteral("document-recognition")) &&
-        !hiddenSet.contains(QStringLiteral("document-recognition"))) {
-        for (QStringList& position : positions) {
-            const auto table = position.indexOf(QStringLiteral("table-recognition"));
-            if (table >= 0) {
-                position.insert(table, QStringLiteral("document-recognition"));
-                positioned.insert(QStringLiteral("document-recognition"));
-                break;
-            }
-        }
-        if (!positioned.contains(QStringLiteral("document-recognition")) &&
-            hiddenSet.contains(QStringLiteral("table-recognition"))) {
-            hidden.push_back(QStringLiteral("document-recognition"));
-            hiddenSet.insert(QStringLiteral("document-recognition"));
-        }
-    }
-    // Preserve the former fixed prefix when upgrading saved annotation layouts.
-    for (const QString& id : {QStringLiteral("select-separator"), QStringLiteral("select")}) {
-        if (known.contains(id) && !positioned.contains(id) && !hiddenSet.contains(id)) {
-            positions.prepend({id});
-            positioned.insert(id);
-        }
-    }
-    // New magnifiers join the highlight stack without moving any customized tools.
-    const QString magnifier = QStringLiteral("magnifier");
-    if (known.contains(magnifier) && !positioned.contains(magnifier) &&
-        !hiddenSet.contains(magnifier)) {
-        qsizetype anchor = -1;
-        bool joined = false;
-        for (qsizetype index = 0; index < positions.size(); ++index) {
-            auto& position = positions[index];
-            const bool highlight = position.contains(QStringLiteral("highlighter"));
-            const bool spotlight = position.contains(QStringLiteral("spotlight"));
-            if (highlight && spotlight) {
-                position.prepend(magnifier);
-                joined = true;
-                break;
-            }
-            if (highlight || spotlight)
-                anchor = index;
-        }
-        if (!joined) {
-            qsizetype insertion = anchor + 1;
-            if (anchor < 0) {
-                insertion = positions.size();
-                for (qsizetype index = 0; index < positions.size(); ++index) {
-                    if (positions.at(index).contains(QStringLiteral("separator")) ||
-                        positions.at(index).contains(QStringLiteral("undo")) ||
-                        positions.at(index).contains(QStringLiteral("redo"))) {
-                        insertion = index;
-                        break;
-                    }
-                }
-            }
-            positions.insert(insertion, QStringList{magnifier});
-        }
-        positioned.insert(magnifier);
-    }
-    for (const QStringList& defaultPosition : defaultPositions) {
-        QStringList missing;
-        for (const QString& id : defaultPosition) {
-            if (!positioned.contains(id) && !hiddenSet.contains(id)) {
-                missing.push_back(id);
-            }
-        }
-        appendPosition(missing);
-    }
-
-    const QJsonObject normalized{
-        {QStringLiteral("positions"), jsonArray(positions)},
-        {QStringLiteral("hidden"), jsonArray(hidden)},
-    };
-    return {normalized, true, normalized != object};
-}
-
 bool isGlobalMouseKey(const QString& key) {
     return key.startsWith(QStringLiteral("global_mouse/"));
 }
@@ -3183,32 +2585,13 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
         const auto layout = radialMenuLayoutToJson(radialMenuLayoutFromJson(value.toArray()));
         return {layout, true, layout != value};
     }
-    if (key == QStringLiteral("floating_toolbar/layout")) {
-        return normalizeToolbarLayout(value, floatingToolbarItemIds(),
-                                      defaultFloatingToolbarLayout().positions, false,
-                                      defaultFloatingToolbarLayout().hidden, false);
-    }
-    if (key == QStringLiteral("screenshot_toolbar/layout")) {
-        return normalizeToolbarLayout(value, kDrawingToolbarItemIds,
-                                      defaultDrawingToolbarPositions());
-    }
-    if (key == QStringLiteral("image_editing/action_tools_layout")) {
-        const auto layout = defaultImageEditingToolbarLayout();
-        return normalizeToolbarLayout(value, imageEditingToolbarItemIds(), layout.positions, false,
-                                      layout.hidden, false);
-    }
-    if (key == QStringLiteral("pin_to_screen/action_tools_layout")) {
-        return normalizeToolbarLayout(value, kPinnedActionToolbarItemIds,
-                                      defaultPinnedActionToolbarPositions());
-    }
-    if (key == QStringLiteral("screenshot_toolbar/action_tools_layout")) {
-        return normalizeToolbarLayout(value, kActionToolbarItemIds, defaultActionToolbarPositions(),
-                                      true);
-    }
-    if (key == QStringLiteral("screen_recording/action_tools_layout")) {
-        return normalizeToolbarLayout(value, kRecordingActionToolbarItemIds,
-                                      defaultRecordingActionToolbarPositions(), false, {}, false,
-                                      {QStringLiteral("duration")});
+    if (const auto kind = toolbar::kindForKey(key)) {
+        const auto object = value.toObject();
+        if (!object.value(QStringLiteral("positions")).isArray())
+            return {};
+        const auto normalized =
+            toolbar::toJson(toolbar::normalizedLayout(toolbar::fromJson(object), *kind));
+        return {normalized, true, normalized != object};
     }
     if (isGlobalMouseKey(key)) {
         return normalizeGlobalMouseCombination(value);

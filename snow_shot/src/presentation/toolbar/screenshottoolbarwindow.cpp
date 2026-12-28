@@ -54,6 +54,7 @@ ScreenshotToolPalette::Options screenshotToolbarOptions() {
     options.showSaveButton = true;
     options.showImageEditingAction = true;
     options.showAirDropButton = true;
+    options.showOpenInAnotherAppAction = true;
     options.separatorBeforeShape = true;
     options.actions = ScreenshotToolPalette::PinAction | ScreenshotToolPalette::CancelAction |
                       ScreenshotToolPalette::CopyAction;
@@ -348,6 +349,9 @@ void ScreenshotToolbarWindow::connectActionCommands(ScreenshotToolPalette& toolP
     });
     connect(&toolPalette, &ScreenshotToolPalette::quickSaveRequested, this,
             [this]() { m_commands.invoke(&ScreenshotToolbarCommandSink::quickSaveSelection); });
+    connect(&toolPalette, &ScreenshotToolPalette::openInAnotherAppRequested, this, [this] {
+        m_commands.invoke(&ScreenshotToolbarCommandSink::openSelectionInAnotherApp);
+    });
     connect(&toolPalette, &ScreenshotToolPalette::airDropRequested, this,
             [this]() { m_commands.invoke(&ScreenshotToolbarCommandSink::airDropSelection); });
     connect(&toolPalette, &ScreenshotToolPalette::printRequested, this,

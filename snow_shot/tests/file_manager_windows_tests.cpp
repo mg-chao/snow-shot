@@ -1,7 +1,9 @@
 #include "platform/windows/filemanagerbackend_p.h"
+#include "platform/windows/openwith_p.h"
 
 #include <QDir>
 #include <QScopeGuard>
+#include <QThread>
 #include <QUuid>
 #include <qt_windows.h>
 #include <shellapi.h>
@@ -16,6 +18,34 @@ namespace {
 void require(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+HRESULT WINAPI simulateChooser(HWND owner, const OPENASINFO* info) {
+    APTTYPE apartment{};
+    APTTYPEQUALIFIER qualifier{};
+    if (QThread::isMainThread() || FAILED(CoGetApartmentType(&apartment, &qualifier)) ||
+        (apartment != APTTYPE_STA && apartment != APTTYPE_MAINSTA) || owner || !info ||
+        !info->pcszFile || info->pcszClass || info->oaifInFlags != OAIF_EXEC)
+        return E_UNEXPECTED;
+    const QString path = QString::fromWCharArray(info->pcszFile);
+    if (path == QStringLiteral("C:\\Example folder\\accepted.png"))
+        return S_OK;
+    if (path == QStringLiteral("C:\\dismissed.png"))
+        return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    return E_ACCESSDENIED;
+}
+
+void openWithDialogResults() {
+    using namespace snow_shot::platform;
+    const auto launch = [](const QString& path) {
+        return detail::launchOpenWithDialog(path, &simulateChooser).result();
+    };
+    require(launch(QStringLiteral("C:/Example folder/accepted.png")) == OpenWithResult::Accepted,
+            "the shell receives a native path in its own STA");
+    require(launch(QStringLiteral("C:/dismissed.png")) == OpenWithResult::Dismissed,
+            "distinguish dismissal from a native dialog failure");
+    require(launch(QStringLiteral("C:/failed.png")) == OpenWithResult::Failed,
+            "thread creation alone cannot establish chooser success");
 }
 
 class AssociationFixture {
@@ -77,6 +107,7 @@ class AssociationFixture {
 } // namespace
 
 void fileManagerWindowsTests() try {
+    openWithDialogResults();
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     require(SUCCEEDED(initialized) || initialized == RPC_E_CHANGED_MODE, "initialize test COM");
     const auto apartment = qScopeGuard([initialized] {

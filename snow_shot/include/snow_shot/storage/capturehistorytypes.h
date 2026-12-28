@@ -31,6 +31,7 @@ enum class CaptureHistorySource {
     FocusedWindow,
     RepeatLastCapture,
     OpenedInImageEditing,
+    OpenedInAnotherApp,
 };
 
 struct PersistedSelection {
@@ -119,7 +120,7 @@ struct CaptureHistoryDraft {
     QByteArray canvasHistory;
     QVector<CaptureHistoryDisplayDraft> displays;
     std::optional<QImage> resultImage;
-    std::optional<PreparedPngImage> preparedResultImage;
+    std::optional<PreparedPngPayload> preparedResultImage;
     int pngCompressionLevel = 0;
     int displayPngCompressionLevel = 6;
     CaptureHistorySource source = CaptureHistorySource::CopiedToClipboard;

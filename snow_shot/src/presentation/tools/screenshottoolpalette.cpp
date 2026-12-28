@@ -543,54 +543,6 @@ QString highlightToolSetting(ScreenshotToolPalette::Tool tool) {
                : QStringLiteral("pen-highlight");
 }
 
-QString actionToolShortcutId(const QString& itemId) {
-    if (itemId == QStringLiteral("barcode-recognition")) {
-        return QStringLiteral("qr_code_recognition");
-    }
-    if (itemId == QStringLiteral("table-recognition")) {
-        return QStringLiteral("table_recognition");
-    }
-    if (itemId == QStringLiteral("record-screen")) {
-        return QStringLiteral("video_recording");
-    }
-    if (itemId == QStringLiteral("pin-to-screen")) {
-        return QStringLiteral("pin_to_screen");
-    }
-    if (itemId == QStringLiteral("pin-window-to-screen")) {
-        return QStringLiteral("pin_window_to_screen");
-    }
-    if (itemId == QStringLiteral("text-recognition")) {
-        return QStringLiteral("text_recognition");
-    }
-    if (itemId == QStringLiteral("text-translation")) {
-        return QStringLiteral("text_translation");
-    }
-    if (itemId == QStringLiteral("scrolling-screenshot")) {
-        return QStringLiteral("scrolling_screenshot");
-    }
-    if (itemId == QStringLiteral("upload-to-cloud"))
-        return QStringLiteral("upload_to_cloud");
-    if (itemId == QStringLiteral("print")) {
-        return QStringLiteral("print");
-    }
-    if (itemId == QStringLiteral("save-as-file")) {
-        return QStringLiteral("save_as_file");
-    }
-    if (itemId == QStringLiteral("image-editing")) {
-        return QStringLiteral("image_editing");
-    }
-    if (itemId == QStringLiteral("quick-save")) {
-        return QStringLiteral("quick_save");
-    }
-    if (itemId == QStringLiteral("copy")) {
-        return QStringLiteral("copy_to_clipboard");
-    }
-    if (itemId == QStringLiteral("cancel")) {
-        return QStringLiteral("cancel_screenshot");
-    }
-    return {};
-}
-
 std::optional<ScreenshotToolPalette::Tool> actionTool(const QString& itemId) {
     if (itemId == QStringLiteral("latex-recognition"))
         return ScreenshotToolPalette::Tool::Latex;
@@ -4961,11 +4913,19 @@ void ScreenshotToolPalette::createMainToolbar(const Options& options) {
         addMainActionButtons(options, panelLayout);
     }
 
+    if (options.showOpenInAnotherAppAction &&
+        snow_shot::app::editionActionToolAvailable(QStringLiteral("open-in-another-app"))) {
+        m_openInAnotherAppButton =
+            addActionButton(QT_TR_NOOP("Open in another app"),
+                            toolbar_layout::icon(toolbar_layout::Icon::OpenInAnotherApp));
+        m_openInAnotherAppButton->setObjectName(QStringLiteral("screenshotOpenInAnotherAppButton"));
+        bindActionToolButton(m_openInAnotherAppButton, QStringLiteral("open-in-another-app"));
+    }
     if (options.showImageEditingAction) {
         m_imageEditingButton =
             addActionButton(QT_TR_NOOP("Image editing"), custom_outlined_icons::ImageEditing());
         m_imageEditingButton->setObjectName(QStringLiteral("screenshotImageEditingButton"));
-        bindImageEditingAction(m_imageEditingButton);
+        bindActionToolButton(m_imageEditingButton, QStringLiteral("image-editing"));
     }
 
     if (options.showTrailingDragHandle) {
@@ -5516,6 +5476,9 @@ ScreenshotToolPalette::actionToolSourceButton(const QString& itemId) const {
     if (itemId == QStringLiteral("image-editing")) {
         return m_imageEditingButton;
     }
+    if (itemId == QStringLiteral("open-in-another-app")) {
+        return m_openInAnotherAppButton;
+    }
     if (itemId == QStringLiteral("quick-save")) {
         return m_quickSaveButton;
     }
@@ -5596,7 +5559,8 @@ bool ScreenshotToolPalette::activateActionTool(const QString& itemId, bool toggl
                 toolbar_layout::imageEditingStripTools[*strip].mode);
         return true;
     }
-    if (itemId != QStringLiteral("image-editing")) {
+    const auto* captureCommand = snow_shot::presentation::captureCommandForItem(itemId);
+    if (!captureCommand || !captureCommand->isImageHandoff()) {
         selectActionToolGroupEntry(itemId);
     }
     if (m_options.showRecordingControls) {
@@ -5632,6 +5596,8 @@ bool ScreenshotToolPalette::activateActionTool(const QString& itemId, bool toggl
         emit quickSaveRequested();
     } else if (itemId == QStringLiteral("airdrop")) {
         emit airDropRequested();
+    } else if (itemId == QStringLiteral("open-in-another-app")) {
+        emit openInAnotherAppRequested();
     } else if (itemId == QStringLiteral("print")) {
         emit printRequested();
     } else if (itemId == QStringLiteral("upload-to-cloud")) {
@@ -5650,8 +5616,8 @@ bool ScreenshotToolPalette::activateActionTool(const QString& itemId, bool toggl
     return true;
 }
 
-void ScreenshotToolPalette::bindImageEditingAction(adqt::widgets::AdButton* button) {
-    const auto itemId = QStringLiteral("image-editing");
+void ScreenshotToolPalette::bindActionToolButton(adqt::widgets::AdButton* button,
+                                                 const QString& itemId) {
     bindActionShortcutTooltip(button, itemId, ShortcutStyle::Badge);
     connect(button, &adqt::widgets::AdButton::clicked, this,
             [this, itemId] { activateActionTool(itemId); });
@@ -5720,12 +5686,13 @@ void ScreenshotToolPalette::bindActionShortcutTooltip(QWidget* widget, const QSt
     const auto* descriptor = toolbar_layout::actionDescriptor(itemId);
     if (!widget || !descriptor)
         return;
-    auto actionId = actionToolShortcutId(itemId);
+    const auto* command = snow_shot::presentation::captureCommandForItem(itemId);
+    auto actionId = command ? QString(command->shortcut) : QString{};
     auto scope = ShortcutScope::Screenshot;
     if (itemId == QStringLiteral("confirm") && m_options.showDrawingModeShortcutOnConfirm) {
         scope = ShortcutScope::PinToScreen;
         actionId = QStringLiteral("drawing_mode");
-    } else if (itemId == QStringLiteral("image-editing") &&
+    } else if (command && command->isImageHandoff() &&
                m_options.actionToolsLayoutKind ==
                    snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
         scope = ShortcutScope::PinToScreen;
@@ -6168,6 +6135,7 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         m_airDropButton,
         m_saveButton,
         m_imageEditingButton,
+        m_openInAnotherAppButton,
         m_quickSaveButton,
         configurableResultActions ? m_copyButton : nullptr,
         configurableCancel ? m_cancelButton : nullptr,
@@ -10144,7 +10112,7 @@ void ScreenshotToolPalette::createScrollingRecognitionActionFamily() {
         m_scrollingEditButton->setObjectName(
             QStringLiteral("screenshotScrollingImageEditingButton"));
         layout->addWidget(m_scrollingEditButton);
-        bindImageEditingAction(m_scrollingEditButton);
+        bindActionToolButton(m_scrollingEditButton, QStringLiteral("image-editing"));
     }
     m_selectActionLayout->addWidget(m_scrollingRecognitionControls);
     updateActionCheckboxMetrics();

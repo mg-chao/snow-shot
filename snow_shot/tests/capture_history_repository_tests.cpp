@@ -526,6 +526,25 @@ void preparedResultBytesAreCommittedWithoutReplacement() {
     const auto loadedPng = repository->loadResultPng(published.record);
     require(loadedPng.has_value() && loadedPng->bytes() == *sharedBytes,
             "history clipboard read must preserve the stored PNG bytes");
+
+    auto spill = std::make_shared<QTemporaryDir>();
+    const auto path = spill->filePath(QStringLiteral("encoded"));
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly) && file.write(*sharedBytes) == sharedBytes->size(),
+            "prepare an encoder spill file");
+    file.close();
+    require(!storage::PreparedPngPayload::fromSpillFile({22, 11}, spill, path),
+            "a spill file must have the advertised dimensions");
+    auto large = draftAt(now.addSecs(1));
+    large.preparedResultImage =
+        storage::PreparedPngPayload::fromSpillFile(result.size(), spill, path);
+    spill.reset();
+    require(large.preparedResultImage && QFileInfo::exists(path),
+            "the draft leases the private encoder file");
+    const auto saved = repository->publish(std::move(large)).get();
+    const auto original = repository->loadResultPng(saved.record);
+    require(saved.storage.success && original && original->bytes() == *sharedBytes,
+            "history must stream a private spill file without replacing its encoding");
 }
 
 void displayCompressionIsIndependentOfResultCompression() {
@@ -608,6 +627,8 @@ void quickCaptureSourcesRoundTrip() {
                  QStringLiteral("repeat_last_capture"));
     verifySource(storage::CaptureHistorySource::OpenedInImageEditing,
                  QStringLiteral("opened_in_image_editing"));
+    verifySource(storage::CaptureHistorySource::OpenedInAnotherApp,
+                 QStringLiteral("opened_in_another_app"));
 }
 
 void trustedStartupAndExplicitClear() {

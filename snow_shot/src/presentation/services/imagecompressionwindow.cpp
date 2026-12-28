@@ -11,7 +11,7 @@
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
-#include "snow_shot/storage/clipboardfilecache.h"
+#include "snow_shot/storage/exportfilecache.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "widgets/button.h"
 #include "widgets/form.h"
@@ -37,7 +37,7 @@ using adqt::widgets::AdMessageHandle;
 using adqt::widgets::AdMessageService;
 using adqt::widgets::AdModal;
 using Reader = ScreenshotClipboardContentReader;
-using FileCache = storage::ClipboardFileCache;
+using FileCache = storage::ExportFileCache;
 using Format = ScreenshotImageFileFormat;
 
 // Lossy copies retain the decoded export while building its canonical clipboard formats.

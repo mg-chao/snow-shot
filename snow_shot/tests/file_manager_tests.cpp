@@ -12,6 +12,8 @@
 
 #ifdef Q_OS_WIN
 void fileManagerWindowsTests();
+#elif defined(Q_OS_MACOS)
+void fileManagerMacOSTests();
 #endif
 
 namespace {
@@ -38,6 +40,8 @@ int main(int argc, char** argv) {
     }
 #ifdef Q_OS_WIN
     fileManagerWindowsTests();
+#elif defined(Q_OS_MACOS)
+    fileManagerMacOSTests();
 #endif
     QTemporaryDir directory;
     require(directory.isValid(), "create file-manager fixture directory");

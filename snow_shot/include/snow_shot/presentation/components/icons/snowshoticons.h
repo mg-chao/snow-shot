@@ -181,6 +181,7 @@ MoveSelectionHorizontal(const adqt::icons::IconColors& colors = {});
 MoveSelectionVertical(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef Opacity(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef OpenDocumentFile(const adqt::icons::IconColors& colors = {});
+[[nodiscard]] adqt::icons::IconRef OpenInAnotherApp(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef OpenSpreadsheetFile(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef PhysicalPixels(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef PinClipboard(const adqt::icons::IconColors& colors = {});

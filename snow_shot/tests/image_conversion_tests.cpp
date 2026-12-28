@@ -2073,6 +2073,7 @@ void conversionToolbarMigration() {
     if (supportsAirDrop)
         hiddenSaveStack.append(airDrop);
     hiddenSaveStack.append(QStringLiteral("image-editing"));
+    hiddenSaveStack.append(QStringLiteral("open-in-another-app"));
     const storage::ScreenshotToolbarLayout original{
         {{QStringLiteral("text-recognition")},
          {QStringLiteral("barcode-recognition"), QStringLiteral("table-recognition")}},
@@ -2126,11 +2127,12 @@ void conversionToolbarMigration() {
                 require(result.hidden == hiddenSaveStack,
                         "save actions inherit hidden Save as file visibility in both toolbars");
             } else {
-                QStringList expected{QStringLiteral("image-editing"),
-                                     QStringLiteral("upload-to-cloud"), QStringLiteral("print"),
-                                     QStringLiteral("quick-save"), QStringLiteral("save-as-file")};
+                QStringList expected{
+                    QStringLiteral("open-in-another-app"), QStringLiteral("image-editing"),
+                    QStringLiteral("upload-to-cloud"),     QStringLiteral("print"),
+                    QStringLiteral("quick-save"),          QStringLiteral("save-as-file")};
                 if (supportsAirDrop)
-                    expected.insert(2, airDrop);
+                    expected.insert(3, airDrop);
                 require(result.positions.front() == expected,
                         "save actions join the existing Save as file stack in both toolbars");
             }
@@ -2139,7 +2141,8 @@ void conversionToolbarMigration() {
         }
     }
     verify(hidden, retained);
-    storage::ScreenshotToolbarLayout defaults{layout::actionDefaultPositions(), {}};
+    storage::ScreenshotToolbarLayout defaults{
+        layout::defaultPositions(snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools), {}};
     const QVector<QStringList> formerFixedPositions{
         {QStringLiteral("separator")}, {QStringLiteral("cancel")}, {QStringLiteral("copy")}};
     auto historicalDefaults = defaults;

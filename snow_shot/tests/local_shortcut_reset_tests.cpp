@@ -276,6 +276,38 @@ void printShortcutsReset(settings::SettingsRuntimeSession& session) {
     }
 }
 
+void openInAnotherAppShortcuts(settings::SettingsRuntimeSession& session,
+                               const QString& configurationPath) {
+    constexpr auto screenshot = settings::SettingsLocalShortcutScope::Screenshot;
+    constexpr auto pinned = settings::SettingsLocalShortcutScope::PinToScreen;
+    const QString id = QStringLiteral("open_in_another_app");
+    const shortcuts::ShortcutBindingList binding{QStringLiteral("F8")};
+    const shortcuts::ShortcutBindingList changed{QStringLiteral("F9")};
+    for (const auto scope : {screenshot, pinned}) {
+        require(session.localShortcuts(scope, id).isEmpty() &&
+                    session.applyLocalShortcuts(scope, id, binding) &&
+                    !session.validateLocalShortcut(scope, QStringLiteral("print"), binding.first())
+                         .supported,
+                "each scope accepts the same key and detects conflicts within that scope");
+    }
+    require(session.applyLocalShortcuts(pinned, id, changed) &&
+                storage::ApplicationStorage::instance().configuration().flushNow().success,
+            "change only the pinned binding and save both settings");
+    storage::ConfigurationStore reloaded(configurationPath, true, true, 60000);
+    require(shortcuts::shortcutBindingsFromJson(
+                reloaded.value(QStringLiteral("screenshot_shortcuts/") + id), false) == binding &&
+                shortcuts::shortcutBindingsFromJson(
+                    reloaded.value(QStringLiteral("pin_to_screen_shortcuts/") + id), false) ==
+                    changed,
+            "the two Open in another app shortcuts reload independently");
+    require(session.reset(settings::SettingsSectionReset::ScreenshotEditorShortcuts) &&
+                session.localShortcuts(screenshot, id).isEmpty() &&
+                session.localShortcuts(pinned, id) == changed &&
+                session.reset(settings::SettingsSectionReset::PinToScreenShortcuts) &&
+                session.localShortcuts(pinned, id).isEmpty(),
+            "each reset clears only its own Open in another app binding");
+}
+
 void selectionTypeShortcutsPersistValidateAndReset(settings::SettingsRuntimeSession& session,
                                                    settings::BuiltInSettingsBackend& backend,
                                                    const QString& configurationPath) {
@@ -515,6 +547,8 @@ int main(int argc, char** argv) {
         unmappedShortcutIsInvalid(backend);
         ocrCopyRejectsSelectAll(backend);
         printShortcutsReset(session);
+        openInAnotherAppShortcuts(session, QDir(applicationStorage.configurationDirectory())
+                                               .filePath(QStringLiteral("config.json")));
         selectionTypeShortcutsPersistValidateAndReset(
             session, backend,
             QDir(applicationStorage.configurationDirectory())

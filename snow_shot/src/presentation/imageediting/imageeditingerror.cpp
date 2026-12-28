@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingerror.h"
 #include "snow_shot/presentation/imageeditingwindow.h"
+#include "snow_shot/presentation/screenshotopenwith.h"
 #include <QCoreApplication>
 
 namespace snow_shot::presentation {
@@ -36,6 +37,8 @@ QString ImageEditingError::text() const {
         return ImageEditingWindow::tr("Export could not be started");
     case PrintingUnavailable:
         return ImageEditingWindow::tr("Printing is unavailable");
+    case OpenWithLaunchFailed:
+        return ScreenshotOpenWith::launchFailureMessage();
     case AirDropPreparationFailed:
         return QCoreApplication::translate("ScreenshotAirDropService",
                                            "The image could not be prepared for AirDrop");

@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/globalshortcutmanager.h"
 #include "snow_shot/presentation/settings/settingsbackend.h"
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -173,14 +174,20 @@ int main(int argc, char** argv) {
                 continue;
             const snow_shot::shortcuts::ShortcutBinding paste{
                 sequence.toString(QKeySequence::PortableText)};
-            const auto result = backend.validateLocalShortcut(scope, editId, paste);
+            // Qt also lists a dedicated Paste key without a physical shortcut mapping.
+            using Failure = snow_shot::presentation::GlobalShortcutFailureReason;
+            const auto expected = snow_shot::shortcuts::isUnmappedPortableShortcut(paste)
+                                      ? Failure::InvalidShortcut
+                                      : Failure::AlreadyInUse;
+            for (const auto& id : {editId, QStringLiteral("open_in_another_app")}) {
+                const auto result = backend.validateLocalShortcut(scope, id, paste);
+                require(!result.supported && result.failureReason == expected,
+                        "pinned image commands reject both unmapped and reserved Paste keys");
+            }
             auto mixed = savedEdit;
             mixed.append(paste);
             const auto raw = snow_shot::shortcuts::shortcutBindingsToJson(mixed);
-            require(!result.supported &&
-                        result.failureReason ==
-                            snow_shot::presentation::GlobalShortcutFailureReason::AlreadyInUse &&
-                        !session.applyLocalShortcuts(scope, editId, mixed) &&
+            require(!session.applyLocalShortcuts(scope, editId, mixed) &&
                         !pinned.setShortcuts(editId, mixed) &&
                         !applicationStorage.configuration().setValue(editKey, raw) &&
                         pinned.shortcuts(editId) == savedEdit,

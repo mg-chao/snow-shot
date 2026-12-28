@@ -41,6 +41,7 @@
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
+#include "snow_shot/presentation/screenshotopenwith.h"
 #include "snow_shot/presentation/screenshotexportcoordinator.h"
 #include "snow_shot/presentation/screenshotselectionparams.h"
 #include "snow_shot/presentation/screenshotselectionsettingsstore.h"
@@ -102,6 +103,7 @@
 #include <QJsonDocument>
 #include <QInputMethodEvent>
 #include <QPainter>
+#include <QPromise>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSemaphore>
@@ -5692,6 +5694,170 @@ void screenshotImageEditingHandoffPreservesNewerCaptureActions() {
             "editor completion preserves the newer cursor state and retires the request");
 }
 
+void openWithOutlivesItsSource() {
+    using Result = snow_shot::platform::OpenWithResult;
+    for (const auto outcome : {Result::Accepted, Result::Dismissed, Result::Failed}) {
+        auto receiver = std::make_unique<QObject>();
+        auto artifact = std::make_shared<ScreenshotExportArtifact>(
+            ScreenshotExportSource::fromImage(fixture()));
+        const std::weak_ptr<ScreenshotExportArtifact> lifetime = artifact;
+        QString path;
+        QPromise<Result> chooser;
+        chooser.start();
+        ScreenshotOpenWith request([&](const QString& file) {
+            path = file;
+            return chooser.future();
+        });
+        bool notified = false;
+        require(request.start(receiver.get(), std::move(artifact),
+                              [&](ScreenshotOpenWith::Result) { notified = true; }),
+                "start a detached native chooser");
+        waitUntil([&] { return !path.isEmpty() && lifetime.expired(); },
+                  "the chooser must release the export artifact before a decision");
+        receiver.reset();
+        require(!QImage(path).isNull(), "the chooser leases its PNG after receiver destruction");
+        chooser.addResult(outcome);
+        chooser.finish();
+        require(!notified && QFileInfo::exists(path) == (outcome == Result::Accepted),
+                "only a late acceptance retains the PNG and no result needs a live receiver");
+    }
+}
+
+void screenshotOpenInAnotherApp() {
+    using Access = ScreenshotControllerTestAccess;
+    using Result = snow_shot::platform::OpenWithResult;
+    using namespace snow_shot::storage;
+    auto& storage = ApplicationStorage::instance();
+    auto policy = storage.captureHistoryPolicy();
+    const ScreenshotSettings settings;
+    require(ScreenshotShortcutSettings().setShortcuts(QStringLiteral("open_in_another_app"),
+                                                      {QStringLiteral("F9")}) &&
+                settings.setHiDpiImageScaling(QStringLiteral("200")) &&
+                settings.setImageFormat(QStringLiteral("jpeg")) &&
+                settings.setAutoSaveFilenameFormat(QStringLiteral("Capture-{SCREEN}")) &&
+                settings.setExportTasks(ExportTrigger::ScreenshotCopy, ExportTask::Pin),
+            "configure Open in another app, a different file format and a Copy follow-up");
+    const QString clipboard = QStringLiteral("preserve the clipboard");
+    QApplication::clipboard()->setText(clipboard);
+    QStringList files;
+    struct Scenario {
+        CaptureHistoryMode mode;
+        bool scrolling;
+        Result outcome;
+    };
+    constexpr Scenario scenarios[] = {
+        {CaptureHistoryMode::Full, false, Result::Accepted},
+        {CaptureHistoryMode::ResultsOnly, false, Result::Accepted},
+        {CaptureHistoryMode::ResultsOnly, false, Result::Dismissed},
+        {CaptureHistoryMode::Disabled, true, Result::Accepted},
+        {CaptureHistoryMode::Full, false, Result::Failed},
+    };
+    for (const auto& [mode, scrolling, outcome] : scenarios) {
+        policy.mode = mode;
+        require(storage.requestCaptureHistoryPolicyAsync(policy).get().success, "set history mode");
+        const auto historyCount = storage.captureHistory().records().size();
+        ScreenshotController controller;
+        ScreenshotSelectionParams selection;
+        selection.selection = QRect(10, 12, 80, 50);
+        selection.radius = 6;
+        Access::prepareSelection(controller, fixture(), selection);
+        QPointer<ScreenshotOverlayWindow> overlay;
+        if (scrolling) {
+            Access::prepareScrollingSnapshot(controller, scrollingSnapshot(fixture()));
+        } else {
+            overlay = Access::presentSelection(controller);
+            require(overlay, "show the annotated capture");
+            Access::confirmCaptureSelection(controller, ScreenshotController::CaptureAction::None);
+            require(!Access::runtime(controller)
+                         .applyAnnotationTransaction(editablePinRectangle(25, 24, Qt::red))
+                         .isEmpty(),
+                    "annotate the selected region");
+        }
+        int launches = 0;
+        QPromise<Result> chooser;
+        chooser.start();
+        controller.setOpenWithLauncher([&](const QString& path) {
+            require(Access::interaction(controller).inactive() &&
+                        QFileInfo(path).fileName() == QStringLiteral("Capture-Display-1.png") &&
+                        !files.contains(path),
+                    "each PNG retains its source display after capture teardown");
+            files.append(path);
+            ++launches;
+            return chooser.future();
+        });
+        if (mode == CaptureHistoryMode::ResultsOnly) {
+            for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+                PhysicalKeyEvent event(type, Qt::Key_F9, Qt::NoModifier);
+                if (overlay)
+                    QApplication::sendEvent(overlay, &event);
+            }
+        } else {
+            require(Access::commands(controller)
+                        .invoke(&ScreenshotToolbarCommandSink::openSelectionInAnotherApp),
+                    "invoke Open in another app from the toolbar");
+        }
+        require(Access::interaction(controller).inactive() && launches == 0,
+                "Open in another app ends capture before the export worker returns");
+        if (scrolling)
+            require(settings.setAutoSaveFilenameFormat(QStringLiteral("Changed")),
+                    "change the filename format while the scrolling snapshot is pending");
+        waitUntil(
+            [&] {
+                return launches == 1 && controller.captureAvailable() &&
+                       ScreenshotExportCoordinator::shared().pendingJobCount() == 0;
+            },
+            "deliver the temporary file and release the capture and export workers");
+        if (scrolling)
+            require(settings.setAutoSaveFilenameFormat(QStringLiteral("Capture-{SCREEN}")),
+                    "restore the filename format for the next capture");
+        require(!Access::exportActive(controller) && Access::openWithPending(controller) &&
+                    storage.captureHistory().records().size() == historyCount,
+                "the chooser waits independently of export work and history publication");
+        require(controller.blocksApplicationUpdate() && controller.blocksApplicationUpdate(false) &&
+                    controller.blocksMemoryTrimming() && controller.blocksMemoryTrimming(false),
+                "a pending chooser blocks relocation and updates through the final recheck");
+        const QImage png(files.last());
+        require(launches == 1 &&
+                    (scrolling ? png.size() == QSize(60, 40)
+                               : png.size() == QSize(40, 25) &&
+                                     png.pixelColor(11, 9) == QColor(Qt::red) &&
+                                     png.pixelColor(0, 0).alpha() < png.pixelColor(2, 12).alpha()),
+                "chooser receives the scaled image with the selection style and annotations");
+        require(QApplication::clipboard()->text() == clipboard && visiblePins().isEmpty(),
+                "opening externally leaves the clipboard and Copy follow-ups alone");
+        if (outcome == Result::Accepted && mode != CaptureHistoryMode::Disabled) {
+            QImage edited = png;
+            edited.fill(Qt::green);
+            require(edited.save(files.last()), "the receiving app can edit the exported image");
+        }
+        chooser.addResult(outcome);
+        chooser.finish();
+        waitUntil([&] { return !Access::openWithPending(controller); },
+                  "retire the chooser after the native result");
+        require(!controller.blocksApplicationUpdate() && !controller.blocksMemoryTrimming(),
+                "each chooser outcome releases the relocation and update blockers");
+        require(QFileInfo::exists(files.last()) == (outcome == Result::Accepted),
+                "only an accepted request retains the file");
+        if (mode == CaptureHistoryMode::Disabled || outcome != Result::Accepted) {
+            storage.captureHistory().drain();
+            require(storage.captureHistory().records().size() == historyCount,
+                    "disabled history and rejected launches create no entry");
+        } else {
+            waitUntil([&] { return storage.captureHistory().records().size() == historyCount + 1; },
+                      "an accepted launch records the capture");
+            const auto record = storage.captureHistory().records().first();
+            const auto image = storage.captureHistory().loadResultImage(record);
+            require(record.source == CaptureHistorySource::OpenedInAnotherApp &&
+                        (record.contentKind == CaptureHistoryContentKind::ResultOnly) ==
+                            (mode == CaptureHistoryMode::ResultsOnly) &&
+                        image && samePixels(*image, png),
+                    "history keeps the matching source, retention mode and rendered image");
+        }
+    }
+    require(!QImage(files.first()).isNull(),
+            "the receiving app can read the PNG after capture teardown");
+}
+
 void screenshotImageEditingHandoff() {
     using Access = ScreenshotControllerTestAccess;
     using namespace snow_shot::presentation;
@@ -8869,6 +9035,12 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         const auto shutter = enableExportShutterSound();
         immediateScreenshotExportShutterSound(directory.path());
         saveAsShutterSound(directory.path());
+        return EXIT_SUCCESS;
+    }
+    if (application.arguments().contains(QStringLiteral("--open-with-only"))) {
+        const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
+        openWithOutlivesItsSource();
+        screenshotOpenInAnotherApp();
         return EXIT_SUCCESS;
     }
     if (application.arguments().contains(QStringLiteral("--image-editing-handoff-only"))) {

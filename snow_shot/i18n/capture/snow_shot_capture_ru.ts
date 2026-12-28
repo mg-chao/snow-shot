@@ -206,10 +206,6 @@
             <translation>В буфере обмена нет содержимого, которое можно закрепить на экране</translation>
         </message>
         <message>
-            <source>The clipboard export directory could not be locked</source>
-            <translation>Не удалось заблокировать каталог экспорта буфера обмена</translation>
-        </message>
-        <message>
             <source>The clipboard pin could not be presented</source>
             <translation>Не удалось показать закреплённое содержимое буфера обмена</translation>
         </message>

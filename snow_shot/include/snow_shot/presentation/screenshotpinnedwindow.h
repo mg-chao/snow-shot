@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTPINNEDWINDOW_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTPINNEDWINDOW_H
 
+#include "snow_shot/platform/openwith.h"
 #include "snow_shot/presentation/screenshotrecognitioncopy.h"
 #include "snow_shot/presentation/mouseoperationinput.h"
 #include "snow_shot/presentation/screenshotexporttasks.h"
@@ -47,6 +48,7 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 #include <functional>
 #include <variant>
 #include <vector>
@@ -217,6 +219,7 @@ class ScreenshotPinnedWindow final : public QWidget {
         ScreenshotImageLoader imageLoader;
         ScreenshotPrintService* printService = nullptr;
         ScreenshotAirDropService* airDropService = nullptr;
+        snow_shot::platform::OpenWithLauncher openWith = {};
         QScreen* screen = nullptr;
         bool enableEditing = true;
         bool initialAnnotationMode = false;
@@ -721,6 +724,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void cancelContentReplacement();
     void printContent();
     void airDropContent();
+    void openInAnotherApp();
     void
     requestImageOutputArtifact(std::function<void(std::shared_ptr<ScreenshotExportArtifact>)> ready,
                                ExportOptions options);
@@ -1007,6 +1011,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     QPointer<ScreenshotPrintService> m_printService;
     bool m_printPending = false;
     QPointer<ScreenshotAirDropService> m_airDropService;
+    snow_shot::platform::OpenWithLauncher m_openWith;
+    std::optional<std::pair<quint64, quint64>> m_openWithPending;
     bool m_airDropPending = false;
     ScreenshotExportJobHandle m_materializationJob;
     ScreenshotExportJobHandle m_contentReplacementJob;

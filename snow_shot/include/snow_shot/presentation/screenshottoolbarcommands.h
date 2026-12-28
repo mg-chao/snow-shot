@@ -113,6 +113,7 @@ class ScreenshotToolbarCommandSink {
     virtual void pinWindowSelectionToScreen() {}
     virtual void printSelection() {}
     virtual void airDropSelection() {}
+    virtual void openSelectionInAnotherApp() {}
     virtual void saveSelectionToFile() {}
     virtual void openSelectionInImageEditor() {}
     virtual void quickSaveSelection() {}

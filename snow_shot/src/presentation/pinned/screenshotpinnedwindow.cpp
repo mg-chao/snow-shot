@@ -79,6 +79,7 @@
 #include "snow_shot/presentation/screenshotocrvisuals.h"
 #include "snow_shot/presentation/screenshotmessageservice.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
+#include "snow_shot/presentation/screenshotopenwith.h"
 #include "snow_shot/presentation/screenshotpinnedrenderpreparation.h"
 #include "snow_shot/presentation/screenshotpinnedrecognition.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
@@ -1263,6 +1264,17 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
     m_pinnedShortcutBindings.insert(QStringLiteral("print"),
                                     m_shortcutManager->addBinding(this, std::move(print)));
 
+    ShortcutManager::Binding openWith;
+    openWith.id = QStringLiteral("pinned.open_in_another_app");
+    openWith.priority = ShortcutManager::StandardPriority::WindowCommand;
+    openWith.canActivate = localCommandsAllowed;
+    openWith.activate = [this](const auto&) {
+        openInAnotherApp();
+        return true;
+    };
+    m_pinnedShortcutBindings.insert(QStringLiteral("open_in_another_app"),
+                                    m_shortcutManager->addBinding(this, std::move(openWith)));
+
     ShortcutManager::Binding upload;
     upload.id = QStringLiteral("pinned.upload_to_cloud");
     upload.priority = ShortcutManager::StandardPriority::WindowCommand;
@@ -1601,6 +1613,7 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
         {"batch_save_as_file", "screenshotPinnedBatchSaveAsFileAction"},
         {"upload_to_cloud", nullptr},
         {"print", nullptr},
+        {"open_in_another_app", nullptr},
         {"drawing_mode", "screenshotPinnedDrawingAction"},
         {"toggle_playback", "screenshotPinnedTogglePlaybackAction"},
         {"next_frame", "screenshotPinnedNextFrameAction"},
@@ -2450,6 +2463,7 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
     m_imageLoader = config.imageLoader;
     m_printService = config.printService;
     m_airDropService = config.airDropService;
+    m_openWith = config.openWith;
     m_exportTaskOwner.reset();
     cancelCloudUpload();
     ++m_presentationGeneration;
@@ -5384,6 +5398,8 @@ void ScreenshotPinnedWindow::configureEditToolbar(
     ScreenshotToolPalette* toolbar = toolbarWindow->palette();
     connect(toolbar, &ScreenshotToolPalette::quickSaveRequested, this,
             &ScreenshotPinnedWindow::quickSave);
+    connect(toolbar, &ScreenshotToolPalette::openInAnotherAppRequested, this,
+            &ScreenshotPinnedWindow::openInAnotherApp);
     connect(toolbar, &ScreenshotToolPalette::airDropRequested, this,
             &ScreenshotPinnedWindow::airDropContent);
     connect(toolbar, &ScreenshotToolPalette::printRequested, this,
@@ -7650,6 +7666,36 @@ bool ScreenshotPinnedWindow::openImageOutputInEditor() {
         }
     });
     return true;
+}
+
+void ScreenshotPinnedWindow::openInAnotherApp() {
+    const auto source = std::pair{m_presentationGeneration, m_contentReplacementGeneration};
+    if (isClosing() || m_printPending || m_recognitionSavePending ||
+        property("saveDialogOpen").toBool() || m_openWithPending == source)
+        return;
+    m_openWithPending = source;
+    const QPointer receiver(this);
+    const auto current = [receiver, source] {
+        return receiver && !receiver->isClosing() &&
+               receiver->m_presentationGeneration == source.first &&
+               receiver->m_contentReplacementGeneration == source.second;
+    };
+    const auto complete = [receiver, current](ScreenshotOpenWith::Result result) {
+        if (!current())
+            return;
+        receiver->m_openWithPending.reset();
+        if (result.failed())
+            showPinnedRecognitionMessage(receiver, result.errorString(), true);
+    };
+    requestImageOutputArtifact(
+        [receiver, current, complete, request = ScreenshotOpenWith(m_openWith)](auto artifact) {
+            if (!current())
+                return;
+            if (!request.start(receiver, std::move(artifact), complete,
+                               [current](auto) { return current(); }))
+                complete({ScreenshotOpenWith::Status::PreparationFailed,
+                          translatePinnedText("The pinned image could not be prepared")});
+        });
 }
 
 void ScreenshotPinnedWindow::quickSave() {

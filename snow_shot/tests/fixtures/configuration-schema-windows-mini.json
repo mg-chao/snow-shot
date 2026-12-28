@@ -4139,6 +4139,7 @@
             "separator"
           ],
           [
+            "open-in-another-app",
             "upload-to-cloud",
             "print",
             "quick-save",
@@ -4179,6 +4180,7 @@
             "separator"
           ],
           [
+            "open-in-another-app",
             "image-editing",
             "upload-to-cloud",
             "print",
@@ -4221,6 +4223,7 @@
             "scrolling-screenshot"
           ],
           [
+            "open-in-another-app",
             "image-editing",
             "upload-to-cloud",
             "print",

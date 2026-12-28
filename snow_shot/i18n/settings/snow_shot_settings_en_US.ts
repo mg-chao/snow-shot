@@ -1679,6 +1679,10 @@
             <translation>No hidden tools</translation>
         </message>
         <message>
+            <source>Open in another app</source>
+            <translation>Open in another app</translation>
+        </message>
+        <message>
             <source>Pin to screen</source>
             <translation>Pin to screen</translation>
         </message>
@@ -4143,6 +4147,10 @@
         <message>
             <source>Open image stitching with selected image files, or an empty window if no images are selected</source>
             <translation>Open image stitching with selected image files, or an empty window if no images are selected</translation>
+        </message>
+        <message>
+            <source>Open in another app</source>
+            <translation>Open in another app</translation>
         </message>
         <message>
             <source>Open pin to screen management</source>

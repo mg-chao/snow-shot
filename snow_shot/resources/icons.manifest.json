@@ -1079,6 +1079,14 @@
     },
     {
       "variant": "outlined",
+      "symbol": "OpenInAnotherApp",
+      "name": "open-in-another-app",
+      "source": "../src/presentation/components/icons/resources/open-in-another-app.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
       "symbol": "OpenSpreadsheetFile",
       "name": "open-spreadsheet-file",
       "source": "../src/presentation/components/icons/resources/open-spreadsheet-file.svg",

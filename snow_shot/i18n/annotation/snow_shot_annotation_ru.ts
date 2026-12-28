@@ -1027,6 +1027,10 @@
             <translation>Открыть документ</translation>
         </message>
         <message>
+            <source>Open in another app</source>
+            <translation>Открыть в другом приложении</translation>
+        </message>
+        <message>
             <source>Open recording folder</source>
             <translation>Открыть папку записей</translation>
         </message>
