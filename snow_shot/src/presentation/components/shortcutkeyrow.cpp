@@ -3,6 +3,7 @@
 #include "widgets/detail/pointer_region.h"
 #include "snow_shot/presentation/shortcutdisplaytext.h"
 #include "snow_shot/presentation/wheeladjustmentcursor.h"
+#include "snow_shot/presentation/windowcloseshortcut.h"
 
 #include "snow_shot/shortcuts/shortcutrecorder.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -151,6 +152,12 @@ shortcutValidationMessage(const snow_shot::presentation::GlobalShortcutValidatio
     if (accessKey) {
         return QObject::tr("Use one letter (A–Z) or digit (0–9) without modifier keys");
     }
+    if (validationScope == ShortcutKeyRowConfig::ValidationScope::SharedShortcut) {
+        return displayShortcut.isEmpty()
+                   ? QObject::tr("This key cannot be used as a shared shortcut, try another key")
+                   : QObject::tr("%1 cannot be used as a shared shortcut, try another key")
+                         .arg(displayShortcut);
+    }
     if (validationScope == ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut) {
         return displayShortcut.isEmpty()
                    ? QObject::tr(
@@ -200,7 +207,9 @@ class ShortcutConfigInfoButton final : public adqt::widgets::AdButton {
           m_info(new InfoTooltipIcon(metric.fontSize, this)) {
         m_info->setObjectName(QStringLiteral("shortcutConfigValidationTooltipTrigger"));
         m_info->setProperty("inlineGap", m_infoGap);
-        if (validationScope == ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut) {
+        if (validationScope == ShortcutKeyRowConfig::ValidationScope::SharedShortcut) {
+            m_info->setAccessibleName(QObject::tr("Invalid shared shortcut"));
+        } else if (validationScope == ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut) {
             m_info->setAccessibleName(QObject::tr("Invalid screenshot shortcut"));
         } else if (validationScope == ShortcutKeyRowConfig::ValidationScope::DrawingShortcut) {
             m_info->setAccessibleName(QObject::tr("Invalid annotation shortcut"));
@@ -702,6 +711,12 @@ class ShortcutKeyConfigContent final : public QWidget {
 
   private:
     void rebuildKeyConfigRows() {
+#ifdef Q_OS_MACOS
+        // A conflict link temporarily releases the keyboard grab while the editor
+        // still accepts replacement shortcuts, including the window's Close keys.
+        setProperty(snow_shot::presentation::kRecordingShortcutProperty,
+                    m_recordingConfigIndex >= 0);
+#endif
         clearLayout(m_keyListLayout);
 
         const auto& metric = m_colorScheme.metricAlias;
@@ -908,6 +923,7 @@ class ShortcutKeyConfigContent final : public QWidget {
         }
 
         const bool allowModifierOnlyShift =
+            m_validationScope == ShortcutKeyRowConfig::ValidationScope::SharedShortcut ||
             m_validationScope == ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut ||
             m_validationScope == ShortcutKeyRowConfig::ValidationScope::RecordingShortcut;
         const auto shortcut =
@@ -1361,8 +1377,13 @@ void ShortcutKeyRow::openShortcutConfigDialog() {
             modal->setAcceptText(tr("OK"));
             modal->setRejectText(tr("Cancel"));
         }
-        if (contentGuard) {
+        if (contentGuard && !contentGuard->isVisible()) {
             contentGuard->retranslateUi();
+        } else if (contentGuard) {
+            // Rebuilding rows changes widget event filters. Wait for the current
+            // LanguageChange event to finish traversing them.
+            QMetaObject::invokeMethod(contentGuard, &ShortcutKeyConfigContent::retranslateUi,
+                                      Qt::QueuedConnection);
         }
     };
     fields::Options fieldOptions;

@@ -1,5 +1,7 @@
 #include "snow_shot/storage/cloudsyncconfiguration.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/shortcutmigration.h"
+#include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
 #include "snow_shot/storage/radialmenusettings.h"
@@ -137,6 +139,9 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
 
 #ifdef Q_OS_WIN
     const auto includeEntry = [exportTasksOnly](QStringView key) {
+        if (snow_shot::storage::shortcutMigration::retiredPinKey(key) ||
+            key == u"screenshot_shortcuts/copy_to_clipboard" || key == u"storage/schema_version")
+            return false;
         // The frozen schema has two grid dimensions and a flag. Their replacements
         // are covered by customLayoutSettingsAreValidated in both editions.
         if (key == u"collage/rows" || key == u"collage/columns" ||
@@ -158,8 +163,7 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
             key != u"screen_recording/merge_consecutive_text" &&
             !historyViewModeKeys().contains(key) && !selectionOffsetKeys().contains(key) &&
             !key.startsWith(u"silent_execution/") && key != u"image_editing/crop_effect" &&
-            key != u"screenshot_shortcuts/open_in_another_app" &&
-            key != u"pin_to_screen_shortcuts/open_in_another_app")
+            key != u"screenshot_shortcuts/open_in_another_app")
             actual.append(entry);
     }
     QFile file(QString::fromUtf8(SNOW_SCHEMA_BASELINE_JSON));
@@ -414,6 +418,33 @@ void cloudSyncConfiguration() {
     using namespace snow_shot::storage;
     const auto& keys = cloudSettingKeys();
     const QSet<QString> unique(keys.cbegin(), keys.cend());
+    const auto copy = QStringLiteral("screenshot_shortcuts/copy_to_clipboard");
+    require(
+        ConfigurationSchema::currentVersion() == 14 &&
+            ConfigurationSchema::defaultValue(copy) ==
+                ConfigurationSchema::normalize(copy, QJsonArray{QStringLiteral("Ctrl+C")}).value,
+        "v14 reserves Enter and leaves only Ctrl+C in the Copy setting");
+    QSet<QString> registered;
+    for (const auto& action : snow_shot::shortcuts::screenshotShortcuts) {
+        require(!registered.contains(action.key()) &&
+                    action.targets != snow_shot::shortcuts::ShortcutTargets{},
+                "each shortcut has one registration descriptor with at least one target");
+        registered.insert(action.key());
+        if (action.section != snow_shot::shortcuts::ShortcutSection::Shared)
+            continue;
+        const auto id = action.id;
+        const auto key = QStringLiteral("screenshot_shortcuts/") + id;
+        const auto old = QStringLiteral("pin_to_screen_shortcuts/") + id;
+        require(unique.contains(key) && cloudSettingPlatformSpecific(key) &&
+                    ConfigurationSchema::contains(key) && !unique.contains(old) &&
+                    !ConfigurationSchema::contains(old),
+                "shared actions must have only one schema and cloud setting");
+    }
+    for (const auto& entry : ConfigurationSchema::entries()) {
+        if (entry.key.startsWith(u"screenshot_shortcuts/"))
+            require(registered.contains(entry.key),
+                    "the shortcut catalog covers every screenshot setting");
+    }
     const auto cropKey = QStringLiteral("image_editing/crop_effect");
     require(ConfigurationSchema::defaultValue(cropKey) == QJsonObject{} &&
                 ConfigurationSchema::normalize(cropKey, QJsonObject{{QStringLiteral("size"), 12}})
@@ -433,7 +464,7 @@ void cloudSyncConfiguration() {
             "microphone IDs default to empty and preserve opaque device identifiers");
     const auto exportPresetKey = QStringLiteral("screen_recording/export_encoding_preset");
     require(
-        keys.size() == 377 &&
+        keys.size() == 367 &&
             unique.contains(QStringLiteral("screenshot_ui/toolbar_tooltip_delay")) &&
             unique.contains(QStringLiteral("global_shortcuts/screenshot_repeat_last_capture")) &&
             unique.contains(QStringLiteral("screen_recording/audio_quality")) &&
@@ -442,8 +473,8 @@ void cloudSyncConfiguration() {
             unique.contains(QStringLiteral("global_shortcuts/radial_menu")) &&
             unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
             unique.size() == keys.size() &&
-            std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 207,
-        "cloud allowlist requires all 377 unique schema keys and 207 platform records");
+            std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 197,
+        "cloud allowlist requires all 367 unique schema keys and 197 platform records");
     for (const auto& key :
          {QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"),
           QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"),
@@ -498,8 +529,7 @@ void cloudSyncConfiguration() {
     for (const auto& key : {QStringLiteral("screenshot_shortcuts/add_screenshot_region"),
                             QStringLiteral("screenshot_shortcuts/subtract_screenshot_region"),
                             QStringLiteral("screenshot_shortcuts/image_editing"),
-                            QStringLiteral("screenshot_shortcuts/open_in_another_app"),
-                            QStringLiteral("pin_to_screen_shortcuts/open_in_another_app")}) {
+                            QStringLiteral("screenshot_shortcuts/open_in_another_app")}) {
         const auto* entry = ConfigurationSchema::entry(key);
         require(entry && entry->valueKind == ConfigurationValueKind::ShortcutList &&
                     entry->maximumListItems == 2 && entry->defaultValue == QJsonArray{} &&

@@ -131,6 +131,10 @@ class AdTooltip final : public QObject {
   static void setWidgetContent(QWidget* target, const Content& content);
   static Content widgetContent(const QWidget* target);
 
+  // Use a rounded, arrowless tooltip for this subtree and its popup controls.
+  // Independent windows and hover timing are unaffected.
+  static void useToolbarStyle(QWidget* root);
+
   // A group's first visible tip enables immediate hover until its root hides or resets.
   static void setHoverGroupDelay(QWidget* root, HoverDelay delay);
   static void resetHoverGroup(QWidget* root);

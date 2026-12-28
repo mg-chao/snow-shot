@@ -4,7 +4,9 @@
 #include <QHelpEvent>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QLayout>
 #include <QListView>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QImage>
 #include <QPainter>
@@ -104,6 +106,26 @@ void enterWidget(QWidget& widget) {
   QApplication::sendEvent(&widget, &event);
 }
 
+void requestHelp(QWidget& target, const QPoint& pos) {
+  QHelpEvent event(QEvent::ToolTip, pos, target.mapToGlobal(pos));
+  QApplication::sendEvent(&target, &event);
+}
+
+class TooltipDelayStyle final : public QProxyStyle {
+ public:
+  int styleHint(StyleHint hint, const QStyleOption* option = nullptr,
+                const QWidget* widget = nullptr, QStyleHintReturn* data = nullptr) const override {
+    return hint == QStyle::SH_ToolTip_WakeUpDelay
+               ? 100
+               : QProxyStyle::styleHint(hint, option, widget, data);
+  }
+};
+
+adqt::widgets::detail::OverlayPopupSurface* visibleTooltipSurface() {
+  return qobject_cast<adqt::widgets::detail::OverlayPopupSurface*>(
+      findSurface(QStringLiteral("adtooltip-surface"), true));
+}
+
 // Native show/hide can synthesize another Enter for the widget under the
 // cursor. Keep timed hover tests driven only by their explicit input.
 void placeHoverHost(QWidget& host) {
@@ -170,6 +192,16 @@ class QtToolPopupTest final : public QObject {
   void popupOptionTooltipsRemainVisible();
   void unrelatedLeaveDoesNotDismissTooltip();
   void shortcutTooltipAdaptsToWidth();
+  void longShortcutBadgePreservesKeys();
+  void toolbarTooltipKeepsShapeWhenShortcutChanges();
+  void openTooltipFollowsToolbarStyle();
+  void closedTooltipFollowsToolbarStyle();
+  void toolbarTooltipFollowsNestedPopups();
+  void toolbarTooltipFollowsReparentedTrigger();
+  void toolbarTooltipFollowsSelect();
+  void menuTooltipFollowsAction();
+  void menuTooltipFollowsTranslationAndLayout();
+  void pendingMenuTooltipFollowsAction();
   void tooltipGroupsHaveIndependentHoverCycles();
   void itemTooltipFollowsViewportRegion();
   void warmGroupReusesTooltipSurface();
@@ -614,6 +646,455 @@ void QtToolPopupTest::shortcutTooltipAdaptsToWidth() {
   QVERIFY(!badge->isVisible());
   QVERIFY(tooltip.arrowVisible());
   QCOMPARE(body->accessibleName(), tooltip.text());
+}
+
+void QtToolPopupTest::longShortcutBadgePreservesKeys() {
+  QWidget host;
+  host.resize(580, 480);
+  QPushButton target(&host);
+  target.setGeometry(230, 370, 100, 32);
+  host.show();
+  QCoreApplication::processEvents();
+  AdTooltip tip;
+  tip.setActivationMode(AdTooltip::ActivationMode::Manual);
+  tip.setTargetWidget(&target);
+  const QString keys = QStringLiteral("Ctrl+Alt+Shift+F11 / Ctrl+Alt+Shift+F12");
+  tip.setContent({QStringLiteral("Reset"), keys});
+  AdTooltip::ComponentTokens tokens;
+  tokens.popupMaximumWidth = 180;
+  tip.setComponentTokens(tokens);
+  tip.show();
+  auto* body = host.findChild<QWidget*>(QStringLiteral("adtooltip-popup"));
+  QVERIFY(body && tip.isVisible());
+  auto* badge = body->findChild<QLabel*>(QStringLiteral("adtooltip-shortcut"));
+  QVERIFY(badge && badge->isVisible());
+  auto* title = body->findChild<QLabel*>();
+  QVERIFY(title && title != badge);
+  const auto checkWrapped = [&] {
+    QCOMPARE(badge->text(), tip.shortcutText());
+    QCOMPARE(badge->accessibleName(), tip.shortcutText());
+    QCOMPARE(body->accessibleName(), QStringLiteral("Reset (%1)").arg(tip.shortcutText()));
+    QCOMPARE(target.accessibleDescription(), body->accessibleName());
+    QVERIFY(body->width() <= *tokens.popupMaximumWidth);
+    QVERIFY(body->rect().contains(badge->geometry()));
+    QVERIFY(badge->height() >= 2 * badge->fontMetrics().height());
+    QVERIFY(badge->geometry().top() > title->geometry().bottom());
+  };
+  checkWrapped();
+  const int wrappedHeight = badge->height();
+  tokens.popupMaximumWidth = 100;
+  tip.setComponentTokens(tokens);
+  tip.setShortcutText(QStringLiteral("Ctrl+Alt+Shift+PageDown"));
+  checkWrapped();
+  tip.setShortcutText(QStringLiteral("F2"));
+  QCOMPARE(badge->text(), QStringLiteral("F2"));
+  QVERIFY(badge->height() < wrappedHeight);
+  QVERIFY(body->rect().contains(badge->geometry()));
+
+  // Leave room for any one key but no pair. Splitting key names in the middle
+  // would squeeze this chord onto two lines.
+  const int lineHeight = badge->height();
+  tokens.popupMaximumWidth = 440;
+  tip.setComponentTokens(tokens);
+  tip.setShortcutText(QStringLiteral("Ctrl+Shift+Home"));
+  const auto margins = body->layout()->contentsMargins();
+  const auto fm = badge->fontMetrics();
+  const int padding = badge->width() - fm.horizontalAdvance(tip.shortcutText());
+  const int pairWidth = std::min(fm.horizontalAdvance(QStringLiteral("Ctrl+Shift+")),
+                                 fm.horizontalAdvance(QStringLiteral("Shift+Home")));
+  tokens.popupMaximumWidth = margins.left() + margins.right() + padding + pairWidth - 4;
+  tip.setComponentTokens(tokens);
+  checkWrapped();
+  QVERIFY(badge->height() >= 3 * lineHeight);
+}
+
+void QtToolPopupTest::toolbarTooltipKeepsShapeWhenShortcutChanges() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  placeHoverHost(host);
+  QWidget toolbar(&host);
+  toolbar.setGeometry(10, 20, 120, 40);
+  AdTooltip::useToolbarStyle(&toolbar);
+  QPushButton action(&toolbar), other(&host);
+  other.setGeometry(150, 20, 100, 32);
+  AdTooltip::setWidgetContent(&action, {QStringLiteral("Arrow"), QStringLiteral("2")});
+  other.setToolTip(QStringLiteral("Other"));
+  host.show();
+  QCoreApplication::processEvents();
+  requestHelp(action, action.rect().center());
+  auto* tip = visibleTooltip();
+  QVERIFY(tip && tip->targetWidget() == &action);
+  auto* surface = visibleTooltipSurface();
+  QVERIFY(surface && !surface->arrowVisible());
+  auto* body = surface->bodyWidget();
+  auto* badge = body->findChild<QLabel*>(QStringLiteral("adtooltip-shortcut"));
+  QVERIFY(badge && badge->isVisible());
+  const int radius = surface->surfaceStyle().metrics.borderRadius;
+  const int height = body->minimumHeight();
+  const int leading = body->layout()->contentsMargins().left();
+  QCOMPARE(radius, height / 2);
+  QSignalSpy arrowChanges(tip, &AdTooltip::arrowVisibleChanged);
+  AdTooltip::setWidgetContent(&action, {QStringLiteral("Arrow"), QStringLiteral("F2")});
+  QCOMPARE(badge->text(), QStringLiteral("F2"));
+  AdTooltip::setWidgetContent(&action, {QStringLiteral("Arrow"), {}});
+  QVERIFY(!badge->isVisible() && !surface->arrowVisible());
+  QCOMPARE(arrowChanges.count(), 0);
+  QCOMPARE(surface->surfaceStyle().metrics.borderRadius, radius);
+  QCOMPARE(body->minimumHeight(), height);
+  QCOMPARE(body->layout()->contentsMargins().left(), leading);
+  QCOMPARE(body->layout()->contentsMargins().right(), leading);
+  QCOMPARE(body->layout()->spacing(), 0);
+  auto* label = body->findChild<QLabel*>();
+  QVERIFY(label && label->text() == action.toolTip());
+  QCOMPARE(label->alignment(), Qt::AlignCenter);
+  QCOMPARE(body->accessibleName(), QStringLiteral("Arrow"));
+  action.setToolTip(QStringLiteral("Sequence number (scroll to adjust)"));
+  QCOMPARE(tip->text(), action.toolTip());
+  QVERIFY(tip->shortcutText().isEmpty() && !tip->arrowVisible());
+  requestHelp(other, other.rect().center());
+  QVERIFY(tip->isVisible() && tip->targetWidget() == &other && tip->arrowVisible());
+  QVERIFY(visibleTooltipSurface() && visibleTooltipSurface()->arrowVisible());
+}
+
+void QtToolPopupTest::openTooltipFollowsToolbarStyle() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  placeHoverHost(host);
+  QWidget toolbar(&host);
+  toolbar.setGeometry(10, 20, 120, 40);
+  QPushButton action(&toolbar);
+  action.setToolTip(QStringLiteral("Color"));
+  host.show();
+  QCoreApplication::processEvents();
+  requestHelp(action, action.rect().center());
+  auto* tip = visibleTooltip();
+  auto* surface = visibleTooltipSurface();
+  QVERIFY(tip && surface && tip->arrowVisible() && surface->arrowVisible());
+  QSignalSpy arrows(tip, &AdTooltip::arrowVisibleChanged);
+  QSignalSpy visibility(tip, &AdTooltip::visibleChanged);
+  AdTooltip::useToolbarStyle(&toolbar);
+  AdTooltip::useToolbarStyle(&toolbar);
+  QVERIFY(!tip->arrowVisible() && !surface->arrowVisible());
+  QCOMPARE(surface->surfaceStyle().metrics.borderRadius,
+           surface->bodyWidget()->minimumHeight() / 2);
+  QCOMPARE(arrows.count(), 1);
+  QCOMPARE(arrows.at(0).at(0).toBool(), false);
+  QCOMPARE(visibility.count(), 0);
+  action.setToolTip({});
+
+  QWidget other(&host);
+  other.setGeometry(150, 20, 110, 40);
+  other.show();
+  AdTooltip manual;
+  manual.setActivationMode(AdTooltip::ActivationMode::Manual);
+  manual.setTargetWidget(&other);
+  manual.setText(QStringLiteral("Manual"));
+  manual.setArrowVisible(true);
+  manual.show();
+  QSignalSpy overrides(&manual, &AdTooltip::arrowVisibleChanged);
+  AdTooltip::useToolbarStyle(&other);
+  auto* local = host.findChild<adqt::widgets::detail::OverlayPopupSurface*>();
+  QVERIFY(local && local->isVisible() && local->arrowVisible() && manual.arrowVisible());
+  QCOMPARE(local->surfaceStyle().metrics.borderRadius, local->bodyWidget()->minimumHeight() / 2);
+  QCOMPARE(overrides.count(), 0);
+}
+
+void QtToolPopupTest::closedTooltipFollowsToolbarStyle() {
+  QWidget host;
+  QWidget toolbar(&host), unrelated(&host);
+  QPushButton button(&toolbar);
+  AdTooltip tip;
+  tip.setActivationMode(AdTooltip::ActivationMode::Manual);
+  tip.setTargetWidget(&button);
+  tip.setText(QStringLiteral("Color"));
+  QSignalSpy arrows(&tip, &AdTooltip::arrowVisibleChanged);
+  QSignalSpy visibility(&tip, &AdTooltip::visibleChanged);
+  AdTooltip::useToolbarStyle(&toolbar);
+  AdTooltip::useToolbarStyle(&toolbar);
+  AdTooltip::useToolbarStyle(&unrelated);
+  QVERIFY(!tip.arrowVisible());
+  QCOMPARE(arrows.size(), 1);
+  QCOMPARE(arrows.first().first().toBool(), false);
+  QVERIFY(!host.findChild<adqt::widgets::detail::OverlayPopupSurface*>());
+
+  host.show();
+  tip.show();
+  QVERIFY(tip.isVisible());
+  tip.hide();
+  QCOMPARE(arrows.size(), 1);
+  visibility.clear();
+  tip.setShortcutText(QStringLiteral("F2"));
+  button.setParent(&host);
+  QCOMPARE(arrows.size(), 1);
+  tip.setShortcutText({});
+  QVERIFY(tip.arrowVisible());
+  QCOMPARE(arrows.size(), 2);
+  QCOMPARE(arrows.last().first().toBool(), true);
+  tip.setArrowVisible(true);
+  button.setParent(&toolbar);
+  QVERIFY(tip.arrowVisible());
+  QCOMPARE(arrows.size(), 2);
+  QCOMPARE(visibility.size(), 0);
+}
+
+void QtToolPopupTest::toolbarTooltipFollowsNestedPopups() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  host.resize(600, 460);
+  host.move(QApplication::primaryScreen()->availableGeometry().center() - host.rect().center());
+  QPushButton toolbar(&host), other(&host);
+  toolbar.move(140, 320);
+  other.move(320, 320);
+  AdTooltip::useToolbarStyle(&toolbar);
+  QWidget separateWindow(&toolbar, Qt::Tool);
+  separateWindow.show();
+  AdTooltip::showText(&separateWindow, QStringLiteral("Separate"));
+  QVERIFY(visibleTooltipSurface() && visibleTooltipSurface()->arrowVisible());
+  separateWindow.hide();
+  AdPopover outer;
+  outer.setVisibilityPolicy(AdPopover::VisibilityPolicy::Manual);
+  auto* innerTrigger = new QPushButton(QStringLiteral("Options"));
+  outer.setContentWidget(innerTrigger);
+  AdPopover inner;
+  inner.setVisibilityPolicy(AdPopover::VisibilityPolicy::Manual);
+  inner.setSourceWidget(innerTrigger);
+  inner.setContentFactory([] { return new QPushButton(QStringLiteral("Color")); });
+  host.show();
+  QCoreApplication::processEvents();
+  using Layer = AdPopover::PopupLayerMode;
+  for (auto parentLayer : {Layer::QtTool, Layer::InWindow}) {
+    outer.setPopupLayerMode(parentLayer);
+    for (auto childLayer : {Layer::QtTool, Layer::InWindow}) {
+      inner.setPopupLayerMode(childLayer);
+      for (auto* trigger : {&toolbar, &other, &toolbar}) {
+        outer.setSourceWidget(trigger);
+        outer.show();
+        inner.show();
+        QCoreApplication::processEvents();
+        auto* option = inner.contentWidget();
+        QVERIFY(option && option->isVisible());
+        AdTooltip::showText(option, QStringLiteral("Color"));
+        auto* tip = visibleTooltip();
+        QVERIFY(tip && tip->targetWidget() == option && tip->shortcutText().isEmpty());
+        QVERIFY(visibleTooltipSurface());
+        QCOMPARE(visibleTooltipSurface()->arrowVisible(), trigger == &other);
+        QCOMPARE(tip->arrowVisible(), trigger == &other);
+        inner.hide();
+        outer.hide();
+        QVERIFY(!visibleTooltip());
+      }
+    }
+  }
+
+  // A fixed geometry anchor must not obscure a change in the logical trigger.
+  outer.setAnchorWidget(&other);
+  outer.show();
+  AdTooltip::showText(innerTrigger, QStringLiteral("Options"));
+  auto* tip = visibleTooltip();
+  auto* surface = visibleTooltipSurface();
+  QVERIFY(tip && surface && !surface->arrowVisible());
+  QSignalSpy arrows(tip, &AdTooltip::arrowVisibleChanged);
+  outer.setSourceWidget(&other);
+  QVERIFY(tip->isVisible() && surface->arrowVisible());
+  outer.setSourceWidget(&toolbar);
+  QVERIFY(tip->isVisible() && !surface->arrowVisible());
+  QCOMPARE(arrows.count(), 2);
+}
+
+void QtToolPopupTest::toolbarTooltipFollowsReparentedTrigger() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  host.resize(600, 460);
+  QWidget toolbar(&host), container(&host), trigger(&container), anchor(&host);
+  anchor.setGeometry(240, 320, 100, 32);
+  AdTooltip::useToolbarStyle(&toolbar);
+  AdPopover popup;
+  popup.setVisibilityPolicy(AdPopover::VisibilityPolicy::Manual);
+  popup.setPopupLayerMode(AdPopover::PopupLayerMode::InWindow);
+  popup.setAnchorWidget(&anchor);
+  popup.setSourceWidget(&trigger);
+  auto* option = new QPushButton(QStringLiteral("Options"));
+  popup.setContentWidget(option);
+  host.show();
+  popup.show();
+  QCoreApplication::processEvents();
+  AdTooltip::showText(option, QStringLiteral("Color"));
+  auto* tip = visibleTooltip();
+  auto* surface = visibleTooltipSurface();
+  QVERIFY(tip && surface && surface->arrowVisible());
+  QSignalSpy arrows(tip, &AdTooltip::arrowVisibleChanged);
+  QSignalSpy visibility(tip, &AdTooltip::visibleChanged);
+
+  // The trigger and anchor stay the same even when the entire group moves.
+  container.setParent(&toolbar);
+  container.show();
+  QVERIFY(!tip->arrowVisible() && !surface->arrowVisible());
+  QCOMPARE(arrows.size(), 1);
+  trigger.setParent(&host);
+  trigger.show();
+  QVERIFY(tip->arrowVisible() && surface->arrowVisible());
+  QCOMPARE(arrows.size(), 2);
+  container.setParent(&host);
+  container.show();
+  QCOMPARE(arrows.size(), 2);
+  QCOMPARE(visibility.size(), 0);
+
+  // A retained popup suspends its trigger link while it is hidden. A closed
+  // tooltip on the same option must follow that link when the popup reopens.
+  AdTooltip closed;
+  closed.setAnchorWidget(option);
+  QSignalSpy closedArrows(&closed, &AdTooltip::arrowVisibleChanged);
+  trigger.setParent(&toolbar);
+  trigger.show();
+  QVERIFY(!closed.arrowVisible());
+  popup.hide();
+  QVERIFY(closed.arrowVisible());
+  popup.show();
+  QVERIFY(!closed.arrowVisible());
+  QCOMPARE(closedArrows.size(), 3);
+}
+
+void QtToolPopupTest::toolbarTooltipFollowsSelect() {
+  AdTooltip::installApplicationTooltips();
+  QWidget host;
+  host.resize(460, 320);
+  AdSelect select(&host);
+  select.setGeometry(40, 50, 220, 32);
+  select.setOptions({makeOption(QStringLiteral("one"), QStringLiteral("One"))});
+  AdTooltip::useToolbarStyle(&select);
+  host.show();
+  QCoreApplication::processEvents();
+  for (auto layer : {AdSelect::PopupLayerMode::InWindow, AdSelect::PopupLayerMode::QtTool}) {
+    select.setPopupLayerMode(layer);
+    select.showPopup();
+    QCoreApplication::processEvents();
+    auto* view = select.view();
+    QVERIFY(view && view->isVisible());
+    AdTooltip::showText(view->viewport(), QStringLiteral("One"));
+    QVERIFY(visibleTooltipSurface() && !visibleTooltipSurface()->arrowVisible());
+    select.hidePopup();
+    QVERIFY(!visibleTooltip());
+  }
+}
+
+void QtToolPopupTest::menuTooltipFollowsAction() {
+  AdTooltip::installApplicationTooltips();
+  QMenu menu;
+  menu.setToolTipsVisible(true);
+  AdTooltip::useToolbarStyle(&menu);
+  auto* plain = menu.addAction(QStringLiteral("&Copy"));
+  auto* action = menu.addAction(QStringLiteral("Save"));
+  action->setToolTip(QStringLiteral("Save as file"));
+  auto* other = menu.addAction(QStringLiteral("Open"));
+  other->setToolTip(QStringLiteral("Open a file"));
+  menu.popup(QPoint(100, 100));
+  QCoreApplication::processEvents();
+  requestHelp(menu, menu.actionGeometry(plain).center());
+  QVERIFY(!visibleTooltip());
+  requestHelp(menu, menu.actionGeometry(action).center());
+  auto* tip = visibleTooltip();
+  QVERIFY(tip && tip->targetWidget() == &menu);
+  QCOMPARE(tip->text(), action->toolTip());
+  QCOMPARE(tip->anchorRect(), menu.actionGeometry(action));
+  QVERIFY(visibleTooltipSurface() && !visibleTooltipSurface()->arrowVisible());
+  QSignalSpy visibility(tip, &AdTooltip::visibleChanged);
+  action->setToolTip(QStringLiteral("Save a copy"));
+  QCOMPARE(tip->text(), action->toolTip());
+  other->setToolTip(QStringLiteral("Open another file"));
+  QCOMPARE(tip->text(), action->toolTip());
+  QCOMPARE(visibility.size(), 0);
+  requestHelp(menu, menu.actionGeometry(other).center());
+  QCOMPARE(tip->text(), other->toolTip());
+  QCOMPARE(tip->anchorRect(), menu.actionGeometry(other));
+  other->setToolTip({});
+  QVERIFY(!visibleTooltip());
+  requestHelp(menu, menu.actionGeometry(action).center());
+  QVERIFY(tip->isVisible());
+  menu.removeAction(action);
+  QVERIFY(!visibleTooltip());
+  menu.addAction(action);
+  requestHelp(menu, menu.actionGeometry(action).center());
+  QVERIFY(tip->isVisible());
+  menu.hide();
+  QVERIFY(!visibleTooltip());
+  menu.setToolTipsVisible(false);
+  menu.popup(QPoint(100, 100));
+  QCoreApplication::processEvents();
+  requestHelp(menu, menu.actionGeometry(action).center());
+  QVERIFY(!visibleTooltip());
+}
+
+void QtToolPopupTest::menuTooltipFollowsTranslationAndLayout() {
+  class Menu final : public QMenu {
+   public:
+    QAction* save = addAction(QStringLiteral("Save"));
+
+   protected:
+    void changeEvent(QEvent* event) override {
+      QMenu::changeEvent(event);
+      if (event->type() == QEvent::LanguageChange) save->setToolTip(QStringLiteral("Save a copy"));
+    }
+  };
+
+  AdTooltip::installApplicationTooltips();
+  Menu menu;
+  menu.setToolTipsVisible(true);
+  menu.save->setToolTip(QStringLiteral("Save as file"));
+  menu.popup(QPoint(100, 100));
+  QCoreApplication::processEvents();
+  requestHelp(menu, menu.actionGeometry(menu.save).center());
+  auto* tip = visibleTooltip();
+  QVERIFY(tip);
+  QEvent languageChange(QEvent::LanguageChange);
+  QApplication::sendEvent(&menu, &languageChange);
+  QCoreApplication::processEvents();
+  QVERIFY(tip->isVisible());
+  QCOMPARE(tip->text(), QStringLiteral("Save a copy"));
+
+  const QRect previous = tip->anchorRect();
+  menu.insertAction(menu.save, new QAction(QStringLiteral("Open"), &menu));
+  QCoreApplication::processEvents();
+  QVERIFY(menu.actionGeometry(menu.save) != previous);
+  QVERIFY(!visibleTooltip());
+
+  AdTooltip::showText(&menu, QStringLiteral("Menu help"));
+  menu.removeAction(menu.save);
+  QCoreApplication::processEvents();
+  QVERIFY(tip->isVisible());
+  QCOMPARE(tip->text(), QStringLiteral("Menu help"));
+}
+
+void QtToolPopupTest::pendingMenuTooltipFollowsAction() {
+  AdTooltip::installApplicationTooltips();
+  TooltipDelayStyle style;
+  QMenu menu;
+  menu.setStyle(&style);
+  menu.setToolTipsVisible(true);
+  auto* action = menu.addAction(QStringLiteral("Save"));
+  action->setToolTip(QStringLiteral("Save as file"));
+  menu.addAction(QStringLiteral("Close"));
+  menu.popup(QPoint(100, 100));
+  QCoreApplication::processEvents();
+
+  // Force an existing wake timer to fire without waiting for a platform delay.
+  AdTooltip::setHoverGroupDelay(&menu, AdTooltip::HoverDelay::Normal);
+  const auto enterAction = [&] {
+    const QPoint pos = menu.actionGeometry(action).center();
+    QEnterEvent event(pos, pos, menu.mapToGlobal(pos));
+    QApplication::sendEvent(&menu, &event);
+  };
+  enterAction();
+  QVERIFY(!visibleTooltip());
+  action->setToolTip(QStringLiteral("Save a copy"));
+  AdTooltip::setHoverGroupDelay(&menu, AdTooltip::HoverDelay::Immediate);
+  auto* tip = visibleTooltip();
+  QVERIFY(tip && tip->text() == action->toolTip());
+  AdTooltip::resetHoverGroup(&menu);
+  AdTooltip::setHoverGroupDelay(&menu, AdTooltip::HoverDelay::Normal);
+  enterAction();
+  delete action;
+  AdTooltip::setHoverGroupDelay(&menu, AdTooltip::HoverDelay::Immediate);
+  QVERIFY(!visibleTooltip());
 }
 
 void QtToolPopupTest::itemTooltipFollowsViewportRegion() {
@@ -1673,16 +2154,6 @@ void QtToolPopupTest::hoveringFromTooltipToAdjacentPopoverOpensPopover() {
 }
 
 void QtToolPopupTest::pendingTooltipSurvivesGroupRouteRegistration() {
-  class TooltipDelayStyle final : public QProxyStyle {
-   public:
-    int styleHint(StyleHint hint, const QStyleOption* option = nullptr,
-                  const QWidget* widget = nullptr,
-                  QStyleHintReturn* data = nullptr) const override {
-      return hint == QStyle::SH_ToolTip_WakeUpDelay
-                 ? 100
-                 : QProxyStyle::styleHint(hint, option, widget, data);
-    }
-  };
   AdTooltip::installApplicationTooltips();
   QWidget host(nullptr, Qt::FramelessWindowHint);
   host.resize(400, 100);

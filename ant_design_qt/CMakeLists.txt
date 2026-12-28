@@ -719,7 +719,13 @@ if(ADQT_BUILD_TESTS)
     set_tests_properties(adqt-date-picker-popup-lifetime-tests PROPERTIES LABELS "unit" TIMEOUT 60)
     add_test(NAME adqt-tooltip-hover-lifecycle-tests
         COMMAND adqt-qt-tool-popup-tests unrelatedLeaveDoesNotDismissTooltip
-                shortcutTooltipAdaptsToWidth tooltipGroupsHaveIndependentHoverCycles
+                toolbarTooltipKeepsShapeWhenShortcutChanges openTooltipFollowsToolbarStyle
+                closedTooltipFollowsToolbarStyle toolbarTooltipFollowsNestedPopups
+                toolbarTooltipFollowsReparentedTrigger toolbarTooltipFollowsSelect
+                menuTooltipFollowsAction menuTooltipFollowsTranslationAndLayout
+                pendingMenuTooltipFollowsAction
+                shortcutTooltipAdaptsToWidth longShortcutBadgePreservesKeys
+                tooltipGroupsHaveIndependentHoverCycles
                 itemTooltipFollowsViewportRegion visibleTooltipReparentsPopupInteraction
                 warmGroupReusesTooltipSurface guardedHoverWaitsForVisibleTooltip
                 guardedPopupTooltipExpiresAfterApproval guardedTooltipsCancelBeforeApproval

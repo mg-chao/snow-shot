@@ -4,6 +4,7 @@
 #include "pointer_region.h"
 #include "qt_tooltip_bridge.h"
 #include "timing_hub.h"
+#include "tooltip_scopes.h"
 #include "top_level_popup_window.h"
 #include "../popup_surface_guard.h"
 
@@ -1305,6 +1306,11 @@ bool OverlayPopupController::preparePopupSurface() {
   }
   if (pendingPopupVisible_ != false) {
     delegate_->popupPrepareToShow();
+  }
+  if (lifetime && pendingPopupVisible_ != false) {
+    if (auto* surface = popupSurfaceWidget(); surface && surface->windowType() != Qt::ToolTip) {
+      TooltipScopes::instance().setPopupTrigger(surface, popupTriggerWidget());
+    }
   }
   return !lifetime.isNull();
 }

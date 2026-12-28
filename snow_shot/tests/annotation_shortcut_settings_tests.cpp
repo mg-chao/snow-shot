@@ -220,6 +220,10 @@ void modifiedCanvasShortcutsCanMoveBetweenScopes() {
     const auto line = QStringLiteral("line");
     const auto print = QStringLiteral("print");
     const auto originalPrint = backend.localShortcuts(Scope::Screenshot, print);
+    const auto originalCopyId = QStringLiteral("copy_original_content");
+    const auto originalCopy = backend.localShortcuts(Scope::PinToScreen, originalCopyId);
+    require(backend.applyLocalShortcuts(Scope::PinToScreen, originalCopyId, {}),
+            "release Ctrl+Shift+C for the cross-scope checks");
     for (const auto* text : {"Ctrl+Shift+C", "Ctrl+Alt+Z", "Ctrl+Alt+Shift+Z", "Ctrl+Meta+Z",
                              "Ctrl+F4", "Shift+F4", "Ctrl+Alt+F4"}) {
         const shortcuts::ShortcutBinding binding{QString::fromLatin1(text)};
@@ -252,10 +256,11 @@ void modifiedCanvasShortcutsCanMoveBetweenScopes() {
                     Owner{QStringLiteral("drawing_shortcuts/line")} &&
                 backend.applyLocalShortcuts(Scope::Drawing, line, {}),
             "exclusive bindings must follow the physical key across keyboard layouts");
-    require(backend.validateLocalShortcut(Scope::Screenshot,
-                                          QStringLiteral("text_recognition_copy"), copy)
-                    .conflictOwner ==
-                Owner{QStringLiteral("pin_to_screen_shortcuts/copy_original_content")},
+    require(backend.applyLocalShortcuts(Scope::PinToScreen, originalCopyId, originalCopy) &&
+                backend.validateLocalShortcut(Scope::Screenshot,
+                                              QStringLiteral("text_recognition_copy"), copy)
+                        .conflictOwner ==
+                    Owner{QStringLiteral("pin_to_screen_shortcuts/copy_original_content")},
             "OCR copy must still respect the pinned Copy original content binding");
 
     for (const auto* text : {"Ctrl+C", "Ctrl+Z", "Esc", "Shift+Esc", "Backspace", "Ctrl+Backspace",
@@ -305,9 +310,10 @@ void resizeWindowCannotShareExclusiveEditorShortcuts() {
     reject(Scope::Drawing, reset);
     reject(Scope::Screenshot, QStringLiteral("redo"));
     reject(Scope::Screenshot, QStringLiteral("text_translation"));
-    const auto print =
-        backend.validateLocalShortcut(Scope::Screenshot, QStringLiteral("print"), chord);
-    require(print.supported, "screenshot commands outside the pin editor may share the key");
+    reject(Scope::Screenshot, QStringLiteral("print"));
+    require(backend.validateLocalShortcut(Scope::Screenshot, QStringLiteral("pin_to_screen"), chord)
+                .supported,
+            "actions unavailable on pins may share the key");
     require(backend.applyLocalShortcuts(pin, resize, savedResize) &&
                 backend.applyLocalShortcuts(Scope::Drawing, reset, {chord}),
             "releasing Resize window must allow Reset canvas to reclaim its shortcut");
@@ -409,17 +415,12 @@ void screenshotSectionResetsRejectPreservedShortcutCollisions() {
     };
     const ResetScenario scenarios[] = {
         {settings::SettingsSectionReset::ScreenshotOtherShortcuts, "text_recognition", "redo"},
-        {settings::SettingsSectionReset::ScreenshotEditorShortcuts, "save_as_file",
-         "text_recognition"},
+        {settings::SettingsSectionReset::SharedShortcuts, "save_as_file", "text_recognition"},
     };
     for (const auto& scenario : scenarios) {
         require(configuration.applySnapshot(original), "restore section reset fixture");
         const QString restored = QString::fromLatin1(scenario.restoredAction);
         const QString preserved = QString::fromLatin1(scenario.preservedAction);
-        if (restored == QStringLiteral("save_as_file"))
-            require(backend.applyLocalShortcuts(settings::SettingsLocalShortcutScope::PinToScreen,
-                                                restored, {}),
-                    "free the pin Save As key before assigning it to shared OCR");
         const auto defaultBindings = shortcuts::shortcutBindingsFromJson(
             storage::ConfigurationSchema::defaultValue(QStringLiteral("screenshot_shortcuts/") +
                                                        restored),
@@ -467,7 +468,7 @@ void localShortcutBatchesValidateEveryAffectedScope() {
              configuration.value(QStringLiteral("screen_recording_shortcuts/export"))}});
     reject({{lineKey, validLine},
             {QStringLiteral("pin_to_screen_shortcuts/resize_window"),
-             configuration.value(QStringLiteral("pin_to_screen_shortcuts/copy_to_clipboard"))}});
+             configuration.value(QStringLiteral("screenshot_shortcuts/copy_to_clipboard"))}});
     reject({{lineKey, validLine}, {QStringLiteral("drawing_shortcuts/spotlight"), validLine}});
     reject({{lineKey, QJsonArray{QStringLiteral("Ctrl+C")}}});
     reject({{lineKey, QJsonArray{validLine.first(), QJsonObject{}}}});

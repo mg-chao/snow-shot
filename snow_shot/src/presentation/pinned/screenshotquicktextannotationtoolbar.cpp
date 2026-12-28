@@ -13,6 +13,7 @@
 #include "widgets/color_picker.h"
 #include "widgets/detail/overlay_popup_surface.h"
 #include "widgets/popover.h"
+#include "widgets/tooltip.h"
 
 #include <QApplication>
 #include <QEvent>
@@ -132,6 +133,7 @@ struct ScreenshotQuickTextAnnotationToolbar::Private final {
         : q(toolbar), owner(window), anchor(new QWidget(window)), main(new AdPopover(toolbar)),
           editor(new AdPopover(toolbar)) {
         anchor->setObjectName(QStringLiteral("quickTextAnnotationSelectionAnchor"));
+        adqt::widgets::AdTooltip::useToolbarStyle(anchor);
         anchor->setAttribute(Qt::WA_TransparentForMouseEvents);
         anchor->setAttribute(Qt::WA_NoSystemBackground);
         anchor->setFocusPolicy(Qt::NoFocus);

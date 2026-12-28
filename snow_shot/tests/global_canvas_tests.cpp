@@ -1089,8 +1089,10 @@ void canvasHistoryShortcuts(QApplication& app) {
         press(canvas, Qt::Key_Y, Qt::ControlModifier);
         require(resets == 0, "unavailable Redo must not invoke a legacy Reset canvas binding");
         press(canvas, Qt::Key_F4, Qt::ControlModifier);
-        require(resets == 1 && drawing.setShortcuts(QStringLiteral("reset_canvas"), originalReset),
-                "an independent modified F4 shortcut must still reset the canvas");
+        require(resets == 1 && controller.active(),
+                "modified F4 must reset the canvas once and leave the session open");
+        require(drawing.setShortcuts(QStringLiteral("reset_canvas"), originalReset),
+                "restore the canvas reset shortcut");
         require(settings.setShortcuts(QStringLiteral("undo"), {QStringLiteral("Ctrl+F10")}),
                 "remap undo while the canvas is open");
         press(toolbar, Qt::Key_Z, Qt::ControlModifier);

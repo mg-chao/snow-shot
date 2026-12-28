@@ -5,6 +5,7 @@
 #include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/divider.h"
+#include "widgets/tooltip.h"
 
 #include <QHBoxLayout>
 #include <QPainter>
@@ -17,6 +18,7 @@ class CanvasActionToolbar final : public QWidget {
 
     CanvasActionToolbar(Role role, QWidget* parent)
         : QWidget(parent), m_metrics(role == Role::Preview ? previewMetrics : contextualMetrics) {
+        adqt::widgets::AdTooltip::useToolbarStyle(this);
         setAttribute(Qt::WA_NoMousePropagation);
         m_layout = new QHBoxLayout(this);
         m_layout->setContentsMargins(m_metrics.margins);

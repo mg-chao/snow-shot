@@ -12,6 +12,7 @@
 #include "widgets/popover.h"
 #include "widgets/select.h"
 #include "widgets/slider.h"
+#include "widgets/tooltip.h"
 
 #include <QApplication>
 #include <QAbstractEventDispatcher>
@@ -1118,6 +1119,10 @@ void selectionEffectSliderPopoversFollowTheirControls() {
     const auto checkEditor = [&](AdPopover* popup, QLabel* trigger, int value, int maximum) {
         auto* editor = popup->contentWidget();
         auto* slider = editor ? editor->findChild<AdSlider*>() : nullptr;
+        adqt::widgets::AdTooltip tip;
+        tip.setAnchorWidget(slider);
+        require(!tip.arrowVisible(),
+                "the effect slider inherits the selection toolbar's arrowless tooltip");
         require(slider && slider->value() == value && slider->minimum() == 0 &&
                     slider->maximum() == maximum && slider->singleStep() == 1 &&
                     slider->accessibleName() == trigger->accessibleName(),

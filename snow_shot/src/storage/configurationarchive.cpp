@@ -3,6 +3,7 @@
 #include "snow_shot/app/edition.h"
 #include "snow_shot/storage/cloudsyncconfiguration.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/platform/minizippath.h"
 
 #include <QCoreApplication>
@@ -346,8 +347,8 @@ ConfigurationArchiveReadResult ConfigurationArchive::read(const QString& archive
             .isBool();
     const bool legacyAccessKey =
         configuration.contains(QStringLiteral("context_menu_shortcuts/edit_with_snow_shot"));
-    values = ConfigurationSchema::migrateLegacyValues(std::move(values), schemaVersion,
-                                                      defaultContextMenuScope);
+    values = ConfigurationSchema::migrateLegacyValues(
+        std::move(values), schemaVersion, defaultContextMenuScope, &result.explicitlyImported);
     const auto menuOptionsKey = QStringLiteral("system/context_menu_options");
     const bool inferredMenuOptions =
         !configuration.contains(menuOptionsKey) && !legacyMenuScope && !legacyAnnotation;
@@ -380,6 +381,8 @@ ConfigurationArchiveReadResult ConfigurationArchive::read(const QString& archive
             }
         }
     }
+    // Compute ownership after normalization. Invalid lists salvaged above stay local.
+    result.values.insert(displacedPinShortcuts(result.values));
     // An inferred default cannot make an otherwise incompatible legacy archive importable.
     if (result.values.isEmpty() || (inferredMenuOptions && result.values.size() == 1 &&
                                     result.values.contains(menuOptionsKey))) {

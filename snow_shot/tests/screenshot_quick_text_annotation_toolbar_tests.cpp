@@ -9,6 +9,7 @@
 #include "widgets/color_picker.h"
 #include "widgets/detail/overlay_popup_surface.h"
 #include "widgets/popover.h"
+#include "toolbar_tooltip_test_support.h"
 
 #include <QApplication>
 #include <QDir>
@@ -606,6 +607,10 @@ void copyActionPrecedesAnnotationTools() {
     Toolbar toolbar(&owner);
     toolbar.updateSelection(QRect(owner.mapToGlobal(QPoint(80, 160)), QSize(120, 30)), {}, 1);
     auto* copy = toolButton(toolbar, "copy");
+    adqt::widgets::AdTooltip ordinary;
+    ordinary.setAnchorWidget(&owner);
+    require(snow_shot::tests::showsToolbarTooltip(copy) && ordinary.arrowVisible(),
+            "quick text tooltip styling must be confined to the annotation toolbar");
     auto* main = popover(toolbar, "quickTextAnnotationToolbar");
     auto* layout = qobject_cast<QHBoxLayout*>(main->contentWidget()->layout());
     require(layout && layout->count() == 5 && layout->itemAt(0)->widget() == copy &&

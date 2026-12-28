@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingwindow.h"
+#include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/presentation/components/windowconfirmation.h"
 #include "snow_shot/presentation/canvasdrawingpreferences.h"
 #include "imageeditingexportcontroller.h"
@@ -588,7 +589,8 @@ struct ImageEditingWindow::Impl {
                         const auto handle = commandBindings.constFind(id);
                         if (handle != commandBindings.cend())
                             static_cast<void>(shortcuts.setShortcuts(
-                                *handle, storage::ScreenshotShortcutSettings().shortcuts(id)));
+                                *handle, storage::ScreenshotShortcutSettings().shortcuts(id),
+                                WindowShortcutManager::Update::Refresh));
                     }
                 });
         }
@@ -691,14 +693,10 @@ struct ImageEditingWindow::Impl {
     }
     void registerShortcuts() {
         const storage::ScreenshotShortcutSettings settings;
-        for (const auto& id :
-             {QStringLiteral("table_recognition"), QStringLiteral("qr_code_recognition"),
-              QStringLiteral("text_recognition"), QStringLiteral("text_recognition_copy"),
-              QStringLiteral("text_translation"), QStringLiteral("copy_to_clipboard"),
-              QStringLiteral("save_as_file"), QStringLiteral("quick_save"),
-              QStringLiteral("open_in_another_app"), QStringLiteral("print"),
-              QStringLiteral("upload_to_cloud"), QStringLiteral("move_tool"),
-              QStringLiteral("pin_to_screen")}) {
+        for (const auto& action : snow_shot::shortcuts::screenshotShortcuts) {
+            if (!action.targetsWindow(snow_shot::shortcuts::ShortcutTarget::ImageEditor))
+                continue;
+            const auto id = action.id.toString();
             WindowShortcutManager::Binding binding;
             binding.id = QStringLiteral("image-editing.action.") + id;
             binding.shortcuts = snow_shot::shortcuts::resolveShortcuts(settings.shortcuts(id));

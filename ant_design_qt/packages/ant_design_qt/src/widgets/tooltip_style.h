@@ -28,6 +28,7 @@ struct TooltipMetrics {
 };
 
 struct TooltipVisualStyle {
+  Qt::Alignment contentAlignment = Qt::AlignLeading | Qt::AlignTop;
   QColor surfaceBackground;
   QColor surfaceBorderColor;
   QColor contentColor;
@@ -36,12 +37,11 @@ struct TooltipVisualStyle {
   TooltipMetrics metrics;
 };
 
+enum class TooltipVariant { Standard, Toolbar, Shortcut };
+
 struct TooltipStyleInput {
-  AdTooltip::Placement placement = AdTooltip::Placement::Top;
-  bool visible = false;
+  TooltipVariant variant = TooltipVariant::Standard;
   bool disabled = false;
-  bool arrowVisible = true;
-  bool hasShortcut = false;
   bool rightToLeft = false;
   QFont baseFont;
   AdTooltip::ComponentTokens componentTokens;

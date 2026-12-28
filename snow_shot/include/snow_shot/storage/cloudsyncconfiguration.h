@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <QJsonObject>
 #include <QJsonValue>
 #include <QMap>
 #include <QStringList>
 
 namespace snow_shot::storage {
+
+// The on-disk journal evolves independently of the wire protocol.
+inline constexpr int cloudSyncJournalVersion = 2;
+[[nodiscard]] QJsonObject migrateCloudSyncJournal(QJsonObject journal);
 
 [[nodiscard]] const QStringList& cloudSettingKeys();
 [[nodiscard]] bool legacyMouseCloudKey(const QString& key);

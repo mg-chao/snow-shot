@@ -6,6 +6,8 @@
 #include "snow_shot/storage/cloudsyncconfiguration.h"
 #include "snow_shot/storage/configurationarchive.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/shortcutmigration.h"
+#include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/pinnedwindowrepository.h"
 #include "snow_shot/storage/persistedselectioncodec.h"
@@ -169,7 +171,7 @@ void sharedRecognitionShortcutSurvivesUpgrade() {
     const auto path = directory.filePath(QStringLiteral("config.json"));
     const auto shared = QStringLiteral("screenshot_shortcuts/text_recognition");
     const auto retired = QStringLiteral("pin_to_screen_shortcuts/show_text_recognition_results");
-    const auto saveAs = QStringLiteral("pin_to_screen_shortcuts/save_as_file");
+    const auto onTop = QStringLiteral("pin_to_screen_shortcuts/always_on_top");
     const auto defaultOcr = storage::ConfigurationSchema::defaultValue(shared);
     const auto ocrCopy = QStringLiteral("screenshot_shortcuts/text_recognition_copy");
     const QJsonArray custom{QStringLiteral("F8")};
@@ -200,14 +202,14 @@ void sharedRecognitionShortcutSurvivesUpgrade() {
         document.insert(QStringLiteral("screenshot_shortcuts"), recognition);
         auto pinned = document.value(QStringLiteral("pin_to_screen_shortcuts")).toObject();
         pinned.insert(QStringLiteral("show_text_recognition_results"), test.pinned);
-        pinned.insert(QStringLiteral("save_as_file"), other);
+        pinned.insert(QStringLiteral("always_on_top"), other);
         document.insert(QStringLiteral("pin_to_screen_shortcuts"), pinned);
         writeBytes(path, QJsonDocument(document).toJson());
         storage::ConfigurationStore upgraded(path, true, true, 60000);
         const auto expected = storage::ConfigurationSchema::normalize(shared, test.expected).value;
         require(upgraded.value(shared) == expected &&
-                    upgraded.value(saveAs) ==
-                        storage::ConfigurationSchema::normalize(saveAs, other).value &&
+                    upgraded.value(onTop) ==
+                        storage::ConfigurationSchema::normalize(onTop, other).value &&
                     !upgraded.snapshot().contains(retired) &&
                     upgraded.value(ocrCopy) == storage::ConfigurationSchema::defaultValue(ocrCopy),
                 "upgrade preserves compatible pin OCR bindings and explicit screenshot choices");
@@ -228,13 +230,13 @@ void sharedRecognitionShortcutSurvivesUpgrade() {
     recognition.insert(QStringLiteral("text_recognition_copy"), QJsonArray{});
     document.insert(QStringLiteral("screenshot_shortcuts"), recognition);
     auto pinned = document.value(QStringLiteral("pin_to_screen_shortcuts")).toObject();
-    pinned.insert(QStringLiteral("save_as_file"), defaultOcr);
+    pinned.insert(QStringLiteral("always_on_top"), defaultOcr);
     document.insert(QStringLiteral("pin_to_screen_shortcuts"), pinned);
     writeBytes(path, QJsonDocument(document).toJson());
     storage::ConfigurationStore upgraded(path, true, true, 60000);
     require(!defaultOcr.toArray().isEmpty() && upgraded.value(shared).toArray().isEmpty() &&
-                upgraded.value(saveAs) ==
-                    storage::ConfigurationSchema::normalize(saveAs, defaultOcr).value,
+                upgraded.value(onTop) ==
+                    storage::ConfigurationSchema::normalize(onTop, defaultOcr).value,
             "a new shared OCR default preserves a pre-existing dedicated pin binding");
     require(upgraded.value(ocrCopy) == QJsonArray{},
             "an explicitly unset OCR copy binding survives configuration load");
@@ -1323,8 +1325,7 @@ void settingsSchemaDefaultsAndValidationAreComplete() {
         {QStringLiteral("save_as_file"), QJsonArray{QStringLiteral("Ctrl+S")}},
         {QStringLiteral("pin_to_screen"), QJsonArray{QStringLiteral("Ctrl+F")}},
         {QStringLiteral("cancel_screenshot"), QJsonArray{QStringLiteral("Esc")}},
-        {QStringLiteral("copy_to_clipboard"),
-         QJsonArray{QStringLiteral("Ctrl+C"), QStringLiteral("Enter")}},
+        {QStringLiteral("copy_to_clipboard"), QJsonArray{QStringLiteral("Ctrl+C")}},
         {QStringLiteral("undo"), QJsonArray{QStringLiteral("Ctrl+Z")}},
         {QStringLiteral("redo"), QJsonArray{QStringLiteral("Ctrl+Y")}},
     };
@@ -1351,12 +1352,9 @@ void settingsSchemaDefaultsAndValidationAreComplete() {
             "screenshot guide defaults must start hidden with opaque configured colors");
 
     const QMap<QString, QJsonArray> pinToScreenShortcutDefaults{
-        {QStringLiteral("copy_to_clipboard"), QJsonArray{QStringLiteral("Ctrl+C")}},
         {QStringLiteral("copy_original_content"), QJsonArray{QStringLiteral("Ctrl+Shift+C")}},
         {QStringLiteral("apply_crop"), QJsonArray{}},
         {QStringLiteral("cancel_crop"), QJsonArray{}},
-        {QStringLiteral("print"), QJsonArray{QStringLiteral("Ctrl+P")}},
-        {QStringLiteral("save_as_file"), QJsonArray{QStringLiteral("Ctrl+S")}},
         {QStringLiteral("drawing_mode"), QJsonArray{QStringLiteral("Space")}},
         {QStringLiteral("toggle_playback"), QJsonArray{QStringLiteral("Space")}},
         {QStringLiteral("next_frame"), QJsonArray{}},
@@ -1373,13 +1371,6 @@ void settingsSchemaDefaultsAndValidationAreComplete() {
         {QStringLiteral("show_shadow"), QJsonArray{QStringLiteral("Y")}},
         {QStringLiteral("close_window"), QJsonArray{QStringLiteral("Esc")}},
         {QStringLiteral("destroy_window"), QJsonArray{QStringLiteral("Shift+Esc")}},
-        {QStringLiteral("move_cursor_up"), QJsonArray{QStringLiteral("W"), QStringLiteral("Up")}},
-        {QStringLiteral("move_cursor_down"),
-         QJsonArray{QStringLiteral("S"), QStringLiteral("Down")}},
-        {QStringLiteral("move_cursor_left"),
-         QJsonArray{QStringLiteral("A"), QStringLiteral("Left")}},
-        {QStringLiteral("move_cursor_right"),
-         QJsonArray{QStringLiteral("D"), QStringLiteral("Right")}},
     };
     for (auto it = pinToScreenShortcutDefaults.cbegin(); it != pinToScreenShortcutDefaults.cend();
          ++it) {
@@ -2368,22 +2359,15 @@ void verifyPinToScreenShortcutSettings() {
     const storage::PinToScreenShortcutSettings shortcutSettings;
     const shortcuts::ShortcutBindingMap defaults = shortcutSettings.allShortcuts();
     require(
-        defaults.size() == 49 && defaults.contains(QStringLiteral("open_in_another_app")) &&
-            defaults.value(QStringLiteral("open_in_another_app")).isEmpty() &&
+        defaults.size() == 39 && !defaults.contains(QStringLiteral("open_in_another_app")) &&
+            !defaults.contains(QStringLiteral("copy_to_clipboard")) &&
+            !defaults.contains(QStringLiteral("move_cursor_up")) &&
             defaults.contains(QStringLiteral("apply_crop")) &&
             defaults.value(QStringLiteral("apply_crop")).isEmpty() &&
             defaults.contains(QStringLiteral("cancel_crop")) &&
             defaults.value(QStringLiteral("cancel_crop")).isEmpty() &&
-            portable(defaults.value(QStringLiteral("copy_to_clipboard"))) ==
-                QStringList{QStringLiteral("Ctrl+C")} &&
             portable(defaults.value(QStringLiteral("copy_original_content"))) ==
                 QStringList{QStringLiteral("Ctrl+Shift+C")} &&
-            portable(defaults.value(QStringLiteral("print"))) ==
-                QStringList{QStringLiteral("Ctrl+P")} &&
-            portable(defaults.value(QStringLiteral("save_as_file"))) ==
-                QStringList{QStringLiteral("Ctrl+S")} &&
-            portable(defaults.value(QStringLiteral("upload_to_cloud"))) ==
-                QStringList{QStringLiteral("Ctrl+U")} &&
             !defaults.contains(QStringLiteral("show_text_recognition_results")) &&
             portable(defaults.value(QStringLiteral("drawing_mode"))) ==
                 QStringList{QStringLiteral("Space")} &&
@@ -2420,16 +2404,12 @@ void verifyPinToScreenShortcutSettings() {
                 QStringList{QStringLiteral("Esc")} &&
             portable(defaults.value(QStringLiteral("destroy_window"))) ==
                 QStringList{QStringLiteral("Shift+Esc")} &&
-            portable(defaults.value(QStringLiteral("move_cursor_up"))) ==
-                QStringList{QStringLiteral("W"), QStringLiteral("Up")} &&
-            portable(defaults.value(QStringLiteral("move_cursor_right"))) ==
-                QStringList{QStringLiteral("D"), QStringLiteral("Right")} &&
             shortcutSettings.shortcuts(QStringLiteral("click_through")).isEmpty() &&
             !shortcutSettings.setShortcuts(QStringLiteral("click_through"),
                                            {QStringLiteral("M")}) &&
             shortcutSettings.shortcuts(QStringLiteral("unsupported")).isEmpty() &&
             !shortcutSettings.setShortcuts(QStringLiteral("unsupported"), {QStringLiteral("Q")}),
-        "pinned-window shortcut adapter must expose forty stable actions and defaults");
+        "pinned-window shortcut adapter must expose only dedicated actions and defaults");
     require(portable(defaults.value(QStringLiteral("batch_select_all"))) ==
                     QStringList{QStringLiteral("Ctrl+Alt+A")} &&
                 portable(defaults.value(QStringLiteral("batch_image_stitching"))) ==
@@ -2704,18 +2684,110 @@ void foreignPhysicalShortcutsSurviveWriteImportAndReload() {
             "import must preserve the original legend and foreign position");
 }
 
+void parsedShortcutBindingsFollowTransactions() {
+    QTemporaryDir directory;
+    storage::ConfigurationStore store(directory.filePath(QStringLiteral("shortcuts.json")), true,
+                                      true);
+    const auto key = QStringLiteral("screenshot_shortcuts/quick_save");
+    const auto saved = store.snapshot();
+    const auto original = store.shortcutBindings(key);
+    const auto f8 = shortcuts::ShortcutBindingList{QStringLiteral("F8")};
+    const auto shift = shortcuts::ShortcutBindingList{QStringLiteral("Shift")};
+    require(store.setValue(key, shortcuts::shortcutBindingsToJson(f8)) &&
+                store.shortcutBindings(key) == f8,
+            "an explicit change invalidates a parsed shortcut");
+    require(store.setCloudSyncState({}, {{key, shortcuts::shortcutBindingsToJson(shift)}}) &&
+                store.shortcutBindings(key) == shift,
+            "remote changes are parsed with the same modifier policy");
+    require(store.applySnapshot(saved) && store.shortcutBindings(key) == original,
+            "replacing the configuration invalidates parsed shortcuts");
+}
+
+void sharedShortcutsUseScreenshotSettingsOnUpgrade() {
+    QTemporaryDir directory;
+    const auto path = directory.filePath(QStringLiteral("config.json"));
+    const auto copy = QStringLiteral("screenshot_shortcuts/copy_to_clipboard");
+    const auto save = QStringLiteral("screenshot_shortcuts/save_as_file");
+    const auto quick = QStringLiteral("screenshot_shortcuts/quick_save");
+    const auto lock = QStringLiteral("pin_to_screen_shortcuts/toggle_lock");
+    const auto top = QStringLiteral("pin_to_screen_shortcuts/always_on_top");
+    const QJsonArray f8{shortcutObject(QStringLiteral("F8"))};
+    const QJsonArray f9{shortcutObject(QStringLiteral("F9"))};
+    const QJsonArray altC{shortcutObject(QStringLiteral("Alt+C"))};
+    const auto enter = shortcutObject(QStringLiteral("Return"));
+    const auto defaultCopy = storage::ConfigurationSchema::defaultValue(copy).toArray();
+    const auto defaultSave = storage::ConfigurationSchema::defaultValue(save).toArray();
+    const QList<QPair<QJsonValue, QJsonArray>> cases{
+        {QJsonValue(QJsonValue::Undefined), defaultCopy},
+        {QJsonArray{defaultCopy.first(), enter}, defaultCopy},
+        {QJsonArray{enter, altC.first()}, altC},
+        {QJsonArray{enter}, QJsonArray{}},
+        {QJsonArray{}, QJsonArray{}},
+        {QJsonArray{shortcutObject(QStringLiteral("Ctrl+Enter")), altC.first()},
+         QJsonArray{shortcutObject(QStringLiteral("Ctrl+Enter")), altC.first()}}};
+    for (const auto& [configured, expected] : cases) {
+        auto document = storage::ConfigurationSchema::completeDefaultDocument();
+        document.insert(QStringLiteral("storage"),
+                        QJsonObject{{QStringLiteral("schema_version"), 13}});
+        auto screenshot = document.value(QStringLiteral("screenshot_shortcuts")).toObject();
+        screenshot.insert(QStringLiteral("copy_to_clipboard"), configured);
+        screenshot.insert(QStringLiteral("quick_save"), f8);
+        screenshot.remove(QStringLiteral("save_as_file"));
+        document.insert(QStringLiteral("screenshot_shortcuts"), screenshot);
+        auto pinned = document.value(QStringLiteral("pin_to_screen_shortcuts")).toObject();
+        for (const auto& action : shortcuts::screenshotShortcuts) {
+            if (action.section == shortcuts::ShortcutSection::Shared &&
+                action.targetsWindow(shortcuts::ShortcutTarget::PinnedWindow) &&
+                action.id != u"quick_save")
+                pinned.insert(action.id.toString(), f9);
+        }
+        pinned.insert(QStringLiteral("toggle_lock"), QJsonArray{f8.first(), f9.first()});
+        pinned.insert(QStringLiteral("always_on_top"), QJsonArray{f9.first(), defaultSave.first()});
+        document.insert(QStringLiteral("pin_to_screen_shortcuts"), pinned);
+        writeBytes(path, QJsonDocument(document).toJson());
+        storage::ConfigurationStore store(path, true, true, 60000);
+        require(store.value(copy) == expected && store.value(quick) == f8 &&
+                    store.value(save) == defaultSave && store.value(lock) == f9 &&
+                    store.value(top) == f9 && store.flushNow().success,
+                "shared custom and missing bindings win while pin alternatives survive");
+        const auto saved = QJsonDocument::fromJson(readBytes(path))
+                               .object()
+                               .value(QStringLiteral("pin_to_screen_shortcuts"))
+                               .toObject();
+        for (const auto& action : shortcuts::screenshotShortcuts)
+            require(!saved.contains(action.id), "retired pin keys must disappear from disk");
+        storage::ConfigurationStore reloaded(path, true, true, 60000);
+        require(store.snapshot() == reloaded.snapshot() && !reloaded.isDirty(),
+                "the second startup must leave the migrated shortcuts untouched");
+    }
+    storage::ConfigurationStore store(path, true, true, 60000);
+    require(store.applySnapshot(
+                {{save, f8}, {QStringLiteral("pin_to_screen_shortcuts/save_as_file"), f9}}, 13) &&
+                store.value(save) == f8,
+            "a custom screenshot shortcut wins over a different custom pin shortcut");
+    shortcuts::ShortcutBinding samePosition{QStringLiteral("Alt+Q")};
+    samePosition.physicalKeys = {{shortcuts::ShortcutPlatform::Windows, 0x2e},
+                                 {shortcuts::ShortcutPlatform::MacOS, 8}};
+    shortcuts::ShortcutBinding retained{QStringLiteral("Ctrl+Alt+Q")};
+    retained.physicalKeys = samePosition.physicalKeys;
+    const auto pinned = shortcuts::shortcutBindingsToJson({retained, samePosition});
+    require(store.applySnapshot({{copy, altC}, {lock, pinned}}, 13) &&
+                store.value(lock) == shortcuts::shortcutBindingsToJson({retained}),
+            "match physical positions and preserve the other chord's modifiers and layout");
+    require(store.applySnapshot({{copy, QJsonArray{}}, {lock, QJsonArray{enter}}}, 13) &&
+                store.value(lock) == QJsonArray{shortcutObject(QStringLiteral("Enter"))},
+            "the built-in screenshot Enter leaves unrelated pin commands alone");
+}
+
 void applicationEnterBindingsMigrateAndPersist() {
     const QString key = QStringLiteral("screenshot_shortcuts/copy_to_clipboard");
     const QString globalKey = QStringLiteral("global_shortcuts/screenshot");
     const QJsonArray legacy{QStringLiteral("Return"), QStringLiteral("Num+Enter"),
                             QStringLiteral("Enter"), QStringLiteral("Num+Return")};
-    const QJsonArray canonical{shortcutObject(QStringLiteral("Enter"))};
-    const auto normalized = storage::ConfigurationSchema::normalize(key, legacy);
-    require(normalized.valid && normalized.changed && normalized.value == canonical,
-            "legacy Enter spellings must collapse to one application shortcut");
-    const auto normalizedAgain = storage::ConfigurationSchema::normalize(key, canonical);
-    require(normalizedAgain.valid && !normalizedAgain.changed,
-            "canonical Enter settings must be stable on subsequent loads");
+    const QJsonArray canonical{};
+    require(!storage::ConfigurationSchema::normalize(key, legacy).valid &&
+                storage::shortcutMigration::removeBuiltIns(key, legacy) == canonical,
+            "bare Enter is reserved and an Enter-only legacy shortcut becomes unassigned");
     const QJsonArray global{shortcutObject(QStringLiteral("Return")),
                             shortcutObject(QStringLiteral("Num+Enter"))};
     require(storage::ConfigurationSchema::normalize(globalKey, global).value == global,
@@ -2905,17 +2977,16 @@ void localShortcutDefaultsPreserveConfiguredBindings() {
     storage::ConfigurationStore cycleReloaded(variantsPath, true, true, 60000);
     require(cycleReloaded.value(shapeKey) == tab && cycleReloaded.value(cycleKey) == QJsonArray{},
             "the occupied Tab and unassigned annotation cycle must survive reload");
-    const QJsonArray copyDefault{shortcutObject(QStringLiteral("Ctrl+C")),
-                                 shortcutObject(QStringLiteral("Enter"))};
+    const QJsonArray copyDefault{shortcutObject(QStringLiteral("Ctrl+C"))};
     require(storage::ConfigurationSchema::defaultValue(copyKey) == copyDefault &&
                 store.applySnapshot({}) && store.value(copyKey) == copyDefault,
-            "missing screenshot copy shortcuts must default to Ctrl+C and Enter");
+            "the configurable Copy shortcut defaults to Ctrl+C alone");
     for (const auto& configured :
          {QJsonArray{shortcutObject(QStringLiteral("Ctrl+C"))},
           QJsonArray{shortcutObject(QStringLiteral("Alt+C"))}, QJsonArray{}}) {
         require(store.applySnapshot({{copyKey, configured}}) &&
                     store.value(copyKey) == configured && store.flushNow().success,
-                "the new Enter default must preserve saved and disabled copy shortcuts");
+                "built-in Enter must preserve saved and disabled copy shortcuts");
         storage::ConfigurationStore reloaded(variantsPath, true, true, 60000);
         require(reloaded.value(copyKey) == configured,
                 "saved screenshot copy shortcuts must survive reload without appending Enter");
@@ -3617,7 +3688,7 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
             portable(screenshotDefaults.value(QStringLiteral("cancel_screenshot"))) ==
                 QStringList{QStringLiteral("Esc")} &&
             portable(screenshotDefaults.value(QStringLiteral("copy_to_clipboard"))) ==
-                QStringList{QStringLiteral("Ctrl+C"), QStringLiteral("Enter")} &&
+                QStringList{QStringLiteral("Ctrl+C")} &&
             portable(screenshotDefaults.value(QStringLiteral("undo"))) ==
                 QStringList{QStringLiteral("Ctrl+Z")} &&
             portable(screenshotDefaults.value(QStringLiteral("redo"))) ==
@@ -3676,8 +3747,10 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
                 portable(screenshotShortcuts.shortcuts(QStringLiteral(
                     "toggle_cursor_visibility"))) == QStringList{QStringLiteral("Alt+`")},
             "cursor visibility shortcut must be configurable through the typed adapter");
-    require(screenshotShortcuts.setMoveCursorRight({QStringLiteral("1")}) &&
-                portable(screenshotShortcuts.moveCursorRight()) == QStringList{QStringLiteral("1")},
+    require(!screenshotShortcuts.setMoveCursorRight({QStringLiteral("1")}),
+            "shared cursor movement must respect the pin rotation binding");
+    require(screenshotShortcuts.setMoveCursorRight({QStringLiteral("5")}) &&
+                portable(screenshotShortcuts.moveCursorRight()) == QStringList{QStringLiteral("5")},
             "screenshot shortcuts must allow a key assigned in the drawing category");
     shortcuts::ShortcutBindingMap swappedHistoryShortcuts = screenshotShortcuts.allShortcuts();
     swappedHistoryShortcuts.insert(QStringLiteral("previous_screenshot_history"),
@@ -5468,6 +5541,8 @@ int main(int argc, char** argv) {
         unmappableLocalShortcutsRecoverAvailableDefaults();
         foreignPhysicalShortcutsSurviveWriteImportAndReload();
         applicationEnterBindingsMigrateAndPersist();
+        parsedShortcutBindingsFollowTransactions();
+        sharedShortcutsUseScreenshotSettingsOnUpgrade();
         sharedRecognitionShortcutSurvivesUpgrade();
         shadowedOcrCopyShortcutIsRemovedOnLoad();
         duplicateShortcutDefaultsSurviveUpgrade();
@@ -5538,6 +5613,8 @@ int main(int argc, char** argv) {
     shortcutSchemaMigrationAndPhysicalMetadataRoundTrip();
     localShortcutDefaultsPreserveConfiguredBindings();
     applicationEnterBindingsMigrateAndPersist();
+    parsedShortcutBindingsFollowTransactions();
+    sharedShortcutsUseScreenshotSettingsOnUpgrade();
     previousSelectionStorageIsRetired();
     invalidTrayClickSettingsUseIndependentDefaults();
     trayDarkIconSettingsPersistAndValidate();

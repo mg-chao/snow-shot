@@ -2695,14 +2695,16 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
                 "the recording popover trigger must retranslate its accessible name");
         const QString cursorLabel =
             QCoreApplication::translate("ScreenshotToolPalette", "Show cursor");
-        require(cursorLabel != QStringLiteral("Show cursor") &&
-                    cursorButton->toolTip().startsWith(cursorLabel),
-                "Show Cursor must retranslate with its configurable shortcut");
+        const auto cursorContent = adqt::widgets::AdTooltip::widgetContent(cursorButton);
+        require(cursorLabel != QStringLiteral("Show cursor") && cursorContent.text == cursorLabel &&
+                    !cursorContent.shortcut.isEmpty(),
+                "Show cursor must retranslate while retaining its shortcut badge");
         cursorPalette.setCursorAvailable(false);
         cursorPalette.refreshShortcutTooltips();
         const QString unavailable = QCoreApplication::translate(
             "ScreenshotToolPalette", "Cursor data is unavailable for this screenshot");
         require(cursorButton->toolTip() == unavailable &&
+                    adqt::widgets::AdTooltip::widgetContent(cursorButton).shortcut.isEmpty() &&
                     cursorButton->accessibleName() == cursorLabel &&
                     cursorButton->accessibleDescription() == unavailable &&
                     !cursorButton->isEnabled(),
@@ -4217,7 +4219,7 @@ void pinHoverDoesNotSurviveCaptureEnd() {
 
 bool tooltipShowsWidgetContent(const adqt::widgets::AdTooltip* tooltip, QWidget* target) {
     const auto content = adqt::widgets::AdTooltip::widgetContent(target);
-    return tooltip->isVisible() && tooltip->targetWidget() == target &&
+    return tooltip->isVisible() && tooltip->targetWidget() == target && !tooltip->arrowVisible() &&
            tooltip->text() == content.text && tooltip->shortcutText() == content.shortcut;
 }
 
@@ -4396,8 +4398,8 @@ void groupedDrawingOptionsShowShortcutTooltips() {
             const auto content = adqt::widgets::AdTooltip::widgetContent(trigger);
             require(content.text == trigger->accessibleName() &&
                         content.displayText() == expected &&
-                        adqt::widgets::AdTooltip::widgetContent(button).shortcut.isEmpty(),
-                    "only the main drawing trigger may render its shortcut in a badge");
+                        adqt::widgets::AdTooltip::widgetContent(button) == content,
+                    "drawing options and their main trigger must share the same shortcut badge");
             for (auto* target : {trigger, button}) {
                 const QPoint center = target->rect().center();
                 if (target == trigger) {
@@ -4513,10 +4515,10 @@ void groupedActionOptionsShowShortcutTooltips() {
                         "action trigger should retain the selected command's tooltip");
                 button = popoverButtonWithTooltip(popover, expected.toUtf8().constData());
                 require(button != nullptr, "reopened popup must expose the selected command");
-                require(adqt::widgets::AdTooltip::widgetContent(button).shortcut.isEmpty() &&
-                            adqt::widgets::AdTooltip::widgetContent(trigger).text ==
-                                trigger->accessibleName(),
-                        "only the main action trigger separates the shortcut from its title");
+                const auto content = adqt::widgets::AdTooltip::widgetContent(trigger);
+                require(content.text == trigger->accessibleName() &&
+                            adqt::widgets::AdTooltip::widgetContent(button) == content,
+                        "action options and their main trigger must share the same shortcut badge");
                 for (auto* target : {trigger, button}) {
                     const QPoint center = target->rect().center();
                     if (target == trigger) {
@@ -4595,6 +4597,15 @@ void screenshotActionTooltipsUseConfiguredShortcuts() {
     const snow_shot::storage::ScreenshotShortcutSettings shortcutSettings;
     const snow_shot::shortcuts::ShortcutBindingMap originalShortcuts =
         shortcutSettings.allShortcuts();
+    const auto copyId = QStringLiteral("copy_to_clipboard");
+    require(shortcutSettings.setShortcuts(copyId, {QStringLiteral("F8"), QStringLiteral("F9")}) &&
+                copy->toolTip() == shortcutTooltip(QStringLiteral("Copy to clipboard"),
+                                                   {QStringLiteral("F8"), QStringLiteral("F9"),
+                                                    QStringLiteral("Enter")}) &&
+                shortcutSettings.setShortcuts(copyId, {}) &&
+                copy->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Copy to clipboard"), {QStringLiteral("Enter")}),
+            "the screenshot badge keeps Enter alongside two, one or zero configurable shortcuts");
     require(shortcutSettings.setShortcuts(QStringLiteral("pin_to_screen"),
                                           {QStringLiteral("Ctrl++"), QStringLiteral("Num+1")}),
             "pin shortcut fixture must support a non-default mapping");
@@ -7335,25 +7346,17 @@ void quickSaveStacksAndLayoutMigration() {
     require(normalizedLayout(explicitLayout, kind) == explicitLayout,
             "an explicitly moved Quick save must keep its placement");
     const snow_shot::storage::ScreenshotShortcutSettings screenshotShortcuts;
-    const snow_shot::storage::PinToScreenShortcutSettings pinShortcuts;
     const QString editShortcut = QStringLiteral("image_editing");
     const QString openShortcut = QStringLiteral("open_in_another_app");
-    const auto previousScreenshotShortcut = screenshotShortcuts.shortcuts(editShortcut);
-    const auto previousPinShortcut = pinShortcuts.shortcuts(editShortcut);
-    const auto previousScreenshotOpen = screenshotShortcuts.shortcuts(openShortcut);
-    const auto previousPinOpen = pinShortcuts.shortcuts(openShortcut);
+    const auto previousEdit = screenshotShortcuts.shortcuts(editShortcut);
+    const auto previousOpen = screenshotShortcuts.shortcuts(openShortcut);
     const auto restoreShortcuts = qScopeGuard([&] {
-        screenshotShortcuts.setShortcuts(editShortcut, previousScreenshotShortcut);
-        pinShortcuts.setShortcuts(editShortcut, previousPinShortcut);
-        screenshotShortcuts.setShortcuts(openShortcut, previousScreenshotOpen);
-        pinShortcuts.setShortcuts(openShortcut, previousPinOpen);
+        screenshotShortcuts.setShortcuts(editShortcut, previousEdit);
+        screenshotShortcuts.setShortcuts(openShortcut, previousOpen);
     });
     require(screenshotShortcuts.setShortcuts(openShortcut, {QStringLiteral("F7")}) &&
-                pinShortcuts.setShortcuts(openShortcut, {QStringLiteral("F8")}),
-            "configure distinct screenshot and pinned Open in another app bindings");
-    require(screenshotShortcuts.setShortcuts(editShortcut, {QStringLiteral("F9")}) &&
-                pinShortcuts.setShortcuts(editShortcut, {QStringLiteral("F10")}),
-            "configure distinct screenshot and pinned Image editing bindings");
+                screenshotShortcuts.setShortcuts(editShortcut, {QStringLiteral("F9")}),
+            "configure shared Open in another app and Image editing bindings");
     for (const bool pinned : {false, true}) {
         const auto layoutKind = pinned ? ScreenshotToolbarLayoutKind::PinnedActionTools : kind;
         const auto defaults = normalizedLayout({}, layoutKind);
@@ -7423,9 +7426,8 @@ void quickSaveStacksAndLayoutMigration() {
         auto* popover = popoverForTrigger(trigger);
         auto* editOption = popover->contentWidget()->findChild<adqt::widgets::AdButton*>(
             QStringLiteral("screenshotActionToolGroupOption-image-editing"));
-        require(editOption && editOption->toolTip().contains(pinned ? QStringLiteral("F10")
-                                                                    : QStringLiteral("F9")),
-                "Image editing displays the host-specific shortcut");
+        require(editOption && editOption->toolTip().contains(QStringLiteral("F9")),
+                "Image editing displays the same shortcut on screenshots and pins");
         editOption->click();
         require(edits == 1 && trigger->accessibleName() == QStringLiteral("Save as file"),
                 "Image editing dispatches once and keeps the main Save as file button");
@@ -7440,7 +7442,7 @@ void quickSaveStacksAndLayoutMigration() {
         require(openButton && adqt::icons::describeIcon(openButton->iconRef()).key.name == open &&
                     adqt::icons::describeIcon(openOption->iconRef()).key.name == open,
                 "the standalone button and save group use the Open in another app icon");
-        const auto openKey = pinned ? QStringLiteral("F8") : QStringLiteral("F7");
+        const auto openKey = QStringLiteral("F7");
         require(openOption->toolTip().contains(openKey) && openButton->toolTip().contains(openKey),
                 "the save group and standalone button show the shortcut for this window");
         openOption->click();
@@ -20982,6 +20984,8 @@ void eraserResetRemainsAvailableWithoutSelection() {
         for (auto* reset : palette.findChildren<adqt::widgets::AdButton*>(
                  QStringLiteral("screenshotResetCanvasButton"))) {
             const QString hint = snow_shot::presentation::formatShortcutListDisplayText(bindings);
+            require(adqt::widgets::AdTooltip::widgetContent(reset).shortcut == hint,
+                    "the reset shortcut badge must track the active binding");
             require(reset->toolTip() == (hint.isEmpty() ? QStringLiteral("Reset")
                                                         : QStringLiteral("Reset (%1)").arg(hint)),
                     "every materialized eraser reset tooltip must follow live shortcut changes");
@@ -20995,11 +20999,13 @@ void eraserResetRemainsAvailableWithoutSelection() {
             "load a legacy Reset binding shared with Redo");
     auto* reset =
         palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotResetCanvasButton"));
-    require(reset && reset->toolTip() == QStringLiteral("Reset"),
+    require(reset && reset->toolTip() == QStringLiteral("Reset") &&
+                adqt::widgets::AdTooltip::widgetContent(reset).shortcut.isEmpty(),
             "a suppressed Reset must not advertise the Redo binding");
     const auto hint = snow_shot::presentation::formatShortcutListDisplayText(
         settings.shortcuts(QStringLiteral("reset_canvas")));
     require(store.setValue(redoKey, QJsonArray{}) &&
+                adqt::widgets::AdTooltip::widgetContent(reset).shortcut == hint &&
                 reset->toolTip() == QStringLiteral("Reset (%1)").arg(hint),
             "the toolbar must advertise the released shortcut immediately");
     require(settings.setShortcuts(QStringLiteral("reset_canvas"), original) &&
@@ -21025,7 +21031,12 @@ void eraserResetRemainsAvailableWithoutSelection() {
                     pinnedReset->toolTip() == shortcutTooltip(QStringLiteral("Reset"), {other}) &&
                     reset->toolTip() == both,
                 "only the pinned toolbar must hide the Reset alias owned by Resize window");
+        require(adqt::widgets::AdTooltip::widgetContent(pinnedReset).shortcut ==
+                    snow_shot::presentation::formatShortcutListDisplayText({other}),
+                "the pinned Reset badge must show only the remaining shortcut");
         require(store.setValue(resizeKey, savedResize) && pinnedReset->toolTip() == both &&
+                    adqt::widgets::AdTooltip::widgetContent(pinnedReset).shortcut ==
+                        snow_shot::presentation::formatShortcutListDisplayText({shared, other}) &&
                     settings.setShortcuts(QStringLiteral("reset_canvas"), original),
                 "releasing Resize must restore the pinned Reset hint immediately");
     }
@@ -24048,6 +24059,8 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
     const auto subtractShortcut = QStringLiteral("subtract_screenshot_region");
     require(shortcuts.setShortcuts(addShortcut, {QStringLiteral("F6")}) &&
                 shortcuts.setShortcuts(subtractShortcut, {QStringLiteral("F7")}) &&
+                !adqt::widgets::AdTooltip::widgetContent(addRegion).shortcut.isEmpty() &&
+                !adqt::widgets::AdTooltip::widgetContent(subtractRegion).shortcut.isEmpty() &&
                 addRegion->toolTip() == shortcutTooltip(QStringLiteral("Add screenshot region"),
                                                         {QStringLiteral("F6")}) &&
                 subtractRegion->toolTip() ==
@@ -24086,8 +24099,10 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
     require(cursorChanges == 1 && palette.cursorVisible(),
             "Show Cursor clicks must update session state and emit one visibility command");
     recapture->click();
-    require(recaptures == 1 && recapture->toolTip() == shortcutTooltip(QStringLiteral("Recapture"),
-                                                                       {QStringLiteral("Alt+R")}),
+    require(recaptures == 1 &&
+                !adqt::widgets::AdTooltip::widgetContent(recapture).shortcut.isEmpty() &&
+                recapture->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Recapture"), {QStringLiteral("Alt+R")}),
             "Recapture must emit once and show its configurable default shortcut");
     hideSelectionToolbar->click();
     require(

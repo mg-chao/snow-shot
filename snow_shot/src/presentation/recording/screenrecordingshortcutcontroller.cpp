@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/shortcutupdates.h"
 #include "snow_shot/presentation/canvasshortcuts.h"
 #include "snow_shot/presentation/screenrecordingshortcutcontroller.h"
+#include "snow_shot/presentation/windowcloseshortcut.h"
 #include "recordingaudiogainpopover.h"
 #include "widgets/popover.h"
 #include "widgets/select.h"
@@ -21,6 +22,12 @@ ScreenRecordingShortcutController::ScreenRecordingShortcutController(
     : QObject(parent), m_area(&area), m_toolbar(&toolbar), m_shortcutManager(this) {
     m_shortcutManager.addScopeWindow(&area);
     m_shortcutManager.addScopeWindow(&toolbar);
+#ifdef Q_OS_MACOS
+    snow_shot::presentation::addWindowCloseShortcut(m_shortcutManager, &area,
+                                                    [&area] { area.close(); });
+    snow_shot::presentation::addWindowCloseShortcut(m_shortcutManager, &toolbar,
+                                                    [&toolbar] { toolbar.close(); });
+#endif
     m_shortcutManager.addScopeWindow(toolbar.autoHideControlWindow());
     connect(toolbar.palette(), &ScreenshotToolPalette::materializedScope, this,
             [this](QWidget* scope) { m_shortcutManager.addScopeWindow(scope); });
@@ -80,15 +87,10 @@ ScreenRecordingShortcutController::ScreenRecordingShortcutController(
             }
             return m_toolbar->palette()->activateRecordingShortcut(actionId);
         };
-        auto tapBinding = binding;
-        tapBinding.id += QStringLiteral(".tap");
-        tapBinding.activationTrigger = ShortcutManager::Binding::ActivationTrigger::Tap;
-        m_recordingTapBindings.insert(action.key(),
-                                      m_shortcutManager.addBinding(this, std::move(tapBinding)));
+        binding.shortcuts = snow_shot::shortcuts::resolveShortcuts(action.value());
         m_recordingBindings.insert(action.key(),
                                    m_shortcutManager.addBinding(this, std::move(binding)));
     }
-    reloadConfiguredShortcuts();
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
     snow_shot::presentation::observeShortcutChanges(
         storage.configuration(), this,
@@ -199,13 +201,7 @@ void ScreenRecordingShortcutController::reloadConfiguredShortcuts() {
     const snow_shot::storage::ScreenRecordingShortcutSettings recording;
     for (auto binding = m_recordingBindings.cbegin(); binding != m_recordingBindings.cend();
          ++binding) {
-        snow_shot::shortcuts::ShortcutBindingList presses;
-        snow_shot::shortcuts::ShortcutBindingList taps;
-        for (const auto& shortcut : recording.shortcuts(binding.key())) {
-            (shortcut.portableText == QStringLiteral("Shift") ? taps : presses).append(shortcut);
-        }
-        static_cast<void>(m_shortcutManager.setShortcuts(binding.value(), presses));
-        static_cast<void>(
-            m_shortcutManager.setShortcuts(m_recordingTapBindings.value(binding.key()), taps));
+        static_cast<void>(m_shortcutManager.setShortcuts(
+            binding.value(), recording.shortcuts(binding.key()), ShortcutManager::Update::Refresh));
     }
 }

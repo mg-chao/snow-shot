@@ -892,12 +892,12 @@ void builtInCatalogIsCompleteAndValid() {
             "supported platforms must contain the memory optimization policy");
 #endif
     require(itemIds.contains(QStringLiteral("screenshot-shortcut.print")) &&
-                itemIds.contains(QStringLiteral("pin-to-screen-shortcut.print")),
-            "printing must expose a shared shortcut setting in both local scopes");
+                !itemIds.contains(QStringLiteral("pin-to-screen-shortcut.print")),
+            "printing must expose a single shared shortcut setting");
     require(itemIds.contains(QStringLiteral("screenshot-output.cloud-upload")) &&
                 itemIds.contains(QStringLiteral("screenshot-shortcut.upload_to_cloud")) &&
-                itemIds.contains(QStringLiteral("pin-to-screen-shortcut.upload_to_cloud")),
-            "cloud upload must expose its configuration and shortcuts in both local scopes");
+                !itemIds.contains(QStringLiteral("pin-to-screen-shortcut.upload_to_cloud")),
+            "cloud upload must expose its configuration and a single shared shortcut");
     require(itemIds.contains(QStringLiteral("pin-to-screen.confirm-before-closing-window")) &&
                 itemIds.contains(QStringLiteral("pin-to-screen.confirm-before-destroying-window")),
             "catalog must retain both independent pinned window confirmation settings");
@@ -1771,6 +1771,8 @@ void builtInCatalogIsCompleteAndValid() {
             "Application shortcuts must expose the renamed title, route, and navigation");
     const auto* drawingShortcuts =
         catalog.section(QStringLiteral("shortcuts-mouse"), QStringLiteral("drawing-shortcuts"));
+    const auto* shared =
+        catalog.section(QStringLiteral("shortcuts-mouse"), QStringLiteral("shared-shortcuts"));
     const auto* screenshotShortcuts =
         catalog.section(QStringLiteral("shortcuts-mouse"), QStringLiteral("screenshot-shortcuts"));
     const auto* otherShortcutSection =
@@ -1811,68 +1813,76 @@ void builtInCatalogIsCompleteAndValid() {
             [](const settings::SettingsSectionDefinition& section) {
                 return section.itemLayout == settings::SettingsSectionItemLayout::TwoColumnGrid;
             });
-    struct ScreenshotShortcutContract {
-        int index;
+    struct ShortcutRow {
         const char* id;
-        const char* configurationKey;
+        const char* title;
     };
-    const ScreenshotShortcutContract newScreenshotShortcutContracts[] = {
-        {5, "screenshot-shortcut.move_entire_selection",
-         "screenshot_shortcuts/move_entire_selection"},
-        {6, "screenshot-shortcut.keep_selection_width_and_height_consistent",
-         "screenshot_shortcuts/keep_selection_width_and_height_consistent"},
-        {7, "screenshot-shortcut.selection_aspect_ratio_snap",
-         "screenshot_shortcuts/selection_aspect_ratio_snap"},
-        {8, "screenshot-shortcut.switch_selection_between_window_and_window_sub_element",
-         "screenshot_shortcuts/switch_selection_between_window_and_window_sub_element"},
-        {9, "screenshot-shortcut.next_selection_type", "screenshot_shortcuts/next_selection_type"},
-        {10, "screenshot-shortcut.previous_selection_type",
-         "screenshot_shortcuts/previous_selection_type"},
-        {11, "screenshot-shortcut.previous_screenshot_history",
-         "screenshot_shortcuts/previous_screenshot_history"},
-        {12, "screenshot-shortcut.next_screenshot_history",
-         "screenshot_shortcuts/next_screenshot_history"},
-        {13, "screenshot-shortcut.select_previously_selected_area",
-         "screenshot_shortcuts/select_previously_selected_area"},
-        {14, "screenshot-shortcut.select_next_previously_selected_area",
-         "screenshot_shortcuts/select_next_previously_selected_area"},
-        {15, "screenshot-shortcut.duplicate_latest_region",
-         "screenshot_shortcuts/duplicate_latest_region"},
-        {16, "screenshot-shortcut.add_screenshot_region",
-         "screenshot_shortcuts/add_screenshot_region"},
-        {17, "screenshot-shortcut.subtract_screenshot_region",
-         "screenshot_shortcuts/subtract_screenshot_region"},
-        {18, "screenshot-shortcut.toggle_cursor_visibility",
-         "screenshot_shortcuts/toggle_cursor_visibility"},
-        {19, "screenshot-shortcut.recapture", "screenshot_shortcuts/recapture"},
-        {20, "screenshot-shortcut.copy_color", "screenshot_shortcuts/copy_color"},
-        {21, "screenshot-shortcut.toggle_coordinate_mode",
-         "screenshot_shortcuts/toggle_coordinate_mode"},
-        {22, "screenshot-shortcut.toggle_guides", "screenshot_shortcuts/toggle_guides"},
-        {23, "screenshot-shortcut.pin_to_screen", "screenshot_shortcuts/pin_to_screen"},
-        {24, "screenshot-shortcut.pin_window_to_screen",
-         "screenshot_shortcuts/pin_window_to_screen"},
-        {25, "screenshot-shortcut.video_recording", "screenshot_shortcuts/video_recording"},
-        {26, "screenshot-shortcut.scrolling_screenshot",
-         "screenshot_shortcuts/scrolling_screenshot"},
-        {27, "screenshot-shortcut.quick_save", "screenshot_shortcuts/quick_save"},
-        {28, "screenshot-shortcut.print", "screenshot_shortcuts/print"},
-        {29, "screenshot-shortcut.upload_to_cloud", "screenshot_shortcuts/upload_to_cloud"},
-        {30, "screenshot-shortcut.save_as_file", "screenshot_shortcuts/save_as_file"},
-        {31, "screenshot-shortcut.image_editing", "screenshot_shortcuts/image_editing"},
-        {32, "screenshot-shortcut.open_in_another_app", "screenshot_shortcuts/open_in_another_app"},
-        {33, "screenshot-shortcut.cancel_screenshot", "screenshot_shortcuts/cancel_screenshot"},
-        {34, "screenshot-shortcut.copy_to_clipboard", "screenshot_shortcuts/copy_to_clipboard"},
+    const ShortcutRow sharedRows[] = {
+        {"copy_to_clipboard", "Copy to clipboard"},
+        {"save_as_file", "Save as file"},
+        {"quick_save", "Quick save"},
+        {"print", "Print"},
+        {"upload_to_cloud", "Upload to cloud"},
+        {"open_in_another_app", "Open in another app"},
+        {"image_editing", "Image editing"},
+        {"pin_to_screen", "Pin to screen"},
+        {"move_cursor_up", "Move cursor up"},
+        {"move_cursor_down", "Move cursor down"},
+        {"move_cursor_left", "Move cursor left"},
+        {"move_cursor_right", "Move cursor right"},
     };
-    bool newScreenshotShortcutContractsMatch = screenshotShortcuts != nullptr;
-    for (const ScreenshotShortcutContract& contract : newScreenshotShortcutContracts) {
-        newScreenshotShortcutContractsMatch =
-            newScreenshotShortcutContractsMatch &&
-            screenshotShortcuts->items.size() > contract.index &&
-            screenshotShortcuts->items.at(contract.index).id == QString::fromLatin1(contract.id) &&
-            screenshotShortcuts->items.at(contract.index).configurationKey ==
-                QString::fromLatin1(contract.configurationKey);
-    }
+    const ShortcutRow screenshotRows[] = {
+        {"move_tool", "Edit selection"},
+        {"move_entire_selection", "Move entire selection"},
+        {"keep_selection_width_and_height_consistent",
+         "Keep selection width and height consistent"},
+        {"selection_aspect_ratio_snap", "Selection aspect ratio snap"},
+        {"switch_selection_between_window_and_window_sub_element",
+         "Select window/window sub-element"},
+        {"next_selection_type", "Next selection type"},
+        {"previous_selection_type", "Previous selection type"},
+        {"previous_screenshot_history", "Previous screenshot history"},
+        {"next_screenshot_history", "Next screenshot history"},
+        {"select_previously_selected_area", "Restore last selection"},
+        {"select_next_previously_selected_area", "Restore next selection"},
+        {"duplicate_latest_region", "Duplicate the most recently added region at the pointer"},
+        {"add_screenshot_region", "Add screenshot region"},
+        {"subtract_screenshot_region", "Subtract screenshot region"},
+        {"toggle_cursor_visibility", "Toggle cursor visibility"},
+        {"recapture", "Recapture"},
+        {"copy_color", "Copy color"},
+        {"toggle_coordinate_mode", "Toggle global/relative coordinates"},
+        {"toggle_guides", "Toggle guides"},
+        {"pin_window_to_screen", "Pin window to screen"},
+        {"video_recording", "Screen recording"},
+        {"scrolling_screenshot", "Scrolling screenshot"},
+        {"cancel_screenshot", "Cancel screenshot"},
+    };
+    const auto verifyRows = [&](const auto* section, const auto& rows) {
+        require(section && section->items.size() == std::ssize(rows),
+                "shared and screenshot sections must each contain exactly their own actions");
+        qsizetype index = 0;
+        for (const auto& row : rows) {
+            const auto& item = section->items.at(index++);
+            const auto id = QString::fromLatin1(row.id);
+            const auto& local = std::get<settings::SettingsLocalShortcutDefinition>(item.payload);
+            require(item.id == QStringLiteral("screenshot-shortcut.") + id &&
+                        item.configurationKey == QStringLiteral("screenshot_shortcuts/") + id &&
+                        item.title.translated() == QString::fromLatin1(row.title) &&
+                        local.scope == settings::SettingsLocalShortcutScope::Screenshot &&
+                        local.shortcutId == id && local.isShared() == (section == shared) &&
+                        !itemIds.contains(QStringLiteral("pin-to-screen-shortcut.") + id),
+                    qPrintable(QStringLiteral("one stable shortcut row for %1").arg(id)));
+        }
+    };
+    verifyRows(shared, sharedRows);
+    verifyRows(screenshotShortcuts, screenshotRows);
+    require(
+        shared->title.translated() == QStringLiteral("General actions") &&
+            shared->reset == settings::SettingsSectionReset::SharedShortcuts &&
+            shared->items.first().description.translated().contains(QStringLiteral("Enter")) &&
+            shared->items.at(2).description.translated().contains(QStringLiteral("pinned images")),
+        "The General actions section has its own reset and explains special keyboard behavior");
     const QStringList playbackShortcutIds{
         QStringLiteral("toggle_playback"),         QStringLiteral("next_frame"),
         QStringLiteral("previous_frame"),          QStringLiteral("decrease_playback_speed"),
@@ -1880,7 +1890,7 @@ void builtInCatalogIsCompleteAndValid() {
     };
     bool playbackShortcutContractsMatch = pinToScreenShortcuts != nullptr;
     for (qsizetype index = 0; index < playbackShortcutIds.size(); ++index) {
-        const qsizetype row = 6 + index;
+        const qsizetype row = 2 + index;
         if (pinToScreenShortcuts == nullptr || pinToScreenShortcuts->items.size() <= row) {
             playbackShortcutContractsMatch = false;
             continue;
@@ -1894,82 +1904,21 @@ void builtInCatalogIsCompleteAndValid() {
             std::get<settings::SettingsLocalShortcutDefinition>(item.payload).scope ==
                 settings::SettingsLocalShortcutScope::PinToScreen;
     }
-    require(
-        applicationShortcutsPage != nullptr &&
-            applicationShortcutsPage->sections.size() ==
+    require(applicationShortcutsPage != nullptr &&
+                applicationShortcutsPage->sections.size() ==
 #ifdef Q_OS_WIN
-                6 &&
+                    7 &&
 #else
-                5 &&
+                    6 &&
 #endif
-            everyShortcutSectionUsesTwoColumns && screenshotShortcuts != nullptr &&
-            screenshotShortcuts->items.size() == 35 &&
-            screenshotShortcuts->itemLayout == settings::SettingsSectionItemLayout::TwoColumnGrid &&
-            screenshotShortcuts->items.constFirst().id ==
-                QStringLiteral("screenshot-shortcut.move_tool") &&
-            screenshotShortcuts->items.at(1).configurationKey ==
-                QStringLiteral("screenshot_shortcuts/move_cursor_up") &&
-            screenshotShortcuts->items.at(5).title.translated() ==
-                QStringLiteral("Move entire selection") &&
-            screenshotShortcuts->items.at(6).title.translated() ==
-                QStringLiteral("Keep selection width and height consistent") &&
-            screenshotShortcuts->items.at(7).title.translated() ==
-                QStringLiteral("Selection aspect ratio snap") &&
-            screenshotShortcuts->items.at(8).title.translated() ==
-                QStringLiteral("Select window/window sub-element") &&
-            screenshotShortcuts->items.at(9).title.translated() ==
-                QStringLiteral("Next selection type") &&
-            screenshotShortcuts->items.at(10).title.translated() ==
-                QStringLiteral("Previous selection type") &&
-            screenshotShortcuts->items.at(11).title.translated() ==
-                QStringLiteral("Previous screenshot history") &&
-            screenshotShortcuts->items.at(12).title.translated() ==
-                QStringLiteral("Next screenshot history") &&
-            screenshotShortcuts->items.at(13).title.translated() ==
-                QStringLiteral("Restore last selection") &&
-            screenshotShortcuts->items.at(14).title.translated() ==
-                QStringLiteral("Restore next selection") &&
-            screenshotShortcuts->items.at(15).title.translated() ==
-                QStringLiteral("Duplicate the most recently added region at the pointer") &&
-            screenshotShortcuts->items.at(16).title.translated() ==
-                QStringLiteral("Add screenshot region") &&
-            screenshotShortcuts->items.at(17).title.translated() ==
-                QStringLiteral("Subtract screenshot region") &&
-            screenshotShortcuts->items.at(18).title.translated() ==
-                QStringLiteral("Toggle cursor visibility") &&
-            screenshotShortcuts->items.at(19).title.translated() == QStringLiteral("Recapture") &&
-            screenshotShortcuts->items.at(20).title.translated() == QStringLiteral("Copy color") &&
-            screenshotShortcuts->items.at(21).title.translated() ==
-                QStringLiteral("Toggle global/relative coordinates") &&
-            screenshotShortcuts->items.at(22).title.translated() ==
-                QStringLiteral("Toggle guides") &&
-            screenshotShortcuts->items.at(23).title.translated() ==
-                QStringLiteral("Pin to screen") &&
-            screenshotShortcuts->items.at(24).title.translated() ==
-                QStringLiteral("Pin window to screen") &&
-            screenshotShortcuts->items.at(25).title.translated() ==
-                QStringLiteral("Screen recording") &&
-            screenshotShortcuts->items.at(26).title.translated() ==
-                QStringLiteral("Scrolling screenshot") &&
-            screenshotShortcuts->items.at(27).title.translated() == QStringLiteral("Quick save") &&
-            screenshotShortcuts->items.at(28).title.translated() == QStringLiteral("Print") &&
-            screenshotShortcuts->items.at(29).title.translated() ==
-                QStringLiteral("Upload to cloud") &&
-            screenshotShortcuts->items.at(30).title.translated() ==
-                QStringLiteral("Save as file") &&
-            screenshotShortcuts->items.at(31).title.translated() ==
-                QStringLiteral("Image editing") &&
-            screenshotShortcuts->items.at(32).title.translated() ==
-                QStringLiteral("Open in another app") &&
-            screenshotShortcuts->items.at(33).title.translated() ==
-                QStringLiteral("Cancel screenshot") &&
-            screenshotShortcuts->items.at(34).title.translated() ==
-                QStringLiteral("Copy to clipboard") &&
-            newScreenshotShortcutContractsMatch &&
-            std::get<settings::SettingsLocalShortcutDefinition>(
-                screenshotShortcuts->items.constFirst().payload)
-                    .scope == settings::SettingsLocalShortcutScope::Screenshot &&
-            drawingShortcuts != nullptr && drawingShortcuts->items.size() == 21 &&
+                applicationShortcutsPage->sections.at(0).id ==
+                    QStringLiteral("screenshot-shortcuts") &&
+                applicationShortcutsPage->sections.at(1).id == QStringLiteral("shared-shortcuts") &&
+                applicationShortcutsPage->sections.at(2).id == QStringLiteral("other-shortcuts"),
+            "Screenshots, General actions and Image recognition must be the first three sections");
+    require(
+        everyShortcutSectionUsesTwoColumns && drawingShortcuts != nullptr &&
+            drawingShortcuts->items.size() == 21 &&
             drawingShortcuts->itemLayout == settings::SettingsSectionItemLayout::TwoColumnGrid &&
             drawingShortcuts->items.at(2).id == QStringLiteral("drawing-shortcut.speech_bubble") &&
             drawingShortcuts->items.at(2).title.translated() == QStringLiteral("Speech bubble") &&
@@ -1978,91 +1927,76 @@ void builtInCatalogIsCompleteAndValid() {
             std::get<settings::SettingsLocalShortcutDefinition>(
                 drawingShortcuts->items.at(2).payload)
                     .scope == settings::SettingsLocalShortcutScope::Drawing &&
-            pinToScreenShortcuts != nullptr && pinToScreenShortcuts->items.size() == 49 &&
-            pinToScreenShortcuts->items.at(35).configurationKey ==
+            pinToScreenShortcuts != nullptr && pinToScreenShortcuts->items.size() == 39 &&
+            pinToScreenShortcuts->items.at(27).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/batch_select_all") &&
-            pinToScreenShortcuts->items.at(36).configurationKey ==
+            pinToScreenShortcuts->items.at(28).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/batch_image_stitching") &&
-            pinToScreenShortcuts->items.at(37).configurationKey ==
+            pinToScreenShortcuts->items.at(29).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/batch_copy_files_to_clipboard") &&
-            pinToScreenShortcuts->items.at(38).configurationKey ==
+            pinToScreenShortcuts->items.at(30).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/batch_save_as_file") &&
-            pinToScreenShortcuts->items.at(41).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/open_in_another_app") &&
-            pinToScreenShortcuts->items.at(41).title.translated() ==
-                QStringLiteral("Open in another app") &&
             playbackShortcutContractsMatch &&
             pinToScreenShortcuts->itemLayout ==
                 settings::SettingsSectionItemLayout::TwoColumnGrid &&
             pinToScreenShortcuts->title.translated() == QStringLiteral("Pin to screen") &&
             pinToScreenShortcuts->reset == settings::SettingsSectionReset::PinToScreenShortcuts &&
             pinToScreenShortcuts->items.constFirst().id ==
-                QStringLiteral("pin-to-screen-shortcut.copy_to_clipboard") &&
-            pinToScreenShortcuts->items.at(2).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/print") &&
-            pinToScreenShortcuts->items.at(2).title.translated() == QStringLiteral("Print") &&
-            pinToScreenShortcuts->items.at(3).id ==
-                QStringLiteral("pin-to-screen-shortcut.upload_to_cloud") &&
-            pinToScreenShortcuts->items.at(3).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/upload_to_cloud") &&
-            pinToScreenShortcuts->items.at(3).title.translated() ==
-                QStringLiteral("Upload to cloud") &&
-            pinToScreenShortcuts->items.at(4).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/save_as_file") &&
-            pinToScreenShortcuts->items.at(5).id ==
+                QStringLiteral("pin-to-screen-shortcut.copy_original_content") &&
+            pinToScreenShortcuts->items.at(1).id ==
                 QStringLiteral("pin-to-screen-shortcut.drawing_mode") &&
-            pinToScreenShortcuts->items.at(12).id ==
+            pinToScreenShortcuts->items.at(8).id ==
                 QStringLiteral("pin-to-screen-shortcut.resize_window") &&
-            pinToScreenShortcuts->items.at(12).title.translated() ==
+            pinToScreenShortcuts->items.at(8).title.translated() ==
                 QStringLiteral("Resize window") &&
-            pinToScreenShortcuts->items.at(12).configurationKey ==
+            pinToScreenShortcuts->items.at(8).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/resize_window") &&
             std::get<settings::SettingsLocalShortcutDefinition>(
-                pinToScreenShortcuts->items.at(12).payload)
+                pinToScreenShortcuts->items.at(8).payload)
                 .iconFactory &&
             std::get<settings::SettingsLocalShortcutDefinition>(
-                pinToScreenShortcuts->items.at(12).payload)
+                pinToScreenShortcuts->items.at(8).payload)
                     .iconFactory() ==
                 snow_shot::presentation::icons::custom::outlined::ToolMove() &&
-            pinToScreenShortcuts->items.at(15).id ==
+            pinToScreenShortcuts->items.at(11).id ==
                 QStringLiteral("pin-to-screen-shortcut.toggle_click_through") &&
-            pinToScreenShortcuts->items.at(15).title.translated() ==
+            pinToScreenShortcuts->items.at(11).title.translated() ==
                 QStringLiteral("Click-through") &&
-            pinToScreenShortcuts->items.at(15).configurationKey ==
+            pinToScreenShortcuts->items.at(11).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/toggle_click_through") &&
-            pinToScreenShortcuts->items.at(16).id ==
+            pinToScreenShortcuts->items.at(12).id ==
                 QStringLiteral("pin-to-screen-shortcut.toggle_lock") &&
-            pinToScreenShortcuts->items.at(16).title.translated() == QStringLiteral("Lock mode") &&
-            pinToScreenShortcuts->items.at(16).configurationKey ==
+            pinToScreenShortcuts->items.at(12).title.translated() == QStringLiteral("Lock mode") &&
+            pinToScreenShortcuts->items.at(12).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/toggle_lock") &&
-            pinToScreenShortcuts->items.at(17).id ==
+            pinToScreenShortcuts->items.at(13).id ==
                 QStringLiteral("pin-to-screen-shortcut.always_on_top") &&
-            pinToScreenShortcuts->items.at(17).title.translated() ==
+            pinToScreenShortcuts->items.at(13).title.translated() ==
                 QStringLiteral("Always on top") &&
-            pinToScreenShortcuts->items.at(17).configurationKey ==
+            pinToScreenShortcuts->items.at(13).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/always_on_top") &&
-            pinToScreenShortcuts->items.at(18).id ==
+            pinToScreenShortcuts->items.at(14).id ==
                 QStringLiteral("pin-to-screen-shortcut.show_border") &&
-            pinToScreenShortcuts->items.at(18).title.translated() ==
+            pinToScreenShortcuts->items.at(14).title.translated() ==
                 QStringLiteral("Show border") &&
-            pinToScreenShortcuts->items.at(18).configurationKey ==
+            pinToScreenShortcuts->items.at(14).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/show_border") &&
-            pinToScreenShortcuts->items.at(19).id ==
+            pinToScreenShortcuts->items.at(15).id ==
                 QStringLiteral("pin-to-screen-shortcut.show_shadow") &&
-            pinToScreenShortcuts->items.at(19).title.translated() ==
+            pinToScreenShortcuts->items.at(15).title.translated() ==
                 QStringLiteral("Show shadow") &&
-            pinToScreenShortcuts->items.at(19).configurationKey ==
+            pinToScreenShortcuts->items.at(15).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/show_shadow") &&
-            pinToScreenShortcuts->items.at(21).id ==
+            pinToScreenShortcuts->items.at(17).id ==
                 QStringLiteral("pin-to-screen-shortcut.destroy_window") &&
-            pinToScreenShortcuts->items.at(21).title.translated() == QStringLiteral("Destroy") &&
-            pinToScreenShortcuts->items.at(21).configurationKey ==
+            pinToScreenShortcuts->items.at(17).title.translated() == QStringLiteral("Destroy") &&
+            pinToScreenShortcuts->items.at(17).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/destroy_window") &&
             std::get<settings::SettingsLocalShortcutDefinition>(
-                pinToScreenShortcuts->items.at(15).payload)
+                pinToScreenShortcuts->items.at(11).payload)
                 .iconFactory &&
             std::get<settings::SettingsLocalShortcutDefinition>(
-                pinToScreenShortcuts->items.at(15).payload)
+                pinToScreenShortcuts->items.at(11).payload)
                     .iconFactory() == snow_shot::presentation::icons::custom::outlined::Mouse() &&
             std::get<settings::SettingsLocalShortcutDefinition>(
                 pinToScreenShortcuts->items.constFirst().payload)
@@ -2114,7 +2048,7 @@ void builtInCatalogIsCompleteAndValid() {
                 QStringLiteral("drawing_shortcuts/spotlight") &&
             drawingShortcuts->items.constFirst().id == QStringLiteral("drawing-shortcut.select") &&
             drawingShortcuts->items.at(1).id == QStringLiteral("drawing-shortcut.shape"),
-        "Application shortcuts must expose Screenshot before Drawing with stable local shortcuts");
+        "Application shortcuts must use two columns and preserve local shortcut definitions");
 
     for (const QString& id :
          {QStringLiteral("increase_opacity"), QStringLiteral("decrease_opacity"),
@@ -4493,7 +4427,7 @@ int main(int argc, char** argv) {
         require(catalog.validationErrors().isEmpty(), "batch shortcuts preserve catalog validity");
         const auto* section = catalog.section(QStringLiteral("shortcuts-mouse"),
                                               QStringLiteral("pin-to-screen-shortcuts"));
-        require(section && section->items.size() == 49,
+        require(section && section->items.size() == 39,
                 "pinned shortcuts expose all four batch commands");
         for (const auto& id :
              {QStringLiteral("batch_select_all"), QStringLiteral("batch_image_stitching"),

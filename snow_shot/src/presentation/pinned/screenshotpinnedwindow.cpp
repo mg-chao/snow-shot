@@ -109,6 +109,7 @@
 #include "widgets/message.h"
 #include "widgets/modal.h"
 #include "widgets/slider.h"
+#include "widgets/tooltip.h"
 #include "../tools/screenshottoolpalettebuttons.h"
 #include "snow_shot/presentation/components/icons/iconrenderutils.h"
 
@@ -799,6 +800,7 @@ using snow_shot::presentation::components::OverlaySlider;
 class PinnedOpacityEditor final : public OverlaySlider {
   public:
     explicit PinnedOpacityEditor(int value) : OverlaySlider(custom_outlined_icons::Opacity()) {
+        adqt::widgets::AdTooltip::useToolbarStyle(this);
         setObjectName(QStringLiteral("screenshotPinnedClickThroughOpacityEditor"));
         iconLabel()->setObjectName(QStringLiteral("screenshotPinnedClickThroughOpacityIcon"));
         slider()->setObjectName(QStringLiteral("screenshotPinnedClickThroughOpacitySlider"));
@@ -876,6 +878,7 @@ adqt::widgets::AdButton* createControlButton(QWidget* parent, const char* toolti
                                              const adqt::icons::IconRef& iconRef,
                                              OverlayControlButton::Intent intent) {
     auto* button = new OverlayControlButton(intent, iconRef, parent);
+    adqt::widgets::AdTooltip::useToolbarStyle(button);
     setWidgetTranslationSource(button, tooltip);
     const QString translated = translatePinnedText(tooltip);
     button->setToolTip(translated);
@@ -967,7 +970,6 @@ ScreenshotPinnedWindow::ScreenshotPinnedWindow(QWidget* parent)
     snow_shot::mouse::initializeNativeButtonInput();
 #endif
     m_accessibility = std::make_unique<ScreenshotPinnedAccessibility>(*this);
-    snow_shot::presentation::installWindowCloseShortcut(this, [this] { requestUserClose(); });
     m_surface.platform()->setResizeInteractionState(&m_systemSizingActive);
     m_surface.platform()->stackingChanged = [this] {
         if (m_stackingCoordinator)
@@ -1102,9 +1104,7 @@ ScreenshotPinnedWindow::ScreenshotPinnedWindow(QWidget* parent)
             applicationStorage.configuration(), this,
             [this](QStringView key) {
                 const bool editing = m_editController && m_editController->editMode();
-                return key.startsWith(u"pin_to_screen_shortcuts/") ||
-                       key == u"screenshot_shortcuts/text_recognition" ||
-                       key == u"screenshot_shortcuts/text_recognition_copy" ||
+                return snow_shot::shortcuts::isPinnedWindowShortcut(key) ||
                        (editing && snow_shot::shortcuts::isPinnedEditorShortcut(key));
             },
             [this] { reloadPinnedWindowShortcuts(); });
@@ -1142,6 +1142,10 @@ ScreenshotPinnedWindow::ScreenshotPinnedWindow(QWidget* parent)
 void ScreenshotPinnedWindow::registerWindowShortcuts() {
     using ShortcutManager = snow_shot::presentation::WindowShortcutManager;
 
+#ifdef Q_OS_MACOS
+    snow_shot::presentation::addWindowCloseShortcut(*m_shortcutManager, this,
+                                                    [this] { requestUserClose(); });
+#endif
     const auto localCommandsAllowed = [this](const ShortcutManager::ActivationContext& context,
                                              bool allowRecognitionEditor = false) {
         // Qt can omit a tool window from its dialog's native transient-parent chain.
@@ -1307,6 +1311,22 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
     };
     m_pinnedShortcutBindings.insert(QStringLiteral("save_as_file"),
                                     m_shortcutManager->addBinding(this, std::move(save)));
+
+    ShortcutManager::Binding quick;
+    quick.id = QStringLiteral("pinned.quick_save");
+    quick.priority = ShortcutManager::StandardPriority::WindowCommand;
+    quick.canActivate = [this, localCommandsAllowed](const auto& context) {
+        return localCommandsAllowed(context) && !isLiveWindow() && !m_quickSavePending &&
+               !m_recognitionSavePending && !QApplication::activeModalWidget() &&
+               !ShortcutManager::inputTargetsPopup(context) &&
+               !(m_editController && m_editController->canvasColorSamplingActive());
+    };
+    quick.activate = [this](const auto&) {
+        quickSave();
+        return true;
+    };
+    m_pinnedShortcutBindings.insert(QStringLiteral("quick_save"),
+                                    m_shortcutManager->addBinding(this, std::move(quick)));
 
     const auto bindDisplayedAction = [this, localCommandsAllowed](const QString& id,
                                                                   DisplayedAction action) {
@@ -1595,8 +1615,29 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 
 void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
     const snow_shot::storage::PinToScreenShortcutSettings settings;
-    const auto active = settings.activeShortcuts(m_editController && m_editController->editMode());
+    using Manager = snow_shot::presentation::WindowShortcutManager;
+    using Mode = snow_shot::storage::PinnedShortcutMode;
+    const auto mode = animatedImage() ? Mode::Playback : editModeActive() ? Mode::Edit : Mode::View;
+    auto active = settings.activeShortcuts(mode).window;
+    if (isLiveWindow()) {
+        // A live pin can gain or lose a crop without reloading shortcuts. Check it on activation.
+        active.removeIf([this](const auto& entry) {
+            return entry.key() != u"apply_crop" && entry.key() != u"cancel_crop" &&
+                   !liveCommandAllowed(entry.key());
+        });
+    }
+
     snow_shot::shortcuts::ShortcutBindingList movementBindings;
+    for (auto it = m_pinnedShortcutBindings.cbegin(); it != m_pinnedShortcutBindings.cend(); ++it) {
+        const auto shortcuts = active.value(it.key());
+        static_cast<void>(
+            m_shortcutManager->setShortcuts(it.value(), shortcuts, Manager::Update::Refresh));
+        if (it.key().startsWith(u"move_cursor_"))
+            movementBindings.append(shortcuts);
+    }
+    m_surface.platform()->setMoveShortcuts(movementBindings);
+
+    // Menus project the same assignments. Commands without a menu need no entry here.
     const struct {
         const char* id;
         const char* actionObjectName;
@@ -1604,6 +1645,7 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
     } actions[] = {
         {"copy_to_clipboard", "screenshotPinnedCopyAction"},
         {"copy_original_content", "screenshotPinnedCopyOriginalAction"},
+        {"text_recognition", "screenshotPinnedOcrAction"},
         {"save_as_file", "screenshotPinnedSaveAsFileAction"},
         {"split_image", "screenshotPinnedSplitImageAction"},
         {"image_editing", "screenshotPinnedImageEditingAction"},
@@ -1619,9 +1661,6 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
         {"batch_image_stitching", "screenshotPinnedBatchImageStitchingAction"},
         {"batch_copy_files_to_clipboard", "screenshotPinnedBatchCopyFilesToClipboardAction"},
         {"batch_save_as_file", "screenshotPinnedBatchSaveAsFileAction"},
-        {"upload_to_cloud", nullptr},
-        {"print", nullptr},
-        {"open_in_another_app", nullptr},
         {"drawing_mode", "screenshotPinnedDrawingAction"},
         {"toggle_playback", "screenshotPinnedTogglePlaybackAction"},
         {"next_frame", "screenshotPinnedNextFrameAction"},
@@ -1629,7 +1668,6 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
         {"decrease_playback_speed", "screenshotPinnedDecreasePlaybackSpeedAction"},
         {"increase_playback_speed", "screenshotPinnedIncreasePlaybackSpeedAction"},
         {"reset_playback_speed", "screenshotPinnedResetPlaybackSpeedAction"},
-        {"resize_window", nullptr},
         {"thumbnail_mode", "screenshotPinnedThumbnailAction"},
         {"hide_to_top", "screenshotPinnedHideToTopAction"},
         {"toggle_click_through", "screenshotPinnedClickThroughAction"},
@@ -1648,42 +1686,14 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
         {"flip_horizontal", "screenshotPinnedFlipHorizontalAction"},
         {"flip_vertical", "screenshotPinnedFlipVerticalAction"},
         {"reset_transform", "screenshotPinnedResetTransformAction"},
-        {"move_cursor_up", nullptr},
-        {"move_cursor_down", nullptr},
-        {"move_cursor_left", nullptr},
-        {"move_cursor_right", nullptr},
     };
     for (const auto& action : actions) {
-        const QString actionId = QString::fromLatin1(action.id);
-        // A live pin can gain or lose a crop without reloading shortcuts. Check it on activation.
-        const bool cropCommand = actionId == u"apply_crop" || actionId == u"cancel_crop";
-        const snow_shot::shortcuts::ShortcutBindingList shortcuts =
-            cropCommand || liveCommandAllowed(actionId)
-                ? active.value(actionId)
-                : snow_shot::shortcuts::ShortcutBindingList{};
-        if (actionId.startsWith(QStringLiteral("move_cursor_"))) {
-            movementBindings.append(shortcuts);
-        }
-        const auto binding = m_pinnedShortcutBindings.constFind(actionId);
-        if (binding != m_pinnedShortcutBindings.cend()) {
-            static_cast<void>(m_shortcutManager->setShortcuts(binding.value(), shortcuts));
-        }
-        if (action.actionObjectName != nullptr) {
-            m_menuShortcuts.insert(QString::fromLatin1(action.actionObjectName), shortcuts);
-            if (action.selectionActionObjectName)
-                m_menuShortcuts.insert(QString::fromLatin1(action.selectionActionObjectName),
-                                       shortcuts);
-        }
+        const auto shortcuts = active.value(QString::fromLatin1(action.id));
+        m_menuShortcuts.insert(QString::fromLatin1(action.actionObjectName), shortcuts);
+        if (action.selectionActionObjectName)
+            m_menuShortcuts.insert(QString::fromLatin1(action.selectionActionObjectName),
+                                   shortcuts);
     }
-    const QString recognitionId = QStringLiteral("text_recognition");
-    const auto recognition = active.value(recognitionId);
-    static_cast<void>(m_shortcutManager->setShortcuts(m_pinnedShortcutBindings.value(recognitionId),
-                                                      recognition));
-    m_menuShortcuts.insert(QStringLiteral("screenshotPinnedOcrAction"), recognition);
-    const auto copyRecognitionId = QStringLiteral("text_recognition_copy");
-    static_cast<void>(m_shortcutManager->setShortcuts(
-        m_pinnedShortcutBindings.value(copyRecognitionId), active.value(copyRecognitionId)));
-    m_surface.platform()->setMoveShortcuts(movementBindings);
     refreshPinnedShortcutDisplays();
 }
 
@@ -2465,6 +2475,7 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
     m_canvasSourceRect = contentCanvasRect;
     m_backgroundCanvasRect = m_canvasSourceRect;
     m_imageSource = std::move(imageSource);
+    const bool wasAnimated = animatedImage();
     m_animationSource = config.animationSource;
     m_presentationCompletion = std::move(completion);
     m_imageLoader = config.imageLoader;
@@ -2768,6 +2779,8 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
         !config.persistedHideToTopMode && !config.persistedThumbnailMode;
     setShowWithoutActivating(restoreClickThrough || hideToTopActive() ||
                              config.presentationPolicy == PresentationPolicy::PreserveFocus);
+    if (wasAnimated != animatedImage())
+        reloadPinnedWindowShortcuts();
     configureAnimationPlayback(config.restorePersistentState ? config.persistedAnimationSpeedPercent
                                                              : 100,
                                !config.restorePersistentState || config.persistedAnimationPlaying);
@@ -8245,8 +8258,11 @@ bool ScreenshotPinnedWindow::replaceContent(ScreenshotClipboardContent content,
         m_canvas->setInteractionEnabled(false);
         m_editButton->hide();
     }
-    if (wasAnimated != animatedImage() && m_contextMenu)
-        m_contextMenu->dismissPopup();
+    if (wasAnimated != animatedImage()) {
+        reloadPinnedWindowShortcuts();
+        if (m_contextMenu)
+            m_contextMenu->dismissPopup();
+    }
     if (m_geometryAnimation != nullptr) {
         m_geometryAnimation->stop();
     }
@@ -8435,7 +8451,7 @@ void ScreenshotPinnedWindow::printContent() {
                 {{QStringLiteral("request_kind"), QStringLiteral("pinned")},
                  {QStringLiteral("operation"), QString::number(replacement)},
                  {QStringLiteral("stage"), !snapshotSucceeded ? QStringLiteral("export_image")
-                                           : !printer         ? QStringLiteral("service_destroyed")
+                                           : !printer ? QStringLiteral("service_destroyed")
                                                       : QStringLiteral("service_rejected")}},
                 QtWarningMsg);
             finished({ScreenshotPrintService::Status::Failed,

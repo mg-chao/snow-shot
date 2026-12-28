@@ -388,6 +388,8 @@ struct LocalShortcutValidation {
 
 enum class LocalShortcutValidationScope { ChangedValues, EditedGroups };
 
+[[nodiscard]] bool isReservedLocalShortcut(QStringView key,
+                                           const shortcuts::ShortcutBinding& binding);
 [[nodiscard]] LocalShortcutValidation validateLocalShortcutChanges(
     const QMap<QString, QJsonValue>& current, const QMap<QString, QJsonValue>& changes,
     LocalShortcutValidationScope scope = LocalShortcutValidationScope::ChangedValues);
@@ -428,6 +430,8 @@ class ScreenshotShortcutSettings final {
     [[nodiscard]] shortcuts::ShortcutBindingList shortcuts(const QString& actionId) const;
     bool setShortcuts(const QString& actionId,
                       const shortcuts::ShortcutBindingList& bindings) const;
+    // Only the screenshot window adds the built-in Enter binding to Copy.
+    [[nodiscard]] shortcuts::ShortcutBindingList activeShortcutsFor(const QString& id) const;
     [[nodiscard]] shortcuts::ShortcutBindingMap activeShortcuts() const;
     [[nodiscard]] shortcuts::ShortcutBindingMap allShortcuts() const;
     bool setAllShortcutsAtomic(const shortcuts::ShortcutBindingMap& shortcutsByAction) const;
@@ -450,6 +454,11 @@ class DrawingShortcutSettings final {
     bool setAllShortcutsAtomic(const shortcuts::ShortcutBindingMap& shortcutsByTool) const;
 };
 
+// Resolve conflicts after restoring settings from disk, an archive or the cloud.
+// Only conflicting alternatives are removed. Explicit edits use validation instead.
+[[nodiscard]] QMap<QString, QJsonValue>
+displacedPinShortcuts(const QMap<QString, QJsonValue>& values);
+
 // Effective canvas bindings. Saved assignments remain available to the settings editor.
 struct CanvasShortcutBindings {
     shortcuts::ShortcutBindingMap history;
@@ -462,12 +471,20 @@ struct PinnedEditorShortcutBindings {
     shortcuts::ShortcutBindingMap actions;
 };
 
+[[nodiscard]] PinnedEditorShortcutBindings pinnedEditorShortcuts();
+
+enum class PinnedShortcutMode { View, Edit, Playback };
+
+// Window and editor bindings are resolved together so exclusive chords have a
+// single owner. In view mode the editor maps are empty.
+struct PinnedShortcutBindings {
+    shortcuts::ShortcutBindingMap window;
+    PinnedEditorShortcutBindings editor;
+};
+
 class PinToScreenShortcutSettings final {
   public:
-    [[nodiscard]] static bool isReservedShortcut(const shortcuts::ShortcutBinding& shortcut);
-    [[nodiscard]] PinnedEditorShortcutBindings editorShortcuts() const;
-    // Includes the two screenshot OCR commands shared with the pin window.
-    [[nodiscard]] shortcuts::ShortcutBindingMap activeShortcuts(bool editing) const;
+    [[nodiscard]] PinnedShortcutBindings activeShortcuts(PinnedShortcutMode mode) const;
     [[nodiscard]] shortcuts::ShortcutBindingList shortcuts(const QString& actionId) const;
     bool setShortcuts(const QString& actionId,
                       const shortcuts::ShortcutBindingList& bindings) const;

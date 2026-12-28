@@ -1,4 +1,3 @@
-#include "snow_shot/presentation/windowcloseshortcut.h"
 #include "widgets/detail/window_modality.h"
 #include "snow_shot/presentation/screenrecordingtoolbarwindow.h"
 #include "snow_shot/presentation/components/icons/iconrenderutils.h"
@@ -18,6 +17,7 @@
 #include "theme/theme_manager.h"
 #include "widgets/detail/top_level_popup_window.h"
 #include "widgets/popup_interaction_host.h"
+#include "widgets/tooltip.h"
 
 #ifdef Q_OS_MACOS
 #include "snow_shot/platform/screenshotnative.h"
@@ -53,6 +53,7 @@ class RecordingToolbarEdgeControl final : public QAbstractButton {
     RecordingToolbarEdgeControl() : QAbstractButton(nullptr) {
         setWindowFlags(screenshot_floating_palette_native::windowFlags());
         setObjectName(QStringLiteral("recordingToolbarAutoHideControl"));
+        adqt::widgets::AdTooltip::useToolbarStyle(this);
         setAttribute(Qt::WA_ShowWithoutActivating);
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_NoSystemBackground);
@@ -622,7 +623,6 @@ ScreenRecordingToolbarWindow::ScreenRecordingToolbarWindow(QWidget* parent)
     : ScreenshotFloatingToolPaletteWindow(recordingToolbarOptions(), parent,
                                           /*attachToMacOwner=*/false) {
     snow_shot::platform::prepareWindowForCaptureExclusion(this);
-    snow_shot::presentation::installWindowCloseShortcut(this, [this] { close(); });
     setWindowFlag(Qt::WindowDoesNotAcceptFocus, false);
     setAttribute(Qt::WA_ShowWithoutActivating, false);
     setFocusPolicy(Qt::StrongFocus);

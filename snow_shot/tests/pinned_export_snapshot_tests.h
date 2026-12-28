@@ -573,7 +573,7 @@ void pinnedToolbarImageEditingUsesSaveOutput() {
     using Access = ScreenshotPinnedWindowTestAccess;
     using namespace snow_shot::presentation;
     const QString editShortcut = QStringLiteral("image_editing");
-    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const snow_shot::storage::ScreenshotShortcutSettings shortcuts;
     const auto previousShortcut = shortcuts.shortcuts(editShortcut);
     const auto restoreShortcut =
         qScopeGuard([&] { shortcuts.setShortcuts(editShortcut, previousShortcut); });

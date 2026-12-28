@@ -417,6 +417,7 @@ void hoverDragAndDeactivateKeepInteractionSafe(QApplication& app) {
     host.setFocusPolicy(Qt::StrongFocus);
     host.resize(700, 500);
     adqt::widgets::AdButton trigger(&host);
+    adqt::widgets::AdTooltip::useToolbarStyle(&host);
     trigger.setGeometry(40, 50, 30, 30);
     RecordingAudioGainPopover popup(&trigger, RecordingAudioGainPopover::Source::Microphone);
     host.show();
@@ -466,8 +467,8 @@ void hoverDragAndDeactivateKeepInteractionSafe(QApplication& app) {
     QTest::mousePress(slider, Qt::LeftButton, Qt::NoModifier, thumb);
     flush();
     auto* tooltip = slider->findChild<adqt::widgets::AdTooltip*>();
-    require(slider->sliderDown() && tooltip && tooltip->isVisible() &&
-                tooltip->text() == QStringLiteral("0 dB"),
+    require(slider->sliderDown() && tooltip && tooltip->isVisible() && !tooltip->arrowVisible() &&
+                tooltip->shortcutText().isEmpty() && tooltip->text() == QStringLiteral("0 dB"),
             "pressing the thumb opens its gain tooltip");
     QTest::mouseMove(slider, {slider->width() + 80, 16});
     QTest::qWait(320);

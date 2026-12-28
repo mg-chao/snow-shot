@@ -1,9 +1,12 @@
 #ifndef SNOW_SHOT_STORAGE_CONFIGURATIONSCHEMA_H
 #define SNOW_SHOT_STORAGE_CONFIGURATIONSCHEMA_H
 
+#include "snow_shot/shortcuts/shortcutbinding.h"
+
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QMap>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -47,6 +50,10 @@ class ConfigurationSchema final {
     [[nodiscard]] static const ConfigurationSchemaEntry* entry(const QString& key);
     [[nodiscard]] static bool contains(const QString& key);
     [[nodiscard]] static bool allowsModifierOnlyShift(const QString& key);
+    [[nodiscard]] static shortcuts::ShortcutBindingList shortcutBindings(const QString& key,
+                                                                         const QJsonValue& value,
+                                                                         bool* valid = nullptr,
+                                                                         bool* changed = nullptr);
     [[nodiscard]] static QJsonValue defaultValue(const QString& key);
     // File and archive restores reconcile legacy shortcut names after all assignments are known.
     enum class UnmappedShortcuts { Reject, PreserveForMigration };
@@ -55,7 +62,8 @@ class ConfigurationSchema final {
               UnmappedShortcuts unmapped = UnmappedShortcuts::Reject);
     [[nodiscard]] static QMap<QString, QJsonValue>
     migrateLegacyValues(QMap<QString, QJsonValue> values, int version = 0,
-                        const QString& defaultScope = QStringLiteral("image_files"));
+                        const QString& defaultScope = QStringLiteral("image_files"),
+                        QSet<QString>* explicitlyMigrated = nullptr);
     // Accepts a JSON number that is a finite integer in [1, INT_MAX].
     [[nodiscard]] static bool parseIntegerVersion(const QJsonValue& value, int* version);
     [[nodiscard]] static int currentVersion();

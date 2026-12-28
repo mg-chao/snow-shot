@@ -498,6 +498,7 @@ class FloatingToolbarController::Impl {
         if (iconWindow)
             return;
         iconWindow = surface(QStringLiteral("floatingToolbarIconWindow"));
+        adqt::widgets::AdTooltip::useToolbarStyle(iconWindow.get());
         icon = snowflake(iconWindow.get());
 #ifdef Q_OS_MACOS
         QObject::connect(icon, &QAbstractButton::clicked, &q, [this] { showToolbar(); });
@@ -565,6 +566,7 @@ class FloatingToolbarController::Impl {
     }
     adqt::widgets::AdContextMenu* makeMenu(QWidget* parent) {
         auto* menu = new adqt::widgets::AdContextMenu(parent);
+        adqt::widgets::AdTooltip::useToolbarStyle(menu);
         menu->setDeleteOnHide();
         menus.removeIf([](const auto& entry) { return entry.isNull(); });
         menus.push_back(menu);

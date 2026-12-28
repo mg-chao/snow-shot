@@ -10,6 +10,7 @@
 
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/pinnedimageexportoptions.h"
 
@@ -105,12 +106,7 @@ QJsonArray stringArray(const QStringList& values) {
 }
 
 shortcuts::ShortcutBindingList shortcutValue(const QString& key) {
-    const bool allowModifierOnlyShift = ConfigurationSchema::allowsModifierOnlyShift(key);
-    const bool allowModifierOnlyAlt = key == QStringLiteral("screenshot_shortcuts/toggle_guides");
-    return shortcuts::shortcutBindingsFromJson(
-        cache().value(key), allowModifierOnlyShift, -1, nullptr, nullptr, allowModifierOnlyAlt,
-        key.startsWith(u"global_shortcuts/") ? shortcuts::ShortcutPolicy::Native
-                                             : shortcuts::ShortcutPolicy::Application);
+    return cache().shortcutBindings(key);
 }
 
 bool setShortcutValue(const QString& key, const shortcuts::ShortcutBindingList& bindings) {
@@ -144,54 +140,11 @@ const QStringList& drawingShortcutToolIds() {
 
 const QStringList& screenshotShortcutActionIds() {
     static const QStringList ids = [] {
-        QStringList result = {
-            QStringLiteral("move_tool"),
-            QStringLiteral("move_cursor_up"),
-            QStringLiteral("move_cursor_down"),
-            QStringLiteral("move_cursor_left"),
-            QStringLiteral("move_cursor_right"),
-            QStringLiteral("move_entire_selection"),
-            QStringLiteral("keep_selection_width_and_height_consistent"),
-            QStringLiteral("selection_aspect_ratio_snap"),
-            QStringLiteral("switch_selection_between_window_and_window_sub_element"),
-            QStringLiteral("next_selection_type"),
-            QStringLiteral("previous_selection_type"),
-            QStringLiteral("previous_screenshot_history"),
-            QStringLiteral("next_screenshot_history"),
-            QStringLiteral("duplicate_latest_region"),
-            QStringLiteral("add_screenshot_region"),
-            QStringLiteral("subtract_screenshot_region"),
-            QStringLiteral("select_previously_selected_area"),
-            QStringLiteral("select_next_previously_selected_area"),
-            QStringLiteral("recapture"),
-            QStringLiteral("toggle_cursor_visibility"),
-            QStringLiteral("copy_color"),
-            QStringLiteral("toggle_coordinate_mode"),
-            QStringLiteral("toggle_guides"),
-            QStringLiteral("table_recognition"),
-            QStringLiteral("qr_code_recognition"),
-            QStringLiteral("video_recording"),
-            QStringLiteral("text_recognition"),
-            QStringLiteral("text_recognition_copy"),
-            QStringLiteral("text_translation"),
-            QStringLiteral("scrolling_screenshot"),
-            QStringLiteral("quick_save"),
-            QStringLiteral("print"),
-            QStringLiteral("save_as_file"),
-            QStringLiteral("image_editing"),
-            QStringLiteral("open_in_another_app"),
-            QStringLiteral("upload_to_cloud"),
-            QStringLiteral("pin_to_screen"),
-            QStringLiteral("pin_window_to_screen"),
-            QStringLiteral("cancel_screenshot"),
-            QStringLiteral("copy_to_clipboard"),
-            QStringLiteral("undo"),
-            QStringLiteral("redo"),
-        };
-        result.removeIf([](const QString& id) {
-            return !snow_shot::app::editionConfigurationKeyAvailable(
-                QStringLiteral("screenshot_shortcuts/") + id);
-        });
+        QStringList result;
+        for (const auto& action : shortcuts::screenshotShortcuts) {
+            if (snow_shot::app::editionConfigurationKeyAvailable(action.key()))
+                result.append(action.id.toString());
+        }
         return result;
     }();
     return ids;
@@ -199,11 +152,7 @@ const QStringList& screenshotShortcutActionIds() {
 
 const QStringList& pinToScreenShortcutActionIds() {
     static const QStringList ids = {
-        QStringLiteral("copy_to_clipboard"),
         QStringLiteral("copy_original_content"),
-        QStringLiteral("print"),
-        QStringLiteral("save_as_file"),
-        QStringLiteral("upload_to_cloud"),
         QStringLiteral("drawing_mode"),
         QStringLiteral("resize_window"),
         QStringLiteral("toggle_playback"),
@@ -221,10 +170,6 @@ const QStringList& pinToScreenShortcutActionIds() {
         QStringLiteral("show_shadow"),
         QStringLiteral("close_window"),
         QStringLiteral("destroy_window"),
-        QStringLiteral("move_cursor_up"),
-        QStringLiteral("move_cursor_down"),
-        QStringLiteral("move_cursor_left"),
-        QStringLiteral("move_cursor_right"),
         QStringLiteral("increase_opacity"),
         QStringLiteral("decrease_opacity"),
         QStringLiteral("increase_scale"),
@@ -235,8 +180,6 @@ const QStringList& pinToScreenShortcutActionIds() {
         QStringLiteral("flip_vertical"),
         QStringLiteral("reset_transform"),
         QStringLiteral("split_image"),
-        QStringLiteral("image_editing"),
-        QStringLiteral("open_in_another_app"),
         QStringLiteral("image_compression"),
         QStringLiteral("apply_crop"),
         QStringLiteral("cancel_crop"),
@@ -1761,6 +1704,37 @@ bool ScreenshotSettings::setWindowElementApi(const QString& api) const {
     return cache().setValue(QStringLiteral("screenshot/window_element_api"), api);
 }
 
+bool isReservedLocalShortcut(QStringView key, const shortcuts::ShortcutBinding& shortcut) {
+    constexpr QStringView screenshot = u"screenshot_shortcuts/";
+    if (key.startsWith(screenshot)) {
+        if (shortcuts::resolveShortcut(shortcut) ==
+            shortcuts::resolveShortcut(QKeyCombination(Qt::Key_Return)))
+            return true;
+        if (!shortcuts::isSharedShortcut(key.sliced(screenshot.size())))
+            return false;
+    } else if (!key.startsWith(u"pin_to_screen_shortcuts/")) {
+        return false;
+    }
+    // Shared commands must leave the built-in Paste bindings available.
+    // Storage can also run under QCoreApplication, without a Qt platform theme.
+    const auto paste = qobject_cast<QGuiApplication*>(QCoreApplication::instance())
+                           ? QKeySequence::keyBindings(QKeySequence::Paste)
+                           : QList<QKeySequence>{QKeySequence(Qt::CTRL | Qt::Key_V),
+#ifdef Q_OS_MACOS
+                                                 QKeySequence(Qt::META | Qt::Key_Y),
+#else
+                                                 QKeySequence(Qt::SHIFT | Qt::Key_Insert),
+#endif
+                                                 QKeySequence(Qt::Key_Paste)};
+    return std::ranges::any_of(paste, [&shortcut](const QKeySequence& sequence) {
+        if (sequence.count() != 1)
+            return false;
+        const shortcuts::ShortcutBinding fixed{sequence.toString(QKeySequence::PortableText)};
+        return shortcut == fixed ||
+               shortcuts::bindingsConflict(shortcut, fixed, shortcuts::ShortcutPolicy::Application);
+    });
+}
+
 LocalShortcutValidation validateLocalShortcutChanges(const QMap<QString, QJsonValue>& current,
                                                      const QMap<QString, QJsonValue>& changes,
                                                      LocalShortcutValidationScope scope) {
@@ -1820,9 +1794,10 @@ LocalShortcutValidation validateLocalShortcutChanges(const QMap<QString, QJsonVa
                 }
                 if (validate && canvas && !shortcuts::canvasShortcutAllowed(key, chord))
                     return {Failure::Invalid, {}};
-                if (edited && group.prefix == u"pin_to_screen_shortcuts/" &&
-                    PinToScreenShortcutSettings::isReservedShortcut(binding))
-                    return {Failure::AlreadyInUse, {}};
+                if (edited && isReservedLocalShortcut(key, binding))
+                    return {group.prefix == u"screenshot_shortcuts/" ? Failure::Invalid
+                                                                     : Failure::AlreadyInUse,
+                            {}};
 
                 const auto [begin, end] = std::as_const(owners).equal_range(chord);
                 for (auto it = begin; it != end; ++it) {
@@ -1885,17 +1860,26 @@ bool ScreenshotShortcutSettings::setShortcuts(
 shortcuts::ShortcutBindingMap ScreenshotShortcutSettings::allShortcuts() const {
     shortcuts::ShortcutBindingMap result;
     for (const QString& actionId : screenshotShortcutActionIds()) {
-        result.insert(actionId, shortcutValue(screenshotShortcutKey(actionId)));
+        result.insert(actionId, shortcutValue(QStringLiteral("screenshot_shortcuts/") + actionId));
     }
     return result;
 }
 
+shortcuts::ShortcutBindingList
+ScreenshotShortcutSettings::activeShortcutsFor(const QString& id) const {
+    if ((id == u"previous_screenshot_history" || id == u"next_screenshot_history") &&
+        ApplicationStorage::instance().captureHistoryPolicy().mode != CaptureHistoryMode::Full)
+        return {};
+    auto bindings = shortcuts(id);
+    if (id == u"copy_to_clipboard")
+        bindings.append(shortcuts::ShortcutBinding{QStringLiteral("Enter")});
+    return bindings;
+}
+
 shortcuts::ShortcutBindingMap ScreenshotShortcutSettings::activeShortcuts() const {
-    auto result = allShortcuts();
-    if (ApplicationStorage::instance().captureHistoryPolicy().mode != CaptureHistoryMode::Full) {
-        result[QStringLiteral("previous_screenshot_history")].clear();
-        result[QStringLiteral("next_screenshot_history")].clear();
-    }
+    shortcuts::ShortcutBindingMap result;
+    for (const auto& id : screenshotShortcutActionIds())
+        result.insert(id, activeShortcutsFor(id));
     return result;
 }
 
@@ -1952,7 +1936,7 @@ bool DrawingShortcutSettings::setShortcuts(const QString& toolId,
 shortcuts::ShortcutBindingMap DrawingShortcutSettings::allShortcuts() const {
     shortcuts::ShortcutBindingMap result;
     for (const QString& toolId : drawingShortcutToolIds()) {
-        result.insert(toolId, shortcutValue(drawingShortcutKey(toolId)));
+        result.insert(toolId, shortcutValue(QStringLiteral("drawing_shortcuts/") + toolId));
     }
     return result;
 }
@@ -1963,15 +1947,41 @@ bool DrawingShortcutSettings::setAllShortcutsAtomic(
                                       drawingShortcutToolIds(), shortcutsByTool);
 }
 
+QMap<QString, QJsonValue> displacedPinShortcuts(const QMap<QString, QJsonValue>& values) {
+    const auto pinPrefix = QStringLiteral("pin_to_screen_shortcuts/");
+    shortcuts::LocalShortcutOwners shared;
+    for (const auto& action : shortcuts::screenshotShortcuts) {
+        if (!action.displacesPinShortcut())
+            continue;
+        const auto key = action.key();
+        const auto bindings = ConfigurationSchema::shortcutBindings(key, values.value(key));
+        for (const auto& shortcut : shortcuts::resolveShortcuts(bindings))
+            shared.add(key, shortcut);
+    }
+    QMap<QString, QJsonValue> repairs;
+    for (auto it = values.lowerBound(pinPrefix);
+         it != values.cend() && it.key().startsWith(pinPrefix); ++it) {
+        auto bindings = ConfigurationSchema::shortcutBindings(it.key(), it.value());
+        const auto count = bindings.size();
+        shared.removeConflicts(it.key(), bindings);
+        if (bindings.size() != count)
+            repairs.insert(it.key(), shortcuts::shortcutBindingsToJson(bindings));
+    }
+    return repairs;
+}
+
 CanvasShortcutBindings canvasShortcutBindings() {
     CanvasShortcutBindings result;
     const ScreenshotShortcutSettings screenshot;
     shortcuts::LocalShortcutOwners history;
-    for (const auto& id : {QStringLiteral("undo"), QStringLiteral("redo")}) {
+    for (const auto& command : shortcuts::screenshotShortcuts) {
+        if (!command.targetsWindow(shortcuts::ShortcutTarget::Canvas))
+            continue;
+        const auto id = command.id.toString();
         const auto bindings = screenshot.shortcuts(id);
         result.history.insert(id, bindings);
         for (const auto& chord : shortcuts::resolveShortcuts(bindings))
-            history.add(screenshotShortcutKey(id), chord);
+            history.add(command.key(), chord);
     }
 
     // Keep explicit legacy assignments in storage. A blocked or declined history command
@@ -1982,7 +1992,7 @@ CanvasShortcutBindings canvasShortcutBindings() {
     return result;
 }
 
-PinnedEditorShortcutBindings PinToScreenShortcutSettings::editorShortcuts() const {
+PinnedEditorShortcutBindings pinnedEditorShortcuts() {
     // Older profiles can explicitly bind Resize window and an editor command to the same
     // exclusive chord. Keep Resize's original priority even when it cannot activate.
     shortcuts::LocalShortcutOwners resize;
@@ -1993,8 +2003,12 @@ PinnedEditorShortcutBindings PinToScreenShortcutSettings::editorShortcuts() cons
     PinnedEditorShortcutBindings result;
     result.canvas = canvasShortcutBindings();
     const ScreenshotShortcutSettings screenshot;
-    for (const auto& id : shortcuts::pinnedEditActions)
-        result.actions.insert(id, screenshot.shortcuts(id));
+    for (const auto& command : shortcuts::screenshotShortcuts) {
+        if (command.targetsWindow(shortcuts::ShortcutTarget::PinnedEditor)) {
+            const auto id = command.id.toString();
+            result.actions.insert(id, screenshot.shortcuts(id));
+        }
+    }
 
     const auto filter = [&resize](shortcuts::ShortcutBindingMap& bindings, auto keyFor) {
         for (auto it = bindings.begin(); it != bindings.end(); ++it)
@@ -2006,26 +2020,42 @@ PinnedEditorShortcutBindings PinToScreenShortcutSettings::editorShortcuts() cons
     return result;
 }
 
-shortcuts::ShortcutBindingMap PinToScreenShortcutSettings::activeShortcuts(bool editing) const {
-    auto result = allShortcuts();
+PinnedShortcutBindings PinToScreenShortcutSettings::activeShortcuts(PinnedShortcutMode mode) const {
+    PinnedShortcutBindings result;
+    auto& window = result.window;
+    const bool playback = mode == PinnedShortcutMode::Playback;
+    const auto target = playback ? shortcuts::ShortcutTarget::PinnedPlayback
+                                 : shortcuts::ShortcutTarget::PinnedWindow;
+    // Inactive contexts cannot claim a chord, even as a disabled command.
+    for (const auto& id : pinToScreenShortcutActionIds()) {
+        if ((playback && shortcuts::isPinnedStillImageShortcut(id)) ||
+            (!playback && shortcuts::isPinnedPlaybackShortcut(id)) ||
+            (mode != PinnedShortcutMode::Edit && id == u"resize_window"))
+            continue;
+        window.insert(id, shortcutValue(QStringLiteral("pin_to_screen_shortcuts/") + id));
+    }
     // A dedicated pin command takes precedence over OCR in older configurations
     // that explicitly assigned the same chord to both.
     shortcuts::LocalShortcutOwners pinned;
-    for (auto it = result.cbegin(); it != result.cend(); ++it) {
+    for (auto it = window.cbegin(); it != window.cend(); ++it) {
         const auto key = pinToScreenShortcutKey(it.key());
         for (const auto& chord : shortcuts::resolveShortcuts(it.value()))
             pinned.add(key, chord);
     }
-    for (const auto& id :
-         {QStringLiteral("text_recognition"), QStringLiteral("text_recognition_copy")}) {
-        auto bindings = ScreenshotShortcutSettings().shortcuts(id);
-        pinned.removeConflicts(screenshotShortcutKey(id), bindings);
-        result.insert(id, std::move(bindings));
+    const ScreenshotShortcutSettings screenshot;
+    for (const auto& action : shortcuts::screenshotShortcuts) {
+        if (!action.targetsWindow(target))
+            continue;
+        const auto id = action.id.toString();
+        auto bindings = screenshot.shortcuts(id);
+        if (action.pinConflict == shortcuts::PinConflict::PreferPin)
+            pinned.removeConflicts(action.key(), bindings);
+        window.insert(id, std::move(bindings));
     }
-    if (!editing)
+    if (mode != PinnedShortcutMode::Edit)
         return result;
 
-    // The same pin has two modes. Only exclusive chords owned by the editor are
+    // During annotation, only exclusive chords owned by the editor are
     // withdrawn from pin commands. Keep other aliases and ordinary priority fallback.
     QSet<shortcuts::ResolvedShortcut> claimed;
     const auto claim = [&claimed](const shortcuts::ShortcutBindingList& bindings) {
@@ -2034,7 +2064,8 @@ shortcuts::ShortcutBindingMap PinToScreenShortcutSettings::activeShortcuts(bool 
                 claimed.insert(chord);
         }
     };
-    const auto editor = editorShortcuts();
+    result.editor = pinnedEditorShortcuts();
+    const auto& editor = result.editor;
     for (const auto& bindings : editor.canvas.history)
         claim(bindings);
     for (const auto& bindings : editor.canvas.drawing)
@@ -2042,7 +2073,7 @@ shortcuts::ShortcutBindingMap PinToScreenShortcutSettings::activeShortcuts(bool 
     for (const auto& bindings : editor.actions)
         claim(bindings);
     if (!claimed.isEmpty()) {
-        for (auto& bindings : result) {
+        for (auto& bindings : window) {
             bindings.removeIf([&](const auto& binding) {
                 return claimed.contains(shortcuts::resolveShortcut(binding));
             });
@@ -2057,26 +2088,6 @@ PinToScreenShortcutSettings::shortcuts(const QString& actionId) const {
     return key.isEmpty() ? shortcuts::ShortcutBindingList{} : shortcutValue(key);
 }
 
-bool PinToScreenShortcutSettings::isReservedShortcut(const shortcuts::ShortcutBinding& shortcut) {
-    // Storage can also run under QCoreApplication, without a Qt platform theme.
-    const auto paste = qobject_cast<QGuiApplication*>(QCoreApplication::instance())
-                           ? QKeySequence::keyBindings(QKeySequence::Paste)
-                           : QList<QKeySequence>{QKeySequence(Qt::CTRL | Qt::Key_V),
-#ifdef Q_OS_MACOS
-                                                 QKeySequence(Qt::META | Qt::Key_Y),
-#else
-                                                 QKeySequence(Qt::SHIFT | Qt::Key_Insert),
-#endif
-                                                 QKeySequence(Qt::Key_Paste)};
-    return std::ranges::any_of(paste, [&shortcut](const QKeySequence& sequence) {
-        if (sequence.count() != 1)
-            return false;
-        const shortcuts::ShortcutBinding fixed{sequence.toString(QKeySequence::PortableText)};
-        return shortcut == fixed ||
-               shortcuts::bindingsConflict(shortcut, fixed, shortcuts::ShortcutPolicy::Application);
-    });
-}
-
 bool PinToScreenShortcutSettings::setShortcuts(
     const QString& actionId, const shortcuts::ShortcutBindingList& bindings) const {
     const QString key = pinToScreenShortcutKey(actionId);
@@ -2087,7 +2098,8 @@ bool PinToScreenShortcutSettings::setShortcuts(
 shortcuts::ShortcutBindingMap PinToScreenShortcutSettings::allShortcuts() const {
     shortcuts::ShortcutBindingMap result;
     for (const QString& actionId : pinToScreenShortcutActionIds()) {
-        result.insert(actionId, shortcutValue(pinToScreenShortcutKey(actionId)));
+        result.insert(actionId,
+                      shortcutValue(QStringLiteral("pin_to_screen_shortcuts/") + actionId));
     }
     return result;
 }
@@ -2154,7 +2166,8 @@ bool ScreenRecordingShortcutSettings::setShortcuts(
 shortcuts::ShortcutBindingMap ScreenRecordingShortcutSettings::allShortcuts() const {
     shortcuts::ShortcutBindingMap result;
     for (const QString& actionId : screenRecordingShortcutActionIds()) {
-        result.insert(actionId, shortcutValue(screenRecordingShortcutKey(actionId)));
+        result.insert(actionId,
+                      shortcutValue(QStringLiteral("screen_recording_shortcuts/") + actionId));
     }
     return result;
 }

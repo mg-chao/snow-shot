@@ -93,6 +93,7 @@ ScreenshotToolPaletteButtonMetrics buttonMetrics(qreal scale) {
 } // namespace
 
 ScreenshotToolbarPanel::ScreenshotToolbarPanel(QWidget* parent) : QFrame(parent) {
+    adqt::widgets::AdTooltip::useToolbarStyle(this);
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     setPanelScale(1.0);
     const auto& themeManager = snow_shot::presentation::styles::ThemeManager::instance();

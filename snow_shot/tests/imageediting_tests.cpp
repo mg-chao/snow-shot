@@ -63,6 +63,7 @@
 #include "widgets/color_picker.h"
 #include "widgets/select.h"
 #include "widgets/slider.h"
+#include "toolbar_tooltip_test_support.h"
 #include "icon_renderer.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
@@ -1536,6 +1537,11 @@ void verifyCropToolHighlight(snow_shot::presentation::ImageEditingWindow& window
 }
 void verifyEditingToolbar(snow_shot::presentation::ImageEditingWindow& window) {
     verifyCropToolHighlight(window);
+    auto* fit = window.canvas()->findChild<QWidget*>(QStringLiteral("imageEditingFit"));
+    adqt::widgets::AdTooltip ordinary;
+    ordinary.setAnchorWidget(window.canvas());
+    require(snow_shot::tests::showsToolbarTooltip(fit) && ordinary.arrowVisible(),
+            "the transform toolbar must scope its tooltip style to its own controls");
     using Tool = ScreenshotToolPalette::Tool;
     using Mode = snow_shot::presentation::ImageEditingCanvas::Mode;
     auto* palette = window.palette();

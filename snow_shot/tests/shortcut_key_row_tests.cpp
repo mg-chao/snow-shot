@@ -4,6 +4,7 @@
 #include "shortcut_layout_test_support.h"
 #include "snow_shot/presentation/components/shortcutkeyrow.h"
 #include "snow_shot/presentation/components/formfields.h"
+#include "snow_shot/presentation/windowcloseshortcut.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include "snow_shot/presentation/wheeladjustmentcursor.h"
 #include "snow_shot/shortcuts/shortcutdisplayservice.h"
@@ -1597,6 +1598,14 @@ void localShortcutRecordersUseOnlyNormalKeyEvents() {
     }
 }
 
+void sharedRecorderForwardsBareShiftToValidation() {
+    PrintScreenRecordingSession session(ShortcutKeyRowConfig::ValidationScope::SharedShortcut);
+    session.key(QEvent::KeyPress, Qt::Key_Shift, Qt::ShiftModifier);
+    session.flush();
+    require(session.validated == QStringList{QStringLiteral("Shift")},
+            "shared actions must validate the same bare Shift binding as screenshot actions");
+}
+
 void recordingShortcutRecorderAcceptsControlKeysAndEscape() {
     for (const auto combination :
          {QKeyCombination(Qt::ControlModifier, Qt::Key_E),
@@ -1726,6 +1735,25 @@ void contextMenuRecorderAcceptsOnlyOneLogicalCharacter() {
     require(saved.isEmpty(), "clearing the recorder commits an empty assignment");
 }
 
+void shortcutRecorderCapturesStandardClose() {
+#ifdef Q_OS_MACOS
+    PrintScreenRecordingSession session(ShortcutKeyRowConfig::ValidationScope::DrawingShortcut);
+    int closes = 0;
+    shortcuts::installWindowCloseShortcut(session.row.get(), [&] { ++closes; });
+    session.key(QEvent::KeyPress, Qt::Key_F4, Qt::ControlModifier);
+    session.key(QEvent::KeyRelease, Qt::Key_F4, Qt::ControlModifier);
+    require(closes == 0 && session.validated == QStringList{QStringLiteral("Ctrl+F4")},
+            "recording Command+F4 must not close Settings");
+    session.modal->acceptButton()->click();
+    session.flush();
+    require(portableText(session.saved) == QStringList{QStringLiteral("Ctrl+F4")},
+            "the recorded close shortcut must be saved as a drawing shortcut");
+    PhysicalKeyEvent press(QEvent::KeyPress, Qt::Key_W, Qt::ControlModifier);
+    QApplication::sendEvent(session.row.get(), &press);
+    require(closes == 1, "Settings must resume standard Close after recording");
+#endif
+}
+
 void shortcutRecordersOwnFocusNavigationKeysWhileRecording() {
     using Scope = ShortcutKeyRowConfig::ValidationScope;
     enum class Entry { Empty, Existing, Added };
@@ -1741,8 +1769,8 @@ void shortcutRecordersOwnFocusNavigationKeysWhileRecording() {
         KeyCase{Qt::Key_Backtab, Qt::ShiftModifier, QStringLiteral("Shift+Backtab")},
     };
     for (const Scope scope :
-         {Scope::GlobalShortcut, Scope::ScreenshotShortcut, Scope::DrawingShortcut,
-          Scope::PinnedWindowShortcut, Scope::RecordingShortcut}) {
+         {Scope::GlobalShortcut, Scope::SharedShortcut, Scope::ScreenshotShortcut,
+          Scope::DrawingShortcut, Scope::PinnedWindowShortcut, Scope::RecordingShortcut}) {
         for (const Entry entry : {Entry::Empty, Entry::Existing, Entry::Added}) {
             PrintScreenRecordingSession session(
                 scope, entry == Entry::Empty ? QStringList() : QStringList{QStringLiteral("F3")});
@@ -2195,6 +2223,8 @@ void shortcutConflictCanBeClearedWithoutAcceptingDraft() {
     auto* content = row.findChild<QWidget*>(QStringLiteral("shortcutConfigContent"));
     auto* modal = row.findChild<adqt::widgets::AdModal*>();
     require(content && modal, "open the conflict fixture");
+    shortcuts::installWindowCloseShortcut(
+        &row, [] { require(false, "a replacement shortcut must not close the settings window"); });
     content->window()->activateWindow();
     content->setFocus();
     PrintScreenRecordingSession::flush();
@@ -2211,6 +2241,7 @@ void shortcutConflictCanBeClearedWithoutAcceptingDraft() {
     for (const auto& [key, modifiers, expected] :
          {std::tuple{Qt::Key_Tab, Qt::NoModifier, "Tab"},
           std::tuple{Qt::Key_Tab, Qt::ShiftModifier, "Shift+Tab"},
+          std::tuple{Qt::Key_F4, Qt::ControlModifier, "Ctrl+F4"},
           std::tuple{Qt::Key_Shift, Qt::ShiftModifier, "Shift"}}) {
         PhysicalKeyEvent replacement(QEvent::KeyPress, key, modifiers);
         QApplication::sendEvent(content, &replacement);
@@ -2576,8 +2607,10 @@ int main(int argc, char** argv) {
     printScreenRecordingPreservesEventOrderAndLifecycle();
     localShortcutRecordersUseOnlyNormalKeyEvents();
     applicationEnterRecorderUnifiesBothKeys();
+    sharedRecorderForwardsBareShiftToValidation();
     recordingShortcutRecorderAcceptsControlKeysAndEscape();
     contextMenuRecorderAcceptsOnlyOneLogicalCharacter();
+    shortcutRecorderCapturesStandardClose();
     shortcutRecordersOwnFocusNavigationKeysWhileRecording();
     nativePrintScreenRecordingPreservesModifiers();
     drawingRecorderUsesLocalValidationLanguage();

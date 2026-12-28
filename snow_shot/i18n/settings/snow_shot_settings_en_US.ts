@@ -1738,8 +1738,8 @@
             <translation>Another clipboard operation replaced the log export</translation>
         </message>
         <message>
-            <source>Could not load microphones. Reopen the list to try again.</source>
-            <translation>Could not load microphones. Reopen the list to try again.</translation>
+            <source>Could not load microphones. Reopen the list to try again</source>
+            <translation>Could not load microphones. Reopen the list to try again</translation>
         </message>
         <message>
             <source>Could not restore the Windows context menu preference</source>
@@ -2195,6 +2195,22 @@
         <message>
             <source>Autostart</source>
             <translation>Autostart</translation>
+        </message>
+        <message>
+            <source>Available in all three windows. Enter also copies in the screenshot window</source>
+            <translation>Available in all three windows. Enter also copies in the screenshot window</translation>
+        </message>
+        <message>
+            <source>Available in screenshots and Image editing</source>
+            <translation>Available in screenshots and Image editing</translation>
+        </message>
+        <message>
+            <source>Available in screenshots and pinned images</source>
+            <translation>Available in screenshots and pinned images</translation>
+        </message>
+        <message>
+            <source>Available in screenshots, pinned images and Image editing</source>
+            <translation>Available in screenshots, pinned images and Image editing</translation>
         </message>
         <message>
             <source>BMP</source>
@@ -3431,6 +3447,10 @@
         <message>
             <source>General</source>
             <translation>General</translation>
+        </message>
+        <message>
+            <source>General actions</source>
+            <translation>General actions</translation>
         </message>
         <message>
             <source>General system integration settings</source>
@@ -5225,6 +5245,10 @@
             <translation>Shared image export settings for screenshot and pin-to-screen windows</translation>
         </message>
         <message>
+            <source>Shared shortcut</source>
+            <translation>Shared shortcut</translation>
+        </message>
+        <message>
             <source>Sharp</source>
             <translation>Sharp</translation>
         </message>
@@ -5253,8 +5277,12 @@
             <translation>Shortcut keys for recording controls</translation>
         </message>
         <message>
-            <source>Shortcut keys for screenshot tools and cursor movement</source>
-            <translation>Shortcut keys for screenshot tools and cursor movement</translation>
+            <source>Shortcut keys for screenshot tools and selection</source>
+            <translation>Shortcut keys for screenshot tools and selection</translation>
+        </message>
+        <message>
+            <source>Shortcuts shared by Screenshots, Pin to screen and Image editing</source>
+            <translation>Shortcuts shared by Screenshots, Pin to screen and Image editing</translation>
         </message>
         <message>
             <source>Show a button in the text recognition toolbar that sends recognized text to the translation page</source>
