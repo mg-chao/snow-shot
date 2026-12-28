@@ -80,7 +80,8 @@ class CanvasShortcuts final : public QObject {
             return;
         const auto update = [this](const Handles& handles, const auto& values) {
             for (auto it = handles.cbegin(); it != handles.cend(); ++it)
-                static_cast<void>(m_manager->setShortcuts(it.value(), values.value(it.key())));
+                static_cast<void>(m_manager->setShortcuts(it.value(), values.value(it.key()),
+                                                          Manager::Update::Refresh));
         };
         update(m_history, bindings.history);
         update(m_drawing, bindings.drawing);

@@ -4,6 +4,8 @@
 #include "snow_shot/storage/storageresult.h"
 
 #include "snow_shot/mouseoperations.h"
+#include "snow_shot/shortcuts/shortcutbinding.h"
+#include <QHash>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QMap>
@@ -47,6 +49,7 @@ class ConfigurationStore final : public QObject {
     [[nodiscard]] QJsonValue defaultValue(const QString& key) const;
     [[nodiscard]] QMap<QString, QJsonValue> snapshot() const;
     [[nodiscard]] quint64 revision() const;
+    [[nodiscard]] shortcuts::ShortcutBindingList shortcutBindings(const QString& key) const;
     [[nodiscard]] mouse::Bindings mouseBindings() const;
     [[nodiscard]] std::optional<mouse::Action> mouseAction(mouse::Category category,
                                                            mouse::Binding binding) const;
@@ -132,6 +135,8 @@ class ConfigurationStore final : public QObject {
     QMutex m_ioMutex;
     const QMap<QString, QJsonValue> m_defaults;
     QMap<QString, QJsonValue> m_values;
+    // Parsed on first use and invalidated under the same lock as m_values.
+    mutable QHash<QString, shortcuts::ShortcutBindingList> m_shortcutBindings;
     mouse::Bindings m_mouseBindings;
     QJsonObject m_document;
     QString m_lastError;

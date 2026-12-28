@@ -116,6 +116,13 @@ class Service {
         return u"http://127.0.0.1:"_s + QString::number(listener.serverPort());
     }
 
+    [[nodiscard]] QString profileKey(const QString& account) const {
+        return QString::fromLatin1(
+            QCryptographicHash::hash(origin().toUtf8() + '\0' + account.toUtf8(),
+                                     QCryptographicHash::Sha256)
+                .toHex());
+    }
+
     void set(const QString& account, const QString& key, const QJsonValue& value) {
         snapshots[account].insert(key, QJsonObject{{u"op"_s, u"set"_s}, {u"value"_s, value}});
         ++revisions[account];
@@ -123,6 +130,17 @@ class Service {
 
     [[nodiscard]] QJsonObject operation(const QString& account, const QString& key) const {
         return snapshots.value(account).value(key).toObject();
+    }
+
+    [[nodiscard]] QList<QSet<QString>> lastChangeGroups() const {
+        QList<QSet<QString>> groups;
+        for (const auto group : lastUpdate.value(u"groups"_s).toArray()) {
+            QSet<QString> keys;
+            for (const auto change : group.toObject().value(u"changes"_s).toArray())
+                keys.insert(change.toObject().value(u"key"_s).toString());
+            groups.append(keys);
+        }
+        return groups;
     }
 
     void release() {
@@ -277,10 +295,10 @@ class Device {
     CloudSettingsSyncService sync;
 
     Device(const QString& path, const Service& service, bool writable = true,
-           int retryInitialMs = 10'000)
+           int retryInitialMs = 10'000, int editDelayMs = 40)
         : store(path, true, writable, 100), client(service.origin()),
           account(client, {.persistSecrets = false}), sync(account, store,
-                                                           {.editDelayMs = 40,
+                                                           {.editDelayMs = editDelayMs,
                                                             .trayIntervalMs = 1'800'000,
                                                             .retryInitialMs = retryInitialMs,
                                                             .observeConnectivity = false,
@@ -707,10 +725,7 @@ void radialMenuSync(const QString& firstPath, const QString& secondPath) {
     Service service;
     service.set(u"A"_s, size, u"large"_s);
     {
-        const auto owner =
-            QString::fromLatin1(QCryptographicHash::hash(service.origin().toUtf8() + '\0' + 'A',
-                                                         QCryptographicHash::Sha256)
-                                    .toHex());
+        const auto owner = service.profileKey(u"A"_s);
         const QJsonObject rejected{
             {u"operation"_s, QJsonObject{{u"op"_s, u"set"_s}, {u"value"_s, shortcut}}},
             {u"sequence"_s, u"1"_s},
@@ -990,6 +1005,390 @@ void unsupportedShortcutList(const QString& path) {
             "an unsupported member preserves the entire local action while other changes sync");
 }
 
+namespace shared_shortcuts {
+const auto lock = u"pin_to_screen_shortcuts/toggle_lock"_s;
+const auto quick = u"screenshot_shortcuts/quick_save"_s;
+const auto copy = u"screenshot_shortcuts/copy_to_clipboard"_s;
+const auto nextFrame = u"pin_to_screen_shortcuts/next_frame"_s;
+const QJsonArray f8{QJsonObject{{u"portable"_s, u"F8"_s}}};
+const QJsonArray f9{QJsonObject{{u"portable"_s, u"F9"_s}}};
+const QJsonArray f10{QJsonObject{{u"portable"_s, u"F10"_s}}};
+const QJsonArray both{f8.first(), f9.first()};
+
+void releasedSharedKeyConverges(const QTemporaryDir& temp) {
+    Service service;
+    service.set(u"A"_s, lock, both);
+    service.set(u"A"_s, quick, f8);
+    Device first(temp.filePath(u"before-release.json"_s), service);
+    first.signInAndSync(u"A"_s);
+    require(first.store.value(lock) == f9 && first.store.value(quick) == f8 &&
+                service.operation(u"A"_s, lock).value(u"value"_s) == f9,
+            "the shared binding displaces only one lock shortcut locally and on the server");
+    const auto print = u"screenshot_shortcuts/print"_s;
+    require(first.store.setValues({{quick, QJsonArray{}}, {print, f8}}),
+            "transfer the shared F8 binding to Print");
+    first.check();
+    Device second(temp.filePath(u"after-release.json"_s), service);
+    second.signInAndSync(u"A"_s);
+    require(first.store.value(quick) == QJsonArray{} && second.store.value(quick) == QJsonArray{},
+            "both clients see the cleared shared binding");
+    require(first.store.value(print) == f8 && second.store.value(print) == f8,
+            "the server accepts a transfer of the repaired chord");
+    require(first.store.setValue(print, QJsonArray{}), "release F8 entirely");
+    first.check();
+    Device third(temp.filePath(u"after-clear.json"_s), service);
+    third.signInAndSync(u"A"_s);
+    require(first.store.value(lock) == f9 && third.store.value(lock) == f9 &&
+                third.store.value(print) == QJsonArray{},
+            "a new client must not resurrect a pin binding after the shared key is released");
+}
+
+void seedAndPinReleaseAreAtomic(const QString& path) {
+    Service service;
+    service.set(u"A"_s, lock, both);
+    Device device(path, service);
+    require(device.store.setValue(quick, f8), "seed a signed-out Quick save binding");
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(lock) == f9 &&
+                service.operation(u"A"_s, lock).value(u"value"_s) == f9 &&
+                service.operation(u"A"_s, quick).value(u"value"_s) == f8,
+            "first sync transfers the chord without losing the other pin alias");
+    require(service.lastChangeGroups().contains({quick, lock}),
+            "a seeded shared key and the pin releasing it must have one atomic group");
+}
+
+void competingPinRepair(const QString& path, const QString& changedKey, const QJsonArray& changed,
+                        const QJsonArray& expected, bool seedPin = false) {
+    Service service;
+    service.set(u"A"_s, quick, f8);
+    if (!seedPin)
+        service.set(u"A"_s, lock, both);
+    service.holdWrite = true;
+    Device device(path, service);
+    if (seedPin)
+        require(device.store.setValue(lock, both), "seed both pin aliases before first sign-in");
+    device.signIn(u"A"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold the first shortcut repair");
+    require(device.store.value(lock) == f9, "the first snapshot projects only the free alias");
+    service.set(u"A"_s, changedKey, changed);
+    service.holdWrite = false;
+    service.release();
+    device.check();
+    require(device.store.value(lock) == expected &&
+                service.operation(u"A"_s, lock).value(u"value"_s) == expected,
+            "a revision conflict must recompute ownership from both original aliases");
+}
+
+void competingRepairs(const QTemporaryDir& temp) {
+    competingPinRepair(temp.filePath(u"new-pin.json"_s), lock, {f8.first(), f10.first()}, f10);
+    competingPinRepair(temp.filePath(u"released-shared.json"_s), quick, f10, both);
+    competingPinRepair(temp.filePath(u"moved-shared.json"_s), quick, f9, f8);
+    competingPinRepair(temp.filePath(u"repaired-seed.json"_s), quick, f9, f8, true);
+}
+
+void pendingAliasMatchesPreviousCloudValue(const QString& path) {
+    Service service;
+    service.set(u"A"_s, quick, f8);
+    service.set(u"A"_s, lock, f9);
+    service.holdRead = true;
+    service.holdWrite = true;
+    Device device(path, service);
+    device.signIn(u"A"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold the first snapshot");
+    require(device.store.setValue(lock, both), "add F8 before learning about the shared owner");
+    service.holdRead = false;
+    service.release();
+    waitUntil([&] { return service.held.size() == 1; }, "hold the projected pin edit");
+    require(device.store.value(lock) == f9, "the projected edit matches the previous server value");
+    service.set(u"A"_s, quick, f10);
+    service.holdWrite = false;
+    service.release();
+    device.check();
+    require(device.store.value(lock) == both &&
+                service.operation(u"A"_s, lock).value(u"value"_s) == both,
+            "an unchanged server value cannot acknowledge a rejected projection");
+}
+
+void localChangeBeforeRepairUpload(const QString& path) {
+    Service service;
+    service.set(u"A"_s, quick, f8);
+    service.set(u"A"_s, lock, both);
+    service.holdRead = true;
+    // Keep the automatic upload behind the edit timer until the manual check.
+    Device device(path, service, true, 10'000, 60'000);
+    device.signIn(u"A"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold the initial read for a local edit");
+    require(device.store.setValue(font, 22), "start the edit timer");
+    QCoreApplication::processEvents();
+    service.holdRead = false;
+    service.release();
+    waitUntil([&] { return !device.sync.checking(); }, "first projection completes");
+    require(service.writes == 0 && device.store.value(lock) == f9,
+            "the pin release is visible locally and still waiting for upload");
+    require(device.store.setValue(quick, f10), "release F8 before the repair is sent");
+    device.check();
+    require(service.unchanged == 1 && device.store.value(lock) == both &&
+                service.operation(u"A"_s, lock).value(u"value"_s) == both &&
+                service.operation(u"A"_s, quick).value(u"value"_s) == f10,
+            "an unchanged server revision must still account for a new local owner");
+}
+
+void restartDuringPinRepair(const QString& path, bool committed) {
+    Service service;
+    service.set(u"A"_s, quick, f8);
+    service.holdWrite = true;
+    {
+        Device device(path, service);
+        require(device.store.setValue(lock, both), "seed two pin aliases");
+        device.signIn(u"A"_s);
+        waitUntil([&] { return service.held.size() == 1; }, "checkpoint the projected seed");
+        require(device.store.value(lock) == f9, "the shared key hides F8 during the first sync");
+    }
+    // The process never sees the response. Moving Quick save before the write
+    // invalidates its revision. Moving it afterwards leaves an accepted release.
+    service.holdWrite = false;
+    if (!committed)
+        service.set(u"A"_s, quick, f10);
+    service.release();
+    if (committed)
+        service.set(u"A"_s, quick, f10);
+    Device restored(path, service);
+    restored.signInAndSync(u"A"_s);
+    const auto& expected = committed ? f9 : both;
+    require(restored.store.value(lock) == expected &&
+                service.operation(u"A"_s, lock).value(u"value"_s) == expected &&
+                service.writes == (committed ? 1 : 2),
+            "restart must retry only uncommitted repairs using the full seed");
+}
+
+void signOutDuringPinRepair(const QString& path) {
+    Service service;
+    service.set(u"A"_s, quick, f8);
+    service.set(u"A"_s, lock, both);
+    service.holdWrite = true;
+    Device device(path, service);
+    device.signIn(u"A"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "interrupt an automatic pin repair");
+    device.account.signOut();
+    service.set(u"A"_s, quick, f9);
+    service.holdWrite = false;
+    service.release();
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(lock) == f8 &&
+                service.operation(u"A"_s, lock).value(u"value"_s) == f8,
+            "sign-out must not convert an unfinished server repair into a private assignment");
+}
+
+void pendingPinUpgrade(const QString& path, const QJsonValue& cloudQuick,
+                       const QJsonArray& expectedCloud, const QJsonArray& expectedLocal) {
+    Service service;
+    if (!cloudQuick.isUndefined())
+        service.set(u"A"_s, quick, cloudQuick);
+    const auto owner = service.profileKey(u"A"_s);
+    {
+        const QJsonObject edit{
+            {u"sequence"_s, u"1"_s},
+            {u"operation"_s, QJsonObject{{u"op"_s, u"set"_s}, {u"value"_s, both}}}};
+        const QJsonObject profile{{u"joined"_s, true},
+                                  {u"read"_s, true},
+                                  {u"confirmed"_s, service.snapshots[u"A"_s]},
+                                  {u"values"_s, QJsonObject{{quick, f8}, {lock, both}}},
+                                  {u"local_only"_s, QJsonArray{quick}},
+                                  {u"sequence"_s, u"1"_s},
+                                  {u"pending"_s, QJsonObject{{lock, edit}}}};
+        const QJsonObject journal{{u"version"_s, 1},
+                                  {u"profiles"_s, QJsonObject{{owner, profile}}}};
+        ConfigurationStore store(path, true, true);
+        require(store.setCloudSyncState(journal) && store.flushNow().success,
+                "persist a legacy pending pin edit and a private shared key");
+    }
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    require(service.operation(u"A"_s, lock).value(u"value"_s) == expectedCloud &&
+                device.store.value(lock) == expectedLocal &&
+                service.operation(u"A"_s, quick).value(u"value"_s) == cloudQuick,
+            "only the current cloud assignment may displace an alias from a pending upload");
+}
+
+void builtInEnterMigration(const QString& path, bool seedNextFrame) {
+    const QJsonArray ctrlC{QJsonObject{{u"portable"_s, u"Ctrl+C"_s}}};
+    const QJsonArray enter{QJsonObject{{u"portable"_s, u"Enter"_s}}};
+    Service service;
+    service.set(u"A"_s, copy, QJsonArray{ctrlC.first(), QJsonObject{{u"portable"_s, u"Return"_s}}});
+    Device device(path, service);
+    if (seedNextFrame) {
+        require(device.store.setValue(copy, f8, ConfigurationWriteOrigin::ImportDefaults),
+                "a private Copy alias must not leak into the legacy release");
+        require(device.store.setValue(nextFrame, enter), "seed a pin assignment on Enter");
+    }
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(copy) == ctrlC &&
+                service.operation(u"A"_s, copy).value(u"value"_s) == ctrlC,
+            "the legacy Copy operation must release Enter on the server and retain Ctrl+C");
+    if (seedNextFrame) {
+        require(service.lastChangeGroups().contains({copy, nextFrame}),
+                "release and transfer Enter in the same upload group");
+    } else {
+        require(device.store.setValue(nextFrame, enter), "assign the released Enter key");
+        device.check();
+    }
+    require(device.store.value(nextFrame) == enter &&
+                service.operation(u"A"_s, nextFrame).value(u"value"_s) == enter,
+            "sync must retain the pin assignment after Enter becomes a screenshot built-in");
+}
+
+void competingCopyMigration(const QString& path) {
+    const QJsonObject enter{{u"portable"_s, u"Return"_s}};
+    Service service;
+    service.set(u"A"_s, copy, QJsonArray{enter});
+    service.holdWrite = true;
+    Device device(path, service);
+    device.signIn(u"A"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold a legacy Enter release");
+    service.set(u"A"_s, copy, f10);
+    service.holdWrite = false;
+    service.release();
+    device.check();
+    require(device.store.value(copy) == f10 && service.writes == 1 &&
+                service.operation(u"A"_s, copy).value(u"value"_s) == f10,
+            "a newer Copy assignment supersedes the automatic clear");
+    const QJsonArray unsupported{enter, QJsonObject{{u"portable"_s, u"UnknownFutureKey"_s}}};
+    service.set(u"A"_s, copy, unsupported);
+    device.check();
+    require(device.store.value(copy) == f10 && service.writes == 1 &&
+                service.operation(u"A"_s, copy).value(u"value"_s) == unsupported,
+            "an unsupported alias prevents rewriting the entire cloud action");
+}
+
+void privateShortcutsStayLocalDuringRepair(const QString& path) {
+    Service service;
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    require(device.store.setValue(quick, f8, ConfigurationWriteOrigin::ImportDefaults),
+            "an implicit imported shortcut must stay on this device");
+    service.set(u"A"_s, lock, both);
+    device.check();
+    require(device.store.value(lock) == f9 && service.operation(u"A"_s, quick).isEmpty() &&
+                service.operation(u"A"_s, lock).value(u"value"_s) == both,
+            "a private shared shortcut must not displace a cloud assignment");
+    require(
+        device.store.setValues({{quick, QJsonArray{}}, {lock, QJsonArray{f8.first(), f10.first()}}},
+                               ConfigurationWriteOrigin::ImportDefaults),
+        "keep a private pin shortcut");
+    service.set(u"A"_s, quick, f8);
+    device.check();
+    require(device.store.value(lock) == f10 &&
+                service.operation(u"A"_s, lock).value(u"value"_s) == both,
+            "a private alias is never uploaded as part of a pin repair");
+}
+
+void sharedShortcutUpgrade(const QString& path) {
+    const auto save = u"screenshot_shortcuts/save_as_file"_s;
+    const auto retired = u"pin_to_screen_shortcuts/save_as_file"_s;
+    const QJsonArray enter{QJsonObject{{u"portable"_s, u"Num+Enter"_s}}};
+    Service service;
+    service.set(u"A"_s, retired, f9);
+    service.set(u"A"_s, quick, f8);
+    service.set(u"A"_s, lock, both);
+    service.set(u"A"_s, copy, enter);
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    const auto verify = [&] {
+        require(
+            device.store.value(save) == device.store.defaultValue(save) &&
+                device.store.value(copy) == QJsonArray{} && device.store.value(quick) == f8 &&
+                device.store.value(lock) == f9 && !device.store.snapshot().contains(retired) &&
+                !QJsonDocument(device.store.cloudSyncState()).toJson().contains(retired.toUtf8()),
+            "cloud migration ignores old pin overrides and removes only overlapping keys");
+    };
+    verify();
+    const auto writes = service.writes;
+    device.check();
+    verify();
+    require(service.writes == writes,
+            "an unchanged snapshot does not upload shortcut repairs again");
+    service.set(u"A"_s, copy, QJsonArray{enter.first(), f9.first()});
+    device.check();
+    require(device.store.value(copy) == f9 && device.store.value(lock) == QJsonArray{},
+            "a shared-only cloud update can release the final local pin shortcut");
+    service.set(u"A"_s, lock, both);
+    device.check();
+    require(device.store.value(lock) == QJsonArray{},
+            "a later pin-only update cannot take active shared shortcuts");
+    device.signInAndSync(u"B"_s);
+    device.check();
+    require(device.store.value(copy) == device.store.defaultValue(copy),
+            "the other account retains its own Copy shortcut");
+    device.signInAndSync(u"A"_s);
+    device.check();
+    require(device.store.value(copy) == f9 && device.store.value(lock) == QJsonArray{},
+            "restoring a profile retains the migrated shortcuts");
+}
+
+void run(const QTemporaryDir& temp) {
+    releasedSharedKeyConverges(temp);
+    privateShortcutsStayLocalDuringRepair(temp.filePath(u"private-shortcuts.json"_s));
+    seedAndPinReleaseAreAtomic(temp.filePath(u"seed-and-release.json"_s));
+    competingRepairs(temp);
+    pendingAliasMatchesPreviousCloudValue(temp.filePath(u"unchanged-pin.json"_s));
+    localChangeBeforeRepairUpload(temp.filePath(u"unsent-repair.json"_s));
+    restartDuringPinRepair(temp.filePath(u"accepted-repair.json"_s), true);
+    restartDuringPinRepair(temp.filePath(u"stale-repair.json"_s), false);
+    signOutDuringPinRepair(temp.filePath(u"interrupted-repair.json"_s));
+    pendingPinUpgrade(temp.filePath(u"private-quick.json"_s), QJsonValue::Undefined, both, f9);
+    pendingPinUpgrade(temp.filePath(u"released-quick.json"_s), f10, both, both);
+    pendingPinUpgrade(temp.filePath(u"cloud-quick.json"_s), f9, f8, f8);
+    builtInEnterMigration(temp.filePath(u"legacy-enter.json"_s), false);
+    builtInEnterMigration(temp.filePath(u"seed-enter.json"_s), true);
+    competingCopyMigration(temp.filePath(u"competing-copy.json"_s));
+    sharedShortcutUpgrade(temp.filePath(u"shared-upgrade.json"_s));
+}
+} // namespace shared_shortcuts
+
+void retiredShortcutJournal(const QString& path) {
+    const auto copy = u"screenshot_shortcuts/copy_to_clipboard"_s;
+    const auto old = u"pin_to_screen_shortcuts/copy_to_clipboard"_s;
+    const QJsonArray enter{u"Return"_s};
+    const QJsonObject values{{copy, enter}, {old, QJsonArray{u"F8"_s}}};
+    const QJsonObject edit{{u"sequence"_s, u"1"_s},
+                           {u"operation"_s, QJsonObject{{u"op"_s, u"set"_s}, {u"value"_s, enter}}}};
+    const QJsonObject pending{{old, edit}, {copy, edit}};
+    const QJsonObject profile{{u"values"_s, values},
+                              {u"seed"_s, values},
+                              {u"pending"_s, pending},
+                              {u"sent"_s, QJsonObject{{old, edit}}},
+                              {u"confirmed"_s, values},
+                              {u"deferred_bindings"_s, QJsonArray{old}},
+                              {u"local_only"_s, QJsonArray{old}}};
+    const QJsonObject journal{{u"version"_s, 1},
+                              {u"signed_out"_s, values},
+                              {u"signed_out_local_only"_s, QJsonArray{old}},
+                              {u"profiles"_s, QJsonObject{{u"other"_s, profile}}}};
+    {
+        ConfigurationStore store(path, true, true);
+        require(store.setCloudSyncState(journal) && store.flushNow().success,
+                "persist a legacy shortcut journal");
+    }
+    ConfigurationStore store(path, true, true);
+    const auto state = store.cloudSyncState();
+    const auto upgraded = state.value(u"profiles"_s).toObject().value(u"other"_s).toObject();
+    const auto operation = upgraded.value(u"pending"_s)
+                               .toObject()
+                               .value(copy)
+                               .toObject()
+                               .value(u"operation"_s)
+                               .toObject();
+    require(state.value(u"version"_s) == snow_shot::storage::cloudSyncJournalVersion &&
+                upgraded.value(u"resume"_s).toBool() &&
+                !QJsonDocument(state).toJson().contains(old.toUtf8()) &&
+                state.value(u"signed_out"_s).toObject().value(copy) == QJsonArray{} &&
+                upgraded.value(u"seed"_s).toObject().value(copy) == QJsonArray{} &&
+                operation.value(u"op"_s) == u"clear"_s &&
+                operation.value(u"value"_s) == QJsonArray{} && store.flushNow().success &&
+                ConfigurationStore(path, true, false).cloudSyncState() == state,
+            "inactive profiles and pending uploads cannot reintroduce retired pin keys or Enter");
+}
+
 void sharedCanvasShortcutEditsAreIndependent(const QString& path) {
     const auto line = u"drawing_shortcuts/line"_s;
     const auto print = u"screenshot_shortcuts/print"_s;
@@ -1028,13 +1427,7 @@ void atomicShortcutSwap(const QString& path, const QString& first, const QString
     require(device.store.setValues({{first, secondChord}, {second, firstChord}, {font, 22}}),
             "submit two dependent bindings and an independent font size");
     device.check();
-    QList<QSet<QString>> groups;
-    for (const auto group : service.lastUpdate.value(u"groups"_s).toArray()) {
-        QSet<QString> keys;
-        for (const auto change : group.toObject().value(u"changes"_s).toArray())
-            keys.insert(change.toObject().value(u"key"_s).toString());
-        groups.append(keys);
-    }
+    const auto groups = service.lastChangeGroups();
     require(groups.size() == 2 && groups.contains({first, second}) && groups.contains({font}) &&
                 service.operation(u"A"_s, first).value(u"value"_s) == secondChord &&
                 service.operation(u"A"_s, second).value(u"value"_s) == firstChord &&
@@ -1110,9 +1503,7 @@ void explorerSettingsOnUpgrade(const QString& path) {
 void writeLegacyExplorerProfile(const QString& path, const Service& service,
                                 const QJsonObject& profile, const QString& scope) {
     const auto toggle = u"system/annotation_mode_when_opening_for_editing"_s;
-    const auto owner = QString::fromLatin1(
-        QCryptographicHash::hash(service.origin().toUtf8() + '\0' + 'A', QCryptographicHash::Sha256)
-            .toHex());
+    const auto owner = service.profileKey(u"A"_s);
     const QJsonObject journal{{u"version"_s, 1},
                               {u"signed_out"_s, QJsonObject{{toggle, false}}},
                               {u"profiles"_s, QJsonObject{{owner, profile}}}};
@@ -1220,15 +1611,8 @@ void mousePreferencesOnUpgrade(const QString& path) {
                                 {close, encode({Kind::Click, Qt::BackButton, Qt::ShiftModifier})}}),
         "reassign the single-click family released by Menu");
     device.check();
-    bool atomic = false;
-    for (const auto group : service.lastUpdate.value(u"groups"_s).toArray()) {
-        QSet<QString> changed;
-        for (const auto edit : group.toObject().value(u"changes"_s).toArray())
-            changed.insert(edit.toObject().value(u"key"_s).toString());
-        if (changed == QSet<QString>{menu, close})
-            atomic = true;
-    }
-    require(atomic, "a click and double-click transfer is synchronized as one group");
+    require(service.lastChangeGroups().contains({menu, close}),
+            "a click and double-click transfer is synchronized as one group");
 }
 
 void signedOutMouseEditMergesWithLegacyCloud(const QString& path) {
@@ -1614,13 +1998,15 @@ int main(int argc, char* argv[]) {
                        u"global_shortcuts/screenshot_copy"_s);
     atomicShortcutSwap(temp.filePath(u"shared-ocr-swap.json"_s),
                        u"screenshot_shortcuts/text_recognition"_s,
-                       u"pin_to_screen_shortcuts/save_as_file"_s);
+                       u"pin_to_screen_shortcuts/always_on_top"_s);
     atomicShortcutSwap(temp.filePath(u"canvas-redo-swap.json"_s),
                        u"drawing_shortcuts/reset_canvas"_s, u"screenshot_shortcuts/redo"_s,
                        u"Ctrl+Shift+Z"_s);
     atomicShortcutSwap(temp.filePath(u"resize-reset-swap.json"_s),
                        u"drawing_shortcuts/reset_canvas"_s,
                        u"pin_to_screen_shortcuts/resize_window"_s, u"Ctrl+Shift+Z"_s);
+    shared_shortcuts::run(temp);
+    retiredShortcutJournal(temp.filePath(u"shared-journal.json"_s));
     sharedCanvasShortcutEditsAreIndependent(temp.filePath(u"shared-canvas.json"_s));
     atomicShortcutSwap(temp.filePath(u"modified-copy-swap.json"_s), u"drawing_shortcuts/line"_s,
                        u"screenshot_shortcuts/print"_s, u"Ctrl+Shift+C"_s);

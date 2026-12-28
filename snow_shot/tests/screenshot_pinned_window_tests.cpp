@@ -7480,7 +7480,9 @@ void pinnedImageWorkflowShortcuts(ScreenshotPinnedWindow& window, QWidget& canva
         require(settings.setShortcuts(id, {key}), "bind the image workflow shortcut");
     };
     bind(QStringLiteral("split_image"), QStringLiteral("F6"));
-    bind(QStringLiteral("image_editing"), QStringLiteral("F7"));
+    const snow_shot::storage::ScreenshotShortcutSettings shared;
+    const auto editId = QStringLiteral("image_editing");
+    require(shared.setShortcuts(editId, {QStringLiteral("F7")}), "bind shared Image editing");
     bind(QStringLiteral("image_compression"), QStringLiteral("F8"));
 
     int edits = 0;
@@ -7526,12 +7528,12 @@ void pinnedImageWorkflowShortcuts(ScreenshotPinnedWindow& window, QWidget& canva
         require(action && action->text().endsWith(QStringLiteral("\t") + QString::fromLatin1(key)),
                 "image shortcut labels survive menu refresh and retranslation");
     }
-    bind(QStringLiteral("image_editing"), QStringLiteral("F9"));
+    require(shared.setShortcuts(editId, {QStringLiteral("F9")}), "rebind shared Image editing");
     sendShortcut(canvas, Qt::Key_F7);
     sendShortcut(canvas, Qt::Key_F9);
     require(edits == 2, "only the rebound shortcut opens the editor");
-    for (const auto& id : {QStringLiteral("split_image"), QStringLiteral("image_editing"),
-                           QStringLiteral("image_compression")})
+    require(shared.setShortcuts(editId, {}), "clear shared Image editing");
+    for (const auto& id : {QStringLiteral("split_image"), QStringLiteral("image_compression")})
         require(settings.setShortcuts(id, {}), "clear the image shortcut");
     sendShortcut(canvas, Qt::Key_F9);
     auto* editing =
@@ -7711,7 +7713,8 @@ void pinnedImageProcessingShortcuts() {
                      [&] { ++editRequests; });
     QObject::connect(&window, &ScreenshotPinnedWindow::imageEditingOutputRequested, &observer,
                      [&] { ++outputEditRequests; });
-    require(settings.setShortcuts(editId, {QStringLiteral("P")}), "share P with the Brush tool");
+    const snow_shot::storage::ScreenshotShortcutSettings shared;
+    require(shared.setShortcuts(editId, {QStringLiteral("P")}), "share P with the Brush tool");
     sendShortcut(*canvas, Qt::Key_P);
     require(editRequests == 0 && outputEditRequests == 0 &&
                 canvas->canvasTool() == SnowCanvasTool::FreeDraw,
@@ -7719,7 +7722,7 @@ void pinnedImageProcessingShortcuts() {
     Access::editSelectionOffscreen(window, false);
     sendShortcut(*canvas, Qt::Key_P);
     require(editRequests == 1, "the same shortcut opens Image editing after annotation ends");
-    require(settings.setShortcuts(editId, {}), "clear the shared Image editing shortcut");
+    require(shared.setShortcuts(editId, {}), "clear the shared Image editing shortcut");
     require(drawingSettings.setShortcuts(QStringLiteral("shape"), originalShapeShortcut),
             "restore the drawing shortcut");
     Access::recognitionOffscreen(window, cachedOcrPinConfig(nullptr));
@@ -7820,6 +7823,15 @@ void pinnedShortcutDisplayUsesSettingsFormat() {
     materializePinnedMenuTree(window);
     auto* action = window.findChild<QAction*>(QStringLiteral("screenshotPinnedDrawingAction"));
     require(action != nullptr, "the pinned menu should be available without showing a window");
+    auto* copy = window.findChild<QAction*>(QStringLiteral("screenshotPinnedCopyAction"));
+    const snow_shot::storage::ScreenshotShortcutSettings shared;
+    const auto copyId = QStringLiteral("copy_to_clipboard");
+    const auto originalCopy = shared.shortcuts(copyId);
+    require(copy && !copy->text().contains(QStringLiteral("Enter")) &&
+                shared.setShortcuts(copyId, {QStringLiteral("F8")}) &&
+                copy->text().endsWith(QStringLiteral("\tF8")) && shared.setShortcuts(copyId, {}) &&
+                !copy->text().contains(u'\t') && shared.setShortcuts(copyId, originalCopy),
+            "pinned Copy legends track the shared keys without advertising screenshot Enter");
     const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
     const auto original = shortcuts.shortcuts(QStringLiteral("drawing_mode"));
     const auto configured = snow_shot::shortcuts::bindingsFromPortableText(
@@ -7854,6 +7866,21 @@ void pinnedShortcutDisplayUsesSettingsFormat() {
         });
     require(shortcuts.setShortcuts(QStringLiteral("drawing_mode"), original),
             "the pinned shortcut fixture should restore its original shortcuts");
+}
+
+void pinnedCloseSurvivesSharedRemap() {
+    ScreenshotPinnedWindow window;
+    window.setAttribute(Qt::WA_DeleteOnClose, false);
+    require(window.present(cachedOcrPinConfig(nullptr)), "present pin for shortcut release");
+    const snow_shot::storage::ScreenshotShortcutSettings shared;
+    const auto id = QStringLiteral("quick_save");
+    const auto original = shared.shortcuts(id);
+    const auto restore = qScopeGuard([&] { shared.setShortcuts(id, original); });
+    sendShortcut(window, Qt::Key_Escape);
+    require(shared.setShortcuts(id, {QStringLiteral("F8")}), "remap Quick save during Escape");
+    require(window.isVisible(), "Close waits for Escape release");
+    releaseShortcut(window, Qt::Key_Escape);
+    require(!window.isVisible(), "a shared remap must preserve the pending pin close");
 }
 
 void pinnedCloseSurvivesLayoutRefresh() {
@@ -8550,7 +8577,7 @@ void pinnedMovementShortcutsMoveOnlyCursorWhenIdle() {
     require(cursorPosition == beforeDiagonal + QPoint(-2, -4) * step,
             "repeat and release must follow the original physical directions across layouts");
 
-    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const snow_shot::storage::ScreenshotShortcutSettings shortcuts;
     const QString actionId = QStringLiteral("move_cursor_up");
     const auto previousShortcuts = shortcuts.shortcuts(actionId);
     require(shortcuts.setShortcuts(actionId, snow_shot::shortcuts::bindingsFromPortableText(
@@ -8629,7 +8656,7 @@ void pinnedNativeDragAcceptsCursorMovementShortcuts(SnowCanvasRuntime&) {
         require(SetCursorPos(position.x(), position.y()) != FALSE,
                 "failed to set the platform cursor position");
     };
-    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const snow_shot::storage::ScreenshotShortcutSettings shortcuts;
     const QString actionId = QStringLiteral("move_cursor_up");
     const auto previousShortcuts = shortcuts.shortcuts(actionId);
     require(shortcuts.setShortcuts(
@@ -8764,7 +8791,7 @@ void pinnedSystemMoveLoopAcceptsMovementShortcuts() {
     const QPoint startingCursor = pinnedWindow->currentNativeGeometry().center();
     setSystemCursorPosition(startingCursor);
 
-    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const snow_shot::storage::ScreenshotShortcutSettings shortcuts;
     const QString actionId = QStringLiteral("move_cursor_up");
     const auto previousShortcuts = shortcuts.shortcuts(actionId);
     require(shortcuts.setShortcuts(actionId, snow_shot::shortcuts::bindingsFromPortableText(
@@ -8836,7 +8863,7 @@ void pinnedSystemMoveLoopAcceptsMovementShortcuts() {
                                            (info.flags & GUI_INMOVESIZE) != 0;
                 const Movement& movement = state->movements->at(state->next++);
                 if (movement.modified) {
-                    const snow_shot::storage::PinToScreenShortcutSettings settings;
+                    const snow_shot::storage::ScreenshotShortcutSettings settings;
                     state->cursorMoved &= settings.setShortcuts(QStringLiteral("move_cursor_up"),
                                                                 {QStringLiteral("Ctrl+Alt+F6")});
                     BYTE modifiedState[256]{};
@@ -16628,6 +16655,36 @@ void pinnedTableHistoryUsesActiveResult() {
 #endif
 }
 
+#ifdef Q_OS_MACOS
+void closeInViewModeAfterEditing() {
+    const snow_shot::storage::DrawingShortcutSettings drawing;
+    const auto original = drawing.arrow();
+    const auto restore = qScopeGuard([&] { drawing.setArrow(original); });
+    require(drawing.setArrow({QStringLiteral("Ctrl+W")}), "assign Command+W to Arrow");
+    for (bool editFirst : {false, true}) {
+        ScreenshotPinnedWindow window;
+        window.setAttribute(Qt::WA_DeleteOnClose, false);
+        auto config = cachedOcrPinConfig(nullptr);
+        config.enableEditing = true;
+        require(window.present(config), "present a pin in view mode");
+        if (editFirst) {
+            ScreenshotPinnedWindowTestAccess::editSelectionOffscreen(window, true);
+            auto* controller = window.findChild<ScreenshotPinnedEditController*>();
+            require(controller && controller->editMode(), "enter annotation mode");
+            ScreenshotPinnedWindowTestAccess::editSelectionOffscreen(window, false);
+            require(!controller->editMode(), "return to view mode");
+        }
+        window.activateWindow();
+        window.setFocus();
+        QCoreApplication::processEvents();
+        require(window.isVisible(), "the pin remains visible before Command+W");
+        sendShortcut(window, Qt::Key_W, Qt::ControlModifier);
+        releaseShortcut(window, Qt::Key_W, Qt::ControlModifier);
+        require(!window.isVisible(), "Command+W must close a viewing pin even after annotation");
+    }
+}
+#endif
+
 void pinnedHistoryShortcutsFollowSettings() {
     QScreen* screen = QGuiApplication::primaryScreen();
     require(screen != nullptr, "a primary screen is required");
@@ -16737,10 +16794,15 @@ void pinnedHistoryShortcutsFollowSettings() {
             require(controller->canvasColorSamplingActive(), "start pinned color sampling");
             press(*canvas, Qt::Key_Y, Qt::ControlModifier);
             require(resets == 0, "blocked Redo must not reset a pin during color sampling");
+            press(*canvas, Qt::Key_F4, Qt::ControlModifier);
+            require(resets == 0 && guardedWindow &&
+                        !ScreenshotPinnedWindowTestAccess::closing(*window),
+                    "blocked Reset must not close a pin during color sampling");
         }
         require(!controller->canvasColorSamplingActive(), "destroying the picker ends sampling");
         press(*canvas, Qt::Key_F4, Qt::ControlModifier);
-        require(resets == 1, "the independent Reset binding must remain active");
+        require(resets == 1 && guardedWindow && !ScreenshotPinnedWindowTestAccess::closing(*window),
+                "the independent Reset binding must reset once without closing the pin");
         require(settings.setShortcuts(QStringLiteral("redo"), {}), "release Ctrl+Y from Redo");
         press(*canvas, Qt::Key_Y, Qt::ControlModifier);
         require(resets == 2 && store.value(resetKey) == configuredReset,
@@ -21345,6 +21407,65 @@ void pinnedQuickSaveKeepsWindowAndConfiguredOutput() {
     config.enableEditing = true;
     require(window->present(config), "pinned quick-save source unavailable");
     waitForUi(50);
+    const snow_shot::storage::ScreenshotShortcutSettings shared;
+    const auto id = QStringLiteral("quick_save");
+    const auto previous = shared.shortcuts(id);
+    const auto restore = qScopeGuard([&] { shared.setShortcuts(id, previous); });
+    require(shared.setShortcuts(id, {QStringLiteral("F7")}), "configure shared Quick save");
+    const auto waitForFile = [&](const QString& path) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!QFileInfo::exists(path) && timer.elapsed() < 10000)
+            waitForUi(10);
+        require(QFileInfo::exists(path), "pinned quick-save did not produce its file");
+        waitForUi(30);
+    };
+    window->activateWindow();
+    {
+        QLineEdit input(window);
+        input.show();
+        input.setFocus();
+        waitForUi(20);
+        sendShortcut(input, Qt::Key_F7);
+        releaseShortcut(input, Qt::Key_F7);
+    }
+    {
+        QDialog dialog(window);
+        dialog.setModal(true);
+        dialog.show();
+        waitForUi(20);
+        sendShortcut(*window, Qt::Key_F7);
+        releaseShortcut(*window, Qt::Key_F7);
+    }
+    window->activateWindow();
+    window->setFocus();
+    waitForUi(50);
+    require(!QDir(output).exists(), "text input and modal dialogs must block Quick save");
+    {
+        const auto hold = QStringLiteral("keep_selection_width_and_height_consistent");
+        const auto saved = shared.shortcuts(hold);
+        const auto restoreShift = qScopeGuard([&] {
+            shared.setShortcuts(id, {QStringLiteral("F7")});
+            shared.setShortcuts(hold, saved);
+        });
+        require(shared.setShortcuts(hold, {}) && shared.setShortcuts(id, {QStringLiteral("Shift")}),
+                "assign standalone Shift to Quick save");
+        sendShortcut(*window, Qt::Key_Shift, Qt::ShiftModifier);
+        sendShortcut(*window, Qt::Key_F8, Qt::ShiftModifier);
+        releaseShortcut(*window, Qt::Key_F8, Qt::ShiftModifier);
+        releaseShortcut(*window, Qt::Key_Shift);
+        require(!ScreenshotPinnedWindowTestAccess::quickSavePending(*window) &&
+                    !QDir(output).exists(),
+                "Shift as part of Shift+F8 must not start Quick save");
+    }
+    sendShortcut(*window, Qt::Key_F7);
+    sendShortcut(*window, Qt::Key_F7, {}, true);
+    releaseShortcut(*window, Qt::Key_F7);
+    const auto first = QDir(output).filePath(QStringLiteral("PinnedQuick.png"));
+    waitForFile(first);
+    require(guarded && window->isVisible() && QImage(first).size() == image.size() &&
+                QDir(output).entryList(QDir::Files).size() == 1 && QFile::remove(first),
+            "a viewing pin must save once without closing");
     auto* edit = buttonNamed(*window, QStringLiteral("Enable annotation mode"));
     require(edit, "pinned drawing control unavailable");
     edit->click();
@@ -21382,21 +21503,28 @@ void pinnedQuickSaveKeepsWindowAndConfiguredOutput() {
         toolbar->findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotQuickSaveButton"));
     require(quick, "pinned quick-save source button unavailable");
     QApplication::clipboard()->setText(QStringLiteral("Keep clipboard"));
-    const auto waitForFile = [&](const QString& path) {
-        QElapsedTimer timer;
-        timer.start();
-        while (!QFileInfo::exists(path) && timer.elapsed() < 10000)
-            waitForUi(10);
-        require(QFileInfo::exists(path), "pinned quick-save did not produce its file");
-        waitForUi(30);
-    };
     for (const QString& dialog : {QStringLiteral("system"), QStringLiteral("snow_shot")}) {
         require(settings.setSaveAsFileDialog(dialog), "pinned dialog setting unavailable");
         const QString name = dialog == QStringLiteral("system")
                                  ? QStringLiteral("PinnedQuick.png")
                                  : QStringLiteral("PinnedQuick_1.png");
-        quick->click();
-        quick->click();
+        if (dialog == QStringLiteral("system")) {
+            quick->click();
+            quick->click();
+        } else {
+            require(shared.setShortcuts(id, {QStringLiteral("F8")}), "remap shared Quick save");
+            window->activateWindow();
+            canvas->setFocus();
+            waitForUi(30);
+            sendShortcut(*canvas, Qt::Key_F7);
+            releaseShortcut(*canvas, Qt::Key_F7);
+            sendShortcut(*canvas, Qt::Key_F8, {}, true);
+            waitForUi(50);
+            require(QDir(output).entryList(QDir::Files).size() == 1,
+                    "the old binding and repeated keys must not save");
+            sendShortcut(*canvas, Qt::Key_F8);
+            releaseShortcut(*canvas, Qt::Key_F8);
+        }
         waitForFile(QDir(output).filePath(name));
         const QImage saved(QDir(output).filePath(name));
         bool hasAnnotation = false;
@@ -21429,7 +21557,18 @@ void pinnedQuickSaveKeepsWindowAndConfiguredOutput() {
     require(settings.setImageSaveDirectory(output), "retry directory setup failed");
     quick->click();
     waitForFile(QDir(output).filePath(QStringLiteral("PinnedQuick_2.png")));
-    quick->click();
+    toolbar->confirmRequested();
+    waitForUi(50);
+    require(!controller->editMode(), "leave annotation mode");
+    window->activateWindow();
+    window->setFocus();
+    waitForUi(30);
+    sendShortcut(*window, Qt::Key_F8);
+    releaseShortcut(*window, Qt::Key_F8);
+    waitForFile(QDir(output).filePath(QStringLiteral("PinnedQuick_3.png")));
+    require(window->isVisible() && QDir(output).entryList(QDir::Files).size() == 4,
+            "the remapped shortcut must save once after leaving annotation");
+    sendShortcut(*window, Qt::Key_F8);
     window->close();
     require(processUntilDeleted(guarded, 2000),
             "closing a pin must cancel pending quick-save safely");
@@ -25654,7 +25793,7 @@ void pinnedPrintingWithoutToolbarAndDelayedCompletion(bool locked) {
                     window.currentNativeGeometry() == geometry,
                 "all native outcomes must preserve pins, lock state, geometry and pending state");
     }
-    const snow_shot::storage::PinToScreenShortcutSettings settings;
+    const snow_shot::storage::ScreenshotShortcutSettings settings;
     const auto original = settings.shortcuts(QStringLiteral("print"));
     const auto restore =
         qScopeGuard([&] { settings.setShortcuts(QStringLiteral("print"), original); });
@@ -25749,7 +25888,7 @@ void pinnedOpenInAnotherApp() {
                                      "retire the dismissed pin chooser");
         require(starts == 1 && !QFileInfo::exists(path),
                 "repeated activation shares one pending chooser and dismissal removes the PNG");
-        const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+        const snow_shot::storage::ScreenshotShortcutSettings shortcuts;
         const QString id = QStringLiteral("open_in_another_app");
         require(shortcuts.setShortcuts(id, {QStringLiteral("F8")}),
                 "assign Open in another app while the pin is visible");
@@ -32248,6 +32387,7 @@ int main(int argc, char* argv[]) {
         if (app.arguments().contains(QStringLiteral("--shortcut-display-only"))) {
             pinnedShortcutDisplayUsesSettingsFormat();
             pinnedCloseSurvivesLayoutRefresh();
+            pinnedCloseSurvivesSharedRemap();
             pinnedMultiSelectionShortcutDisplays();
             return 0;
         }
@@ -32318,6 +32458,9 @@ int main(int argc, char* argv[]) {
         }
         if (app.arguments().contains(QStringLiteral("--history-shortcuts-only"))) {
             pinnedHistoryShortcutsFollowSettings();
+#ifdef Q_OS_MACOS
+            closeInViewModeAfterEditing();
+#endif
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--recognition-history-only"))) {

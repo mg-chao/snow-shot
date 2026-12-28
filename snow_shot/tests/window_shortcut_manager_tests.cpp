@@ -934,6 +934,72 @@ void windowCloseShortcutStaysWithinItsOwnSurface() {
 #endif
 }
 
+void fallbackRespectsContextualModifiers() {
+    QWidget window;
+    WindowShortcutManager manager;
+    manager.addScopeWindow(&window);
+    int closes = 0;
+    int attempts = 0;
+    bool dragging = false;
+    auto close = binding(QStringLiteral("close"), Qt::Key_W, 200, [&] {
+        ++closes;
+        return true;
+    });
+    close.shortcuts = {resolveShortcut(QKeyCombination(Qt::ControlModifier, Qt::Key_W))};
+    close.onlyIfUnbound = true;
+    require(manager.addBinding(&window, std::move(close)), "register the higher-priority fallback");
+    auto move = binding(QStringLiteral("move"), Qt::Key_W, 100, [&] {
+        ++attempts;
+        return false;
+    });
+    move.allowedAdditionalModifiers = Qt::ControlModifier;
+    move.canActivate = [&](const auto&) { return dragging; };
+    const auto handle = manager.addBinding(&window, std::move(move));
+    const auto press = [&] {
+        sendKey(&window, QEvent::KeyPress, Qt::Key_W, Qt::ControlModifier);
+        sendKey(&window, QEvent::KeyRelease, Qt::Key_W);
+    };
+    press();
+    require(closes == 1 && attempts == 0, "an inactive drag cannot reserve an extra modifier");
+    dragging = true;
+    press();
+    require(closes == 1 && attempts == 1, "a declined drag command cannot fall through to Close");
+    dragging = false;
+    require(manager.setShortcuts(handle, {QStringLiteral("W"), QStringLiteral("Ctrl+W")}),
+            "the same control can also bind the modified chord explicitly");
+    press();
+    require(closes == 1 && attempts == 1, "an exact alias reserves the chord even when disabled");
+}
+
+void standardCloseYieldsToLocalBindings() {
+#ifdef Q_OS_MACOS
+    QWidget window;
+    WindowShortcutManager manager;
+    manager.addScopeWindow(&window);
+    int closes = 0;
+    int attempts = 0;
+    snow_shot::presentation::addWindowCloseShortcut(manager, &window, [&] { ++closes; });
+    WindowShortcutManager::Binding local;
+    local.id = QStringLiteral("local");
+    local.activate = [&](const auto&) {
+        ++attempts;
+        return false;
+    };
+    const auto handle = manager.addBinding(&window, std::move(local));
+    const auto commandW = [&] {
+        // The physical W key can produce a different character on another layout.
+        sendNativeKey(&window, QEvent::KeyPress, Qt::Key_Q, Qt::ControlModifier, 13);
+        sendNativeKey(&window, QEvent::KeyRelease, Qt::Key_Q, Qt::NoModifier, 13);
+    };
+    require(manager.setShortcuts(handle, {QStringLiteral("Ctrl+W")}), "bind Command+W locally");
+    commandW();
+    require(attempts == 1 && closes == 0, "a declined local action must not close the window");
+    require(manager.removeBinding(handle), "remove the local Command+W binding");
+    commandW();
+    require(attempts == 1 && closes == 1, "removing the local action restores Command+W");
+#endif
+}
+
 #ifdef Q_OS_WIN
 void windowsRepeatFollowsThePhysicalPress() {
     QWidget window;
@@ -2006,6 +2072,46 @@ void canceledCloseDoesNotStealAnotherManagersFreshPress() {
     require(closes == 1, "canceled ownership must not steal another window's fresh gesture");
 }
 
+void modifierAliasesRespectCommandAndRefreshSemantics() {
+    using Manager = WindowShortcutManager;
+    using Trigger = Manager::Binding::ActivationTrigger;
+    for (const auto trigger : {Trigger::Command, Trigger::Release}) {
+        QWidget window;
+        window.show();
+        Manager manager;
+        manager.addScopeWindow(&window);
+        int count = 0;
+        auto command = binding(QStringLiteral("mixed"), Qt::Key_F7, 100, [&] {
+            ++count;
+            return true;
+        });
+        command.activationTrigger = trigger;
+        const auto handle = manager.addBinding(&window, std::move(command));
+        const auto keys = snow_shot::shortcuts::bindingsFromPortableText(
+            {QStringLiteral("Shift"), QStringLiteral("F7")}, true);
+        require(manager.setShortcuts(handle, keys), "configure mixed aliases");
+        sendKey(&window, QEvent::KeyPress, Qt::Key_Shift);
+        sendKey(&window, QEvent::KeyPress, Qt::Key_F7, Qt::ShiftModifier);
+        sendKey(&window, QEvent::KeyRelease, Qt::Key_F7, Qt::ShiftModifier);
+        sendKey(&window, QEvent::KeyRelease, Qt::Key_Shift);
+        require(count == 0, "a chord must cancel the pending modifier tap");
+        sendKey(&window, QEvent::KeyPress, Qt::Key_Shift);
+        require(count == 0 && manager.setShortcuts(handle, keys, Manager::Update::Refresh),
+                "a bare modifier waits for release across a settings refresh");
+        sendKey(&window, QEvent::KeyRelease, Qt::Key_Shift);
+        require(count == 1, "an isolated modifier tap activates exactly once");
+        sendKey(&window, QEvent::KeyPress, Qt::Key_F7);
+        require(count == (trigger == Trigger::Command ? 2 : 1),
+                "ordinary aliases retain the command trigger");
+        sendKey(&window, QEvent::KeyRelease, Qt::Key_F7);
+        sendKey(&window, QEvent::KeyPress, Qt::Key_Shift);
+        require(manager.setShortcuts(handle, {QStringLiteral("F7")}, Manager::Update::Refresh),
+                "remove the modifier alias");
+        sendKey(&window, QEvent::KeyRelease, Qt::Key_Shift);
+        require(count == 2, "removing the active shortcut cancels the tap");
+    }
+}
+
 void standaloneModifierTapIgnoresChordsAndInterruptions() {
     QWidget window;
     window.setMouseTracking(true);
@@ -2327,8 +2433,11 @@ int main(int argc, char** argv) {
     removedBindingsReleaseTheirLifetimeObservers();
     managerDestructionRetiresObserversBeforeItsState();
     windowCloseShortcutStaysWithinItsOwnSurface();
+    fallbackRespectsContextualModifiers();
+    standardCloseYieldsToLocalBindings();
     sharedShortcutDomainCanonicalizesIdentityAndDisplay();
     applicationEnterIdentityAndDispatchAreUnified();
+    modifierAliasesRespectCommandAndRefreshSemantics();
     standaloneModifierTapIgnoresChordsAndInterruptions();
     pointerCaptureBlocksTapsOnlyWithinTheShortcutScope();
     standaloneControlHoldIsOptInAndReleases();

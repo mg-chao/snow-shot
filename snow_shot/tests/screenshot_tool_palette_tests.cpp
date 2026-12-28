@@ -4597,6 +4597,15 @@ void screenshotActionTooltipsUseConfiguredShortcuts() {
     const snow_shot::storage::ScreenshotShortcutSettings shortcutSettings;
     const snow_shot::shortcuts::ShortcutBindingMap originalShortcuts =
         shortcutSettings.allShortcuts();
+    const auto copyId = QStringLiteral("copy_to_clipboard");
+    require(shortcutSettings.setShortcuts(copyId, {QStringLiteral("F8"), QStringLiteral("F9")}) &&
+                copy->toolTip() == shortcutTooltip(QStringLiteral("Copy to clipboard"),
+                                                   {QStringLiteral("F8"), QStringLiteral("F9"),
+                                                    QStringLiteral("Enter")}) &&
+                shortcutSettings.setShortcuts(copyId, {}) &&
+                copy->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Copy to clipboard"), {QStringLiteral("Enter")}),
+            "the screenshot badge keeps Enter alongside two, one or zero configurable shortcuts");
     require(shortcutSettings.setShortcuts(QStringLiteral("pin_to_screen"),
                                           {QStringLiteral("Ctrl++"), QStringLiteral("Num+1")}),
             "pin shortcut fixture must support a non-default mapping");
@@ -7337,25 +7346,17 @@ void quickSaveStacksAndLayoutMigration() {
     require(normalizedLayout(explicitLayout, kind) == explicitLayout,
             "an explicitly moved Quick save must keep its placement");
     const snow_shot::storage::ScreenshotShortcutSettings screenshotShortcuts;
-    const snow_shot::storage::PinToScreenShortcutSettings pinShortcuts;
     const QString editShortcut = QStringLiteral("image_editing");
     const QString openShortcut = QStringLiteral("open_in_another_app");
-    const auto previousScreenshotShortcut = screenshotShortcuts.shortcuts(editShortcut);
-    const auto previousPinShortcut = pinShortcuts.shortcuts(editShortcut);
-    const auto previousScreenshotOpen = screenshotShortcuts.shortcuts(openShortcut);
-    const auto previousPinOpen = pinShortcuts.shortcuts(openShortcut);
+    const auto previousEdit = screenshotShortcuts.shortcuts(editShortcut);
+    const auto previousOpen = screenshotShortcuts.shortcuts(openShortcut);
     const auto restoreShortcuts = qScopeGuard([&] {
-        screenshotShortcuts.setShortcuts(editShortcut, previousScreenshotShortcut);
-        pinShortcuts.setShortcuts(editShortcut, previousPinShortcut);
-        screenshotShortcuts.setShortcuts(openShortcut, previousScreenshotOpen);
-        pinShortcuts.setShortcuts(openShortcut, previousPinOpen);
+        screenshotShortcuts.setShortcuts(editShortcut, previousEdit);
+        screenshotShortcuts.setShortcuts(openShortcut, previousOpen);
     });
     require(screenshotShortcuts.setShortcuts(openShortcut, {QStringLiteral("F7")}) &&
-                pinShortcuts.setShortcuts(openShortcut, {QStringLiteral("F8")}),
-            "configure distinct screenshot and pinned Open in another app bindings");
-    require(screenshotShortcuts.setShortcuts(editShortcut, {QStringLiteral("F9")}) &&
-                pinShortcuts.setShortcuts(editShortcut, {QStringLiteral("F10")}),
-            "configure distinct screenshot and pinned Image editing bindings");
+                screenshotShortcuts.setShortcuts(editShortcut, {QStringLiteral("F9")}),
+            "configure shared Open in another app and Image editing bindings");
     for (const bool pinned : {false, true}) {
         const auto layoutKind = pinned ? ScreenshotToolbarLayoutKind::PinnedActionTools : kind;
         const auto defaults = normalizedLayout({}, layoutKind);
@@ -7425,9 +7426,8 @@ void quickSaveStacksAndLayoutMigration() {
         auto* popover = popoverForTrigger(trigger);
         auto* editOption = popover->contentWidget()->findChild<adqt::widgets::AdButton*>(
             QStringLiteral("screenshotActionToolGroupOption-image-editing"));
-        require(editOption && editOption->toolTip().contains(pinned ? QStringLiteral("F10")
-                                                                    : QStringLiteral("F9")),
-                "Image editing displays the host-specific shortcut");
+        require(editOption && editOption->toolTip().contains(QStringLiteral("F9")),
+                "Image editing displays the same shortcut on screenshots and pins");
         editOption->click();
         require(edits == 1 && trigger->accessibleName() == QStringLiteral("Save as file"),
                 "Image editing dispatches once and keeps the main Save as file button");
@@ -7442,7 +7442,7 @@ void quickSaveStacksAndLayoutMigration() {
         require(openButton && adqt::icons::describeIcon(openButton->iconRef()).key.name == open &&
                     adqt::icons::describeIcon(openOption->iconRef()).key.name == open,
                 "the standalone button and save group use the Open in another app icon");
-        const auto openKey = pinned ? QStringLiteral("F8") : QStringLiteral("F7");
+        const auto openKey = QStringLiteral("F7");
         require(openOption->toolTip().contains(openKey) && openButton->toolTip().contains(openKey),
                 "the save group and standalone button show the shortcut for this window");
         openOption->click();

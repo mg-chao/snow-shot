@@ -2,6 +2,7 @@
 #include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/shortcuts/pinnedshortcutcontext.h"
 #include "snow_shot/shortcuts/screenshotshortcutcontext.h"
+#include "snow_shot/shortcuts/screenshotshortcut.h"
 
 #include <QGuiApplication>
 
@@ -86,11 +87,14 @@ ShortcutOverlap localShortcutOverlap(QStringView first, QStringView second) {
             return Overlap::Always;
         return Overlap::ExclusiveOnly;
     }
-    if (otherScope == u"pin_to_screen_shortcuts" &&
-        (first == u"screenshot_shortcuts/text_recognition" ||
-         first == u"screenshot_shortcuts/text_recognition_copy") &&
-        !isPinnedPlaybackShortcut(second.sliced(otherScope.size() + 1)))
-        return Overlap::Always;
+    if (otherScope == u"pin_to_screen_shortcuts") {
+        const auto* action = screenshotShortcutForKey(first);
+        const auto target = isPinnedPlaybackShortcut(second.sliced(otherScope.size() + 1))
+                                ? ShortcutTarget::PinnedPlayback
+                                : ShortcutTarget::PinnedWindow;
+        if (action && action->targetsWindow(target))
+            return Overlap::Always;
+    }
     return Overlap::None;
 }
 

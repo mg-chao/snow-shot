@@ -521,7 +521,7 @@ QString BuiltInSettingsBackend::selectOptionsError(SettingsSelectBinding binding
     if (binding == SettingsSelectBinding::ScreenRecordingMicrophoneDevice &&
         m_microphoneScan == MicrophoneScan::Failed)
         return QCoreApplication::translate(
-            "SettingsBackend", "Could not load microphones. Reopen the list to try again.");
+            "SettingsBackend", "Could not load microphones. Reopen the list to try again");
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     if (binding == SettingsSelectBinding::TranslationService)
         return m_translationService != nullptr
@@ -2862,6 +2862,7 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         }
         return resetValues(defaults);
     }
+    case SettingsSectionReset::SharedShortcuts:
     case SettingsSectionReset::ScreenshotEditorShortcuts:
     case SettingsSectionReset::ScreenshotOtherShortcuts:
     case SettingsSectionReset::DrawingShortcuts:

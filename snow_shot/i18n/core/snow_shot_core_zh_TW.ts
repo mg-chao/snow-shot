@@ -502,6 +502,10 @@
             <translation>%1 不能用作截圖快速鍵，請嘗試其他按鍵</translation>
         </message>
         <message>
+            <source>%1 cannot be used as a shared shortcut, try another key</source>
+            <translation>%1 不能用作共用快速鍵，請嘗試其他按鍵</translation>
+        </message>
+        <message>
             <source>%1 cannot be used as an annotation shortcut, try another key</source>
             <translation>%1 不能用作標註快速鍵，請嘗試其他按鍵</translation>
         </message>
@@ -550,6 +554,10 @@
             <translation>無效的截圖快速鍵</translation>
         </message>
         <message>
+            <source>Invalid shared shortcut</source>
+            <translation>無效的共用快速鍵</translation>
+        </message>
+        <message>
             <source>Press a letter or digit</source>
             <translation>請按下一個字母或數字</translation>
         </message>
@@ -576,6 +584,10 @@
         <message>
             <source>This key cannot be used as a screenshot shortcut, try another key</source>
             <translation>此按鍵不能用作截圖快速鍵，請嘗試其他按鍵</translation>
+        </message>
+        <message>
+            <source>This key cannot be used as a shared shortcut, try another key</source>
+            <translation>此按鍵不能用作共用快速鍵，請嘗試其他按鍵</translation>
         </message>
         <message>
             <source>This key cannot be used as an annotation shortcut, try another key</source>

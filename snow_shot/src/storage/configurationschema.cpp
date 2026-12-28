@@ -2,6 +2,7 @@
 #include "snow_shot/image/screenshotselectioneffect.h"
 #include "snow_shot/mouseoperations.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/shortcutmigration.h"
 #include "snow_shot/storage/exporttasks.h"
 #include "snow_shot/ocrtextoptions.h"
 #include "snow_shot/proxyconfiguration.h"
@@ -251,7 +252,7 @@ constexpr SchemaAllowedValues kFloatingToolbarDropBehaviorValues = {
 constexpr SchemaString kRadialMenuButtonSizes[] = {u"small", u"medium", u"large"};
 constexpr SchemaAllowedValues kRadialMenuButtonSizeValues = {kRadialMenuButtonSizes,
                                                              std::size(kRadialMenuButtonSizes)};
-constexpr int kConfigurationSchemaVersion = 13;
+constexpr int kConfigurationSchemaVersion = 14;
 constexpr ConfigurationIntegerRange kSchemaRange1{kConfigurationSchemaVersion,
                                                   kConfigurationSchemaVersion, 1};
 constexpr SchemaString kSchemaStrings4[] = {u"system", u"light", u"dark"};
@@ -443,7 +444,6 @@ constexpr SchemaString kSchemaStrings74[] = {u"Ctrl+S"};
 constexpr SchemaString kSchemaStrings75[] = {u"Ctrl+F"};
 constexpr SchemaString kSchemaStrings76[] = {u"Alt+W"};
 constexpr SchemaString kSchemaStrings77[] = {u"Esc"};
-constexpr SchemaString kSchemaStrings78[] = {u"Ctrl+C", u"Return"};
 constexpr SchemaString kSchemaStrings79[] = {u"Ctrl+Z"};
 constexpr SchemaString kSchemaStrings80[] = {u"Ctrl+Y"};
 constexpr SchemaString kSchemaStrings81[] = {u"Ctrl+E"};
@@ -714,8 +714,6 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"cloud_upload/configuration", factoryDefault(SchemaDefaultFactory::CloudUpload),
      ConfigurationValueKind::Structured},
     {u"screenshot_shortcuts/upload_to_cloud", stringsDefault(kSchemaStrings2),
-     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"pin_to_screen_shortcuts/upload_to_cloud", stringsDefault(kSchemaStrings2),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"floating_toolbar/enabled", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"floating_toolbar/drop_behavior", stringDefault(u"pin_to_screen"),
@@ -1295,7 +1293,7 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screenshot_shortcuts/cancel_screenshot", stringsDefault(kSchemaStrings77),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"screenshot_shortcuts/copy_to_clipboard", stringsDefault(kSchemaStrings78),
+    {u"screenshot_shortcuts/copy_to_clipboard", stringsDefault(kSchemaStrings82),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screenshot_shortcuts/undo", stringsDefault(kSchemaStrings79),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
@@ -1325,17 +1323,9 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screen_recording_shortcuts/end_recording", stringsDefault(kSchemaStrings77),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"pin_to_screen_shortcuts/copy_to_clipboard", stringsDefault(kSchemaStrings82),
-     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"pin_to_screen_shortcuts/copy_original_content", stringsDefault(kSchemaStrings83),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"pin_to_screen_shortcuts/print", stringsDefault(kSchemaStrings73),
-     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"pin_to_screen_shortcuts/split_image", emptyArrayDefault(),
-     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"pin_to_screen_shortcuts/image_editing", emptyArrayDefault(),
-     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"pin_to_screen_shortcuts/open_in_another_app", emptyArrayDefault(),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"pin_to_screen_shortcuts/image_compression", emptyArrayDefault(),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
@@ -1358,8 +1348,6 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"pin_to_screen_shortcuts/batch_copy_files_to_clipboard", stringsDefault(kSchemaStrings86),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"pin_to_screen_shortcuts/batch_save_as_file", stringsDefault(kSchemaStrings87),
-     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"pin_to_screen_shortcuts/save_as_file", stringsDefault(kSchemaStrings74),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"pin_to_screen_shortcuts/drawing_mode", stringsDefault(kSchemaStrings53),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
@@ -1412,14 +1400,6 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"pin_to_screen_shortcuts/flip_vertical", stringsDefault(kSchemaStrings98),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"pin_to_screen_shortcuts/reset_transform", stringsDefault(kSchemaStrings99),
-     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"pin_to_screen_shortcuts/move_cursor_up", stringsDefault(kSchemaStrings49),
-     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"pin_to_screen_shortcuts/move_cursor_down", stringsDefault(kSchemaStrings50),
-     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"pin_to_screen_shortcuts/move_cursor_left", stringsDefault(kSchemaStrings51),
-     ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"pin_to_screen_shortcuts/move_cursor_right", stringsDefault(kSchemaStrings52),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screenshot_toolbar/arrow_line_tool", stringDefault(u"arrow"), ConfigurationValueKind::String,
      nullptr, &kSchemaAllowed31},
@@ -2001,22 +1981,16 @@ ConfigurationNormalization normalizeLanguage(const QJsonValue& value) {
 }
 
 ConfigurationNormalization normalizeShortcuts(const QString& key, const QJsonValue& value,
-                                              int maximumItems,
                                               ConfigurationSchema::UnmappedShortcuts unmapped) {
     bool changed = false;
     bool valid = false;
-    const auto policy = key.startsWith(QStringLiteral("global_shortcuts/"))
-                            ? shortcuts::ShortcutPolicy::Native
-                            : shortcuts::ShortcutPolicy::Application;
-    const auto bindings = shortcuts::shortcutBindingsFromJson(
-        value, ConfigurationSchema::allowsModifierOnlyShift(key), maximumItems, &valid, &changed,
-        key == QStringLiteral("screenshot_shortcuts/toggle_guides"), policy);
-    if (policy == shortcuts::ShortcutPolicy::Application &&
+    const auto bindings = ConfigurationSchema::shortcutBindings(key, value, &valid, &changed);
+    if (!key.startsWith(u"global_shortcuts/") &&
         unmapped == ConfigurationSchema::UnmappedShortcuts::Reject &&
         std::ranges::any_of(bindings, shortcuts::isUnmappedPortableShortcut))
         return {};
-    if (key.startsWith(QStringLiteral("pin_to_screen_shortcuts/")) &&
-        std::ranges::any_of(bindings, PinToScreenShortcutSettings::isReservedShortcut))
+    if (std::ranges::any_of(
+            bindings, [&](const auto& binding) { return isReservedLocalShortcut(key, binding); }))
         return {};
     return {shortcuts::shortcutBindingsToJson(bindings), valid, changed};
 }
@@ -2709,11 +2683,30 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
     case ConfigurationValueKind::StringList:
         return normalizeAllowedStringList(*schemaEntry, value);
     case ConfigurationValueKind::ShortcutList:
-        return normalizeShortcuts(key, value, schemaEntry->maximumListItems, unmapped);
+        return normalizeShortcuts(key, value, unmapped);
     case ConfigurationValueKind::Structured:
         return exactType(value, QJsonValue::Object);
     }
     return {};
+}
+
+shortcuts::ShortcutBindingList ConfigurationSchema::shortcutBindings(const QString& key,
+                                                                     const QJsonValue& value,
+                                                                     bool* valid, bool* changed) {
+    const auto* setting = entry(key);
+    if (!setting || setting->valueKind != ConfigurationValueKind::ShortcutList) {
+        if (valid)
+            *valid = false;
+        if (changed)
+            *changed = false;
+        return {};
+    }
+    const auto policy = key.startsWith(u"global_shortcuts/")
+                            ? shortcuts::ShortcutPolicy::Native
+                            : shortcuts::ShortcutPolicy::Application;
+    return shortcuts::shortcutBindingsFromJson(
+        value, allowsModifierOnlyShift(key), setting->maximumListItems, valid, changed,
+        key == u"screenshot_shortcuts/toggle_guides", policy);
 }
 
 bool ConfigurationSchema::allowsModifierOnlyShift(const QString& key) {
@@ -2783,9 +2776,10 @@ void repairOcrCopyShortcut(QMap<QString, QJsonValue>& values) {
 }
 } // namespace
 
-QMap<QString, QJsonValue> ConfigurationSchema::migrateLegacyValues(QMap<QString, QJsonValue> values,
-                                                                   int version,
-                                                                   const QString& defaultScope) {
+QMap<QString, QJsonValue>
+ConfigurationSchema::migrateLegacyValues(QMap<QString, QJsonValue> values, int version,
+                                         const QString& defaultScope,
+                                         QSet<QString>* explicitlyMigrated) {
     if (version > 0 && version < 13) {
         const auto text = values.value(QStringLiteral("drawing/text_style")).toObject();
         auto centered = text;
@@ -2824,16 +2818,7 @@ QMap<QString, QJsonValue> ConfigurationSchema::migrateLegacyValues(QMap<QString,
             values.insert(newKey, values.value(oldKey));
         values.remove(oldKey);
     }
-    const QString pinnedPrefix = QStringLiteral("pin_to_screen_shortcuts/");
-    for (auto it = values.lowerBound(pinnedPrefix);
-         it != values.end() && it.key().startsWith(pinnedPrefix); ++it) {
-        if (!contains(it.key()))
-            continue;
-        auto bindings = shortcuts::shortcutBindingsFromJson(
-            it.value(), false, -1, nullptr, nullptr, false, shortcuts::ShortcutPolicy::Application);
-        if (bindings.removeIf(PinToScreenShortcutSettings::isReservedShortcut) > 0)
-            it.value() = shortcuts::shortcutBindingsToJson(bindings);
-    }
+    shortcutMigration::migrate(values, explicitlyMigrated);
     repairOcrCopyShortcut(values);
     migratePinnedOcrShortcut(values);
     mouse::migrate(values);

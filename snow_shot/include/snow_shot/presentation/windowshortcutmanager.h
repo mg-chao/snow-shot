@@ -38,17 +38,23 @@ class WindowShortcutManager final : public QObject {
     };
 
     struct Binding {
-        enum class ActivationTrigger { Press, Release, Tap };
+        // Commands fire on press except for standalone modifiers, which must be tapped.
+        // Press is for controls that need the physical press even for a modifier.
+        enum class ActivationTrigger { Command, Press, Release, Tap };
 
         QString id;
         shortcuts::ResolvedShortcutList shortcuts;
         int priority = 0;
+        // Exact assignments always reserve the chord. A match through extra
+        // modifiers reserves it only while that contextual action is eligible.
+        bool onlyIfUnbound = false;
         bool autoRepeat = false;
         // Release and Tap run on physical key release. A tap can start only when
         // all mouse buttons are up and no widget in scope has captured the pointer.
         // Another key press, click, drag, or wheel event cancels a pending tap.
         // Neither can define held-control callbacks.
-        ActivationTrigger activationTrigger = ActivationTrigger::Press;
+        ActivationTrigger activationTrigger = ActivationTrigger::Command;
+        [[nodiscard]] ActivationTrigger triggerFor(shortcuts::PhysicalKey key) const;
         // Held contextual shortcuts may tolerate a narrowly scoped extra
         // modifier (for example Shift followed by Space during a resize).
         Qt::KeyboardModifiers allowedAdditionalModifiers = Qt::NoModifier;
@@ -83,8 +89,12 @@ class WindowShortcutManager final : public QObject {
     [[nodiscard]] bool inputSuspended() const;
 
     [[nodiscard]] BindingHandle addBinding(QObject* owner, Binding binding);
+    // An explicit replacement interrupts an in-flight gesture. Settings refreshes
+    // keep it when the effective shortcuts have not changed.
+    enum class Update { Replace, Refresh };
     [[nodiscard]] bool setShortcuts(BindingHandle handle,
-                                    const shortcuts::ShortcutBindingList& shortcuts);
+                                    const shortcuts::ShortcutBindingList& shortcuts,
+                                    Update update = Update::Replace);
     [[nodiscard]] bool removeBinding(BindingHandle handle);
     using HeldKeyQuery = std::function<bool(shortcuts::PhysicalKey)>;
     // Adopt only this held action when focus arrives after its physical press.

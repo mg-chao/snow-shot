@@ -195,18 +195,12 @@ void RecordingExportCoordinator::watchWindow(QWidget* window) {
         binding.id = QStringLiteral("recording.render.start");
         binding.priority = Manager::StandardPriority::WindowCommand;
         binding.activate = [this](const auto&) { return startRecording && startRecording(); };
-        const auto press = m_shortcuts->addBinding(this, binding);
-        binding.id += QStringLiteral(".tap");
-        binding.activationTrigger = Manager::Binding::ActivationTrigger::Tap;
-        const auto tap = m_shortcuts->addBinding(this, std::move(binding));
-        const auto reload = [this, press, tap] {
-            snow_shot::shortcuts::ShortcutBindingList presses, taps;
-            for (const auto& shortcut :
-                 snow_shot::storage::ScreenRecordingShortcutSettings().shortcuts(
-                     QStringLiteral("toggle_recording")))
-                (shortcut.portableText == u"Shift" ? taps : presses).append(shortcut);
-            static_cast<void>(m_shortcuts->setShortcuts(press, presses));
-            static_cast<void>(m_shortcuts->setShortcuts(tap, taps));
+        const auto handle = m_shortcuts->addBinding(this, std::move(binding));
+        const auto reload = [this, handle] {
+            const auto shortcuts = snow_shot::storage::ScreenRecordingShortcutSettings().shortcuts(
+                QStringLiteral("toggle_recording"));
+            static_cast<void>(
+                m_shortcuts->setShortcuts(handle, shortcuts, Manager::Update::Refresh));
         };
         reload();
         connect(&snow_shot::storage::ApplicationStorage::instance().configuration(),

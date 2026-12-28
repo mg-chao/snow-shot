@@ -10,6 +10,7 @@
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/globalactiontraits.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
+#include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/radialmenusettings.h"
 
@@ -25,6 +26,11 @@
 #include <algorithm>
 
 namespace snow_shot::presentation::settings {
+bool SettingsLocalShortcutDefinition::isShared() const {
+    return scope == SettingsLocalShortcutScope::Screenshot &&
+           shortcuts::isSharedShortcut(shortcutId);
+}
+
 namespace {
 namespace outlined_icons = adqt::icons::antd::outlined;
 namespace custom_outlined_icons = snow_shot::presentation::icons::custom::outlined;
@@ -2900,10 +2906,25 @@ SettingsItemDefinition mcpStatusItem() {
             SettingsCustomDefinition{SettingsCustomRenderer::McpStatus}};
 }
 
+const char* sharedShortcutDescription(const shortcuts::ScreenshotShortcut& action) {
+    if (action.id == u"copy_to_clipboard")
+        return QT_TRANSLATE_NOOP(
+            "SettingsCatalog",
+            "Available in all three windows. Enter also copies in the screenshot window");
+    if (!action.targetsWindow(shortcuts::ShortcutTarget::PinnedWindow))
+        return QT_TRANSLATE_NOOP("SettingsCatalog", "Available in screenshots and Image editing");
+    if (!action.targetsWindow(shortcuts::ShortcutTarget::ImageEditor))
+        return QT_TRANSLATE_NOOP("SettingsCatalog", "Available in screenshots and pinned images");
+    return QT_TRANSLATE_NOOP("SettingsCatalog",
+                             "Available in screenshots, pinned images and Image editing");
+}
+
 SettingsItemDefinition localShortcutItem(SettingsLocalShortcutScope scope,
                                          const QString& shortcutId, const char* title,
                                          std::function<adqt::icons::IconRef()> iconFactory) {
     const bool screenshotShortcut = scope == SettingsLocalShortcutScope::Screenshot;
+    const auto* action = screenshotShortcut ? shortcuts::screenshotShortcut(shortcutId) : nullptr;
+    const bool shared = action && action->section == shortcuts::ShortcutSection::Shared;
     const bool drawingShortcut = scope == SettingsLocalShortcutScope::Drawing;
     const bool recordingShortcut = scope == SettingsLocalShortcutScope::ScreenRecording;
     const QString scopeName = screenshotShortcut  ? QStringLiteral("screenshot")
@@ -2918,7 +2939,8 @@ SettingsItemDefinition localShortcutItem(SettingsLocalShortcutScope scope,
     return {
         QStringLiteral("%1-shortcut.%2").arg(scopeName, shortcutId),
         settingsText(title),
-        screenshotShortcut
+        shared ? settingsText(sharedShortcutDescription(*action))
+        : screenshotShortcut
             ? settingsText(QT_TRANSLATE_NOOP("SettingsCatalog",
                                              "Set up to two shortcuts for this screenshot action"))
         : drawingShortcut
@@ -2930,20 +2952,44 @@ SettingsItemDefinition localShortcutItem(SettingsLocalShortcutScope scope,
             : settingsText(QT_TRANSLATE_NOOP(
                   "SettingsCatalog", "Set up to two shortcuts for this pinned window action")),
         {settingsText(
-            screenshotShortcut  ? QT_TRANSLATE_NOOP("SettingsCatalog", "Screenshot shortcut")
-            : drawingShortcut   ? QT_TRANSLATE_NOOP("SettingsCatalog", "Annotation shortcut")
-            : recordingShortcut ? QT_TRANSLATE_NOOP("SettingsCatalog", "Screen recording shortcut")
-                                : QT_TRANSLATE_NOOP("SettingsCatalog", "Pin to screen shortcut"))},
+            shared               ? QT_TRANSLATE_NOOP("SettingsCatalog", "Shared shortcut")
+            : screenshotShortcut ? QT_TRANSLATE_NOOP("SettingsCatalog", "Screenshot shortcut")
+            : drawingShortcut    ? QT_TRANSLATE_NOOP("SettingsCatalog", "Annotation shortcut")
+            : recordingShortcut  ? QT_TRANSLATE_NOOP("SettingsCatalog", "Screen recording shortcut")
+                                 : QT_TRANSLATE_NOOP("SettingsCatalog", "Pin to screen shortcut"))},
         configurationPrefix + shortcutId,
         SettingsLocalShortcutDefinition{shortcutId, std::move(iconFactory), scope},
     };
 }
 
-QVector<SettingsItemDefinition> screenshotShortcutItems() {
+QVector<SettingsItemDefinition> sharedShortcutItems() {
     return {
-        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("move_tool"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Edit selection"),
-                          []() { return custom_outlined_icons::ToolMove(); }),
+        localShortcutItem(SettingsLocalShortcutScope::Screenshot,
+                          QStringLiteral("copy_to_clipboard"),
+                          QT_TRANSLATE_NOOP("SettingsCatalog", "Copy to clipboard"),
+                          []() { return outlined_icons::Copy(); }),
+        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("save_as_file"),
+                          QT_TRANSLATE_NOOP("SettingsCatalog", "Save as file"),
+                          []() { return custom_outlined_icons::Save(); }),
+        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("quick_save"),
+                          QT_TRANSLATE_NOOP("SettingsCatalog", "Quick save"),
+                          []() { return custom_outlined_icons::QuickSave(); }),
+        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("print"),
+                          QT_TRANSLATE_NOOP("SettingsCatalog", "Print"),
+                          []() { return outlined_icons::Printer(); }),
+        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("upload_to_cloud"),
+                          QT_TRANSLATE_NOOP("SettingsCatalog", "Upload to cloud"),
+                          []() { return adqt::icons::antd::outlined::CloudUpload(); }),
+        localShortcutItem(SettingsLocalShortcutScope::Screenshot,
+                          QStringLiteral("open_in_another_app"),
+                          QT_TRANSLATE_NOOP("SettingsCatalog", "Open in another app"),
+                          []() { return custom_outlined_icons::OpenInAnotherApp(); }),
+        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("image_editing"),
+                          QT_TRANSLATE_NOOP("SettingsCatalog", "Image editing"),
+                          []() { return custom_outlined_icons::ImageEditing(); }),
+        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("pin_to_screen"),
+                          QT_TRANSLATE_NOOP("SettingsCatalog", "Pin to screen"),
+                          []() { return custom_outlined_icons::PinToScreen(); }),
         localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("move_cursor_up"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Move cursor up"),
                           []() { return outlined_icons::ArrowUp(); }),
@@ -2959,6 +3005,14 @@ QVector<SettingsItemDefinition> screenshotShortcutItems() {
                           QStringLiteral("move_cursor_right"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Move cursor right"),
                           []() { return outlined_icons::ArrowRight(); }),
+    };
+}
+
+QVector<SettingsItemDefinition> screenshotShortcutItems() {
+    return {
+        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("move_tool"),
+                          QT_TRANSLATE_NOOP("SettingsCatalog", "Edit selection"),
+                          []() { return custom_outlined_icons::ToolMove(); }),
         localShortcutItem(SettingsLocalShortcutScope::Screenshot,
                           QStringLiteral("move_entire_selection"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Move entire selection"),
@@ -3030,9 +3084,6 @@ QVector<SettingsItemDefinition> screenshotShortcutItems() {
         localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("toggle_guides"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Toggle guides"),
                           []() { return outlined_icons::Swap(); }),
-        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("pin_to_screen"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Pin to screen"),
-                          []() { return custom_outlined_icons::PinToScreen(); }),
         localShortcutItem(SettingsLocalShortcutScope::Screenshot,
                           QStringLiteral("pin_window_to_screen"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Pin window to screen"),
@@ -3044,33 +3095,10 @@ QVector<SettingsItemDefinition> screenshotShortcutItems() {
                           QStringLiteral("scrolling_screenshot"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Scrolling screenshot"),
                           []() { return custom_outlined_icons::ScrollingScreenshot(); }),
-        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("quick_save"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Quick save"),
-                          []() { return custom_outlined_icons::QuickSave(); }),
-        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("print"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Print"),
-                          []() { return outlined_icons::Printer(); }),
-        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("upload_to_cloud"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Upload to cloud"),
-                          []() { return adqt::icons::antd::outlined::CloudUpload(); }),
-        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("save_as_file"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Save as file"),
-                          []() { return custom_outlined_icons::Save(); }),
-        localShortcutItem(SettingsLocalShortcutScope::Screenshot, QStringLiteral("image_editing"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Image editing"),
-                          []() { return custom_outlined_icons::ImageEditing(); }),
-        localShortcutItem(SettingsLocalShortcutScope::Screenshot,
-                          QStringLiteral("open_in_another_app"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Open in another app"),
-                          []() { return custom_outlined_icons::OpenInAnotherApp(); }),
         localShortcutItem(SettingsLocalShortcutScope::Screenshot,
                           QStringLiteral("cancel_screenshot"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Cancel screenshot"),
                           []() { return outlined_icons::Close(); }),
-        localShortcutItem(SettingsLocalShortcutScope::Screenshot,
-                          QStringLiteral("copy_to_clipboard"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Copy to clipboard"),
-                          []() { return outlined_icons::Copy(); }),
     };
 }
 
@@ -3205,23 +3233,9 @@ QVector<SettingsItemDefinition> screenRecordingShortcutItems() {
 QVector<SettingsItemDefinition> pinToScreenShortcutItems() {
     return {
         localShortcutItem(SettingsLocalShortcutScope::PinToScreen,
-                          QStringLiteral("copy_to_clipboard"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Copy to clipboard"),
-                          []() { return outlined_icons::Copy(); }),
-        localShortcutItem(SettingsLocalShortcutScope::PinToScreen,
                           QStringLiteral("copy_original_content"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Copy original content"),
                           []() { return outlined_icons::FileImage(); }),
-        localShortcutItem(SettingsLocalShortcutScope::PinToScreen, QStringLiteral("print"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Print"),
-                          []() { return outlined_icons::Printer(); }),
-        localShortcutItem(SettingsLocalShortcutScope::PinToScreen,
-                          QStringLiteral("upload_to_cloud"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Upload to cloud"),
-                          []() { return adqt::icons::antd::outlined::CloudUpload(); }),
-        localShortcutItem(SettingsLocalShortcutScope::PinToScreen, QStringLiteral("save_as_file"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Save as file"),
-                          []() { return custom_outlined_icons::Save(); }),
         localShortcutItem(SettingsLocalShortcutScope::PinToScreen, QStringLiteral("drawing_mode"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Annotation mode"),
                           []() { return outlined_icons::Edit(); }),
@@ -3278,21 +3292,6 @@ QVector<SettingsItemDefinition> pinToScreenShortcutItems() {
         localShortcutItem(SettingsLocalShortcutScope::PinToScreen, QStringLiteral("destroy_window"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Destroy"),
                           []() { return custom_outlined_icons::DestroyPinnedWindow(); }),
-        localShortcutItem(SettingsLocalShortcutScope::PinToScreen, QStringLiteral("move_cursor_up"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Move cursor up"),
-                          []() { return outlined_icons::ArrowUp(); }),
-        localShortcutItem(SettingsLocalShortcutScope::PinToScreen,
-                          QStringLiteral("move_cursor_down"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Move cursor down"),
-                          []() { return outlined_icons::ArrowDown(); }),
-        localShortcutItem(SettingsLocalShortcutScope::PinToScreen,
-                          QStringLiteral("move_cursor_left"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Move cursor left"),
-                          []() { return outlined_icons::ArrowLeft(); }),
-        localShortcutItem(SettingsLocalShortcutScope::PinToScreen,
-                          QStringLiteral("move_cursor_right"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Move cursor right"),
-                          []() { return outlined_icons::ArrowRight(); }),
         localShortcutItem(SettingsLocalShortcutScope::PinToScreen,
                           QStringLiteral("increase_opacity"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Increase opacity by 10%"),
@@ -3346,13 +3345,6 @@ QVector<SettingsItemDefinition> pinToScreenShortcutItems() {
         localShortcutItem(SettingsLocalShortcutScope::PinToScreen, QStringLiteral("split_image"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Image splitting"),
                           []() { return custom_outlined_icons::ImageSplitting(); }),
-        localShortcutItem(SettingsLocalShortcutScope::PinToScreen, QStringLiteral("image_editing"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Image editing"),
-                          []() { return custom_outlined_icons::ImageEditing(); }),
-        localShortcutItem(SettingsLocalShortcutScope::PinToScreen,
-                          QStringLiteral("open_in_another_app"),
-                          QT_TRANSLATE_NOOP("SettingsCatalog", "Open in another app"),
-                          []() { return custom_outlined_icons::OpenInAnotherApp(); }),
         localShortcutItem(SettingsLocalShortcutScope::PinToScreen,
                           QStringLiteral("image_compression"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Image compression"),
@@ -5201,44 +5193,22 @@ constexpr CatalogSectionRecord catalogPageShortcutsMouseSections[] = {
         .id = u"screenshot-shortcuts",
         .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Screenshots")),
         .description = settingsText(QT_TRANSLATE_NOOP(
-            "SettingsCatalog", "Shortcut keys for screenshot tools and cursor movement")),
-        .reset = SettingsSectionReset ::ScreenshotEditorShortcuts,
+            "SettingsCatalog", "Shortcut keys for screenshot tools and selection")),
+        .reset = SettingsSectionReset::ScreenshotEditorShortcuts,
         .items = {},
         .factory = screenshotShortcutItems,
-        .layout = SettingsSectionItemLayout ::TwoColumnGrid,
+        .layout = SettingsSectionItemLayout::TwoColumnGrid,
         .collapsed = false,
     },
     {
-        .id = u"drawing-shortcuts",
-        .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Annotation")),
-        .description = settingsText(
-            QT_TRANSLATE_NOOP("SettingsCatalog", "Shortcut keys for annotation tools")),
-        .reset = SettingsSectionReset ::DrawingShortcuts,
+        .id = u"shared-shortcuts",
+        .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "General actions")),
+        .description = settingsText(QT_TRANSLATE_NOOP(
+            "SettingsCatalog", "Shortcuts shared by Screenshots, Pin to screen and Image editing")),
+        .reset = SettingsSectionReset::SharedShortcuts,
         .items = {},
-        .factory = drawingShortcutItems,
-        .layout = SettingsSectionItemLayout ::TwoColumnGrid,
-        .collapsed = false,
-    },
-    {
-        .id = u"pin-to-screen-shortcuts",
-        .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Pin to screen")),
-        .description = settingsText(
-            QT_TRANSLATE_NOOP("SettingsCatalog", "Shortcut keys for pinned-to-screen windows")),
-        .reset = SettingsSectionReset ::PinToScreenShortcuts,
-        .items = {},
-        .factory = pinToScreenShortcutItems,
-        .layout = SettingsSectionItemLayout ::TwoColumnGrid,
-        .collapsed = false,
-    },
-    {
-        .id = u"screen-recording-shortcuts",
-        .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Screen recording")),
-        .description = settingsText(
-            QT_TRANSLATE_NOOP("SettingsCatalog", "Shortcut keys for recording controls")),
-        .reset = SettingsSectionReset ::ScreenRecordingShortcuts,
-        .items = {},
-        .factory = screenRecordingShortcutItems,
-        .layout = SettingsSectionItemLayout ::TwoColumnGrid,
+        .factory = sharedShortcutItems,
+        .layout = SettingsSectionItemLayout::TwoColumnGrid,
         .collapsed = false,
     },
     {
@@ -5246,10 +5216,43 @@ constexpr CatalogSectionRecord catalogPageShortcutsMouseSections[] = {
         .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Image recognition")),
         .description = settingsText(
             QT_TRANSLATE_NOOP("SettingsCatalog", "Shortcut keys for image recognition tools")),
-        .reset = SettingsSectionReset ::ScreenshotOtherShortcuts,
+        .reset = SettingsSectionReset::ScreenshotOtherShortcuts,
         .items = {},
         .factory = screenshotOtherShortcutItems,
-        .layout = SettingsSectionItemLayout ::TwoColumnGrid,
+        .layout = SettingsSectionItemLayout::TwoColumnGrid,
+        .collapsed = false,
+    },
+    {
+        .id = u"drawing-shortcuts",
+        .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Annotation")),
+        .description = settingsText(
+            QT_TRANSLATE_NOOP("SettingsCatalog", "Shortcut keys for annotation tools")),
+        .reset = SettingsSectionReset::DrawingShortcuts,
+        .items = {},
+        .factory = drawingShortcutItems,
+        .layout = SettingsSectionItemLayout::TwoColumnGrid,
+        .collapsed = false,
+    },
+    {
+        .id = u"pin-to-screen-shortcuts",
+        .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Pin to screen")),
+        .description = settingsText(
+            QT_TRANSLATE_NOOP("SettingsCatalog", "Shortcut keys for pinned-to-screen windows")),
+        .reset = SettingsSectionReset::PinToScreenShortcuts,
+        .items = {},
+        .factory = pinToScreenShortcutItems,
+        .layout = SettingsSectionItemLayout::TwoColumnGrid,
+        .collapsed = false,
+    },
+    {
+        .id = u"screen-recording-shortcuts",
+        .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Screen recording")),
+        .description = settingsText(
+            QT_TRANSLATE_NOOP("SettingsCatalog", "Shortcut keys for recording controls")),
+        .reset = SettingsSectionReset::ScreenRecordingShortcuts,
+        .items = {},
+        .factory = screenRecordingShortcutItems,
+        .layout = SettingsSectionItemLayout::TwoColumnGrid,
         .collapsed = false,
     },
 #if defined(Q_OS_WIN)
@@ -5259,10 +5262,10 @@ constexpr CatalogSectionRecord catalogPageShortcutsMouseSections[] = {
         .description = settingsText(
             QT_TRANSLATE_NOOP("SettingsCatalog", "Use one letter (A–Z) or digit (0–9) when the "
                                                  "classic Windows context menu is open")),
-        .reset = SettingsSectionReset ::WindowsContextMenuShortcuts,
+        .reset = SettingsSectionReset::WindowsContextMenuShortcuts,
         .items = catalogPageShortcutsMouseSectionWindowsContextMenuShortcutsItems,
         .factory = nullptr,
-        .layout = SettingsSectionItemLayout ::TwoColumnGrid,
+        .layout = SettingsSectionItemLayout::TwoColumnGrid,
         .collapsed = false,
     },
 #endif

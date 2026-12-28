@@ -30,6 +30,18 @@
 namespace snow_shot::presentation {
 using shortcuts::PhysicalKey;
 
+WindowShortcutManager::Binding::ActivationTrigger
+WindowShortcutManager::Binding::triggerFor(PhysicalKey key) const {
+    // Resolve per alternative. Shift and F7 can invoke the same command, and
+    // Shift+F7 must never run the standalone Shift action first.
+    if (activationTrigger == ActivationTrigger::Press || release || autoRepeat)
+        return ActivationTrigger::Press;
+    if (key == PhysicalKey::Shift || key == PhysicalKey::Alt || key == PhysicalKey::Control)
+        return ActivationTrigger::Tap;
+    return activationTrigger == ActivationTrigger::Command ? ActivationTrigger::Press
+                                                           : activationTrigger;
+}
+
 struct WindowShortcutManager::Impl {
     // Qt's pressed-key bookkeeping outlives individual windows. Keep missed
     // releases and their owners for exactly the same application lifetime.
@@ -419,9 +431,6 @@ struct WindowShortcutManager::Impl {
                         return shortcut.matches(input, binding.allowedAdditionalModifiers);
                     }))
                     continue;
-                if (binding.activationTrigger == Binding::ActivationTrigger::Tap &&
-                    pointerBlocksTap())
-                    continue;
             }
             result.append(registered.handle);
         }
@@ -519,7 +528,8 @@ bool WindowShortcutManager::inputSuspended() const {
 WindowShortcutManager::BindingHandle WindowShortcutManager::addBinding(QObject* owner,
                                                                        Binding binding) {
     if (owner == nullptr || !binding.activate ||
-        (binding.activationTrigger != Binding::ActivationTrigger::Press &&
+        ((binding.activationTrigger == Binding::ActivationTrigger::Release ||
+          binding.activationTrigger == Binding::ActivationTrigger::Tap) &&
          (binding.release || binding.cancel || binding.autoRepeat)) ||
         static_cast<bool>(binding.release) != static_cast<bool>(binding.cancel)) {
         return 0;
@@ -527,23 +537,30 @@ WindowShortcutManager::BindingHandle WindowShortcutManager::addBinding(QObject* 
     const BindingHandle handle = m_impl->m_nextHandle++;
     const auto connection = connect(owner, &QObject::destroyed, this,
                                     [this, handle]() { static_cast<void>(removeBinding(handle)); });
-    // Keep dispatch order stable for ties without sorting on every key event.
+    // Check every regular command before a fallback, preserving priority and
+    // registration order within each class without sorting on every key event.
     auto& bindings = m_impl->m_bindings;
-    const auto position = std::upper_bound(bindings.cbegin(), bindings.cend(), binding.priority,
-                                           [](int priority, const Impl::RegisteredBinding& item) {
-                                               return priority > item.binding.priority;
-                                           });
+    const auto rank = [](const Binding& item) {
+        return std::pair{!item.onlyIfUnbound, item.priority};
+    };
+    const auto position =
+        std::ranges::upper_bound(bindings, rank(binding), std::greater{},
+                                 [&](const auto& item) { return rank(item.binding); });
     bindings.insert(position,
                     Impl::RegisteredBinding{handle, owner, std::move(binding), {}, connection});
     return handle;
 }
 
 bool WindowShortcutManager::setShortcuts(BindingHandle handle,
-                                         const shortcuts::ShortcutBindingList& bindings) {
+                                         const shortcuts::ShortcutBindingList& bindings,
+                                         Update update) {
     auto* binding = m_impl->findBinding(handle);
     if (!binding)
         return false;
-    binding->binding.shortcuts = shortcuts::resolveShortcuts(bindings);
+    auto resolved = shortcuts::resolveShortcuts(bindings);
+    if (update == Update::Refresh && binding->binding.shortcuts == resolved)
+        return true;
+    binding->binding.shortcuts = std::move(resolved);
     m_impl->cancelReleaseActivations(handle);
     return true;
 }
@@ -897,9 +914,22 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
 
     // ShortcutOverride and KeyPress must ask the same eligibility questions.
     // Each callback can remove a binding or destroy the window and its manager.
+    bool reserved = false;
     for (const auto handle : candidates) {
         auto* registered = m_impl->findBinding(handle);
         if (!registered || !registered->owner)
+            continue;
+        const auto& binding = registered->binding;
+        const bool fallback = binding.onlyIfUnbound;
+        if (fallback && reserved)
+            break;
+        // A held control may tolerate extra modifiers during a drag. Outside
+        // that context only its exact shortcuts block a fallback such as Close.
+        if (!fallback && (binding.allowedAdditionalModifiers == Qt::NoModifier ||
+                          binding.shortcuts.contains(input)))
+            reserved = true;
+        const auto trigger = binding.triggerFor(keyToken);
+        if (trigger == Binding::ActivationTrigger::Tap && m_impl->pointerBlocksTap())
             continue;
         const QPointer<WindowShortcutManager> lifetime(this);
         const QPointer<QObject> receiver(watched);
@@ -923,9 +953,11 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
             event->accept();
             return true;
         }
+        // An eligible command may decline the press without invoking Close.
+        if (!fallback)
+            reserved = true;
         if (repeat)
             m_impl->noteKeyPress(keyToken);
-        const auto trigger = registered->binding.activationTrigger;
         if (trigger != Binding::ActivationTrigger::Press) {
             m_impl->m_releaseActivations.insert(keyToken, {handle, scopeWindow, trigger});
             releaseOwners.insert(keyToken, this);

@@ -1517,6 +1517,25 @@ void recordingAreaHistoryShortcuts() {
     press(area, Qt::Key_F8);
     press(area, Qt::Key_Shift, Qt::ShiftModifier);
     require(next == 3, "disabled bindings stop dispatching immediately");
+#ifdef Q_OS_MACOS
+    int areaCloses = 0;
+    int toolbarCloses = 0;
+    QObject::connect(&area, &ScreenRecordingAreaWindow::closeRequested, [&] { ++areaCloses; });
+    QObject::connect(&toolbar, &ScreenRecordingToolbarWindow::closeRequested,
+                     [&] { ++toolbarCloses; });
+    require(storage::ScreenRecordingShortcutSettings().setShortcuts(
+                QStringLiteral("next_recording_area"), {QStringLiteral("Ctrl+F4")}),
+            "bind Command+F4 to recording area navigation");
+    press(toolbar, Qt::Key_F4, Qt::ControlModifier);
+    eligible = false;
+    press(area, Qt::Key_F4, Qt::ControlModifier);
+    require(next == 4 && areaCloses == 0 && toolbarCloses == 0,
+            "unavailable area navigation must not fall through to Close");
+    press(area, Qt::Key_W, Qt::ControlModifier);
+    press(toolbar, Qt::Key_W, Qt::ControlModifier);
+    require(areaCloses == 1 && toolbarCloses == 1,
+            "Command+W must still close only the targeted recording window");
+#endif
 }
 } // namespace
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "physical_key_test_support.h"
 #include "snow_shot/presentation/imageeditingcanvas.h"
 #include "snow_shot/presentation/imageeditingwindow.h"
 #include "screenshot_clipboard_test_output.h"
@@ -22,6 +23,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QClipboard>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
@@ -87,6 +89,54 @@ AdModal* customDialog(ImageEditingWindow& window) {
 QFileDialog* systemDialog(ImageEditingWindow& window) {
     return window.canvas()->window()->findChild<QFileDialog*>(
         QStringLiteral("screenshotManualSaveDialog"));
+}
+
+void sharedQuickSaveShortcut() {
+    QTemporaryDir directory;
+    const snow_shot::storage::ScreenshotSettings settings;
+    const snow_shot::storage::ScreenshotShortcutSettings shortcuts;
+    const auto id = QStringLiteral("quick_save");
+    const auto previous = shortcuts.shortcuts(id);
+    const auto previousDirectory = settings.imageSaveDirectory();
+    const auto previousFormat = settings.imageFormat();
+    const auto restore = qScopeGuard([&] {
+        shortcuts.setShortcuts(id, previous);
+        settings.setImageSaveDirectory(previousDirectory);
+        settings.setImageFormat(previousFormat);
+    });
+    ImageEditingWindow window;
+    window.present(source());
+    window.canvas()->window()->activateWindow();
+    window.canvas()->setFocus();
+    drainEvents();
+    int exports = 0;
+    bool succeeded = false;
+    QObject::connect(&window, &ImageEditingWindow::exportFinished, &window, [&](bool success) {
+        ++exports;
+        succeeded = success;
+    });
+    require(directory.isValid() && settings.setImageSaveDirectory(directory.path()) &&
+                settings.setImageFormat(QStringLiteral("png")) &&
+                shortcuts.setShortcuts(id, {QStringLiteral("F8")}),
+            "remap Quick save while the image editor is open");
+    const auto press = [&] {
+        for (const auto type : {QEvent::ShortcutOverride, QEvent::KeyPress, QEvent::KeyRelease}) {
+            PhysicalKeyEvent event(type, Qt::Key_F8, Qt::NoModifier);
+            QApplication::sendEvent(window.canvas(), &event);
+        }
+    };
+    press();
+    awaitCondition([&] { return exports > 0; }, "the editor receives the shared Quick save key");
+    const auto files = QDir(directory.path()).entryList(QDir::Files);
+    require(succeeded && exports == 1 && files.size() == 1 && window.modal()->isOpen() &&
+                QImage(directory.filePath(files.first())).size() == source().image.size(),
+            "Quick save writes one image and keeps the editor open");
+    require(shortcuts.setShortcuts(id, {}), "clear the shared Quick save binding");
+    press();
+    drainEvents();
+    require(exports == 1 && QDir(directory.path()).entryList(QDir::Files) == files,
+            "the old editor shortcut stops working immediately");
+    window.shutdown();
 }
 
 void saveWorkflow(bool custom, const QTemporaryDir& directory, bool showResult = false,
@@ -1029,6 +1079,7 @@ void runImageEditingSaveTests() {
                 settings.setLastManualSaveFormat(QStringLiteral("png")) &&
                 settings.setShowSaveResult(false),
             "configure isolated image save destinations");
+    sharedQuickSaveShortcut();
     for (const bool custom : {false, true}) {
         require(settings.setSaveAsFileDialog(custom ? QStringLiteral("snow_shot")
                                                     : QStringLiteral("system")),

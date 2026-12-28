@@ -2,6 +2,7 @@
 #pragma once
 
 #include "snow_shot/shortcuts/shortcutresolver.h"
+#include "snow_shot/shortcuts/screenshotshortcut.h"
 
 #include <QMultiHash>
 
@@ -29,7 +30,8 @@ class LocalShortcutOwners final {
 };
 
 inline bool isCanvasHistoryShortcut(QStringView key) {
-    return key == u"screenshot_shortcuts/undo" || key == u"screenshot_shortcuts/redo";
+    const auto* command = screenshotShortcutForKey(key);
+    return command && command->targetsWindow(ShortcutTarget::Canvas);
 }
 
 inline bool isCanvasShortcut(QStringView key) {

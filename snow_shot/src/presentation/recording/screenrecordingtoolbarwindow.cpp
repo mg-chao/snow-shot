@@ -1,4 +1,3 @@
-#include "snow_shot/presentation/windowcloseshortcut.h"
 #include "widgets/detail/window_modality.h"
 #include "snow_shot/presentation/screenrecordingtoolbarwindow.h"
 #include "snow_shot/presentation/components/icons/iconrenderutils.h"
@@ -624,7 +623,6 @@ ScreenRecordingToolbarWindow::ScreenRecordingToolbarWindow(QWidget* parent)
     : ScreenshotFloatingToolPaletteWindow(recordingToolbarOptions(), parent,
                                           /*attachToMacOwner=*/false) {
     snow_shot::platform::prepareWindowForCaptureExclusion(this);
-    snow_shot::presentation::installWindowCloseShortcut(this, [this] { close(); });
     setWindowFlag(Qt::WindowDoesNotAcceptFocus, false);
     setAttribute(Qt::WA_ShowWithoutActivating, false);
     setFocusPolicy(Qt::StrongFocus);

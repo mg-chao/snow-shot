@@ -1738,8 +1738,8 @@
             <translation>其他剪贴板操作取代了日志导出</translation>
         </message>
         <message>
-            <source>Could not load microphones. Reopen the list to try again.</source>
-            <translation>无法加载麦克风列表。请重新打开列表以重试。</translation>
+            <source>Could not load microphones. Reopen the list to try again</source>
+            <translation>无法加载麦克风列表。请重新打开列表以重试</translation>
         </message>
         <message>
             <source>Could not restore the Windows context menu preference</source>
@@ -2195,6 +2195,22 @@
         <message>
             <source>Autostart</source>
             <translation>开机自启</translation>
+        </message>
+        <message>
+            <source>Available in all three windows. Enter also copies in the screenshot window</source>
+            <translation>适用于三个窗口。截图窗口还可按 Enter 复制</translation>
+        </message>
+        <message>
+            <source>Available in screenshots and Image editing</source>
+            <translation>适用于截图和图像编辑</translation>
+        </message>
+        <message>
+            <source>Available in screenshots and pinned images</source>
+            <translation>适用于截图和固定到屏幕的图像</translation>
+        </message>
+        <message>
+            <source>Available in screenshots, pinned images and Image editing</source>
+            <translation>适用于截图、固定到屏幕的图像和图像编辑</translation>
         </message>
         <message>
             <source>BMP</source>
@@ -3431,6 +3447,10 @@
         <message>
             <source>General</source>
             <translation>常规</translation>
+        </message>
+        <message>
+            <source>General actions</source>
+            <translation>通用操作</translation>
         </message>
         <message>
             <source>General system integration settings</source>
@@ -5225,6 +5245,10 @@
             <translation>截图窗口和固定到屏幕窗口共用的图像导出设置</translation>
         </message>
         <message>
+            <source>Shared shortcut</source>
+            <translation>共享快捷键</translation>
+        </message>
+        <message>
             <source>Sharp</source>
             <translation>锐利</translation>
         </message>
@@ -5253,8 +5277,12 @@
             <translation>屏幕录制控制快捷键</translation>
         </message>
         <message>
-            <source>Shortcut keys for screenshot tools and cursor movement</source>
-            <translation>截图工具和鼠标指针移动的快捷键</translation>
+            <source>Shortcut keys for screenshot tools and selection</source>
+            <translation>截图工具和选区的快捷键</translation>
+        </message>
+        <message>
+            <source>Shortcuts shared by Screenshots, Pin to screen and Image editing</source>
+            <translation>截图、固定到屏幕和图像编辑共用的快捷键</translation>
         </message>
         <message>
             <source>Show a button in the text recognition toolbar that sends recognized text to the translation page</source>

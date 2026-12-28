@@ -15,6 +15,7 @@
 #include "snow_shot/presentation/screenshotstylebinding.h"
 #include "snow_shot/presentation/screenshotcanvascolorsampler.h"
 #include "snow_shot/presentation/screenshotcanvascolorsamplerwindow.h"
+#include "snow_shot/presentation/windowcloseshortcut.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include "snow_shot/presentation/screenshotwheelinput.h"
 #include "snow_shot/storage/applicationstorage.h"
@@ -28,7 +29,6 @@
 #include <QCloseEvent>
 #include <QCursor>
 #include <QKeyEvent>
-#include <QKeySequence>
 #include <QMouseEvent>
 #include <QTabletEvent>
 #include <QPainter>
@@ -691,10 +691,7 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
     }
     void registerShortcuts() {
 #ifdef Q_OS_MACOS
-        WindowShortcutManager::Binding closeBinding;
-        closeBinding.id = QStringLiteral("global-canvas.close");
-        closeBinding.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Close);
-        closeBinding.priority = WindowShortcutManager::StandardPriority::WindowCommand;
+        auto closeBinding = standardCloseBinding(QStringLiteral("global-canvas.close"));
         closeBinding.activationTrigger = WindowShortcutManager::Binding::ActivationTrigger::Release;
         closeBinding.activate = [this](const auto&) {
             this->close();

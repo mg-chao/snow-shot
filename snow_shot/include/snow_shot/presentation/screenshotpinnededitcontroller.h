@@ -88,7 +88,6 @@ class ScreenshotPinnedEditController final : public QObject {
     void destroyToolbar();
     void applyHistory(bool redo);
     void resetAutoFilterSession();
-    void registerEditorShortcuts();
     void reloadEditorShortcuts();
     QScreen* placementScreen() const;
     QRect placementLogicalBounds() const;

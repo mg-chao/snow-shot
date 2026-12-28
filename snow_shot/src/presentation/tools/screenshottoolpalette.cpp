@@ -872,8 +872,11 @@ class DrawTemplateOptionActionDelegate final : public QAbstractItemDelegate {
 // buttons after the palette's C++ members have already been destroyed.
 class ScreenshotToolPalette::ShortcutTooltips final : public QObject {
   public:
-    explicit ShortcutTooltips(MoveToolPresentation moveTool)
-        : m_pinned(moveTool == MoveToolPresentation::ResizeWindow) {}
+    explicit ShortcutTooltips(const Options& options)
+        : m_pinned(options.moveToolPresentation == MoveToolPresentation::ResizeWindow),
+          m_screenshot(options.moveToolPresentation == MoveToolPresentation::EditSelection &&
+                       options.actionToolsLayoutKind ==
+                           snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools) {}
 
     struct Binding {
         ShortcutScope scope;
@@ -895,9 +898,9 @@ class ScreenshotToolPalette::ShortcutTooltips final : public QObject {
 
     // Share one effective binding list across all buttons and their menu mirrors.
     const bool m_pinned;
+    const bool m_screenshot;
     std::optional<snow_shot::shortcuts::ShortcutBindingMap> m_drawing;
-    snow_shot::shortcuts::ShortcutBindingMap m_editorActions;
-    std::optional<snow_shot::shortcuts::ShortcutBindingMap> m_pin;
+    snow_shot::shortcuts::ShortcutBindingMap m_pinActions;
 
     // A button can temporarily show a status in place of its shortcut. Keep
     // its destruction connection until the button itself goes away.
@@ -908,10 +911,12 @@ void ScreenshotToolPalette::ShortcutTooltips::loadCanvasShortcuts() {
     if (m_drawing)
         return;
     if (m_pinned) {
-        auto editor = snow_shot::storage::PinToScreenShortcutSettings().editorShortcuts();
-        m_drawing = std::move(editor.canvas.drawing);
-        m_editorActions = std::move(editor.actions);
-        m_editorActions.insert(editor.canvas.history);
+        auto pin = snow_shot::storage::PinToScreenShortcutSettings().activeShortcuts(
+            snow_shot::storage::PinnedShortcutMode::Edit);
+        m_drawing = std::move(pin.editor.canvas.drawing);
+        m_pinActions = std::move(pin.window);
+        m_pinActions.insert(pin.editor.actions);
+        m_pinActions.insert(pin.editor.canvas.history);
     } else {
         m_drawing = snow_shot::storage::canvasShortcutBindings().drawing;
     }
@@ -925,17 +930,16 @@ QString ScreenshotToolPalette::ShortcutTooltips::shortcutText(const Binding& bin
         loadCanvasShortcuts();
         return presentation::formatShortcutListDisplayText(m_drawing->value(actionId));
     case ShortcutScope::Screenshot:
-        if (m_pinned) {
-            loadCanvasShortcuts();
-            if (const auto it = m_editorActions.constFind(actionId); it != m_editorActions.cend())
-                return presentation::formatShortcutListDisplayText(*it);
+        if (!m_pinned) {
+            const storage::ScreenshotShortcutSettings settings;
+            return presentation::formatShortcutListDisplayText(
+                m_screenshot ? settings.activeShortcutsFor(actionId)
+                             : settings.shortcuts(actionId));
         }
-        return presentation::formatShortcutListDisplayText(
-            storage::ScreenshotShortcutSettings().shortcuts(actionId));
+        [[fallthrough]];
     case ShortcutScope::PinToScreen:
-        if (!m_pin)
-            m_pin = storage::PinToScreenShortcutSettings().activeShortcuts(true);
-        return presentation::formatShortcutListDisplayText(m_pin->value(actionId));
+        loadCanvasShortcuts();
+        return presentation::formatShortcutListDisplayText(m_pinActions.value(actionId));
     case ShortcutScope::Recording:
         return presentation::formatShortcutListDisplayText(
             storage::ScreenRecordingShortcutSettings().shortcuts(actionId));
@@ -994,8 +998,7 @@ void ScreenshotToolPalette::ShortcutTooltips::clear(QWidget* button) {
 
 void ScreenshotToolPalette::ShortcutTooltips::refresh() {
     m_drawing.reset();
-    m_editorActions.clear();
-    m_pin.reset();
+    m_pinActions.clear();
     // A ToolTipChange can release a lazily built menu. Look up each live binding
     // again after dispatch rather than retaining iterators across widget updates.
     const auto buttons = m_bindings.keys();
@@ -1006,8 +1009,7 @@ void ScreenshotToolPalette::ShortcutTooltips::refresh() {
 }
 
 ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* parent)
-    : QWidget(parent),
-      m_shortcutTooltips(std::make_unique<ShortcutTooltips>(options.moveToolPresentation)),
+    : QWidget(parent), m_shortcutTooltips(std::make_unique<ShortcutTooltips>(options)),
       m_wheelRouter(std::make_unique<PaletteWheelRouter>()), m_styleDefaults(options.styleDefaults),
       m_options(effectivePaletteOptions(options)),
       m_moveOptionsToolbarVisible(options.enableMoveOptionsToolbar),
@@ -5726,10 +5728,6 @@ void ScreenshotToolPalette::bindActionShortcutTooltip(QWidget* widget, const QSt
     if (itemId == QStringLiteral("confirm") && m_options.showDrawingModeShortcutOnConfirm) {
         scope = ShortcutScope::PinToScreen;
         actionId = QStringLiteral("drawing_mode");
-    } else if (command && command->isImageHandoff() &&
-               m_options.actionToolsLayoutKind ==
-                   snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
-        scope = ShortcutScope::PinToScreen;
     }
     if (actionId.isEmpty()) {
         m_shortcutTooltips->clear(widget);

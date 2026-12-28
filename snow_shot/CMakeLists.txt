@@ -756,6 +756,7 @@ set(SNOW_SHOT_STORAGE_SOURCES
     include/snow_shot/storage/capturehistorytypes.h
     include/snow_shot/storage/configurationarchive.h
     include/snow_shot/storage/cloudsyncconfiguration.h
+    include/snow_shot/storage/shortcutmigration.h
     include/snow_shot/storage/configurationstore.h
     include/snow_shot/storage/configurationschema.h
     include/snow_shot/storage/exportfilename.h
@@ -776,6 +777,7 @@ set(SNOW_SHOT_STORAGE_SOURCES
     src/storage/cloudsyncconfiguration.cpp
     src/storage/configurationstore.cpp
     src/storage/configurationschema.cpp
+    src/storage/shortcutmigration.cpp
     include/snow_shot/storage/screenshottoolbarlayout.h
     src/storage/screenshottoolbarlayout.cpp
     src/storage/exporttasks.cpp
@@ -827,6 +829,7 @@ add_library(snow_shot_shortcuts STATIC
     include/snow_shot/shortcuts/shortcutresolver.h
     src/shortcuts/physicalkeyboard_p.h
     src/shortcuts/physicalkeyboard.cpp
+    include/snow_shot/shortcuts/screenshotshortcut.h
     src/shortcuts/localshortcutcontext.cpp
     src/shortcuts/shortcutresolver.cpp
     src/shortcuts/shortcutbinding.cpp

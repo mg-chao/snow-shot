@@ -5,8 +5,38 @@
 #include <utility>
 
 namespace snow_shot::presentation {
-// Install once per surface: detached dialogs can reuse their window across presentations.
-// Route through the owner's user-close action, which may differ from QWidget::close().
+#ifdef Q_OS_MACOS
+inline constexpr auto kRecordingShortcutProperty = "snowShotRecordingShortcut";
+
+inline WindowShortcutManager::Binding standardCloseBinding(QString id) {
+    WindowShortcutManager::Binding binding;
+    binding.id = std::move(id);
+    binding.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Close);
+    // Qt includes Command+F4 alongside Command+W. Either may be configured locally.
+    binding.onlyIfUnbound = true;
+    return binding;
+}
+
+// Share the session manager so local commands and Close compete in the same scope.
+template <typename Close>
+void addWindowCloseShortcut(WindowShortcutManager& manager, QWidget* window, Close close) {
+    auto binding = standardCloseBinding(QStringLiteral("snowShotWindowCloseShortcut"));
+    binding.canActivate = [window](const auto& context) {
+        // Session shortcuts also reach owned dialogs/tool windows. Closing is
+        // local to this surface, just like Qt::WindowShortcut.
+        const auto* receiver = qobject_cast<QWidget*>(context.receiver);
+        return receiver != nullptr && receiver->window() == window->window() &&
+               !receiver->property(kRecordingShortcutProperty).toBool();
+    };
+    binding.activate = [close = std::move(close)](const auto&) mutable {
+        close();
+        return true;
+    };
+    static_cast<void>(manager.addBinding(window, std::move(binding)));
+}
+#endif
+
+// Standalone surfaces can reuse their window across presentations. Install just once.
 template <typename Close> void installWindowCloseShortcut(QWidget* window, Close close) {
 #ifdef Q_OS_MACOS
     const auto name = QStringLiteral("snowShotWindowCloseShortcut");
@@ -15,21 +45,7 @@ template <typename Close> void installWindowCloseShortcut(QWidget* window, Close
     auto* manager = new WindowShortcutManager(window);
     manager->setObjectName(name);
     manager->addScopeWindow(window);
-    WindowShortcutManager::Binding binding;
-    binding.id = name;
-    binding.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Close);
-    binding.priority = WindowShortcutManager::StandardPriority::WindowCommand;
-    binding.canActivate = [window](const auto& context) {
-        // Session shortcuts also reach owned dialogs/tool windows. Closing is
-        // local to this surface, just like Qt::WindowShortcut.
-        const auto* receiver = qobject_cast<QWidget*>(context.receiver);
-        return receiver != nullptr && receiver->window() == window->window();
-    };
-    binding.activate = [close = std::move(close)](const auto&) mutable {
-        close();
-        return true;
-    };
-    static_cast<void>(manager->addBinding(window, std::move(binding)));
+    addWindowCloseShortcut(*manager, window, std::move(close));
 #else
     Q_UNUSED(window);
     Q_UNUSED(close);

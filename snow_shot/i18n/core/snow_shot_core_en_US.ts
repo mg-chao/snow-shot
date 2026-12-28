@@ -502,6 +502,10 @@
             <translation>%1 cannot be used as a screenshot shortcut, try another key</translation>
         </message>
         <message>
+            <source>%1 cannot be used as a shared shortcut, try another key</source>
+            <translation>%1 cannot be used as a shared shortcut, try another key</translation>
+        </message>
+        <message>
             <source>%1 cannot be used as an annotation shortcut, try another key</source>
             <translation>%1 cannot be used as an annotation shortcut, try another key</translation>
         </message>
@@ -550,6 +554,10 @@
             <translation>Invalid screenshot shortcut</translation>
         </message>
         <message>
+            <source>Invalid shared shortcut</source>
+            <translation>Invalid shared shortcut</translation>
+        </message>
+        <message>
             <source>Press a letter or digit</source>
             <translation>Press a letter or digit</translation>
         </message>
@@ -576,6 +584,10 @@
         <message>
             <source>This key cannot be used as a screenshot shortcut, try another key</source>
             <translation>This key cannot be used as a screenshot shortcut, try another key</translation>
+        </message>
+        <message>
+            <source>This key cannot be used as a shared shortcut, try another key</source>
+            <translation>This key cannot be used as a shared shortcut, try another key</translation>
         </message>
         <message>
             <source>This key cannot be used as an annotation shortcut, try another key</source>

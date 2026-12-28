@@ -1,13 +1,13 @@
-#include "snow_shot/presentation/shortcutupdates.h"
 #include "snow_shot/presentation/screenshotdrawingtoolbaroptions.h"
 #include "snow_shot/presentation/screenshotcanvasoperations.h"
 #include "snow_shot/presentation/screenshotcanvastools.h"
 #include "snow_shot/presentation/canvasshortcuts.h"
+#include "snow_shot/presentation/shortcutupdates.h"
+#include "snow_shot/shortcuts/pinnedshortcutcontext.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/pinnedgeometry.h"
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
 #include "snow_shot/presentation/screenshotpinnededitcontroller.h"
-#include "snow_shot/shortcuts/pinnedshortcutcontext.h"
 #include <utility>
 
 #include "snow_shot/presentation/screenshotcanvascolorsamplerwindow.h"
@@ -114,9 +114,13 @@ ScreenshotPinnedEditController::ScreenshotPinnedEditController(
         }
     });
 
-    registerEditorShortcuts();
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
     if (storage.isInitialized()) {
+        snow_shot::presentation::observeShortcutChanges(
+            storage.configuration(), this, snow_shot::shortcuts::isPinnedEditorShortcut, [this] {
+                if (m_editMode)
+                    reloadEditorShortcuts();
+            });
         connect(&storage.configuration(), &snow_shot::storage::ConfigurationStore::valueChanged,
                 this, [this](const QString& key, const QJsonValue&) {
                     if (key == QStringLiteral("pin_to_screen/action_tools_layout")) {
@@ -136,9 +140,6 @@ ScreenshotPinnedEditController::ScreenshotPinnedEditController(
                         }
                     }
                 });
-        snow_shot::presentation::observeShortcutChanges(
-            storage.configuration(), this, snow_shot::shortcuts::isPinnedEditorShortcut,
-            [this] { reloadEditorShortcuts(); });
     }
 }
 
@@ -288,8 +289,20 @@ bool ScreenshotPinnedEditController::eventFilter(QObject* watched, QEvent* event
     return QObject::eventFilter(watched, event);
 }
 
-void ScreenshotPinnedEditController::registerEditorShortcuts() {
-    const auto editor = snow_shot::storage::PinToScreenShortcutSettings().editorShortcuts();
+void ScreenshotPinnedEditController::reloadEditorShortcuts() {
+    using Manager = snow_shot::presentation::WindowShortcutManager;
+    const auto editor = m_editMode ? snow_shot::storage::pinnedEditorShortcuts()
+                                   : snow_shot::storage::PinnedEditorShortcutBindings{};
+    // The controller can outlive annotation mode, or exist only for headless filtering.
+    // Empty maps withdraw editor commands from shortcut arbitration in view mode.
+    if (m_canvasShortcuts) {
+        m_canvasShortcuts->setShortcuts(editor.canvas);
+        for (auto it = m_screenshotShortcutBindings.cbegin();
+             it != m_screenshotShortcutBindings.cend(); ++it)
+            static_cast<void>(m_shortcutManager.setShortcuts(
+                it.value(), editor.actions.value(it.key()), Manager::Update::Refresh));
+        return;
+    }
     m_canvasShortcuts = new snow_shot::presentation::CanvasShortcuts(
         m_shortcutManager, this,
         {.enabled =
@@ -332,16 +345,6 @@ void ScreenshotPinnedEditController::registerEditorShortcuts() {
         };
         m_screenshotShortcutBindings.insert(actionId,
                                             m_shortcutManager.addBinding(this, std::move(binding)));
-    }
-}
-
-void ScreenshotPinnedEditController::reloadEditorShortcuts() {
-    const auto editor = snow_shot::storage::PinToScreenShortcutSettings().editorShortcuts();
-    m_canvasShortcuts->setShortcuts(editor.canvas);
-    for (auto binding = m_screenshotShortcutBindings.cbegin();
-         binding != m_screenshotShortcutBindings.cend(); ++binding) {
-        static_cast<void>(
-            m_shortcutManager.setShortcuts(binding.value(), editor.actions.value(binding.key())));
     }
 }
 
@@ -476,6 +479,7 @@ void ScreenshotPinnedEditController::applyEditMode(EditTransition transition) {
     }
 
     m_editMode = enabled;
+    reloadEditorShortcuts();
     m_tabletFrameGesture = false;
     m_tabletSamplingReleasePending = false;
     m_angleWheelSteps.reset();
