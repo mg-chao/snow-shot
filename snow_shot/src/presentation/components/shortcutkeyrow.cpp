@@ -5,6 +5,7 @@
 #include "snow_shot/presentation/wheeladjustmentcursor.h"
 
 #include "snow_shot/shortcuts/shortcutrecorder.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/presentation/components/infotooltipicon.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/components/shortcutconfigurationbutton.h"
@@ -14,6 +15,7 @@
 
 #include "antd_icons.h"
 #include "theme/theme.h"
+#include "widgets/alert.h"
 #include "widgets/button.h"
 #include "widgets/button_style.h"
 #include "widgets/detail/button_rendering.h"
@@ -27,7 +29,9 @@
 #include <optional>
 #include <utility>
 #include <QAbstractButton>
+#include <QCoreApplication>
 #include <QEvent>
+#include <QFocusEvent>
 #include <QFontMetrics>
 #include <QFontMetricsF>
 #include <QHBoxLayout>
@@ -47,6 +51,7 @@
 #include <QSizePolicy>
 #include <QString>
 #include <QStringList>
+#include <QTextDocumentFragment>
 #include <QTimer>
 #include <QVector>
 #include <QVBoxLayout>
@@ -379,6 +384,48 @@ class ShortcutConfigInfoButton final : public adqt::widgets::AdButton {
     InfoTooltipIcon* m_info = nullptr;
 };
 
+class GlobalShortcutInfoLabel final : public QLabel {
+  public:
+    GlobalShortcutInfoLabel(const snow_shot::presentation::styles::ThemeColorScheme& scheme,
+                            QWidget* parent)
+        : QLabel(parent) {
+        setTextFormat(Qt::RichText);
+        setWordWrap(true);
+        setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+        setFocusPolicy(Qt::StrongFocus);
+        QPalette palette = this->palette();
+        palette.setColor(QPalette::WindowText, scheme.map.colorText);
+        palette.setColor(QPalette::Link, scheme.map.colorLink);
+        palette.setColor(QPalette::LinkVisited, scheme.map.colorLink);
+        setPalette(palette);
+        retranslateUi();
+    }
+
+    void retranslateUi() {
+        //: %1 is a link to the Application shortcuts settings page.
+        const QString message = ShortcutKeyRow::tr(
+            "<p>Global shortcuts let you trigger configured actions at any time, from any "
+            "application. If you only want to trigger an action within the screenshot window, "
+            "configure it under %1 instead.</p>");
+        const QString title =
+            QCoreApplication::translate("SettingsCatalog", "Application shortcuts");
+        const QString link = QStringLiteral("<a href=\"application-shortcuts\"><b>%1</b></a>")
+                                 .arg(title.toHtmlEscaped());
+        const QString html = message.arg(link);
+        setText(html);
+        setAccessibleName(QTextDocumentFragment::fromHtml(html).toPlainText());
+    }
+
+  protected:
+    void focusInEvent(QFocusEvent* event) override {
+        QLabel::focusInEvent(event);
+        // Enter activates the focused anchor. Select it on the first Tab into the label.
+        if (event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason) {
+            focusNextPrevChild(event->reason() == Qt::TabFocusReason);
+        }
+    }
+};
+
 class ShortcutKeyConfigContent final : public QWidget {
   public:
     struct KeyConfig {
@@ -408,6 +455,11 @@ class ShortcutKeyConfigContent final : public QWidget {
         auto* rootLayout = new QVBoxLayout(this);
         rootLayout->setContentsMargins(0, 0, 0, 0);
         rootLayout->setSpacing(metric.margin);
+
+        if (m_validationScope == ShortcutKeyRowConfig::ValidationScope::GlobalShortcut &&
+            !snow_shot::storage::GlobalShortcutSettings().infoAlertDismissed()) {
+            rootLayout->addWidget(createGlobalShortcutAlert());
+        }
 
         m_keyListLayout = new QVBoxLayout;
         m_keyListLayout->setContentsMargins(0, 0, 0, 0);
@@ -500,7 +552,14 @@ class ShortcutKeyConfigContent final : public QWidget {
         ensureKeyboardGrabbed();
     }
 
+    QLabel* applicationShortcutsLink() const {
+        return m_globalShortcutMessage;
+    }
+
     void retranslateUi() {
+        if (m_globalShortcutMessage) {
+            m_globalShortcutMessage->retranslateUi();
+        }
         m_addButton->setText(QObject::tr("Add shortcut"));
         if (!m_validationMessage.isEmpty()) {
             updateValidationMessage();
@@ -532,6 +591,25 @@ class ShortcutKeyConfigContent final : public QWidget {
     std::function<void()> draftValueChanged;
 
   private:
+    adqt::widgets::AdAlert* createGlobalShortcutAlert() {
+        using adqt::widgets::AdAlert;
+        auto* alert = new AdAlert(this);
+        alert->setObjectName(QStringLiteral("globalShortcutInfoAlert"));
+        alert->setSeverity(AdAlert::Severity::Info);
+        alert->setIconMode(AdAlert::IconMode::Visible);
+        alert->setClosable(true);
+        alert->setAnimated(false);
+        m_globalShortcutMessage = new GlobalShortcutInfoLabel(m_colorScheme, alert);
+        alert->setTextWidget(m_globalShortcutMessage);
+        connect(alert, &AdAlert::closeRequested, this, [](AdAlert::CloseReason reason) {
+            if (reason == AdAlert::CloseReason::CloseButton &&
+                !snow_shot::storage::GlobalShortcutSettings().dismissInfoAlert()) {
+                qWarning("Could not persist dismissal of the global shortcut info alert");
+            }
+        });
+        return alert;
+    }
+
     snow_shot::shortcuts::ShortcutBindingList collectShortcuts(bool includePending) const {
         snow_shot::shortcuts::ShortcutBindingList bindings;
         for (const KeyConfig& keyConfig : m_keyConfigs) {
@@ -987,6 +1065,7 @@ class ShortcutKeyConfigContent final : public QWidget {
     }
 
     snow_shot::presentation::styles::ThemeColorScheme m_colorScheme;
+    GlobalShortcutInfoLabel* m_globalShortcutMessage = nullptr;
     QVBoxLayout* m_keyListLayout = nullptr;
     adqt::widgets::AdButton* m_addButton = nullptr;
     std::unique_ptr<snow_shot::shortcuts::ShortcutRecorder> m_printScreenRecorder;
@@ -1215,6 +1294,12 @@ void ShortcutKeyRow::openShortcutConfigDialog() {
         m_conflictTitle, m_clearConflict, m_validationScope, m_allowModifierOnlyAlt);
     const QPointer<ShortcutKeyConfigContent> contentGuard(content);
     const QPointer<ShortcutKeyRow> rowGuard(this);
+    if (auto* link = content->applicationShortcutsLink()) {
+        connect(link, &QLabel::linkActivated, this, [this, modal] {
+            modal->reject();
+            emit applicationShortcutsRequested();
+        });
+    }
     std::optional<quint64> suspension;
     if (m_validationScope == ShortcutKeyRowConfig::ValidationScope::GlobalShortcut &&
         m_suspendGlobalShortcuts) {
