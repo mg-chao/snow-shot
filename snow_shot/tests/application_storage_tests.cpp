@@ -2641,7 +2641,7 @@ void unmappableLocalShortcutsRecoverAvailableDefaults() {
         const auto revision = store.revision();
         const QJsonArray invalid{shortcutObject(unmappable)};
         const QJsonArray mixed{QStringLiteral("Alt+F6"), unmappable};
-        require(!storage::localShortcutChangesValid(initial, {{move, invalid}}) &&
+        require(!storage::validateLocalShortcutChanges(initial, {{move, invalid}}).valid() &&
                     !store.setValue(move, invalid) &&
                     !store.setValues({{move, mixed}, {save, QJsonArray{QStringLiteral("M")}}}) &&
                     store.snapshot() == initial && store.revision() == revision,
@@ -2691,10 +2691,11 @@ void foreignPhysicalShortcutsSurviveWriteImportAndReload() {
     const auto saved = shortcuts::shortcutBindingsToJson({recorded, unavailable});
     {
         storage::ConfigurationStore store(path, true, true, 60000);
-        require(storage::localShortcutChangesValid(store.snapshot(), {{action, saved}}) &&
-                    store.setValue(action, saved) && store.value(action) == saved &&
-                    store.flushNow().success,
-                "a valid foreign position must survive an explicit write");
+        require(
+            storage::validateLocalShortcutChanges(store.snapshot(), {{action, saved}}).valid() &&
+                store.setValue(action, saved) && store.value(action) == saved &&
+                store.flushNow().success,
+            "a valid foreign position must survive an explicit write");
     }
     storage::ConfigurationStore reloaded(path, true, true, 60000);
     require(reloaded.value(action) == saved && !reloaded.isDirty(),
@@ -2884,6 +2885,20 @@ void localShortcutDefaultsPreserveConfiguredBindings() {
     const QJsonArray tab{shortcutObject(QStringLiteral("Tab"))};
     require(store.applySnapshot({{smartSelectionKey, tab}}) && store.value(cycleKey) == tab,
             "a Screenshot Tab binding must not suppress the Annotation default");
+    const auto redoKey = QStringLiteral("screenshot_shortcuts/redo");
+    const auto resetKey = QStringLiteral("drawing_shortcuts/reset_canvas");
+    const QJsonArray redo{shortcutObject(QStringLiteral("Ctrl+Shift+Z"))};
+    require(store.applySnapshot({{redoKey, redo}}) && store.value(redoKey) == redo &&
+                store.value(resetKey) == QJsonArray{},
+            "filling missing defaults must not reclaim Ctrl+Shift+Z from Redo for Reset canvas");
+    const auto resizeKey = QStringLiteral("pin_to_screen_shortcuts/resize_window");
+    require(store.applySnapshot({{resizeKey, redo}}) && store.value(resizeKey) == redo &&
+                store.value(resetKey) == QJsonArray{},
+            "a saved Resize window shortcut must take precedence over the missing Reset default");
+    const QJsonArray reset{shortcutObject(QStringLiteral("Ctrl+Y"))};
+    require(store.applySnapshot({{resetKey, reset}}) && store.value(resetKey) == reset &&
+                store.value(redoKey) == QJsonArray{},
+            "filling missing defaults must not reclaim Ctrl+Y from Reset canvas for Redo");
     require(store.applySnapshot({{shapeKey, tab}}) && store.value(shapeKey) == tab &&
                 store.value(cycleKey) == QJsonArray{} && store.flushNow().success,
             "an existing Annotation Tab binding must suppress the cycle default");
@@ -3722,7 +3737,7 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
 
     for (const QString& reserved :
          {QStringLiteral("Escape"), QStringLiteral("Delete"), QStringLiteral("Ctrl+C"),
-          QStringLiteral("Ctrl+Shift+Z"), QStringLiteral(","), QStringLiteral("F4")}) {
+          QStringLiteral("Ctrl+Z"), QStringLiteral(","), QStringLiteral("F4")}) {
         require(!drawingShortcuts.setArrow({reserved}) &&
                     drawingShortcuts.allShortcuts() == beforeCollision,
                 "canvas and screenshot commands must remain reserved from drawing shortcuts");

@@ -2754,7 +2754,7 @@ void migratePinnedOcrShortcut(QMap<QString, QJsonValue>& values) {
     QMap<QString, QJsonValue> otherShortcuts;
     for (const auto& entry : ConfigurationSchema::entries()) {
         if (entry.valueKind != ConfigurationValueKind::ShortcutList || entry.key == key ||
-            !shortcuts::localShortcutKeysMayConflict(key, entry.key))
+            shortcuts::localShortcutOverlap(key, entry.key) == shortcuts::ShortcutOverlap::None)
             continue;
         const auto stored =
             ConfigurationSchema::normalize(entry.key, values.value(entry.key), restore);
@@ -2764,7 +2764,7 @@ void migratePinnedOcrShortcut(QMap<QString, QJsonValue>& values) {
     for (const auto& binding : normalizedLegacy.toArray()) {
         auto proposed = migrated;
         proposed.append(binding);
-        if (localShortcutChangesValid(otherShortcuts, {{key, proposed}}))
+        if (validateLocalShortcutChanges(otherShortcuts, {{key, proposed}}).valid())
             migrated = std::move(proposed);
     }
     if (!migrated.isEmpty())
@@ -2776,9 +2776,8 @@ void repairOcrCopyShortcut(QMap<QString, QJsonValue>& values) {
     auto bindings =
         shortcuts::shortcutBindingsFromJson(values.value(key), true, -1, nullptr, nullptr, false,
                                             shortcuts::ShortcutPolicy::Application);
-    if (bindings.removeIf([](const auto& binding) {
-            return ScreenshotShortcutSettings::isReservedShortcut(
-                binding, QStringLiteral("text_recognition_copy"));
+    if (bindings.removeIf([&key](const auto& binding) {
+            return !shortcuts::canvasShortcutAllowed(key, shortcuts::resolveShortcut(binding));
         }) > 0)
         values.insert(key, shortcuts::shortcutBindingsToJson(bindings));
 }

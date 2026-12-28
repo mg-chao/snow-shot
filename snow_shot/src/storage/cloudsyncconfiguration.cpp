@@ -262,7 +262,7 @@ bool cloudSettingShortcutChangesValid(const QMap<QString, QJsonValue>& current,
         }
     }
 
-    if (!appChanges.isEmpty() && !localShortcutChangesValid(current, appChanges))
+    if (!appChanges.isEmpty() && !validateLocalShortcutChanges(current, appChanges).valid())
         return false;
 
     for (auto it = mouseChanges.cbegin(); it != mouseChanges.cend(); ++it) {

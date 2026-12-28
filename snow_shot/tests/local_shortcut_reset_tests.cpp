@@ -197,12 +197,13 @@ void sharedOcrShortcutsRespectPinCommands(settings::SettingsRuntimeSession& sess
         require(
             configuration.setValues({{sharedKey, QJsonArray{f8, f9}}}) &&
                 backend.localShortcuts(screenshot, ocr) == shortcuts::ShortcutBindingList{f8, f9} &&
-                pinSettings.screenshotShortcuts(ocr) == shortcuts::ShortcutBindingList{f9},
+                pinSettings.activeShortcuts(false).value(ocr) == shortcuts::ShortcutBindingList{f9},
             "older profiles retain both screenshot keys and prioritize dedicated commands on pins");
         const auto* owner = session.shortcutConflictField(conflict.conflictOwner);
         require(owner && session.clearBinding(owner->id, f8) &&
                     backend.localShortcuts(pinned, saveAs) == shortcuts::ShortcutBindingList{f10} &&
-                    pinSettings.screenshotShortcuts(ocr) == shortcuts::ShortcutBindingList{f8, f9},
+                    pinSettings.activeShortcuts(false).value(ocr) ==
+                        shortcuts::ShortcutBindingList{f8, f9},
                 "clearing a local conflict preserves the pin command's other shortcut");
         require(configuration.applySnapshot(original), "restore shortcut settings");
     }

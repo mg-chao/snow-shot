@@ -33,6 +33,7 @@
 #include <QScreen>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QtCore/qtestsupport_core.h>
 #include <QTimer>
 
 #ifdef Q_OS_MACOS
@@ -1296,15 +1297,14 @@ void recordingShortcutsFollowBothWindowsAndConfiguredKeys() {
     require(shapes == before && undos == 3, "busy recording operations must block shortcuts");
     area.setDrawingBlocked(false);
 
+    // Let queued region-mode focus changes finish before starting the editor interaction.
+    focus(toolbar);
     QLineEdit editor(&toolbar);
     editor.show();
     ScreenshotFloatingToolPaletteWindowTestAccess::beginInputFocus(toolbar, editor);
-    // The OS may deny a background process the foreground, but the shortcut
-    // gating only consults the application focus widget, which Qt tracks
-    // independently of the OS foreground.
-    editor.setFocus(Qt::OtherFocusReason);
-    QCoreApplication::processEvents();
-    require(editor.hasFocus() && QApplication::focusWidget() == &editor,
+    focus(editor);
+    require(QTest::qWaitFor(
+                [&] { return editor.hasFocus() && QApplication::focusWidget() == &editor; }, 2000),
             "editable toolbar control should own keyboard focus");
     press(editor, Qt::Key_F10);
     press(editor, Qt::Key_Z, Qt::ControlModifier);

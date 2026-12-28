@@ -827,6 +827,7 @@ add_library(snow_shot_shortcuts STATIC
     include/snow_shot/shortcuts/shortcutresolver.h
     src/shortcuts/physicalkeyboard_p.h
     src/shortcuts/physicalkeyboard.cpp
+    src/shortcuts/localshortcutcontext.cpp
     src/shortcuts/shortcutresolver.cpp
     src/shortcuts/shortcutbinding.cpp
     src/shortcuts/shortcutdisplayservice.cpp
@@ -2459,6 +2460,9 @@ if(WIN32)
     install(PROGRAMS "${SNOW_CRASHPAD_HANDLER}" DESTINATION bin)
 endif()
 if(MSVC)
+    # Debug builds of the screenshot controller can exceed the standard COFF section limit.
+    set_property(SOURCE src/presentation/services/screenshotcontroller.cpp APPEND PROPERTY
+        COMPILE_OPTIONS /bigobj)
     target_compile_options(snow_shot PRIVATE $<$<CONFIG:Release>:/Z7>)
     target_link_options(snow_shot PRIVATE $<$<CONFIG:Release>:/DEBUG:FULL>)
 endif()
