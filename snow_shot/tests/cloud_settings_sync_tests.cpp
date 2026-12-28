@@ -990,8 +990,34 @@ void unsupportedShortcutList(const QString& path) {
             "an unsupported member preserves the entire local action while other changes sync");
 }
 
-void atomicShortcutSwap(const QString& path, const QString& first, const QString& second) {
-    const QJsonArray firstChord{QJsonObject{{u"portable"_s, u"Ctrl+Shift+F17"_s}}};
+void sharedCanvasShortcutEditsAreIndependent(const QString& path) {
+    const auto line = u"drawing_shortcuts/line"_s;
+    const auto print = u"screenshot_shortcuts/print"_s;
+    const QJsonArray chord{QJsonObject{{u"portable"_s, u"Ctrl+Shift+F17"_s}}};
+    Service service;
+    service.set(u"A"_s, line, chord);
+    service.set(u"A"_s, print, QJsonArray{});
+    Device device(path, service);
+    device.signIn(u"A"_s);
+    device.check();
+
+    // Unlike an exclusive chord, this one can be active in both contexts at once.
+    service.permanentlyRejectedKey = line;
+    require(device.store.setValues({{line, QJsonArray{}}, {print, chord}}),
+            "transfer a shareable chord across canvas scopes");
+    waitUntil(
+        [&] {
+            return service.operation(u"A"_s, print).value(u"value"_s) == chord &&
+                   !device.sync.checking();
+        },
+        "a rejected drawing edit must not block a compatible screenshot binding");
+    require(service.operation(u"A"_s, line).value(u"value"_s) == chord,
+            "the server retains both compatible bindings");
+}
+
+void atomicShortcutSwap(const QString& path, const QString& first, const QString& second,
+                        const QString& shortcut = u"Ctrl+Shift+F17"_s) {
+    const QJsonArray firstChord{QJsonObject{{u"portable"_s, shortcut}}};
     const QJsonArray secondChord{QJsonObject{{u"portable"_s, u"Ctrl+Shift+F18"_s}}};
     Service service;
     service.set(u"A"_s, first, firstChord);
@@ -1589,6 +1615,15 @@ int main(int argc, char* argv[]) {
     atomicShortcutSwap(temp.filePath(u"shared-ocr-swap.json"_s),
                        u"screenshot_shortcuts/text_recognition"_s,
                        u"pin_to_screen_shortcuts/save_as_file"_s);
+    atomicShortcutSwap(temp.filePath(u"canvas-redo-swap.json"_s),
+                       u"drawing_shortcuts/reset_canvas"_s, u"screenshot_shortcuts/redo"_s,
+                       u"Ctrl+Shift+Z"_s);
+    atomicShortcutSwap(temp.filePath(u"resize-reset-swap.json"_s),
+                       u"drawing_shortcuts/reset_canvas"_s,
+                       u"pin_to_screen_shortcuts/resize_window"_s, u"Ctrl+Shift+Z"_s);
+    sharedCanvasShortcutEditsAreIndependent(temp.filePath(u"shared-canvas.json"_s));
+    atomicShortcutSwap(temp.filePath(u"modified-copy-swap.json"_s), u"drawing_shortcuts/line"_s,
+                       u"screenshot_shortcuts/print"_s, u"Ctrl+Shift+C"_s);
     mousePreferencesOnUpgrade(temp.filePath(u"mouse-operations.json"_s));
     signedOutMouseEditMergesWithLegacyCloud(temp.filePath(u"mouse-signed-out.json"_s));
     pendingLegacyMouseEditsOnUpgrade(temp.filePath(u"mouse-pending-upgrade.json"_s));

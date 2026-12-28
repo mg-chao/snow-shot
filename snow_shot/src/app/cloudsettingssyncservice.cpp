@@ -269,18 +269,16 @@ struct BindingChange {
     QString scope;
     QJsonValue beforeMouse;
     QJsonValue afterMouse;
-    shortcuts::ShortcutBindingList before;
-    shortcuts::ShortcutBindingList after;
+    shortcuts::ShortcutBindingList beforeNative;
+    shortcuts::ShortcutBindingList afterNative;
+    shortcuts::ResolvedShortcutList before;
+    shortcuts::ResolvedShortcutList after;
 };
-
-shortcuts::ShortcutPolicy shortcutPolicy(QStringView scope) {
-    return scope == u"global_shortcuts" ? shortcuts::ShortcutPolicy::Native
-                                        : shortcuts::ShortcutPolicy::Application;
-}
 
 bool bindingsDependOnEachOther(const QString& first, const BindingChange& a, const QString& second,
                                const BindingChange& b) {
-    if (!shortcuts::localShortcutKeysMayConflict(first, second))
+    const auto overlap = shortcuts::localShortcutOverlap(first, second);
+    if (overlap == shortcuts::ShortcutOverlap::None)
         return false;
     if (mouse::isKey(first)) {
         const auto overlaps = [](const QJsonValue& a, const QJsonValue& b) {
@@ -292,15 +290,21 @@ bool bindingsDependOnEachOther(const QString& first, const BindingChange& a, con
     if (a.scope == u"global_mouse")
         return (a.afterMouse == b.beforeMouse && !a.afterMouse.toObject().isEmpty()) ||
                (b.afterMouse == a.beforeMouse && !b.afterMouse.toObject().isEmpty());
-    const auto overlaps = [policy = shortcutPolicy(a.scope)](const auto& after,
-                                                             const auto& before) {
-        for (const auto& newBinding : after) {
-            for (const auto& oldBinding : before) {
-                if (shortcuts::bindingsConflict(newBinding, oldBinding, policy))
-                    return true;
-            }
-        }
-        return false;
+    if (a.scope == u"global_shortcuts") {
+        const auto overlaps = [](const auto& after, const auto& before) {
+            for (const auto& next : after)
+                for (const auto& previous : before)
+                    if (shortcuts::bindingsConflict(next, previous,
+                                                    shortcuts::ShortcutPolicy::Native))
+                        return true;
+            return false;
+        };
+        return overlaps(a.afterNative, b.beforeNative) || overlaps(b.afterNative, a.beforeNative);
+    }
+    const auto overlaps = [overlap](const auto& after, const auto& before) {
+        return std::ranges::any_of(after, [&](const auto& chord) {
+            return before.contains(chord) && shortcuts::conflictsOn(overlap, chord);
+        });
     };
     return overlaps(a.after, b.before) || overlaps(b.after, a.before);
 }
@@ -319,13 +323,21 @@ QList<QStringList> changeGroups(const Values& changes, const Values& before) {
             entry.beforeMouse = previous;
             entry.afterMouse = it.value();
         } else {
-            const auto parse = [key = it.key(), policy = shortcutPolicy(scope)](const auto& value) {
+            const auto policy = scope == u"global_shortcuts"
+                                    ? shortcuts::ShortcutPolicy::Native
+                                    : shortcuts::ShortcutPolicy::Application;
+            const auto parse = [key = it.key(), policy](const auto& value) {
                 return shortcuts::shortcutBindingsFromJson(
                     value, storage::ConfigurationSchema::allowsModifierOnlyShift(key), -1, nullptr,
                     nullptr, key == u"screenshot_shortcuts/toggle_guides", policy);
             };
-            entry.before = parse(previous);
-            entry.after = parse(it.value());
+            if (policy == shortcuts::ShortcutPolicy::Native) {
+                entry.beforeNative = parse(previous);
+                entry.afterNative = parse(it.value());
+            } else {
+                entry.before = shortcuts::resolveShortcuts(parse(previous));
+                entry.after = shortcuts::resolveShortcuts(parse(it.value()));
+            }
         }
         bindings.insert(it.key(), std::move(entry));
     }

@@ -1,5 +1,5 @@
 #include "snow_shot/presentation/screenshotcanvastools.h"
-#include "snow_shot/presentation/canvashistoryshortcuts.h"
+#include "snow_shot/presentation/canvasshortcuts.h"
 #include "snow_shot/presentation/canvastexteditingpreferences.h"
 #include "snow_shot/presentation/canvasdrawingpreferences.h"
 #include "snow_shot/presentation/globalcanvascontroller.h"
@@ -159,9 +159,7 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
         if (storage.isInitialized()) {
             connect(&storage.configuration(), &storage::ConfigurationStore::valueChanged, this,
                     [this](const QString& key, const QJsonValue&) {
-                        if (key.startsWith(QStringLiteral("drawing_shortcuts/"))) {
-                            reloadShortcuts();
-                        } else if (key == QStringLiteral("screenshot_toolbar/layout")) {
+                        if (key == QStringLiteral("screenshot_toolbar/layout")) {
                             palette->setToolbarLayout(storage::ScreenshotToolbarSettings().layout(
                                 storage::ScreenshotToolbarLayoutKind::DrawingTools));
                         }
@@ -716,34 +714,18 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
             return true;
         };
         static_cast<void>(shortcuts.addBinding(this, std::move(exit)));
-        new CanvasHistoryShortcuts(
+        new CanvasShortcuts(
             shortcuts, this,
-            [this](const auto&) {
-                return !transparent && !colorSampling.active() && !drawing->hasActiveTextEditing();
-            },
-            [this](const QString& action) { return palette->activateScreenshotShortcut(action); });
-        const auto bindings = storage::DrawingShortcutSettings().allShortcuts();
-        for (auto it = bindings.cbegin(); it != bindings.cend(); ++it) {
-            WindowShortcutManager::Binding binding;
-            binding.id = QStringLiteral("global-canvas.drawing.") + it.key();
-            binding.shortcuts = snow_shot::shortcuts::resolveShortcuts(it.value());
-            binding.priority = WindowShortcutManager::StandardPriority::DrawingShortcut;
-            binding.canActivate = [this, id = it.key()](const auto& context) {
-                return !transparent && !colorSampling.active() &&
-                       !drawing->hasActiveTextEditing() &&
-                       !WindowShortcutManager::focusAcceptsTextInput(context.focusWidget) &&
-                       palette->canActivateDrawingShortcut(id);
-            };
-            binding.activate = [this, id = it.key()](const auto&) {
-                return palette->activateDrawingShortcut(id);
-            };
-            drawingBindings.insert(it.key(), shortcuts.addBinding(this, std::move(binding)));
-        }
-    }
-    void reloadShortcuts() {
-        for (auto it = drawingBindings.cbegin(); it != drawingBindings.cend(); ++it)
-            static_cast<void>(shortcuts.setShortcuts(
-                it.value(), storage::DrawingShortcutSettings().shortcuts(it.key())));
+            {.enabled =
+                 [this](const auto&) {
+                     return !transparent && !colorSampling.active() &&
+                            !drawing->hasActiveTextEditing();
+                 },
+             .history =
+                 [this](const QString& id) { return palette->activateScreenshotShortcut(id); },
+             .toolEnabled =
+                 [this](const QString& id) { return palette->canActivateDrawingShortcut(id); },
+             .tool = [this](const QString& id) { return palette->activateDrawingShortcut(id); }});
     }
     void synchronizeTool() {
         if (drawing->canvasTool() == SnowCanvasTool::AutoFilter ||
@@ -863,7 +845,6 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
     std::unique_ptr<ScreenshotFloatingToolPaletteWindow> tools;
     QTimer toolbarOpacityTimer{this};
     WindowShortcutManager shortcuts;
-    QHash<QString, WindowShortcutManager::BindingHandle> drawingBindings;
     ScreenshotToolPalette* palette = nullptr;
     QPointer<QScreen> display;
     ScreenshotCanvasColorSamplingSession colorSampling{*this};

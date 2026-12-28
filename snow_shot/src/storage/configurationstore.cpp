@@ -121,7 +121,7 @@ void reconcileLocalShortcutDefaults(MaterializedConfiguration& result,
         Bindings defaults;
         qsizetype missing;
     };
-    QList<std::pair<QString, shortcuts::ResolvedShortcut>> assigned;
+    shortcuts::LocalShortcutOwners assigned;
     QList<Repair> repairs;
     for (const auto& entry : ConfigurationSchema::entries()) {
         const auto& key = entry.key;
@@ -143,7 +143,7 @@ void reconcileLocalShortcutDefaults(MaterializedConfiguration& result,
         // foreign positions in storage even when they cannot run on this device.
         const auto missing = bindings.removeIf(shortcuts::isUnmappedPortableShortcut);
         for (const auto& binding : bindings)
-            assigned.append({key, shortcuts::resolveShortcut(binding)});
+            assigned.add(key, shortcuts::resolveShortcut(binding));
         if (missing)
             repairs.append({key, std::move(bindings), parse(entry.defaultValue), missing});
     }
@@ -155,15 +155,10 @@ void reconcileLocalShortcutDefaults(MaterializedConfiguration& result,
             if (!repair.missing)
                 break;
             const auto resolved = shortcuts::resolveShortcut(binding);
-            if (!resolved.valid() ||
-                std::ranges::any_of(assigned, [&resolved, &key](const auto& existing) {
-                    return existing.second == resolved &&
-                           (key == existing.first ||
-                            shortcuts::localShortcutKeysMayConflict(key, existing.first));
-                }))
+            if (!resolved.valid() || assigned.conflicts(key, resolved))
                 continue;
             repair.retained.push_back(binding);
-            assigned.append({key, resolved});
+            assigned.add(key, resolved);
             --repair.missing;
         }
         const auto value = shortcuts::shortcutBindingsToJson(repair.retained);
@@ -705,7 +700,8 @@ bool ConfigurationStore::setValuesImpl(const QMap<QString, QJsonValue>& values,
     for (auto it = normalizedValues.lowerBound(QStringLiteral("context_menu_shortcuts/"));
          it != normalizedValues.end() && it.key().startsWith(u"context_menu_shortcuts/"); ++it)
         menuShortcuts.insert(it.key(), it.value());
-    if (!menuShortcuts.isEmpty() && !localShortcutChangesValid(snapshot(), menuShortcuts)) {
+    if (!menuShortcuts.isEmpty() &&
+        !validateLocalShortcutChanges(snapshot(), menuShortcuts).valid()) {
         rejectMutation(menuShortcuts.firstKey(),
                        tr("This context menu access key is already assigned"));
         return false;

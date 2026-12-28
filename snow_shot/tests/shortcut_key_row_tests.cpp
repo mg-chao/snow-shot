@@ -8,6 +8,7 @@
 #include "snow_shot/presentation/wheeladjustmentcursor.h"
 #include "snow_shot/shortcuts/shortcutdisplayservice.h"
 #include "snow_shot/shortcuts/menuaccesskey.h"
+#include "snow_shot/shortcuts/localshortcutcontext.h"
 
 #include "snow_shot/presentation/components/infotooltipicon.h"
 #include "snow_shot/presentation/styles/mainwindowcomponenttoken.h"
@@ -1062,16 +1063,19 @@ void recorderCapturesPhysicalKeysAndRejectsPhysicalDuplicates() {
     existing.physicalKeys.insert(platform, c);
     auto reserved = existing;
     reserved.portableText = QStringLiteral("Ctrl+Q");
-    require(snow_shot::storage::ScreenshotShortcutSettings::isReservedShortcut(reserved) &&
-                snow_shot::storage::ScreenshotShortcutSettings::isReservedShortcutAllowed(
-                    QStringLiteral("copy_to_clipboard"), reserved),
+    const auto allowed = [](QStringView key, const auto& binding) {
+        return shortcut_domain::canvasShortcutAllowed(key,
+                                                      shortcut_domain::resolveShortcut(binding));
+    };
+    require(!allowed(u"screenshot_shortcuts/print", reserved) &&
+                allowed(u"screenshot_shortcuts/copy_to_clipboard", reserved),
             "physical C must remain reserved for copy regardless of its recorded legend");
     reserved.portableText = QStringLiteral("Ctrl+C");
     reserved.physicalKeys[platform] = q;
-    require(!snow_shot::storage::ScreenshotShortcutSettings::isReservedShortcut(reserved),
+    require(allowed(u"screenshot_shortcuts/print", reserved),
             "a C legend at physical Q must not reserve the copy position");
-    require(!snow_shot::storage::ScreenshotShortcutSettings::isReservedShortcut(
-                shortcut_domain::ShortcutBinding{QStringLiteral("Num+.")}),
+    require(allowed(u"screenshot_shortcuts/print",
+                    shortcut_domain::ShortcutBinding{QStringLiteral("Num+.")}),
             "the keypad decimal key must remain distinct from the reserved period key");
 
     config.shortcuts = {existing};

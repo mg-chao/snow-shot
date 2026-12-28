@@ -134,15 +134,15 @@ void canvasResetShortcutPersistsValidatesAndResets(const QString& configurationP
                         QStringLiteral("drawing_shortcuts/magnifier")} &&
                 !backend.applyLocalShortcuts(scope, id, defaults),
             "reassigning the shortcut must make the magnifier its new conflict owner");
-    const shortcuts::ShortcutBindingList custom{QStringLiteral("Ctrl+Alt+F11"),
-                                                QStringLiteral("Ctrl+Alt+F12")};
+    const shortcuts::ShortcutBindingList custom{QStringLiteral("Ctrl+Alt+Z"),
+                                                QStringLiteral("Ctrl+F4")};
     require(backend.applyLocalShortcuts(scope, id, custom) &&
                 backend.localShortcuts(scope, id) == custom,
             "canvas reset must support two custom shortcuts");
     require(!backend.applyLocalShortcuts(scope, id, {QStringLiteral("E")}) &&
                 !backend.applyLocalShortcuts(scope, id, {QStringLiteral("Ctrl+C")}) &&
                 !backend.applyLocalShortcuts(scope, id, {QStringLiteral("Ctrl+Z")}) &&
-                !backend.applyLocalShortcuts(scope, id, {QStringLiteral("Ctrl+Alt+Z")}) &&
+                !backend.applyLocalShortcuts(scope, id, {QStringLiteral("Ctrl+Y")}) &&
                 backend.localShortcuts(scope, id) == custom,
             "canvas reset must reject conflicting and reserved shortcuts without mutations");
     require(storage::ApplicationStorage::instance().configuration().flushNow().success,
@@ -161,6 +161,181 @@ void canvasResetShortcutPersistsValidatesAndResets(const QString& configurationP
                 backend.localShortcuts(scope, id) == defaults &&
                 backend.localShortcuts(scope, magnifierId).isEmpty(),
             "resetting Drawing shortcuts must restore both magnifier and canvas reset defaults");
+}
+
+void canvasResetShortcutCanMoveToScreenshotActions(const QString& configurationPath) {
+    snow_shot::presentation::GlobalShortcutManager manager;
+    settings::BuiltInSettingsBackend backend(manager);
+    constexpr auto drawing = settings::SettingsLocalShortcutScope::Drawing;
+    constexpr auto screenshot = settings::SettingsLocalShortcutScope::Screenshot;
+    const auto reset = QStringLiteral("reset_canvas");
+    const auto redo = QStringLiteral("redo");
+    const auto print = QStringLiteral("print");
+    const shortcuts::ShortcutBinding binding{QStringLiteral("Ctrl+Shift+Z")};
+    const auto redoDefault = backend.localShortcuts(screenshot, redo);
+    const auto printDefault = backend.localShortcuts(screenshot, print);
+    const auto conflict = backend.validateLocalShortcut(screenshot, redo, binding);
+    require(!conflict.supported &&
+                conflict.failureReason ==
+                    snow_shot::presentation::GlobalShortcutFailureReason::AlreadyInUse &&
+                conflict.conflictOwner ==
+                    snow_shot::presentation::ShortcutConflictOwner{
+                        QStringLiteral("drawing_shortcuts/reset_canvas")} &&
+                !backend.applyLocalShortcuts(screenshot, redo, {binding}),
+            "Redo must identify Reset canvas as the current owner of Ctrl+Shift+Z");
+
+    auto redoBindings = redoDefault;
+    redoBindings.append(binding);
+    require(backend.applyLocalShortcuts(drawing, reset, {}) &&
+                backend.validateLocalShortcut(screenshot, redo, binding).supported &&
+                backend.applyLocalShortcuts(screenshot, redo, redoBindings),
+            "clearing Reset canvas must allow Ctrl+Shift+Z alongside the default Redo shortcut");
+    require(!backend.applyLocalShortcuts(drawing, reset, {binding}) &&
+                !backend.applyLocalShortcuts(screenshot, print, {binding}) &&
+                backend.localShortcuts(screenshot, redo) == redoBindings,
+            "a new Redo binding must reject conflicting drawing and screenshot assignments");
+    require(storage::ApplicationStorage::instance().configuration().flushNow().success,
+            "persist the reassigned Redo shortcut");
+    storage::ConfigurationStore reloaded(configurationPath, true, true, 60000);
+    require(reloaded.value(QStringLiteral("drawing_shortcuts/reset_canvas")) == QJsonArray{} &&
+                shortcuts::shortcutBindingsFromJson(
+                    reloaded.value(QStringLiteral("screenshot_shortcuts/redo")), false) ==
+                    redoBindings,
+            "reloading must preserve both Redo shortcuts and the cleared Reset canvas shortcut");
+
+    require(backend.applyLocalShortcuts(screenshot, redo, redoDefault) &&
+                backend.applyLocalShortcuts(screenshot, print, {binding}) &&
+                !backend.applyLocalShortcuts(screenshot, print, {QStringLiteral("Ctrl+Z")}) &&
+                backend.applyLocalShortcuts(screenshot, print, printDefault) &&
+                backend.resetSection(settings::SettingsSectionReset::DrawingShortcuts),
+            "other screenshot actions can use Ctrl+Shift+Z while Ctrl+Z stays reserved");
+}
+
+void modifiedCanvasShortcutsCanMoveBetweenScopes() {
+    snow_shot::presentation::GlobalShortcutManager manager;
+    settings::BuiltInSettingsBackend backend(manager);
+    using Scope = settings::SettingsLocalShortcutScope;
+    using Failure = snow_shot::presentation::GlobalShortcutFailureReason;
+    using Owner = snow_shot::presentation::ShortcutConflictOwner;
+    const auto line = QStringLiteral("line");
+    const auto print = QStringLiteral("print");
+    const auto originalPrint = backend.localShortcuts(Scope::Screenshot, print);
+    for (const auto* text : {"Ctrl+Shift+C", "Ctrl+Alt+Z", "Ctrl+Alt+Shift+Z", "Ctrl+Meta+Z",
+                             "Ctrl+F4", "Shift+F4", "Ctrl+Alt+F4"}) {
+        const shortcuts::ShortcutBinding binding{QString::fromLatin1(text)};
+        require(backend.applyLocalShortcuts(Scope::Drawing, line, {binding}),
+                "a free modified shortcut must be assignable to a drawing tool");
+        const auto conflict = backend.validateLocalShortcut(Scope::Screenshot, print, binding);
+        require(conflict.failureReason == Failure::AlreadyInUse &&
+                    conflict.conflictOwner == Owner{QStringLiteral("drawing_shortcuts/line")} &&
+                    !backend.applyLocalShortcuts(Scope::Screenshot, print, {binding}) &&
+                    backend.localShortcuts(Scope::Screenshot, print) == originalPrint,
+                "a drawing binding must identify its owner and protect the screenshot setting");
+        require(backend.applyLocalShortcuts(Scope::Drawing, line, {}) &&
+                    backend.applyLocalShortcuts(Scope::Screenshot, print, {binding}),
+                "clearing a drawing shortcut must release it for screenshot commands");
+        const auto reverse = backend.validateLocalShortcut(Scope::Drawing, line, binding);
+        require(reverse.failureReason == Failure::AlreadyInUse &&
+                    reverse.conflictOwner == Owner{QStringLiteral("screenshot_shortcuts/print")} &&
+                    !backend.applyLocalShortcuts(Scope::Drawing, line, {binding}) &&
+                    backend.applyLocalShortcuts(Scope::Screenshot, print, originalPrint),
+                "the screenshot binding must be the new owner until released");
+    }
+
+    shortcuts::ShortcutBinding alternateLegend{QStringLiteral("Ctrl+Shift+Q")};
+    // The C position with a different printed legend on both supported platforms.
+    alternateLegend.physicalKeys = {{shortcuts::ShortcutPlatform::Windows, 0x2e},
+                                    {shortcuts::ShortcutPlatform::MacOS, 8}};
+    const shortcuts::ShortcutBinding copy{QStringLiteral("Ctrl+Shift+C")};
+    require(backend.applyLocalShortcuts(Scope::Drawing, line, {alternateLegend}) &&
+                backend.validateLocalShortcut(Scope::Screenshot, print, copy).conflictOwner ==
+                    Owner{QStringLiteral("drawing_shortcuts/line")} &&
+                backend.applyLocalShortcuts(Scope::Drawing, line, {}),
+            "exclusive bindings must follow the physical key across keyboard layouts");
+    require(backend.validateLocalShortcut(Scope::Screenshot,
+                                          QStringLiteral("text_recognition_copy"), copy)
+                    .conflictOwner ==
+                Owner{QStringLiteral("pin_to_screen_shortcuts/copy_original_content")},
+            "OCR copy must still respect the pinned Copy original content binding");
+
+    for (const auto* text : {"Ctrl+C", "Ctrl+Z", "Esc", "Shift+Esc", "Backspace", "Ctrl+Backspace",
+                             "Del", "Shift+Del", "F4", "Alt+F4", ",", "."}) {
+        const shortcuts::ShortcutBinding binding{QString::fromLatin1(text)};
+        require(backend.validateLocalShortcut(Scope::Screenshot, print, binding).failureReason ==
+                        Failure::InvalidShortcut &&
+                    backend.validateLocalShortcut(Scope::Drawing, line, binding).failureReason ==
+                        Failure::InvalidShortcut,
+                "fixed commands must remain reserved in both scopes");
+    }
+}
+
+void resizeWindowCannotShareExclusiveEditorShortcuts() {
+    snow_shot::presentation::GlobalShortcutManager manager;
+    settings::BuiltInSettingsBackend backend(manager);
+    using Scope = settings::SettingsLocalShortcutScope;
+    using Failure = snow_shot::presentation::GlobalShortcutFailureReason;
+    using Owner = snow_shot::presentation::ShortcutConflictOwner;
+    const auto pin = Scope::PinToScreen;
+    const auto resize = QStringLiteral("resize_window");
+    const auto reset = QStringLiteral("reset_canvas");
+    const auto savedResize = backend.localShortcuts(pin, resize);
+    const shortcuts::ShortcutBinding chord{QStringLiteral("Ctrl+Shift+Z")};
+    require(backend.validateLocalShortcut(pin, resize, {QStringLiteral("Ctrl+Y")}).supported,
+            "Resize window can still share an ordinary shortcut with Redo");
+    const auto conflict = backend.validateLocalShortcut(pin, resize, chord);
+    require(conflict.failureReason == Failure::AlreadyInUse &&
+                conflict.conflictOwner == Owner{QStringLiteral("drawing_shortcuts/reset_canvas")} &&
+                !backend.applyLocalShortcuts(pin, resize, {chord}) &&
+                backend.localShortcuts(pin, resize) == savedResize,
+            "Resize window must reject the active Reset canvas shortcut without changing settings");
+
+    require(backend.applyLocalShortcuts(Scope::Drawing, reset, {}) &&
+                backend.applyLocalShortcuts(pin, resize, {chord}),
+            "releasing Reset must allow Resize window to take its shortcut");
+    const auto reject = [&](Scope scope, const QString& action) {
+        const auto before = backend.localShortcuts(scope, action);
+        const auto result = backend.validateLocalShortcut(scope, action, chord);
+        require(result.failureReason == Failure::AlreadyInUse &&
+                    result.conflictOwner ==
+                        Owner{QStringLiteral("pin_to_screen_shortcuts/resize_window")} &&
+                    !backend.applyLocalShortcuts(scope, action, {chord}) &&
+                    backend.localShortcuts(scope, action) == before,
+                "an editor command must not take an exclusive shortcut from Resize window");
+    };
+    reject(Scope::Drawing, reset);
+    reject(Scope::Screenshot, QStringLiteral("redo"));
+    reject(Scope::Screenshot, QStringLiteral("text_translation"));
+    const auto print =
+        backend.validateLocalShortcut(Scope::Screenshot, QStringLiteral("print"), chord);
+    require(print.supported, "screenshot commands outside the pin editor may share the key");
+    require(backend.applyLocalShortcuts(pin, resize, savedResize) &&
+                backend.applyLocalShortcuts(Scope::Drawing, reset, {chord}),
+            "releasing Resize window must allow Reset canvas to reclaim its shortcut");
+}
+
+void canvasResetCannotShareHistoryBindings() {
+    const storage::ScreenshotShortcutSettings screenshot;
+    const storage::DrawingShortcutSettings drawing;
+    const auto reset = QStringLiteral("reset_canvas");
+    const auto undo = QStringLiteral("undo");
+    const auto redo = QStringLiteral("redo");
+    const auto originalReset = drawing.shortcuts(reset);
+    const auto originalRedo = screenshot.shortcuts(redo);
+    const auto originalUndo = screenshot.shortcuts(undo);
+    const shortcuts::ShortcutBindingList custom{QStringLiteral("F11")};
+    require(!drawing.setShortcuts(reset, originalRedo) && screenshot.setShortcuts(redo, {}) &&
+                drawing.setShortcuts(reset, originalRedo) &&
+                !screenshot.setShortcuts(redo, originalRedo),
+            "Ctrl+Y must be released before it moves between Redo and Reset canvas");
+    require(screenshot.setShortcuts(undo, custom) && !drawing.setShortcuts(reset, custom) &&
+                drawing.setShortcuts(QStringLiteral("line"), custom),
+            "custom Undo may fall through to a tool but never to Reset canvas");
+    require(drawing.setShortcuts(QStringLiteral("line"), {}) &&
+                screenshot.setShortcuts(undo, originalUndo) &&
+                drawing.setShortcuts(reset, custom) && !screenshot.setShortcuts(redo, custom) &&
+                drawing.setShortcuts(reset, originalReset) &&
+                screenshot.setShortcuts(redo, originalRedo),
+            "a custom Reset canvas binding must block Redo until released");
 }
 
 void annotationResetRejectsHistoryCollisionsAtomically() {
@@ -295,6 +470,8 @@ void localShortcutBatchesValidateEveryAffectedScope() {
              configuration.value(QStringLiteral("pin_to_screen_shortcuts/copy_to_clipboard"))}});
     reject({{lineKey, validLine}, {QStringLiteral("drawing_shortcuts/spotlight"), validLine}});
     reject({{lineKey, QJsonArray{QStringLiteral("Ctrl+C")}}});
+    reject({{lineKey, QJsonArray{validLine.first(), QJsonObject{}}}});
+    reject({{lineKey, QJsonArray{validLine.first(), validLine.first()}}});
     reject(
         {{lineKey, validLine}, {QStringLiteral("screenshot_shortcuts/text_recognition"), false}});
     reject({{lineKey, validLine}, {QStringLiteral("drawing_shortcuts/unsupported"), validLine}});
@@ -340,6 +517,11 @@ int main(int argc, char** argv) {
         temporary.filePath(QStringLiteral("data/config.json")));
     canvasResetShortcutPersistsValidatesAndResets(
         temporary.filePath(QStringLiteral("data/config.json")));
+    canvasResetShortcutCanMoveToScreenshotActions(
+        temporary.filePath(QStringLiteral("data/config.json")));
+    modifiedCanvasShortcutsCanMoveBetweenScopes();
+    resizeWindowCannotShareExclusiveEditorShortcuts();
+    canvasResetCannotShareHistoryBindings();
     annotationResetRejectsHistoryCollisionsAtomically();
     screenshotSectionResetsRejectPreservedShortcutCollisions();
     localShortcutBatchesValidateEveryAffectedScope();

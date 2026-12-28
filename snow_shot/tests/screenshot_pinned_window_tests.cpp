@@ -1324,6 +1324,9 @@ class ScreenshotPinnedWindowTestAccess {
     static void editSelectionOffscreen(ScreenshotPinnedWindow& window, bool enabled) {
         window.setEditMode(enabled);
     }
+    static auto copyOriginalShortcuts(const ScreenshotPinnedWindow& window) {
+        return window.m_menuShortcuts.value(QStringLiteral("screenshotPinnedCopyOriginalAction"));
+    }
     static std::shared_ptr<ScreenshotExportArtifact> fileSave(ScreenshotPinnedWindow& window) {
         return window.fileSaveArtifact();
     }
@@ -16671,6 +16674,104 @@ void pinnedHistoryShortcutsFollowSettings() {
     require(canvas->canvasWatermarkConfig().text == edited.text,
             "configured redo must work from the floating toolbar");
 
+    {
+        using Access = ScreenshotPinnedWindowTestAccess;
+        const auto copy = QStringLiteral("copy_original_content");
+        const snow_shot::storage::PinToScreenShortcutSettings pin;
+        const auto saved = pin.shortcuts(copy);
+        const auto other = QStringLiteral("Ctrl+F9");
+        const auto chord = QStringLiteral("Ctrl+Shift+C");
+        const auto modifiers = Qt::ControlModifier | Qt::ShiftModifier;
+        require(pin.setShortcuts(copy, {chord, other}), "configure two pin copy shortcuts");
+        bind(QStringLiteral("undo"), chord);
+        press(*canvas, Qt::Key_C, modifiers);
+        require(canvas->canvasWatermarkConfig().text == initial.text &&
+                    Access::copyOriginalShortcuts(*window) ==
+                        snow_shot::shortcuts::ShortcutBindingList{other},
+                "pinned Undo owns its chord while the other Copy original key stays active");
+        press(*canvas, Qt::Key_Y, Qt::ControlModifier);
+        bind(QStringLiteral("undo"), QStringLiteral("Ctrl+Z"));
+        require(Access::copyOriginalShortcuts(*window) == pin.shortcuts(copy),
+                "remapping Undo releases the shared pin shortcut immediately");
+        const snow_shot::storage::DrawingShortcutSettings drawing;
+        const auto arrow = drawing.arrow();
+        require(drawing.setArrow({chord}), "assign the pin shortcut to a drawing tool");
+        press(*canvas, Qt::Key_C, modifiers);
+        require(canvas->canvasTool() == SnowCanvasTool::Arrow,
+                "drawing takes precedence over Copy original while editing");
+        Access::editSelectionOffscreen(*window, false);
+        require(Access::copyOriginalShortcuts(*window) == pin.shortcuts(copy),
+                "leaving the editor restores Copy original");
+        Access::editSelectionOffscreen(*window, true);
+        palette = controller->toolbarWindow()->palette();
+        press(*canvas, Qt::Key_C, modifiers);
+        require(canvas->canvasTool() == SnowCanvasTool::Arrow &&
+                    pin.shortcuts(copy) == snow_shot::shortcuts::ShortcutBindingList{chord, other},
+                "reentering the editor restores drawing priority without rewriting settings");
+        require(drawing.setArrow(arrow) && pin.setShortcuts(copy, saved),
+                "restore pinned copy and arrow bindings");
+    }
+
+    {
+        auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+        const auto resetKey = QStringLiteral("drawing_shortcuts/reset_canvas");
+        const auto savedReset = store.value(resetKey);
+        const QJsonArray legacy{QStringLiteral("Ctrl+Y"), QStringLiteral("Ctrl+F4")};
+        require(store.setValue(resetKey, legacy), "load a legacy Reset and Redo collision");
+        const auto configuredReset = store.value(resetKey);
+        int resets = 0;
+        QObject observer;
+        QObject::connect(palette, &ScreenshotToolPalette::resetCanvasRequested, &observer,
+                         [&] { ++resets; });
+        press(*canvas, Qt::Key_Y, Qt::ControlModifier);
+        require(resets == 0, "an empty Redo stack must not trigger Reset");
+        {
+            adqt::widgets::AdColorPicker picker;
+            palette->canvasColorSamplingRequested(&picker);
+            require(controller->canvasColorSamplingActive(), "start pinned color sampling");
+            press(*canvas, Qt::Key_Y, Qt::ControlModifier);
+            require(resets == 0, "blocked Redo must not reset a pin during color sampling");
+        }
+        require(!controller->canvasColorSamplingActive(), "destroying the picker ends sampling");
+        press(*canvas, Qt::Key_F4, Qt::ControlModifier);
+        require(resets == 1, "the independent Reset binding must remain active");
+        require(settings.setShortcuts(QStringLiteral("redo"), {}), "release Ctrl+Y from Redo");
+        press(*canvas, Qt::Key_Y, Qt::ControlModifier);
+        require(resets == 2 && store.value(resetKey) == configuredReset,
+                "releasing Redo must restore the saved Reset binding without rewriting it");
+        require(store.setValue(resetKey, savedReset), "restore Reset bindings");
+        bind(QStringLiteral("redo"), QStringLiteral("Ctrl+Y"));
+    }
+
+    {
+        auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+        const auto resizeKey = QStringLiteral("pin_to_screen_shortcuts/resize_window");
+        const auto resetKey = QStringLiteral("drawing_shortcuts/reset_canvas");
+        const auto savedResize = store.value(resizeKey);
+        const auto savedReset = store.value(resetKey);
+        const auto modifiers = Qt::ControlModifier | Qt::ShiftModifier;
+        int resets = 0;
+        QObject observer;
+        QObject::connect(palette, &ScreenshotToolPalette::resetCanvasRequested, &observer,
+                         [&] { ++resets; });
+        require(store.setValue(resizeKey, savedReset) &&
+                    controller->automationSetTool(SnowCanvasTool::Arrow) &&
+                    !controller->resizeWindowToolActive(),
+                "load an older profile sharing Ctrl+Shift+Z between Resize window and Reset");
+        window->setProperty("saveDialogOpen", true);
+        press(*canvas, Qt::Key_Z, modifiers);
+        require(!controller->resizeWindowToolActive() && resets == 0,
+                "a blocked Resize window shortcut must never fall through to Reset canvas");
+        window->setProperty("saveDialogOpen", false);
+        press(*canvas, Qt::Key_Z, modifiers);
+        require(controller->resizeWindowToolActive() && resets == 0 &&
+                    store.value(resizeKey) == savedReset && store.value(resetKey) == savedReset,
+                "Resize window must retain its shortcut without changing either saved assignment");
+        require(store.setValue(resizeKey, savedResize), "release the legacy Resize shortcut");
+        press(*canvas, Qt::Key_Z, modifiers);
+        require(resets == 1, "releasing Resize window must restore Reset canvas immediately");
+    }
+
     bind(QStringLiteral("undo"), QStringLiteral("Ctrl+Alt+U"));
     bind(QStringLiteral("redo"), QStringLiteral("Ctrl+Alt+R"));
     press(*canvas, Qt::Key_Z, Qt::ControlModifier);
@@ -16685,7 +16786,12 @@ void pinnedHistoryShortcutsFollowSettings() {
             "remapped redo must work from the canvas");
     QLineEdit input(controller->toolbarWindow());
     input.show();
+    // Reentering drawing mode creates a new floating window. Complete its activation
+    // before dispatching a key to the field.
+    controller->toolbarWindow()->activateWindow();
     input.setFocus();
+    QCoreApplication::processEvents();
+    require(input.hasFocus(), "toolbar text field must own keyboard focus");
     press(input, Qt::Key_U, modifiers);
     require(canvas->canvasWatermarkConfig().text == edited.text,
             "history shortcuts must not steal input from toolbar text fields");

@@ -1,29 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "snow_shot/shortcuts/pinnedshortcutcontext.h"
-#include "snow_shot/shortcuts/screenshotshortcutcontext.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
+
+#include <QMultiHash>
 
 namespace snow_shot::shortcuts {
-inline bool localShortcutKeysMayConflict(QStringView first, QStringView second) {
-    const auto firstSplit = first.indexOf(u'/');
-    const auto secondSplit = second.indexOf(u'/');
-    const auto firstScope = first.first(firstSplit);
-    const auto secondScope = second.first(secondSplit);
-    const auto firstId = first.sliced(firstSplit + 1);
-    const auto secondId = second.sliced(secondSplit + 1);
-    if (firstScope == secondScope) {
-        if (firstScope == u"screenshot_shortcuts")
-            return screenshotShortcutActionsMayConflict(firstId, secondId);
-        if (firstScope == u"pin_to_screen_shortcuts")
-            return pinnedShortcutActionsMayConflict(firstId, secondId);
-        return true;
-    }
-    const auto sharedOnPin = [](QStringView key, QStringView otherScope, QStringView otherId) {
-        return (key == u"screenshot_shortcuts/text_recognition" ||
-                key == u"screenshot_shortcuts/text_recognition_copy") &&
-               otherScope == u"pin_to_screen_shortcuts" && !isPinnedPlaybackShortcut(otherId);
-    };
-    return sharedOnPin(first, secondScope, secondId) || sharedOnPin(second, firstScope, firstId);
+
+// A pair of commands can be independent, compete for every common chord, or
+// support contextual fallback except for chords with a single canvas owner.
+enum class ShortcutOverlap { None, ExclusiveOnly, Always };
+
+[[nodiscard]] ShortcutOverlap localShortcutOverlap(QStringView first, QStringView second);
+[[nodiscard]] bool conflictsOn(ShortcutOverlap overlap, ResolvedShortcut shortcut);
+[[nodiscard]] bool isExclusiveCanvasShortcut(ResolvedShortcut shortcut);
+[[nodiscard]] bool canvasShortcutAllowed(QStringView configurationKey, ResolvedShortcut shortcut);
+
+// During recovery and registration an explicit or higher-priority binding can
+// own a chord before we consider the remaining defaults or aliases.
+class LocalShortcutOwners final {
+  public:
+    void add(const QString& key, ResolvedShortcut shortcut);
+    [[nodiscard]] bool conflicts(QStringView key, ResolvedShortcut shortcut) const;
+    void removeConflicts(QStringView key, ShortcutBindingList& bindings) const;
+
+  private:
+    QMultiHash<ResolvedShortcut, QString> m_owners;
+};
+
+inline bool isCanvasHistoryShortcut(QStringView key) {
+    return key == u"screenshot_shortcuts/undo" || key == u"screenshot_shortcuts/redo";
 }
+
+inline bool isCanvasShortcut(QStringView key) {
+    return key.startsWith(u"drawing_shortcuts/") || isCanvasHistoryShortcut(key);
+}
+
 } // namespace snow_shot::shortcuts

@@ -1,8 +1,23 @@
 #pragma once
 
-#include <QString>
+#include "snow_shot/shortcuts/localshortcutcontext.h"
+
+#include <QStringList>
 
 namespace snow_shot::shortcuts {
+inline constexpr QStringView pinnedResizeKey = u"pin_to_screen_shortcuts/resize_window";
+
+// In addition to canvas history, these screenshot commands run only during pin editing.
+inline const QStringList pinnedEditActions = {QStringLiteral("table_recognition"),
+                                              QStringLiteral("qr_code_recognition"),
+                                              QStringLiteral("text_translation")};
+
+inline bool isPinnedEditorShortcut(QStringView key) {
+    return key == pinnedResizeKey || isCanvasShortcut(key) ||
+           (key.startsWith(u"screenshot_shortcuts/") &&
+            pinnedEditActions.contains(key.sliced(key.indexOf(u'/') + 1)));
+}
+
 // Animated pins and static-content editing never handle these commands at the same time.
 inline bool isPinnedPlaybackShortcut(QStringView id) {
     return id == QStringLiteral("toggle_playback") || id == QStringLiteral("next_frame") ||
