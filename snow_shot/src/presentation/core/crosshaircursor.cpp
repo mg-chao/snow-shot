@@ -14,6 +14,8 @@
 #ifdef Q_OS_WIN
 #include "snow_capture.h"
 #include <qt_windows.h>
+#elif defined(Q_OS_MACOS)
+#include "platform/macos/crosshairbitmap.h"
 #endif
 
 namespace snow_shot::presentation {
@@ -83,8 +85,15 @@ QCursor crosshairCursor(qreal devicePixelRatio) {
 }
 
 void configureCanvasCrosshairCursor(SnowCanvasWidget& canvas) {
-#ifdef Q_OS_WIN
-    canvas.setCrosshairCursorFactory(crosshairCursor);
+#ifdef Q_OS_MACOS
+    canvas.setCrosshairCursorFactory([](qreal dpr, SnowCanvasCrosshairKind kind) {
+        return kind == SnowCanvasCrosshairKind::StrokePreview
+                   ? platform::macos::crosshairBitmap(dpr)
+                   : crosshairCursor(dpr);
+    });
+#elif defined(Q_OS_WIN)
+    canvas.setCrosshairCursorFactory(
+        [](qreal dpr, SnowCanvasCrosshairKind) { return crosshairCursor(dpr); });
 #else
     Q_UNUSED(canvas);
 #endif

@@ -2,12 +2,14 @@
 #include "snow_shot/presentation/imageeditingcanvas.h"
 #include "snow_shot/presentation/imageeditingwindow.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
+#include "snow_shot/presentation/crosshaircursor.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/canvastexteditingpreferences.h"
 #include "snow_shot/presentation/screenshotcanvasrenderer.h"
 #include "snow_draw_qt/snow_canvas_overlay_style.h"
 #include <QPainter>
 #include <QFontMetricsF>
+#include <QGuiApplication>
 #include <QMouseEvent>
 #include <QEnterEvent>
 #include <QWheelEvent>
@@ -38,6 +40,7 @@ ImageEditingCanvas::ImageEditingCanvas(ImageEditingDocument& document, QWidget* 
     : SnowCanvasWidget(document.runtime(), parent), m_document(document),
       m_zoomReadout(new CanvasStatusReadout(this)) {
     bindCanvasTextEditingPreferences(*this);
+    configureCanvasCrosshairCursor(*this);
     setObjectName(QStringLiteral("imageEditingCanvas"));
     setCustomRenderer(this);
     setClearBackgroundEnabled(false);
@@ -58,8 +61,18 @@ void ImageEditingCanvas::setMode(Mode mode) {
     refreshCropPreview();
     m_panning = false;
     m_mode = mode;
-    setInteractionEnabled(mode == Mode::Draw);
+    // Keep the host cursor in place while the tool layer is disabled or restored.
+    if (mode == Mode::Draw) {
+        const QPointer<ImageEditingCanvas> lifetime(this);
+        setInteractionEnabled(true);
+        if (lifetime && m_pointerView)
+            updatePointerHover(*m_pointerView, QGuiApplication::keyboardModifiers());
+        if (!lifetime)
+            return;
+    }
     restoreModeCursor();
+    if (mode != Mode::Draw)
+        setInteractionEnabled(false);
     update();
 }
 void ImageEditingCanvas::restoreModeCursor() {
@@ -233,8 +246,12 @@ void ImageEditingCanvas::mouseReleaseEvent(QMouseEvent* event) {
     const auto previous = stripPreviewDamage();
     m_pointerView = event->position();
     if (m_panning) {
-        cancelDrag();
         event->accept();
+        const QPointer<ImageEditingCanvas> lifetime(this);
+        if (m_mode == Mode::Draw && event->buttons() == Qt::NoButton)
+            updatePointerHover(event->position(), event->modifiers());
+        if (lifetime)
+            cancelDrag();
         return;
     }
     if (m_stripDrag && event->button() == Qt::LeftButton) {
@@ -264,12 +281,13 @@ void ImageEditingCanvas::leaveEvent(QEvent* event) {
     update(QRegion(previous) | stripPreviewDamage());
 }
 void ImageEditingCanvas::wheelEvent(QWheelEvent* event) {
+    m_pointerView = event->position();
     if (hasActiveTextEditing()) {
         SnowCanvasWidget::wheelEvent(event);
         return;
     }
+    const QPointer<ImageEditingCanvas> lifetime(this);
     if (m_mode == Mode::Draw && !m_recognitionActive) {
-        const QPointer<ImageEditingCanvas> lifetime(this);
         const bool styleHandled = styleWheel && styleWheel(*event);
         if (styleHandled || (lifetime && handleFontSizeWheel(*event))) {
             event->accept();
@@ -285,6 +303,8 @@ void ImageEditingCanvas::wheelEvent(QWheelEvent* event) {
     m_zoom = std::clamp(m_zoom * std::pow(1.15, steps), 1e-9, 1e6);
     m_center = anchor - (event->position() - QPointF(width() / 2.0, height() / 2.0)) / m_zoom;
     syncCamera(true);
+    if (lifetime && m_mode == Mode::Draw && !m_panning && event->buttons() == Qt::NoButton)
+        updatePointerHover(event->position(), event->modifiers());
     event->accept();
 }
 void ImageEditingCanvas::keyPressEvent(QKeyEvent* event) {
