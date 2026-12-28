@@ -6233,6 +6233,11 @@
             <translation>%1：%2</translation>
         </message>
         <message>
+            <source>&lt;p&gt;Global shortcuts let you trigger configured actions at any time, from any application. If you only want to trigger an action within the screenshot window, configure it under %1 instead.&lt;/p&gt;</source>
+            <extracomment>%1 is a link to the Application shortcuts settings page.</extracomment>
+            <translation>&lt;p&gt;使用全局快捷键可随时在任何应用中触发已配置的操作。如果只想在截图窗口内触发操作，请在“%1”中设置。&lt;/p&gt;</translation>
+        </message>
+        <message>
             <source>Already used by another application or action</source>
             <translation>已被其他应用程序或操作使用</translation>
         </message>

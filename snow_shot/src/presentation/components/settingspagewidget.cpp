@@ -559,6 +559,12 @@ class SettingsPageWidget::Impl {
                                 [this, command = payload.command]() {
                                     emit q.commandRequested(command);
                                 });
+                        connect(control, &ShortcutKeyRow::applicationShortcutsRequested, &q,
+                                [this] {
+                                    emit q.commandRequested(
+                                        {settings::SettingsCommandKind::Navigate,
+                                         {QStringLiteral("shortcuts-mouse"), {}, {}}});
+                                });
                         connect(control, &ShortcutKeyRow::shortcutsChanged, &q,
                                 [this, action = payload.shortcutAction](const auto& shortcuts) {
                                     if (!runtimeSession.applyShortcuts(action, shortcuts)) {

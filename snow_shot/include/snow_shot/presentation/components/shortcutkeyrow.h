@@ -84,6 +84,7 @@ class ShortcutKeyRow : public ActionRow {
     [[nodiscard]] int delaySeconds() const;
 
   signals:
+    void applicationShortcutsRequested();
     void shortcutsChanged(const snow_shot::shortcuts::ShortcutBindingList& shortcuts);
     void delaySecondsChanged(int seconds);
 

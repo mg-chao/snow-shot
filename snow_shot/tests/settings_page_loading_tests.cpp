@@ -1,4 +1,5 @@
 #include "../src/presentation/radialmenu/radialmenurenderer.h"
+#include "physical_key_test_support.h"
 #include "snow_shot/presentation/components/settingspagewidget.h"
 #include "snow_shot/presentation/components/formfields.h"
 #include "snow_shot/presentation/components/pathinput.h"
@@ -9,6 +10,7 @@
 #include "snow_shot/presentation/settings/settingsbackend.h"
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
 #include "snow_shot/presentation/settings/settingsformfield.h"
+#include "widgets/alert.h"
 #include "widgets/descriptions.h"
 #include "widgets/modal.h"
 #include "snow_shot/presentation/styles/thememanager.h"
@@ -2116,6 +2118,108 @@ void skinControlsCommitAndRetranslate(const settings::SettingsRegistry& registry
                 session.reset(settings::SettingsSectionReset::Skin),
             "skin controls must restore English and the independent Skin defaults");
 }
+
+void globalShortcutInfoNavigates(const settings::SettingsRegistry& registry) {
+    using namespace snow_shot::presentation;
+    using adqt::widgets::AdAlert;
+    GlobalShortcutManager shortcuts(std::make_unique<SettingsTestShortcutBackend>(), nullptr,
+                                    [] { return false; });
+    settings::BuiltInSettingsBackend backend(shortcuts);
+    settings::SettingsRuntimeSession session(registry, backend);
+    SettingsPageWidget page(registry, QStringLiteral("global-hotkeys"), session);
+    page.resize(880, 760);
+    page.show();
+    page.reveal({page.pageId(), QStringLiteral("screenshot"),
+                 QStringLiteral("quick.screenshot-pin-window-to-screen")});
+    drainEvents();
+    auto* row = page.findChild<ShortcutKeyRow*>(
+        QStringLiteral("settings-item-quick-screenshot-pin-window-to-screen"));
+    auto* button =
+        row ? row->findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutKeyButton"))
+            : nullptr;
+    require(button, "the global shortcut action must have a configuration button");
+    button->click();
+    drainEvents();
+    auto* modal = row->findChild<adqt::widgets::AdModal*>();
+    require(modal && modal->isOpen(), "the shortcut configuration dialog must open");
+    auto* content =
+        modal->contentWidget()->findChild<QWidget*>(QStringLiteral("shortcutConfigContent"));
+    auto* alert =
+        modal->contentWidget()->findChild<AdAlert*>(QStringLiteral("globalShortcutInfoAlert"));
+    require(content && alert && alert->isVisible() &&
+                content->layout()->itemAt(0)->widget() == alert &&
+                alert->severity() == AdAlert::Severity::Info && alert->closable(),
+            "global shortcut configuration must start with a dismissible info alert");
+    auto* message = qobject_cast<QLabel*>(alert->textWidget());
+    const QString english = QStringLiteral(
+        "Global shortcuts let you trigger configured actions at any time, from any application. "
+        "If you only want to trigger an action within the screenshot window, configure it under "
+        "Application shortcuts instead.");
+    require(message && message->accessibleName() == english && message->wordWrap() &&
+                message->textInteractionFlags().testFlag(Qt::LinksAccessibleByMouse) &&
+                message->textInteractionFlags().testFlag(Qt::LinksAccessibleByKeyboard) &&
+                !message->openExternalLinks(),
+            "the complete message must include an accessible internal link");
+    auto& language = LanguageManager::instance();
+    for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                               QStringLiteral("ru"), QStringLiteral("en_US")}) {
+        require(language.setLanguage(locale), "change language with the shortcut editor open");
+        drainEvents();
+        const QString title =
+            registry.catalog().page(QStringLiteral("shortcuts-mouse"))->title.translated();
+        require(message->text().contains(title) && message->accessibleName().contains(title) &&
+                    message->accessibleName().startsWith(QStringLiteral("Global shortcuts")) ==
+                        (locale == QStringLiteral("en_US")) &&
+                    message->height() >= message->heightForWidth(message->width()),
+                "the alert must translate and fit the entire message and link");
+    }
+
+    PhysicalKeyEvent key(QEvent::KeyPress, Qt::Key_F12, Qt::ControlModifier | Qt::AltModifier);
+    QCoreApplication::sendEvent(content, &key);
+    drainEvents();
+    require(modal->acceptButton()->isEnabled() && QWidget::keyboardGrabber() == content,
+            "record a valid unsaved global shortcut while the editor owns the keyboard");
+    int navigations = 0;
+    QObject::connect(
+        &page, &SettingsPageWidget::commandRequested, &page,
+        [&](const settings::SettingsCommand& command) {
+            require(!modal->isOpen() && QWidget::keyboardGrabber() != content &&
+                        command.kind == settings::SettingsCommandKind::Navigate &&
+                        command.location ==
+                            settings::SettingsLocation{QStringLiteral("shortcuts-mouse"), {}, {}},
+                    "release the recorder before navigating to Application shortcuts");
+            ++navigations;
+        });
+    // Locate the wrapped link by hit testing so the click is independent of the platform font.
+    QPoint linkPoint;
+    for (int y = 4; y < message->height() && linkPoint.isNull(); y += 8) {
+        for (int x = 4; x < message->width(); x += 8) {
+            const QPoint point(x, y);
+            QMouseEvent move(QEvent::MouseMove, point, message->mapToGlobal(point), Qt::NoButton,
+                             Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(message, &move);
+            if (message->cursor().shape() == Qt::PointingHandCursor) {
+                linkPoint = point;
+                break;
+            }
+        }
+    }
+    require(!linkPoint.isNull(), "the wrapped text must contain a clickable link");
+    QTest::mouseClick(message, Qt::LeftButton, Qt::NoModifier, linkPoint);
+    drainEvents();
+    require(navigations == 1 &&
+                snow_shot::storage::ShortcutSettings().screenshotPinWindowToScreen().isEmpty(),
+            "following the link must discard the draft without a confirmation prompt");
+    button->click();
+    drainEvents();
+    modal = row->findChild<adqt::widgets::AdModal*>();
+    require(modal && modal->contentWidget()->findChild<AdAlert*>(
+                         QStringLiteral("globalShortcutInfoAlert")),
+            "following the link must leave the alert available on the next visit");
+    modal->reject();
+    drainEvents();
+}
+
 void inputSettingsPanelsNavigate(const settings::SettingsRegistry& registry,
                                  settings::SettingsRuntimeSession& session) {
     const QString shortcuts = QStringLiteral("shortcuts-mouse");
@@ -3231,6 +3335,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--navigation-only"))) {
+        globalShortcutInfoNavigates(registry);
         sectionJumpsAcrossDeferredToolbars(registry, session);
         sectionJumpSurvivesLateLayout(registry, session);
         inputSettingsPanelsNavigate(registry, session);

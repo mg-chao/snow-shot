@@ -6233,6 +6233,11 @@
             <translation>%1: %2</translation>
         </message>
         <message>
+            <source>&lt;p&gt;Global shortcuts let you trigger configured actions at any time, from any application. If you only want to trigger an action within the screenshot window, configure it under %1 instead.&lt;/p&gt;</source>
+            <extracomment>%1 is a link to the Application shortcuts settings page.</extracomment>
+            <translation>&lt;p&gt;Глобальные горячие клавиши позволяют выполнять настроенные действия в любое время из любого приложения. Если действие нужно выполнять только в окне создания снимка экрана, настройте его в разделе «%1».&lt;/p&gt;</translation>
+        </message>
+        <message>
             <source>Already used by another application or action</source>
             <translation>Уже используется другим приложением или действием</translation>
         </message>

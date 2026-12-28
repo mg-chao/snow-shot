@@ -271,6 +271,8 @@ class ShortcutSettings final {
 
 class GlobalShortcutSettings final {
   public:
+    [[nodiscard]] bool infoAlertDismissed() const;
+    bool dismissInfoAlert() const;
     [[nodiscard]] bool disableOnFocusedFullscreenWindow() const;
     bool setDisableOnFocusedFullscreenWindow(bool disabled) const;
     [[nodiscard]] QString fullscreenWindowFilter() const;
