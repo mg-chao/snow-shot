@@ -14,6 +14,7 @@
 #include "../src/presentation/recording/recordingregiondraghandle.h"
 #include "../src/presentation/recording/recordingregioninputrouter.h"
 #include "../src/presentation/recording/recordingwebcamcontrol.h"
+#include "toolbar_tooltip_test_support.h"
 #include <QToolButton>
 #include <algorithm>
 #include "../src/presentation/recording/screenrecordinggeometry.h"
@@ -2471,6 +2472,8 @@ void webcamOrientationToolbarGeometryAndAppearance() {
         control.findChild<QWidget*>(QStringLiteral("screenRecordingWebcamOrientationToolbar"));
     auto* action = toolbar->findChild<QAbstractButton*>(
         QStringLiteral("screenRecordingWebcamRotateClockwise"));
+    require(snow_shot::tests::showsToolbarTooltip(action),
+            "webcam orientation actions use the recording toolbar tooltip style");
     const qreal aboveGap = control.mapToGlobal(QPointF()).y() - (toolbar->y() + toolbar->height());
     require(aboveGap >= 6 && aboveGap < 7,
             "orientation row preserves six DIP clearance when aligned to whole widget coordinates");

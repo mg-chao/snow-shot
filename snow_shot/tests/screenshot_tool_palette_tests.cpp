@@ -2695,14 +2695,16 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
                 "the recording popover trigger must retranslate its accessible name");
         const QString cursorLabel =
             QCoreApplication::translate("ScreenshotToolPalette", "Show cursor");
-        require(cursorLabel != QStringLiteral("Show cursor") &&
-                    cursorButton->toolTip().startsWith(cursorLabel),
-                "Show Cursor must retranslate with its configurable shortcut");
+        const auto cursorContent = adqt::widgets::AdTooltip::widgetContent(cursorButton);
+        require(cursorLabel != QStringLiteral("Show cursor") && cursorContent.text == cursorLabel &&
+                    !cursorContent.shortcut.isEmpty(),
+                "Show cursor must retranslate while retaining its shortcut badge");
         cursorPalette.setCursorAvailable(false);
         cursorPalette.refreshShortcutTooltips();
         const QString unavailable = QCoreApplication::translate(
             "ScreenshotToolPalette", "Cursor data is unavailable for this screenshot");
         require(cursorButton->toolTip() == unavailable &&
+                    adqt::widgets::AdTooltip::widgetContent(cursorButton).shortcut.isEmpty() &&
                     cursorButton->accessibleName() == cursorLabel &&
                     cursorButton->accessibleDescription() == unavailable &&
                     !cursorButton->isEnabled(),
@@ -4217,7 +4219,7 @@ void pinHoverDoesNotSurviveCaptureEnd() {
 
 bool tooltipShowsWidgetContent(const adqt::widgets::AdTooltip* tooltip, QWidget* target) {
     const auto content = adqt::widgets::AdTooltip::widgetContent(target);
-    return tooltip->isVisible() && tooltip->targetWidget() == target &&
+    return tooltip->isVisible() && tooltip->targetWidget() == target && !tooltip->arrowVisible() &&
            tooltip->text() == content.text && tooltip->shortcutText() == content.shortcut;
 }
 
@@ -4396,8 +4398,8 @@ void groupedDrawingOptionsShowShortcutTooltips() {
             const auto content = adqt::widgets::AdTooltip::widgetContent(trigger);
             require(content.text == trigger->accessibleName() &&
                         content.displayText() == expected &&
-                        adqt::widgets::AdTooltip::widgetContent(button).shortcut.isEmpty(),
-                    "only the main drawing trigger may render its shortcut in a badge");
+                        adqt::widgets::AdTooltip::widgetContent(button) == content,
+                    "drawing options and their main trigger must share the same shortcut badge");
             for (auto* target : {trigger, button}) {
                 const QPoint center = target->rect().center();
                 if (target == trigger) {
@@ -4513,10 +4515,10 @@ void groupedActionOptionsShowShortcutTooltips() {
                         "action trigger should retain the selected command's tooltip");
                 button = popoverButtonWithTooltip(popover, expected.toUtf8().constData());
                 require(button != nullptr, "reopened popup must expose the selected command");
-                require(adqt::widgets::AdTooltip::widgetContent(button).shortcut.isEmpty() &&
-                            adqt::widgets::AdTooltip::widgetContent(trigger).text ==
-                                trigger->accessibleName(),
-                        "only the main action trigger separates the shortcut from its title");
+                const auto content = adqt::widgets::AdTooltip::widgetContent(trigger);
+                require(content.text == trigger->accessibleName() &&
+                            adqt::widgets::AdTooltip::widgetContent(button) == content,
+                        "action options and their main trigger must share the same shortcut badge");
                 for (auto* target : {trigger, button}) {
                     const QPoint center = target->rect().center();
                     if (target == trigger) {
@@ -20982,6 +20984,8 @@ void eraserResetRemainsAvailableWithoutSelection() {
         for (auto* reset : palette.findChildren<adqt::widgets::AdButton*>(
                  QStringLiteral("screenshotResetCanvasButton"))) {
             const QString hint = snow_shot::presentation::formatShortcutListDisplayText(bindings);
+            require(adqt::widgets::AdTooltip::widgetContent(reset).shortcut == hint,
+                    "the reset shortcut badge must track the active binding");
             require(reset->toolTip() == (hint.isEmpty() ? QStringLiteral("Reset")
                                                         : QStringLiteral("Reset (%1)").arg(hint)),
                     "every materialized eraser reset tooltip must follow live shortcut changes");
@@ -24008,6 +24012,8 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
     const auto subtractShortcut = QStringLiteral("subtract_screenshot_region");
     require(shortcuts.setShortcuts(addShortcut, {QStringLiteral("F6")}) &&
                 shortcuts.setShortcuts(subtractShortcut, {QStringLiteral("F7")}) &&
+                !adqt::widgets::AdTooltip::widgetContent(addRegion).shortcut.isEmpty() &&
+                !adqt::widgets::AdTooltip::widgetContent(subtractRegion).shortcut.isEmpty() &&
                 addRegion->toolTip() == shortcutTooltip(QStringLiteral("Add screenshot region"),
                                                         {QStringLiteral("F6")}) &&
                 subtractRegion->toolTip() ==
@@ -24046,8 +24052,10 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
     require(cursorChanges == 1 && palette.cursorVisible(),
             "Show Cursor clicks must update session state and emit one visibility command");
     recapture->click();
-    require(recaptures == 1 && recapture->toolTip() == shortcutTooltip(QStringLiteral("Recapture"),
-                                                                       {QStringLiteral("Alt+R")}),
+    require(recaptures == 1 &&
+                !adqt::widgets::AdTooltip::widgetContent(recapture).shortcut.isEmpty() &&
+                recapture->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Recapture"), {QStringLiteral("Alt+R")}),
             "Recapture must emit once and show its configurable default shortcut");
     hideSelectionToolbar->click();
     require(

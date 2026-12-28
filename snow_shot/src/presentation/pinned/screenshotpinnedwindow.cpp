@@ -107,6 +107,7 @@
 #include "widgets/message.h"
 #include "widgets/modal.h"
 #include "widgets/slider.h"
+#include "widgets/tooltip.h"
 #include "../tools/screenshottoolpalettebuttons.h"
 #include "snow_shot/presentation/components/icons/iconrenderutils.h"
 
@@ -797,6 +798,7 @@ using snow_shot::presentation::components::OverlaySlider;
 class PinnedOpacityEditor final : public OverlaySlider {
   public:
     explicit PinnedOpacityEditor(int value) : OverlaySlider(custom_outlined_icons::Opacity()) {
+        adqt::widgets::AdTooltip::useToolbarStyle(this);
         setObjectName(QStringLiteral("screenshotPinnedClickThroughOpacityEditor"));
         iconLabel()->setObjectName(QStringLiteral("screenshotPinnedClickThroughOpacityIcon"));
         slider()->setObjectName(QStringLiteral("screenshotPinnedClickThroughOpacitySlider"));
@@ -874,6 +876,7 @@ adqt::widgets::AdButton* createControlButton(QWidget* parent, const char* toolti
                                              const adqt::icons::IconRef& iconRef,
                                              OverlayControlButton::Intent intent) {
     auto* button = new OverlayControlButton(intent, iconRef, parent);
+    adqt::widgets::AdTooltip::useToolbarStyle(button);
     setWidgetTranslationSource(button, tooltip);
     const QString translated = translatePinnedText(tooltip);
     button->setToolTip(translated);

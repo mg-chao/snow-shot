@@ -139,6 +139,7 @@ int macPinnedContentDragTests(
 #include "widgets/input_line_edit.h"
 #include "widgets/radio_button_group.h"
 #include "widgets/slider.h"
+#include "toolbar_tooltip_test_support.h"
 #include "widgets/select.h"
 #include <QListView>
 
@@ -13305,6 +13306,11 @@ void pinnedClickThroughOpacityOffscreen() {
         editor->findChild<QLabel*>(QStringLiteral("screenshotPinnedClickThroughOpacityIcon"));
     auto* exit = Access::clickThroughExitButton(window);
     waitForUi(20);
+    adqt::widgets::AdTooltip ordinary;
+    ordinary.setAnchorWidget(&window);
+    require(snow_shot::tests::showsToolbarTooltip(slider) &&
+                snow_shot::tests::showsToolbarTooltip(exit) && ordinary.arrowVisible(),
+            "the separate click-through controls share toolbar styling without styling the pin");
     require(slider != nullptr && icon != nullptr && slider->value() == 50 &&
                 slider->minimum() == 0 && slider->maximum() == 100 && slider->singleStep() == 1 &&
                 slider->pageStep() == 5 && qAbs(window.windowOpacity() - 0.5) <= 1.0 / 255.0,

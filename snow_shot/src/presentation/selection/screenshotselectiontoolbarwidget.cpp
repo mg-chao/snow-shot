@@ -12,6 +12,7 @@
 #include "widgets/detail/popup_geometry.h"
 #include "widgets/popover.h"
 #include "widgets/select.h"
+#include "widgets/tooltip.h"
 
 #include <QCoreApplication>
 #include <QApplication>
@@ -264,6 +265,7 @@ struct ScreenshotSelectionToolbarWidget::EffectSliderPopover : QObject {
 ScreenshotSelectionToolbarWidget::ScreenshotSelectionToolbarWidget(
     ScreenshotSelectionToolbarCommandSink& commands, QWidget* parent)
     : QWidget(parent), m_commands(commands) {
+    adqt::widgets::AdTooltip::useToolbarStyle(this);
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
     setFocusPolicy(Qt::NoFocus);

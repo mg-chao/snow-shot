@@ -8,6 +8,7 @@
 #include "../tooltip.h"
 
 #include <QAbstractItemView>
+#include <QActionEvent>
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -15,6 +16,8 @@
 #include <QHash>
 #include <QHelpEvent>
 #include <QKeyEvent>
+#include <QMenu>
+#include <QMetaObject>
 #include <QModelIndex>
 #include <QMouseEvent>
 #include <QPointer>
@@ -78,10 +81,18 @@ bool routeAllowsTriggerTooltip(const PopupTooltipRoute& route) {
   return PopupWidgetRect{route.popupSurface, popupBody}.mappedTo(route.triggerRoot).bottom() < 0;
 }
 
+QString menuActionHelp(const QMenu* menu, const QAction* action) {
+  if (!menu->toolTipsVisible() || !action || !action->isVisible() || action->isSeparator())
+    return {};
+  // QAction falls back to the mnemonic-stripped label when no help was supplied.
+  const QString text = action->toolTip();
+  return text == action->iconText() || text == action->text() ? QString{} : text;
+}
+
 struct TooltipRequest {
   // Only QWidget::toolTip follows ToolTipChange, even when the other sources
   // have the same text and cover the same rectangle.
-  enum class Source { Widget, Item, Explicit };
+  enum class Source { Widget, Item, MenuAction, Explicit };
 
   QPointer<QWidget> target;
   Source source = Source::Widget;
@@ -89,11 +100,18 @@ struct TooltipRequest {
   QRect activeRect;
   int duration = -1;
   std::optional<PopupTooltipRoute> route;
+  QPointer<QAction> menuAction = nullptr;
 
   QWidget* anchor() const { return route ? route->popupSurface.data() : target.data(); }
 
-  bool tracksWidgetText(const QWidget* widget) const {
-    return target == widget && source == Source::Widget;
+  bool tracksMenu(const QWidget* widget) const {
+    return source == Source::MenuAction && target == widget;
+  }
+
+  AdTooltip::Content content() const {
+    if ((source == Source::Widget || source == Source::Explicit) && text == target->toolTip())
+      return AdTooltip::widgetContent(target);
+    return {text, {}};
   }
 
   bool contains(QWidget* widget, const QPoint& localPosition) const {
@@ -102,7 +120,7 @@ struct TooltipRequest {
 
   bool matches(const TooltipRequest& other) const {
     return target == other.target && source == other.source && text == other.text &&
-           activeRect == other.activeRect && route == other.route;
+           activeRect == other.activeRect && route == other.route && menuAction == other.menuAction;
   }
 };
 
@@ -256,7 +274,19 @@ class QtTooltipBridge final : public QObject {
         if (rejected_ && pointerInWidgetTree(hover_.target, widget)) clearHover();
         break;
       case QEvent::ToolTipChange:
-        if (widget) updateWidgetContent(widget);
+        if (widget && (widget == active_.target || widget == hover_.target))
+          updateContent(widget, widget->toolTip());
+        break;
+      case QEvent::ActionAdded:
+      case QEvent::ActionChanged:
+      case QEvent::ActionRemoved:
+        if (widget && (active_.tracksMenu(widget) || hover_.tracksMenu(widget))) {
+          if (auto* menu = qobject_cast<QMenu*>(widget)) {
+            const QPointer<QMenu> receiver(menu);
+            menuActionsChanged(menu, static_cast<QActionEvent*>(event));
+            return !receiver;
+          }
+        }
         break;
 #ifdef Q_OS_MACOS
       case QEvent::KeyPress:
@@ -371,6 +401,15 @@ class QtTooltipBridge final : public QObject {
 
   static TooltipRequest resolveRequest(QWidget* widget, const QPoint& globalPosition,
                                        const std::optional<PopupTooltipRoute>& route) {
+    if (auto* menu = qobject_cast<QMenu*>(widget); menu && menu->toolTipsVisible()) {
+      auto* action = menu->actionAt(menu->mapFromGlobal(globalPosition));
+      const QString text = menuActionHelp(menu, action);
+      if (!text.isEmpty())
+        return {menu,  TooltipRequest::Source::MenuAction,
+                text,  menu->actionGeometry(action),
+                -1,    route,
+                action};
+    }
     auto* view = qobject_cast<QAbstractItemView*>(widget->parentWidget());
     if (view && view->viewport() == widget) {
       const auto index = view->indexAt(widget->mapFromGlobal(globalPosition));
@@ -464,6 +503,12 @@ class QtTooltipBridge final : public QObject {
 
   bool validRequest(const TooltipRequest& request) const {
     if (!request.target) return false;
+    if (request.source == TooltipRequest::Source::MenuAction) {
+      const auto* menu = qobject_cast<QMenu*>(request.target.data());
+      if (!menu || !request.menuAction || !menu->toolTipsVisible() ||
+          menu->actionGeometry(request.menuAction) != request.activeRect)
+        return false;
+    }
     if (!request.route) return true;
     const auto& route = *request.route;
     return route.owner && route.popupSurface && route.popupSurface->isVisible() &&
@@ -550,11 +595,33 @@ class QtTooltipBridge final : public QObject {
     showTooltip(hover_);
   }
 
-  void updateWidgetContent(QWidget* widget) {
-    const bool hovering = hover_.tracksWidgetText(widget);
-    const bool presenting = active_.tracksWidgetText(widget);
-    if (!hovering && !presenting) return;
-    const QString text = widget->toolTip();
+  void menuActionsChanged(QMenu* menu, const QActionEvent* event) {
+    // The event filter runs before QMenu recomputes row geometry. Recheck both
+    // requests after layout, including when a different row moves the anchor.
+    if (!menuCheckPending_) {
+      menuCheckPending_ = true;
+      QMetaObject::invokeMethod(
+          this,
+          [this] {
+            menuCheckPending_ = false;
+            pruneRoutes();
+          },
+          Qt::QueuedConnection);
+    }
+    if (event->type() == QEvent::ActionChanged)
+      updateContent(menu, menuActionHelp(menu, event->action()), event->action());
+    else if (event->type() == QEvent::ActionRemoved)
+      updateContent(menu, {}, event->action());
+  }
+
+  void updateContent(QWidget* widget, const QString& text, const QAction* action = nullptr) {
+    const auto source =
+        action ? TooltipRequest::Source::MenuAction : TooltipRequest::Source::Widget;
+    const auto tracks = [&](const TooltipRequest& request) {
+      return request.target == widget && request.source == source && request.menuAction == action;
+    };
+    const bool hovering = tracks(hover_);
+    const bool presenting = tracks(active_);
     if (hovering) {
       if (text.isEmpty()) {
         clearHover();
@@ -570,9 +637,8 @@ class QtTooltipBridge final : public QObject {
     }
     // Update an open or waiting tip without extending expiry or cancelling a leave.
     active_.text = text;
-    tooltip_->setContent(AdTooltip::widgetContent(widget));
-    if (active_.tracksWidgetText(widget) && !tooltip_->hasActivePresentation())
-      rejectActiveTooltip();
+    tooltip_->setContent(active_.content());
+    if (tracks(active_) && !tooltip_->hasActivePresentation()) rejectActiveTooltip();
   }
 
   void rejectActiveTooltip() {
@@ -590,9 +656,7 @@ class QtTooltipBridge final : public QObject {
     const QRect rect = PopupWidgetRect{request.target, region}.mappedTo(anchor);
     if (!rect.isValid()) return;
 
-    const auto content = request.text == request.target->toolTip()
-                             ? AdTooltip::widgetContent(request.target)
-                             : AdTooltip::Content{request.text, {}};
+    const auto content = request.content();
     hideTimer_.stop();
     expireTimer_.stop();
     active_ = request;
@@ -654,6 +718,7 @@ class QtTooltipBridge final : public QObject {
   TooltipRequest hover_;
   QElapsedTimer hoverElapsed_;
   bool rejected_ = false;
+  bool menuCheckPending_ = false;
   bool applicationTooltipsEnabled_ = false;
 };
 

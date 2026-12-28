@@ -8,6 +8,7 @@
 #include "detail/popup_shadow.h"
 #include "detail/qt_tooltip_bridge.h"
 #include "detail/timing_hub.h"
+#include "detail/tooltip_scopes.h"
 #include "detail/top_level_popup_window.h"
 #include "detail/overlay_accessibility.h"
 #include "antd_icons.h"
@@ -5312,6 +5313,7 @@ void AdSelect::ensurePopup() {
   }
 
   popup_ = new PopupFrame(selectPopupContainer(this));
+  detail::TooltipScopes::instance().setPopupTrigger(popup_, this);
   // In-window surfaces belong to the popup container, which can destroy them
   // before a selector reparented into another panel. Drop every child alias so
   // teardown and a subsequent ensurePopup() cannot use the released surface.

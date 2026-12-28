@@ -1,6 +1,7 @@
 #include "export_dialog_test_support.h"
 #include "image_form_scroll_test_support.h"
 #include "physical_key_test_support.h"
+#include "toolbar_tooltip_test_support.h"
 #include "snow_shot/presentation/screenshotsaveasfiledialog.h"
 #include "snow_shot/presentation/screenshotsavepreviewcanvas.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
@@ -1351,6 +1352,9 @@ void canvasZoomHint() {
     require(fit->toolTip() == QStringLiteral("Fit image to window") &&
                 actual->toolTip() == QStringLiteral("View at actual size (100%)"),
             "export zoom actions must use the image editor tooltips");
+    require(snow_shot::tests::showsToolbarTooltip(fit) &&
+                snow_shot::tests::showsToolbarTooltip(actual),
+            "the shared canvas toolbar shows arrowless help for both export zoom actions");
     auto* hint = child<CanvasStatusReadout>(&canvas, "savePreviewZoom");
     auto* busy = child<CanvasStatusReadout>(&canvas, "savePreviewStatus");
     require(child<QLabel>(&canvas, "savePreviewZoom") == hint &&

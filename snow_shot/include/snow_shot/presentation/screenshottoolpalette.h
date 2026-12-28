@@ -1019,12 +1019,10 @@ class ScreenshotToolPalette final : public QWidget,
     void selectActionToolGroupEntry(const QString& itemId);
     adqt::widgets::AdButton* createActionToolGroup(const QStringList& itemIds);
     void refreshActionToolGroup(int groupIndex);
-    enum class ShortcutStyle { Badge, Inline };
     class ShortcutTooltips;
     std::unique_ptr<ShortcutTooltips> m_shortcutTooltips;
-    void bindDrawingShortcutTooltip(QWidget* button, const QString& itemId, const char* label,
-                                    ShortcutStyle style);
-    void bindActionShortcutTooltip(QWidget* widget, const QString& itemId, ShortcutStyle style);
+    void bindDrawingShortcutTooltip(QWidget* button, const QString& itemId, const char* label);
+    void bindActionShortcutTooltip(QWidget* widget, const QString& itemId);
     void refreshActionToolGroups();
 
     ScreenshotToolbarMainPanel* m_mainPanel = nullptr;

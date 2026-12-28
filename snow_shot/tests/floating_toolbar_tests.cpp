@@ -14,6 +14,7 @@
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
 #include "snow_shot/shortcuts/shortcutdisplayservice.h"
+#include "toolbar_tooltip_test_support.h"
 #include "widgets/tooltip.h"
 #include "widgets/button.h"
 #include "widgets/context_menu.h"
@@ -33,6 +34,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QEnterEvent>
+#include <QHelpEvent>
 #include <QHoverEvent>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -333,6 +335,8 @@ void verifyOpacity() {
     pump();
     auto* icon = window("floatingToolbarIconWindow");
     require(icon && icon->isVisible(), "icon mode is visible");
+    require(snow_shot::tests::showsToolbarTooltip(icon->findChild<QAbstractButton*>()),
+            "the collapsed toolbar icon uses the same tooltip appearance");
     leave(icon);
     expectOpacity(icon, 0.5, "icon mode uses the configured idle opacity");
     enter(icon);
@@ -777,6 +781,9 @@ void verifyCustomizedActions() {
                     adqt::widgets::AdTooltip::widgetContent(item).shortcut.isEmpty() &&
                     item->accessibleName() == item->toolTip(),
                 "every configured tool has a labeled accessible icon in its group");
+        if (id == u"screenshot")
+            require(snow_shot::tests::showsToolbarTooltip(item),
+                    "a floating group option shows an arrowless label");
         item->click();
         require(selected == id, "group dispatches its selected workflow");
         bool repeats = false;
@@ -798,8 +805,9 @@ void verifyCustomizedActions() {
                             snow_shot::shortcuts::formatShortcutListDisplayText(keys.screenshot()),
                     "a visible floating toolbar follows rebinding");
             require(keys.setScreenshot({}) && shortcut().isEmpty() &&
+                        snow_shot::tests::showsToolbarTooltip(trigger) &&
                         trigger->toolTip() == trigger->accessibleName(),
-                    "removing the global shortcut restores the ordinary tooltip");
+                    "removing the global shortcut keeps the toolbar style without a badge");
             require(keys.setScreenshot(original), "restore the screenshot shortcut");
         }
     }
@@ -1033,6 +1041,7 @@ void reveal(FloatingToolbarController& controller) {
     timer(controller, "floatingToolbarRevealTimer");
 }
 void verifyMenuLifecycle() {
+    adqt::widgets::AdTooltip::installApplicationTooltips();
     const storage::FloatingToolbarSettings stored;
     stored.setHideInFullscreen(false);
     FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
@@ -1073,6 +1082,12 @@ void verifyMenuLifecycle() {
         require(popup && popup->isPopupVisible() && !popup->actions().isEmpty(),
                 "each overflow request creates its current tools");
         QPointer<QAction> action = popup->actions().first();
+        action->setToolTip(QStringLiteral("Overflow action help"));
+        const auto pos = popup->actionGeometry(action).center();
+        QHelpEvent help(QEvent::ToolTip, pos, popup->mapToGlobal(pos));
+        QApplication::sendEvent(popup, &help);
+        require(snow_shot::tests::toolbarTooltipVisible(popup, action->toolTip()),
+                "each new overflow menu shows arrowless help for its actions");
         popup->dismissPopup();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);

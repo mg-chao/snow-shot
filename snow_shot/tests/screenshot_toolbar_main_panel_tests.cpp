@@ -1195,9 +1195,9 @@ void toolbarTooltipCyclesFollowToolsAndSettings() {
                 !mainTip->shortcutText().isEmpty(),
             "Immediate shows the main shortcut on entry");
     auto* optionTip = enter(&option);
-    require(optionTip && optionTip->text() == option.toolTip() &&
+    require(optionTip && !optionTip->arrowVisible() && optionTip->text() == option.toolTip() &&
                 optionTip->shortcutText().isEmpty(),
-            "Immediate keeps subtoolbar text plain");
+            "a subtoolbar label keeps the arrowless style without a shortcut");
     require(preferences.setToolbarTooltipDelay(QStringLiteral("normal")),
             "switch a visible toolbar to Normal");
     toolbar.setActiveTool(Tool::Brush);
@@ -2382,8 +2382,8 @@ void liveWindowPinToolbarGroupAndLayoutMigration() {
         const auto liveShortcut =
             snow_shot::presentation::formatShortcutListDisplayText({QStringLiteral("Alt+W")});
         require(liveOption->toolTip().contains(liveShortcut) &&
-                    adqt::widgets::AdTooltip::widgetContent(liveOption).shortcut.isEmpty(),
-                "the live pin popup option must display its default Alt+W shortcut");
+                    adqt::widgets::AdTooltip::widgetContent(liveOption).shortcut == liveShortcut,
+                "the live pin popup option must display its default Alt+W badge");
         liveOption->click();
         require(pins == 1 && lives == 1 && trigger->property("screenshotToolbarItemId") == live,
                 "live popup action dispatches once and becomes the group primary");

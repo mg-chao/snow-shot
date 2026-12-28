@@ -64,6 +64,7 @@
 #include "antd_icons.h"
 #include "../src/presentation/recording/recordingaudiogainpopover.h"
 #include "widgets/popover.h"
+#include "toolbar_tooltip_test_support.h"
 #include "widgets/tooltip.h"
 #include "widgets/radio.h"
 #include "widgets/popup_surface_guard.h"
@@ -3364,6 +3365,10 @@ void recordingToolbarAutoHideFollowsSession() {
         require(QMetaObject::invokeMethod(retreat, "timeout", Qt::DirectConnection) &&
                     !toolbar->isVisible() && toolbar->autoHideControlWindow()->isVisible(),
                 "active recording can collapse its toolbar");
+        adqt::widgets::AdTooltip collapsed;
+        collapsed.setAnchorWidget(toolbar->autoHideControlWindow());
+        require(!collapsed.arrowVisible(),
+                "the recording toolbar keeps its tooltip style when collapsed");
         toolbar->palette()->recordingPauseRequested();
         QCoreApplication::processEvents();
         require(toolbar->isVisible() && !toolbar->autoHideControlWindow()->isVisible() &&
@@ -9712,6 +9717,9 @@ void recordingTrimmingTests(const QString& directory, bool uiOnly = false) {
     visualHost.resize(range.size() + QSize(96, 96));
     visualHost.show();
     range.show();
+    require(snow_shot::tests::showsToolbarTooltip(first) &&
+                snow_shot::tests::showsToolbarTooltip(end),
+            "both trim handles show their timecodes as arrowless labels");
     speed->setFocus(Qt::TabFocusReason);
     QKeyEvent openSpeed(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
     QApplication::sendEvent(speed->lineEdit(), &openSpeed);
