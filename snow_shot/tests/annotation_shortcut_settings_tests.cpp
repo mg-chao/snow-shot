@@ -163,6 +163,80 @@ void canvasResetShortcutPersistsValidatesAndResets(const QString& configurationP
             "resetting Drawing shortcuts must restore both magnifier and canvas reset defaults");
 }
 
+void redoShortcutAcceptsCtrlShiftZ(const QString& configurationPath) {
+    snow_shot::presentation::GlobalShortcutManager manager;
+    settings::BuiltInSettingsBackend backend(manager);
+    constexpr auto drawing = settings::SettingsLocalShortcutScope::Drawing;
+    constexpr auto screenshot = settings::SettingsLocalShortcutScope::Screenshot;
+    const QString resetId = QStringLiteral("reset_canvas");
+    const QString redoId = QStringLiteral("redo");
+    const QString undoId = QStringLiteral("undo");
+    const QString saveAsId = QStringLiteral("save_as_file");
+    const auto redoDefault = backend.localShortcuts(screenshot, redoId);
+    const auto undoDefault = backend.localShortcuts(screenshot, undoId);
+    const auto saveAsDefault = backend.localShortcuts(screenshot, saveAsId);
+    const shortcuts::ShortcutBinding ctrlShiftZ{QStringLiteral("Ctrl+Shift+Z")};
+    const shortcuts::ShortcutBindingList customReset{QStringLiteral("Ctrl+Shift+R")};
+
+    require(
+        storage::ScreenshotShortcutSettings::isReservedShortcut(ctrlShiftZ) &&
+            storage::ScreenshotShortcutSettings::isReservedShortcutAllowed(redoId, ctrlShiftZ) &&
+            !storage::ScreenshotShortcutSettings::isReservedShortcutAllowed(undoId, ctrlShiftZ) &&
+            !storage::ScreenshotShortcutSettings::isReservedShortcutAllowed(saveAsId, ctrlShiftZ),
+        "Ctrl+Shift+Z must be reserved exclusively for Redo in the screenshot scope");
+
+    require(backend.applyLocalShortcuts(drawing, resetId, customReset),
+            "remap canvas reset before assigning Ctrl+Shift+Z to Redo");
+    const auto redoValidation = backend.validateLocalShortcut(screenshot, redoId, ctrlShiftZ);
+    require(redoValidation.supported &&
+                redoValidation.failureReason ==
+                    snow_shot::presentation::GlobalShortcutFailureReason::None,
+            "Redo must validate Ctrl+Shift+Z");
+
+    for (const auto& actionId : {undoId, saveAsId}) {
+        const auto rejected = backend.validateLocalShortcut(screenshot, actionId, ctrlShiftZ);
+        require(!rejected.supported &&
+                    rejected.failureReason ==
+                        snow_shot::presentation::GlobalShortcutFailureReason::InvalidShortcut &&
+                    !backend.applyLocalShortcuts(screenshot, actionId, {ctrlShiftZ}),
+                "other screenshot actions must still reject Ctrl+Shift+Z");
+    }
+    require(backend.localShortcuts(screenshot, undoId) == undoDefault &&
+                backend.localShortcuts(screenshot, saveAsId) == saveAsDefault,
+            "rejected Ctrl+Shift+Z assignments must not mutate other screenshot shortcuts");
+
+    for (const auto& forbidden : {shortcuts::ShortcutBinding{QStringLiteral("Ctrl+Z")},
+                                  shortcuts::ShortcutBinding{QStringLiteral("Ctrl+Alt+Z")}}) {
+        const auto rejected = backend.validateLocalShortcut(screenshot, redoId, forbidden);
+        require(!rejected.supported &&
+                    rejected.failureReason ==
+                        snow_shot::presentation::GlobalShortcutFailureReason::InvalidShortcut &&
+                    !backend.applyLocalShortcuts(screenshot, redoId, {forbidden}),
+                "Redo must continue rejecting Ctrl+Z and Ctrl+Alt+Z");
+    }
+
+    require(backend.applyLocalShortcuts(screenshot, redoId, {ctrlShiftZ}) &&
+                backend.localShortcuts(screenshot, redoId) ==
+                    shortcuts::ShortcutBindingList{ctrlShiftZ} &&
+                storage::ApplicationStorage::instance().configuration().flushNow().success,
+            "Redo must accept and persist Ctrl+Shift+Z");
+    storage::ConfigurationStore reloaded(configurationPath, true, true, 60000);
+    require(shortcuts::shortcutBindingsFromJson(
+                reloaded.value(QStringLiteral("screenshot_shortcuts/redo")), false) ==
+                shortcuts::ShortcutBindingList{ctrlShiftZ},
+            "Ctrl+Shift+Z Redo binding must survive configuration reload");
+
+    require(backend.resetSection(settings::SettingsSectionReset::ScreenshotEditorShortcuts) &&
+                backend.localShortcuts(screenshot, redoId) ==
+                    shortcuts::ShortcutBindingList{ctrlShiftZ},
+            "resetting Screenshot shortcuts must preserve Ctrl+Shift+Z on Redo");
+    require(backend.resetSection(settings::SettingsSectionReset::DrawingShortcuts) &&
+                backend.localShortcuts(drawing, resetId) ==
+                    shortcuts::ShortcutBindingList{ctrlShiftZ} &&
+                backend.localShortcuts(screenshot, redoId) == redoDefault,
+            "resetting Annotation shortcuts must restore both canvas reset and Redo defaults");
+}
+
 void annotationResetRejectsHistoryCollisionsAtomically() {
     snow_shot::presentation::GlobalShortcutManager manager;
     settings::BuiltInSettingsBackend backend(manager);
@@ -340,6 +414,7 @@ int main(int argc, char** argv) {
         temporary.filePath(QStringLiteral("data/config.json")));
     canvasResetShortcutPersistsValidatesAndResets(
         temporary.filePath(QStringLiteral("data/config.json")));
+    redoShortcutAcceptsCtrlShiftZ(temporary.filePath(QStringLiteral("data/config.json")));
     annotationResetRejectsHistoryCollisionsAtomically();
     screenshotSectionResetsRejectPreservedShortcutCollisions();
     localShortcutBatchesValidateEveryAffectedScope();

@@ -16701,6 +16701,16 @@ void pinnedHistoryShortcutsFollowSettings() {
     press(*canvas, Qt::Key_U, modifiers);
     require(canvas->canvasWatermarkConfig().text == initial.text,
             "history shortcuts must survive leaving and reentering drawing mode");
+    const snow_shot::storage::DrawingShortcutSettings drawing;
+    const auto originalReset = drawing.shortcuts(QStringLiteral("reset_canvas"));
+    require(drawing.setShortcuts(QStringLiteral("reset_canvas"), {QStringLiteral("Ctrl+Shift+R")}),
+            "remap canvas reset before assigning Ctrl+Shift+Z to redo");
+    bind(QStringLiteral("redo"), QStringLiteral("Ctrl+Shift+Z"));
+    press(*canvas, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+    require(canvas->canvasWatermarkConfig().text == edited.text,
+            "Ctrl+Shift+Z redo must work from the canvas once canvas reset is remapped");
+    require(drawing.setShortcuts(QStringLiteral("reset_canvas"), originalReset),
+            "restore canvas reset shortcut");
     require(settings.setShortcuts(QStringLiteral("undo"), originalUndo) &&
                 settings.setShortcuts(QStringLiteral("redo"), originalRedo),
             "restore history shortcuts");

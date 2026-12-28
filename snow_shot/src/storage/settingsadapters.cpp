@@ -333,7 +333,7 @@ bool setAllLocalShortcutsAtomic(const QString& prefix, const QStringList& ids,
     return setLocalShortcutValuesAtomic(values);
 }
 
-enum class ReservedShortcut { None, Cancel, History, Copy, Undo, Other };
+enum class ReservedShortcut { None, Cancel, History, Copy, Undo, Redo, Other };
 
 ReservedShortcut reservedShortcut(shortcuts::ResolvedShortcut shortcut,
                                   LocalShortcutPolicy policy) {
@@ -353,10 +353,14 @@ ReservedShortcut reservedShortcut(shortcuts::ResolvedShortcut shortcut,
     if (modifiers.testFlag(Qt::ControlModifier)) {
         if (uses(Qt::Key_C) && !(modifiers & (Qt::AltModifier | Qt::MetaModifier)))
             return ReservedShortcut::Copy;
-        // In the drawing scope Ctrl+Shift+Z belongs to whichever tool currently binds it.
-        if (uses(Qt::Key_Z) && (policy != LocalShortcutPolicy::Drawing ||
-                                modifiers != (Qt::ControlModifier | Qt::ShiftModifier)))
+        if (uses(Qt::Key_Z)) {
+            if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier)) {
+                // In the drawing scope Ctrl+Shift+Z belongs to whichever tool currently binds it.
+                return policy == LocalShortcutPolicy::Drawing ? ReservedShortcut::None
+                                                              : ReservedShortcut::Redo;
+            }
             return ReservedShortcut::Undo;
+        }
     }
     return ReservedShortcut::None;
 }
@@ -1838,6 +1842,8 @@ bool ScreenshotShortcutSettings::isReservedShortcutAllowed(
         return actionId == QStringLiteral("copy_to_clipboard");
     case ReservedShortcut::Undo:
         return actionId == QStringLiteral("undo");
+    case ReservedShortcut::Redo:
+        return actionId == QStringLiteral("redo");
     default:
         return false;
     }
