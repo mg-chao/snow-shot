@@ -49,7 +49,7 @@ class CocoaCursorEvents final {
                           else if ([note.name isEqualToString:NSMenuDidEndTrackingNotification] &&
                                    trackingMenus > 0)
                               --trackingMenus;
-                          coordinator->invalidate();
+                          coordinator->invalidateHover();
                         }];
             [observers addObject:observer];
         }
@@ -62,7 +62,7 @@ class CocoaCursorEvents final {
             kCFAllocatorDefault, kCFRunLoopBeforeWaiting, true, std::numeric_limits<CFIndex>::max(),
             ^(CFRunLoopObserverRef, CFRunLoopActivity) {
               if (rememberCursor())
-                  coordinator->invalidate();
+                  coordinator->invalidateCursor();
             });
         CFRunLoopAddObserver(CFRunLoopGetMain(), cursorObserver, kCFRunLoopCommonModes);
     }
@@ -93,12 +93,10 @@ QWidget* hoverTarget() {
                             belowWindowWithWindowNumber:0];
     if (!hit)
         return nullptr;
-    for (QWidget* widget : QApplication::topLevelWidgets()) {
-        if (widget->internalWinId() && nativeView(widget).window.windowNumber == hit)
-            return widget;
-    }
-    // A foreign window, native menu, or save panel is not ours to refresh.
-    return nullptr;
+    // Qt Cocoa uses its top-level NSView as both the WId and the window's
+    // content view. Foreign windows and native panels have no widget mapping.
+    NSView* content = [NSApp windowWithWindowNumber:hit].contentView;
+    return content ? QWidget::find(reinterpret_cast<WId>(content)) : nullptr;
 }
 
 void applyCursor(QWidget* target, bool grabbed) {
@@ -156,5 +154,10 @@ void configureWindowCursorUpdates(QWidget* window) {
         events->observe(coordinator);
     }
     coordinator->addWindow(window);
+}
+
+void notifyWindowInputChanged() {
+    if (auto& coordinator = detail::WindowCursorCoordinator::shared())
+        coordinator->invalidateHover();
 }
 } // namespace snow_shot::platform::macos

@@ -4,6 +4,7 @@
 
 #import <AppKit/AppKit.h>
 #include <QApplication>
+#include <QDialog>
 #include <QEventLoop>
 #include <QLineEdit>
 #include <QScreen>
@@ -124,13 +125,16 @@ class Fixture final {
     void hover(QWidget& target, QPoint localPoint = QPoint(60, 100)) {
         const QPoint point = target.mapToGlobal(localPoint);
         macPostMove(point);
-        const bool hovered = waitFor(
-            [&] { return macWindowReceivesPoint(target.window(), point) && target.underMouse(); });
+        const bool hovered = waitFor([&] {
+            return QCursor::pos() == point && macWindowReceivesPoint(target.window(), point) &&
+                   target.underMouse();
+        });
         if (!hovered) {
             const NSWindow* window = native(*target.window());
-            NSLog(@"cursor hover failed: widget=%s point=(%d,%d) hit=%ld target=%ld "
+            const QPoint actual = QCursor::pos();
+            NSLog(@"cursor hover failed: widget=%s point=(%d,%d) actual=(%d,%d) hit=%ld target=%ld "
                    "level=%ld underMouse=%d",
-                  qPrintable(target.objectName()), point.x(), point.y(),
+                  qPrintable(target.objectName()), point.x(), point.y(), actual.x(), actual.y(),
                   long([NSWindow windowNumberAtPoint:NSEvent.mouseLocation
                          belowWindowWithWindowNumber:0]),
                   long(window.windowNumber), long(window.level), target.underMouse());
@@ -190,7 +194,9 @@ void familyHoverAndCache(bool enabled) {
     recording.show();
     require(platform->attach(), "pin platform attachment failed");
     snow_shot::platform::macos::configureWindowCursorUpdates(&recording);
-    macRaiseTestWindow(&pin, NSScreenSaverWindowLevel + 21);
+    // The pin's native policy enforces its production level even on explicit
+    // raises. Put the overlapping fixture just below it for both input modes.
+    macRaiseTestWindow(&f.image, static_cast<int>(native(pin).level) - 1);
     macRaiseTestWindow(&recording, NSScreenSaverWindowLevel + 21);
     f.toolbar.windowHandle()->setTransientParent(pin.windowHandle());
     f.focus(f.toolbar);
@@ -202,15 +208,14 @@ void familyHoverAndCache(bool enabled) {
     f.expect(recording, QCursor(Qt::IBeamCursor), NSCursor.IBeamCursor);
 
     require(platform->setInputTransparent(true), "pin click-through failed");
-    // attach() restores the production pin level during both transparency changes.
-    // Reapply the fixture's isolation band so the overlapping windows still test
-    // click-through, rather than accidentally testing an occluded pin.
-    macRaiseTestWindow(&pin, NSScreenSaverWindowLevel + 21);
     f.hover(f.image);
     f.expect(f.image, QCursor(Qt::PointingHandCursor), NSCursor.pointingHandCursor);
     require(platform->setInputTransparent(false), "pin click-through restoration failed");
-    macRaiseTestWindow(&pin, NSScreenSaverWindowLevel + 21);
-    f.hover(pin);
+    require(waitFor([&] {
+                return macWindowReceivesPoint(&pin, QCursor::pos()) && pin.underMouse() &&
+                       !f.image.underMouse() && NSCursor.currentCursor == NSCursor.openHandCursor;
+            }),
+            "restoring pin input must reclaim hover and the cursor without pointer movement");
     f.expect(pin, QCursor(Qt::CrossCursor), NSCursor.crosshairCursor);
     recording.setAttribute(Qt::WA_TransparentForMouseEvents);
     recording.windowHandle()->setFlag(Qt::WindowTransparentForInput);
@@ -245,9 +250,12 @@ void customOverrideAndSurface() {
     {
         // Let AppKit's deferred display-cycle tracking run with no pointer or
         // QWidget cursor changes. This catches resets after the first update.
+        const QPoint point = QCursor::pos();
         QEventLoop idle;
         QTimer::singleShot(1000, &idle, &QEventLoop::quit);
         idle.exec();
+        require(QCursor::pos() == point && macWindowReceivesPoint(&f.image, point) && NSApp.active,
+                "the stationary cursor fixture lost the pointer or activation");
         require(customCursorApplied(),
                 "stationary bitmap cursor must survive native display updates");
     }
@@ -319,6 +327,119 @@ void childCursorSelection() {
             "leaving a native child must restore the parent cursor");
 }
 
+void stationaryCanvasHover() {
+    Fixture f(true);
+    QWidget canvas(&f.image), control(&f.image);
+    canvas.setGeometry(f.image.rect());
+    canvas.setMouseTracking(true);
+    canvas.setCursor(Qt::CrossCursor);
+    control.setGeometry(140, 0, 100, 170);
+    control.setCursor(Qt::PointingHandCursor);
+    canvas.show();
+    control.show();
+    f.hover(canvas);
+    const QPoint point = canvas.mapToGlobal(QPoint(60, 100));
+    require(waitFor([&] {
+                return QCursor::pos() == point &&
+                       NSCursor.currentCursor == NSCursor.crosshairCursor;
+            }),
+            "the non-key canvas must initially own the cursor");
+    control.move(0, 0);
+    require(waitFor([&] {
+                return control.underMouse() && !canvas.underMouse() &&
+                       NSCursor.currentCursor == NSCursor.pointingHandCursor;
+            }),
+            "moving a control over the canvas must transfer hover without pointer motion");
+    control.move(140, 0);
+    require(waitFor([&] {
+                return canvas.underMouse() && !control.underMouse() &&
+                       NSCursor.currentCursor == NSCursor.crosshairCursor;
+            }),
+            "moving the control away must restore the canvas cursor");
+    f.expect(canvas, QCursor(Qt::IBeamCursor), NSCursor.IBeamCursor);
+    require(f.editor->hasFocus() && QCursor::pos() == point,
+            "layout changes must preserve focus and pointer position");
+
+    f.image.setCursor(Qt::OpenHandCursor);
+    canvas.move(140, 0);
+    require(waitFor([&] {
+                return f.image.underMouse() && !canvas.underMouse() &&
+                       NSCursor.currentCursor == NSCursor.openHandCursor;
+            }),
+            "exposing the bare window must return the cursor to it");
+    f.expect(f.image, QCursor(Qt::ClosedHandCursor), NSCursor.closedHandCursor);
+    canvas.move(0, 0);
+    require(waitFor([&] {
+                return canvas.underMouse() && NSCursor.currentCursor == NSCursor.IBeamCursor;
+            }),
+            "the same canvas must regain its cursor on returning under the pointer");
+
+    QDialog dialog(&f.image);
+    dialog.setWindowModality(Qt::ApplicationModal);
+    dialog.setGeometry(f.recognition.geometry());
+    dialog.show();
+    require(waitFor([&] {
+                return QApplication::activeModalWidget() == &dialog && !canvas.underMouse() &&
+                       !f.image.underMouse();
+            }),
+            "opening a modal must end canvas hover even when the native hit stays the same");
+    dialog.hide();
+    require(waitFor([&] {
+                return canvas.underMouse() && NSCursor.currentCursor == NSCursor.IBeamCursor;
+            }),
+            "the canvas must recover hover after the modal closes");
+}
+
+void maskedToolbarHover() {
+    Fixture f(true);
+    QWidget canvas(&f.image);
+    canvas.setGeometry(f.image.rect());
+    canvas.setMouseTracking(true);
+    canvas.setCursor(Qt::CrossCursor);
+    canvas.show();
+
+    QWidget palette(&f.image, Qt::Tool | Qt::FramelessWindowHint);
+    palette.setAttribute(Qt::WA_TranslucentBackground);
+    palette.setGeometry(QRect(f.image.mapToGlobal(QPoint(20, 20)), QSize(200, 90)));
+    QWidget main(&palette), style(&palette);
+    main.setGeometry(0, 0, 200, 42);
+    style.setGeometry(80, 48, 120, 42);
+    for (QWidget* row : {&main, &style}) {
+        row->setAutoFillBackground(true);
+        row->setCursor(Qt::PointingHandCursor);
+    }
+    palette.setMask(QRegion(main.geometry()) + style.geometry());
+    palette.show();
+    macRaiseTestWindow(&palette, NSScreenSaverWindowLevel + 21);
+    f.focus(f.toolbar);
+    settle();
+
+    const auto hoverCanvas = [&](QPoint point) {
+        const QPoint global = palette.mapToGlobal(point);
+        macPostMove(global);
+        require(waitFor([&] { return QCursor::pos() == global && canvas.underMouse(); }),
+                "the canvas must receive hover through the masked frame");
+        // Let any later toolbar tracking callbacks in the same cycle run.
+        settle();
+        require(macWindowReceivesPoint(&f.image, global) && canvas.underMouse() &&
+                    !palette.underMouse() && !main.underMouse() && !style.underMouse() &&
+                    NSCursor.currentCursor == NSCursor.crosshairCursor,
+                "moving through the toolbar gap or unused frame must keep the canvas cursor");
+    };
+    for (QWidget* row : {&main, &style}) {
+        f.hover(*row, row->rect().center());
+        require(waitFor([] { return NSCursor.currentCursor == NSCursor.pointingHandCursor; }),
+                "each toolbar row must own its cursor");
+        hoverCanvas({100, 45});
+        hoverCanvas({110, 45});
+    }
+    hoverCanvas({30, 65});
+    hoverCanvas({30, 120});
+    f.expect(canvas, QCursor(Qt::ClosedHandCursor), NSCursor.closedHandCursor);
+    f.expect(canvas, QCursor(Qt::IBeamCursor), NSCursor.IBeamCursor);
+    require(f.editor->hasFocus(), "hover recovery must preserve the focused toolbar editor");
+}
+
 void grabsAndOcclusion() {
     Fixture f(true);
     f.hover(f.recognition);
@@ -331,9 +452,8 @@ void grabsAndOcclusion() {
     require(NSCursor.currentCursor == NSCursor.closedHandCursor,
             "explicit drag ownership must survive crossing another managed window");
     f.image.releaseMouse();
-    f.hover(f.recognition);
     require(waitFor([] { return NSCursor.currentCursor == NSCursor.IBeamCursor; }),
-            "releasing an explicit grab must restore hover ownership");
+            "releasing an explicit grab must restore hover without another move");
 
     {
         MacMouseDrag drag(f.image.mapToGlobal(QPoint(60, 100)));
@@ -375,6 +495,8 @@ int main(int argc, char** argv) {
         familyHoverAndCache(!app.arguments().contains(QStringLiteral("--without-coordinator")));
         customOverrideAndSurface();
         childCursorSelection();
+        stationaryCanvasHover();
+        maskedToolbarHover();
         grabsAndOcclusion();
         settle();
     } catch (const std::exception& error) {
