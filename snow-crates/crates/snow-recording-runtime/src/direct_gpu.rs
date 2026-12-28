@@ -616,6 +616,7 @@ mod tests {
             quality: 80,
             prefer_hardware_encoder: true,
             enable_microphone: false,
+            microphone_device_id: None,
             enable_system_audio: false,
             show_cursor: true,
             keyboard: None,

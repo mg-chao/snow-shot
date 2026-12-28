@@ -87,7 +87,7 @@ fn output_dimensions(
 }
 fn native_config(
     config: DirectRecordingConfig,
-    cancellation: snow_macos::CancellationToken,
+    cancellation: crate::CancellationToken,
 ) -> Result<(NativeRecordingConfig, DesktopSession)> {
     let mut capture = capture_config(&config)?;
     capture.cancellation = cancellation;
@@ -101,9 +101,7 @@ fn native_config(
     let audio = (config.format == ExportFormat::Mp4
         && (config.enable_microphone || config.enable_system_audio))
         .then(|| {
-            let mut audio = AudioStreamConfig::default();
-            audio.system.enabled = config.enable_system_audio;
-            audio.microphone.enabled = config.enable_microphone;
+            let mut audio = config.audio_stream_config(&session.config().cancellation);
             audio.system.required = config.enable_system_audio;
             audio.microphone.required = config.enable_microphone;
             audio
@@ -155,7 +153,7 @@ pub struct DirectSession {
     commands: Option<crossbeam_channel::Sender<Command>>,
     worker: Option<JoinHandle<Result<NativeRecordingReport>>>,
     state: Arc<AtomicU8>,
-    cancellation: snow_macos::CancellationToken,
+    cancellation: crate::CancellationToken,
     audio_control: AudioControlHandle,
     exclusion_control: snow_macos::desktop::ExclusionControl,
     stop_requested: std::sync::atomic::AtomicBool,
@@ -199,11 +197,14 @@ impl DirectSession {
         })
     }
     /// Clone before handing the session to the blocking start worker.
-    pub fn cancellation(&self) -> snow_macos::CancellationToken {
+    pub fn cancellation(&self) -> crate::CancellationToken {
         self.cancellation.clone()
     }
 
     pub fn start(&mut self) -> Result<()> {
+        if self.cancellation.is_canceled() {
+            return Err(ScreenRecorderError::ExportCanceled);
+        }
         let config = self.config.take().ok_or_else(|| {
             ScreenRecorderError::InvalidConfig("recording already started".into())
         })?;
@@ -491,6 +492,7 @@ mod tests {
             quality: 80,
             prefer_hardware_encoder: true,
             enable_microphone: false,
+            microphone_device_id: None,
             enable_system_audio: false,
             show_cursor: true,
             keyboard: None,

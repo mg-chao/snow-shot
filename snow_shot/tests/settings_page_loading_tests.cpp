@@ -64,8 +64,10 @@
 #include <QTranslator>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 
 namespace settings = snow_shot::presentation::settings;
 
@@ -1515,16 +1517,20 @@ void shutterSoundSelection(const settings::SettingsRegistry& registry,
 void multiSettingsSelectsSearch(const settings::SettingsRegistry& registry,
                                 settings::SettingsRuntimeSession& session) {
     int count = 0;
+    std::unique_ptr<SettingsPageWidget> page;
     for (const auto& field : registry.fields()) {
         if (field.kind != settings::SettingsFieldKind::MultiSelect) {
             continue;
         }
-        SettingsPageWidget page(registry, field.pageId, session);
-        page.resize(880, 760);
-        page.show();
-        page.reveal({field.pageId, field.sectionId, field.id});
+        // Several export actions share one page. Exercise them together as in the settings UI.
+        if (!page || page->pageId() != field.pageId) {
+            page = std::make_unique<SettingsPageWidget>(registry, field.pageId, session);
+            page->resize(880, 760);
+            page->show();
+        }
+        page->reveal({field.pageId, field.sectionId, field.id});
         drainEvents();
-        auto* select = page.findChild<adqt::widgets::AdSelect*>(
+        auto* select = page->findChild<adqt::widgets::AdSelect*>(
             settings::generatedObjectName(QStringLiteral("settings-control"), field.id));
         ++count;
         require(select != nullptr && select->mode() == adqt::widgets::AdSelect::Mode::Multiple &&
@@ -2676,6 +2682,88 @@ void pinnedSettingsGroups(const settings::SettingsRegistry& registry,
     session.refreshAll();
 }
 
+void recordingMicrophoneSettings(const settings::SettingsRegistry& registry,
+                                 settings::SettingsRuntimeSession& session,
+                                 settings::BuiltInSettingsBackend& backend) {
+    using namespace snow_shot::presentation;
+    enum class Scan { Connected, Failed, Empty };
+    static std::atomic<Scan> scan{Scan::Connected};
+    backend.setMicrophoneProvider([]() -> RecordingMicrophoneList {
+        if (scan == Scan::Failed)
+            return std::nullopt;
+        if (scan == Scan::Empty)
+            return QVector<RecordingMicrophone>{};
+        return QVector<RecordingMicrophone>{
+            {QStringLiteral(" USB \u03a9 "), QStringLiteral("USB headset")},
+            {QStringLiteral("USB \u03a9"), QStringLiteral("Built-in audio")}};
+    });
+    SettingsPageWidget page(registry, QStringLiteral("screen-recording"), session);
+    page.resize(880, 760);
+    page.show();
+    drainEvents();
+    auto* microphone = page.findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("settings-control-screen-recording-microphone-device"));
+    auto* audioQuality = page.findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("settings-control-screen-recording-audio-quality"));
+    require(microphone && audioQuality &&
+                QTest::qWaitFor([&] { return microphone->options().size() == 3; }) &&
+                microphone->mapTo(&page, microphone->rect().bottomLeft()).y() <
+                    audioQuality->mapTo(&page, QPoint()).y(),
+            "the microphone selector appears above audio quality in the main settings");
+    require(microphone->currentIndex() == 0,
+            "an empty saved preference selects the explicit default");
+    const QString preferred = QStringLiteral(" USB \u03a9 ");
+    const QString id = QStringLiteral("screen-recording.microphone-device");
+    const snow_shot::storage::RecordingSettings settings;
+    const auto showsDefaultPlaceholder = [&] {
+        const auto* input = microphone->lineEdit();
+        return microphone->currentIndex() == -1 && !microphone->currentValue().isValid() &&
+               input->text().isEmpty() && !input->placeholderText().isEmpty() &&
+               input->placeholderText() == microphone->options().first().label;
+    };
+    const auto refresh = [&](Scan result) {
+        scan = result;
+        microphone->popupOpening();
+        require(QTest::qWaitFor([&] { return !microphone->loading(); }),
+                "the microphone scan completes");
+    };
+    microphone->popupOpening();
+    microphone->setCurrentIndex(1);
+    require(QTest::qWaitFor([&] { return !microphone->loading(); }) &&
+                microphone->currentIndex() == 1 &&
+                microphone->currentValue().toByteArray() == preferred.toUtf8() &&
+                settings.microphoneDeviceId() == preferred,
+            "refresh preserves the newer selection including whitespace and non-ASCII bytes");
+    refresh(Scan::Failed);
+    require(!session.options(id).error.isEmpty() && microphone->options().size() == 3 &&
+                microphone->currentIndex() == 1 && settings.microphoneDeviceId() == preferred,
+            "a failed query reports the error and keeps the last successful list");
+    refresh(Scan::Empty);
+    require(session.options(id).error.isEmpty() && microphone->options().size() == 1 &&
+                showsDefaultPlaceholder() && session.state(id).draftValue == preferred &&
+                settings.microphoneDeviceId() == preferred,
+            "a missing input shows the default label and keeps the saved preference");
+    refresh(Scan::Connected);
+    require(microphone->currentIndex() == 1 &&
+                microphone->lineEdit()->text() == QStringLiteral("USB headset"),
+            "reconnection restores the exact input and its display name");
+    const QString unknown = QStringLiteral("never-connected-id");
+    require(settings.setMicrophoneDeviceId(unknown), "save an unknown input outside the page");
+    session.refreshAll();
+    require(showsDefaultPlaceholder() && session.state(id).draftValue == unknown &&
+                settings.microphoneDeviceId() == unknown,
+            "an external preference change never displays a raw device ID");
+    microphone->setCurrentIndex(0);
+    require(settings.microphoneDeviceId().isEmpty() && microphone->currentIndex() == 0,
+            "selecting the explicit default clears an unavailable preference");
+    microphone->setCurrentIndex(2);
+    require(settings.microphoneDeviceId() == preferred.trimmed(),
+            "device IDs differing only in whitespace remain independently selectable");
+    require(session.reset(settings::SettingsSectionReset::ScreenRecordingVideo) &&
+                settings.microphoneDeviceId().isEmpty() && microphone->currentIndex() == 0,
+            "reset selects the explicit default microphone");
+}
+
 void featureLinksAdvancedControlsAndResets(const settings::SettingsRegistry& registry,
                                            settings::SettingsRuntimeSession& session) {
     SettingsPageWidget page(registry, QStringLiteral("screen-recording"), session);
@@ -3331,6 +3419,11 @@ int main(int argc, char** argv) {
         screenshotActionToolbarSettings(registry, session);
         recordingActionToolbarSettings(registry, session);
         pinnedSettingsGroups(registry, session);
+        storage.shutdown();
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--microphone-only"))) {
+        recordingMicrophoneSettings(registry, session, backend);
         storage.shutdown();
         return 0;
     }

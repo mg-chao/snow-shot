@@ -29,6 +29,7 @@ impl AudioBackend for UnsupportedBackend {
     fn create_engine(
         &self,
         _config: AudioStreamConfig,
+        _: &crate::AudioControlHandle,
     ) -> AudioResult<Box<dyn crate::backend::AudioRecorderEngine>> {
         Err(AudioError::platform(anyhow::anyhow!(
             "audio capture is only supported on Windows"

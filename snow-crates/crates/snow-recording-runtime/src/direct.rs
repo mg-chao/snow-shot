@@ -174,6 +174,8 @@ pub struct DirectRecordingConfig {
     pub quality: u8,
     pub prefer_hardware_encoder: bool,
     pub enable_microphone: bool,
+    /// Machine-local input preference, resolved only when opening the microphone.
+    pub microphone_device_id: Option<String>,
     pub enable_system_audio: bool,
     pub audio_mode: RecordingAudioMode,
     pub audio_bitrate_kbps: u16,
@@ -230,6 +232,7 @@ impl DirectRecordingConfig {
             quality: 80,
             prefer_hardware_encoder: false,
             enable_microphone: false,
+            microphone_device_id: None,
             enable_system_audio: false,
             show_cursor: false,
             keyboard: None,
@@ -245,6 +248,18 @@ impl DirectRecordingConfig {
             record_mouse_scrolling: false,
             show_keyboard: false,
         }
+    }
+
+    pub(crate) fn audio_stream_config(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> AudioStreamConfig {
+        AudioStreamConfig::for_sources(
+            self.enable_system_audio,
+            self.enable_microphone,
+            self.microphone_device_id.as_deref(),
+            cancellation.clone(),
+        )
     }
 
     pub(crate) fn effects_config(&self) -> snow_recording_model::EffectsConfig {
@@ -1052,6 +1067,11 @@ impl DirectRecordingSession {
         observe(synthetic)
     }
 
+    /// Obtain before start so callers can cancel without borrowing a busy session.
+    pub fn cancellation(&self) -> CancellationToken {
+        self.cancellation.clone()
+    }
+
     pub fn start(&mut self) -> Result<()> {
         if self.state() != RecordingState::Created {
             return Err(ScreenRecorderError::InvalidConfig(
@@ -1059,6 +1079,9 @@ impl DirectRecordingSession {
             ));
         }
 
+        if self.cancellation.is_canceled() {
+            return Err(ScreenRecorderError::ExportCanceled);
+        }
         if self.config.format == ExportFormat::M4a {
             let (control_tx, worker) = audio_only::AudioWorker {
                 controls: self.audio_control.clone(),
@@ -1295,9 +1318,17 @@ impl DirectRecordingSession {
                     let fallback_config = streaming_config.clone().cpu_input();
                     #[cfg(windows)]
                     let asynchronous = asynchronous && gpu_compositor.is_none();
+                    if cancellation.is_canceled() {
+                        return Err(ScreenRecorderError::ExportCanceled);
+                    }
                     let created = RecordingEncoder::new(
                         streaming_config,
-                        start_optional_audio_stream(&config, audio_control.clone(), &stop_boundary),
+                        start_optional_audio_stream(
+                            &config,
+                            audio_control.clone(),
+                            &stop_boundary,
+                            &cancellation,
+                        ),
                         (config.enable_system_audio, config.enable_microphone),
                         clock.clone(),
                         asynchronous,
@@ -1307,6 +1338,9 @@ impl DirectRecordingSession {
                         Ok(encoder) => encoder,
                         #[cfg(windows)]
                         Err(error) if gpu_compositor.is_some() => {
+                            if cancellation.is_canceled() {
+                                return Err(ScreenRecorderError::ExportCanceled);
+                            }
                             negotiation.stage = Some("encoder_startup".into());
                             negotiation.fallback::<()>(Err(error))?;
                             fallback_reason = negotiation.fallback_reason();
@@ -1320,6 +1354,7 @@ impl DirectRecordingSession {
                                     &config,
                                     audio_control.clone(),
                                     &stop_boundary,
+                                    &cancellation,
                                 ),
                                 (config.enable_system_audio, config.enable_microphone),
                                 clock.clone(),
@@ -1368,7 +1403,15 @@ impl DirectRecordingSession {
                             .trail
                             .set_lifetime_ms(config.mouse_trail_duration_ms);
                     }
-                    let _ = ready_tx.send(());
+                    // As in audio-only startup, readiness and cancellation are ordered.
+                    // The single-use channel has one slot, so publication never blocks.
+                    cancellation
+                        .commit(|| {
+                            worker_state
+                                .store(state_to_u8(RecordingState::Running), Ordering::Release);
+                            let _ = ready_tx.send(());
+                        })
+                        .map_err(|_| ScreenRecorderError::ExportCanceled)?;
                     run_direct_worker(DirectWorkerInputs {
                         capture_viewport,
                         stop_boundary,
@@ -1436,12 +1479,6 @@ impl DirectRecordingSession {
             #[cfg(feature = "bench-synthetic-input")]
             synthetic,
         });
-        let _ = self.state.compare_exchange(
-            state_to_u8(RecordingState::Created),
-            state_to_u8(RecordingState::Running),
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
         Ok(())
     }
 
@@ -2584,18 +2621,17 @@ fn start_optional_audio_stream(
     config: &DirectRecordingConfig,
     controls: AudioControlHandle,
     stop_boundary: &Arc<OnceLock<Instant>>,
+    cancellation: &CancellationToken,
 ) -> Option<AudioStreamHandle> {
     if config.format != ExportFormat::Mp4
         || (!config.enable_system_audio && !config.enable_microphone)
     {
         return None;
     }
-    let mut stream_config = AudioStreamConfig::default();
-    stream_config.system.enabled = config.enable_system_audio;
+    let mut stream_config = config.audio_stream_config(cancellation);
     stream_config.system.required = false;
     stream_config.system.output_format = AudioFormat::new(AUDIO_SAMPLE_RATE, AUDIO_CHANNELS);
     stream_config.system.packet_duration = Duration::from_millis(AUDIO_SLOT_MS);
-    stream_config.microphone.enabled = config.enable_microphone;
     stream_config.microphone.required = false;
     stream_config.microphone.output_format = AudioFormat::new(AUDIO_SAMPLE_RATE, AUDIO_CHANNELS);
     stream_config.microphone.packet_duration = Duration::from_millis(AUDIO_SLOT_MS);
@@ -2605,6 +2641,10 @@ fn start_optional_audio_stream(
         .and_then(|session| session.start_streaming_with_controls(stream_config, controls.clone()))
     {
         Ok(stream) => Some(stream),
+        Err(snow_audio_recorder::AudioError::Canceled) => {
+            controls.mark_stopped();
+            None
+        }
         Err(error) => {
             let status = if matches!(error, snow_audio_recorder::AudioError::AccessDenied) {
                 AudioSourceStatus::PermissionDenied
@@ -6415,6 +6455,44 @@ mod tests {
             mixer.slots.is_empty(),
             "paused PCM must not enter the active timeline"
         );
+    }
+
+    #[test]
+    fn cancel_before_direct_start_skips_native_acquisition() {
+        for mut config in [
+            config(),
+            DirectRecordingConfig::audio_only(PathBuf::from("recording.m4a")),
+        ] {
+            config.enable_microphone = true;
+            config.microphone_device_id = Some("usb".into());
+            let mut session = DirectRecordingSession::create(config).unwrap();
+            let token = session.cancellation();
+            token.cancel();
+            assert!(matches!(
+                session.start(),
+                Err(ScreenRecorderError::ExportCanceled)
+            ));
+            assert!(session.runtime.lock().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn direct_microphone_startup_shares_recording_cancellation() {
+        let mut config = config();
+        config.enable_microphone = true;
+        config.microphone_device_id = Some(" usb ".into());
+        let cancellation = CancellationToken::default();
+        let audio = config.audio_stream_config(&cancellation);
+        assert_eq!(
+            audio.microphone_selection,
+            snow_audio_recorder::MicrophoneSelection::Preferred(" usb ".into())
+        );
+        assert!(audio.validate().is_ok());
+        cancellation.cancel();
+        assert!(matches!(
+            audio.validate(),
+            Err(snow_audio_recorder::AudioError::Canceled)
+        ));
     }
 
     #[test]

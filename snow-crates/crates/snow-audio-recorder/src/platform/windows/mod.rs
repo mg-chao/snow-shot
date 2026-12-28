@@ -21,7 +21,7 @@ use crate::device::{AudioDeviceInfo, DeviceFlow};
 use crate::error::{AudioError, AudioResult};
 use crate::packet::{AudioEvent, AudioSourceKind};
 use crate::session::{AudioStreamConfig, SourceConfig};
-use crate::{AudioSourceStatus, control::source_index};
+use crate::{AudioControlHandle, AudioSourceStatus, control::source_index};
 
 use self::com::{CoInitGuard, EventHandle};
 use self::notification::NotificationClientGuard;
@@ -63,8 +63,9 @@ impl AudioBackend for WasapiBackend {
     fn create_engine(
         &self,
         config: AudioStreamConfig,
+        control: &AudioControlHandle,
     ) -> AudioResult<Box<dyn AudioRecorderEngine>> {
-        Ok(Box::new(WasapiEngine::new(config)))
+        Ok(Box::new(WasapiEngine::new(config, control.clone())))
     }
 }
 
@@ -83,6 +84,7 @@ struct ComState {
 
 struct WasapiEngine {
     config: AudioStreamConfig,
+    startup_control: AudioControlHandle,
     com: Option<ComState>,
     /// The thread that owns the COM state. Set on first `ensure_initialized`
     /// call and asserted on every subsequent call to uphold the safety
@@ -94,6 +96,7 @@ struct WasapiEngine {
     /// Deferred retry state for the microphone source.
     microphone_retry: Option<SourceRetryState>,
     source_states: [AudioSourceStatus; 2],
+    resolved_ids: [Option<String>; 2],
 }
 
 // SAFETY: WasapiEngine is moved into and used by a single dedicated worker thread.
@@ -170,23 +173,9 @@ impl WasapiEngine {
     }
 
     fn source_should_rebind_on_default_change(&self, kind: AudioSourceKind, changed: bool) -> bool {
-        if !changed {
-            return false;
-        }
-        let config = self.source_config(kind);
-        if !config.enabled {
-            return false;
-        }
-        matches!(
-            (kind, &config.device),
-            (
-                AudioSourceKind::System,
-                crate::device::DeviceSelector::DefaultRender
-            ) | (
-                AudioSourceKind::Microphone,
-                crate::device::DeviceSelector::DefaultCapture
-            )
-        )
+        changed
+            && self.source_config(kind).enabled
+            && self.resolved_ids[source_index(kind)].is_none()
     }
 
     fn source_needs_optional_rebind(&self, com: &ComState, kind: AudioSourceKind) -> bool {
@@ -229,7 +218,7 @@ impl SourceRetryState {
 }
 
 impl WasapiEngine {
-    fn new(config: AudioStreamConfig) -> Self {
+    fn new(config: AudioStreamConfig, startup_control: AudioControlHandle) -> Self {
         let source_states = [config.system.enabled, config.microphone.enabled].map(|enabled| {
             if enabled {
                 AudioSourceStatus::Starting
@@ -239,10 +228,12 @@ impl WasapiEngine {
         });
         Self {
             config,
+            startup_control,
             com: None,
             worker_thread_id: None,
             system_retry: None,
             microphone_retry: None,
+            resolved_ids: [None, None],
             source_states,
         }
     }
@@ -268,18 +259,17 @@ impl WasapiEngine {
         let notification =
             NotificationClientGuard::register(&enumerator, Arc::clone(&control_event))?;
 
-        let system_source = Self::try_init_source(
-            AudioSourceKind::System,
-            &self.config.system,
-            &enumerator,
-            &mut self.source_states[0],
-        )?;
-        let microphone_source = Self::try_init_source(
-            AudioSourceKind::Microphone,
-            &self.config.microphone,
-            &enumerator,
-            &mut self.source_states[1],
-        )?;
+        let start = |kind| {
+            self.config.start_source(kind, &self.startup_control, |id| {
+                WasapiSource::new(kind, self.source_config(kind), id, &enumerator)
+            })
+        };
+        let system = start(AudioSourceKind::System)?;
+        let microphone = start(AudioSourceKind::Microphone)?;
+        self.source_states = [system.status, microphone.status];
+        self.resolved_ids = [system.device_id, microphone.device_id];
+        let system_source = system.stream;
+        let microphone_source = microphone.stream;
 
         if system_source.is_none() && microphone_source.is_none() {
             return Err(AudioError::DeviceUnavailable(
@@ -298,34 +288,6 @@ impl WasapiEngine {
         });
 
         Ok(())
-    }
-
-    /// Try to initialize a single audio source. Returns `Ok(None)` if the
-    /// source is disabled or if initialization fails on a non-required source.
-    fn try_init_source(
-        kind: AudioSourceKind,
-        config: &SourceConfig,
-        enumerator: &windows::Win32::Media::Audio::IMMDeviceEnumerator,
-        status: &mut AudioSourceStatus,
-    ) -> AudioResult<Option<WasapiSource>> {
-        if !config.enabled {
-            *status = AudioSourceStatus::Disabled;
-            return Ok(None);
-        }
-        match WasapiSource::new(kind, config.clone(), enumerator.clone()) {
-            Ok(source) => {
-                *status = AudioSourceStatus::Ready;
-                Ok(Some(source))
-            }
-            Err(err) => {
-                *status = if matches!(err, AudioError::AccessDenied) {
-                    AudioSourceStatus::PermissionDenied
-                } else {
-                    AudioSourceStatus::Unavailable
-                };
-                if config.required { Err(err) } else { Ok(None) }
-            }
-        }
     }
 
     fn process_control_notifications(&mut self, out: &mut Vec<AudioEvent>) -> AudioResult<()> {
@@ -408,7 +370,8 @@ impl WasapiEngine {
             return Ok(());
         }
 
-        let source_config = self.source_config(kind).clone();
+        let source_config = self.source_config(kind);
+        let required = source_config.required;
         let max_attempts = self.config.restart_policy.max_attempts.max(1);
         let max_backoff = self.config.restart_policy.max_backoff;
         let downtime = self
@@ -416,18 +379,20 @@ impl WasapiEngine {
             .as_ref()
             .map_or(Duration::ZERO, |r| r.downtime());
 
-        let result = {
-            let com = self.com.as_mut().ok_or(AudioError::WorkerDead)?;
-            let enumerator = com.enumerator.clone();
-            WasapiSource::new(kind, source_config.clone(), enumerator).map(|source| {
-                let new_id = source.current_device_id().to_string();
-                *com.source_mut(kind) = Some(source);
-                new_id
-            })
-        };
-
-        match result {
-            Ok(new_device_id) => {
+        let com = self.com.as_ref().ok_or(AudioError::WorkerDead)?;
+        match WasapiSource::new(
+            kind,
+            source_config,
+            self.resolved_ids[source_index(kind)].as_deref(),
+            &com.enumerator,
+        ) {
+            Ok(source) => {
+                let new_device_id = source.current_device_id().to_owned();
+                *self
+                    .com
+                    .as_mut()
+                    .ok_or(AudioError::WorkerDead)?
+                    .source_mut(kind) = Some(source);
                 self.source_states[source_index(kind)] = AudioSourceStatus::Ready;
                 *self.retry_mut(kind) = None;
                 out.push(AudioEvent::SourceRestarted {
@@ -443,7 +408,6 @@ impl WasapiEngine {
 
                     if state.attempts >= max_attempts {
                         let last_err = state.last_error.take().unwrap_or_else(|| err.clone());
-                        let required = source_config.required;
 
                         self.source_states[source_index(kind)] =
                             if matches!(err, AudioError::AccessDenied) {
@@ -513,7 +477,9 @@ impl WasapiEngine {
 
 impl AudioRecorderEngine for WasapiEngine {
     fn source_states(&self) -> Option<[AudioSourceStatus; 2]> {
-        Some(self.source_states)
+        // Until COM initialization succeeds, start_source owns publication. The
+        // initial Starting values must not overwrite an endpoint-specific failure.
+        self.com.as_ref().map(|_| self.source_states)
     }
 
     fn drain_pending(&mut self, stopped_at: Instant) -> Vec<AudioEvent> {

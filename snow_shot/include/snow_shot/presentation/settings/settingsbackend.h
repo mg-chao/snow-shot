@@ -4,6 +4,7 @@
 #include "snow_shot/clouduploadconfiguration.h"
 #include "snow_shot/presentation/globalshortcuttypes.h"
 #include "snow_shot/presentation/apppermissionservice.h"
+#include "snow_shot/presentation/recordingmicrophones.h"
 #include "snow_shot/presentation/settings/settingscatalog.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -305,6 +306,7 @@ class SettingsBackend : public QObject {
     void directoryChangeFinished(const snow_shot::storage::StorageDirectoryChangeResult& result);
     void operationMessage(const QString& message, bool warning);
     void synchronized();
+    void selectOptionsChanged(SettingsSelectBinding binding);
     void globalMousePermissionChanged();
     void actionFinished(snow_shot::presentation::settings::SettingsActionBinding action,
                         bool success, const QString& error);
@@ -315,6 +317,9 @@ class SettingsBackend : public QObject {
 
 class BuiltInSettingsBackend final : public SettingsBackend {
   public:
+    void setMicrophoneProvider(RecordingMicrophoneProvider provider) {
+        m_microphoneProvider = provider;
+    }
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     void setTranslationService(translation::TranslationService* service);
 #endif
@@ -458,6 +463,10 @@ class BuiltInSettingsBackend final : public SettingsBackend {
     QMetaObject::Connection m_skinStatusConnection;
     bool m_exportLogsBusy = false;
     bool m_configurationBusy = false;
+    RecordingMicrophoneProvider m_microphoneProvider = nullptr;
+    QVector<SettingsRuntimeOption> m_microphoneOptions;
+    enum class MicrophoneScan { Idle, Loading, Failed };
+    MicrophoneScan m_microphoneScan = MicrophoneScan::Idle;
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     QPointer<translation::TranslationService> m_translationService;
 #endif

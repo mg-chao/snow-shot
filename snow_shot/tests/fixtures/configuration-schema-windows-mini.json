@@ -1846,6 +1846,16 @@
       "valueKind": "String"
     },
     {
+      "allowedStringValues": [],
+      "defaultJsonType": 3,
+      "defaultStringIsNull": false,
+      "defaultValue": "",
+      "integerRange": null,
+      "key": "screen_recording/microphone_device_id",
+      "maximumListItems": -1,
+      "valueKind": "String"
+    },
+    {
       "allowedStringValues": [
         "medium",
         "high",

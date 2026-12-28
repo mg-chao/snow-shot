@@ -33,6 +33,7 @@ pub use direct::{
 };
 pub use error::{AudioInputFailure, AudioInputIssue, MediaPermission, ScreenRecorderError};
 mod state;
+pub use snow_core::cancellation::CancellationToken;
 pub use state::RecordingState;
 
 #[cfg(target_os = "macos")]

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QString>
 #include <QCoreApplication>
 #include <QStringView>
 #include <array>
@@ -45,11 +46,14 @@ struct RecordingInputs {
     RecordingMedia media;
     bool microphone;
     bool systemAudio;
+    QString microphoneDeviceId{};
 
-    static RecordingInputs resolve(QStringView format, bool microphoneEnabled, bool systemEnabled) {
+    static RecordingInputs resolve(QStringView format, bool microphoneEnabled, bool systemEnabled,
+                                   const QString& microphoneDeviceId) {
         const auto media = recordingMedia(format);
         const bool audio = media != RecordingMedia::Animation;
-        return {media, audio && microphoneEnabled, audio && systemEnabled};
+        return {media, audio && microphoneEnabled, audio && systemEnabled,
+                audio && microphoneEnabled ? microphoneDeviceId : QString{}};
     }
 
     bool capturesScreen() const {

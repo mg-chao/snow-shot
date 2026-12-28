@@ -9,114 +9,15 @@ use objc2::rc::Retained;
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_avf_audio::{AVAudioPCMBuffer, AVAudioTime};
 use objc2_core_audio::*;
-use objc2_core_foundation::{CFRetained, CFString};
 use objc2_core_media::CMClock;
-use objc2_foundation::NSError;
+use objc2_foundation::{NSError, NSOSStatusErrorDomain};
 use snow_media::time::{ClockDomain, MediaTime};
 use std::{ffi::c_void, ptr::NonNull, sync::Mutex, time::Duration};
 
-#[derive(Clone, Debug)]
-pub struct InputDevice {
-    pub id: u32,
-    pub uid: String,
-    pub name: String,
-    pub is_default: bool,
-}
-fn address(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
-    AudioObjectPropertyAddress {
-        mSelector: selector,
-        mScope: scope,
-        mElement: kAudioObjectPropertyElementMain,
-    }
-}
-fn property<T: Copy + Default>(id: u32, selector: u32) -> MacResult<T> {
-    let mut result = T::default();
-    let mut size = size_of::<T>() as u32;
-    let mut addr = address(selector, kAudioObjectPropertyScopeGlobal);
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            id,
-            NonNull::from(&mut addr),
-            0,
-            std::ptr::null(),
-            NonNull::from(&mut size),
-            NonNull::from(&mut result).cast(),
-        )
-    };
-    if status != 0 || size != size_of::<T>() as u32 {
-        return Err(MacError::TargetUnavailable);
-    }
-    Ok(result)
-}
-fn string_property(id: u32, selector: u32) -> MacResult<String> {
-    let pointer: *mut CFString = property(id, selector)?;
-    let pointer = NonNull::new(pointer).ok_or(MacError::TargetUnavailable)?;
-    // CoreAudio transfers a retained CFString for name/UID properties.
-    Ok(unsafe { CFRetained::from_raw(pointer) }.to_string())
-}
-pub fn input_devices() -> MacResult<Vec<InputDevice>> {
-    let default: u32 = property(
-        kAudioObjectSystemObject as u32,
-        kAudioHardwarePropertyDefaultInputDevice,
-    )?;
-    let mut addr = address(
-        kAudioHardwarePropertyDevices,
-        kAudioObjectPropertyScopeGlobal,
-    );
-    let mut size = 0;
-    let status = unsafe {
-        AudioObjectGetPropertyDataSize(
-            kAudioObjectSystemObject as u32,
-            NonNull::from(&mut addr),
-            0,
-            std::ptr::null(),
-            NonNull::from(&mut size),
-        )
-    };
-    if status != 0 || size % 4 != 0 {
-        return Err(MacError::TargetUnavailable);
-    }
-    let mut ids = vec![0u32; size as usize / 4];
-    if ids.is_empty() {
-        return Ok(vec![]);
-    }
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            kAudioObjectSystemObject as u32,
-            NonNull::from(&mut addr),
-            0,
-            std::ptr::null(),
-            NonNull::from(&mut size),
-            NonNull::new(ids.as_mut_ptr().cast()).unwrap(),
-        )
-    };
-    if status != 0 || size as usize > ids.len() * 4 {
-        return Err(MacError::TargetUnavailable);
-    }
-    let mut devices = Vec::new();
-    for &id in &ids[..size as usize / 4] {
-        let mut addr = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
-        let mut size = 0;
-        let status = unsafe {
-            AudioObjectGetPropertyDataSize(
-                id,
-                NonNull::from(&mut addr),
-                0,
-                std::ptr::null(),
-                NonNull::from(&mut size),
-            )
-        };
-        if status == 0 && size > 0 {
-            devices.push(InputDevice {
-                id,
-                uid: string_property(id, kAudioDevicePropertyDeviceUID)?,
-                name: string_property(id, kAudioObjectPropertyName)?,
-                is_default: id == default,
-            });
-        }
-    }
-    Ok(devices)
-}
+mod devices;
+use devices::InputTarget;
+pub use devices::{InputDevice, input_devices};
+
 pub fn microphone_authorized() -> bool {
     unsafe {
         AVCaptureDevice::authorizationStatusForMediaType(
@@ -180,6 +81,39 @@ unsafe extern "C" {
 // fails. All throwing operations and cleanup stay inside the native boundary.
 struct NativeCapture(NonNull<c_void>);
 
+// Only known CoreAudio device failures allow retrying with another input. Preserve
+// other domains (including Objective-C exceptions) and the original diagnostics.
+fn classify_microphone_error(error: MacError) -> MacError {
+    let MacError::Native { domain, code, .. } = &error else {
+        return error;
+    };
+    if *domain != unsafe { NSOSStatusErrorDomain }.to_string() {
+        return error;
+    }
+    let Ok(status) = i32::try_from(*code) else {
+        return error;
+    };
+    if [
+        kAudioHardwareBadDeviceError,
+        kAudioHardwareBadObjectError,
+        kAudioHardwareNotRunningError,
+        kAudioHardwareNotReadyError,
+    ]
+    .contains(&status)
+    {
+        MacError::TargetUnavailable
+    } else if [
+        kAudioDevicePermissionsError,
+        objc2_audio_toolbox::kAudioUnitErr_Unauthorized,
+    ]
+    .contains(&status)
+    {
+        MacError::MicrophonePermissionDenied
+    } else {
+        error
+    }
+}
+
 fn native_result(error: *mut NSError) -> MacResult<()> {
     // SAFETY: the bridge transfers a retained NSError, or null on success.
     let Some(error) = (unsafe { Retained::from_raw(error) }) else {
@@ -187,7 +121,7 @@ fn native_result(error: *mut NSError) -> MacResult<()> {
     };
     let error = MacError::from_native(&error);
     report_native_error(&error);
-    Err(error)
+    Err(classify_microphone_error(error))
 }
 
 impl NativeCapture {
@@ -225,7 +159,7 @@ const TAP_BUFFER_COUNT: usize = 8;
 const MAX_TAP_DURATION: Duration = Duration::from_millis(400);
 
 pub struct MicrophoneStream {
-    uid: String,
+    device: InputTarget,
     capture: NativeCapture,
     samples: Receiver<(AudioSamples, bool)>,
 }
@@ -245,10 +179,7 @@ impl MicrophoneStream {
         if !microphone_authorized() {
             return Err(MacError::MicrophonePermissionDenied);
         }
-        let device = input_devices()?
-            .into_iter()
-            .find(|d| uid.map_or(d.is_default, |uid| d.uid == uid))
-            .ok_or(MacError::TargetUnavailable)?;
+        let device = InputTarget::resolve(uid)?;
         if cancellation.is_canceled() {
             return Err(MacError::Canceled);
         }
@@ -256,7 +187,7 @@ impl MicrophoneStream {
         let (sender, samples) = AudioCallbackSender::bounded(TAP_BUFFER_COUNT);
         let tap = input_tap(format, sender)?;
         let result = Self {
-            uid: device.uid,
+            device,
             capture,
             samples,
         };
@@ -270,9 +201,14 @@ impl MicrophoneStream {
         Ok(result)
     }
     pub fn device_uid(&self) -> &str {
-        &self.uid
+        &self.device.uid
     }
-    pub fn is_running(&self) -> bool {
+    /// Check only the bound endpoint and, for default-following streams, the
+    /// system default. No discovery, string conversion or allocation is needed.
+    pub fn is_current(&self) -> MacResult<bool> {
+        Ok(self.device.is_current()? && self.is_running())
+    }
+    fn is_running(&self) -> bool {
         self.capture.is_running()
     }
     /// Number of callback buffers already waiting for the capture worker.
@@ -437,6 +373,53 @@ mod tests {
                 assert_eq!(frame, [i as f32, -(i as f32)]);
             }
         }
+    }
+
+    #[test]
+    fn microphone_startup_classifies_only_known_core_audio_errors() {
+        use super::*;
+        let native = |status: i32| MacError::Native {
+            domain: unsafe { NSOSStatusErrorDomain }.to_string(),
+            code: status as isize,
+            message: "selecting input device failed".into(),
+        };
+        for status in [
+            kAudioHardwareBadDeviceError,
+            kAudioHardwareBadObjectError,
+            kAudioHardwareNotRunningError,
+            kAudioHardwareNotReadyError,
+        ] {
+            assert!(matches!(
+                classify_microphone_error(native(status)),
+                MacError::TargetUnavailable
+            ));
+        }
+        for status in [
+            kAudioDevicePermissionsError,
+            objc2_audio_toolbox::kAudioUnitErr_Unauthorized,
+        ] {
+            assert!(matches!(
+                classify_microphone_error(native(status)),
+                MacError::MicrophonePermissionDenied
+            ));
+            assert!(matches!(
+                devices::check_property_status(status, kAudioDevicePropertyDeviceUID),
+                Err(MacError::MicrophonePermissionDenied)
+            ));
+        }
+        assert!(matches!(
+            classify_microphone_error(native(kAudioHardwareUnspecifiedError)),
+            MacError::Native { .. }
+        ));
+        let exception = MacError::Native {
+            domain: "snow.microphone.exception".into(),
+            code: kAudioHardwareBadDeviceError as isize,
+            message: "exception".into(),
+        };
+        assert!(matches!(
+            classify_microphone_error(exception),
+            MacError::Native { .. }
+        ));
     }
 
     #[test]

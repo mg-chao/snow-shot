@@ -149,10 +149,18 @@ is ScreenCaptureKit embedded.
 
 Only one ScreenCaptureKit system-audio source is started. System audio
 means desktop playback, independent of a selected video window, excluding the
-recording process. A default microphone may follow a newly selected default;
-an explicitly selected UID never silently retargets. Device changes reset
-conversion state and produce a source-restarted event. Audio workers honor broadcast cancellation, including while paused and when
-native packets complete late.
+recording process. At startup a missing preferred microphone may fall back to
+the system default once. After startup an input opened by UID stays bound to
+that UID during recovery. A stream opened on the default follows changes to
+the default. Device changes reset conversion state and produce a
+source-restarted event. Audio workers honor broadcast cancellation while
+paused and when native packets complete late.
+
+Only discovery enumerates devices and reads display names. It omits inactive
+or unreadable endpoints. Starting a microphone resolves its UID or the system
+default directly and checks the selected input's streams and availability.
+Periodic checks read the bound device's liveness and, for a default stream,
+the current default device ID.
 
 Microphone startup uses the selected device's hardware input rate and channel
 count for a planar Float32 tap. AVAudioEngine setup and cleanup run behind an
@@ -401,6 +409,21 @@ the current recording config include this structure. Recompile C callers after
 layout changes.
 
 Use `SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION` and the matching structure size.
+Call `snow_recording_enumerate_microphones` on a worker to list active input IDs
+and display names. Copy both strings during the callback. Set
+`microphone_device_id_utf8` to the preferred ID or leave it null for the system
+default. Pass the same preference to `snow_recording_audio_monitor_create`.
+If the preferred input is unavailable at startup, the audio worker tries the
+default once. Permission denial and cancellation stop acquisition. The worker
+keeps the resolved selector for recovery, and the next recording tries the saved
+preference again.
+
+On both Windows and macOS, obtain `snow_recording_session_cancellation`
+before calling `snow_recording_session_start`. A concurrent discard calls
+`snow_recording_cancellation_cancel` on that independent handle. The start
+worker owns the session exclusively. Release the handle with
+`snow_recording_cancellation_destroy` after the cancel callback has retired.
+
 The `system_audio_gain_db` and `microphone_gain_db` fields accept integer gains
 from -24 to 24 dB. Gain is applied before mixing or separate-track encoding.
 Live controls use `snow_recording_session_set_audio_gain`. Opt-in metering uses

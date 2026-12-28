@@ -50,6 +50,7 @@ struct RecordingOptions {
     bool postProcessingEnabled;
     QString postProcessingEffect;
     bool microphoneEnabled;
+    QString microphoneDeviceId;
     bool systemAudioEnabled;
     int systemAudioGainDb;
     int microphoneGainDb;
@@ -88,6 +89,7 @@ struct RecordingOptions {
                                         .toString(settings.postProcessingEffect()),
             .microphoneEnabled =
                 options.value(QStringLiteral("microphone")).toBool(settings.microphoneEnabled()),
+            .microphoneDeviceId = settings.microphoneDeviceId(),
             .systemAudioEnabled =
                 options.value(QStringLiteral("system_audio")).toBool(settings.systemAudioEnabled()),
             .systemAudioGainDb = options.value(QStringLiteral("system_audio_gain_db"))
@@ -140,7 +142,8 @@ struct RecordingOptions {
     bool operator==(const RecordingOptions&) const = default;
 
     [[nodiscard]] RecordingInputs inputs() const {
-        return RecordingInputs::resolve(outputFormat, microphoneEnabled, systemAudioEnabled);
+        return RecordingInputs::resolve(outputFormat, microphoneEnabled, systemAudioEnabled,
+                                        microphoneDeviceId);
     }
 
     [[nodiscard]] bool needsInputMonitoringPermission() const {

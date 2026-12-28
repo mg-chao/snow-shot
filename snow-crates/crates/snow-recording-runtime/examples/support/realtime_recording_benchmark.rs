@@ -1190,6 +1190,7 @@ fn run_sample(
         quality: 80,
         prefer_hardware_encoder: options.prefer_hardware,
         enable_microphone: false,
+        microphone_device_id: None,
         enable_system_audio: options.audio,
         show_cursor: scenario.mouse_effects || scenario.name == "application-default",
         keyboard,

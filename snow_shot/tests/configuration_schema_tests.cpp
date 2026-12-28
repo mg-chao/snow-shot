@@ -387,6 +387,13 @@ void cloudSyncConfiguration() {
     const auto ignoredPinExportKey =
         QStringLiteral("pin_to_screen/ignore_image_processing_on_export");
     const auto mouseRateKey = QStringLiteral("screen_recording/mouse_effects_frame_rate");
+    const auto microphoneKey = QStringLiteral("screen_recording/microphone_device_id");
+    const auto deviceId = QStringLiteral(" USB 01 ");
+    require(ConfigurationSchema::defaultValue(microphoneKey) == QStringLiteral("") &&
+                ConfigurationSchema::normalize(microphoneKey, deviceId).value == deviceId &&
+                !ConfigurationSchema::normalize(microphoneKey, QStringLiteral("a\0b")).valid &&
+                !ConfigurationSchema::normalize(microphoneKey, 1).valid,
+            "microphone IDs default to empty and preserve opaque device identifiers");
     const auto exportPresetKey = QStringLiteral("screen_recording/export_encoding_preset");
     require(
         keys.size() == 375 &&

@@ -1734,6 +1734,10 @@
             <translation>其他剪贴板操作取代了日志导出</translation>
         </message>
         <message>
+            <source>Could not load microphones. Reopen the list to try again.</source>
+            <translation>无法加载麦克风列表。请重新打开列表以重试。</translation>
+        </message>
+        <message>
             <source>Could not restore the Windows context menu preference</source>
             <translation>无法恢复 Windows 右键菜单偏好设置</translation>
         </message>
@@ -2489,6 +2493,10 @@
             <translation>选择图像在此界面内的对齐位置</translation>
         </message>
         <message>
+            <source>Choose the microphone for MP4 and M4A recordings</source>
+            <translation>选择录制 MP4 和 M4A 时使用的麦克风</translation>
+        </message>
+        <message>
             <source>Choose the page size for manually and automatically saved PDF files</source>
             <translation>选择手动和自动保存 PDF 文件时使用的页面大小</translation>
         </message>
@@ -2975,6 +2983,10 @@
         <message>
             <source>Default</source>
             <translation>默认</translation>
+        </message>
+        <message>
+            <source>Default device</source>
+            <translation>默认设备</translation>
         </message>
         <message>
             <source>Default formatting</source>
@@ -3935,6 +3947,10 @@
         <message>
             <source>Microphone</source>
             <translation>麦克风</translation>
+        </message>
+        <message>
+            <source>Microphone device</source>
+            <translation>麦克风设备</translation>
         </message>
         <message>
             <source>Middle mouse button action</source>

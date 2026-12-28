@@ -29,6 +29,8 @@ namespace snow_shot::presentation::components::form_fields {
 enum class Presentation { SettingsRow, VerticalDialog };
 // Explicit publishes drafts until the owner calls notifyCommitted().
 enum class CommitPolicy { Immediate, OnFinish, Explicit };
+// Exact strings are identifiers. Preserve whitespace and the explicit empty key.
+enum class SelectKey { Standard, ExactString };
 
 struct Metadata {
     QString id;
@@ -155,8 +157,10 @@ Handle<adqt::widgets::AdLineEdit> text(const Metadata& metadata, const Options& 
 Handle<adqt::widgets::AdPasswordEdit> password(const Metadata& metadata,
                                                const Options& options = {});
 Handle<adqt::widgets::AdTextEdit> textArea(const Metadata& metadata, const Options& options = {});
-Handle<adqt::widgets::AdSelect>
-select(const Metadata& metadata, const QVector<Choice>& choices = {}, const Options& options = {});
+Handle<adqt::widgets::AdSelect> select(const Metadata& metadata,
+                                       const QVector<Choice>& choices = {},
+                                       const Options& options = {},
+                                       SelectKey key = SelectKey::Standard);
 Handle<adqt::widgets::AdSelect> comboBox(const Metadata& metadata,
                                          const QVector<Choice>& choices = {},
                                          const Options& options = {});

@@ -213,6 +213,7 @@ fn config(path: &Path, initial: (i32, i32)) -> DirectRecordingConfig {
         quality: 95,
         prefer_hardware_encoder: false,
         enable_microphone: false,
+        microphone_device_id: None,
         enable_system_audio: false,
         audio_mode: Default::default(),
         audio_bitrate_kbps: 160,

@@ -1,5 +1,6 @@
 #include "snow_shot/presentation/globalmousetypes.h"
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
+#include "snow_shot/storage/exporttasks.h"
 
 #include "antd_icons.h"
 
@@ -97,9 +98,12 @@ class FakeSettingsBackend final : public settings::SettingsBackend {
     }
 
     mutable int fontOptionRequests = 0;
+    QVector<settings::SettingsRuntimeOption> microphoneOptions;
 
     QVector<settings::SettingsRuntimeOption>
     dynamicSelectOptions(settings::SettingsSelectBinding binding) const override {
+        if (binding == settings::SettingsSelectBinding::ScreenRecordingMicrophoneDevice)
+            return microphoneOptions;
         if (binding == settings::SettingsSelectBinding::AppFont) {
             ++fontOptionRequests;
             return {{QStringLiteral("Test Font"), QStringLiteral("Test Font")}};
@@ -777,6 +781,40 @@ void fontOptionsLoadOnlyWhenRequested() {
             "font options are reused across requests and refreshes");
 }
 
+void microphoneOptionsRefreshOnlyTheirOwnField() {
+    const auto registry = settings::buildBuiltInSettingsRegistry();
+    FakeSettingsBackend backend;
+    settings::SettingsRuntimeSession session(registry, backend);
+    session.refreshAll();
+    const auto binding = settings::SettingsSelectBinding::ScreenRecordingMicrophoneDevice;
+    const QString fieldId = QStringLiteral("screen-recording.microphone-device");
+    int notifications = 0;
+    QObject::connect(&session, &settings::SettingsRuntimeSession::optionsChanged,
+                     [&](const QString& id, const settings::SettingsOptions& snapshot) {
+                         ++notifications;
+                         require(id == fieldId && snapshot.values.size() == 2 &&
+                                     snapshot.values.first().value == QStringLiteral("") &&
+                                     snapshot.values.last().value == QStringLiteral(" usb "),
+                                 "the targeted refresh includes the default and exact native ID");
+                     });
+    backend.microphoneOptions = {{QStringLiteral(" usb "), QStringLiteral("USB microphone")}};
+    emit backend.selectOptionsChanged(binding);
+    emit backend.selectOptionsChanged(binding);
+    require(notifications == 1 && backend.fontOptionRequests == 0,
+            "identical device lists cause no redundant notifications or font enumeration");
+    const auto defaultLabel = session.options(fieldId).values.first().label;
+    backend.microphoneOptions = {{QStringLiteral("a"), QStringLiteral("USB")},
+                                 {QStringLiteral("b"), QStringLiteral("USB")},
+                                 {QStringLiteral("c"), QStringLiteral("USB (1)")},
+                                 {QStringLiteral("d"), defaultLabel}};
+    const auto choices = session.options(fieldId).values;
+    require(
+        choices.at(0).label == defaultLabel && choices.at(1).label == QStringLiteral("USB (2)") &&
+            choices.at(2).label == QStringLiteral("USB (3)") &&
+            choices.at(3).label == QStringLiteral("USB (1)") && choices.at(4).label != defaultLabel,
+        "device labels remain unique alongside numbered and translated default names");
+}
+
 void exportTasksUseMultiSelectRuntimeState() {
     const auto registry = settings::buildBuiltInSettingsRegistry();
     FakeSettingsBackend backend;
@@ -784,9 +822,15 @@ void exportTasksUseMultiSelectRuntimeState() {
     const QString fieldId = QStringLiteral("export_tasks.screenshot_copy");
     constexpr auto binding =
         settings::exportTaskBinding(snow_shot::storage::ExportTrigger::ScreenshotCopy);
+    QStringList expectedIds;
+    for (const auto& option : storage::exportTaskOptions(storage::ExportTrigger::ScreenshotCopy))
+        expectedIds.append(option.id.toString());
+    QStringList actualIds;
+    for (const auto& option : session.options(fieldId).values)
+        actualIds.append(option.value.toString());
     require(session.multiSelectValue(binding).isEmpty() &&
-                session.state(fieldId).acceptedValue.toList().isEmpty() &&
-                session.options(fieldId).values.size() == 15,
+                session.state(fieldId).acceptedValue.toList().isEmpty() && !expectedIds.isEmpty() &&
+                actualIds == expectedIds,
             "automatic image saving must start empty with all execution options available");
 
     for (const auto& option : session.options(fieldId).values) {
@@ -1864,6 +1908,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     fontOptionsLoadOnlyWhenRequested();
+    microphoneOptionsRefreshOnlyTheirOwnField();
     exportTasksUseMultiSelectRuntimeState();
     customModelsPreserveAcceptedStateOnRejectedWrites();
     notificationBurstsAreCoalesced();

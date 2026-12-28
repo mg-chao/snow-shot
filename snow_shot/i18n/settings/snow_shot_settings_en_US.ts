@@ -1734,6 +1734,10 @@
             <translation>Another clipboard operation replaced the log export</translation>
         </message>
         <message>
+            <source>Could not load microphones. Reopen the list to try again.</source>
+            <translation>Could not load microphones. Reopen the list to try again.</translation>
+        </message>
+        <message>
             <source>Could not restore the Windows context menu preference</source>
             <translation>Could not restore the Windows context menu preference</translation>
         </message>
@@ -2489,6 +2493,10 @@
             <translation>Choose the image alignment within this surface</translation>
         </message>
         <message>
+            <source>Choose the microphone for MP4 and M4A recordings</source>
+            <translation>Choose the microphone for MP4 and M4A recordings</translation>
+        </message>
+        <message>
             <source>Choose the page size for manually and automatically saved PDF files</source>
             <translation>Choose the page size for manually and automatically saved PDF files</translation>
         </message>
@@ -2975,6 +2983,10 @@
         <message>
             <source>Default</source>
             <translation>Default</translation>
+        </message>
+        <message>
+            <source>Default device</source>
+            <translation>Default device</translation>
         </message>
         <message>
             <source>Default formatting</source>
@@ -3935,6 +3947,10 @@
         <message>
             <source>Microphone</source>
             <translation>Microphone</translation>
+        </message>
+        <message>
+            <source>Microphone device</source>
+            <translation>Microphone device</translation>
         </message>
         <message>
             <source>Middle mouse button action</source>

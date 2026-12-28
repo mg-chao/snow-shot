@@ -1734,6 +1734,10 @@
             <translation>Другая операция с буфером обмена заменила экспорт журнала</translation>
         </message>
         <message>
+            <source>Could not load microphones. Reopen the list to try again.</source>
+            <translation>Не удалось загрузить список микрофонов. Откройте его снова, чтобы повторить попытку.</translation>
+        </message>
+        <message>
             <source>Could not restore the Windows context menu preference</source>
             <translation>Не удалось восстановить настройку контекстного меню Windows</translation>
         </message>
@@ -2489,6 +2493,10 @@
             <translation>Выберите выравнивание изображения внутри этой поверхности</translation>
         </message>
         <message>
+            <source>Choose the microphone for MP4 and M4A recordings</source>
+            <translation>Выберите микрофон для записи в форматах MP4 и M4A</translation>
+        </message>
+        <message>
             <source>Choose the page size for manually and automatically saved PDF files</source>
             <translation>Выберите размер страницы для PDF-файлов, сохраняемых вручную и автоматически</translation>
         </message>
@@ -2975,6 +2983,10 @@
         <message>
             <source>Default</source>
             <translation>По умолчанию</translation>
+        </message>
+        <message>
+            <source>Default device</source>
+            <translation>Устройство по умолчанию</translation>
         </message>
         <message>
             <source>Default formatting</source>
@@ -3935,6 +3947,10 @@
         <message>
             <source>Microphone</source>
             <translation>Микрофон</translation>
+        </message>
+        <message>
+            <source>Microphone device</source>
+            <translation>Микрофон для записи</translation>
         </message>
         <message>
             <source>Middle mouse button action</source>

@@ -688,6 +688,8 @@ class RecordingSettings final {
     bool setShowCursor(bool show) const;
     [[nodiscard]] QString encoder() const;
     bool setEncoder(const QString& encoder) const;
+    [[nodiscard]] QString microphoneDeviceId() const;
+    bool setMicrophoneDeviceId(const QString& id) const;
     [[nodiscard]] QString audioQuality() const;
     bool setAudioQuality(const QString& quality) const;
     [[nodiscard]] int videoQuality() const;

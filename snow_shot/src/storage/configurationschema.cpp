@@ -1324,6 +1324,7 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Integer, &kSchemaRange11},
     {u"screen_recording/encoder", stringDefault(u"h264"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed26},
+    {u"screen_recording/microphone_device_id", stringDefault(u""), ConfigurationValueKind::String},
     {u"screen_recording/audio_quality", stringDefault(u"high"), ConfigurationValueKind::String,
      nullptr, &kRecordingAudioQualityAllowed},
     {u"screen_recording/video_quality", integerDefault(80), ConfigurationValueKind::Integer,
@@ -3310,6 +3311,10 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
     case ConfigurationValueKind::String: {
         if (!value.isString()) {
             return {};
+        }
+        if (key == u"screen_recording/microphone_device_id") {
+            // Native endpoint IDs are opaque and cross the C API as UTF-8 strings.
+            return {value, !value.toString().contains(QChar::Null), false};
         }
         const QString normalizedValue = value.toString().trimmed();
         if (!schemaEntry->allowedStringValues.isEmpty() &&

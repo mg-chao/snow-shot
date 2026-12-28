@@ -2741,6 +2741,14 @@ bool RecordingSettings::setEncoder(const QString& encoder) const {
     return cache().setValue(QStringLiteral("screen_recording/encoder"), encoder);
 }
 
+QString RecordingSettings::microphoneDeviceId() const {
+    return cache().value(QStringLiteral("screen_recording/microphone_device_id")).toString();
+}
+
+bool RecordingSettings::setMicrophoneDeviceId(const QString& id) const {
+    return cache().setValue(QStringLiteral("screen_recording/microphone_device_id"), id);
+}
+
 QString RecordingSettings::audioQuality() const {
     return cache().value(QStringLiteral("screen_recording/audio_quality")).toString();
 }
