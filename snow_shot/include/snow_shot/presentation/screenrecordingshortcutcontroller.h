@@ -29,7 +29,6 @@ class ScreenRecordingShortcutController final : public QObject {
     ShortcutManager m_shortcutManager;
     QMap<QString, ShortcutManager::BindingHandle> m_recordingBindings;
     QMap<QString, ShortcutManager::BindingHandle> m_recordingTapBindings;
-    QMap<QString, ShortcutManager::BindingHandle> m_drawingBindings;
     std::function<bool()> m_canChangeArea;
     std::function<void(bool)> m_navigateAreaHistory;
     std::function<bool()> m_selectCurrentScreen;

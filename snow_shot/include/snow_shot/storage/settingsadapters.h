@@ -376,12 +376,21 @@ class DrawingSettings final {
 [[nodiscard]] bool setLocalShortcutValuesAtomic(const QMap<QString, QJsonValue>& values);
 [[nodiscard]] bool setLocalShortcutValuesAtomic(const QMap<QString, QJsonValue>& values,
                                                 ConfigurationWriteOrigin origin);
-[[nodiscard]] QString localShortcutConflictKey(const QMap<QString, QJsonValue>& current,
-                                               const QString& key,
-                                               const shortcuts::ShortcutBinding& binding);
-[[nodiscard]] bool localShortcutChangesValid(const QMap<QString, QJsonValue>& current,
-                                             const QMap<QString, QJsonValue>& changes,
-                                             bool validateUnchanged = false);
+struct LocalShortcutValidation {
+    enum class Failure { None, Invalid, AlreadyInUse };
+    Failure failure = Failure::None;
+    QString conflictKey;
+
+    [[nodiscard]] bool valid() const {
+        return failure == Failure::None;
+    }
+};
+
+enum class LocalShortcutValidationScope { ChangedValues, EditedGroups };
+
+[[nodiscard]] LocalShortcutValidation validateLocalShortcutChanges(
+    const QMap<QString, QJsonValue>& current, const QMap<QString, QJsonValue>& changes,
+    LocalShortcutValidationScope scope = LocalShortcutValidationScope::ChangedValues);
 
 // Keeps the shared color and per-tool appearance preferences consistent in one commit.
 // Also accepts drawing section reset values; disabling materializes the current color.
@@ -393,11 +402,6 @@ class DrawingSettings final {
 
 class ScreenshotShortcutSettings final {
   public:
-    [[nodiscard]] static bool isReservedShortcut(const shortcuts::ShortcutBinding& shortcut,
-                                                 const QString& actionId = {});
-    [[nodiscard]] static bool isReservedShortcutAllowed(const QString& actionId,
-                                                        const shortcuts::ShortcutBinding& shortcut);
-
     [[nodiscard]] shortcuts::ShortcutBindingList moveTool() const;
     bool setMoveTool(const shortcuts::ShortcutBindingList& bindings) const;
     [[nodiscard]] shortcuts::ShortcutBindingList moveCursorUp() const;
@@ -431,8 +435,6 @@ class ScreenshotShortcutSettings final {
 
 class DrawingShortcutSettings final {
   public:
-    [[nodiscard]] static bool isReservedShortcut(const shortcuts::ShortcutBinding& shortcut);
-
     [[nodiscard]] shortcuts::ShortcutBindingList select() const;
     bool setSelect(const shortcuts::ShortcutBindingList& bindings) const;
     [[nodiscard]] shortcuts::ShortcutBindingList shape() const;
@@ -448,11 +450,24 @@ class DrawingShortcutSettings final {
     bool setAllShortcutsAtomic(const shortcuts::ShortcutBindingMap& shortcutsByTool) const;
 };
 
+// Effective canvas bindings. Saved assignments remain available to the settings editor.
+struct CanvasShortcutBindings {
+    shortcuts::ShortcutBindingMap history;
+    shortcuts::ShortcutBindingMap drawing;
+};
+[[nodiscard]] CanvasShortcutBindings canvasShortcutBindings();
+
+struct PinnedEditorShortcutBindings {
+    CanvasShortcutBindings canvas;
+    shortcuts::ShortcutBindingMap actions;
+};
+
 class PinToScreenShortcutSettings final {
   public:
     [[nodiscard]] static bool isReservedShortcut(const shortcuts::ShortcutBinding& shortcut);
-    [[nodiscard]] static bool actionsMayConflict(const QString& first, const QString& second);
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotShortcuts(const QString& actionId) const;
+    [[nodiscard]] PinnedEditorShortcutBindings editorShortcuts() const;
+    // Includes the two screenshot OCR commands shared with the pin window.
+    [[nodiscard]] shortcuts::ShortcutBindingMap activeShortcuts(bool editing) const;
     [[nodiscard]] shortcuts::ShortcutBindingList shortcuts(const QString& actionId) const;
     bool setShortcuts(const QString& actionId,
                       const shortcuts::ShortcutBindingList& bindings) const;

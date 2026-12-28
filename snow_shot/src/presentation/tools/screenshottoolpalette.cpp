@@ -1,3 +1,4 @@
+#include "snow_shot/presentation/shortcutupdates.h"
 #include "snow_shot/presentation/recordinginputs.h"
 #include "snow_shot/presentation/screenshotcapturecommands.h"
 #include "snow_shot/presentation/screenshotcanvastools.h"
@@ -871,39 +872,70 @@ class DrawTemplateOptionActionDelegate final : public QAbstractItemDelegate {
 // buttons after the palette's C++ members have already been destroyed.
 class ScreenshotToolPalette::ShortcutTooltips final : public QObject {
   public:
+    explicit ShortcutTooltips(MoveToolPresentation moveTool)
+        : m_pinned(moveTool == MoveToolPresentation::ResizeWindow) {}
+
     struct Binding {
         ShortcutScope scope;
         QString source;
         QString actionId;
 
         bool operator==(const Binding&) const = default;
-        [[nodiscard]] QString shortcutText() const;
-        void apply(QWidget* button) const;
     };
 
     void bind(QWidget* button, const Binding& tooltip);
     void clear(QWidget* button);
-    void refresh() const;
+    void refresh();
     void mirror(QWidget* button, QWidget* source);
 
   private:
+    [[nodiscard]] QString shortcutText(const Binding& binding);
+    void loadCanvasShortcuts();
+    void apply(QWidget* button, const Binding& binding);
+
+    // Share one effective binding list across all buttons and their menu mirrors.
+    const bool m_pinned;
+    std::optional<snow_shot::shortcuts::ShortcutBindingMap> m_drawing;
+    snow_shot::shortcuts::ShortcutBindingMap m_editorActions;
+    std::optional<snow_shot::shortcuts::ShortcutBindingMap> m_pin;
+
     // A button can temporarily show a status in place of its shortcut. Keep
     // its destruction connection until the button itself goes away.
     QHash<QWidget*, std::optional<Binding>> m_bindings;
 };
 
-QString ScreenshotToolPalette::ShortcutTooltips::Binding::shortcutText() const {
+void ScreenshotToolPalette::ShortcutTooltips::loadCanvasShortcuts() {
+    if (m_drawing)
+        return;
+    if (m_pinned) {
+        auto editor = snow_shot::storage::PinToScreenShortcutSettings().editorShortcuts();
+        m_drawing = std::move(editor.canvas.drawing);
+        m_editorActions = std::move(editor.actions);
+        m_editorActions.insert(editor.canvas.history);
+    } else {
+        m_drawing = snow_shot::storage::canvasShortcutBindings().drawing;
+    }
+}
+
+QString ScreenshotToolPalette::ShortcutTooltips::shortcutText(const Binding& binding) {
     using namespace snow_shot;
-    switch (scope) {
+    const auto& actionId = binding.actionId;
+    switch (binding.scope) {
     case ShortcutScope::Drawing:
-        return presentation::formatShortcutListDisplayText(
-            storage::DrawingShortcutSettings().shortcuts(actionId));
+        loadCanvasShortcuts();
+        return presentation::formatShortcutListDisplayText(m_drawing->value(actionId));
     case ShortcutScope::Screenshot:
+        if (m_pinned) {
+            loadCanvasShortcuts();
+            if (const auto it = m_editorActions.constFind(actionId); it != m_editorActions.cend())
+                return presentation::formatShortcutListDisplayText(*it);
+        }
         return presentation::formatShortcutListDisplayText(
             storage::ScreenshotShortcutSettings().shortcuts(actionId));
     case ShortcutScope::PinToScreen:
-        return presentation::formatShortcutListDisplayText(
-            storage::PinToScreenShortcutSettings().shortcuts(actionId));
+        if (!m_pin)
+            m_pin = storage::PinToScreenShortcutSettings().activeShortcuts(true);
+        return presentation::formatShortcutListDisplayText(m_pin->value(actionId));
     case ShortcutScope::Recording:
         return presentation::formatShortcutListDisplayText(
             storage::ScreenRecordingShortcutSettings().shortcuts(actionId));
@@ -915,10 +947,10 @@ QString ScreenshotToolPalette::ShortcutTooltips::Binding::shortcutText() const {
     Q_UNREACHABLE();
 }
 
-void ScreenshotToolPalette::ShortcutTooltips::Binding::apply(QWidget* button) const {
+void ScreenshotToolPalette::ShortcutTooltips::apply(QWidget* button, const Binding& binding) {
     using adqt::widgets::AdTooltip;
-    const AdTooltip::Content content{ScreenshotToolPaletteTranslationText(source).translated(),
-                                     shortcutText()};
+    const AdTooltip::Content content{
+        ScreenshotToolPaletteTranslationText(binding.source).translated(), shortcutText(binding)};
     button->setAccessibleName(content.text);
     AdTooltip::setWidgetContent(button, content);
 }
@@ -938,7 +970,7 @@ void ScreenshotToolPalette::ShortcutTooltips::bind(QWidget* button, const Bindin
     if (!it.value())
         clearScreenshotToolPaletteTooltipSources(button);
     it.value() = tooltip;
-    tooltip.apply(button);
+    apply(button, tooltip);
 }
 
 void ScreenshotToolPalette::ShortcutTooltips::mirror(QWidget* button, QWidget* source) {
@@ -960,18 +992,22 @@ void ScreenshotToolPalette::ShortcutTooltips::clear(QWidget* button) {
         it.value().reset();
 }
 
-void ScreenshotToolPalette::ShortcutTooltips::refresh() const {
+void ScreenshotToolPalette::ShortcutTooltips::refresh() {
+    m_drawing.reset();
+    m_editorActions.clear();
+    m_pin.reset();
     // A ToolTipChange can release a lazily built menu. Look up each live binding
     // again after dispatch rather than retaining iterators across widget updates.
     const auto buttons = m_bindings.keys();
     for (auto* button : buttons) {
         if (const auto tooltip = m_bindings.value(button))
-            tooltip->apply(button);
+            apply(button, *tooltip);
     }
 }
 
 ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* parent)
-    : QWidget(parent), m_shortcutTooltips(std::make_unique<ShortcutTooltips>()),
+    : QWidget(parent),
+      m_shortcutTooltips(std::make_unique<ShortcutTooltips>(options.moveToolPresentation)),
       m_wheelRouter(std::make_unique<PaletteWheelRouter>()), m_styleDefaults(options.styleDefaults),
       m_options(effectivePaletteOptions(options)),
       m_moveOptionsToolbarVisible(options.enableMoveOptionsToolbar),
@@ -1128,6 +1164,16 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                                        : std::nullopt);
         };
         refreshColor();
+        snow_shot::presentation::observeShortcutChanges(
+            storage.configuration(), this,
+            [](QStringView key) {
+                return key.startsWith(u"screenshot_shortcuts/") ||
+                       key.startsWith(u"drawing_shortcuts/") ||
+                       key.startsWith(u"pin_to_screen_shortcuts/") ||
+                       key.startsWith(u"screen_recording_shortcuts/") ||
+                       key == u"global_shortcuts/global_canvas";
+            },
+            [this] { refreshShortcutTooltips(); });
         connect(&storage.configuration(), &snow_shot::storage::ConfigurationStore::valueChanged,
                 this, [this, refreshColor](const QString& key, const QJsonValue& value) {
                     if (key == QStringLiteral("drawing/sync_tool_colors") ||
@@ -1140,12 +1186,6 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                         for (int index = 0; index < m_drawingToolGroups.size(); ++index)
                             refreshDrawingToolGroup(index);
                         refreshActionToolGroups();
-                    } else if (key.startsWith(QStringLiteral("screenshot_shortcuts/")) ||
-                               key.startsWith(QStringLiteral("drawing_shortcuts/")) ||
-                               key.startsWith(QStringLiteral("pin_to_screen_shortcuts/")) ||
-                               key.startsWith(QStringLiteral("screen_recording_shortcuts/")) ||
-                               key == QStringLiteral("global_shortcuts/global_canvas")) {
-                        refreshShortcutTooltips();
                     } else if (key == QStringLiteral("screenshot_toolbar/last_filter_tool")) {
                         m_lastFilterTool = filterToolFromSetting(value.toString());
                     } else if (key == QStringLiteral("screenshot_toolbar/last_eraser_tool")) {

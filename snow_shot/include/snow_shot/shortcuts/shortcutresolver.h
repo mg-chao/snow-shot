@@ -24,6 +24,10 @@ struct ResolvedShortcut {
     friend bool operator==(const ResolvedShortcut&, const ResolvedShortcut&) = default;
 };
 
+inline size_t qHash(ResolvedShortcut shortcut, size_t seed = 0) noexcept {
+    return qHashMulti(seed, shortcut.key, shortcut.modifiers.toInt());
+}
+
 using ResolvedShortcutList = QList<ResolvedShortcut>;
 [[nodiscard]] ResolvedShortcut resolveKeyEvent(const QKeyEvent& event);
 [[nodiscard]] ResolvedShortcut resolveShortcut(const ShortcutBinding& binding);

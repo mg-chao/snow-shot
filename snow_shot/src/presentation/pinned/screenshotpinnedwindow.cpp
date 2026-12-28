@@ -1,3 +1,4 @@
+#include "snow_shot/presentation/shortcutupdates.h"
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "widgets/detail/window_modality.h"
 #include "snow_shot/presentation/screenshotmanualsave.h"
@@ -11,6 +12,7 @@
 #include "snow_shot/diagnostics/diagnostics.h"
 #include "snow_shot/presentation/screenshotcontentdrop.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/pinnedshortcutcontext.h"
 #include "snow_shot/presentation/windowcloseshortcut.h"
 #include "snow_shot/presentation/cursormovementshortcuts.h"
 #include "snow_shot/presentation/screenshotencodingsettings.h"
@@ -1099,6 +1101,16 @@ ScreenshotPinnedWindow::ScreenshotPinnedWindow(QWidget* parent)
             &snow_shot::shortcuts::ShortcutDisplayService::displayChanged, this,
             &ScreenshotPinnedWindow::refreshPinnedShortcutDisplays);
     if (applicationStorage.isInitialized()) {
+        snow_shot::presentation::observeShortcutChanges(
+            applicationStorage.configuration(), this,
+            [this](QStringView key) {
+                const bool editing = m_editController && m_editController->editMode();
+                return key.startsWith(u"pin_to_screen_shortcuts/") ||
+                       key == u"screenshot_shortcuts/text_recognition" ||
+                       key == u"screenshot_shortcuts/text_recognition_copy" ||
+                       (editing && snow_shot::shortcuts::isPinnedEditorShortcut(key));
+            },
+            [this] { reloadPinnedWindowShortcuts(); });
         connect(&applicationStorage.configuration(),
                 &snow_shot::storage::ConfigurationStore::writesResumed, this,
                 &ScreenshotPinnedWindow::scheduleRectangularSelectionPrompt);
@@ -1120,11 +1132,6 @@ ScreenshotPinnedWindow::ScreenshotPinnedWindow(QWidget* parent)
                         refreshRectangularSelectionPrompt();
                     if (key == QStringLiteral("pin_to_screen/quick_annotation_for_selected_text"))
                         synchronizeQuickTextAnnotationToolbar();
-                    if (key.startsWith(QStringLiteral("pin_to_screen_shortcuts/")) ||
-                        key == QStringLiteral("screenshot_shortcuts/text_recognition") ||
-                        key == QStringLiteral("screenshot_shortcuts/text_recognition_copy")) {
-                        reloadPinnedWindowShortcuts();
-                    }
                     if (key == QStringLiteral("pin_to_screen/show_window_buttons")) {
                         updateControlsVisibility();
                     }
@@ -1591,6 +1598,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 
 void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
     const snow_shot::storage::PinToScreenShortcutSettings settings;
+    const auto active = settings.activeShortcuts(m_editController && m_editController->editMode());
     snow_shot::shortcuts::ShortcutBindingList movementBindings;
     const struct {
         const char* id;
@@ -1654,7 +1662,7 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
         const bool cropCommand = actionId == u"apply_crop" || actionId == u"cancel_crop";
         const snow_shot::shortcuts::ShortcutBindingList shortcuts =
             cropCommand || liveCommandAllowed(actionId)
-                ? settings.shortcuts(actionId)
+                ? active.value(actionId)
                 : snow_shot::shortcuts::ShortcutBindingList{};
         if (actionId.startsWith(QStringLiteral("move_cursor_"))) {
             movementBindings.append(shortcuts);
@@ -1671,14 +1679,13 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
         }
     }
     const QString recognitionId = QStringLiteral("text_recognition");
-    const auto recognition = settings.screenshotShortcuts(recognitionId);
+    const auto recognition = active.value(recognitionId);
     static_cast<void>(m_shortcutManager->setShortcuts(m_pinnedShortcutBindings.value(recognitionId),
                                                       recognition));
     m_menuShortcuts.insert(QStringLiteral("screenshotPinnedOcrAction"), recognition);
     const auto copyRecognitionId = QStringLiteral("text_recognition_copy");
-    static_cast<void>(
-        m_shortcutManager->setShortcuts(m_pinnedShortcutBindings.value(copyRecognitionId),
-                                        settings.screenshotShortcuts(copyRecognitionId)));
+    static_cast<void>(m_shortcutManager->setShortcuts(
+        m_pinnedShortcutBindings.value(copyRecognitionId), active.value(copyRecognitionId)));
     m_surface.platform()->setMoveShortcuts(movementBindings);
     refreshPinnedShortcutDisplays();
 }
@@ -5349,6 +5356,7 @@ void ScreenshotPinnedWindow::ensureEditController() {
                 synchronizeTextAnnotations();
                 if (transition == Mode::Close)
                     return;
+                reloadPinnedWindowShortcuts();
                 synchronizeRectangularTextSelection();
                 updateDrawingAction();
                 m_automationRevision = snow_shot::presentation::nextAutomationRevision();

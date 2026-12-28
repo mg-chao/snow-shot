@@ -1234,7 +1234,7 @@ bool BuiltInSettingsBackend::applyContextMenuSettings(const QMap<QString, QJsonV
         requested.insert(it.key(), normalized.value);
         merged.insert(it.key(), normalized.value);
     }
-    if (!storage::localShortcutChangesValid(configuration.snapshot(), shortcuts))
+    if (!storage::validateLocalShortcutChanges(configuration.snapshot(), shortcuts).valid())
         return false;
     bool stored = false;
     auto result = m_shellContextMenu->change(m_shellContextMenu->preferences(merged), [&] {
@@ -2254,58 +2254,29 @@ GlobalShortcutValidationResult
 BuiltInSettingsBackend::validateLocalShortcut(SettingsLocalShortcutScope scope,
                                               const QString& shortcutId,
                                               const shortcuts::ShortcutBinding& shortcut) const {
-    if (scope == SettingsLocalShortcutScope::WindowsContextMenu) {
-        const shortcuts::ShortcutBinding canonical{
-            shortcuts::canonicalMenuAccessKey(shortcut.portableText)};
-        const bool valid =
-            storage::ConfigurationSchema::contains(kMenuShortcutPrefix + shortcutId) &&
-            !canonical.portableText.isEmpty();
-        if (valid) {
-            const QString key = kMenuShortcutPrefix + shortcutId;
-            const auto snapshot =
-                storage::ApplicationStorage::instance().configuration().snapshot();
-            if (!storage::localShortcutChangesValid(
-                    snapshot, {{key, shortcuts::shortcutBindingsToJson({canonical})}})) {
-                return {shortcut.portableText, false, GlobalShortcutFailureReason::AlreadyInUse,
-                        canonical, storage::localShortcutConflictKey(snapshot, key, canonical)};
-            }
-        }
-        return {shortcut.portableText, valid,
-                valid ? GlobalShortcutFailureReason::None
-                      : GlobalShortcutFailureReason::InvalidShortcut,
-                canonical};
-    }
     const QString key = localShortcutKey(scope, shortcutId);
-    const bool allowModifierOnlyShift = storage::ConfigurationSchema::allowsModifierOnlyShift(key);
-    const shortcuts::ShortcutBinding canonical =
-        shortcuts::canonicalBinding(shortcut, allowModifierOnlyShift,
-                                    key == QStringLiteral("screenshot_shortcuts/toggle_guides"),
-                                    shortcuts::ShortcutPolicy::Application);
-    if (canonical.portableText.isEmpty() || shortcuts::isUnmappedPortableShortcut(canonical)) {
+    const bool menu = scope == SettingsLocalShortcutScope::WindowsContextMenu;
+    const auto canonical =
+        menu ? shortcuts::ShortcutBinding{shortcuts::canonicalMenuAccessKey(shortcut.portableText)}
+             : shortcuts::canonicalBinding(
+                   shortcut, storage::ConfigurationSchema::allowsModifierOnlyShift(key),
+                   key == u"screenshot_shortcuts/toggle_guides",
+                   shortcuts::ShortcutPolicy::Application);
+    if (canonical.portableText.isEmpty() || !storage::ConfigurationSchema::contains(key))
         return {shortcut.portableText, false, GlobalShortcutFailureReason::InvalidShortcut,
                 canonical};
-    }
-    const bool reserved =
-        scope == SettingsLocalShortcutScope::Screenshot
-            ? storage::ScreenshotShortcutSettings::isReservedShortcut(canonical, shortcutId) &&
-                  !storage::ScreenshotShortcutSettings::isReservedShortcutAllowed(shortcutId,
-                                                                                  canonical)
-            : scope == SettingsLocalShortcutScope::Drawing &&
-                  storage::DrawingShortcutSettings::isReservedShortcut(canonical);
-    if (reserved) {
-        return {canonical.portableText, false, GlobalShortcutFailureReason::InvalidShortcut,
-                canonical};
-    }
-    const auto& configuration = storage::ApplicationStorage::instance().configuration();
-    const auto snapshot = configuration.snapshot();
-    if (!storage::localShortcutChangesValid(
-            snapshot, {{key, shortcuts::shortcutBindingsToJson({canonical})}}, true)) {
-        const bool pinnedReserved =
-            scope == SettingsLocalShortcutScope::PinToScreen &&
-            storage::PinToScreenShortcutSettings::isReservedShortcut(canonical);
-        return {canonical.portableText, false, GlobalShortcutFailureReason::AlreadyInUse, canonical,
-                pinnedReserved ? QString()
-                               : storage::localShortcutConflictKey(snapshot, key, canonical)};
+
+    const auto validation = storage::validateLocalShortcutChanges(
+        storage::ApplicationStorage::instance().configuration().snapshot(),
+        {{key, shortcuts::shortcutBindingsToJson({canonical})}},
+        menu ? storage::LocalShortcutValidationScope::ChangedValues
+             : storage::LocalShortcutValidationScope::EditedGroups);
+    if (!validation.valid()) {
+        const auto failure =
+            validation.failure == storage::LocalShortcutValidation::Failure::AlreadyInUse
+                ? GlobalShortcutFailureReason::AlreadyInUse
+                : GlobalShortcutFailureReason::InvalidShortcut;
+        return {canonical.portableText, false, failure, canonical, validation.conflictKey};
     }
     return {canonical.portableText, true, GlobalShortcutFailureReason::None, canonical};
 }
@@ -2323,23 +2294,10 @@ bool BuiltInSettingsBackend::applyLocalShortcuts(SettingsLocalShortcutScope scop
         return applyContextMenuSettings(
             {{kMenuShortcutPrefix + shortcutId, shortcuts::shortcutBindingsToJson(shortcuts)}});
     }
-    for (const shortcuts::ShortcutBinding& shortcut : shortcuts) {
-        const GlobalShortcutValidationResult validation =
-            validateLocalShortcut(scope, shortcutId, shortcut);
-        if (!validation.supported) {
-            return false;
-        }
-    }
-    if (scope == SettingsLocalShortcutScope::Screenshot) {
-        return storage::ScreenshotShortcutSettings().setShortcuts(shortcutId, shortcuts);
-    }
-    if (scope == SettingsLocalShortcutScope::Drawing) {
-        return storage::DrawingShortcutSettings().setShortcuts(shortcutId, shortcuts);
-    }
-    if (scope == SettingsLocalShortcutScope::ScreenRecording) {
-        return storage::ScreenRecordingShortcutSettings().setShortcuts(shortcutId, shortcuts);
-    }
-    return storage::PinToScreenShortcutSettings().setShortcuts(shortcutId, shortcuts);
+    // The storage transaction validates the complete replacement against one snapshot.
+    const auto value = shortcuts::shortcutBindingsToJson(shortcuts);
+    return value.size() == shortcuts.size() &&
+           storage::setLocalShortcutValuesAtomic({{localShortcutKey(scope, shortcutId), value}});
 }
 
 quint64 BuiltInSettingsBackend::suspendGlobalShortcuts() {

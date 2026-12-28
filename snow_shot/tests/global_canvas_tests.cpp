@@ -1048,6 +1048,9 @@ void canvasHistoryShortcuts(QApplication& app) {
     presentation::GlobalCanvasController controller(
         nullptr, {[&]() { return app.primaryScreen(); }, [](QWidget*, bool) { return true; }});
     storage::ScreenshotShortcutSettings settings;
+    const storage::DrawingShortcutSettings drawing;
+    const auto originalArrow = drawing.arrow();
+    const auto originalReset = drawing.shortcuts(QStringLiteral("reset_canvas"));
     const auto originalUndo = settings.shortcuts(QStringLiteral("undo"));
     const auto originalRedo = settings.shortcuts(QStringLiteral("redo"));
     const auto press = [](QWidget* receiver, Qt::Key key, Qt::KeyboardModifiers modifiers) {
@@ -1064,6 +1067,9 @@ void canvasHistoryShortcuts(QApplication& app) {
         app.processEvents();
         auto* canvas = controller.canvas();
         auto* toolbar = controller.toolbar();
+        int resets = 0;
+        QObject::connect(toolbar->palette(), &ScreenshotToolPalette::resetCanvasRequested, canvas,
+                         [&resets]() { ++resets; });
         auto initial = canvas->canvasWatermarkConfig();
         auto edited = initial;
         edited.text = QStringLiteral("GLOBAL HISTORY");
@@ -1076,6 +1082,15 @@ void canvasHistoryShortcuts(QApplication& app) {
                 "canvas undo uses the physical Z position on QWERTZ");
         press(toolbar, Qt::Key_Y, Qt::ControlModifier);
         require(canvas->canvasWatermarkConfig().text == edited.text, "toolbar keyboard redo");
+        require(storage::ApplicationStorage::instance().configuration().setValue(
+                    QStringLiteral("drawing_shortcuts/reset_canvas"),
+                    QJsonArray{QStringLiteral("Ctrl+Y"), QStringLiteral("Ctrl+F4")}),
+                "simulate an older configuration sharing Reset canvas with Redo");
+        press(canvas, Qt::Key_Y, Qt::ControlModifier);
+        require(resets == 0, "unavailable Redo must not invoke a legacy Reset canvas binding");
+        press(canvas, Qt::Key_F4, Qt::ControlModifier);
+        require(resets == 1 && drawing.setShortcuts(QStringLiteral("reset_canvas"), originalReset),
+                "an independent modified F4 shortcut must still reset the canvas");
         require(settings.setShortcuts(QStringLiteral("undo"), {QStringLiteral("Ctrl+F10")}),
                 "remap undo while the canvas is open");
         press(toolbar, Qt::Key_Z, Qt::ControlModifier);
@@ -1107,17 +1122,40 @@ void canvasHistoryShortcuts(QApplication& app) {
         press(canvas, Qt::Key_Escape, Qt::NoModifier);
         press(toolbar, Qt::Key_F10, Qt::ControlModifier);
         require(canvas->canvasWatermarkConfig().text == initial.text, "remapped undo works");
-        require(settings.setShortcuts(QStringLiteral("redo"), {}), "disable redo");
+        require(drawing.setShortcuts(QStringLiteral("reset_canvas"), {}) &&
+                    settings.setShortcuts(QStringLiteral("redo"), {}),
+                "clear Reset canvas and disable redo");
         press(toolbar, Qt::Key_Y, Qt::ControlModifier);
         press(canvas, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
         require(canvas->canvasWatermarkConfig().text == initial.text,
                 "disabled redo must also suppress the drawing engine's default");
-        require(settings.setShortcuts(QStringLiteral("redo"), {QStringLiteral("Ctrl+F11")}),
-                "remap redo");
+        require(settings.setShortcuts(QStringLiteral("redo"),
+                                      {QStringLiteral("Ctrl+F11"), QStringLiteral("Ctrl+Shift+Z")}),
+                "remap redo while the canvas is open");
         press(canvas, Qt::Key_F11, Qt::ControlModifier);
         require(canvas->canvasWatermarkConfig().text == edited.text, "remapped redo works");
+        press(canvas, Qt::Key_F10, Qt::ControlModifier);
+        require(canvas->canvasWatermarkConfig().text == initial.text, "undo the edit again");
+        press(canvas, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        require(canvas->canvasWatermarkConfig().text == edited.text,
+                "Ctrl+Shift+Z must redo the edit immediately after reassignment");
+        require(drawing.setArrow({QStringLiteral("Ctrl+F11")}),
+                "an ordinary tool can share a custom history shortcut");
+        press(canvas, Qt::Key_F11, Qt::ControlModifier);
+        require(canvas->canvasTool() == SnowCanvasTool::Arrow && drawing.setArrow(originalArrow),
+                "unavailable Redo still falls through to an ordinary drawing tool");
+        require(settings.setShortcuts(QStringLiteral("undo"), {QStringLiteral("Ctrl+Shift+C")}) &&
+                    settings.setShortcuts(QStringLiteral("redo"), {QStringLiteral("Ctrl+Alt+Z")}),
+                "assign modified copy and undo keys while the canvas is open");
+        press(canvas, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier);
+        require(canvas->canvasWatermarkConfig().text == initial.text,
+                "Ctrl+Shift+C must dispatch the configured Undo");
+        press(canvas, Qt::Key_Z, Qt::ControlModifier | Qt::AltModifier);
+        require(canvas->canvasWatermarkConfig().text == edited.text,
+                "Ctrl+Alt+Z must dispatch Redo without invoking the engine's Undo");
         require(settings.setShortcuts(QStringLiteral("undo"), {QStringLiteral("Ctrl+Z")}) &&
-                    settings.setShortcuts(QStringLiteral("redo"), {QStringLiteral("Ctrl+Y")}),
+                    settings.setShortcuts(QStringLiteral("redo"), {QStringLiteral("Ctrl+Y")}) &&
+                    drawing.setShortcuts(QStringLiteral("reset_canvas"), originalReset),
                 "restore default keys before recreating session");
         controller.shutdown();
     }

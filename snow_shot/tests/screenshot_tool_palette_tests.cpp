@@ -20991,8 +20991,55 @@ void eraserResetRemainsAvailableWithoutSelection() {
                     "every materialized eraser reset tooltip must follow live shortcut changes");
         }
     }
-    require(settings.setShortcuts(QStringLiteral("reset_canvas"), original),
-            "restore the canvas reset shortcut");
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const auto redoKey = QStringLiteral("screenshot_shortcuts/redo");
+    const auto resetKey = QStringLiteral("drawing_shortcuts/reset_canvas");
+    const auto redo = store.value(redoKey);
+    require(!redo.toArray().isEmpty() && store.setValue(resetKey, redo),
+            "load a legacy Reset binding shared with Redo");
+    auto* reset =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotResetCanvasButton"));
+    require(reset && reset->toolTip() == QStringLiteral("Reset") &&
+                adqt::widgets::AdTooltip::widgetContent(reset).shortcut.isEmpty(),
+            "a suppressed Reset must not advertise the Redo binding");
+    const auto hint = snow_shot::presentation::formatShortcutListDisplayText(
+        settings.shortcuts(QStringLiteral("reset_canvas")));
+    require(store.setValue(redoKey, QJsonArray{}) &&
+                adqt::widgets::AdTooltip::widgetContent(reset).shortcut == hint &&
+                reset->toolTip() == QStringLiteral("Reset (%1)").arg(hint),
+            "the toolbar must advertise the released shortcut immediately");
+    require(settings.setShortcuts(QStringLiteral("reset_canvas"), original) &&
+                store.setValue(redoKey, redo),
+            "restore the canvas reset and redo shortcuts");
+    {
+        auto pinnedOptions = options;
+        pinnedOptions.showMoveTool = true;
+        pinnedOptions.moveToolPresentation =
+            ScreenshotToolPalette::MoveToolPresentation::ResizeWindow;
+        ScreenshotToolPalette pinned(pinnedOptions);
+        pinned.setActiveTool(ScreenshotToolPalette::Tool::Eraser);
+        pinned.prepareForDisplay();
+        auto* pinnedReset = pinned.findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("screenshotResetCanvasButton"));
+        const auto resizeKey = QStringLiteral("pin_to_screen_shortcuts/resize_window");
+        const auto savedResize = store.value(resizeKey);
+        const auto shared = QStringLiteral("Ctrl+Shift+Z");
+        const auto other = QStringLiteral("Ctrl+F4");
+        const auto both = shortcutTooltip(QStringLiteral("Reset"), {shared, other});
+        require(pinnedReset && store.setValue(resetKey, QJsonArray{shared, other}) &&
+                    store.setValue(resizeKey, QJsonArray{shared}) &&
+                    pinnedReset->toolTip() == shortcutTooltip(QStringLiteral("Reset"), {other}) &&
+                    reset->toolTip() == both,
+                "only the pinned toolbar must hide the Reset alias owned by Resize window");
+        require(adqt::widgets::AdTooltip::widgetContent(pinnedReset).shortcut ==
+                    snow_shot::presentation::formatShortcutListDisplayText({other}),
+                "the pinned Reset badge must show only the remaining shortcut");
+        require(store.setValue(resizeKey, savedResize) && pinnedReset->toolTip() == both &&
+                    adqt::widgets::AdTooltip::widgetContent(pinnedReset).shortcut ==
+                        snow_shot::presentation::formatShortcutListDisplayText({shared, other}) &&
+                    settings.setShortcuts(QStringLiteral("reset_canvas"), original),
+                "releasing Resize must restore the pinned Reset hint immediately");
+    }
     options.showEraserTool = false;
     ScreenshotToolPalette unavailable(options);
     require(!unavailable.canActivateDrawingShortcut(QStringLiteral("reset_canvas")) &&
