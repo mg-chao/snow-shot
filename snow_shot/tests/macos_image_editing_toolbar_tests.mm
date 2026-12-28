@@ -97,7 +97,7 @@ struct OffscreenCursor {
     bool updates(QWidget* target) {
         hovered = target;
         updated.clear();
-        coordinator.invalidate();
+        coordinator.invalidateHover();
         QCoreApplication::sendPostedEvents(&coordinator, QEvent::MetaCall);
         return updated == target;
     }

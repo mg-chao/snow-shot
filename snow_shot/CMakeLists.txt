@@ -169,10 +169,13 @@ if(APPLE)
     add_library(snow_shot_macos_clipboard STATIC src/platform/macos/imageclipboard.mm)
     target_link_libraries(snow_shot_macos_clipboard PUBLIC Qt6::Gui
         PRIVATE "-framework AppKit" "-framework CoreGraphics" "-framework ImageIO")
+    snow_find_qt_private(Widgets)
     add_library(snow_shot_macos_cursor STATIC
         src/platform/macos/windowcursorcoordinator.cpp
+        src/platform/macos/windowcursorhover.cpp
         src/platform/macos/windowcursorcoordinator.mm)
-    target_link_libraries(snow_shot_macos_cursor PUBLIC Qt6::Widgets PRIVATE "-framework AppKit")
+    target_link_libraries(snow_shot_macos_cursor PUBLIC Qt6::Widgets
+        PRIVATE Qt6::WidgetsPrivate "-framework AppKit")
 
     # Window adapters own their shared cursor dependency. Link this target instead
     # of compiling adapter sources in each executable.
@@ -13651,7 +13654,7 @@ endif()
 
 if(APPLE AND SNOW_SHOT_BUILD_TESTS)
     add_executable(snow-shot-macos-cursor-tests tests/macos_cursor_tests.cpp)
-    target_link_libraries(snow-shot-macos-cursor-tests PRIVATE snow_shot_macos_cursor)
+    target_link_libraries(snow-shot-macos-cursor-tests PRIVATE snow_shot_macos_cursor Qt6::GuiPrivate)
     snow_shot_import_offscreen_platform(snow-shot-macos-cursor-tests)
     add_test(NAME snow-shot-macos-cursor-tests COMMAND snow-shot-macos-cursor-tests -platform offscreen)
     set_tests_properties(snow-shot-macos-cursor-tests PROPERTIES LABELS "unit;macos")

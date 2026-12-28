@@ -427,8 +427,11 @@ class CocoaPinnedWindowPlatform final : public PinnedWindowPlatform {
             }
             if (!transparent && m_transparentPixelInput)
                 m_window->update();
-            if (m_native.ignoresMouseEvents == transparent)
+            if (m_native.ignoresMouseEvents == transparent) {
+                if (previous != transparent)
+                    snow_shot::platform::macos::notifyWindowInputChanged();
                 return true;
+            }
         }
         m_transparent = previous;
         return false;
