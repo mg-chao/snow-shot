@@ -614,6 +614,25 @@ void runMcpApplicationTests() {
             "reused token with different arguments rejected");
     require(jobs.list(71).isEmpty(), "synchronous settings patches release reserved job capacity");
 
+    {
+        const auto* copy = registry.field(QStringLiteral("screenshot-shortcut.copy_to_clipboard"));
+        const auto* pinned = registry.field(QStringLiteral("pin-to-screen-shortcut.always_on_top"));
+        require(copy && pinned &&
+                    !registry.field(QStringLiteral("pin-to-screen-shortcut.copy_to_clipboard")),
+                "MCP exposes the shared Copy field exactly once");
+        const auto before = configuration.snapshot();
+        for (const auto& key : {QStringLiteral("F13"), QStringLiteral("Num+Enter")}) {
+            const QJsonObject values{{copy->id, QJsonArray{key}},
+                                     {pinned->id, QJsonArray{QStringLiteral("F13")}}};
+            const auto result = call(QStringLiteral("settings_update"),
+                                     {{QStringLiteral("values"), values}}, committed);
+            require(
+                !result.ok && configuration.revision() == committed &&
+                    configuration.snapshot() == before,
+                "MCP rejects conflicting or reserved shared keys without applying part of a batch");
+        }
+    }
+
 #ifdef Q_OS_WIN
     const auto pinId = QStringLiteral("pin_to_screen");
     const auto editId = QStringLiteral("edit_images");

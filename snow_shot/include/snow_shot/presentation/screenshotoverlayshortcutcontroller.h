@@ -26,7 +26,6 @@ class ScreenshotOverlayShortcutController final : public QObject {
         ScreenshotOverlayInputActions actions, QObject* parent = nullptr);
     ~ScreenshotOverlayShortcutController() override;
 
-    void reloadConfiguredShortcuts();
     void reconcileExternalDragHolds(QWidget* canvas,
                                     const snow_shot::presentation::GlobalMouseDragKeys& keys);
     // Mapped actions are consumed by default. Callers with a fallback can require activation.

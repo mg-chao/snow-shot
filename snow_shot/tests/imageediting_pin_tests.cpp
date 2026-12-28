@@ -157,6 +157,24 @@ void toolbarAndShortcut() {
     require(pin && pin->accessibleName() == QStringLiteral("Pin to screen") &&
                 !displayShortcut.isEmpty() && pin->toolTip().contains(displayShortcut),
             "editor pin reuses its accessible label and configured shortcut tooltip");
+    auto* copy = window.palette()->findChild<AdButton*>(QStringLiteral("screenshotCopyButton"));
+    require(copy && !copy->toolTip().contains(QStringLiteral("Enter")),
+            "editor Copy never advertises the screenshot-only shortcut");
+    int copies = 0;
+    const auto trackCopy = QObject::connect(window.palette(), &ScreenshotToolPalette::copyRequested,
+                                            [&] { ++copies; });
+    window.canvas()->window()->activateWindow();
+    window.canvas()->setFocus();
+    drainEvents();
+    for (const auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+        for (const auto type : {QEvent::ShortcutOverride, QEvent::KeyPress, QEvent::KeyRelease}) {
+            PhysicalKeyEvent event(type, key,
+                                   key == Qt::Key_Enter ? Qt::KeypadModifier : Qt::NoModifier);
+            QApplication::sendEvent(window.canvas(), &event);
+        }
+    }
+    require(copies == 0, "neither Enter key copies in Image editing");
+    QObject::disconnect(trackCopy);
     const auto verifyOrder = [&] {
         drainEvents();
         const auto buttons = actionButtons(*window.palette());

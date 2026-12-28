@@ -151,6 +151,12 @@ shortcutValidationMessage(const snow_shot::presentation::GlobalShortcutValidatio
     if (accessKey) {
         return QObject::tr("Use one letter (A–Z) or digit (0–9) without modifier keys");
     }
+    if (validationScope == ShortcutKeyRowConfig::ValidationScope::SharedShortcut) {
+        return displayShortcut.isEmpty()
+                   ? QObject::tr("This key cannot be used as a shared shortcut, try another key")
+                   : QObject::tr("%1 cannot be used as a shared shortcut, try another key")
+                         .arg(displayShortcut);
+    }
     if (validationScope == ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut) {
         return displayShortcut.isEmpty()
                    ? QObject::tr(
@@ -200,7 +206,9 @@ class ShortcutConfigInfoButton final : public adqt::widgets::AdButton {
           m_info(new InfoTooltipIcon(metric.fontSize, this)) {
         m_info->setObjectName(QStringLiteral("shortcutConfigValidationTooltipTrigger"));
         m_info->setProperty("inlineGap", m_infoGap);
-        if (validationScope == ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut) {
+        if (validationScope == ShortcutKeyRowConfig::ValidationScope::SharedShortcut) {
+            m_info->setAccessibleName(QObject::tr("Invalid shared shortcut"));
+        } else if (validationScope == ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut) {
             m_info->setAccessibleName(QObject::tr("Invalid screenshot shortcut"));
         } else if (validationScope == ShortcutKeyRowConfig::ValidationScope::DrawingShortcut) {
             m_info->setAccessibleName(QObject::tr("Invalid annotation shortcut"));
@@ -908,6 +916,7 @@ class ShortcutKeyConfigContent final : public QWidget {
         }
 
         const bool allowModifierOnlyShift =
+            m_validationScope == ShortcutKeyRowConfig::ValidationScope::SharedShortcut ||
             m_validationScope == ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut ||
             m_validationScope == ShortcutKeyRowConfig::ValidationScope::RecordingShortcut;
         const auto shortcut =

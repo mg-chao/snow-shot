@@ -3200,7 +3200,6 @@ void sharedShiftShortcutChoosesResizeOrColorFormat() {
 
     require(shortcutSettings.setKeepSelectionWidthAndHeightConsistent({QStringLiteral("K")}),
             "failed to remap the aspect shortcut");
-    shortcutController.reloadConfiguredShortcuts();
     require(dispatchShortcut(shortcutWindow, Qt::Key_Shift, Qt::ShiftModifier) &&
                 colorFormatCycles == 2,
             "Shift did not switch color format after the aspect shortcut was remapped");
@@ -3735,7 +3734,6 @@ void selectionHistoryShortcutsKeepShiftContextAndConfiguration(const QString& ro
     const QString forwardId = QStringLiteral("select_next_previously_selected_area");
     require(settings.setShortcuts(forwardId, {QStringLiteral("Alt+F10")}),
             "remap forward selection history");
-    shortcuts.reloadConfiguredShortcuts();
     require(!dispatchShortcut(receiver, Qt::Key_R, Qt::ShiftModifier) && forwardCalls == 3,
             "remapping forward history must remove its Shift+R default");
     static_cast<void>(dispatchShortcutRelease(receiver, Qt::Key_R, Qt::ShiftModifier));
@@ -3749,7 +3747,6 @@ void selectionHistoryShortcutsKeepShiftContextAndConfiguration(const QString& ro
     require(forwardCalls == 4 && confirmations == 5,
             "remapped forward history must ignore auto-repeat");
     require(settings.setShortcuts(forwardId, {}), "disable forward selection history");
-    shortcuts.reloadConfiguredShortcuts();
     require(dispatchShortcut(receiver, Qt::Key_R),
             "backward history remains independently enabled");
     static_cast<void>(dispatchShortcutRelease(receiver, Qt::Key_R));
@@ -4142,7 +4139,6 @@ void configuredSelectionShortcutsRouteTabHistoryAndColorActions(bool targetSwitc
     remapped.insert(QStringLiteral("next_screenshot_history"), {QStringLiteral("U")});
     require(shortcutSettings.setAllShortcutsAtomic(remapped),
             "failed to remap selection, history, and color shortcuts");
-    shortcutController.reloadConfiguredShortcuts();
 
     interaction.returnToSelectionMode(true);
     require(intelligent.applyCanvasHitPath({windowSelection, childSelection},
@@ -4159,7 +4155,6 @@ void configuredSelectionShortcutsRouteTabHistoryAndColorActions(bool targetSwitc
             "configured coordinate shortcut must replace Shift+P");
     require(shortcutSettings.setShortcuts(QStringLiteral("toggle_coordinate_mode"), {}),
             "failed to disable coordinate shortcut");
-    shortcutController.reloadConfiguredShortcuts();
     require(!dispatchShortcut(shortcutWindow, Qt::Key_P, Qt::AltModifier) && coordinateToggles == 2,
             "unassigned coordinate shortcut must be inactive");
     require(!dispatchShortcut(shortcutWindow, Qt::Key_R) &&
@@ -4351,7 +4346,6 @@ void guideToggleShortcutFollowsSessionInputAndRemapping() {
 
     configured.insert(QStringLiteral("toggle_guides"), {QStringLiteral("Ctrl+G")});
     require(settings.setAllShortcutsAtomic(configured), "failed to remap the guide shortcut");
-    controller.reloadConfiguredShortcuts();
     dispatchShortcut(window, Qt::Key_Alt, Qt::AltModifier);
     dispatchShortcutRelease(window, Qt::Key_Alt);
     require(toggles == 1, "remapping guides must retire the old Alt binding");
@@ -4399,7 +4393,6 @@ void guideToggleShortcutFollowsSessionInputAndRemapping() {
     interaction.enterOverlayVisible(true);
     configured.insert(QStringLiteral("toggle_guides"), {});
     require(settings.setAllShortcutsAtomic(configured), "failed to clear the guide shortcut");
-    controller.reloadConfiguredShortcuts();
     tapRemappedGuides();
     require(toggles == 3, "an unset guide shortcut must remain inactive");
     dispatchShortcut(window, Qt::Key_QuoteLeft);
@@ -4513,8 +4506,7 @@ void configuredScreenshotShortcutsControlMoveAndCursorNavigation() {
     defaults.insert(QStringLiteral("recapture"), {QStringLiteral("Alt+R")});
     defaults.insert(QStringLiteral("pin_to_screen"), {QStringLiteral("Ctrl+F")});
     defaults.insert(QStringLiteral("cancel_screenshot"), {QStringLiteral("Esc")});
-    defaults.insert(QStringLiteral("copy_to_clipboard"),
-                    {QStringLiteral("Ctrl+C"), QStringLiteral("Return")});
+    defaults.insert(QStringLiteral("copy_to_clipboard"), {QStringLiteral("Ctrl+C")});
     defaults.insert(QStringLiteral("undo"), {QStringLiteral("Ctrl+Z")});
     defaults.insert(QStringLiteral("redo"), {QStringLiteral("Ctrl+Y")});
     require(shortcutSettings.setAllShortcutsAtomic(defaults),
@@ -4784,28 +4776,42 @@ void configuredScreenshotShortcutsControlMoveAndCursorNavigation() {
     snow_shot::shortcuts::ShortcutBindingMap remappedCommands = shortcutSettings.allShortcuts();
     remappedCommands.insert(QStringLiteral("pin_to_screen"), {QStringLiteral("Alt+F")});
     remappedCommands.insert(QStringLiteral("cancel_screenshot"), {QStringLiteral("Alt+Esc")});
-    remappedCommands.insert(QStringLiteral("copy_to_clipboard"), {QStringLiteral("Alt+C")});
+    remappedCommands.insert(QStringLiteral("copy_to_clipboard"),
+                            {QStringLiteral("Alt+C"), QStringLiteral("F11")});
     remappedCommands.insert(QStringLiteral("undo"), {QStringLiteral("Alt+Z")});
     remappedCommands.insert(QStringLiteral("redo"), {QStringLiteral("Alt+Y")});
     require(shortcutSettings.setAllShortcutsAtomic(remappedCommands),
             "failed to customize toolbar command shortcuts");
-    shortcutController.reloadConfiguredShortcuts();
     require(!dispatchShortcut(shortcutWindow, Qt::Key_F, Qt::ControlModifier) &&
                 !dispatchShortcut(shortcutWindow, Qt::Key_Escape) &&
                 !dispatchShortcut(shortcutWindow, Qt::Key_C, Qt::ControlModifier) &&
-                !dispatchShortcut(shortcutWindow, Qt::Key_Return) &&
                 !dispatchShortcut(shortcutWindow, Qt::Key_Z, Qt::ControlModifier) &&
                 !dispatchShortcut(shortcutWindow, Qt::Key_Y, Qt::ControlModifier),
-            "custom toolbar bindings must remove every default shortcut");
+            "custom toolbar bindings must remove configurable defaults");
     require(dispatchShortcut(shortcutWindow, Qt::Key_F, Qt::AltModifier) &&
                 dispatchShortcut(shortcutWindow, Qt::Key_Escape, Qt::AltModifier) &&
-                dispatchShortcutRelease(shortcutWindow, Qt::Key_Escape) &&
-                dispatchShortcut(shortcutWindow, Qt::Key_C, Qt::AltModifier) &&
+                shortcutSettings.setShortcuts(QStringLiteral("print"), {}) &&
+                dispatchShortcutRelease(shortcutWindow, Qt::Key_Escape) && cancelActivations == 2,
+            "editing a shared action must preserve an unrelated command waiting for key release");
+    require(dispatchShortcut(shortcutWindow, Qt::Key_C, Qt::AltModifier) &&
                 dispatchShortcut(shortcutWindow, Qt::Key_Z, Qt::AltModifier) &&
                 dispatchShortcut(shortcutWindow, Qt::Key_Y, Qt::AltModifier) &&
                 pinActivations == 2 && cancelActivations == 2 && copyActivations == 3 &&
                 undoActivations == 2 && redoActivations == 2,
             "custom toolbar bindings must invoke commands at their configured phase");
+
+    require(dispatchShortcut(shortcutWindow, Qt::Key_F11) &&
+                dispatchShortcut(shortcutWindow, Qt::Key_Return) &&
+                dispatchShortcut(shortcutWindow, Qt::Key_Enter, Qt::KeypadModifier) &&
+                copyActivations == 6,
+            "both configurable slots and both physical Enter keys must copy");
+    require(shortcutSettings.setShortcuts(QStringLiteral("copy_to_clipboard"), {}),
+            "clear the shared copy setting");
+    require(!dispatchShortcut(shortcutWindow, Qt::Key_F11) &&
+                !dispatchShortcut(shortcutWindow, Qt::Key_C, Qt::AltModifier) &&
+                dispatchShortcut(shortcutWindow, Qt::Key_Return) && copyActivations == 7,
+            "Enter must continue to copy with an empty shared shortcut");
+    require(shortcutSettings.setAllShortcutsAtomic(remappedCommands), "restore copy bindings");
 
     // Recognition presents an independent top-level surface, but it remains
     // part of the screenshot session. Screenshot and drawing commands must
@@ -4825,7 +4831,7 @@ void configuredScreenshotShortcutsControlMoveAndCursorNavigation() {
                 dispatchShortcut(recognitionWindow, Qt::Key_Escape, Qt::AltModifier) &&
                 dispatchShortcutRelease(recognitionWindow, Qt::Key_Escape) &&
                 dispatchShortcut(recognitionWindow, Qt::Key_C, Qt::AltModifier) &&
-                pinActivations == 3 && cancelActivations == 3 && copyActivations == 4,
+                pinActivations == 3 && cancelActivations == 3 && copyActivations == 8,
             "screenshot commands must remain available from a focused recognition surface");
     require(dispatchShortcut(recognitionWindow, Qt::Key_W) && drawingToolActivations == 3,
             "drawing shortcuts must remain available from a focused recognition surface");
@@ -5737,15 +5743,15 @@ void heldCursorMovementShortcutsCombineDirections() {
     auto configured = original;
     for (auto& bindings : configured)
         bindings.clear();
-    configured[QStringLiteral("move_cursor_left")] = {QStringLiteral("Ctrl+Alt+J")};
+    configured[QStringLiteral("move_cursor_left")] = {QStringLiteral("Ctrl+Alt+K")};
     configured[QStringLiteral("move_cursor_up")] = {QStringLiteral("Ctrl+Alt+I")};
     require(settings.setAllShortcutsAtomic(configured), "configure custom cursor directions");
     moves.clear();
-    require(dispatchShortcut(window, Qt::Key_J, Qt::ControlModifier | Qt::AltModifier) &&
+    require(dispatchShortcut(window, Qt::Key_K, Qt::ControlModifier | Qt::AltModifier) &&
                 dispatchShortcut(window, Qt::Key_I, Qt::ControlModifier | Qt::AltModifier) &&
                 moves == QVector<QPoint>{QPoint(-1, 0), QPoint(-1, -1)},
             "configured movement chords must stack by direction");
-    require(dispatchShortcutRelease(window, Qt::Key_J) &&
+    require(dispatchShortcutRelease(window, Qt::Key_K) &&
                 dispatchShortcut(window, Qt::Key_I, Qt::ControlModifier | Qt::AltModifier, true) &&
                 moves.size() == 3 && moves.constLast() == QPoint(0, -1),
             "movement chord releases must balance even after their modifiers are released");

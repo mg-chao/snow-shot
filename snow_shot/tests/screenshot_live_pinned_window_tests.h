@@ -1187,14 +1187,16 @@ void statusAndCapabilityGates() {
     present(window, config(source));
     const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
     const QString splitId = QStringLiteral("split_image");
+    const snow_shot::storage::ScreenshotShortcutSettings shared;
     const QString editId = QStringLiteral("image_editing");
     const QString compressId = QStringLiteral("image_compression");
     const auto clearShortcuts = qScopeGuard([&] {
-        for (const auto& id : {splitId, editId, compressId})
+        shared.setShortcuts(editId, {});
+        for (const auto& id : {splitId, compressId})
             shortcuts.setShortcuts(id, {});
     });
     require(shortcuts.setShortcuts(splitId, {QStringLiteral("F6")}) &&
-                shortcuts.setShortcuts(editId, {QStringLiteral("F7")}) &&
+                shared.setShortcuts(editId, {QStringLiteral("F7")}) &&
                 shortcuts.setShortcuts(compressId, {QStringLiteral("F8")}),
             "assign live image shortcuts");
     int splits = 0, edits = 0, compressions = 0;
@@ -1690,13 +1692,17 @@ void configuredShortcutsRespectCapabilities() {
                                 QStringLiteral("drawing_mode")};
     constexpr auto modifiers = Qt::ControlModifier | Qt::ShiftModifier;
     configured[QStringLiteral("toggle_lock")] = {QStringLiteral("Ctrl+Shift+F13")};
-    configured[QStringLiteral("copy_to_clipboard")] = {QStringLiteral("Ctrl+Shift+F19")};
+    const snow_shot::storage::ScreenshotShortcutSettings shared;
+    const auto copyId = QStringLiteral("copy_to_clipboard");
+    const auto originalCopy = shared.shortcuts(copyId);
     for (int i = 0; i < forbidden.size(); ++i)
         configured[forbidden[i]] = {QStringLiteral("Ctrl+Shift+F%1").arg(14 + i)};
-    require(settings.setAllShortcutsAtomic(configured),
+    require(settings.setAllShortcutsAtomic(configured) &&
+                shared.setShortcuts(copyId, {QStringLiteral("Ctrl+Shift+F19")}),
             "configure real live pin shortcut bindings");
     const auto restore = qScopeGuard([&] {
-        require(settings.setAllShortcutsAtomic(previous),
+        require(settings.setAllShortcutsAtomic(previous) &&
+                    shared.setShortcuts(copyId, originalCopy),
                 "restore live test shortcut configuration");
     });
     class Clipboard final : public ScreenshotPinnedClipboard {
@@ -1729,6 +1735,9 @@ void configuredShortcutsRespectCapabilities() {
         PhysicalKeyEvent released(QEvent::KeyRelease, value, modifiers);
         QCoreApplication::sendEvent(&window, &released);
     };
+    sendShortcut(window, Qt::Key_Return);
+    sendShortcut(window, Qt::Key_Enter, Qt::KeypadModifier);
+    require(recorded->writes == 0, "bare Enter never copies a live pin");
     key(Qt::Key_F13);
     require(window.automationState().value(QStringLiteral("locked")).toBool(),
             "an allowed configured shortcut executes through the actual keyboard dispatcher");

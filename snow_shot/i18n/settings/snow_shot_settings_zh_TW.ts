@@ -1738,8 +1738,8 @@
             <translation>其他剪貼簿操作取代了記錄匯出</translation>
         </message>
         <message>
-            <source>Could not load microphones. Reopen the list to try again.</source>
-            <translation>無法載入麥克風清單。請重新開啟清單以重試。</translation>
+            <source>Could not load microphones. Reopen the list to try again</source>
+            <translation>無法載入麥克風清單。請重新開啟清單以重試</translation>
         </message>
         <message>
             <source>Could not restore the Windows context menu preference</source>
@@ -2195,6 +2195,26 @@
         <message>
             <source>Autostart</source>
             <translation>開機自動啟動</translation>
+        </message>
+        <message>
+            <source>Available in all three windows. Enter also copies in the screenshot window</source>
+            <translation>適用於三個視窗。截圖視窗也可按 Enter 複製</translation>
+        </message>
+        <message>
+            <source>Available in screenshots and Image editing</source>
+            <translation>適用於截圖和影像編輯</translation>
+        </message>
+        <message>
+            <source>Available in screenshots and pinned images</source>
+            <translation>適用於截圖和固定到螢幕的影像</translation>
+        </message>
+        <message>
+            <source>Available in screenshots, Image editing and pinned images during annotation</source>
+            <translation>適用於截圖和影像編輯，固定到螢幕的影像僅在標註時可用</translation>
+        </message>
+        <message>
+            <source>Available in screenshots, pinned images and Image editing</source>
+            <translation>適用於截圖、固定到螢幕的影像和影像編輯</translation>
         </message>
         <message>
             <source>BMP</source>
@@ -3431,6 +3451,10 @@
         <message>
             <source>General</source>
             <translation>一般</translation>
+        </message>
+        <message>
+            <source>General actions</source>
+            <translation>通用操作</translation>
         </message>
         <message>
             <source>General system integration settings</source>
@@ -5225,6 +5249,10 @@
             <translation>截圖視窗和固定到螢幕視窗共用的影像匯出設定</translation>
         </message>
         <message>
+            <source>Shared shortcut</source>
+            <translation>共用快速鍵</translation>
+        </message>
+        <message>
             <source>Sharp</source>
             <translation>銳利</translation>
         </message>
@@ -5253,8 +5281,12 @@
             <translation>螢幕錄製控制快速鍵</translation>
         </message>
         <message>
-            <source>Shortcut keys for screenshot tools and cursor movement</source>
-            <translation>截圖工具與滑鼠指標移動的快速鍵</translation>
+            <source>Shortcut keys for screenshot tools and selection</source>
+            <translation>截圖工具和選取區的快速鍵</translation>
+        </message>
+        <message>
+            <source>Shortcuts shared by Screenshots, Pin to screen and Image editing</source>
+            <translation>截圖、固定到螢幕和影像編輯共用的快速鍵</translation>
         </message>
         <message>
             <source>Show a button in the text recognition toolbar that sends recognized text to the translation page</source>

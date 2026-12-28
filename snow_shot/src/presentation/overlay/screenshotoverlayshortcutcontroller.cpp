@@ -1,4 +1,4 @@
-#include "snow_shot/presentation/canvashistoryshortcuts.h"
+#include "snow_shot/presentation/configuredwindowshortcuts.h"
 #include "snow_shot/presentation/cursormovementshortcuts.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
@@ -98,23 +98,6 @@ struct ScreenshotOverlayShortcutController::Impl {
           intelligentSelection(intelligent), actions(std::move(inputActions)) {
         registerFixedBindings();
         registerConfiguredBindings();
-        new snow_shot::presentation::CanvasHistoryShortcuts(
-            shortcutManager, &q, [this](const auto&) { return canActivateToolbarShortcut(); },
-            [this](const QString& action) { return activateToolbarShortcut(action, false); });
-        reloadConfiguredShortcuts();
-
-        auto& storage = snow_shot::storage::ApplicationStorage::instance();
-        if (storage.isInitialized()) {
-            QObject::connect(&storage.configuration(),
-                             &snow_shot::storage::ConfigurationStore::valueChanged, &q,
-                             [this](const QString& key, const QJsonValue&) {
-                                 if (key == QStringLiteral("capture_history/retention_mode") ||
-                                     key.startsWith(QStringLiteral("screenshot_shortcuts/")) ||
-                                     key.startsWith(QStringLiteral("drawing_shortcuts/"))) {
-                                     reloadConfiguredShortcuts();
-                                 }
-                             });
-        }
     }
 
     [[nodiscard]] bool canActivateToolbarShortcut(const QString& actionId = {},
@@ -238,6 +221,8 @@ struct ScreenshotOverlayShortcutController::Impl {
     }
 
     void registerConfiguredBindings() {
+        auto* configured = new snow_shot::presentation::ConfiguredWindowShortcuts(
+            shortcutManager, &q, snow_shot::storage::ShortcutHost::Screenshot);
         for (bool reverse : {false, true}) {
             const QString actionId = reverse ? QStringLiteral("previous_selection_type")
                                              : QStringLiteral("next_selection_type");
@@ -249,7 +234,7 @@ struct ScreenshotOverlayShortcutController::Impl {
                            (interaction.selecting() || interaction.movingSelection());
                 },
                 [this, reverse] { return inputHandler.cycleRegionType(reverse); });
-            screenshotBindings.insert(actionId, shortcutManager.addBinding(&q, std::move(binding)));
+            configured->addScreenshot(actionId, std::move(binding));
         }
         for (bool subtract : {false, true}) {
             const QString actionId = subtract ? QStringLiteral("subtract_screenshot_region")
@@ -264,7 +249,7 @@ struct ScreenshotOverlayShortcutController::Impl {
                     inputHandler.beginRegionOperation(subtract);
                     return true;
                 });
-            screenshotBindings.insert(actionId, shortcutManager.addBinding(&q, std::move(binding)));
+            configured->addScreenshot(actionId, std::move(binding));
         }
         QStringList screenshotIds = {
             QStringLiteral("move_cursor_up"),
@@ -285,7 +270,7 @@ struct ScreenshotOverlayShortcutController::Impl {
             QStringLiteral("toggle_coordinate_mode"),
             QStringLiteral("toggle_guides"),
         };
-        // CanvasHistoryShortcuts owns Undo and Redo in every drawing surface.
+        // Undo and Redo are registered together below.
         for (const auto& command : snow_shot::presentation::screenshotCaptureCommands) {
             if (!command.shortcut.isEmpty() &&
                 command.execute != &ScreenshotToolbarCommandSink::undoCanvasEdit &&
@@ -476,7 +461,7 @@ struct ScreenshotOverlayShortcutController::Impl {
                     return inputHandler.multiRegionEditing() &&
                            !inputHandler.externalDragActive() && eligible(context);
                 };
-                regionMoveBinding = shortcutManager.addBinding(&q, std::move(regionBinding));
+                configured->addScreenshot(actionId, std::move(regionBinding));
             } else if (actionId == QStringLiteral("keep_selection_width_and_height_consistent")) {
                 binding.cancel = [this] { inputHandler.cancelKeepSelectionAspectRatioShortcut(); };
                 binding.release = [this](const auto&) {
@@ -501,18 +486,17 @@ struct ScreenshotOverlayShortcutController::Impl {
                                                          binding.canActivate](const auto& context) {
                     return inputHandler.externalDragActive() && eligible(context);
                 };
-                externalBindings.insert(actionId,
-                                        shortcutManager.addBinding(&q, std::move(externalBinding)));
+                externalBindings.append(
+                    configured->addScreenshot(actionId, std::move(externalBinding)));
             }
-            screenshotBindings.insert(actionId, shortcutManager.addBinding(&q, std::move(binding)));
+            configured->addScreenshot(actionId, std::move(binding));
         }
 
-        const auto drawingShortcuts = snow_shot::storage::DrawingShortcutSettings().allShortcuts();
-        for (auto tool = drawingShortcuts.cbegin(); tool != drawingShortcuts.cend(); ++tool) {
+        for (const auto& toolId : snow_shot::storage::DrawingShortcutSettings::actionIds()) {
             ShortcutManager::Binding binding;
-            binding.id = QStringLiteral("drawing.configured.") + tool.key();
+            binding.id = QStringLiteral("drawing.configured.") + toolId;
             binding.priority = ShortcutManager::StandardPriority::DrawingShortcut;
-            binding.canActivate = [this, toolId = tool.key()](const auto& context) {
+            binding.canActivate = [this, toolId](const auto& context) {
                 if (!canActivateToolbarShortcut())
                     return false;
                 if (toolId != snow_shot::shortcuts::kCycleAnnotationToolOptions)
@@ -521,36 +505,14 @@ struct ScreenshotOverlayShortcutController::Impl {
                        !ShortcutManager::inputTargetsPopup(context) &&
                        actions.canActivateDrawingShortcut(toolId);
             };
-            binding.activate = [this, toolId = tool.key()](const auto&) {
+            binding.activate = [this, toolId](const auto&) {
                 return activateToolbarShortcut(toolId, true);
             };
-            drawingBindings.insert(tool.key(), shortcutManager.addBinding(&q, std::move(binding)));
+            configured->addDrawing(toolId, std::move(binding));
         }
-    }
-
-    void reloadConfiguredShortcuts() {
-        const auto screenshotSettings =
-            snow_shot::storage::ScreenshotShortcutSettings().activeShortcuts();
-        static_cast<void>(shortcutManager.setShortcuts(
-            regionMoveBinding, screenshotSettings.value(QStringLiteral("move_entire_selection"))));
-        for (auto binding = screenshotBindings.cbegin(); binding != screenshotBindings.cend();
-             ++binding) {
-            static_cast<void>(shortcutManager.setShortcuts(
-                binding.value(), screenshotSettings.value(binding.key())));
-        }
-
-        for (auto binding = externalBindings.cbegin(); binding != externalBindings.cend();
-             ++binding) {
-            static_cast<void>(shortcutManager.setShortcuts(
-                binding.value(), screenshotSettings.value(binding.key())));
-        }
-
-        const snow_shot::storage::DrawingShortcutSettings drawingSettings;
-        for (auto binding = drawingBindings.cbegin(); binding != drawingBindings.cend();
-             ++binding) {
-            static_cast<void>(shortcutManager.setShortcuts(
-                binding.value(), drawingSettings.shortcuts(binding.key())));
-        }
+        configured->addHistory(
+            [this](const auto&) { return canActivateToolbarShortcut(); },
+            [this](const QString& action) { return activateToolbarShortcut(action, false); });
     }
 
     ScreenshotOverlayShortcutController& q;
@@ -559,10 +521,7 @@ struct ScreenshotOverlayShortcutController::Impl {
     ScreenshotInteractionState& interaction;
     ScreenshotIntelligentSelectionModel& intelligentSelection;
     ScreenshotOverlayInputActions actions;
-    QMap<QString, BindingHandle> screenshotBindings;
-    QMap<QString, BindingHandle> externalBindings;
-    QMap<QString, BindingHandle> drawingBindings;
-    BindingHandle regionMoveBinding = 0;
+    QList<BindingHandle> externalBindings;
 };
 
 ScreenshotOverlayShortcutController::ScreenshotOverlayShortcutController(
@@ -586,10 +545,6 @@ void ScreenshotOverlayShortcutController::reconcileExternalDragHolds(
     for (auto handle : std::as_const(m_impl->externalBindings))
         m_impl->shortcutManager.reconcileHeldBinding(handle, canvas, modifiers, activationModifiers,
                                                      keys.keyDown);
-}
-
-void ScreenshotOverlayShortcutController::reloadConfiguredShortcuts() {
-    m_impl->reloadConfiguredShortcuts();
 }
 
 bool ScreenshotOverlayShortcutController::handleGlobalScreenshotShortcut(

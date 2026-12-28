@@ -796,6 +796,12 @@ set(SNOW_SHOT_STORAGE_SOURCES
     src/storage/storagedirectoryutils_p.h
     src/storage/storagelogging.cpp
     src/storage/storageusagetracker.cpp
+    include/snow_shot/storage/bindingchanges.h
+    src/storage/bindingchanges.cpp
+    include/snow_shot/storage/shortcutmigration.h
+    src/storage/shortcutmigration.cpp
+    include/snow_shot/storage/shortcutassignments.h
+    src/storage/shortcutassignments.cpp
 )
 # Native sharing/printing and all export hosts share one scheduler and memory-admission budget.
 add_library(snow_shot_export_scheduling STATIC src/presentation/services/screenshotexportcoordinator.cpp)

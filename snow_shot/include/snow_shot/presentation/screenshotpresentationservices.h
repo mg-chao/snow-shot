@@ -77,7 +77,7 @@ class ScreenshotPresentationServices final {
     void setColorPickerSuppressed(bool suppressed);
     void setCanvasColorSamplingActive(bool active);
     void setQuickSelectionDisabledTools(const QSet<SnowCanvasTool>& tools);
-    void reloadConfiguredShortcuts();
+    void reloadConfiguredShortcuts(const QSet<QString>& changed = {});
 
     void setSelectionMovementActive(bool active);
     // Release capture-owned snapshots and pending frames while retaining the scheduler.

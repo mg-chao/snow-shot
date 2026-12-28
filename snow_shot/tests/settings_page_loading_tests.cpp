@@ -2237,6 +2237,21 @@ void inputSettingsPanelsNavigate(const settings::SettingsRegistry& registry,
         drainEvents();
         auto* panel = page.findChild<QWidget*>(QStringLiteral("settings-related-") + pageId);
         require(panel && panel->isVisible(), "both input settings pages show related settings");
+        if (pageId == shortcuts) {
+            page.reveal({pageId, QStringLiteral("shared-shortcuts"), {}});
+            drainEvents();
+            auto* copy = page.findChild<ShortcutKeyRow*>(
+                QStringLiteral("settings-item-screenshot-shortcut-copy-to-clipboard"));
+            auto* button =
+                copy
+                    ? copy->findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutKeyButton"))
+                    : nullptr;
+            require(button && copy->isVisible() &&
+                        !button->text().contains(QStringLiteral("Enter")) &&
+                        copy->toolTip().contains(QStringLiteral("Enter")) &&
+                        copy->accessibleDescription() == copy->toolTip(),
+                    "the shared Copy row explains screenshot Enter outside the editable keys");
+        }
 
         settings::SettingsLocation destination;
         QObject::connect(&page, &SettingsPageWidget::commandRequested, &page,

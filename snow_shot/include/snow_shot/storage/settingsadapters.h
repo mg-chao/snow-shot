@@ -393,6 +393,9 @@ class DrawingSettings final {
 
 class ScreenshotShortcutSettings final {
   public:
+    [[nodiscard]] static const QStringList& actionIds();
+    [[nodiscard]] static bool isBuiltInShortcut(QStringView actionId,
+                                                const shortcuts::ShortcutBinding& binding);
     [[nodiscard]] static bool isReservedShortcut(const shortcuts::ShortcutBinding& shortcut,
                                                  const QString& actionId = {});
     [[nodiscard]] static bool isReservedShortcutAllowed(const QString& actionId,
@@ -431,6 +434,7 @@ class ScreenshotShortcutSettings final {
 
 class DrawingShortcutSettings final {
   public:
+    [[nodiscard]] static const QStringList& actionIds();
     [[nodiscard]] static bool isReservedShortcut(const shortcuts::ShortcutBinding& shortcut);
 
     [[nodiscard]] shortcuts::ShortcutBindingList select() const;
@@ -452,7 +456,6 @@ class PinToScreenShortcutSettings final {
   public:
     [[nodiscard]] static bool isReservedShortcut(const shortcuts::ShortcutBinding& shortcut);
     [[nodiscard]] static bool actionsMayConflict(const QString& first, const QString& second);
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotShortcuts(const QString& actionId) const;
     [[nodiscard]] shortcuts::ShortcutBindingList shortcuts(const QString& actionId) const;
     bool setShortcuts(const QString& actionId,
                       const shortcuts::ShortcutBindingList& bindings) const;
@@ -470,6 +473,7 @@ class RecordingAreaHistorySettings final {
 
 class ScreenRecordingShortcutSettings final {
   public:
+    [[nodiscard]] static const QStringList& actionIds();
     [[nodiscard]] shortcuts::ShortcutBindingList shortcuts(const QString& actionId) const;
     bool setShortcuts(const QString& actionId,
                       const shortcuts::ShortcutBindingList& bindings) const;

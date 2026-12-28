@@ -3,13 +3,14 @@
 
 #include "cloudsettingslayout_p.h"
 #include "snow_shot/app/accountsessionservice.h"
-#include "snow_shot/shortcuts/localshortcutcontext.h"
-#include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/mouseoperations.h"
+#include "snow_shot/storage/bindingchanges.h"
 #include "snow_shot/storage/cloudsyncconfiguration.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/shortcutmigration.h"
 
 #include <QCryptographicHash>
 #include <QCoreApplication>
@@ -29,6 +30,7 @@ namespace snow_shot::app {
 namespace {
 using namespace Qt::StringLiterals;
 using storage::ConfigurationWriteOrigin;
+using storage::shortcutMigration::retiredPinSources;
 using Values = QMap<QString, QJsonValue>;
 
 constexpr int protocolVersion = 1;
@@ -63,7 +65,7 @@ bool legacyCloudKey(const QString& key) {
     if (key == legacyAnnotationKey)
         return true;
 #endif
-    return storage::legacyMouseCloudKey(key);
+    return storage::legacyMouseCloudKey(key) || storage::shortcutMigration::retiredPinKey(key);
 }
 
 QString platform() {
@@ -122,15 +124,21 @@ struct PendingEdit {
     QJsonValue fallback = undefined;
     quint64 sequence = 0;
     bool ifMissing = false;
+    bool shortcutRepair = false;
     QString rejection;
     QString rejectedRevision;
+    // A promoted edit also depends on the v13 record until its first successful upload.
+    QJsonValue pinBase = undefined;
 
     [[nodiscard]] QJsonObject serialize() const {
         QJsonObject result{{u"operation"_s, operation}, {u"sequence"_s, QString::number(sequence)}};
         result.insert(u"base"_s, base);
         result.insert(u"fallback"_s, fallback);
+        result.insert(u"pin_base"_s, pinBase);
         if (ifMissing)
             result.insert(u"if_missing"_s, true);
+        if (shortcutRepair)
+            result.insert(u"shortcut_repair"_s, true);
         if (!rejection.isEmpty()) {
             result.insert(u"rejection"_s, rejection);
             result.insert(u"rejected_revision"_s, rejectedRevision);
@@ -144,8 +152,10 @@ struct PendingEdit {
                 object.value(u"fallback"_s),
                 object.value(u"sequence"_s).toString().toULongLong(),
                 object.value(u"if_missing"_s).toBool(),
+                object.value(u"shortcut_repair"_s).toBool(),
                 object.value(u"rejection"_s).toString(),
-                object.value(u"rejected_revision"_s).toString()};
+                object.value(u"rejected_revision"_s).toString(),
+                object.value(u"pin_base"_s)};
     }
 
     [[nodiscard]] bool ready(const QString& revision) const {
@@ -187,6 +197,26 @@ QJsonArray writeKeySet(const QSet<QString>& keys) {
     return QJsonArray::fromStringList(sorted);
 }
 
+// The account journal stores flat projections separately from the configuration file.
+// Keep confirmed operations and upload bases verbatim for server revision comparisons.
+Values migrateProfileShortcuts(QJsonObject& projection, QSet<QString>* localOnly = nullptr) {
+    Values bindings;
+    for (auto it = projection.constBegin(); it != projection.constEnd(); ++it) {
+        if (it.key().startsWith(u"screenshot_shortcuts/") ||
+            it.key().startsWith(u"pin_to_screen_shortcuts/"))
+            bindings.insert(it.key(), it.value());
+    }
+    const auto promotions = storage::shortcutMigration::migrate(bindings);
+    for (const auto& [key, old] : retiredPinSources().asKeyValueRange()) {
+        projection.remove(old);
+        if (localOnly && localOnly->remove(old) && promotions.contains(key))
+            localOnly->insert(key);
+    }
+    for (auto it = bindings.cbegin(); it != bindings.cend(); ++it)
+        projection.insert(it.key(), it.value());
+    return promotions;
+}
+
 struct Profile {
     bool enabled = true;
     bool joined = false;
@@ -204,8 +234,8 @@ struct Profile {
     EditMap pending;
     EditMap sent;
     QSet<QString> localOnly;
-    // Null means use the confirmed cloud operation. A fallback also survives when
-    // the server has no record for a rejected binding.
+    // Null means use the confirmed cloud operation. A fallback is needed when a
+    // rejected or inherited binding has no record under its current key.
     QJsonObject deferredBindings;
 
     [[nodiscard]] QJsonObject serialize() const {
@@ -251,110 +281,103 @@ struct Profile {
         for (const auto& key : readKeySet(deferred))
             profile.deferredBindings.insert(key, missingOperation);
         profile.localOnly = readKeySet(object.value(u"local_only"_s));
+        profile.migrateShortcuts();
         return profile;
     }
-};
 
-QStringView bindingScope(const QString& key) {
-    const auto scope = QStringView(key).left(key.indexOf(u'/'));
-    if (scope == u"global_mouse" || mouse::isKey(key))
-        return scope;
-    const auto* schema = storage::ConfigurationSchema::entry(key);
-    if (schema && schema->valueKind == storage::ConfigurationValueKind::ShortcutList)
-        return scope;
-    return {};
-}
-
-struct BindingChange {
-    QString scope;
-    QJsonValue beforeMouse;
-    QJsonValue afterMouse;
-    shortcuts::ShortcutBindingList before;
-    shortcuts::ShortcutBindingList after;
-};
-
-shortcuts::ShortcutPolicy shortcutPolicy(QStringView scope) {
-    return scope == u"global_shortcuts" ? shortcuts::ShortcutPolicy::Native
-                                        : shortcuts::ShortcutPolicy::Application;
-}
-
-bool bindingsDependOnEachOther(const QString& first, const BindingChange& a, const QString& second,
-                               const BindingChange& b) {
-    if (!shortcuts::localShortcutKeysMayConflict(first, second))
-        return false;
-    if (mouse::isKey(first)) {
-        const auto overlaps = [](const QJsonValue& a, const QJsonValue& b) {
-            return mouse::conflict(mouse::decode(a).value_or(mouse::Binding{}),
-                                   mouse::decode(b).value_or(mouse::Binding{}));
-        };
-        return overlaps(a.afterMouse, b.beforeMouse) || overlaps(b.afterMouse, a.beforeMouse);
+    PendingEdit& queueIfMissing(const QString& key, const QJsonObject& operation,
+                                const QJsonValue& fallback) {
+        PendingEdit edit;
+        edit.operation = operation;
+        edit.base = missingOperation;
+        edit.fallback = fallback;
+        edit.sequence = ++nextSequence;
+        edit.ifMissing = true;
+        return *pending.insert(key, edit);
     }
-    if (a.scope == u"global_mouse")
-        return (a.afterMouse == b.beforeMouse && !a.afterMouse.toObject().isEmpty()) ||
-               (b.afterMouse == a.beforeMouse && !b.afterMouse.toObject().isEmpty());
-    const auto overlaps = [policy = shortcutPolicy(a.scope)](const auto& after,
-                                                             const auto& before) {
-        for (const auto& newBinding : after) {
-            for (const auto& oldBinding : before) {
-                if (shortcuts::bindingsConflict(newBinding, oldBinding, policy))
-                    return true;
-            }
-        }
-        return false;
-    };
-    return overlaps(a.after, b.before) || overlaps(b.after, a.before);
-}
 
-// Only changes that consume a binding another change releases must move together.
-QList<QStringList> changeGroups(const Values& changes, const Values& before) {
-    QMap<QString, BindingChange> bindings;
-    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
-        const auto scope = bindingScope(it.key());
-        if (scope.isEmpty())
-            continue;
-        BindingChange entry;
-        entry.scope = scope.toString();
-        const auto previous = before.value(it.key());
-        if (scope == u"global_mouse" || mouse::isKey(it.key())) {
-            entry.beforeMouse = previous;
-            entry.afterMouse = it.value();
-        } else {
-            const auto parse = [key = it.key(), policy = shortcutPolicy(scope)](const auto& value) {
-                return shortcuts::shortcutBindingsFromJson(
-                    value, storage::ConfigurationSchema::allowsModifierOnlyShift(key), -1, nullptr,
-                    nullptr, key == u"screenshot_shortcuts/toggle_guides", policy);
-            };
-            entry.before = parse(previous);
-            entry.after = parse(it.value());
-        }
-        bindings.insert(it.key(), std::move(entry));
+    [[nodiscard]] bool hasShortcutChoice(const QString& key) const {
+        return pending.contains(key) || confirmed.contains(key) || localOnly.contains(key);
     }
-    QList<QStringList> groups;
-    QSet<QString> assigned;
-    const auto keys = changes.keys();
-    for (const auto& key : keys) {
-        if (assigned.contains(key))
-            continue;
-        assigned.insert(key);
-        QStringList group{key};
-        for (qsizetype i = 0; i < group.size(); ++i) {
-            const auto current = group.at(i);
-            const auto binding = bindings.constFind(current);
-            if (binding == bindings.cend())
+
+    void migratePinShortcuts() {
+        Values queuedBases;
+        for (const auto& [key, old] : retiredPinSources().asKeyValueRange()) {
+            const auto edit = pending.take(old);
+            // A journal can distinguish an explicit clear or reset from an empty default.
+            if (hasShortcutChoice(key)) {
+                seed.remove(old);
+                values.remove(old);
                 continue;
-            for (auto other = bindings.cbegin(); other != bindings.cend(); ++other) {
-                if (assigned.contains(other.key()))
-                    continue;
-                if (bindingsDependOnEachOther(current, *binding, other.key(), *other)) {
-                    group.append(other.key());
-                    assigned.insert(other.key());
-                }
             }
+            if (edit.operation.isEmpty())
+                continue;
+
+            // A queued pin edit supersedes the seed even if it cleared the old assignment.
+            seed.remove(old);
+            const auto factory = storage::ConfigurationSchema::defaultValue(key);
+            const auto op = edit.operation.value(u"op"_s);
+            const auto target = op == u"reset"_s ? factory : edit.operation.value(u"value"_s);
+            if (op == u"set"_s && target != factory) {
+                values.insert(old, target);
+                queuedBases.insert(key, edit.base);
+                continue;
+            }
+
+            // Clears and returns to the default have no custom list for pinPromotions to find.
+            // Apply it before validating other actions that may reuse the released keys.
+            values.remove(old);
+            if (!target.isArray() || !storage::cloudSettingSupported(key) ||
+                localOnly.contains(old) ||
+                !storage::shortcutMigration::canInheritPinShortcut(key, values.value(key)))
+                continue;
+            values.insert(key, target);
+            seed.remove(key);
+            // Clearing an unassigned seed before the first sync leaves nothing to publish.
+            if (target == factory && !haveRead && !edit.base.isObject() && !sent.contains(old))
+                continue;
+            queueIfMissing(key, edit.operation, factory).pinBase = edit.base;
+            resume = true;
         }
-        groups.append(group);
+        const auto promotions = migrateProfileShortcuts(values, &localOnly);
+        migrateProfileShortcuts(seed);
+        for (const auto& [key, value] : promotions.asKeyValueRange()) {
+            const bool queued = queuedBases.contains(key);
+            if (localOnly.contains(key) || !storage::cloudSettingSupported(key) ||
+                (!queued && !confirmed.contains(retiredPinSources().value(key))))
+                continue;
+            seed.remove(key);
+            const auto factory = storage::ConfigurationSchema::defaultValue(key);
+            if (queued) {
+                const auto operation = operationFor(value, ConfigurationWriteOrigin::Explicit);
+                queueIfMissing(key, operation, factory).pinBase = queuedBases.value(key);
+            } else {
+                // Keep the cached assignment offline. On the next pull, start from the
+                // shared default and derive the promotion from the server's pin record.
+                deferredBindings.insert(key, factory);
+            }
+            resume = true;
+        }
     }
-    return groups;
-}
+
+    void migrateShortcuts() {
+        migratePinShortcuts();
+        // Upload the same projection that was restored locally, including explicit clears.
+        for (auto it = pending.begin(); it != pending.end(); ++it) {
+            const auto key = it.key();
+            if (!key.startsWith(u"screenshot_shortcuts/") &&
+                !key.startsWith(u"pin_to_screen_shortcuts/"))
+                continue;
+            const auto raw = it->operation.value(u"value"_s);
+            const auto projected = values.contains(key)
+                                       ? values.value(key)
+                                       : storage::shortcutMigration::removeBuiltIns(key, raw);
+            if (raw.isArray() && projected.isArray() && projected != raw)
+                it->operation = operationFor(projected, ConfigurationWriteOrigin::Explicit);
+        }
+    }
+};
+
 } // namespace
 
 class CloudSettingsSyncService::Impl {
@@ -463,16 +486,29 @@ class CloudSettingsSyncService::Impl {
         if (haveBaseline) {
             deferredOcrModel = state.value(deferredOcrModelKey).toString();
             signedOut = state.value(u"signed_out"_s).toObject();
+            signedOutLocalOnly = readKeySet(state.value(u"signed_out_local_only"_s));
+            migrateProfileShortcuts(signedOut, &signedOutLocalOnly);
             // Before radial menu sync these values belonged to the device, across accounts.
             for (const auto& key : radialMenuKeys) {
                 if (!signedOut.contains(key))
                     signedOut.insert(key, storage::cloudSettingValue(key, store.value(key)));
             }
-            signedOutLocalOnly = readKeySet(state.value(u"signed_out_local_only"_s));
             profiles = state.value(u"profiles"_s).toObject();
             owner = state.value(u"owner"_s).toString();
-            if (!owner.isEmpty())
+            if (!owner.isEmpty()) {
+                const auto stored = profiles.value(owner).toObject().value(u"values"_s).toObject();
                 profile = takeProfile();
+                // An active account skips the account-switch restore. The file migration
+                // cannot see journal-only choices such as a queued clear or a shared reset.
+                Values migrated;
+                for (const auto& [key, old] : retiredPinSources().asKeyValueRange()) {
+                    if (stored.contains(old) && profile.values.contains(key) &&
+                        (profile.hasShortcutChoice(key) || profile.deferredBindings.contains(key)))
+                        migrated.insert(key, profile.values.value(key));
+                }
+                if (!migrated.isEmpty())
+                    restoreNeeded = !restorePreferences(migrated);
+            }
             lastCompletedSync = profile.lastSuccess;
         }
     }
@@ -746,7 +782,6 @@ class CloudSettingsSyncService::Impl {
 #endif
 
     [[nodiscard]] bool restoreProfileValues() {
-        const auto current = store.snapshot();
         // Older account profiles have only the shared mouse preferences. Restore a
         // complete set before cloud migration so it cannot seed another account's bindings.
         Values preferences;
@@ -762,7 +797,12 @@ class CloudSettingsSyncService::Impl {
                 preferences.insert(key, menuProfileValue(profile.values, key));
         }
 #endif
+        restoreNeeded = !restorePreferences(preferences);
+        return !restoreNeeded;
+    }
 
+    [[nodiscard]] bool restorePreferences(const Values& preferences) {
+        const auto current = store.snapshot();
         Values patch;
         for (auto it = preferences.cbegin(); it != preferences.cend(); ++it) {
             const auto local = current.value(it.key());
@@ -770,8 +810,10 @@ class CloudSettingsSyncService::Impl {
             if (!target.isUndefined() && target != local)
                 patch.insert(it.key(), target);
         }
-        restoreNeeded = !save(patch);
-        return !restoreNeeded;
+        auto restored = current;
+        restored.insert(patch);
+        patch.insert(storage::shortcutMigration::pinRepairs(restored));
+        return save(patch);
     }
 
     bool localEdits(ConfigurationWriteOrigin origin, const Values& before, const Values& after) {
@@ -867,7 +909,8 @@ class CloudSettingsSyncService::Impl {
 
     bool enqueue(const QString& key, const QJsonObject& operation, const QJsonValue& fallback) {
         auto it = profile.pending.find(key);
-        if (it != profile.pending.end() && it->operation == operation && !it->ifMissing)
+        if (it != profile.pending.end() && it->operation == operation && !it->ifMissing &&
+            !it->shortcutRepair)
             return false;
         PendingEdit next;
         if (it != profile.pending.end() && !it->ifMissing) {
@@ -960,17 +1003,28 @@ class CloudSettingsSyncService::Impl {
             const auto base = resolved(store, it.key(), it->base);
             before.insert(it.key(), base.isUndefined() ? it->fallback : base);
         }
-        return changeGroups(changes, before);
+        return storage::bindingChanges::groups(changes, before);
     }
 
     Values reconcilePending(const QJsonObject& cloud) {
         // A lost acknowledgement can advance the base of a newer edit to the same key.
+        const auto advanceBase = [&](const QString& key, quint64 sequence, QJsonValue& base) {
+            const auto sent = profile.sent.constFind(key);
+            if (sent == profile.sent.cend() || sent->sequence == sequence)
+                return;
+            const auto incoming = operationAt(cloud, key);
+            if (sent->operation == incoming.toObject())
+                base = incoming;
+        };
+        QSet<QString> changedPins;
         for (auto it = profile.pending.begin(); it != profile.pending.end(); ++it) {
-            const auto incoming = operationAt(cloud, it.key());
-            const auto sent = profile.sent.constFind(it.key());
-            if (sent != profile.sent.cend() && sent->operation == incoming.toObject() &&
-                sent->sequence != it->sequence)
-                it->base = incoming;
+            advanceBase(it.key(), it->sequence, it->base);
+            if (!it->pinBase.isUndefined() && retiredPinSources().contains(it.key())) {
+                const auto old = retiredPinSources().value(it.key());
+                advanceBase(old, it->sequence, it->pinBase);
+                if (operationAt(cloud, old) != it->pinBase)
+                    changedPins.insert(it.key());
+            }
         }
         profile.sent.clear();
         Values resolvedEdits;
@@ -980,7 +1034,7 @@ class CloudSettingsSyncService::Impl {
                     const auto& edit = *profile.pending.constFind(key);
                     const auto incoming = operationAt(cloud, key);
                     return edit.operation != incoming.toObject() &&
-                           ((edit.ifMissing && !incoming.isNull()) ||
+                           (changedPins.contains(key) || (edit.ifMissing && !incoming.isNull()) ||
                             (!edit.base.isUndefined() && edit.base != incoming));
                 });
             for (const auto& key : group) {
@@ -1010,13 +1064,8 @@ class CloudSettingsSyncService::Impl {
                 (storage::cloudSettingLayout(key) &&
                  !storage::cloudSettingLayoutComplete(key, value)))
                 continue;
-            PendingEdit edit;
-            edit.operation = operationFor(value, ConfigurationWriteOrigin::Explicit);
-            edit.base = missingOperation;
-            edit.fallback = fallback;
-            edit.sequence = ++profile.nextSequence;
-            edit.ifMissing = true;
-            profile.pending.insert(key, edit);
+            profile.queueIfMissing(key, operationFor(value, ConfigurationWriteOrigin::Explicit),
+                                   fallback);
         }
         profile.seed = {};
     }
@@ -1043,25 +1092,6 @@ class CloudSettingsSyncService::Impl {
         if (merged != raw)
             enqueue(key, operationFor(merged, ConfigurationWriteOrigin::Explicit), current);
         return merged;
-    }
-
-    Values validChanges(const Values& current, const Values& candidates) {
-        // Validate and stage each group against the results already selected for this batch.
-        Values result;
-        auto effective = current;
-        for (const auto& group : changeGroups(candidates, current)) {
-            Values changes;
-            for (const auto& key : group)
-                changes.insert(key, candidates.value(key));
-            if (!bindingScope(group.first()).isEmpty() &&
-                !storage::cloudSettingShortcutChangesValid(effective, changes))
-                continue;
-            for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
-                effective.insert(it.key(), it.value());
-                result.insert(it.key(), it.value());
-            }
-        }
-        return result;
     }
 
     void migrateMousePreferences(const QJsonObject& cloud, const Values& current,
@@ -1133,22 +1163,58 @@ class CloudSettingsSyncService::Impl {
                 }
                 if (value != current.value(key))
                     candidates.insert(key, value);
-                PendingEdit edit;
-                edit.operation =
-                    operationFor(value, value == it.value() ? ConfigurationWriteOrigin::Reset
-                                                            : ConfigurationWriteOrigin::Explicit);
-                edit.base = missingOperation;
-                edit.fallback = it.value();
-                edit.sequence = ++profile.nextSequence;
-                edit.ifMissing = true;
-                profile.pending.insert(key, edit);
+                const auto origin = value == it.value() ? ConfigurationWriteOrigin::Reset
+                                                        : ConfigurationWriteOrigin::Explicit;
+                profile.queueIfMissing(key, operationFor(value, origin), it.value());
             }
         }
     }
 
+    // Derive corrections from server records and factory defaults only. In particular,
+    // a local override or an unavailable binding must never be written back as a repair.
+    Values shortcutCorrections(const QJsonObject& cloud, const Values& current,
+                               const Values& candidates) const {
+        Values remote;
+        Values defaults;
+        for (const auto& entry : storage::ConfigurationSchema::entries()) {
+            const auto& key = entry.key;
+            if ((!key.startsWith(u"pin_to_screen_shortcuts/") &&
+                 !key.startsWith(u"screenshot_shortcuts/")) ||
+                !storage::cloudSettingSupported(key) || profile.pending.contains(key) ||
+                profile.localOnly.contains(key))
+                continue;
+            const auto value =
+                cloud.contains(key)
+                    ? localValue(key, resolved(store, key, cloud.value(key)), current)
+                    : store.defaultValue(key);
+            if (value.isUndefined())
+                continue;
+            // A missing record represents a factory binding only when that is
+            // also what this device is about to apply.
+            if (candidates.value(key, current.value(key)) == value) {
+                auto& target = cloud.contains(key) ? remote : defaults;
+                target.insert(key, value);
+            }
+        }
+        for (const auto& [key, old] : retiredPinSources().asKeyValueRange()) {
+            // A cloud reset or clear is also an explicit choice. Obsolete records
+            // can remain on the server indefinitely after the first migration.
+            if (cloud.contains(old) && defaults.contains(key))
+                remote.insert(old, cloud.value(old).toObject().value(u"value"_s));
+        }
+        auto corrections = storage::shortcutMigration::pinPromotions(remote);
+        // Include absent factory bindings in conflict detection even when a
+        // retired customization was invalid or equal to its old default.
+        remote.insert(defaults);
+        remote.insert(corrections);
+        corrections.insert(storage::shortcutMigration::pinRepairs(remote));
+        return corrections;
+    }
+
     bool acceptSnapshot(const QJsonObject& raw, const QString& revision, bool initialized,
-                        Values resolvedEdits = {}) {
+                        const Values& rejectedEdits = {}) {
         const auto previous = profile;
+        auto resolvedEdits = rejectedEdits;
         QJsonObject cloud;
         static const QSet<QString> knownKeys(storage::cloudSettingKeys().cbegin(),
                                              storage::cloudSettingKeys().cend());
@@ -1163,6 +1229,8 @@ class CloudSettingsSyncService::Impl {
         profile.haveRead = true;
         profile.clientVersion = QCoreApplication::applicationVersion();
         profile.confirmed = cloud;
+        bool checkShortcuts =
+            !previous.joined || previous.resume || previous.clientVersion != profile.clientVersion;
         for (auto it = profile.deferredBindings.begin(); it != profile.deferredBindings.end();) {
             const QString key = it.key();
             const QJsonValue fallback = it.value();
@@ -1173,6 +1241,8 @@ class CloudSettingsSyncService::Impl {
             }
             if (!fallback.isNull() && !resolvedEdits.contains(key))
                 resolvedEdits.insert(key, fallback);
+            if (retiredPinSources().contains(key))
+                checkShortcuts = true;
             ++it;
         }
         for (auto it = profile.pending.begin(); it != profile.pending.end();) {
@@ -1189,6 +1259,20 @@ class CloudSettingsSyncService::Impl {
                                                    {u"projection"_s, it->fallback},
                                                    {u"operation"_s, it->operation}});
             it = profile.pending.erase(it);
+        }
+        // A repair depends on both sides of the collision. Recompute it on a newer
+        // revision even when only the other action changed during the upload.
+        if (revision != previous.revision) {
+            for (auto it = profile.pending.begin(); it != profile.pending.end();) {
+                if (it->shortcutRepair) {
+                    // A promotion can still have no canonical key in the new snapshot.
+                    checkShortcuts = true;
+                    resolvedEdits.insert(it.key(), it->fallback);
+                    it = profile.pending.erase(it);
+                } else {
+                    ++it;
+                }
+            }
         }
         resolvedEdits.insert(reconcilePending(cloud));
         if (!profile.seed.isEmpty())
@@ -1222,13 +1306,8 @@ class CloudSettingsSyncService::Impl {
             }
             if (oldToggle.isEmpty() && value == store.defaultValue(key))
                 continue;
-            PendingEdit edit;
-            edit.operation = operationFor(value, ConfigurationWriteOrigin::Explicit);
-            edit.base = missingOperation;
-            edit.fallback = store.defaultValue(key);
-            edit.sequence = ++profile.nextSequence;
-            edit.ifMissing = true;
-            profile.pending.insert(key, edit);
+            profile.queueIfMissing(key, operationFor(value, ConfigurationWriteOrigin::Explicit),
+                                   store.defaultValue(key));
         }
 #endif
         // A rolled-back swap member may never have had a cloud record.
@@ -1243,6 +1322,11 @@ class CloudSettingsSyncService::Impl {
         }
         for (auto it = cloud.constBegin(); it != cloud.constEnd(); ++it) {
             const auto key = it.key();
+            if ((key.startsWith(u"screenshot_shortcuts/") ||
+                 key.startsWith(u"pin_to_screen_shortcuts/")) &&
+                (it.value() != previous.confirmed.value(key) ||
+                 profile.deferredBindings.contains(key) || resolvedEdits.contains(key)))
+                checkShortcuts = true;
             if (!storage::cloudSettingSupported(key) || profile.pending.contains(key) ||
                 (previous.joined && !previous.resume &&
                  previous.clientVersion == profile.clientVersion && !resolvedEdits.contains(key) &&
@@ -1259,18 +1343,31 @@ class CloudSettingsSyncService::Impl {
             else
                 profile.deferredBindings.remove(key);
         }
-        const auto changes = validChanges(current, candidates);
+        const auto corrections =
+            checkShortcuts ? shortcutCorrections(cloud, current, candidates) : Values{};
+        candidates.insert(corrections);
+        const auto changes = storage::bindingChanges::selectValid(
+            current, candidates, storage::cloudSettingShortcutChangesValid);
         for (auto it = candidates.cbegin(); it != candidates.cend(); ++it) {
             if (changes.contains(it.key()))
                 profile.deferredBindings.remove(it.key());
-            else if (!bindingScope(it.key()).isEmpty()) {
+            else if (storage::bindingChanges::isBinding(it.key())) {
                 const auto fallback = resolvedEdits.value(it.key(), missingOperation);
                 profile.deferredBindings.insert(it.key(), fallback.isUndefined() ? missingOperation
                                                                                  : fallback);
             }
         }
-        for (auto it = changes.cbegin(); it != changes.cend(); ++it)
-            profile.values.insert(it.key(), storage::cloudSettingValue(it.key(), it.value()));
+        for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+            const auto& key = it.key();
+            profile.values.insert(key, storage::cloudSettingValue(key, it.value()));
+            // Do not immediately retry a rejected upload. A deferred migration can
+            // still need its first upload on the very same server revision.
+            if (corrections.contains(key) && !rejectedEdits.contains(key)) {
+                enqueue(key, operationFor(it.value(), ConfigurationWriteOrigin::Explicit),
+                        resolvedEdits.value(key, current.value(key)));
+                profile.pending[key].shortcutRepair = true;
+            }
+        }
 #ifdef Q_OS_WIN
         for (const auto& key : storage::cloudSettingKeys()) {
             if (isMenuKey(key) && !profile.values.contains(key) &&
@@ -1437,11 +1534,10 @@ class CloudSettingsSyncService::Impl {
             }
         }
         profile.sent.clear();
-        const bool saved =
-            resolvedEdits.isEmpty() && profile.deferredBindings.isEmpty()
-                ? save()
-                : acceptSnapshot(profile.confirmed, revision, profile.platformInitialized,
-                                 std::move(resolvedEdits));
+        const bool saved = resolvedEdits.isEmpty() && profile.deferredBindings.isEmpty()
+                               ? save()
+                               : acceptSnapshot(profile.confirmed, revision,
+                                                profile.platformInitialized, resolvedEdits);
         if (!saved)
             profile = previous;
         return saved;

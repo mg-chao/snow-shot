@@ -234,17 +234,12 @@ void screenshotSectionResetsRejectPreservedShortcutCollisions() {
     };
     const ResetScenario scenarios[] = {
         {settings::SettingsSectionReset::ScreenshotOtherShortcuts, "text_recognition", "redo"},
-        {settings::SettingsSectionReset::ScreenshotEditorShortcuts, "save_as_file",
-         "text_recognition"},
+        {settings::SettingsSectionReset::SharedShortcuts, "save_as_file", "text_recognition"},
     };
     for (const auto& scenario : scenarios) {
         require(configuration.applySnapshot(original), "restore section reset fixture");
         const QString restored = QString::fromLatin1(scenario.restoredAction);
         const QString preserved = QString::fromLatin1(scenario.preservedAction);
-        if (restored == QStringLiteral("save_as_file"))
-            require(backend.applyLocalShortcuts(settings::SettingsLocalShortcutScope::PinToScreen,
-                                                restored, {}),
-                    "free the pin Save As key before assigning it to shared OCR");
         const auto defaultBindings = shortcuts::shortcutBindingsFromJson(
             storage::ConfigurationSchema::defaultValue(QStringLiteral("screenshot_shortcuts/") +
                                                        restored),
@@ -292,7 +287,7 @@ void localShortcutBatchesValidateEveryAffectedScope() {
              configuration.value(QStringLiteral("screen_recording_shortcuts/export"))}});
     reject({{lineKey, validLine},
             {QStringLiteral("pin_to_screen_shortcuts/resize_window"),
-             configuration.value(QStringLiteral("pin_to_screen_shortcuts/copy_to_clipboard"))}});
+             configuration.value(QStringLiteral("screenshot_shortcuts/copy_to_clipboard"))}});
     reject({{lineKey, validLine}, {QStringLiteral("drawing_shortcuts/spotlight"), validLine}});
     reject({{lineKey, QJsonArray{QStringLiteral("Ctrl+C")}}});
     reject(

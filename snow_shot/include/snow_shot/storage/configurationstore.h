@@ -2,6 +2,7 @@
 #define SNOW_SHOT_STORAGE_CONFIGURATIONSTORE_H
 
 #include "snow_shot/storage/storageresult.h"
+#include "snow_shot/storage/shortcutassignments.h"
 
 #include "snow_shot/mouseoperations.h"
 #include <QJsonObject>
@@ -47,6 +48,8 @@ class ConfigurationStore final : public QObject {
     [[nodiscard]] QJsonValue defaultValue(const QString& key) const;
     [[nodiscard]] QMap<QString, QJsonValue> snapshot() const;
     [[nodiscard]] quint64 revision() const;
+    [[nodiscard]] ShortcutAssignment
+    shortcutAssignment(const QString& key, ShortcutHost host = ShortcutHost::Configured) const;
     [[nodiscard]] mouse::Bindings mouseBindings() const;
     [[nodiscard]] std::optional<mouse::Action> mouseAction(mouse::Category category,
                                                            mouse::Binding binding) const;
@@ -101,6 +104,9 @@ class ConfigurationStore final : public QObject {
     void valuesCommitted(snow_shot::storage::ConfigurationWriteOrigin origin,
                          const QMap<QString, QJsonValue>& previous,
                          const QMap<QString, QJsonValue>& values);
+    // One notification per transaction, including an import with multiple write origins.
+    // Includes dependent history and pinned OCR bindings when their inputs change.
+    void shortcutsChanged(const QSet<QString>& keys);
     void valueChanged(const QString& key, const QJsonValue& value);
     void mutationRejected(const QString& key, const QString& error);
     void errorChanged(const QString& error);
@@ -116,7 +122,8 @@ class ConfigurationStore final : public QObject {
     void rejectMutation(const QString& key, const QString& error);
     void announceChanges(ConfigurationWriteOrigin origin, QMap<QString, QJsonValue> previous,
                          QMap<QString, QJsonValue> values,
-                         QVector<QPair<QString, QJsonValue>> changed, bool documentChanged);
+                         QVector<QPair<QString, QJsonValue>> changed, bool documentChanged,
+                         QSet<QString> shortcutKeys = {});
 
     QString m_configurationFile;
     bool m_readAvailable = false;
@@ -133,6 +140,7 @@ class ConfigurationStore final : public QObject {
     const QMap<QString, QJsonValue> m_defaults;
     QMap<QString, QJsonValue> m_values;
     mouse::Bindings m_mouseBindings;
+    mutable ShortcutAssignments m_shortcuts;
     QJsonObject m_document;
     QString m_lastError;
     ConfigurationCompatibility m_compatibility = ConfigurationCompatibility::Current;

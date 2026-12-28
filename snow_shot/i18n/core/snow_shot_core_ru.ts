@@ -502,6 +502,10 @@
             <translation>%1 нельзя использовать как горячую клавишу скриншота, попробуйте другое сочетание</translation>
         </message>
         <message>
+            <source>%1 cannot be used as a shared shortcut, try another key</source>
+            <translation>%1 нельзя использовать как общую горячую клавишу, попробуйте другое сочетание</translation>
+        </message>
+        <message>
             <source>%1 cannot be used as an annotation shortcut, try another key</source>
             <translation>%1 нельзя использовать как горячую клавишу разметки, попробуйте другое сочетание</translation>
         </message>
@@ -550,6 +554,10 @@
             <translation>Недопустимая горячая клавиша скриншота</translation>
         </message>
         <message>
+            <source>Invalid shared shortcut</source>
+            <translation>Недопустимая общая горячая клавиша</translation>
+        </message>
+        <message>
             <source>Press a letter or digit</source>
             <translation>Нажмите букву или цифру</translation>
         </message>
@@ -576,6 +584,10 @@
         <message>
             <source>This key cannot be used as a screenshot shortcut, try another key</source>
             <translation>Эту клавишу нельзя использовать как горячую клавишу скриншота, попробуйте другую</translation>
+        </message>
+        <message>
+            <source>This key cannot be used as a shared shortcut, try another key</source>
+            <translation>Эту клавишу нельзя использовать как общую горячую клавишу, попробуйте другую</translation>
         </message>
         <message>
             <source>This key cannot be used as an annotation shortcut, try another key</source>

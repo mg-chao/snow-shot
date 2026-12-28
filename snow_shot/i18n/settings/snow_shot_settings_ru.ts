@@ -1738,8 +1738,8 @@
             <translation>Другая операция с буфером обмена заменила экспорт журнала</translation>
         </message>
         <message>
-            <source>Could not load microphones. Reopen the list to try again.</source>
-            <translation>Не удалось загрузить список микрофонов. Откройте его снова, чтобы повторить попытку.</translation>
+            <source>Could not load microphones. Reopen the list to try again</source>
+            <translation>Не удалось загрузить список микрофонов. Откройте его снова, чтобы повторить попытку</translation>
         </message>
         <message>
             <source>Could not restore the Windows context menu preference</source>
@@ -2195,6 +2195,26 @@
         <message>
             <source>Autostart</source>
             <translation>Автозапуск</translation>
+        </message>
+        <message>
+            <source>Available in all three windows. Enter also copies in the screenshot window</source>
+            <translation>Доступно во всех трёх окнах. В окне скриншота для копирования также можно нажать Enter</translation>
+        </message>
+        <message>
+            <source>Available in screenshots and Image editing</source>
+            <translation>Доступно при создании скриншотов и редактировании изображений</translation>
+        </message>
+        <message>
+            <source>Available in screenshots and pinned images</source>
+            <translation>Доступно при создании скриншотов и в закреплённых изображениях</translation>
+        </message>
+        <message>
+            <source>Available in screenshots, Image editing and pinned images during annotation</source>
+            <translation>Доступно при создании скриншотов и редактировании изображений, а в закреплённых изображениях — только в режиме аннотаций</translation>
+        </message>
+        <message>
+            <source>Available in screenshots, pinned images and Image editing</source>
+            <translation>Доступно при создании скриншотов, в закреплённых изображениях и в редакторе изображений</translation>
         </message>
         <message>
             <source>BMP</source>
@@ -3431,6 +3451,10 @@
         <message>
             <source>General</source>
             <translation>Общие</translation>
+        </message>
+        <message>
+            <source>General actions</source>
+            <translation>Общие действия</translation>
         </message>
         <message>
             <source>General system integration settings</source>
@@ -5225,6 +5249,10 @@
             <translation>Общие настройки экспорта изображений для окон скриншотов и закреплённых окон</translation>
         </message>
         <message>
+            <source>Shared shortcut</source>
+            <translation>Общая горячая клавиша</translation>
+        </message>
+        <message>
             <source>Sharp</source>
             <translation>Резкое</translation>
         </message>
@@ -5253,8 +5281,12 @@
             <translation>Горячие клавиши управления записью экрана</translation>
         </message>
         <message>
-            <source>Shortcut keys for screenshot tools and cursor movement</source>
-            <translation>Горячие клавиши инструментов скриншота и перемещения курсора</translation>
+            <source>Shortcut keys for screenshot tools and selection</source>
+            <translation>Горячие клавиши для инструментов скриншота и выделения</translation>
+        </message>
+        <message>
+            <source>Shortcuts shared by Screenshots, Pin to screen and Image editing</source>
+            <translation>Общие горячие клавиши для скриншотов, закреплённых изображений и редактора изображений</translation>
         </message>
         <message>
             <source>Show a button in the text recognition toolbar that sends recognized text to the translation page</source>

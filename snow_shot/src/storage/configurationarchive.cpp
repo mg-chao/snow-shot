@@ -346,8 +346,8 @@ ConfigurationArchiveReadResult ConfigurationArchive::read(const QString& archive
             .isBool();
     const bool legacyAccessKey =
         configuration.contains(QStringLiteral("context_menu_shortcuts/edit_with_snow_shot"));
-    values = ConfigurationSchema::migrateLegacyValues(std::move(values), schemaVersion,
-                                                      defaultContextMenuScope);
+    values = ConfigurationSchema::migrateLegacyValues(
+        std::move(values), schemaVersion, defaultContextMenuScope, &result.explicitlyImported);
     const auto menuOptionsKey = QStringLiteral("system/context_menu_options");
     const bool inferredMenuOptions =
         !configuration.contains(menuOptionsKey) && !legacyMenuScope && !legacyAnnotation;

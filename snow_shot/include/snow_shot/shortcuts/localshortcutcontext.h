@@ -3,6 +3,7 @@
 
 #include "snow_shot/shortcuts/pinnedshortcutcontext.h"
 #include "snow_shot/shortcuts/screenshotshortcutcontext.h"
+#include "snow_shot/shortcuts/sharedshortcut.h"
 
 namespace snow_shot::shortcuts {
 inline bool localShortcutKeysMayConflict(QStringView first, QStringView second) {
@@ -19,11 +20,17 @@ inline bool localShortcutKeysMayConflict(QStringView first, QStringView second) 
             return pinnedShortcutActionsMayConflict(firstId, secondId);
         return true;
     }
-    const auto sharedOnPin = [](QStringView key, QStringView otherScope, QStringView otherId) {
-        return (key == u"screenshot_shortcuts/text_recognition" ||
-                key == u"screenshot_shortcuts/text_recognition_copy") &&
-               otherScope == u"pin_to_screen_shortcuts" && !isPinnedPlaybackShortcut(otherId);
+    const auto overlapsPin = [](QStringView scope, QStringView id, QStringView otherScope,
+                                QStringView otherId) {
+        if (scope != u"screenshot_shortcuts" || otherScope != u"pin_to_screen_shortcuts")
+            return false;
+        const auto* shared = sharedShortcut(id);
+        const auto modes = shared                    ? shared->pinModes
+                           : isPinnedOcrShortcut(id) ? staticPinModes
+                                                     : PinModes{};
+        return modes.testAnyFlags(pinnedShortcutModes(otherId));
     };
-    return sharedOnPin(first, secondScope, secondId) || sharedOnPin(second, firstScope, firstId);
+    return overlapsPin(firstScope, firstId, secondScope, secondId) ||
+           overlapsPin(secondScope, secondId, firstScope, firstId);
 }
 } // namespace snow_shot::shortcuts

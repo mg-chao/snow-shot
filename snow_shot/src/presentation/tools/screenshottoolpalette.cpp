@@ -706,7 +706,16 @@ QString drawingToolItemId(ScreenshotToolPalette::Tool tool) {
     }
 }
 
-enum class ShortcutScope { Drawing, Screenshot, PinToScreen, Recording, GlobalCanvas, Escape };
+enum class ShortcutScope {
+    Drawing,
+    Screenshot,
+    ConfiguredAction,
+    PinnedAction,
+    PinToScreen,
+    Recording,
+    GlobalCanvas,
+    Escape
+};
 
 QString drawingShortcutToolIdForItemId(const QString& itemId) {
     if (itemId == QStringLiteral("free-draw"))
@@ -878,13 +887,14 @@ class ScreenshotToolPalette::ShortcutTooltips final : public QObject {
         ShortcutStyle style = ShortcutStyle::Badge;
 
         bool operator==(const Binding&) const = default;
+        [[nodiscard]] QString configurationKey() const;
         [[nodiscard]] QString shortcutText() const;
         void apply(QWidget* button) const;
     };
 
     void bind(QWidget* button, const Binding& tooltip);
     void clear(QWidget* button);
-    void refresh() const;
+    void refresh(const QSet<QString>& changed = {}) const;
     void mirror(QWidget* button, QWidget* source, ShortcutStyle style);
 
   private:
@@ -893,27 +903,38 @@ class ScreenshotToolPalette::ShortcutTooltips final : public QObject {
     QHash<QWidget*, std::optional<Binding>> m_bindings;
 };
 
-QString ScreenshotToolPalette::ShortcutTooltips::Binding::shortcutText() const {
-    using namespace snow_shot;
+QString ScreenshotToolPalette::ShortcutTooltips::Binding::configurationKey() const {
     switch (scope) {
     case ShortcutScope::Drawing:
-        return presentation::formatShortcutListDisplayText(
-            storage::DrawingShortcutSettings().shortcuts(actionId));
+        return QStringLiteral("drawing_shortcuts/") + actionId;
     case ShortcutScope::Screenshot:
-        return presentation::formatShortcutListDisplayText(
-            storage::ScreenshotShortcutSettings().shortcuts(actionId));
+    case ShortcutScope::ConfiguredAction:
+    case ShortcutScope::PinnedAction:
+        return QStringLiteral("screenshot_shortcuts/") + actionId;
     case ShortcutScope::PinToScreen:
-        return presentation::formatShortcutListDisplayText(
-            storage::PinToScreenShortcutSettings().shortcuts(actionId));
+        return QStringLiteral("pin_to_screen_shortcuts/") + actionId;
     case ShortcutScope::Recording:
-        return presentation::formatShortcutListDisplayText(
-            storage::ScreenRecordingShortcutSettings().shortcuts(actionId));
+        return QStringLiteral("screen_recording_shortcuts/") + actionId;
     case ShortcutScope::GlobalCanvas:
-        return shortcuts::formatShortcutListDisplayText(storage::ShortcutSettings().globalCanvas());
+        return QStringLiteral("global_shortcuts/global_canvas");
     case ShortcutScope::Escape:
-        return presentation::formatShortcutListDisplayText({QStringLiteral("Esc")});
+        return {};
     }
     Q_UNREACHABLE();
+}
+
+QString ScreenshotToolPalette::ShortcutTooltips::Binding::shortcutText() const {
+    using namespace snow_shot;
+    if (scope == ShortcutScope::Escape)
+        return presentation::formatShortcutListDisplayText({QStringLiteral("Esc")});
+    if (scope == ShortcutScope::GlobalCanvas)
+        return shortcuts::formatShortcutListDisplayText(storage::ShortcutSettings().globalCanvas());
+    const auto host = scope == ShortcutScope::Screenshot     ? storage::ShortcutHost::Screenshot
+                      : scope == ShortcutScope::PinnedAction ? storage::ShortcutHost::Pin
+                                                             : storage::ShortcutHost::Configured;
+    const auto& store = storage::ApplicationStorage::instance().configuration();
+    return presentation::formatShortcutListDisplayText(
+        store.shortcutAssignment(configurationKey(), host).bindings);
 }
 
 void ScreenshotToolPalette::ShortcutTooltips::Binding::apply(QWidget* button) const {
@@ -965,12 +986,13 @@ void ScreenshotToolPalette::ShortcutTooltips::clear(QWidget* button) {
         it.value().reset();
 }
 
-void ScreenshotToolPalette::ShortcutTooltips::refresh() const {
+void ScreenshotToolPalette::ShortcutTooltips::refresh(const QSet<QString>& changed) const {
     // A ToolTipChange can release a lazily built menu. Look up each live binding
     // again after dispatch rather than retaining iterators across widget updates.
     const auto buttons = m_bindings.keys();
     for (auto* button : buttons) {
-        if (const auto tooltip = m_bindings.value(button))
+        if (const auto tooltip = m_bindings.value(button);
+            tooltip && (changed.isEmpty() || changed.contains(tooltip->configurationKey())))
             tooltip->apply(button);
     }
 }
@@ -1133,6 +1155,8 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                                        : std::nullopt);
         };
         refreshColor();
+        connect(&storage.configuration(), &snow_shot::storage::ConfigurationStore::shortcutsChanged,
+                m_shortcutTooltips.get(), &ShortcutTooltips::refresh);
         connect(&storage.configuration(), &snow_shot::storage::ConfigurationStore::valueChanged,
                 this, [this, refreshColor](const QString& key, const QJsonValue& value) {
                     if (key == QStringLiteral("drawing/sync_tool_colors") ||
@@ -1145,12 +1169,6 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                         for (int index = 0; index < m_drawingToolGroups.size(); ++index)
                             refreshDrawingToolGroup(index);
                         refreshActionToolGroups();
-                    } else if (key.startsWith(QStringLiteral("screenshot_shortcuts/")) ||
-                               key.startsWith(QStringLiteral("drawing_shortcuts/")) ||
-                               key.startsWith(QStringLiteral("pin_to_screen_shortcuts/")) ||
-                               key.startsWith(QStringLiteral("screen_recording_shortcuts/")) ||
-                               key == QStringLiteral("global_shortcuts/global_canvas")) {
-                        refreshShortcutTooltips();
                     } else if (key == QStringLiteral("screenshot_toolbar/last_filter_tool")) {
                         m_lastFilterTool = filterToolFromSetting(value.toString());
                     } else if (key == QStringLiteral("screenshot_toolbar/last_eraser_tool")) {
@@ -5692,10 +5710,12 @@ void ScreenshotToolPalette::bindActionShortcutTooltip(QWidget* widget, const QSt
     if (itemId == QStringLiteral("confirm") && m_options.showDrawingModeShortcutOnConfirm) {
         scope = ShortcutScope::PinToScreen;
         actionId = QStringLiteral("drawing_mode");
-    } else if (command && command->isImageHandoff() &&
-               m_options.actionToolsLayoutKind ==
-                   snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
-        scope = ShortcutScope::PinToScreen;
+    } else if (m_options.actionToolsLayoutKind ==
+               snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
+        scope = ShortcutScope::PinnedAction;
+    } else if (m_options.actionToolsLayoutKind !=
+               snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools) {
+        scope = ShortcutScope::ConfiguredAction;
     }
     if (actionId.isEmpty()) {
         m_shortcutTooltips->clear(widget);

@@ -147,11 +147,8 @@ inline bool settingsValue(const settings::SettingsFieldDescriptor& field, const 
         // accept every requested binding, including in an atomic multi-action swap.
         if (!json.isArray() || normalized.value.toArray().size() != json.toArray().size())
             return false;
-        const auto policy = field.kind == Kind::ShortcutAction
-                                ? shortcuts::ShortcutPolicy::Native
-                                : shortcuts::ShortcutPolicy::Application;
-        const auto bindings = shortcuts::shortcutBindingsFromJson(normalized.value, true, -1,
-                                                                  nullptr, nullptr, true, policy);
+        const auto bindings = storage::ConfigurationSchema::shortcutBindings(field.configurationKey,
+                                                                             normalized.value);
         *value = QVariant::fromValue(bindings);
         return true;
     }

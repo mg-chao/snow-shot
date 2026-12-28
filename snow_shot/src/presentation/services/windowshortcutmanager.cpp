@@ -540,10 +540,15 @@ WindowShortcutManager::BindingHandle WindowShortcutManager::addBinding(QObject* 
 
 bool WindowShortcutManager::setShortcuts(BindingHandle handle,
                                          const shortcuts::ShortcutBindingList& bindings) {
+    return setResolvedShortcuts(handle, shortcuts::resolveShortcuts(bindings));
+}
+
+bool WindowShortcutManager::setResolvedShortcuts(BindingHandle handle,
+                                                 const shortcuts::ResolvedShortcutList& shortcuts) {
     auto* binding = m_impl->findBinding(handle);
     if (!binding)
         return false;
-    binding->binding.shortcuts = shortcuts::resolveShortcuts(bindings);
+    binding->binding.shortcuts = shortcuts;
     m_impl->cancelReleaseActivations(handle);
     return true;
 }

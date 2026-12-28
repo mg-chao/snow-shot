@@ -36,6 +36,7 @@ struct ShortcutKeyRowConfig {
 
     enum class ValidationScope {
         GlobalShortcut,
+        SharedShortcut,
         ScreenshotShortcut,
         DrawingShortcut,
         PinnedWindowShortcut,

@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTPINNEDWINDOW_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTPINNEDWINDOW_H
 
+#include <QSet>
 #include "snow_shot/platform/openwith.h"
 #include "snow_shot/presentation/screenshotrecognitioncopy.h"
 #include "snow_shot/presentation/mouseoperationinput.h"
@@ -517,7 +518,7 @@ class ScreenshotPinnedWindow final : public QWidget {
 
     void createUi();
     void registerWindowShortcuts();
-    void reloadPinnedWindowShortcuts();
+    void reloadPinnedWindowShortcuts(const QSet<QString>& changed = {});
     void refreshPinnedShortcutDisplays();
     void refreshMenuShortcutDisplays();
     void refreshSelectionMenuShortcutDisplays(adqt::widgets::AdContextMenu* menu) const;

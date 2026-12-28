@@ -521,7 +521,7 @@ QString BuiltInSettingsBackend::selectOptionsError(SettingsSelectBinding binding
     if (binding == SettingsSelectBinding::ScreenRecordingMicrophoneDevice &&
         m_microphoneScan == MicrophoneScan::Failed)
         return QCoreApplication::translate(
-            "SettingsBackend", "Could not load microphones. Reopen the list to try again.");
+            "SettingsBackend", "Could not load microphones. Reopen the list to try again");
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     if (binding == SettingsSelectBinding::TranslationService)
         return m_translationService != nullptr
@@ -2231,12 +2231,10 @@ shortcuts::ShortcutBindingList
 BuiltInSettingsBackend::localShortcuts(SettingsLocalShortcutScope scope,
                                        const QString& shortcutId) const {
     if (scope == SettingsLocalShortcutScope::WindowsContextMenu) {
-        if (!storage::ConfigurationSchema::contains(kMenuShortcutPrefix + shortcutId))
-            return {};
-        return shortcuts::shortcutBindingsFromJson(
-            storage::ApplicationStorage::instance().configuration().value(kMenuShortcutPrefix +
-                                                                          shortcutId),
-            false);
+        return storage::ApplicationStorage::instance()
+            .configuration()
+            .shortcutAssignment(kMenuShortcutPrefix + shortcutId)
+            .bindings;
     }
     if (scope == SettingsLocalShortcutScope::Screenshot) {
         return storage::ScreenshotShortcutSettings().shortcuts(shortcutId);
@@ -2904,6 +2902,7 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         }
         return resetValues(defaults);
     }
+    case SettingsSectionReset::SharedShortcuts:
     case SettingsSectionReset::ScreenshotEditorShortcuts:
     case SettingsSectionReset::ScreenshotOtherShortcuts:
     case SettingsSectionReset::DrawingShortcuts:

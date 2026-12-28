@@ -125,6 +125,17 @@ class Service {
         return snapshots.value(account).value(key).toObject();
     }
 
+    [[nodiscard]] QList<QSet<QString>> lastUpdateGroups() const {
+        QList<QSet<QString>> groups;
+        for (const auto group : lastUpdate.value(u"groups"_s).toArray()) {
+            QSet<QString> keys;
+            for (const auto change : group.toObject().value(u"changes"_s).toArray())
+                keys.insert(change.toObject().value(u"key"_s).toString());
+            groups.append(keys);
+        }
+        return groups;
+    }
+
     void release() {
         const auto responses = std::exchange(held, {});
         for (const auto& respond : responses)
@@ -975,6 +986,459 @@ void blockedShortcutRollback(const QString& path, bool hasCloudRecord) {
             "the stored rollback restores the original local binding without uploading it");
 }
 
+void laterSparseSharedShortcutUpdate(const QString& path) {
+    const auto copy = u"screenshot_shortcuts/copy_to_clipboard"_s;
+    const auto pin = u"pin_to_screen_shortcuts/always_on_top"_s;
+    const QJsonObject f8{{u"portable"_s, u"F8"_s}};
+    const QJsonObject f9{{u"portable"_s, u"F9"_s}};
+    const QJsonObject f10{{u"portable"_s, u"F10"_s}};
+    Service service;
+    service.set(u"A"_s, copy, QJsonArray{f10});
+    service.set(u"A"_s, pin, QJsonArray{f8, f9});
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(copy) == QJsonArray{f10} &&
+                device.store.value(pin) == QJsonArray{f8, f9},
+            "nonconflicting custom bindings must sync on the first pull");
+
+    // An older client changes only Copy. The account has no retired pin records.
+    service.set(u"A"_s, copy, QJsonArray{f8});
+    const int reads = service.reads;
+    device.now = device.now.addSecs(7);
+    device.sync.syncNow();
+    waitUntil([&] { return service.reads > reads && !device.sync.checking(); },
+              "complete the second shortcut pull");
+    require(device.sync.lastSuccessfulSync() == device.now &&
+                device.store.value(copy) == QJsonArray{f8} &&
+                device.store.value(pin) == QJsonArray{f9},
+            "a later sparse snapshot must resolve the same collision as the initial pull");
+}
+
+void concurrentSharedShortcutMigration(const QString& path) {
+    const auto copy = u"screenshot_shortcuts/copy_to_clipboard"_s;
+    const auto pin = u"pin_to_screen_shortcuts/always_on_top"_s;
+    const QJsonObject f8{{u"portable"_s, u"F8"_s}};
+    const QJsonObject f9{{u"portable"_s, u"F9"_s}};
+    const QJsonObject f10{{u"portable"_s, u"F10"_s}};
+    Service service;
+    service.set(u"A"_s, copy, QJsonArray{f8});
+    service.set(u"A"_s, pin, QJsonArray{f8, f9});
+    service.holdWrite = true;
+    Device device(path, service);
+    device.signIn(u"A"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold the corrective upload");
+    service.set(u"A"_s, copy, QJsonArray{f10});
+    service.holdWrite = false;
+    service.release();
+    waitUntil([&] { return !device.sync.checking(); }, "reconcile the newer server revision");
+    require(device.sync.lastSuccessfulSync().isValid() &&
+                device.store.value(copy) == QJsonArray{f10} &&
+                device.store.value(pin) == QJsonArray{f8, f9} &&
+                service.operation(u"A"_s, pin).value(u"value"_s) == QJsonArray{f8, f9},
+            "a concurrent edit that frees the key cancels the obsolete repair");
+}
+
+void retryPinPromotionAfterUnrelatedEdit(const QString& path) {
+    const auto old = u"pin_to_screen_shortcuts/open_in_another_app"_s;
+    const auto key = u"screenshot_shortcuts/open_in_another_app"_s;
+    const auto print = u"screenshot_shortcuts/print"_s;
+    const auto save = u"screenshot_shortcuts/save_as_file"_s;
+    const auto printDefault = snow_shot::storage::ConfigurationSchema::defaultValue(print);
+    const auto saveDefault = snow_shot::storage::ConfigurationSchema::defaultValue(save);
+    const QJsonArray binding{QJsonObject{{u"portable"_s, u"F8"_s}}};
+    Service service;
+    service.set(u"A"_s, old, QJsonArray{QJsonObject{{u"portable"_s, u"Alt+R"_s}}, binding.first()});
+    service.set(u"A"_s, u"pin_to_screen_shortcuts/print"_s, saveDefault);
+    service.set(u"A"_s, u"pin_to_screen_shortcuts/save_as_file"_s, printDefault);
+    service.holdWrite = true;
+    Device device(path, service);
+    device.signIn(u"A"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold the first shortcut promotion");
+    require(device.store.value(key) == binding,
+            "the first pull keeps the alternative that does not conflict with Recapture");
+    service.set(u"A"_s, theme, u"dark"_s);
+    service.holdWrite = false;
+    service.release();
+    waitUntil([&] { return !device.sync.checking(); }, "retry after an unrelated cloud edit");
+    require(device.sync.lastSuccessfulSync().isValid() && device.store.value(theme) == u"dark"_s &&
+                device.store.value(key) == binding &&
+                service.operation(u"A"_s, key).value(u"value"_s) == binding,
+            "an unrelated revision must retry the promotion even when the new key is absent");
+    require(device.store.value(print) == saveDefault && device.store.value(save) == printDefault &&
+                service.operation(u"A"_s, print).value(u"value"_s) == saveDefault &&
+                service.operation(u"A"_s, save).value(u"value"_s) == printDefault &&
+                service.lastUpdateGroups().contains({print, save}),
+            "the retry must upload both sides of the legacy swap in one group");
+    const int writes = service.writes;
+    device.check();
+    require(service.writes == writes, "acknowledged promotions must not be uploaded again");
+}
+
+void legacyPinCustomization(const QString& path) {
+    const auto old = u"pin_to_screen_shortcuts/open_in_another_app"_s;
+    const auto key = u"screenshot_shortcuts/open_in_another_app"_s;
+    const QJsonArray binding{QJsonObject{{u"portable"_s, u"F8"_s}}};
+    Service service;
+    service.set(u"A"_s, old, binding);
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(key) == binding &&
+                service.operation(u"A"_s, key).value(u"value"_s) == binding,
+            "a pin-only customization becomes a durable canonical assignment");
+    service.set(u"A"_s, key, QJsonArray{});
+    device.check();
+    const int writes = service.writes;
+    Device fresh(path + u".fresh"_s, service);
+    fresh.signInAndSync(u"A"_s);
+    require(fresh.store.value(key) == QJsonArray{} && service.writes == writes,
+            "an obsolete pin record cannot override an explicit clear or cause repeated uploads");
+}
+
+void queueLegacyShortcuts(QJsonObject& profile, const QJsonObject& edits,
+                          const QSet<QString>& resets = {}) {
+    auto values = profile.value(u"values"_s).toObject();
+    auto pending = profile.value(u"pending"_s).toObject();
+    const auto confirmed = profile.value(u"confirmed"_s).toObject();
+    auto sequence = profile.value(u"sequence"_s).toString().toULongLong();
+    for (auto it = edits.begin(); it != edits.end(); ++it) {
+        const auto op = it.value().toArray().isEmpty() ? u"clear"_s : u"set"_s;
+        const auto operation = resets.contains(it.key())
+                                   ? QJsonObject{{u"op"_s, u"reset"_s}}
+                                   : QJsonObject{{u"op"_s, op}, {u"value"_s, it.value()}};
+        const auto base = confirmed.contains(it.key()) ? confirmed.value(it.key()) : QJsonValue{};
+        values.insert(it.key(), it.value());
+        pending.insert(it.key(), QJsonObject{{u"operation"_s, operation},
+                                             {u"base"_s, base},
+                                             {u"sequence"_s, QString::number(++sequence)}});
+    }
+    profile.insert(u"values"_s, values);
+    profile.insert(u"pending"_s, pending);
+    profile.insert(u"sequence"_s, QString::number(sequence));
+}
+
+void confirmedPinShortcutsOnUpgrade(const QString& path, bool concurrentEdit) {
+    const auto copy = u"screenshot_shortcuts/copy_to_clipboard"_s;
+    const auto oldCopy = u"pin_to_screen_shortcuts/copy_to_clipboard"_s;
+    const auto upload = u"screenshot_shortcuts/upload_to_cloud"_s;
+    const auto oldUpload = u"pin_to_screen_shortcuts/upload_to_cloud"_s;
+    const auto print = u"screenshot_shortcuts/print"_s;
+    const auto oldPrint = u"pin_to_screen_shortcuts/print"_s;
+    const auto save = u"screenshot_shortcuts/save_as_file"_s;
+    const auto oldSave = u"pin_to_screen_shortcuts/save_as_file"_s;
+    const auto open = u"screenshot_shortcuts/open_in_another_app"_s;
+    const auto oldOpen = u"pin_to_screen_shortcuts/open_in_another_app"_s;
+    const auto edit = u"screenshot_shortcuts/image_editing"_s;
+    const auto oldEdit = u"pin_to_screen_shortcuts/image_editing"_s;
+    const QJsonArray f5{QJsonObject{{u"portable"_s, u"F5"_s}}};
+    const QJsonArray f6{QJsonObject{{u"portable"_s, u"F6"_s}}};
+    const QJsonArray f7{QJsonObject{{u"portable"_s, u"F7"_s}}};
+    const QJsonArray f8{QJsonObject{{u"portable"_s, u"F8"_s}}};
+    const QJsonArray f9{QJsonObject{{u"portable"_s, u"F9"_s}}};
+    const QJsonArray f10{QJsonObject{{u"portable"_s, u"F10"_s}}};
+    const QJsonArray f11{QJsonObject{{u"portable"_s, u"F11"_s}}};
+    const QJsonArray f12{QJsonObject{{u"portable"_s, u"F12"_s}}};
+    Service service;
+    {
+        Device device(path, service);
+        device.signInAndSync(u"A"_s);
+        auto state = device.store.cloudSyncState();
+        const auto owner = state.value(u"owner"_s).toString();
+        auto profile = state.value(u"profiles"_s).toObject().value(owner).toObject();
+        auto values = profile.value(u"values"_s).toObject();
+        const QJsonObject pins{{oldCopy, QJsonArray{QJsonObject{{u"portable"_s, u"F4"_s}}}},
+                               {oldPrint, f7},
+                               {oldOpen, f8},
+                               {oldSave, f10},
+                               {oldEdit, f11}};
+        for (auto it = pins.begin(); it != pins.end(); ++it) {
+            service.set(u"A"_s, it.key(), it.value());
+            values.insert(it.key(), it.value());
+        }
+        // A previously blocked pull can leave a cached assignment behind the server
+        // even when the account has already seen the latest revision.
+        service.set(u"A"_s, oldUpload, f6);
+        values.insert(oldUpload, f5);
+        profile.insert(u"deferred_bindings"_s, QJsonObject{{oldUpload, QJsonValue::Null}});
+        profile.insert(u"values"_s, values);
+        profile.insert(u"confirmed"_s, service.snapshots.value(u"A"_s));
+        profile.insert(u"revision"_s, QString::number(service.revisions.value(u"A"_s)));
+        // A user can also type the factory shortcut explicitly instead of resetting it.
+        queueLegacyShortcuts(profile,
+                             {{oldCopy, device.store.defaultValue(copy)},
+                              {oldPrint, QJsonArray{}},
+                              {oldSave, device.store.defaultValue(save)},
+                              {oldEdit, QJsonArray{}}},
+                             {oldSave});
+        state[u"profiles"_s] = QJsonObject{{owner, profile}};
+        // The file alone promotes F8 but cannot distinguish a pending clear from an
+        // empty v13 default. Only the active account journal knows that intent.
+        require(device.store.setCloudSyncState(state, {{open, f8}, {upload, f5}}) &&
+                    device.store.flushNow().success,
+                "persist an active v13 journal alongside the migrated configuration");
+    }
+
+    service.unavailable = 503;
+    {
+        const auto reads = service.reads;
+        Device offline(path, service);
+        require(offline.store.value(print) == QJsonArray{},
+                "the active account must apply its pending clear before network access");
+        offline.signIn(u"A"_s);
+        waitUntil([&] { return service.reads > reads && !offline.sync.checking(); },
+                  "upgrade a confirmed v13 profile offline");
+        require(offline.store.value(open) == f8 && offline.store.value(print) == QJsonArray{} &&
+                    offline.store.value(save) == offline.store.defaultValue(save) &&
+                    offline.store.flushNow().success,
+                "offline migration must restore the inherited shortcut, clear and reset");
+    }
+    service.unavailable = 0;
+    if (concurrentEdit) {
+        service.set(u"A"_s, oldOpen, f9);
+        service.set(u"A"_s, oldEdit, f12);
+    }
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    const auto expectedOpen = concurrentEdit ? f9 : f8;
+    require(device.store.value(open) == expectedOpen &&
+                service.operation(u"A"_s, open).value(u"value"_s) == expectedOpen,
+            "the latest confirmed pin assignment must become the shared cloud assignment");
+    require(device.store.value(upload) == f6 &&
+                service.operation(u"A"_s, upload).value(u"value"_s) == f6,
+            "an inherited shortcut must be derived from the server even on an unchanged revision");
+    require(device.store.value(print) == QJsonArray{} &&
+                service.operation(u"A"_s, print).value(u"op"_s) == u"clear"_s &&
+                device.store.value(save) == device.store.defaultValue(save) &&
+                service.operation(u"A"_s, save).value(u"op"_s) == u"reset"_s,
+            "a queued clear and reset must supersede unchanged v13 assignments");
+    require(service.operation(u"A"_s, copy).value(u"op"_s) == u"set"_s &&
+                service.operation(u"A"_s, copy).value(u"value"_s) ==
+                    device.store.defaultValue(copy),
+            "an explicit return to a factory shortcut must remain a set operation");
+    const auto expectedEdit = concurrentEdit ? f12 : QJsonArray{};
+    require(device.store.value(edit) == expectedEdit &&
+                service.operation(u"A"_s, edit).value(u"value"_s) == expectedEdit,
+            "a pending clear must yield only to a newer assignment on its own key");
+    const int writes = service.writes;
+    device.check();
+    Device fresh(path + u".fresh"_s, service);
+    fresh.signInAndSync(u"A"_s);
+    require(fresh.store.value(open) == expectedOpen && fresh.store.value(print) == QJsonArray{} &&
+                fresh.store.value(save) == fresh.store.defaultValue(save) &&
+                fresh.store.value(edit) == expectedEdit && service.writes == writes,
+            "subsequent checks and new devices must not revive obsolete pin assignments");
+}
+
+void pendingPinPromotionsOnUpgrade(const QString& path) {
+    const auto print = u"screenshot_shortcuts/print"_s;
+    const auto oldPrint = u"pin_to_screen_shortcuts/print"_s;
+    const auto open = u"screenshot_shortcuts/open_in_another_app"_s;
+    const auto oldOpen = u"pin_to_screen_shortcuts/open_in_another_app"_s;
+    const auto save = u"screenshot_shortcuts/save_as_file"_s;
+    const auto oldSave = u"pin_to_screen_shortcuts/save_as_file"_s;
+    const auto edit = u"screenshot_shortcuts/image_editing"_s;
+    const auto oldEdit = u"pin_to_screen_shortcuts/image_editing"_s;
+    const auto upload = u"screenshot_shortcuts/upload_to_cloud"_s;
+    const auto oldUpload = u"pin_to_screen_shortcuts/upload_to_cloud"_s;
+    const QJsonArray f7{QJsonObject{{u"portable"_s, u"F7"_s}}};
+    const QJsonArray f8{QJsonObject{{u"portable"_s, u"F8"_s}}};
+    const QJsonArray f9{QJsonObject{{u"portable"_s, u"F9"_s}}};
+    const QJsonArray f10{QJsonObject{{u"portable"_s, u"F10"_s}}};
+    const QJsonArray f11{QJsonObject{{u"portable"_s, u"F11"_s}}};
+    const QJsonArray f12{QJsonObject{{u"portable"_s, u"F12"_s}}};
+    Service service;
+    service.snapshots[u"A"_s].insert(upload, QJsonObject{{u"op"_s, u"reset"_s}});
+    ++service.revisions[u"A"_s];
+    {
+        Device device(path, service);
+        device.signInAndSync(u"A"_s);
+        auto state = device.store.cloudSyncState();
+        const auto owner = state.value(u"owner"_s).toString();
+        auto profile = state.value(u"profiles"_s).toObject().value(owner).toObject();
+        require(profile.value(u"joined"_s).toBool() &&
+                    profile.value(u"seed"_s).toObject().isEmpty(),
+                "an existing account has finished seeding its settings");
+        device.account.signOut();
+        state = device.store.cloudSyncState();
+        queueLegacyShortcuts(profile, {{oldPrint, f8},
+                                       {oldOpen, f9},
+                                       {open, QJsonArray{}},
+                                       {oldSave, f10},
+                                       {oldEdit, f11},
+                                       {oldUpload, f7}});
+        state[u"profiles"_s] = QJsonObject{{owner, profile}};
+        require(device.store.setCloudSyncState(state) && device.store.flushNow().success,
+                "persist unsent v13 pin edits after joining the account");
+    }
+    // Upgrade while disconnected, then restart before the first successful pull.
+    service.unavailable = 503;
+    {
+        const auto reads = service.reads;
+        Device offline(path, service);
+        offline.signIn(u"A"_s);
+        waitUntil([&] { return service.reads > reads && !offline.sync.checking(); },
+                  "finish the offline upgrade");
+        require(offline.store.value(print) == f8 && offline.store.value(edit) == f11 &&
+                    offline.store.value(open) == QJsonArray{} &&
+                    offline.store.value(upload) == offline.store.defaultValue(upload) &&
+                    offline.store.flushNow().success,
+                "restore pending shortcuts offline while respecting a clear and a confirmed reset");
+    }
+    service.unavailable = 0;
+    service.set(u"A"_s, save, QJsonArray{});
+    service.set(u"A"_s, oldEdit, f12);
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(print) == f8 &&
+                service.operation(u"A"_s, print).value(u"value"_s) == f8 &&
+                service.operation(u"A"_s, oldPrint).isEmpty(),
+            "an unsent pin customization must sync under its new key without a seed");
+    require(device.store.value(open) == QJsonArray{} && device.store.value(save) == QJsonArray{} &&
+                service.operation(u"A"_s, open).value(u"op"_s) == u"clear"_s &&
+                service.operation(u"A"_s, save).value(u"value"_s) == QJsonArray{} &&
+                service.operation(u"A"_s, upload).value(u"op"_s) == u"reset"_s &&
+                service.operation(u"A"_s, oldOpen).isEmpty() &&
+                service.operation(u"A"_s, oldUpload).isEmpty() &&
+                service.operation(u"A"_s, oldSave).isEmpty(),
+            "canonical clears and resets take precedence over legacy edits");
+    require(device.store.value(edit) == f12 &&
+                service.operation(u"A"_s, edit).value(u"value"_s) == f12 &&
+                service.operation(u"A"_s, oldEdit).value(u"value"_s) == f12,
+            "a newer edit from a v13 device supersedes an unsent edit of the same pin key");
+    const int writes = service.writes;
+    Device fresh(path + u".fresh"_s, service);
+    fresh.signInAndSync(u"A"_s);
+    require(fresh.store.value(print) == f8 && service.writes == writes,
+            "a fresh device receives the promoted pending shortcut exactly once");
+}
+
+void localPinPromotionStaysLocal(const QString& path) {
+    const auto old = u"pin_to_screen_shortcuts/open_in_another_app"_s;
+    const auto key = u"screenshot_shortcuts/open_in_another_app"_s;
+    const QJsonArray binding{QJsonObject{{u"portable"_s, u"F8"_s}}};
+    {
+        ConfigurationStore store(path, true, true);
+        const QJsonObject state{{u"version"_s, 1},
+                                {u"signed_out"_s, QJsonObject{{key, QJsonArray{}}, {old, binding}}},
+                                {u"signed_out_local_only"_s, QJsonArray{old}}};
+        require(store.setCloudSyncState(state) && store.flushNow().success,
+                "persist a device-only shortcut before the first sign-in");
+    }
+    Service service;
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(key) == binding && service.operation(u"A"_s, key).isEmpty() &&
+                service.operation(u"A"_s, old).isEmpty(),
+            "promoting a device-only pin binding must not seed it into a new account");
+}
+
+void sharedFactoryBindingSurvivesObsoleteRecord(const QString& path) {
+    const auto copy = u"screenshot_shortcuts/copy_to_clipboard"_s;
+    const auto pin = u"pin_to_screen_shortcuts/always_on_top"_s;
+    const auto factory = snow_shot::storage::ConfigurationSchema::defaultValue(copy).toArray();
+    const QJsonObject f9{{u"portable"_s, u"F9"_s}};
+    Service service;
+    service.set(u"A"_s, u"pin_to_screen_shortcuts/copy_to_clipboard"_s, factory);
+    service.set(u"A"_s, pin, QJsonArray{factory.first(), f9});
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(copy) == factory && device.store.value(pin) == QJsonArray{f9} &&
+                service.operation(u"A"_s, copy).isEmpty() &&
+                service.operation(u"A"_s, pin).value(u"value"_s) == QJsonArray{f9},
+            "missing shared defaults resolve collisions without seeding an untouched setting");
+}
+
+void importedShortcutTransfer(const QString& path) {
+    const auto copy = u"screenshot_shortcuts/copy_to_clipboard"_s;
+    const auto pin = u"pin_to_screen_shortcuts/always_on_top"_s;
+    const QJsonObject f8{{u"portable"_s, u"F8"_s}};
+    const QJsonObject f9{{u"portable"_s, u"F9"_s}};
+    Service service;
+    service.set(u"A"_s, pin, QJsonArray{f8, f9});
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    QSet<QString> supplied{copy};
+    const auto imported = snow_shot::storage::ConfigurationSchema::migrateLegacyValues(
+        {{copy, QJsonArray{f8}}, {pin, QJsonArray{f8, f9}}}, 13, u"image_files"_s, &supplied);
+    require(device.store.applySnapshot(imported, 13, &supplied),
+            "apply both sides of a migrated archive transfer");
+    device.check();
+    require(service.operation(u"A"_s, copy).value(u"value"_s) == QJsonArray{f8} &&
+                service.operation(u"A"_s, pin).value(u"value"_s) == QJsonArray{f9} &&
+                device.store.value(copy) == QJsonArray{f8},
+            "sync must transfer the key atomically instead of rolling back the imported command");
+}
+
+void migrateSharedShortcutSnapshot(const QString& path, bool includeRetired) {
+    const auto copy = u"screenshot_shortcuts/copy_to_clipboard"_s;
+    const auto retired = u"pin_to_screen_shortcuts/copy_to_clipboard"_s;
+    const auto pin = u"pin_to_screen_shortcuts/always_on_top"_s;
+    const QJsonObject f8{{u"portable"_s, u"F8"_s}};
+    const QJsonObject f9{{u"portable"_s, u"F9"_s}};
+    const QJsonObject enter{{u"portable"_s, u"Return"_s}};
+    Service service;
+    service.set(u"A"_s, copy, QJsonArray{f8, enter});
+    if (includeRetired)
+        service.set(u"A"_s, retired, QJsonArray{f9});
+    service.set(u"A"_s, pin, QJsonArray{f8, f9});
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(copy) == QJsonArray{f8} &&
+                device.store.value(pin) == QJsonArray{f9} &&
+                !device.store.snapshot().contains(retired),
+            "legacy cloud bindings prioritize shared Copy and keep unrelated pinned keys");
+    service.set(u"A"_s, copy, QJsonArray{enter});
+    device.check();
+    require(device.store.value(copy) == QJsonArray{} && device.store.value(pin) == QJsonArray{f9},
+            "an Enter-only cloud Copy setting is an explicit clear");
+
+    Device fresh(path + u".fresh"_s, service);
+    fresh.signInAndSync(u"A"_s);
+    require(fresh.store.value(copy) == device.store.value(copy) &&
+                fresh.store.value(pin) == device.store.value(pin),
+            "a fresh device must not restore a pin binding removed by migration");
+}
+
+void queuedSharedShortcutsOnUpgrade(const QString& path) {
+    const auto copy = u"screenshot_shortcuts/copy_to_clipboard"_s;
+    const auto old = u"pin_to_screen_shortcuts/copy_to_clipboard"_s;
+    const auto pin = u"pin_to_screen_shortcuts/always_on_top"_s;
+    const auto oldOpen = u"pin_to_screen_shortcuts/open_in_another_app"_s;
+    const auto open = u"screenshot_shortcuts/open_in_another_app"_s;
+    const QJsonObject f8{{u"portable"_s, u"F8"_s}};
+    const QJsonObject f9{{u"portable"_s, u"F9"_s}};
+    const QJsonObject enter{{u"portable"_s, u"Enter"_s}};
+    const QJsonObject values{
+        {copy, QJsonArray{enter, f8}}, {old, QJsonArray{f9}}, {pin, QJsonArray{f8, f9}}};
+    Service service;
+    {
+        Device device(path, service);
+        device.signInAndSync(u"A"_s);
+        const auto owner = device.store.cloudSyncState().value(u"owner"_s).toString();
+        device.account.signOut();
+        auto state = device.store.cloudSyncState();
+        auto seed = values;
+        seed.insert(oldOpen, QJsonArray{QJsonObject{{u"portable"_s, u"F10"_s}}});
+        QJsonObject profile{{u"seed"_s, seed}};
+        auto edits = values;
+        edits.insert(oldOpen, QJsonArray{});
+        queueLegacyShortcuts(profile, edits);
+        state[u"profiles"_s] = QJsonObject{{owner, profile}};
+        require(device.store.setCloudSyncState(state) && device.store.flushNow().success,
+                "persist a legacy account with pending shared and dedicated bindings");
+    }
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(copy) == QJsonArray{f8} &&
+                device.store.value(pin) == QJsonArray{f9} &&
+                service.operation(u"A"_s, copy).value(u"value"_s) == QJsonArray{f8} &&
+                service.operation(u"A"_s, pin).value(u"value"_s) == QJsonArray{f9} &&
+                service.operation(u"A"_s, old).isEmpty(),
+            "restored and queued shortcut edits use the same migrated bindings without duplicates");
+    require(device.store.value(open) == QJsonArray{} && service.operation(u"A"_s, open).isEmpty() &&
+                service.operation(u"A"_s, oldOpen).isEmpty(),
+            "a legacy edit cleared before first sync must not be revived from the seed");
+}
+
 void unsupportedShortcutList(const QString& path) {
     const auto key = u"global_shortcuts/screenshot"_s;
     Service service;
@@ -1002,13 +1466,7 @@ void atomicShortcutSwap(const QString& path, const QString& first, const QString
     require(device.store.setValues({{first, secondChord}, {second, firstChord}, {font, 22}}),
             "submit two dependent bindings and an independent font size");
     device.check();
-    QList<QSet<QString>> groups;
-    for (const auto group : service.lastUpdate.value(u"groups"_s).toArray()) {
-        QSet<QString> keys;
-        for (const auto change : group.toObject().value(u"changes"_s).toArray())
-            keys.insert(change.toObject().value(u"key"_s).toString());
-        groups.append(keys);
-    }
+    const auto groups = service.lastUpdateGroups();
     require(groups.size() == 2 && groups.contains({first, second}) && groups.contains({font}) &&
                 service.operation(u"A"_s, first).value(u"value"_s) == secondChord &&
                 service.operation(u"A"_s, second).value(u"value"_s) == firstChord &&
@@ -1586,9 +2044,24 @@ int main(int argc, char* argv[]) {
     blockedShortcutRollback(temp.filePath(u"rollback-local.json"_s), false);
     atomicShortcutSwap(temp.filePath(u"atomic-swap.json"_s), u"global_shortcuts/screenshot_delay"_s,
                        u"global_shortcuts/screenshot_copy"_s);
+    laterSparseSharedShortcutUpdate(temp.filePath(u"shared-later.json"_s));
+    concurrentSharedShortcutMigration(temp.filePath(u"shared-concurrent.json"_s));
+    retryPinPromotionAfterUnrelatedEdit(temp.filePath(u"shared-retry.json"_s));
+    legacyPinCustomization(temp.filePath(u"shared-promotion.json"_s));
+    confirmedPinShortcutsOnUpgrade(temp.filePath(u"shared-confirmed.json"_s), false);
+    confirmedPinShortcutsOnUpgrade(temp.filePath(u"shared-confirmed-newer.json"_s), true);
+    pendingPinPromotionsOnUpgrade(temp.filePath(u"shared-pending-promotions.json"_s));
+    localPinPromotionStaysLocal(temp.filePath(u"shared-local-promotion.json"_s));
+    sharedFactoryBindingSurvivesObsoleteRecord(temp.filePath(u"shared-default.json"_s));
+    importedShortcutTransfer(temp.filePath(u"shared-import.json"_s));
+    migrateSharedShortcutSnapshot(temp.filePath(u"shared-migration.json"_s), true);
+    migrateSharedShortcutSnapshot(temp.filePath(u"shared-sparse.json"_s), false);
+    queuedSharedShortcutsOnUpgrade(temp.filePath(u"shared-pending.json"_s));
+    atomicShortcutSwap(temp.filePath(u"shared-print-swap.json"_s), u"screenshot_shortcuts/print"_s,
+                       u"pin_to_screen_shortcuts/always_on_top"_s);
     atomicShortcutSwap(temp.filePath(u"shared-ocr-swap.json"_s),
                        u"screenshot_shortcuts/text_recognition"_s,
-                       u"pin_to_screen_shortcuts/save_as_file"_s);
+                       u"pin_to_screen_shortcuts/always_on_top"_s);
     mousePreferencesOnUpgrade(temp.filePath(u"mouse-operations.json"_s));
     signedOutMouseEditMergesWithLegacyCloud(temp.filePath(u"mouse-signed-out.json"_s));
     pendingLegacyMouseEditsOnUpgrade(temp.filePath(u"mouse-pending-upgrade.json"_s));

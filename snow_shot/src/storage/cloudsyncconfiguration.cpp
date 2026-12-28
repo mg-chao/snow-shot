@@ -7,6 +7,7 @@
 #include "snow_shot/app/edition.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/shortcutmigration.h"
 #include "snow_shot/storage/exporttasks.h"
 #include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -22,7 +23,7 @@
 namespace snow_shot::storage {
 namespace {
 
-static_assert(std::size(detail::kCloudSettingKeys) == 334);
+static_assert(std::size(detail::kCloudSettingKeys) == 324);
 
 const auto kTranslationModelKey = QStringLiteral("screenshot_translation/model");
 const auto kInterfaceLanguageKey = QStringLiteral("interface/language");
@@ -235,7 +236,7 @@ QJsonValue cloudSettingLocalValue(const QString& key, const QJsonValue& cloud,
         if (key == radialMenuLayoutKey())
             return ConfigurationSchema::normalize(key, cloud).value;
     }
-    const auto value = cloudSettingValue(key, cloud);
+    const auto value = cloudSettingValue(key, shortcutMigration::removeBuiltIns(key, cloud));
     if (value.isUndefined())
         return kUnavailableCloudValue;
     if (const auto* row = cloudSettingTaskRow(key))
@@ -278,7 +279,7 @@ bool cloudSettingShortcutChangesValid(const QMap<QString, QJsonValue>& current,
     for (auto it = globalChanges.cbegin(); it != globalChanges.cend(); ++it) {
         if (current.value(it.key()) == it.value())
             continue;
-        const auto bindings = shortcuts::shortcutBindingsFromJson(it.value(), false);
+        const auto bindings = ConfigurationSchema::shortcutBindings(it.key(), it.value());
         if (bindings.isEmpty())
             continue;
         for (auto old = current.lowerBound(kGlobalShortcutPrefix);
@@ -286,7 +287,7 @@ bool cloudSettingShortcutChangesValid(const QMap<QString, QJsonValue>& current,
             if (old.key() == it.key() || !cloudSettingSupported(old.key()))
                 continue;
             const auto candidate = globalChanges.value(old.key(), old.value());
-            const auto otherBindings = shortcuts::shortcutBindingsFromJson(candidate, false);
+            const auto otherBindings = ConfigurationSchema::shortcutBindings(old.key(), candidate);
             for (const auto& binding : bindings) {
                 if (std::any_of(otherBindings.cbegin(), otherBindings.cend(),
                                 [&binding](const auto& other) {

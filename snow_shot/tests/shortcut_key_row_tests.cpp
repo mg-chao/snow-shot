@@ -1593,6 +1593,14 @@ void localShortcutRecordersUseOnlyNormalKeyEvents() {
     }
 }
 
+void sharedRecorderForwardsBareShiftToValidation() {
+    PrintScreenRecordingSession session(ShortcutKeyRowConfig::ValidationScope::SharedShortcut);
+    session.key(QEvent::KeyPress, Qt::Key_Shift, Qt::ShiftModifier);
+    session.flush();
+    require(session.validated == QStringList{QStringLiteral("Shift")},
+            "shared actions must validate the same bare Shift binding as screenshot actions");
+}
+
 void recordingShortcutRecorderAcceptsControlKeysAndEscape() {
     for (const auto combination :
          {QKeyCombination(Qt::ControlModifier, Qt::Key_E),
@@ -1737,8 +1745,8 @@ void shortcutRecordersOwnFocusNavigationKeysWhileRecording() {
         KeyCase{Qt::Key_Backtab, Qt::ShiftModifier, QStringLiteral("Shift+Backtab")},
     };
     for (const Scope scope :
-         {Scope::GlobalShortcut, Scope::ScreenshotShortcut, Scope::DrawingShortcut,
-          Scope::PinnedWindowShortcut, Scope::RecordingShortcut}) {
+         {Scope::GlobalShortcut, Scope::SharedShortcut, Scope::ScreenshotShortcut,
+          Scope::DrawingShortcut, Scope::PinnedWindowShortcut, Scope::RecordingShortcut}) {
         for (const Entry entry : {Entry::Empty, Entry::Existing, Entry::Added}) {
             PrintScreenRecordingSession session(
                 scope, entry == Entry::Empty ? QStringList() : QStringList{QStringLiteral("F3")});
@@ -2572,6 +2580,7 @@ int main(int argc, char** argv) {
     printScreenRecordingPreservesEventOrderAndLifecycle();
     localShortcutRecordersUseOnlyNormalKeyEvents();
     applicationEnterRecorderUnifiesBothKeys();
+    sharedRecorderForwardsBareShiftToValidation();
     recordingShortcutRecorderAcceptsControlKeysAndEscape();
     contextMenuRecorderAcceptsOnlyOneLogicalCharacter();
     shortcutRecordersOwnFocusNavigationKeysWhileRecording();

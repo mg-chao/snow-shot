@@ -85,6 +85,8 @@ class WindowShortcutManager final : public QObject {
     [[nodiscard]] BindingHandle addBinding(QObject* owner, Binding binding);
     [[nodiscard]] bool setShortcuts(BindingHandle handle,
                                     const shortcuts::ShortcutBindingList& shortcuts);
+    [[nodiscard]] bool setResolvedShortcuts(BindingHandle handle,
+                                            const shortcuts::ResolvedShortcutList& shortcuts);
     [[nodiscard]] bool removeBinding(BindingHandle handle);
     using HeldKeyQuery = std::function<bool(shortcuts::PhysicalKey)>;
     // Adopt only this held action when focus arrives after its physical press.

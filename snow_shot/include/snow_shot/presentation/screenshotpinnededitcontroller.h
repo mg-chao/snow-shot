@@ -5,7 +5,6 @@
 #include <QPointer>
 #include <QPoint>
 #include <QPointF>
-#include <QMap>
 #include <QRect>
 #include <QJsonObject>
 
@@ -29,8 +28,9 @@ namespace adqt::widgets {
 class AdColorPicker;
 }
 namespace snow_shot::presentation {
+class ConfiguredWindowShortcuts;
 class WindowShortcutManager;
-}
+} // namespace snow_shot::presentation
 
 class ScreenshotPinnedEditController final : public QObject {
     Q_OBJECT
@@ -87,10 +87,9 @@ class ScreenshotPinnedEditController final : public QObject {
     void destroyToolbar();
     void applyHistory(bool redo);
     void resetAutoFilterSession();
-    void registerDrawingShortcuts();
-    void reloadDrawingShortcuts();
-    void registerScreenshotShortcuts();
-    void reloadScreenshotShortcuts();
+    void registerDrawingShortcuts(snow_shot::presentation::ConfiguredWindowShortcuts& configured);
+    void
+    registerScreenshotShortcuts(snow_shot::presentation::ConfiguredWindowShortcuts& configured);
     QScreen* placementScreen() const;
     QRect placementLogicalBounds() const;
     QRect placementPhysicalBounds() const;
@@ -113,8 +112,6 @@ class ScreenshotPinnedEditController final : public QObject {
     ScreenshotPinnedWindow& m_pinnedWindow;
     SnowCanvasWidget& m_canvas;
     snow_shot::presentation::WindowShortcutManager& m_shortcutManager;
-    QMap<QString, quint64> m_drawingShortcutBindings;
-    QMap<QString, quint64> m_screenshotShortcutBindings;
     ScreenshotFloatingToolPaletteWindow* m_toolbarWindow = nullptr;
     std::unique_ptr<ScreenshotCanvasColorSamplingSession> m_canvasColorSampling;
     ScreenshotCanvasColorSampler m_canvasColorSampler;

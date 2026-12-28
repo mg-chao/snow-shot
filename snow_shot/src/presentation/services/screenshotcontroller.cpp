@@ -1141,6 +1141,12 @@ ScreenshotController::Impl::Impl(ScreenshotController& controller,
         });
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
     if (storage.isInitialized()) {
+        QObject::connect(&storage.configuration(),
+                         &snow_shot::storage::ConfigurationStore::shortcutsChanged, &owner,
+                         [this](const QSet<QString>& keys) {
+                             if (m_presentationServices)
+                                 m_presentationServices->reloadConfiguredShortcuts(keys);
+                         });
         QObject::connect(
             &storage.configuration(), &snow_shot::storage::ConfigurationStore::valueChanged, &owner,
             [this](const QString& key, const QJsonValue& value) {
@@ -1162,13 +1168,6 @@ ScreenshotController::Impl::Impl(ScreenshotController& controller,
                     synchronizeQrToolbar();
                 } else if (key.startsWith(QStringLiteral("screenshot_ui/"))) {
                     reloadUiPreferences();
-                } else if ((key == QStringLiteral("capture_history/retention_mode") ||
-                            key.startsWith(QStringLiteral("screenshot_shortcuts/"))) &&
-                           m_presentationServices != nullptr) {
-                    m_presentationServices->reloadConfiguredShortcuts();
-                    if (!m_interaction.inactive()) {
-                        m_presentationServices->updateOverlayState();
-                    }
                 } else if (key == QStringLiteral("text_recognition/model_type") &&
                            m_ownedOcrRecognition != nullptr) {
                     m_ownedOcrRecognition->setModelType(

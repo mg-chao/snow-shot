@@ -21,6 +21,7 @@
 #include "snow_shot/presentation/screenshottoolbarpresenter.h"
 #include "snow_shot/presentation/screenshottoolbarpresentationstatefactory.h"
 #include "snow_shot/storage/applicationstorage.h"
+#include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/settingsadapters.h"
 
 #include <QElapsedTimer>
@@ -369,12 +370,31 @@ void ScreenshotPresentationServices::setQuickSelectionDisabledTools(
     updateOverlayState();
 }
 
-void ScreenshotPresentationServices::reloadConfiguredShortcuts() {
+void ScreenshotPresentationServices::reloadConfiguredShortcuts(const QSet<QString>& changed) {
     if (!snow_shot::storage::ApplicationStorage::instance().isInitialized()) {
         m_configuredShortcuts.reset();
         return;
     }
-    m_configuredShortcuts = snow_shot::storage::ScreenshotShortcutSettings().activeShortcuts();
+    if (!m_configuredShortcuts || changed.isEmpty()) {
+        m_configuredShortcuts = snow_shot::storage::ScreenshotShortcutSettings().activeShortcuts();
+    } else {
+        constexpr QStringView prefix = u"screenshot_shortcuts/";
+        const auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+        bool updated = false;
+        for (const auto& key : changed) {
+            if (!key.startsWith(prefix))
+                continue;
+            const auto id = key.sliced(prefix.size());
+            const auto assignment =
+                store.shortcutAssignment(key, snow_shot::storage::ShortcutHost::Screenshot);
+            if (m_configuredShortcuts->value(id) == assignment.bindings)
+                continue;
+            m_configuredShortcuts->insert(id, assignment.bindings);
+            updated = true;
+        }
+        if (!updated)
+            return;
+    }
     if (m_state->initialized)
         updateOverlayState();
 }
