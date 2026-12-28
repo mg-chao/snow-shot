@@ -1827,6 +1827,66 @@ void nonPngSaveReadsPixelsWithoutEncodingPng() {
     }
 }
 
+void stagedPngSharesTheConfiguredEncoding() {
+    using Level = ScreenshotCompressionLevel;
+    using Artifact = ScreenshotExportArtifact;
+    QTemporaryDir directory;
+    QObject receiver;
+    const auto image = testImage();
+    for (const auto compression : {Level::Low, Level::Medium, Level::High}) {
+        for (const qsizetype budget : {65536, 1}) {
+            std::atomic_int encodings = 0;
+            Artifact::PngCachePolicy policy;
+            policy.maximumBytes = budget;
+            policy.encodingStarted = [&] { ++encodings; };
+            policy.fileEncodingStarted = [&](ScreenshotImageFileFormat) { ++encodings; };
+            std::optional<snow_shot::storage::PreparedPngPayload> original;
+            QByteArray bytes;
+            QString path;
+            bool saved = false;
+            {
+                Artifact artifact(ScreenshotExportSource::fromImage(image), compression, policy);
+                require(artifact.requestStagedPng(
+                            &receiver, QStringLiteral("staged"), {},
+                            [&](ScreenshotExportTaskResult result, Artifact::StagedPng png) {
+                                QFile file(result.savedPath);
+                                require(result.succeeded() && png.directory && png.original &&
+                                            file.open(QIODevice::ReadOnly),
+                                        "a staged file includes the encoder's private PNG");
+                                bytes = file.readAll();
+                                path = result.savedPath;
+                                original = std::move(png.original);
+                                file.close();
+                                require(file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+                                            file.write("edited") == 6,
+                                        "a recipient may overwrite the staged file");
+                            }),
+                        "stage the PNG");
+                const auto copy = directory.filePath(QStringLiteral("copy.png"));
+                require(artifact.requestSaveToPath(
+                            &receiver, copy, ScreenshotImageFileFormat::Png, {100, compression},
+                            [&](ScreenshotExportTaskResult result) {
+                                require(result.succeeded(), "concurrent save must finish");
+                                saved = true;
+                            }),
+                        "save at the configured compression");
+                processUntil([&] { return saved && original.has_value(); });
+                QFile file(copy);
+                require(encodings == 1 && file.open(QIODevice::ReadOnly) && file.readAll() == bytes,
+                        "concurrent PNG consumers must share one encoding at every compression");
+            }
+            processUntil([&] { return !QFileInfo::exists(path); });
+            QBuffer output;
+            require(original->pixelSize() == image.size() &&
+                        original->byteCount() == bytes.size() &&
+                        original->memoryImage().isValid() == (budget > 1) &&
+                        output.open(QIODevice::WriteOnly) && original->writeTo(output) &&
+                        output.data() == bytes,
+                    "the original outlives the artifact and edited file without re-encoding");
+        }
+    }
+}
+
 void fileEncodingsCoalesceAndNormalizeOptions() {
     const QImage image = testImage();
     QTemporaryDir directory;
@@ -4589,6 +4649,7 @@ int main(int argc, char** argv) {
         if (application.arguments().contains(QStringLiteral("--file-encodings-only"))) {
             encodersScanOpacityOnlyWhenNeeded();
             sharedEncodingsCoverNativeAndConvertedImages();
+            stagedPngSharesTheConfiguredEncoding();
             fileEncodingsCoalesceAndNormalizeOptions();
             stagedFilesPublishExclusivelyWithBoundedFallback();
             automaticSaveRetriesANameTakenDuringEncoding();

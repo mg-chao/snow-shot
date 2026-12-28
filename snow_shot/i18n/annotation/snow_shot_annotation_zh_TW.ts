@@ -1027,6 +1027,10 @@
             <translation>開啟文件檔案</translation>
         </message>
         <message>
+            <source>Open in another app</source>
+            <translation>在其他應用程式中開啟</translation>
+        </message>
+        <message>
             <source>Open recording folder</source>
             <translation>開啟錄製資料夾</translation>
         </message>

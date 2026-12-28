@@ -87,7 +87,9 @@
   "export": [
     "ScreenshotClipboardService",
     "ScreenshotCloudUploadJob",
+    "ExportFileCache",
     "ScreenshotExportArtifact",
+    "ScreenshotOpenWith",
     "ScreenshotImageFileService",
     "ScreenshotPdfExport",
     "ScreenshotPrintService",

@@ -1,5 +1,5 @@
-#ifndef SNOW_SHOT_STORAGE_CLIPBOARDFILECACHE_H
-#define SNOW_SHOT_STORAGE_CLIPBOARDFILECACHE_H
+#ifndef SNOW_SHOT_STORAGE_EXPORTFILECACHE_H
+#define SNOW_SHOT_STORAGE_EXPORTFILECACHE_H
 
 #include <QDateTime>
 #include <QMutex>
@@ -11,9 +11,9 @@
 class QLockFile;
 
 namespace snow_shot::storage {
-// Completed exports have a disk lifetime independent of clipboard publications,
-// receivers and application shutdown. Staging directories still use RAII cleanup.
-class ClipboardFileCache final {
+// A staged file is removed with its directory. Call retain() only once the recipient
+// can use the file independently of the originating window or process.
+class ExportFileCache final {
   public:
     static constexpr int RetentionDays = 7;
 
@@ -24,7 +24,7 @@ class ClipboardFileCache final {
         void retain();
 
       private:
-        friend class ClipboardFileCache;
+        friend class ExportFileCache;
         explicit ExportDirectory(const QString& pathTemplate);
         QTemporaryDir m_directory;
         // Destroy the lock before removing an uncommitted staging directory.
@@ -32,9 +32,9 @@ class ClipboardFileCache final {
         QString m_error;
     };
 
-    explicit ClipboardFileCache(QString root);
+    explicit ExportFileCache(QString root);
     [[nodiscard]] static QString defaultRootDirectory();
-    [[nodiscard]] static ClipboardFileCache& shared();
+    [[nodiscard]] static ExportFileCache& shared();
     [[nodiscard]] std::unique_ptr<ExportDirectory>
     createDirectory(QString* error, QDateTime now = QDateTime::currentDateTimeUtc());
     // Filesystem work belongs on the export worker. Expiry uses creation time,
@@ -48,4 +48,4 @@ class ClipboardFileCache final {
 };
 } // namespace snow_shot::storage
 
-#endif // SNOW_SHOT_STORAGE_CLIPBOARDFILECACHE_H
+#endif // SNOW_SHOT_STORAGE_EXPORTFILECACHE_H

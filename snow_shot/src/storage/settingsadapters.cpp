@@ -3,6 +3,7 @@
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
+#include "snow_shot/storage/screenshottoolbarlayout.h"
 
 #include "snow_shot/app/editionfeatures.h"
 
@@ -176,6 +177,7 @@ const QStringList& screenshotShortcutActionIds() {
             QStringLiteral("print"),
             QStringLiteral("save_as_file"),
             QStringLiteral("image_editing"),
+            QStringLiteral("open_in_another_app"),
             QStringLiteral("upload_to_cloud"),
             QStringLiteral("pin_to_screen"),
             QStringLiteral("pin_window_to_screen"),
@@ -232,6 +234,7 @@ const QStringList& pinToScreenShortcutActionIds() {
         QStringLiteral("reset_transform"),
         QStringLiteral("split_image"),
         QStringLiteral("image_editing"),
+        QStringLiteral("open_in_another_app"),
         QStringLiteral("image_compression"),
         QStringLiteral("apply_crop"),
         QStringLiteral("cancel_crop"),
@@ -359,24 +362,6 @@ ReservedShortcut reservedShortcut(shortcuts::ResolvedShortcut shortcut,
             return ReservedShortcut::Undo;
     }
     return ReservedShortcut::None;
-}
-
-QVector<QStringList> stringListArray(const QJsonValue& value) {
-    QVector<QStringList> result;
-    for (const QJsonValue& item : value.toArray()) {
-        if (item.isArray()) {
-            result.push_back(stringList(item));
-        }
-    }
-    return result;
-}
-
-QJsonArray stringArrayArray(const QVector<QStringList>& values) {
-    QJsonArray result;
-    for (const QStringList& value : values) {
-        result.push_back(stringArray(value));
-    }
-    return result;
 }
 
 QColor colorValue(const QString& key) {
@@ -2950,30 +2935,8 @@ bool ScreenshotToolbarSettings::setLastDrawingTool(const QString& tool) const {
     return cache().setValue(QStringLiteral("screenshot_toolbar/last_drawing_tool"), tool);
 }
 
-namespace {
-QString screenshotToolbarLayoutKey(ScreenshotToolbarLayoutKind kind) {
-    switch (kind) {
-    case ScreenshotToolbarLayoutKind::FloatingTools:
-        return QStringLiteral("floating_toolbar/layout");
-    case ScreenshotToolbarLayoutKind::DrawingTools:
-        return QStringLiteral("screenshot_toolbar/layout");
-    case ScreenshotToolbarLayoutKind::ActionTools:
-        return QStringLiteral("screenshot_toolbar/action_tools_layout");
-    case ScreenshotToolbarLayoutKind::PinnedActionTools:
-        return QStringLiteral("pin_to_screen/action_tools_layout");
-    case ScreenshotToolbarLayoutKind::ImageEditingActionTools:
-        return QStringLiteral("image_editing/action_tools_layout");
-    case ScreenshotToolbarLayoutKind::RecordingActionTools:
-        return QStringLiteral("screen_recording/action_tools_layout");
-    }
-    return {};
-}
-} // namespace
-
 ScreenshotToolbarLayout ScreenshotToolbarSettings::layout(ScreenshotToolbarLayoutKind kind) const {
-    const QJsonObject object = cache().value(screenshotToolbarLayoutKey(kind)).toObject();
-    return {stringListArray(object.value(QStringLiteral("positions"))),
-            stringList(object.value(QStringLiteral("hidden")))};
+    return toolbar::fromJson(cache().value(toolbar::key(kind)).toObject());
 }
 
 #if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
@@ -3083,10 +3046,7 @@ bool ScreenshotTranslationSettings::setConfiguration(
 
 bool ScreenshotToolbarSettings::setLayout(ScreenshotToolbarLayoutKind kind,
                                           const ScreenshotToolbarLayout& layout) const {
-    return cache().setValue(
-        screenshotToolbarLayoutKey(kind),
-        QJsonObject{{QStringLiteral("positions"), stringArrayArray(layout.positions)},
-                    {QStringLiteral("hidden"), stringArray(layout.hidden)}});
+    return cache().setValue(toolbar::key(kind), toolbar::toJson(layout));
 }
 
 WatermarkContent WatermarkContentSettings::content() const {

@@ -1679,6 +1679,10 @@
             <translation>沒有隱藏的工具</translation>
         </message>
         <message>
+            <source>Open in another app</source>
+            <translation>在其他應用程式中開啟</translation>
+        </message>
+        <message>
             <source>Pin to screen</source>
             <translation>固定到螢幕</translation>
         </message>
@@ -4143,6 +4147,10 @@
         <message>
             <source>Open image stitching with selected image files, or an empty window if no images are selected</source>
             <translation>使用選取的影像檔案開啟影像拼接；未選取影像時開啟空白視窗</translation>
+        </message>
+        <message>
+            <source>Open in another app</source>
+            <translation>在其他應用程式中開啟</translation>
         </message>
         <message>
             <source>Open pin to screen management</source>

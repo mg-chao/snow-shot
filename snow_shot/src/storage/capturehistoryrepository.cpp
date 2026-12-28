@@ -31,6 +31,7 @@
 #include <mutex>
 #include <thread>
 #include <utility>
+#include <variant>
 
 namespace snow_shot::storage {
 namespace {
@@ -56,9 +57,11 @@ struct Snapshot {
     QMap<QString, qint64> pendingDeletions;
 };
 
+using EncodedFile = std::variant<QByteArray, PreparedPngPayload>;
+
 struct EncodedDraft {
     StoredRecord stored;
-    QMap<QString, QByteArray> files;
+    QMap<QString, EncodedFile> files;
 };
 
 template <typename Result> std::shared_future<Result> readyFuture(Result result) {
@@ -107,6 +110,8 @@ QString sourceText(CaptureHistorySource source) {
         return QStringLiteral("repeat_last_capture");
     case CaptureHistorySource::OpenedInImageEditing:
         return QStringLiteral("opened_in_image_editing");
+    case CaptureHistorySource::OpenedInAnotherApp:
+        return QStringLiteral("opened_in_another_app");
     }
     return {};
 }
@@ -275,7 +280,7 @@ bool parseRecord(const QJsonObject& object, StoredRecord* stored) {
          {CaptureHistorySource::CopiedToClipboard, CaptureHistorySource::SavedToFile,
           CaptureHistorySource::PinnedToScreen, CaptureHistorySource::CurrentMonitor,
           CaptureHistorySource::FocusedWindow, CaptureHistorySource::RepeatLastCapture,
-          CaptureHistorySource::OpenedInImageEditing}) {
+          CaptureHistorySource::OpenedInImageEditing, CaptureHistorySource::OpenedInAnotherApp}) {
         if (object.value(QStringLiteral("source")).toString() == sourceText(source)) {
             record.source = source;
             sourceFound = true;
@@ -427,9 +432,15 @@ QByteArray indexBytes(const Snapshot& snapshot) {
         .toJson(QJsonDocument::Compact);
 }
 
-StorageResult writeFile(const QString& path, const QByteArray& bytes) {
+StorageResult writeFile(const QString& path, const EncodedFile& contents) {
     QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+    const auto write = [&] {
+        if (const auto* png = std::get_if<PreparedPngPayload>(&contents))
+            return png->writeTo(file);
+        const auto& bytes = std::get<QByteArray>(contents);
+        return file.write(bytes) == bytes.size();
+    };
+    if (!file.open(QIODevice::WriteOnly) || !write() || !file.commit()) {
         return StorageResult::failure(
             QCoreApplication::translate("CaptureHistoryRepository",
                                         "Unable to write screenshot history file %1: %2")
@@ -497,31 +508,30 @@ bool encodeDraft(const CaptureHistoryDraft& draft, qint64 quota, EncodedDraft* r
     if (!resultOnly)
         result->files.insert(stored.canvasFileName, draft.canvasHistory);
     qint64 pixels = 0;
-    const auto addImage = [&](const QSize& size, const QString& name,
-                              const std::function<QByteArray()>& encode) -> qint64 {
+    const auto addImage = [&](const QSize& size, const QString& name, auto encode) -> qint64 {
         const qint64 count = static_cast<qint64>(size.width()) * size.height();
         if (!CaptureHistoryRepository::supportsImageSize(size) ||
             pixels > kMaximumPixelsPerRecord - count) {
             return 0;
         }
         pixels += count;
-        QByteArray bytes = encode();
-        if (bytes.isEmpty() || record.totalBytes > quota - bytes.size()) {
+        EncodedFile contents = encode();
+        const auto* png = std::get_if<PreparedPngPayload>(&contents);
+        const qint64 length = png ? png->byteCount() : std::get<QByteArray>(contents).size();
+        if (length <= 0 || record.totalBytes > quota - length)
             return 0;
-        }
-        const qint64 length = bytes.size();
         record.totalBytes += length;
-        result->files.insert(name, std::move(bytes));
+        result->files.insert(name, std::move(contents));
         return length;
     };
     if (draft.resultImage.has_value() || draft.preparedResultImage.has_value()) {
         const QSize size = draft.preparedResultImage ? draft.preparedResultImage->pixelSize()
                                                      : draft.resultImage->size();
         stored.resultFileName = QStringLiteral("capture_result.png");
-        const qint64 bytes = addImage(size, *stored.resultFileName, [&]() {
-            return draft.preparedResultImage ? draft.preparedResultImage->bytes()
-                                             : snow_shot::image_codec::encodePng(
-                                                   *draft.resultImage, draft.pngCompressionLevel);
+        const qint64 bytes = addImage(size, *stored.resultFileName, [&]() -> EncodedFile {
+            if (draft.preparedResultImage)
+                return *draft.preparedResultImage;
+            return snow_shot::image_codec::encodePng(*draft.resultImage, draft.pngCompressionLevel);
         });
         if (bytes == 0)
             return false;

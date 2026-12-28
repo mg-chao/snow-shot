@@ -7,6 +7,7 @@
 #include <QPointF>
 #include <QRectF>
 #include <QString>
+#include "snow_shot/platform/openwith.h"
 #include "snow_shot/presentation/globalmousetypes.h"
 #include "snow_shot/presentation/screenshotclipboardpin.h"
 Q_MOC_INCLUDE("snow_shot/presentation/screenshotpinnedimagesnapshot.h")
@@ -115,6 +116,7 @@ class ScreenshotController : public QObject {
 
     void setPrintService(ScreenshotPrintService* service);
     void setAirDropService(ScreenshotAirDropService* service);
+    void setOpenWithLauncher(snow_shot::platform::OpenWithLauncher launcher);
     // Accepted handoffs report the editor's load result through the completion callback.
     using ImageEditingPresenter = std::function<bool(QImage, std::function<void(bool)>)>;
     void setImageEditingPresenter(ImageEditingPresenter presenter);

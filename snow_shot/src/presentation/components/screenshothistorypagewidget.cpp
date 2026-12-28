@@ -178,6 +178,8 @@ QString sourceKey(storage::CaptureHistorySource source) {
         return QStringLiteral("repeat-last-capture");
     case storage::CaptureHistorySource::OpenedInImageEditing:
         return QStringLiteral("image-editing");
+    case storage::CaptureHistorySource::OpenedInAnotherApp:
+        return QStringLiteral("open-in-another-app");
     }
     return QStringLiteral("clipboard");
 }
@@ -839,6 +841,9 @@ class HistoryEntryWidget final : public HistoryEntryCard {
             break;
         case storage::CaptureHistorySource::OpenedInImageEditing:
             m_sourceLabel->setText(HistoryEntryWidget::tr("Image editing"));
+            break;
+        case storage::CaptureHistorySource::OpenedInAnotherApp:
+            m_sourceLabel->setText(HistoryEntryWidget::tr("Open in another app"));
             break;
         }
         history_page::updateEntryButton(m_editButton,
@@ -1900,6 +1905,7 @@ void ScreenshotHistoryPageWidget::retranslateUi() {
             {sourceOption(QStringLiteral("clipboard"), tr("Copy to clipboard")),
              sourceOption(QStringLiteral("file"), tr("Save as file")),
              sourceOption(QStringLiteral("image-editing"), tr("Image editing")),
+             sourceOption(QStringLiteral("open-in-another-app"), tr("Open in another app")),
              sourceOption(QStringLiteral("pinned"), tr("Pin to screen")),
              sourceOption(QStringLiteral("current-monitor"), tr("Current monitor")),
              sourceOption(QStringLiteral("focused-window"), tr("Focused window")),

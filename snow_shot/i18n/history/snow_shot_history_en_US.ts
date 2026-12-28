@@ -126,6 +126,10 @@
             <translation>More actions</translation>
         </message>
         <message>
+            <source>Open in another app</source>
+            <translation>Open in another app</translation>
+        </message>
+        <message>
             <source>Pin this screenshot to the screen</source>
             <translation>Pin this screenshot to the screen</translation>
         </message>
@@ -1937,6 +1941,10 @@ Files:
         <message>
             <source>No screenshot history</source>
             <translation>No screenshot history</translation>
+        </message>
+        <message>
+            <source>Open in another app</source>
+            <translation>Open in another app</translation>
         </message>
         <message>
             <source>Pin to screen</source>

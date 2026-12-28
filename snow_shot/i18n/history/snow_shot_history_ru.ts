@@ -126,6 +126,10 @@
             <translation>Другие действия</translation>
         </message>
         <message>
+            <source>Open in another app</source>
+            <translation>Открыть в другом приложении</translation>
+        </message>
+        <message>
             <source>Pin this screenshot to the screen</source>
             <translation>Закрепить этот скриншот на экране</translation>
         </message>
@@ -1942,6 +1946,10 @@ Files:
         <message>
             <source>No screenshot history</source>
             <translation>История скриншотов пуста</translation>
+        </message>
+        <message>
+            <source>Open in another app</source>
+            <translation>Открыть в другом приложении</translation>
         </message>
         <message>
             <source>Pin to screen</source>

@@ -2,6 +2,13 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="ru" sourcelanguage="en_US">
     <context>
+        <name>ExportFileCache</name>
+        <message>
+            <source>The export directory could not be locked</source>
+            <translation>Не удалось заблокировать папку экспорта</translation>
+        </message>
+    </context>
+    <context>
         <name>ImageCompressionWindow</name>
         <message>
             <source>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</source>
@@ -245,6 +252,17 @@
         <message>
             <source>WebP image (*.webp)</source>
             <translation>Изображение WebP (*.webp)</translation>
+        </message>
+    </context>
+    <context>
+        <name>ScreenshotOpenWith</name>
+        <message>
+            <source>Choose an application to open “%1”</source>
+            <translation>Выберите приложение для открытия файла «%1»</translation>
+        </message>
+        <message>
+            <source>The image could not be opened in another app</source>
+            <translation>Не удалось открыть изображение в другом приложении</translation>
         </message>
     </context>
     <context>

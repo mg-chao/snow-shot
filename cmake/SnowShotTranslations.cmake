@@ -103,7 +103,7 @@ function(snow_shot_add_translations target)
             snow_shot
             snow_shot_storage
             snow_shot_shortcuts
-            snow_shot_clipboard_files
+            snow_shot_export_files
             snow_shot_collage_core
             snow_shot_collage
             snow_shot_image_split_core
@@ -133,6 +133,8 @@ function(snow_shot_add_translations target)
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/windows/nativeprint.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/macos/nativeprint.mm"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/macos/nativeairdrop.mm"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/macos/openwith.mm"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/presentation/services/screenshotopenwith.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/presentation/pinned/livewindowsource.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/windows/livewindownative.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/macos/livewindownative.mm"

@@ -200,6 +200,7 @@ ScreenshotToolPalette::Options editorOptions() {
         storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools);
     options.moveToolPresentation = ScreenshotToolPalette::MoveToolPresentation::Pan;
     options.showAirDropButton = true;
+    options.showOpenInAnotherAppAction = true;
     options.actions = ScreenshotToolPalette::CopyAction | ScreenshotToolPalette::PinAction;
     options.copyButtonWithNeutralIcon = false;
     options.separatorBeforeConfirm = false;
@@ -344,7 +345,7 @@ struct ImageEditingWindow::Impl {
           autoFilter(new ScreenshotAutoFilterController(
               [this] { return document.bounds(); }, [this](auto done) { done(document.image()); },
               &q)),
-          exporter(services.printing, &q, services.pin, services.airDrop) {
+          exporter(services.printing, &q, services.pin, services.airDrop, services.openWith) {
         // Window flag changes and short minimize/restore cycles can hide the
         // modal transiently. Only evict expensive, reproducible data after idle.
         cacheReleaseTimer.setObjectName(QStringLiteral("imageEditingCacheReleaseTimer"));
@@ -604,6 +605,8 @@ struct ImageEditingWindow::Impl {
                          [this] { exportContent(ExportOperation::Print); });
         QObject::connect(palette, &ScreenshotToolPalette::cloudUploadRequested, &q,
                          [this] { exportContent(ExportOperation::Upload); });
+        QObject::connect(palette, &ScreenshotToolPalette::openInAnotherAppRequested, &q,
+                         [this] { exportContent(ExportOperation::OpenInAnotherApp); });
 #ifdef Q_OS_MACOS
         QObject::connect(palette, &ScreenshotToolPalette::airDropRequested, &q,
                          [this] { exportContent(ExportOperation::AirDrop); });
@@ -691,8 +694,9 @@ struct ImageEditingWindow::Impl {
                         QStringLiteral("text_recognition"), QStringLiteral("text_recognition_copy"),
                         QStringLiteral("text_translation"), QStringLiteral("copy_to_clipboard"),
                         QStringLiteral("save_as_file"), QStringLiteral("quick_save"),
-                        QStringLiteral("print"), QStringLiteral("upload_to_cloud"),
-                        QStringLiteral("move_tool"), QStringLiteral("pin_to_screen")}
+                        QStringLiteral("open_in_another_app"), QStringLiteral("print"),
+                        QStringLiteral("upload_to_cloud"), QStringLiteral("move_tool"),
+                        QStringLiteral("pin_to_screen")}
                          .contains(it.key()))
                     continue;
                 WindowShortcutManager::Binding binding;
@@ -1558,10 +1562,13 @@ bool ImageEditingWindow::Impl::exportContent(ExportOperation operation,
         operation != ExportOperation::Pin && session && session->active() ? session : nullptr;
     const QString contentKey = recognition ? recognition->activeContentKey() : QString{};
     const auto state = document.rasterKey();
-    const auto finish = [this, lifetime, operation, recognition, contentKey,
-                         state](const QByteArray& checkpoint, bool recognitionContent, bool success,
-                                ImageEditingError error) {
+    const auto finish = [this, lifetime, operation, recognition, contentKey, state,
+                         generation = loadGeneration](const QByteArray& checkpoint,
+                                                      bool recognitionContent, bool success,
+                                                      ImageEditingError error) {
         if (!lifetime || closing)
+            return;
+        if (operation == ExportOperation::OpenInAnotherApp && generation != loadGeneration)
             return;
         if (operation == ExportOperation::Upload)
             palette->setCloudUploadBusy(false);

@@ -1679,6 +1679,10 @@
             <translation>Скрытых инструментов нет</translation>
         </message>
         <message>
+            <source>Open in another app</source>
+            <translation>Открыть в другом приложении</translation>
+        </message>
+        <message>
             <source>Pin to screen</source>
             <translation>Закрепить на экране</translation>
         </message>
@@ -4143,6 +4147,10 @@
         <message>
             <source>Open image stitching with selected image files, or an empty window if no images are selected</source>
             <translation>Открыть склейку изображений с выбранными файлами или пустое окно, если изображения не выбраны</translation>
+        </message>
+        <message>
+            <source>Open in another app</source>
+            <translation>Открыть в другом приложении</translation>
         </message>
         <message>
             <source>Open pin to screen management</source>

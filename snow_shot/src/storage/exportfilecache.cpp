@@ -1,4 +1,4 @@
-#include "snow_shot/storage/clipboardfilecache.h"
+#include "snow_shot/storage/exportfilecache.h"
 #include "snow_shot/app/distribution.h"
 
 #include <QCoreApplication>
@@ -9,7 +9,7 @@
 #include <utility>
 
 namespace snow_shot::storage {
-ClipboardFileCache::ExportDirectory::ExportDirectory(const QString& pathTemplate)
+ExportFileCache::ExportDirectory::ExportDirectory(const QString& pathTemplate)
     : m_directory(pathTemplate) {
     if (!m_directory.isValid()) {
         m_error = m_directory.errorString();
@@ -18,24 +18,25 @@ ClipboardFileCache::ExportDirectory::ExportDirectory(const QString& pathTemplate
     m_lock = std::make_unique<QLockFile>(m_directory.filePath(QStringLiteral(".lock")));
     m_lock->setStaleLockTime(0);
     if (!m_lock->tryLock(0)) {
-        m_error = QCoreApplication::translate("ScreenshotController",
-                                              "The clipboard export directory could not be locked");
+        m_error = QCoreApplication::translate("ExportFileCache",
+                                              "The export directory could not be locked");
     }
 }
 
-ClipboardFileCache::ExportDirectory::~ExportDirectory() = default;
+ExportFileCache::ExportDirectory::~ExportDirectory() = default;
 
-QString ClipboardFileCache::ExportDirectory::path() const {
+QString ExportFileCache::ExportDirectory::path() const {
     return m_directory.path();
 }
 
-void ClipboardFileCache::ExportDirectory::retain() {
+void ExportFileCache::ExportDirectory::retain() {
     m_directory.setAutoRemove(false);
 }
 
-ClipboardFileCache::ClipboardFileCache(QString root) : m_root(std::move(root)) {}
+ExportFileCache::ExportFileCache(QString root) : m_root(std::move(root)) {}
 
-QString ClipboardFileCache::defaultRootDirectory() {
+QString ExportFileCache::defaultRootDirectory() {
+    // Keep the original cache roots so expiry also covers files from earlier releases.
     if (app::distribution::isStoreManaged()) {
         const QString localState = app::distribution::writableDataDirectory();
         return localState.isEmpty() ? QString()
@@ -44,13 +45,13 @@ QString ClipboardFileCache::defaultRootDirectory() {
     return QDir::temp().filePath(QStringLiteral("snow-shot-clipboard"));
 }
 
-ClipboardFileCache& ClipboardFileCache::shared() {
-    static ClipboardFileCache cache(defaultRootDirectory());
+ExportFileCache& ExportFileCache::shared() {
+    static ExportFileCache cache(defaultRootDirectory());
     return cache;
 }
 
-std::unique_ptr<ClipboardFileCache::ExportDirectory>
-ClipboardFileCache::createDirectory(QString* error, QDateTime now) {
+std::unique_ptr<ExportFileCache::ExportDirectory> ExportFileCache::createDirectory(QString* error,
+                                                                                   QDateTime now) {
     if (m_root.isEmpty()) {
         if (error)
             *error = QCoreApplication::translate("StorageDirectoryChange",
@@ -78,7 +79,7 @@ ClipboardFileCache::createDirectory(QString* error, QDateTime now) {
     return directory;
 }
 
-void ClipboardFileCache::removeExpired(QDateTime now) const {
+void ExportFileCache::removeExpired(QDateTime now) const {
     if (m_root.isEmpty())
         return;
     const qint64 cutoff = now.addDays(-RetentionDays).toMSecsSinceEpoch();

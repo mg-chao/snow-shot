@@ -1,5 +1,5 @@
 #include "snow_shot/presentation/screenshotclipboardservice.h"
-#include "snow_shot/storage/clipboardfilecache.h"
+#include "snow_shot/storage/exportfilecache.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -107,7 +107,7 @@ void abandonedReceiversReleaseInputsAndFinishHandles() {
     require(!called, "destroyed receivers must not receive completion callbacks");
 }
 
-QString retainedClipboardFile(snow_shot::storage::ClipboardFileCache& cache) {
+QString retainedClipboardFile(snow_shot::storage::ExportFileCache& cache) {
     QString error;
     auto directory = cache.createDirectory(&error);
     require(bool(directory), "clipboard export directory must be available");
@@ -123,7 +123,7 @@ QString retainedClipboardFile(snow_shot::storage::ClipboardFileCache& cache) {
 void clipboardFilesOutlivePublications() {
     QTemporaryDir root;
     require(root.isValid(), "clipboard cache fixture root must be available");
-    snow_shot::storage::ClipboardFileCache cache(root.path());
+    snow_shot::storage::ExportFileCache cache(root.path());
     QString previousPath;
     for (bool cancel : {false, true}) {
         auto receiver = std::make_unique<QObject>();
@@ -168,7 +168,7 @@ void clipboardFilesOutlivePublications() {
 void fileUrlCommitsRetainOnlyTransferredFiles() {
     QTemporaryDir root;
     require(root.isValid(), "clipboard cache fixture root must be available");
-    snow_shot::storage::ClipboardFileCache cache(root.path());
+    snow_shot::storage::ExportFileCache cache(root.path());
     auto* clipboard = QApplication::clipboard();
     for (bool transfer : {false, true}) {
         auto directory = cache.createDirectory(nullptr);
@@ -550,7 +550,7 @@ void completionCanCancelOtherCommitsAndStartANewBatch() {
 void replacementDuringImagePublicationSupersedesCopy() {
     QTemporaryDir root;
     require(root.isValid(), "clipboard cache fixture root must be available");
-    snow_shot::storage::ClipboardFileCache cache(root.path());
+    snow_shot::storage::ExportFileCache cache(root.path());
     auto directory = cache.createDirectory(nullptr);
     require(bool(directory), "clipboard export directory must be available");
     const auto path = QDir(directory->path()).filePath(QStringLiteral("image.png"));
@@ -675,7 +675,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     if (app.arguments().contains(QStringLiteral("--clipboard-file-shutdown"))) {
         const auto index = app.arguments().indexOf(QStringLiteral("--clipboard-file-shutdown"));
-        snow_shot::storage::ClipboardFileCache cache(app.arguments().at(index + 1));
+        snow_shot::storage::ExportFileCache cache(app.arguments().at(index + 1));
         const QString firstPath = retainedClipboardFile(cache);
         const QString secondPath = retainedClipboardFile(cache);
         auto mime = std::make_unique<QMimeData>();

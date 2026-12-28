@@ -126,6 +126,10 @@
             <translation>更多操作</translation>
         </message>
         <message>
+            <source>Open in another app</source>
+            <translation>在其他應用程式中開啟</translation>
+        </message>
+        <message>
             <source>Pin this screenshot to the screen</source>
             <translation>將此截圖固定到螢幕</translation>
         </message>
@@ -1932,6 +1936,10 @@ Files:
         <message>
             <source>No screenshot history</source>
             <translation>沒有截圖歷史</translation>
+        </message>
+        <message>
+            <source>Open in another app</source>
+            <translation>在其他應用程式中開啟</translation>
         </message>
         <message>
             <source>Pin to screen</source>

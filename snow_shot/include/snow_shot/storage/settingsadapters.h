@@ -2,6 +2,7 @@
 #define SNOW_SHOT_STORAGE_SETTINGSADAPTERS_H
 
 #include "snow_shot/storage/exporttasks.h"
+#include "snow_shot/storage/screenshottoolbarlayout.h"
 #include "snow_shot/app/edition.h"
 #include "snow_shot/clouduploadconfiguration.h"
 #if SNOW_SHOT_ENABLE_API_CONFIGURATION
@@ -77,29 +78,6 @@ struct ScreenshotSavePathShortcut {
     QString path;
     friend bool operator==(const ScreenshotSavePathShortcut&,
                            const ScreenshotSavePathShortcut&) = default;
-};
-
-struct ScreenshotToolbarLayout {
-    QVector<QStringList> positions;
-    QStringList hidden;
-
-    friend bool operator==(const ScreenshotToolbarLayout& first,
-                           const ScreenshotToolbarLayout& second) {
-        return first.positions == second.positions && first.hidden == second.hidden;
-    }
-    friend bool operator!=(const ScreenshotToolbarLayout& first,
-                           const ScreenshotToolbarLayout& second) {
-        return !(first == second);
-    }
-};
-
-enum class ScreenshotToolbarLayoutKind {
-    PinnedActionTools,
-    DrawingTools,
-    ActionTools,
-    FloatingTools,
-    RecordingActionTools,
-    ImageEditingActionTools,
 };
 
 [[nodiscard]] QColor colorFromRgbaString(const QString& value);

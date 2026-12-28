@@ -2,6 +2,13 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="zh_TW" sourcelanguage="en_US">
     <context>
+        <name>ExportFileCache</name>
+        <message>
+            <source>The export directory could not be locked</source>
+            <translation>無法鎖定匯出目錄</translation>
+        </message>
+    </context>
+    <context>
         <name>ImageCompressionWindow</name>
         <message>
             <source>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</source>
@@ -245,6 +252,17 @@
         <message>
             <source>WebP image (*.webp)</source>
             <translation>WebP 影像 (*.webp)</translation>
+        </message>
+    </context>
+    <context>
+        <name>ScreenshotOpenWith</name>
+        <message>
+            <source>Choose an application to open “%1”</source>
+            <translation>選擇用來開啟「%1」的應用程式</translation>
+        </message>
+        <message>
+            <source>The image could not be opened in another app</source>
+            <translation>無法在其他應用程式中開啟影像</translation>
         </message>
     </context>
     <context>

@@ -667,7 +667,7 @@ void directImagesPersistWithoutTouchingTheEditor(
                 "direct capture must retain its native desktop origin before canvas normalization");
         require(draft.pngCompressionLevel == 9 && draft.displayPngCompressionLevel == 6 &&
                     draft.preparedResultImage.has_value() &&
-                    draft.preparedResultImage->bytes().constData() == png.constData(),
+                    draft.preparedResultImage->memoryImage().bytes().constData() == png.constData(),
                 "direct capture history did not separate display compression from prepared "
                 "result encoding");
         for (const auto [setting, expected] : {std::pair{ScreenshotCompressionLevel::Low, 0},

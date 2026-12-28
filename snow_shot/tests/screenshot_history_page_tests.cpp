@@ -1094,6 +1094,17 @@ void emptyStateRemainsVisibleAfterFilteringEmptyHistory() {
                 badge->text() == QStringLiteral("Image editing"),
             "the Image editing filter displays the matching history entry and source label");
 
+    nonMatchingRecord.id = QStringLiteral("open-with-record");
+    nonMatchingRecord.source = storage::CaptureHistorySource::OpenedInAnotherApp;
+    dataSource.setRecords({nonMatchingRecord});
+    page.refresh();
+    sourceFilter->setCurrentValues({QStringLiteral("open-in-another-app")});
+    flushEvents();
+    badge = page.findChild<QLabel*>(QStringLiteral("screenshotHistorySourceBadge"));
+    require(!title->isVisible() && badge && badge->isVisible() &&
+                badge->text() == QStringLiteral("Open in another app"),
+            "the Open in another app filter matches its own history source");
+
     nonMatchingRecord.id = QStringLiteral("repeat-record");
     nonMatchingRecord.source = storage::CaptureHistorySource::RepeatLastCapture;
     dataSource.setRecords({nonMatchingRecord});

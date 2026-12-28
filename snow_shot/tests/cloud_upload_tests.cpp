@@ -122,13 +122,14 @@ void settingsContracts() {
         storage::ScreenshotToolbarLayout legacy;
         legacy.positions = {{QStringLiteral("quick-save"), QStringLiteral("save-as-file")}};
         const auto migrated = presentation::toolbar_layout::normalizedLayout(legacy, kind);
-        require(migrated.positions.first().first() == QStringLiteral("upload-to-cloud"),
-                "cloud appended to popover by reversed storage order");
         const auto stack = presentation::toolbar_layout::stackPresentation(
             migrated.positions.first(), [](const QString&) { return true; });
         require(stack.entryItemId() == QStringLiteral("save-as-file") &&
-                    stack.popoverItemIds.last() == QStringLiteral("upload-to-cloud"),
-                "retain Save primary and append upload option");
+                    stack.popoverItemIds.last(3) ==
+                        QStringList{QStringLiteral("upload-to-cloud"),
+                                    QStringLiteral("image-editing"),
+                                    QStringLiteral("open-in-another-app")},
+                "retain Save as primary and place upload before the image actions");
         legacy.positions.clear();
         legacy.hidden = {QStringLiteral("save-as-file")};
         require(presentation::toolbar_layout::normalizedLayout(legacy, kind)

@@ -9,6 +9,7 @@
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/presentation/imageeditingwindow.h"
 #include "snow_shot/presentation/imageeditingcanvas.h"
+#include "../src/presentation/imageediting/imageeditingexportcontroller.h"
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
@@ -46,6 +47,7 @@
 #include <QTextEdit>
 #include <QWheelEvent>
 #include <QMouseEvent>
+#include <QPromise>
 #include <QTranslator>
 #include <QScreen>
 #include <QScopeGuard>
@@ -138,11 +140,14 @@ class EditorCatalog final {
     QString text(const char* source,
                  const QMetaObject& context =
                      snow_shot::presentation::ImageEditingWindow::staticMetaObject) const {
-        const auto translated = m_translator.translate(context.className(), source);
+        return text(source, context.className());
+    }
+    QString text(const char* source, const char* context) const {
+        const auto translated = m_translator.translate(context, source);
         if (translated.isEmpty() || translated == QString::fromUtf8(source))
             throw std::runtime_error(QStringLiteral("Missing %1 translation for %2 in %3")
                                          .arg(m_translator.language(), QString::fromUtf8(source),
-                                              QString::fromLatin1(context.className()))
+                                              QString::fromLatin1(context))
                                          .toStdString());
         return translated;
     }
@@ -162,8 +167,10 @@ adqt::widgets::AdMessageHandle* editorMessage(snow_shot::presentation::ImageEdit
 adqt::widgets::AdMessageHandle* statusMessage(snow_shot::presentation::ImageEditingWindow& window) {
     return editorMessage(window, QStringLiteral("imageEditingStatus"));
 }
-void verifyStatusTranslation(snow_shot::presentation::ImageEditingWindow& window,
-                             const char* source) {
+void verifyStatusTranslation(
+    snow_shot::presentation::ImageEditingWindow& window, const char* source,
+    const char* context =
+        snow_shot::presentation::ImageEditingWindow::staticMetaObject.className()) {
     QPointer handle = statusMessage(window);
     require(handle && handle->content() == QString::fromUtf8(source),
             "the editor starts with the expected English status");
@@ -171,7 +178,7 @@ void verifyStatusTranslation(snow_shot::presentation::ImageEditingWindow& window
         EditorCatalog catalog(QStringLiteral("ru"));
         QApplication::processEvents();
         require(handle && handle == statusMessage(window) &&
-                    handle->content() == catalog.text(source),
+                    handle->content() == catalog.text(source, context),
                 "language changes update the active editor status in place");
     }
     QApplication::processEvents();
@@ -606,6 +613,143 @@ snow_shot::presentation::ImageEditingSource source() {
     value.canvasRect = QRectF(-20, 15, 6, 5);
     return value;
 }
+constexpr auto kOpenWithFailure = "The image could not be opened in another app";
+
+void verifyOpenInAnotherApp() {
+    using namespace snow_shot::presentation;
+    using Axis = ImageEditingDocument::CropAxis;
+    using Result = snow_shot::platform::OpenWithResult;
+    QPromise<Result> firstLaunch;
+    firstLaunch.start();
+    bool accepted = false;
+    int requests = 0;
+    QString path;
+    ImageEditingServices services;
+    services.openWith = [&](const QString& file) {
+        ++requests;
+        path = file;
+        if (requests == 1)
+            return firstLaunch.future();
+        return QtFuture::makeReadyValueFuture(accepted ? Result::Accepted : Result::Dismissed);
+    };
+    ImageEditingWindow editor(services);
+    int completions = 0;
+    QObject::connect(&editor, &ImageEditingWindow::exportFinished, [&](bool success) {
+        require(success == accepted, "only accepted chooser launches count as an export");
+        ++completions;
+    });
+    auto original = source();
+    original.image.fill(QColor(20, 40, 80, 128));
+    editor.present(original);
+    auto& document = *editor.document();
+    require(document.crop(Axis::Rows, 2, 6) && editor.dirty(), "start with unsaved edits");
+    const auto exported = document.image();
+    auto* open = editor.palette()->findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotOpenInAnotherAppButton"));
+    require(open, "the editor toolbar has Open in another app");
+    open->click();
+    awaitCondition([&] { return requests == 1; }, "dispatch the first native request");
+    require(editor.dirty() && completions == 0, "dispatch alone cannot mark edits exported");
+    firstLaunch.addResult(Result::Failed);
+    firstLaunch.finish();
+    awaitCondition([&] { return completions == 1; }, "reject the first chooser launch");
+    require(editor.dirty() && editor.modal()->isOpen() && !QFileInfo::exists(path),
+            "a rejected request keeps edits unsaved and removes the file");
+    verifyStatusTranslation(editor, kOpenWithFailure, "ScreenshotOpenWith");
+    open->click();
+    awaitCondition([&] { return completions == 2; }, "dismiss the second chooser");
+    require(requests == 2 && editor.dirty() && editor.modal()->isOpen() && !statusMessage(editor) &&
+                !QFileInfo::exists(path),
+            "dismissal leaves edits unsaved and discards the staged PNG without an error");
+    accepted = true;
+    const snow_shot::storage::ScreenshotShortcutSettings shortcuts;
+    const QString id = QStringLiteral("open_in_another_app");
+    require(shortcuts.setShortcuts(id, {QStringLiteral("F9")}),
+            "assign the screenshot shortcut while the editor is open");
+    auto* canvas = editor.canvas();
+    canvas->window()->activateWindow();
+    canvas->setFocus();
+    QApplication::processEvents();
+    require(open->toolTip().contains(QStringLiteral("F9")),
+            "the editor displays the updated screenshot shortcut");
+    for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+        PhysicalKeyEvent event(type, Qt::Key_F9, Qt::NoModifier);
+        QApplication::sendEvent(canvas, &event);
+    }
+    require(document.crop(Axis::Columns, 3, 8), "change the image while the export is pending");
+    awaitCondition([&] { return completions == 3; }, "accept the edited PNG");
+    require(requests == 3 && editor.modal()->isOpen() && editor.dirty() && document.undo() &&
+                !editor.dirty(),
+            "only the version accepted by the other app counts as exported");
+    require(shortcuts.setShortcuts(id, {}), "clear the editor shortcut");
+    QApplication::processEvents();
+    PhysicalKeyEvent cleared(QEvent::ShortcutOverride, Qt::Key_F9, Qt::NoModifier);
+    QApplication::sendEvent(canvas, &cleared);
+    require(!cleared.isAccepted() && !open->toolTip().contains(QStringLiteral("F9")),
+            "clearing the shortcut releases the key and removes its hint");
+    editor.requestClose();
+    QImage saved(path);
+    saved.setColorSpace(exported.colorSpace());
+    require(!editor.dirty() && path.endsWith(QStringLiteral(".png")) &&
+                saved.convertToFormat(exported.format()) == exported,
+            "a later read gets the original edited PNG after the editor closes");
+}
+
+void verifyOpenInAnotherAppPreparationError() {
+    using namespace snow_shot::presentation;
+    // An upstream diagnostic can have the same wording as the native failure.
+    const auto detail = QString::fromUtf8(kOpenWithFailure);
+    auto input = ScreenshotExportSource::fromRowSourceLoader(
+        [detail](QObject*, auto ready) {
+            ready({}, detail);
+            return true;
+        },
+        1024);
+    QWidget owner;
+    bool launched = false;
+    ImageEditingExportController exporter(nullptr, &owner, {}, nullptr, [&](const QString&) {
+        launched = true;
+        return QtFuture::makeReadyValueFuture(snow_shot::platform::OpenWithResult::Failed);
+    });
+    bool completed = false;
+    exporter.start(ImageEditingExportController::Operation::OpenInAnotherApp, std::move(input),
+                   &owner, nullptr, [&](bool success, const ImageEditingError& error) {
+                       require(!success && error == ImageEditingError(detail),
+                               "PNG preparation preserves the original diagnostic verbatim");
+                       completed = true;
+                   });
+    awaitCondition([&] { return completed; }, "report the PNG preparation failure");
+    require(!launched && !exporter.busy(), "failed preparation finishes without a chooser");
+}
+
+void verifyOpenInAnotherAppShutdown() {
+    using namespace snow_shot::presentation;
+    using Result = snow_shot::platform::OpenWithResult;
+    QPromise<Result> chooser;
+    chooser.start();
+    bool launched = false;
+    bool completed = false;
+    ImageEditingServices services;
+    QString path;
+    services.openWith = [&](const QString& file) {
+        path = file;
+        launched = true;
+        return chooser.future();
+    };
+    ImageEditingWindow editor(services);
+    QObject::connect(&editor, &ImageEditingWindow::exportFinished, &editor,
+                     [&](bool) { completed = true; });
+    editor.present(source());
+    editor.palette()->openInAnotherAppRequested();
+    awaitCondition([&] { return launched; }, "dispatch the chooser before shutting down");
+    editor.shutdown();
+    chooser.addResult(Result::Accepted);
+    chooser.finish();
+    QApplication::processEvents();
+    require(!completed && !QImage(path).isNull(),
+            "a late acceptance retains the file without notifying the closed editor");
+}
+
 void verifyRecognitionOverlayViewport() {
     using namespace snow_shot::presentation;
     auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
@@ -2576,6 +2720,12 @@ void runImageEditingTests() {
                     record.originalText == QStringLiteral("Preserved source text"),
                 "closed-pin marks survive editing transfer while source text remains unchanged");
         storedWindow.shutdown();
+        return;
+    }
+    if (QApplication::arguments().contains(QStringLiteral("--open-with-only"))) {
+        verifyOpenInAnotherApp();
+        verifyOpenInAnotherAppPreparationError();
+        verifyOpenInAnotherAppShutdown();
         return;
     }
     if (QApplication::arguments().contains(QStringLiteral("--image-editing-pin-only"))) {

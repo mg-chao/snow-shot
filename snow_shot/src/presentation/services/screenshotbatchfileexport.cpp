@@ -3,7 +3,7 @@
 #include "screenshotexportfiletransfer_p.h"
 
 #include "snow_shot/presentation/screenshotencodingsettings.h"
-#include "snow_shot/storage/clipboardfilecache.h"
+#include "snow_shot/storage/exportfilecache.h"
 #include "snow_shot/storage/exportfilename.h"
 
 #include <QApplication>
@@ -77,7 +77,7 @@ void removeStagedPaths(const QStringList& paths) {
 
 struct ScreenshotBatchFileExport::Output {
     std::optional<QTemporaryDir> groupDirectory;
-    std::unique_ptr<storage::ClipboardFileCache::ExportDirectory> clipboard;
+    std::unique_ptr<storage::ExportFileCache::ExportDirectory> clipboard;
     QDir directory;
     int nextSuffix = 1;
 
@@ -90,7 +90,7 @@ struct ScreenshotBatchFileExport::Output {
                 cancel);
         if (copy) {
             QString error;
-            clipboard = storage::ClipboardFileCache::shared().createDirectory(&error);
+            clipboard = storage::ExportFileCache::shared().createDirectory(&error);
             if (!clipboard)
                 return fileFailure(std::move(error), cancel);
             directory.setPath(clipboard->path());

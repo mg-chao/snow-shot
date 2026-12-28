@@ -1860,8 +1860,9 @@ void builtInCatalogIsCompleteAndValid() {
         {29, "screenshot-shortcut.upload_to_cloud", "screenshot_shortcuts/upload_to_cloud"},
         {30, "screenshot-shortcut.save_as_file", "screenshot_shortcuts/save_as_file"},
         {31, "screenshot-shortcut.image_editing", "screenshot_shortcuts/image_editing"},
-        {32, "screenshot-shortcut.cancel_screenshot", "screenshot_shortcuts/cancel_screenshot"},
-        {33, "screenshot-shortcut.copy_to_clipboard", "screenshot_shortcuts/copy_to_clipboard"},
+        {32, "screenshot-shortcut.open_in_another_app", "screenshot_shortcuts/open_in_another_app"},
+        {33, "screenshot-shortcut.cancel_screenshot", "screenshot_shortcuts/cancel_screenshot"},
+        {34, "screenshot-shortcut.copy_to_clipboard", "screenshot_shortcuts/copy_to_clipboard"},
     };
     bool newScreenshotShortcutContractsMatch = screenshotShortcuts != nullptr;
     for (const ScreenshotShortcutContract& contract : newScreenshotShortcutContracts) {
@@ -1902,7 +1903,7 @@ void builtInCatalogIsCompleteAndValid() {
                 5 &&
 #endif
             everyShortcutSectionUsesTwoColumns && screenshotShortcuts != nullptr &&
-            screenshotShortcuts->items.size() == 34 &&
+            screenshotShortcuts->items.size() == 35 &&
             screenshotShortcuts->itemLayout == settings::SettingsSectionItemLayout::TwoColumnGrid &&
             screenshotShortcuts->items.constFirst().id ==
                 QStringLiteral("screenshot-shortcut.move_tool") &&
@@ -1959,8 +1960,10 @@ void builtInCatalogIsCompleteAndValid() {
             screenshotShortcuts->items.at(31).title.translated() ==
                 QStringLiteral("Image editing") &&
             screenshotShortcuts->items.at(32).title.translated() ==
-                QStringLiteral("Cancel screenshot") &&
+                QStringLiteral("Open in another app") &&
             screenshotShortcuts->items.at(33).title.translated() ==
+                QStringLiteral("Cancel screenshot") &&
+            screenshotShortcuts->items.at(34).title.translated() ==
                 QStringLiteral("Copy to clipboard") &&
             newScreenshotShortcutContractsMatch &&
             std::get<settings::SettingsLocalShortcutDefinition>(
@@ -1975,7 +1978,7 @@ void builtInCatalogIsCompleteAndValid() {
             std::get<settings::SettingsLocalShortcutDefinition>(
                 drawingShortcuts->items.at(2).payload)
                     .scope == settings::SettingsLocalShortcutScope::Drawing &&
-            pinToScreenShortcuts != nullptr && pinToScreenShortcuts->items.size() == 48 &&
+            pinToScreenShortcuts != nullptr && pinToScreenShortcuts->items.size() == 49 &&
             pinToScreenShortcuts->items.at(35).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/batch_select_all") &&
             pinToScreenShortcuts->items.at(36).configurationKey ==
@@ -1984,6 +1987,10 @@ void builtInCatalogIsCompleteAndValid() {
                 QStringLiteral("pin_to_screen_shortcuts/batch_copy_files_to_clipboard") &&
             pinToScreenShortcuts->items.at(38).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/batch_save_as_file") &&
+            pinToScreenShortcuts->items.at(41).configurationKey ==
+                QStringLiteral("pin_to_screen_shortcuts/open_in_another_app") &&
+            pinToScreenShortcuts->items.at(41).title.translated() ==
+                QStringLiteral("Open in another app") &&
             playbackShortcutContractsMatch &&
             pinToScreenShortcuts->itemLayout ==
                 settings::SettingsSectionItemLayout::TwoColumnGrid &&
@@ -4486,7 +4493,7 @@ int main(int argc, char** argv) {
         require(catalog.validationErrors().isEmpty(), "batch shortcuts preserve catalog validity");
         const auto* section = catalog.section(QStringLiteral("shortcuts-mouse"),
                                               QStringLiteral("pin-to-screen-shortcuts"));
-        require(section && section->items.size() == 48,
+        require(section && section->items.size() == 49,
                 "pinned shortcuts expose all four batch commands");
         for (const auto& id :
              {QStringLiteral("batch_select_all"), QStringLiteral("batch_image_stitching"),

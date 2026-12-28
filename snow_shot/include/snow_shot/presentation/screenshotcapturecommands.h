@@ -29,6 +29,11 @@ struct ScreenshotCaptureCommand {
     bool supportsSilentExecution = false;
     ImageRequirement image = ImageRequirement::None;
 
+    [[nodiscard]] bool isImageHandoff() const {
+        return execute == &ScreenshotToolbarCommandSink::openSelectionInImageEditor ||
+               execute == &ScreenshotToolbarCommandSink::openSelectionInAnotherApp;
+    }
+
     [[nodiscard]] bool availableWith(ScreenshotImageAvailability availability) const {
         return image == ImageRequirement::None ||
                availability == ScreenshotImageAvailability::Interactive ||
@@ -164,6 +169,13 @@ inline constexpr ScreenshotCaptureCommand screenshotCaptureCommands[] = {
      &ScreenshotToolbarCommandSink::cancelCapture,
      {}},
     {ScreenshotController::CaptureAction::None,
+     QLatin1StringView("open_in_another_app"),
+     QLatin1StringView("open-in-another-app"),
+     &ScreenshotToolbarCommandSink::openSelectionInAnotherApp,
+     {},
+     false,
+     ImageRequirement::Interactive},
+    {ScreenshotController::CaptureAction::None,
      {},
      QLatin1StringView("airdrop"),
      &ScreenshotToolbarCommandSink::airDropSelection,
@@ -203,6 +215,16 @@ captureCommandForAction(ScreenshotToolbarCommandSink::Action action) {
     for (const auto& command : screenshotCaptureCommands)
         if (command.execute == action)
             return &command;
+    return nullptr;
+}
+
+inline const ScreenshotCaptureCommand* captureCommandForItem(QStringView id) {
+    for (const auto& command : screenshotCaptureCommands) {
+        // The OCR follow-up shares the button but has its own keyboard command.
+        if (command.item == id &&
+            command.pending != ScreenshotController::CaptureAction::RecognizeTextAndCopy)
+            return &command;
+    }
     return nullptr;
 }
 

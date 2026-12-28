@@ -23,6 +23,7 @@ class ImageEditingError final {
         ExportPreparationFailed,
         ExportStartFailed,
         PrintingUnavailable,
+        OpenWithLaunchFailed,
         AirDropPreparationFailed,
         UploadNotConfigured,
         NoRecognitionResult,

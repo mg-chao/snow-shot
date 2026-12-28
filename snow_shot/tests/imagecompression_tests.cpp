@@ -6,7 +6,7 @@
 #include "snow_shot/presentation/screenshotsavepreviewcanvas.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
-#include "snow_shot/storage/clipboardfilecache.h"
+#include "snow_shot/storage/exportfilecache.h"
 #include "snow_shot/storage/pinnedwindowrepository.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snowimageqtcodec.h"
@@ -717,7 +717,7 @@ void runImageCompressionTests() {
         QStringLiteral("compression-test-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
     require(settings.setManualSaveFilenameFormat(filename), "Set a unique clipboard export name");
     require(settings.setCopyImageFileToClipboard(true), "Enable staging for the superseded copy");
-    const QDir clipboardCache(storage::ClipboardFileCache::defaultRootDirectory());
+    const QDir clipboardCache(storage::ExportFileCache::defaultRootDirectory());
     ImageCompressionWindowCoordinator windows;
     windows.presentSnapshot(snapshot);
     auto* modal = child<AdModal>(&windows, "imageCompressionWindow");

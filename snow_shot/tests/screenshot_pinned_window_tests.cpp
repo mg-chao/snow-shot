@@ -187,6 +187,7 @@ int macPinnedContentDragTests(
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QPromise>
 #include <QPushButton>
 #include <QRegion>
 #include <QScreen>
@@ -1373,6 +1374,9 @@ class ScreenshotPinnedWindowTestAccess {
     static void airDrop(ScreenshotPinnedWindow& window, ScreenshotAirDropService* service) {
         window.m_airDropService = service;
         window.airDropContent();
+    }
+    static bool openWithPending(const ScreenshotPinnedWindow& window) {
+        return window.m_openWithPending.has_value();
     }
     static bool airDropPending(const ScreenshotPinnedWindow& window) {
         return window.m_airDropPending;
@@ -25588,6 +25592,88 @@ void pinnedPrintingWithoutToolbarAndDelayedCompletion(bool locked) {
     }
 }
 
+void requirePinnedExportPixels(const QImage& image, const QImage& expected, const char* message);
+
+void pinnedOpenInAnotherApp() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    QString path;
+    QImage expected;
+    int starts = 0;
+    QPromise<snow_shot::platform::OpenWithResult> chooser;
+    chooser.start();
+    {
+        ScreenshotPinnedWindow window;
+        auto config = cachedOcrPinConfig(nullptr);
+        config.imageSource.materializedImage.fill(QColor(100, 50, 20, 128));
+        config.openWith = [&](const QString& file) {
+            path = file;
+            ++starts;
+            if (starts == 1)
+                return chooser.future();
+            return QtFuture::makeReadyValueFuture(snow_shot::platform::OpenWithResult::Accepted);
+        };
+        require(window.present(config), "present an editable pin for Open in another app");
+        waitForUi(30);
+        Access::editSelectionOffscreen(window, true);
+        auto* edit = window.findChild<ScreenshotPinnedEditController*>();
+        require(edit && edit->toolbarWindow(), "pin exposes an editing toolbar");
+        auto* palette = edit->toolbarWindow()->palette();
+        palette->brushRequested();
+        auto* canvas = window.findChild<SnowCanvasWidget*>();
+        require(canvas, "pin has a drawing canvas");
+        canvas_quick_selection_test::drawStroke(*canvas);
+        Access::setGeneralOpacity(window, 60);
+        expected = pinnedExportSnapshotPixels(Access::imageOutput(window), window);
+        auto* open = palette->findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("screenshotOpenInAnotherAppButton"));
+        require(open, "the pinned toolbar has Open in another app");
+        open->click();
+        open->click();
+        translation_tests::waitUntil([&] { return starts == 1; }, "launch the pin chooser");
+        open->click();
+        chooser.addResult(snow_shot::platform::OpenWithResult::Dismissed);
+        chooser.finish();
+        translation_tests::waitUntil([&] { return !Access::openWithPending(window); },
+                                     "retire the dismissed pin chooser");
+        require(starts == 1 && !QFileInfo::exists(path),
+                "repeated activation shares one pending chooser and dismissal removes the PNG");
+        const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+        const QString id = QStringLiteral("open_in_another_app");
+        require(shortcuts.setShortcuts(id, {QStringLiteral("F8")}),
+                "assign Open in another app while the pin is visible");
+        sendShortcut(*canvas, Qt::Key_F8);
+        releaseShortcut(*canvas, Qt::Key_F8);
+        translation_tests::waitUntil(
+            [&] { return starts == 2 && !Access::openWithPending(window); },
+            "open the pin by shortcut");
+        require(shortcuts.setShortcuts(id, {}), "clear the pinned shortcut");
+        PhysicalKeyEvent cleared(QEvent::ShortcutOverride, Qt::Key_F8, Qt::NoModifier);
+        QApplication::sendEvent(canvas, &cleared);
+        require(!cleared.isAccepted(), "clearing the pinned shortcut releases its key");
+        require(window.isVisible() && edit->editMode() &&
+                    !window.property("saveDialogOpen").toBool(),
+                "opening externally leaves the pin visible and editable");
+        const auto exportPending = [] {
+            return snow_shot::runtime::RuntimeActivityTracker::shared().snapshot().activeCount > 0;
+        };
+        open->click();
+        require(starts == 2 && exportPending(), "PNG preparation is still pending");
+        ScreenshotClipboardContent replacement;
+        replacement.image = QImage(expected.size(), QImage::Format_RGBA8888);
+        replacement.image.fill(Qt::yellow);
+        require(Access::replace(window, std::move(replacement)),
+                "replace the pin before the prepared PNG reaches the launcher");
+        translation_tests::waitUntil([&] { return !exportPending(); },
+                                     "drain pending pin export and delivery callbacks");
+        require(starts == 2, "a replaced pin must not launch its stale PNG");
+    }
+    require(starts == 2 && path.endsWith(QStringLiteral(".png")),
+            "the pin opens one PNG per toolbar click or shortcut");
+    requirePinnedExportPixels(
+        QImage(path), expected,
+        "the cached pin retains rendered annotations, opacity and transparency");
+}
+
 void pinnedAirDropLifecycle() {
     using Access = ScreenshotPinnedWindowTestAccess;
     using Service = ScreenshotAirDropService;
@@ -31443,6 +31529,10 @@ int main(int argc, char* argv[]) {
         }
         if (app.arguments().contains(QStringLiteral("--cloud-upload-only"))) {
             pinnedCloudUploadHiddenToolbar();
+            return 0;
+        }
+        if (app.arguments().contains(QStringLiteral("--open-with-only"))) {
+            pinnedOpenInAnotherApp();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--airdrop-only"))) {

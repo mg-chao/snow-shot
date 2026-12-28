@@ -2068,8 +2068,14 @@ void airDropToolbarRoutingAndLayoutMigration() {
     const QString air = QStringLiteral("airdrop"), print = QStringLiteral("print"),
                   save = QStringLiteral("save-as-file"), quick = QStringLiteral("quick-save"),
                   cloud = QStringLiteral("upload-to-cloud");
-    const QStringList stored = supported ? QStringList{cloud, air, print, quick, save}
-                                         : QStringList{cloud, print, quick, save};
+    QStringList stored{QStringLiteral("open-in-another-app"),
+                       QStringLiteral("image-editing"),
+                       cloud,
+                       print,
+                       quick,
+                       save};
+    if (supported)
+        stored.insert(3, air);
     for (const auto kind : {Kind::ActionTools, Kind::PinnedActionTools}) {
         require(layout::defaultPositions(kind).contains(stored),
                 "default save stack has AirDrop after Print");
@@ -2117,8 +2123,10 @@ void airDropToolbarRoutingAndLayoutMigration() {
             require(layout::normalizedLayout(Layout{{}, {save}}, kind).hidden.contains(air),
                     "AirDrop inherits a hidden Save group");
             auto movedPrint = layout::normalizedLayout(Layout{{{print}, {save}}, {}}, kind);
+            auto expected = stored;
+            expected.removeAll(print);
             require(movedPrint.positions.first() == QStringList{print} &&
-                        movedPrint.positions[1] == QStringList{cloud, air, quick, save},
+                        movedPrint.positions[1] == expected,
                     "custom Print placement stays intact while AirDrop joins Save");
         }
         for (const bool enabled : {false, true}) {
@@ -2199,9 +2207,14 @@ void printToolbarRoutingAndLayoutMigration() {
     const QString upload = QStringLiteral("upload-to-cloud");
     const QString quick = QStringLiteral("quick-save");
     const QString save = QStringLiteral("save-as-file");
-    QStringList saveStack{upload, print, quick, save};
+    QStringList saveStack{QStringLiteral("open-in-another-app"),
+                          QStringLiteral("image-editing"),
+                          upload,
+                          print,
+                          quick,
+                          save};
 #ifdef Q_OS_MACOS
-    saveStack.insert(1, QStringLiteral("airdrop"));
+    saveStack.insert(3, QStringLiteral("airdrop"));
 #endif
     for (const auto kind : {Kind::ActionTools, Kind::PinnedActionTools}) {
         const auto verifyStorage = [kind](
@@ -2287,7 +2300,8 @@ void liveWindowPinToolbarGroupAndLayoutMigration() {
     const QString live = QStringLiteral("pin-window-to-screen");
     const bool supported = snow_shot::app::editionActionToolAvailable(live);
     const QStringList group = supported ? QStringList{live, pin} : QStringList{pin};
-    require(layout::actionDefaultPositions().contains(group),
+    require(layout::defaultPositions(snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools)
+                .contains(group),
             "live pin shares the default Pin to Screen position");
     for (const Layout& input :
          {Layout{{{pin}}, {}}, Layout{{{pin, QStringLiteral("save-as-file")}}, {}},
@@ -2327,7 +2341,10 @@ void liveWindowPinToolbarGroupAndLayoutMigration() {
         auto options = screenshotOptions();
         options.actions = ScreenshotToolPalette::PinAction;
         if (configured)
-            options.actionToolsLayout = Layout{layout::actionDefaultPositions(), {}};
+            options.actionToolsLayout =
+                Layout{layout::defaultPositions(
+                           snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools),
+                       {}};
         ScreenshotToolPalette palette(options);
         prepare(palette);
         palette.show();

@@ -1743,7 +1743,8 @@ void screenshotUiSchemaRepairsStructuredValues() {
                      QJsonArray{QStringLiteral("text-recognition")},
                      QJsonArray{QStringLiteral("text-translation")},
                      QJsonArray{QStringLiteral("scrolling-screenshot")},
-                     QJsonArray{QStringLiteral("image-editing"), QStringLiteral("upload-to-cloud"),
+                     QJsonArray{QStringLiteral("open-in-another-app"),
+                                QStringLiteral("image-editing"), QStringLiteral("upload-to-cloud"),
 #ifdef Q_OS_MACOS
                                 QStringLiteral("airdrop"),
 #endif
@@ -1889,7 +1890,8 @@ void screenshotUiSchemaRepairsStructuredValues() {
             actionLayout.value(QStringLiteral("positions")).toArray() ==
                 QJsonArray{
                     QJsonArray{
-                        QStringLiteral("image-editing"), QStringLiteral("upload-to-cloud"),
+                        QStringLiteral("open-in-another-app"), QStringLiteral("image-editing"),
+                        QStringLiteral("upload-to-cloud"),
 #ifdef Q_OS_MACOS
                         QStringLiteral("airdrop"),
 #endif
@@ -1934,6 +1936,7 @@ void screenshotUiSchemaRepairsStructuredValues() {
                                               QStringLiteral("quick-save"),
                                               QStringLiteral("save-as-file"),
                                               QStringLiteral("image-editing"),
+                                              QStringLiteral("open-in-another-app"),
                                               QStringLiteral("separator"),
                                               QStringLiteral("cancel"),
                                               QStringLiteral("copy")}},
@@ -2056,9 +2059,9 @@ void screenshotUiAdaptersRoundTripTypedValues() {
             "typed toolbar layout did not preserve normalized visible and hidden entries");
 
     const storage::ScreenshotToolbarLayout actionLayout{
-        {{QStringLiteral("image-editing"), QStringLiteral("upload-to-cloud"),
-          QStringLiteral("quick-save"), QStringLiteral("save-as-file"),
-          QStringLiteral("record-screen")},
+        {{QStringLiteral("open-in-another-app"), QStringLiteral("image-editing"),
+          QStringLiteral("upload-to-cloud"), QStringLiteral("quick-save"),
+          QStringLiteral("save-as-file"), QStringLiteral("record-screen")},
          {QStringLiteral("document-recognition"), QStringLiteral("table-recognition")}},
         {QStringLiteral("barcode-recognition"), QStringLiteral("pin-window-to-screen"),
          QStringLiteral("pin-to-screen"), QStringLiteral("convert-to-markdown"),
@@ -2093,7 +2096,8 @@ void screenshotUiAdaptersRoundTripTypedValues() {
     auto upgradedPinned = pinnedLayout;
     upgradedPinned.positions.append({QStringLiteral("separator")});
     upgradedPinned.positions.append(
-        {QStringLiteral("image-editing"), QStringLiteral("upload-to-cloud"),
+        {QStringLiteral("open-in-another-app"), QStringLiteral("image-editing"),
+         QStringLiteral("upload-to-cloud"),
 #ifdef Q_OS_MACOS
          QStringLiteral("airdrop"),
 #endif
@@ -2223,6 +2227,7 @@ void imageEditingToolbarLayoutPersistsIndependently() {
                 defaults.positions.at(3) == QStringList{QStringLiteral("expand-columns")} &&
                 defaults.positions.at(4).constLast() == QStringLiteral("table-recognition") &&
                 defaults.positions.at(5) == QStringList{QStringLiteral("pin-to-screen")} &&
+                defaults.positions.at(9).constFirst() == QStringLiteral("open-in-another-app") &&
                 defaults.positions.at(9).constLast() == QStringLiteral("save-as-file") &&
                 defaults.positions.at(10) == QStringList{QStringLiteral("copy")},
             "factory layout preserves the image editor's crop, expansion, recognition and export "
@@ -2363,7 +2368,9 @@ void verifyPinToScreenShortcutSettings() {
     const storage::PinToScreenShortcutSettings shortcutSettings;
     const shortcuts::ShortcutBindingMap defaults = shortcutSettings.allShortcuts();
     require(
-        defaults.size() == 48 && defaults.contains(QStringLiteral("apply_crop")) &&
+        defaults.size() == 49 && defaults.contains(QStringLiteral("open_in_another_app")) &&
+            defaults.value(QStringLiteral("open_in_another_app")).isEmpty() &&
+            defaults.contains(QStringLiteral("apply_crop")) &&
             defaults.value(QStringLiteral("apply_crop")).isEmpty() &&
             defaults.contains(QStringLiteral("cancel_crop")) &&
             defaults.value(QStringLiteral("cancel_crop")).isEmpty() &&
@@ -3542,7 +3549,9 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
     const storage::ScreenshotShortcutSettings screenshotShortcuts;
     const shortcuts::ShortcutBindingMap screenshotDefaults = screenshotShortcuts.allShortcuts();
     require(
-        screenshotDefaults.size() == 41 &&
+        screenshotDefaults.size() == 42 &&
+            screenshotDefaults.contains(QStringLiteral("open_in_another_app")) &&
+            screenshotDefaults.value(QStringLiteral("open_in_another_app")).isEmpty() &&
             screenshotDefaults.contains(QStringLiteral("image_editing")) &&
             screenshotDefaults.value(QStringLiteral("image_editing")).isEmpty() &&
             portable(screenshotDefaults.value(QStringLiteral("duplicate_latest_region"))) ==

@@ -773,6 +773,8 @@ set(SNOW_SHOT_STORAGE_SOURCES
     src/storage/cloudsyncconfiguration.cpp
     src/storage/configurationstore.cpp
     src/storage/configurationschema.cpp
+    include/snow_shot/storage/screenshottoolbarlayout.h
+    src/storage/screenshottoolbarlayout.cpp
     src/storage/exporttasks.cpp
     src/storage/exportfilename.cpp
     src/storage/timevariables.cpp
@@ -837,11 +839,11 @@ if(APPLE)
     )
 endif()
 
-add_library(snow_shot_clipboard_files STATIC
-    include/snow_shot/storage/clipboardfilecache.h
-    src/storage/clipboardfilecache.cpp)
-target_include_directories(snow_shot_clipboard_files PUBLIC include)
-target_link_libraries(snow_shot_clipboard_files PUBLIC Qt6::Core)
+add_library(snow_shot_export_files STATIC
+    include/snow_shot/storage/exportfilecache.h
+    src/storage/exportfilecache.cpp)
+target_include_directories(snow_shot_export_files PUBLIC include)
+target_link_libraries(snow_shot_export_files PUBLIC Qt6::Core)
 
 # Legacy pins and current exports use the same Qt Gui rasterizer. The themed
 # preview stays with widget consumers and never enters the storage library.
@@ -1165,6 +1167,7 @@ unset(_snow_shot_history_source)
 unset(_snow_shot_history_global_pool_call)
 add_library(snow_shot_file_manager STATIC
     include/snow_shot/platform/filemanager.h
+    include/snow_shot/platform/openwith.h
     src/platform/filemanagerbackend_p.h
     src/platform/filemanager.cpp)
 target_include_directories(snow_shot_file_manager PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -1172,11 +1175,16 @@ target_link_libraries(snow_shot_file_manager PUBLIC Qt6::Gui)
 if(WIN32)
     target_sources(snow_shot_file_manager PRIVATE
         src/platform/windows/filemanagerbackend.cpp
+        src/platform/windows/openwith.cpp
+        src/platform/windows/openwith_p.h
         src/platform/windows/filemanagerbackend_p.h)
     target_link_libraries(snow_shot_file_manager PRIVATE shell32 shlwapi ole32 uuid)
 elseif(APPLE)
-    target_sources(snow_shot_file_manager PRIVATE src/platform/macos/filemanagerbackend.mm)
-    target_link_libraries(snow_shot_file_manager PRIVATE "-framework AppKit")
+    target_sources(snow_shot_file_manager PRIVATE
+        src/platform/macos/filemanagerbackend.mm src/platform/macos/openwith.mm
+        src/platform/macos/openwith_p.h)
+    set_source_files_properties(src/platform/macos/openwith.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(snow_shot_file_manager PRIVATE "-framework AppKit" "-framework UniformTypeIdentifiers")
 endif()
 if(SNOW_SHOT_BUILD_TESTS)
     add_executable(snow-shot-file-manager-tests tests/file_manager_tests.cpp)
@@ -1185,6 +1193,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     if(WIN32)
         target_sources(snow-shot-file-manager-tests PRIVATE tests/file_manager_windows_tests.cpp)
         target_link_libraries(snow-shot-file-manager-tests PRIVATE shell32 shlwapi advapi32 ole32 uuid)
+    elseif(APPLE)
+        target_sources(snow-shot-file-manager-tests PRIVATE tests/file_manager_macos_tests.mm)
+        set_source_files_properties(tests/file_manager_macos_tests.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(snow-shot-file-manager-tests PRIVATE "-framework AppKit")
     endif()
     add_test(NAME snow-shot-file-manager-tests COMMAND snow-shot-file-manager-tests)
     set_tests_properties(snow-shot-file-manager-tests PROPERTIES LABELS unit
@@ -2041,6 +2053,20 @@ set(PROJECT_HEADERS
     include/snow_shot/presentation/floatingtoolbarcontroller.h
     include/snow_shot/presentation/systemtraycontroller.h
 )
+
+# Compile the handoff with each host's edition and export pipeline. Preparing
+# files alone does not require a native application chooser.
+add_library(snow_shot_open_with INTERFACE)
+target_sources(snow_shot_open_with INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/presentation/services/screenshotopenwith.cpp")
+target_link_libraries(snow_shot_open_with INTERFACE snow_shot_file_manager snow_shot_export_files)
+snow_shot_register_source_capability(open_with
+    FULL_TARGET snow_shot_open_with MINI_TARGET snow_shot_open_with)
+snow_shot_source_requires(open_with SOURCES
+    src/presentation/services/screenshotcontroller.cpp
+    src/presentation/pinned/screenshotpinnedwindow.cpp
+    src/presentation/imageediting/imageeditingerror.cpp
+    src/presentation/imageediting/imageeditingexportcontroller.cpp)
 
 add_library(snow_shot_airdrop STATIC src/presentation/services/screenshotairdropservice.cpp)
 snow_shot_register_source_capability(airdrop
@@ -10110,7 +10136,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     target_link_libraries(snow-shot-recognition-window-tests PRIVATE
         snow_shot_image_codec
         snow_shot_diagnostics
-        snow_shot_clipboard_files
+        snow_shot_export_files
         ant_design_qt
         Qt6::Widgets
         snow_draw_qt
@@ -12837,13 +12863,15 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT "${_snow_controller_clipboard_qpa_environment}")
     add_test(NAME snow-shot-screenshot-controller-clipboard-tests
         COMMAND snow_shot --clipboard-pin-tests -platform offscreen)
+    add_test(NAME snow-shot-screenshot-open-with-tests
+        COMMAND snow_shot --clipboard-pin-tests --open-with-only -platform offscreen)
     add_test(NAME snow-shot-screenshot-image-editing-handoff-tests
         COMMAND snow_shot --clipboard-pin-tests --image-editing-handoff-only -platform offscreen)
     add_test(NAME snow-shot-large-scrolling-export-tests
         COMMAND snow_shot --clipboard-pin-tests --large-scrolling-export-only -platform offscreen)
     add_test(NAME snow-shot-scrolling-snapshot-failure-tests
         COMMAND snow_shot --clipboard-pin-tests --scrolling-snapshot-failure-only -platform offscreen)
-    set_tests_properties(snow-shot-screenshot-image-editing-handoff-tests
+    set_tests_properties(snow-shot-screenshot-image-editing-handoff-tests snow-shot-screenshot-open-with-tests
         snow-shot-large-scrolling-export-tests snow-shot-scrolling-snapshot-failure-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 60 RUN_SERIAL TRUE
         ENVIRONMENT "${_snow_controller_clipboard_qpa_environment}")
@@ -13661,7 +13689,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/services/screenshotclipboardservice.cpp)
     target_include_directories(snow-shot-clipboard-lifecycle-tests PRIVATE include)
     target_link_libraries(snow-shot-clipboard-lifecycle-tests PRIVATE
-        snow_shot_image_codec snow_shot_diagnostics snow_shot_clipboard_files Qt6::Widgets)
+        snow_shot_image_codec snow_shot_diagnostics snow_shot_export_files Qt6::Widgets)
     if(WIN32)
         target_link_libraries(snow-shot-clipboard-lifecycle-tests PRIVATE user32)
     endif()
@@ -13730,10 +13758,10 @@ endif()
 target_link_libraries(snow_shot_settings PRIVATE snow_shot_history_pin snow_shot_clipboard_placement)
 
 if(SNOW_SHOT_BUILD_TESTS)
-    add_executable(snow-shot-clipboard-file-cache-tests tests/clipboard_file_cache_tests.cpp)
-    target_link_libraries(snow-shot-clipboard-file-cache-tests PRIVATE snow_shot_clipboard_files)
-    add_test(NAME snow-shot-clipboard-file-cache-tests COMMAND snow-shot-clipboard-file-cache-tests)
-    set_tests_properties(snow-shot-clipboard-file-cache-tests PROPERTIES LABELS "unit"
+    add_executable(snow-shot-export-file-cache-tests tests/export_file_cache_tests.cpp)
+    target_link_libraries(snow-shot-export-file-cache-tests PRIVATE snow_shot_export_files)
+    add_test(NAME snow-shot-export-file-cache-tests COMMAND snow-shot-export-file-cache-tests)
+    set_tests_properties(snow-shot-export-file-cache-tests PROPERTIES LABELS "unit"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()
 
@@ -14250,7 +14278,7 @@ foreach(_snow_target IN LISTS _snow_clipboard_consumers)
         target_link_libraries(${_snow_target} PRIVATE snow_shot_clipboard_placement)
     endif()
     if("${_snow_sources}" MATCHES "screenshotexportartifact\\.cpp")
-        target_link_libraries(${_snow_target} PRIVATE snow_shot_clipboard_files)
+        target_link_libraries(${_snow_target} PRIVATE snow_shot_export_files)
     endif()
     if(APPLE AND "${_snow_sources}" MATCHES "screenshotclipboard(service|content)\\.cpp")
         target_link_libraries(${_snow_target} PRIVATE snow_shot_macos_clipboard)
@@ -14525,6 +14553,14 @@ endif()
 if(SNOW_SHOT_BUILD_TESTS)
     target_sources(snow-shot-pinned-window-tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../test-support/fonts/recording_test_fonts.qrc")
+    add_test(NAME snow-shot-pinned-open-with-tests
+        COMMAND snow-shot-pinned-window-tests --open-with-only -platform offscreen)
+    add_test(NAME snow-shot-image-editing-open-with-tests
+        COMMAND snow-shot-pinned-window-tests --image-editing-only --open-with-only -platform offscreen)
+    set_tests_properties(snow-shot-pinned-open-with-tests snow-shot-image-editing-open-with-tests
+        PROPERTIES LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE RUN_SERIAL TRUE TIMEOUT 60
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
+
     add_executable(snow-shot-airdrop-service-tests tests/screenshot_airdrop_service_tests.cpp)
     target_link_libraries(snow-shot-airdrop-service-tests PRIVATE snow_shot_airdrop snow_shot_export_scheduling)
     snow_shot_import_offscreen_platform(snow-shot-airdrop-service-tests)
@@ -15623,7 +15659,7 @@ get_property(_snow_document_consumers DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_target IN LISTS _snow_document_consumers)
     get_target_property(_sources ${_target} SOURCES)
     if("${_sources}" MATCHES "screenshotrecognitionfileexport\.cpp")
-        target_link_libraries(${_target} PRIVATE snow_shot_clipboard_files snow_shot_export_scheduling)
+        target_link_libraries(${_target} PRIVATE snow_shot_export_files snow_shot_export_scheduling)
     endif()
     if("${_sources}" MATCHES "screenshotrecognitionsessioncontroller\.cpp" AND
        NOT "${_sources}" MATCHES "screenshotclipboardservice\.cpp")
@@ -15648,7 +15684,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/services/screenshotdocumentexport.cpp
         src/presentation/services/screenshotrecognitionfileexport.cpp)
     target_include_directories(snow-shot-document-recognition-tests PRIVATE include)
-    target_link_libraries(snow-shot-document-recognition-tests PRIVATE Qt6::Widgets MINIZIP::minizip-ng snow_shot_clipboard_files snow_shot_latex_renderer snow_shot_export_scheduling)
+    target_link_libraries(snow-shot-document-recognition-tests PRIVATE Qt6::Widgets MINIZIP::minizip-ng snow_shot_export_files snow_shot_latex_renderer snow_shot_export_scheduling)
     snow_shot_import_offscreen_platform(snow-shot-document-recognition-tests)
     add_test(NAME snow-shot-document-recognition-tests COMMAND snow-shot-document-recognition-tests -platform offscreen)
     set_tests_properties(snow-shot-document-recognition-tests PROPERTIES LABELS "unit" TIMEOUT 90)

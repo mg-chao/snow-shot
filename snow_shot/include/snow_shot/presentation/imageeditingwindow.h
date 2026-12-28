@@ -3,6 +3,7 @@
 #include "snow_shot/presentation/screenshotexportcoordinator.h"
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
+#include "snow_shot/platform/openwith.h"
 #include "snow_shot/platform/selectedfiles.h"
 #include <QPointer>
 
@@ -24,6 +25,7 @@ struct ImageEditingServices {
     std::function<bool(QImage, std::function<void(bool)>)> pin = {};
     std::function<void(QWidget*, std::function<void(QStringList)>)> chooseFiles = {};
     ScreenshotAirDropService* airDrop = nullptr;
+    platform::OpenWithLauncher openWith = {};
 };
 class ImageEditingWindow final : public QObject {
     Q_OBJECT

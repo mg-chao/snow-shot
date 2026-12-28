@@ -84,6 +84,7 @@ class ScreenshotControllerTestAccess {
                                            ScreenshotController::CaptureAction action,
                                            ScreenshotController::CaptureOrigin origin);
     [[nodiscard]] static bool exportActive(const ScreenshotController& controller);
+    [[nodiscard]] static bool openWithPending(const ScreenshotController& controller);
     [[nodiscard]] static bool imageEditingHandoffPending(const ScreenshotController& controller);
     [[nodiscard]] static bool clipboardFormulaPending(const ScreenshotController& controller);
     [[nodiscard]] static quint64 clipboardPinGeneration(const ScreenshotController& controller);
