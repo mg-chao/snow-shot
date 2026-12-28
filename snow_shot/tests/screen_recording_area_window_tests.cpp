@@ -2757,9 +2757,10 @@ int main(int argc, char** argv) {
         ScreenRecordingAreaWindow area;
         area.setInputMode(ScreenRecordingAreaWindow::InputMode::Drawing);
         require(area.canvas()->setCanvasTool(SnowCanvasTool::Shape), "activate a recording tool");
-        require(area.canvas()->cursor() ==
-                    snow_shot::presentation::crosshairCursor(area.canvas()->devicePixelRatioF()),
-                "recording annotation tools must use Snow Shot's crosshair");
+        require(area.canvas()->cursor().shape() == Qt::BitmapCursor &&
+                    area.canvas()->cursor() != snow_shot::presentation::crosshairCursor(
+                                                   area.canvas()->devicePixelRatioF()),
+                "recording drawing tools must show the stroke on the crosshair");
         snow_shot::storage::ApplicationStorage::instance().shutdown();
         return 0;
     }

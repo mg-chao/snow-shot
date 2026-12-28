@@ -23399,22 +23399,19 @@ void pinnedControlledResizeCursorReturnsToDrawingTool() {
     };
     const QPoint center = window.rect().center();
     move(center);
-    const Qt::CursorShape drawingCursor = canvas->cursor().shape();
-    require(canvas->cursor() ==
-                snow_shot::presentation::crosshairCursor(canvas->devicePixelRatioF()),
-            "pinned annotation tools must use Snow Shot's crosshair");
-    require(drawingCursor != Qt::SizeHorCursor && drawingCursor != Qt::SizeVerCursor &&
-                drawingCursor != Qt::SizeFDiagCursor && drawingCursor != Qt::SizeBDiagCursor,
-            "drawing tool must start with its own cursor");
+    const QCursor drawingCursor = canvas->cursor();
+    require(drawingCursor.shape() == Qt::BitmapCursor &&
+                drawingCursor !=
+                    snow_shot::presentation::crosshairCursor(canvas->devicePixelRatioF()),
+            "pinned drawing tools must show the stroke on the crosshair");
     const auto content = ScreenshotPinnedWindowTestAccess::contentViewport(window).toRect();
     for (const QPoint& edge : {QPoint(content.left(), center.y()),
                                QPoint(center.x(), content.top()), content.topLeft()}) {
         move(edge);
-        require(canvas->cursor().shape() != drawingCursor,
+        require(canvas->cursor() != drawingCursor,
                 "edge hover must take cursor ownership from the drawing tool");
         move(center);
-        require(canvas->cursor().shape() == drawingCursor &&
-                    window.cursor().shape() == Qt::ArrowCursor,
+        require(canvas->cursor() == drawingCursor && window.cursor().shape() == Qt::ArrowCursor,
                 "leaving a resize edge must restore the drawing cursor without a click");
         move(edge);
         QEvent leave(QEvent::Leave);
@@ -23424,7 +23421,7 @@ void pinnedControlledResizeCursorReturnsToDrawingTool() {
                     window.cursor().shape() == Qt::ArrowCursor,
                 "leaving the canvas must release the resize cursor during drawing");
         move(center);
-        require(canvas->cursor().shape() == drawingCursor,
+        require(canvas->cursor() == drawingCursor,
                 "returning to the canvas must restore the drawing cursor");
     }
     require(palette->activateToolShortcut(ScreenshotToolPalette::Tool::Move),

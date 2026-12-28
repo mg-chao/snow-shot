@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingcanvas.h"
+#include "snow_shot/presentation/crosshaircursor.h"
 #include "canvas_text_editing_preferences_test_support.h"
 #include "physical_key_test_support.h"
 
@@ -96,9 +97,9 @@ QJsonObject rectangle(const SnowCanvasRuntime& runtime) {
 
 struct Fixture {
     ImageEditingDocument document;
-    ImageEditingCanvas canvas{document};
+    ImageEditingCanvas canvas;
 
-    Fixture() {
+    explicit Fixture(QWidget* parent = nullptr) : canvas(document, parent) {
         canvas.resize(480, 400);
         canvas.show();
         QApplication::processEvents();
@@ -1214,6 +1215,76 @@ void expansionPreviewFollowsTheDrag() {
     }
 }
 } // namespace
+
+void runImageEditingCrosshairTests() {
+    using Mode = snow_shot::presentation::ImageEditingCanvas::Mode;
+    // Like the real editor, use a child widget. Top-level windows also receive platform events.
+    QWidget host;
+    Fixture fixture(&host);
+    auto& canvas = fixture.canvas;
+    host.resize(canvas.size());
+    host.show();
+    QApplication::processEvents();
+    canvas.actualSize();
+    mouse(canvas, QEvent::MouseMove, fixture.view({83.3, 68.2}));
+    const auto plain = snow_shot::presentation::crosshairCursor(canvas.devicePixelRatioF());
+    const auto drawing = canvas.cursor();
+    require(drawing.shape() == Qt::BitmapCursor && drawing != plain,
+            "the image editor must preview the drawing stroke");
+
+    struct CursorChanges final : QObject {
+        int count = 0;
+        bool eventFilter(QObject*, QEvent* event) override {
+            if (event->type() == QEvent::CursorChange)
+                ++count;
+            return false;
+        }
+    } changes;
+    canvas.installEventFilter(&changes);
+    canvas.setMode(Mode::CropRows);
+    require(canvas.cursor() == plain, "cropping must use the plain crosshair");
+    require(changes.count == 1, "cropping must replace the drawing preview in one change");
+    canvas.setMode(Mode::CropColumns);
+    require(canvas.cursor() == plain && changes.count == 1,
+            "changing crop direction keeps the same crosshair");
+    canvas.setMode(Mode::Pan);
+    require(canvas.cursor().shape() == Qt::OpenHandCursor && changes.count == 2,
+            "panning must take over the cursor once");
+    canvas.setMode(Mode::Draw);
+    require(canvas.cursor() == drawing && changes.count == 3,
+            "returning to draw must restore the preview without moving the pointer");
+
+    fixture.addRectangle({40, 40, 60, 60});
+    const auto start = fixture.view({70, 70});
+    const auto end = start + QPointF(90, 0);
+    mouse(canvas, QEvent::MouseMove, start);
+    require(canvas.cursor().shape() == Qt::SizeAllCursor, "hover the rectangle before panning");
+    const int beforePan = changes.count;
+    mouse(canvas, QEvent::MouseButtonPress, start, Qt::MiddleButton, Qt::MiddleButton);
+    mouse(canvas, QEvent::MouseMove, end, Qt::NoButton, Qt::MiddleButton);
+    require(canvas.cursor().shape() == Qt::ClosedHandCursor, "panning owns the cursor");
+    mouse(canvas, QEvent::MouseButtonRelease, end, Qt::MiddleButton);
+    require(canvas.cursor().shape() == Qt::SizeAllCursor && changes.count == beforePan + 2,
+            "pan release must restore the move cursor at the new position in one change");
+
+    canvas.setMode(Mode::Pan);
+    mouse(canvas, QEvent::MouseMove, start);
+    canvas.setMode(Mode::Draw);
+    require(canvas.cursor() == drawing, "returning from pan over blank space restores drawing");
+    canvas.setMode(Mode::CropRows);
+    mouse(canvas, QEvent::MouseMove, end);
+    require(canvas.resetEditingStatePreservingTool(), "reset the tool before leaving crop mode");
+    canvas.setMode(Mode::Draw);
+    require(canvas.cursor().shape() == Qt::SizeAllCursor,
+            "returning from crop must resolve the last passive pointer position");
+
+    mouse(canvas, QEvent::MouseMove, start);
+    QWheelEvent wheel(end, canvas.mapToGlobal(end), {}, {0, 120}, Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+    QApplication::sendEvent(&canvas, &wheel);
+    require(canvas.cursor().shape() == Qt::SizeAllCursor,
+            "host zoom must resolve hover at its anchor without another mouse move");
+}
 
 void runImageEditingCanvasTests() {
     firstAndLastFilterRepaintTheImageNearActualSize();

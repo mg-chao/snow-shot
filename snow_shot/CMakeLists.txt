@@ -352,6 +352,13 @@ if(WIN32)
     target_include_directories(snow_shot_crosshair_cursor PRIVATE
         "${SNOW_SHOT_CAPTURE_CRATES_DIR}/crates/snow-capture-c/include")
     target_link_libraries(snow_shot_crosshair_cursor PRIVATE snow_capture_c user32 gdi32)
+elseif(APPLE)
+    target_sources(snow_shot_crosshair_cursor PRIVATE
+        src/platform/macos/crosshairbitmap.h
+        src/platform/macos/crosshairbitmap.mm)
+    target_include_directories(snow_shot_crosshair_cursor PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(snow_shot_crosshair_cursor PRIVATE
+        "-framework AppKit" "-framework CoreGraphics")
 endif()
 
 # OpenCV's contrib wechat_qrcode module backs in-process QR recognition and
@@ -5976,8 +5983,8 @@ if(SNOW_SHOT_BUILD_TESTS)
         LABELS "unit" RUN_SERIAL TRUE TIMEOUT 60
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     foreach(_snow_editor_regression IN ITEMS
-        close source smart-erase save pin canvas document translation branch history conversion-availability import
-        automatic-selection style wheel)
+        close source smart-erase save pin canvas crosshair document translation branch history
+        conversion-availability import automatic-selection style wheel)
         set(_snow_editor_regression_test
             "snow-shot-image-editing-${_snow_editor_regression}-tests")
         add_test(NAME ${_snow_editor_regression_test}
@@ -14846,7 +14853,7 @@ foreach(_snow_target IN LISTS _snow_readout_consumers)
     if("${_snow_sources}" MATCHES "(screenshot(pinnedwindow|savepreviewcanvas|overlaywindow|originalimagepreviewwindow|recognitionwindow)|recordingeffectpreview|imageeditingcanvas)\\.cpp")
         target_link_libraries(${_snow_target} PRIVATE snow_shot_canvas_status_readout)
     endif()
-    if("${_snow_sources}" MATCHES "(screenshot(pinnedwindow|overlaywindow|recognitionwindow)|globalcanvascontroller|screenrecordingareawindow)\\.cpp")
+    if("${_snow_sources}" MATCHES "(screenshot(pinnedwindow|overlaywindow|recognitionwindow)|globalcanvascontroller|screenrecordingareawindow|imageeditingcanvas)\\.cpp")
         target_link_libraries(${_snow_target} PRIVATE snow_shot_crosshair_cursor)
     endif()
     if("${_snow_sources}" MATCHES "(globalcanvascontroller|recordingeffectpreview)\\.cpp")
@@ -14868,6 +14875,8 @@ if(SNOW_SHOT_BUILD_TESTS)
     set_tests_properties(snow-shot-crosshair-cursor-tests PROPERTIES LABELS unit TIMEOUT 30
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     if(WIN32)
+        set_property(TEST snow-shot-crosshair-cursor-tests
+            APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
         add_test(NAME snow-shot-crosshair-cursor-native-tests
             COMMAND snow-shot-crosshair-cursor-tests --native-only -platform windows)
         set_tests_properties(snow-shot-crosshair-cursor-native-tests PROPERTIES

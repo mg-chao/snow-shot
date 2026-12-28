@@ -610,11 +610,13 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
             colorSampling.updatePreview(preview, drawing->mapToGlobal(localPosition).toPoint());
         }
     }
-    void finishPan() {
+    void finishPan(const QMouseEvent* pointer = nullptr) {
         if (!panning)
             return;
         panning = false;
         drawing->finishViewportGesture();
+        if (pointer && pointer->buttons() == Qt::NoButton)
+            drawing->updatePointerHover(pointer->position(), pointer->modifiers());
         drawing->clearCursorForLayer(SnowCanvasCursorLayer::Host);
         if (QWidget::mouseGrabber() == drawing.get())
             drawing->releaseMouse();
@@ -650,17 +652,19 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
                         zoom;
                 drawing->setViewportCamera(center.x(), center.y(), zoom);
             }
+            if (!panning && wheel->buttons() == Qt::NoButton)
+                drawing->updatePointerHover(wheel->position(), modifiers);
             wheel->accept();
             return true;
         }
         if (event->type() == QEvent::MouseButtonPress) {
             auto* mouse = static_cast<QMouseEvent*>(event);
             if (mouse->button() == Qt::MiddleButton && mouse->buttons() == Qt::MiddleButton) {
+                drawing->setCursorForLayer(SnowCanvasCursorLayer::Host, Qt::ClosedHandCursor);
                 drawing->resetEditingStatePreservingTool();
                 drawing->setFocus(Qt::MouseFocusReason);
                 panPosition = mouse->position();
                 panning = true;
-                drawing->setCursorForLayer(SnowCanvasCursorLayer::Host, Qt::ClosedHandCursor);
                 drawing->grabMouse();
                 mouse->accept();
                 return true;
@@ -669,7 +673,7 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
         if (panning && event->type() == QEvent::MouseMove) {
             auto* mouse = static_cast<QMouseEvent*>(event);
             if (!mouse->buttons().testFlag(Qt::MiddleButton)) {
-                finishPan();
+                finishPan(mouse);
                 return false;
             }
             panBy(mouse->position() - panPosition);
@@ -681,7 +685,7 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
             static_cast<QMouseEvent*>(event)->button() == Qt::MiddleButton) {
             auto* mouse = static_cast<QMouseEvent*>(event);
             panBy(mouse->position() - panPosition);
-            finishPan();
+            finishPan(mouse);
             mouse->accept();
             return true;
         }

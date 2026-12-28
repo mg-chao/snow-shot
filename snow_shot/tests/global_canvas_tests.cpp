@@ -1511,8 +1511,28 @@ int main(int argc, char** argv) {
         require(controller.active(), "global crosshair fixture must create its canvas");
         auto* canvas = controller.canvas();
         require(canvas->setCanvasTool(SnowCanvasTool::Shape), "activate a global crosshair tool");
-        require(canvas->cursor() == presentation::crosshairCursor(canvas->devicePixelRatioF()),
-                "global annotation tools must use Snow Shot's crosshair");
+        require(canvas->cursor().shape() == Qt::BitmapCursor &&
+                    canvas->cursor() != presentation::crosshairCursor(canvas->devicePixelRatioF()),
+                "global drawing tools must show the stroke on the crosshair");
+        mouse(canvas, QEvent::MouseButtonPress, {60, 100}, Qt::LeftButton, Qt::LeftButton);
+        mouse(canvas, QEvent::MouseMove, {180, 160}, Qt::NoButton, Qt::LeftButton);
+        mouse(canvas, QEvent::MouseButtonRelease, {180, 160}, Qt::LeftButton, Qt::NoButton);
+        require(canvas->resetEditingStatePreservingTool(), "clear the rectangle selection");
+        const QPointF start(120, 100);
+        const QPointF end(120, 190);
+        mouse(canvas, QEvent::MouseMove, start, Qt::NoButton, Qt::NoButton);
+        require(canvas->cursor().shape() == Qt::SizeAllCursor, "hover the rectangle edge");
+        mouse(canvas, QEvent::MouseButtonPress, start, Qt::MiddleButton, Qt::MiddleButton);
+        mouse(canvas, QEvent::MouseMove, {120, 150}, Qt::NoButton, Qt::MiddleButton);
+        mouse(canvas, QEvent::MouseButtonRelease, end, Qt::MiddleButton, Qt::NoButton);
+        require(canvas->cursor().shape() == Qt::SizeAllCursor,
+                "global pan release must resolve hover after applying the final camera delta");
+        mouse(canvas, QEvent::MouseMove, start, Qt::NoButton, Qt::NoButton);
+        QWheelEvent zoom(end, canvas->mapToGlobal(end), {}, {0, 120}, Qt::NoButton,
+                         Qt::ControlModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(canvas, &zoom);
+        require(canvas->cursor().shape() == Qt::SizeAllCursor,
+                "global zoom must resolve hover at the wheel anchor");
         controller.shutdown();
         storage.shutdown();
         return 0;
