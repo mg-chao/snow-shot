@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>snow-shot</title><item><title>Version 1.9.9</title><sparkle:version>1.9.9</sparkle:version><sparkle:shortVersionString>1.9.9</sparkle:shortVersionString><sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/mg-chao/snow-shot/releases/download/v1.9.9_snow-shot/snow-shot-1.9.9-macos-x86_64.dmg" length="67895864" type="application/octet-stream" sparkle:edSignature="Kaky+5NnHhmqXru/qxaXYJsY+Q3RrBcQi9OvXg/HuTeXUA0oXriB30tc1KaCrMcFpIjSqbTaAXlcBlBQa//gBw=="></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: nFiEupCwOcyN35h8VAgttQBPqWnqCNopb7jbEiUKdo/LUkUXd8dXwv6uUY5HbgX1OKKScvT1Jvr6ELUd5Qs1CA==
-length: 930
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>snow-shot</title><item><title>Version 1.10.0</title><sparkle:version>1.10.0</sparkle:version><sparkle:shortVersionString>1.10.0</sparkle:shortVersionString><sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/mg-chao/snow-shot/releases/download/v1.10.0_snow-shot/snow-shot-1.10.0-macos-x86_64.dmg" length="67883009" type="application/octet-stream" sparkle:edSignature="GufN7w5DlOpvUOFqtCr/UnPFE/E+nOYn3NfGb9FMTVOlbusP1K/IEPOnXnT2SGPO4PPGp8At0sRRdA03kTskCA=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 9FE1cpVQA1vYkvcnu/Hhc0zrpA6THgYf5PG0WDFZ6JIGt1zBLGGaEwql/eC0s5TgesdHIrECpfxp384X5ODsAw==
+length: 935
 -->
