@@ -2,6 +2,7 @@
 #include "snow_shot/presentation/settings/settingsregistry.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/storage/applicationstorage.h"
+#include "snow_shot/storage/settingsadapters.h"
 
 #include "widgets/select.h"
 
@@ -16,6 +17,7 @@
 #include <QStringList>
 #include <QStyleOptionViewItem>
 #include <QTemporaryDir>
+#include <QTranslator>
 
 #include <algorithm>
 #include <cmath>
@@ -32,6 +34,79 @@ void require(bool condition, const char* message) {
 
 const snow_shot::presentation::settings::SettingsRegistry& registry() {
     return snow_shot::presentation::settings::builtInSettingsRegistry();
+}
+
+class SearchTranslator final : public QTranslator {
+  public:
+    QString translate(const char* context, const char* source, const char*, int) const override {
+        if (QLatin1StringView(context) == "SettingsCatalog" &&
+            QLatin1StringView(source) == "Run after %1 seconds") {
+            ++delayLookups;
+            return delayTitle;
+        }
+        return {};
+    }
+
+    mutable int delayLookups = 0;
+    QString delayTitle = QStringLiteral("Delay %1 seconds");
+};
+
+void blankSearchDefersIndexing() {
+    const auto& catalog = registry();
+    SearchTranslator translator;
+    require(QCoreApplication::installTranslator(&translator), "install search translator");
+    ApplicationSearchWidget search(
+        catalog,
+        snow_shot::presentation::styles::ThemeManager::instance().themeColorScheme().metricAlias);
+    auto* select = search.findChild<adqt::widgets::AdSelect*>();
+    require(select, "search has a select control");
+    const auto hasDelay = [&](const QString& label) {
+        for (const auto& option : select->options()) {
+            if (option.value.toString() == u"item:quick.screenshot-delay")
+                return option.label == label;
+        }
+        return false;
+    };
+    snow_shot::storage::ScreenshotSettings settings;
+    require(settings.setDelaySeconds(7), "change delay before first search");
+    select->setSearchText(QStringLiteral("  "));
+    QStringList expected;
+    for (const auto& page : catalog.pages()) {
+        if (page.id != u"translation" ||
+            snow_shot::storage::ExtendedFeaturesSettings().translationPageEnabled())
+            expected.push_back(QStringLiteral("page:") + page.id);
+    }
+    QStringList actual;
+    for (const auto& option : select->options())
+        actual.push_back(option.value.toString());
+    require(actual == expected && translator.delayLookups == 0,
+            "blank search lists visible pages in order without translating items");
+    select->setSearchText(QStringLiteral("seconds"));
+    require(hasDelay(QStringLiteral("Delay 7 seconds")),
+            "first query indexes current runtime values");
+    const int lookups = translator.delayLookups;
+    select->setSearchText(QStringLiteral("Delay"));
+    require(lookups > 0 && translator.delayLookups == lookups, "typing reuses the search index");
+    require(settings.setDelaySeconds(8) && hasDelay(QStringLiteral("Delay 8 seconds")),
+            "runtime changes refresh active results");
+    translator.delayTitle = QStringLiteral("Delay of %1 seconds");
+    QEvent languageChange(QEvent::LanguageChange);
+    QCoreApplication::sendEvent(&search, &languageChange);
+    require(hasDelay(QStringLiteral("Delay of 8 seconds")),
+            "language changes refresh active results");
+    select->setSearchText({});
+    const int beforeDelayChange = translator.delayLookups;
+    require(settings.setDelaySeconds(9) && translator.delayLookups == beforeDelayChange,
+            "changing a delay with blank search must not rebuild a previously used index");
+    select->setSearchText(QStringLiteral("Delay"));
+    require(hasDelay(QStringLiteral("Delay of 9 seconds")),
+            "the next query uses the latest delay after invalidation");
+    select->setSearchText({});
+    const int beforeChange = translator.delayLookups;
+    QCoreApplication::sendEvent(&search, &languageChange);
+    require(translator.delayLookups == beforeChange,
+            "language changes with blank search leave item indexing deferred");
+    QCoreApplication::removeTranslator(&translator);
 }
 
 void searchTagsUseSpaceLeftByShortTitles() {
@@ -184,6 +259,7 @@ int main(int argc, char** argv) {
                                                       {QStringLiteral("Snow Recording Test Han")});
     snow_shot::presentation::styles::ThemeManager::instance().initialize(application);
 
+    blankSearchDefersIndexing();
     searchTagsUseSpaceLeftByShortTitles();
 
     snow_shot::storage::ApplicationStorage::instance().shutdown();

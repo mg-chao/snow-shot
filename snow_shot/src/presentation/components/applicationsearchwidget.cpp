@@ -36,14 +36,6 @@ constexpr int kCategoryRole = Qt::UserRole + 102;
 constexpr int kCategoryKindRole = Qt::UserRole + 103;
 constexpr auto kScreenshotDelayKey = "screenshot/delay_seconds";
 
-snow_shot::presentation::settings::SettingsSearchRuntimeValues searchRuntimeValues() {
-    auto& storage = snow_shot::storage::ApplicationStorage::instance();
-    if (!storage.isInitialized()) {
-        static_cast<void>(storage.initialize());
-    }
-    return {snow_shot::storage::ScreenshotSettings().delaySeconds()};
-}
-
 QString metadataRoleKey(int role) {
     return QStringLiteral("__role_%1").arg(role);
 }
@@ -282,8 +274,7 @@ class SearchResultItemDelegate final : public QStyledItemDelegate {
 ApplicationSearchWidget::ApplicationSearchWidget(
     const snow_shot::presentation::settings::SettingsRegistry& registry,
     const snow_shot::presentation::styles::ThemeAliasMetricToken& metric, QWidget* parent)
-    : QWidget(parent), m_index(registry, searchRuntimeValues()),
-      m_select(new adqt::widgets::AdSelect(this)) {
+    : QWidget(parent), m_registry(registry), m_select(new adqt::widgets::AdSelect(this)) {
     auto* rootLayout = new QHBoxLayout(this);
     rootLayout->setContentsMargins(0, 0, 0, 0);
     rootLayout->setSpacing(0);
@@ -329,16 +320,18 @@ ApplicationSearchWidget::ApplicationSearchWidget(
     }
     auto& configuration = applicationStorage.configuration();
     connect(&configuration, &snow_shot::storage::ConfigurationStore::valueChanged, this,
-            [this](const QString& key, const QJsonValue& value) {
+            [this](const QString& key, const QJsonValue&) {
                 if (key == QStringLiteral("extended_features/translation_page_enabled")) {
                     populateResults(query());
                     return;
                 }
-                if (key != QLatin1String(kScreenshotDelayKey)) {
+                if (key != QLatin1String(kScreenshotDelayKey) || !m_index) {
                     return;
                 }
-                m_index.setRuntimeValues({value.toInt()});
-                populateResults(query());
+                m_index.reset();
+                const QString current = query();
+                if (!current.trimmed().isEmpty())
+                    populateResults(current);
             });
     populateResults(QString());
 }
@@ -422,15 +415,11 @@ void ApplicationSearchWidget::applyTheme(
     m_select->update();
 }
 
-void ApplicationSearchWidget::rebuildIndex() {
-    m_index.rebuild();
-    populateResults(query());
-}
-
 void ApplicationSearchWidget::changeEvent(QEvent* event) {
     QWidget::changeEvent(event);
     if (event->type() == QEvent::LanguageChange) {
-        rebuildIndex();
+        m_index.reset();
+        populateResults(query());
     }
 }
 
@@ -439,8 +428,20 @@ void ApplicationSearchWidget::populateResults(const QString& queryText) {
         return;
     }
 
-    QVector<snow_shot::presentation::settings::SettingsSearchEntry> results =
-        m_index.search(queryText);
+    using namespace snow_shot::presentation::settings;
+    QVector<SettingsSearchEntry> results;
+    if (queryText.trimmed().isEmpty()) {
+        // The initial menu only lists pages. Defer translating and indexing every
+        // section, item and option until there is a query to rank.
+        results = SettingsSearchIndex::pageEntries(m_registry);
+    } else {
+        if (!m_index) {
+            const SettingsSearchRuntimeValues values{
+                snow_shot::storage::ScreenshotSettings().delaySeconds()};
+            m_index.emplace(m_registry, values);
+        }
+        results = m_index->search(queryText);
+    }
 #if SNOW_SHOT_ENABLE_EXTENDED_FEATURES
     if (!snow_shot::storage::ExtendedFeaturesSettings().translationPageEnabled()) {
         results.erase(std::remove_if(results.begin(), results.end(),
@@ -453,16 +454,6 @@ void ApplicationSearchWidget::populateResults(const QString& queryText) {
                       results.end());
     }
 #endif
-    if (queryText.trimmed().isEmpty()) {
-        results.erase(
-            std::remove_if(
-                results.begin(), results.end(),
-                [](const auto& entry) {
-                    return entry.kind !=
-                           snow_shot::presentation::settings::SettingsSearchNodeKind::Page;
-                }),
-            results.end());
-    }
     QVector<adqt::widgets::AdSelect::Option> options;
     options.reserve(results.size());
     m_locationsByValue.clear();

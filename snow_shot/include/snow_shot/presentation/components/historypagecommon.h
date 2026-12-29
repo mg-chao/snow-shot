@@ -135,6 +135,7 @@ struct RecordFilter {
     QDate start;
     QDate end;
 
+    [[nodiscard]] bool isEmpty() const;
     [[nodiscard]] bool matches(const QVariant& source, const QDateTime& timestamp) const;
 };
 

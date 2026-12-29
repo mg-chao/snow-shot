@@ -29,6 +29,7 @@ namespace snow_shot::presentation {
 class MainWindowSkinWidget;
 }
 namespace snow_shot::presentation::settings {
+struct SettingsLocation;
 class SettingsRegistry;
 class SettingsRuntimeSession;
 } // namespace snow_shot::presentation::settings
@@ -41,10 +42,11 @@ class MainWindow : public QMainWindow {
                snow_shot::presentation::settings::SettingsRuntimeSession& runtimeSession,
                QWidget* parent = nullptr, SnowShotApiClient* translationClient = nullptr);
 
+    void setVisible(bool visible) override;
     void showAndActivate();
     void showGeneralSettings();
     void showScreenshotSettings();
-    void showSettingsLocation(const QString& pageId, const QString& sectionId = {});
+    void showLocation(const snow_shot::presentation::settings::SettingsLocation& location);
     void showAbout();
     void showAppPermissions(const QString& permissionId = {});
     void showScreenshotHistory();

@@ -884,7 +884,7 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
     connect(m_previewViewer, &adqt::widgets::AdImageViewer::currentRowChanged, this,
             [this](int) { captureActivePreviewRevision(); });
     connect(&styles::ThemeManager::instance(), &styles::ThemeManager::themeChanged, this,
-            [this]() { applyTheme(styles::ThemeManager::instance().themeColorScheme()); });
+            &PinnedWindowManagementPageWidget::applyTheme);
     connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged, this,
             [this] { updateSkinBackgrounds(); });
 
@@ -940,7 +940,7 @@ PinnedWindowManagementPageWidget::createEntryMenu(QWidget* owner, const QString&
                              : QStringLiteral("pinnedManagementEntryMoreMenu"));
     const auto addAction = [&](EntryActionId action) {
         history_page::addEntryAction(
-            menu, action, pinnedEntryAction(action, m_filteredRecords[index]),
+            menu, action, pinnedEntryAction(action, m_filteredRecords.at(index)),
             [this, id, action, grid] {
                 if (grid) {
                     QTimer::singleShot(0, this, [this, id, action] {
@@ -965,7 +965,7 @@ PinnedWindowManagementPageWidget::createEntryMenu(QWidget* owner, const QString&
 void PinnedWindowManagementPageWidget::runEntryAction(EntryActionId action, const QString& id,
                                                       QWidget* anchor) {
     const int index = m_recordIndices.value(id, -1);
-    if (index < 0 || !pinnedEntryAction(action, m_filteredRecords[index]).enabled)
+    if (index < 0 || !pinnedEntryAction(action, m_filteredRecords.at(index)).enabled)
         return;
     switch (action) {
     case EntryActionId::Show:
@@ -1096,13 +1096,15 @@ void PinnedWindowManagementPageWidget::captureActivePreviewRevision() {
 void PinnedWindowManagementPageWidget::rebuildFilteredRecords(bool resetPage) {
     if (resetPage)
         m_entryViewport->resetScroll();
-    m_filteredRecords.clear();
     const auto filter = history_page::currentFilter(m_sourceFilter, m_dates);
-    for (const auto& record : std::as_const(m_records)) {
-        if (!filter.matches(static_cast<int>(record.creationSource), record.activityUtc())) {
-            continue;
+    if (filter.isEmpty()) {
+        m_filteredRecords = m_records;
+    } else {
+        m_filteredRecords.clear();
+        for (const auto& record : std::as_const(m_records)) {
+            if (filter.matches(static_cast<int>(record.creationSource), record.activityUtc()))
+                m_filteredRecords.push_back(record);
         }
-        m_filteredRecords.push_back(record);
     }
     history_page::updatePagination(m_pagination, static_cast<int>(m_filteredRecords.size()),
                                    resetPage, m_updatingPagination);
@@ -1117,7 +1119,7 @@ void PinnedWindowManagementPageWidget::rebuildPreview() {
         m_previewAltText != altText || m_recordIndices.size() != m_filteredRecords.size();
     if (!itemsChanged) {
         for (int index = 0; index < m_filteredRecords.size(); ++index) {
-            if (m_recordIndices.value(m_filteredRecords[index].id, -1) != index) {
+            if (m_recordIndices.value(m_filteredRecords.at(index).id, -1) != index) {
                 itemsChanged = true;
                 break;
             }
@@ -1134,8 +1136,9 @@ void PinnedWindowManagementPageWidget::rebuildPreview() {
     m_previewViewer->close();
     m_previewAltText = altText;
     m_recordIndices.clear();
+    m_recordIndices.reserve(m_filteredRecords.size());
     for (int index = 0; index < m_filteredRecords.size(); ++index)
-        m_recordIndices.insert(m_filteredRecords[index].id, index);
+        m_recordIndices.insert(m_filteredRecords.at(index).id, index);
     m_previewModel->reset(static_cast<int>(m_filteredRecords.size()),
                           [records = m_filteredRecords, altText](int row) {
                               return pinnedCoverItem(records[row].id, altText);
@@ -1210,10 +1213,10 @@ void PinnedWindowManagementPageWidget::rebuildPage() {
         history_page::pageRange(m_pagination, static_cast<int>(m_filteredRecords.size()));
     m_pageIds.clear();
     for (int index = first; index < last; ++index)
-        m_pageIds.push_back(m_filteredRecords[index].id);
+        m_pageIds.push_back(m_filteredRecords.at(index).id);
     if (m_viewMode == HistoryViewMode::Grid) {
         m_entryGrid->setPage(m_pageIds, m_previewGeneration, [&](int index) {
-            const auto& record = m_filteredRecords[first + index];
+            const auto& record = m_filteredRecords.at(first + index);
             if (auto* menu = m_entryGrid->menu(record.id)) {
                 history_page::updateEntryMenu(
                     menu, [&](EntryActionId action) { return pinnedEntryAction(action, record); });
@@ -1255,7 +1258,7 @@ void PinnedWindowManagementPageWidget::rebuildEntries(bool updateRetained) {
     m_entryViewport->updateEntries(
         m_pageIds,
         [&](int rowIndex, QWidget* retained) -> QWidget* {
-            const auto& record = m_filteredRecords[first + rowIndex];
+            const auto& record = m_filteredRecords.at(first + rowIndex);
             const auto revision = m_source ? m_source->previewRevision(record.id) : std::nullopt;
             auto* row = static_cast<PinnedEntryCard*>(retained);
             if (!row || row->revision != revision ||
@@ -1314,7 +1317,10 @@ void PinnedWindowManagementPageWidget::requestImageDrag(QObject* gesture, const 
 }
 
 QStringList PinnedWindowManagementPageWidget::selectedRecordIds() const {
+    if (m_selected.isEmpty())
+        return {};
     QStringList selected;
+    selected.reserve(m_selected.size());
     for (const auto& record : m_records)
         if (m_selected.contains(record.id))
             selected.append(record.id);
@@ -1322,6 +1328,8 @@ QStringList PinnedWindowManagementPageWidget::selectedRecordIds() const {
 }
 
 std::optional<QString> PinnedWindowManagementPageWidget::selectedGroupId() const {
+    if (m_selected.isEmpty())
+        return std::nullopt;
     std::optional<QString> groupId;
     for (const auto& record : m_records) {
         if (!m_selected.contains(record.id))

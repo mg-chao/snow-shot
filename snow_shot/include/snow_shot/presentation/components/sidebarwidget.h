@@ -7,7 +7,6 @@
 #include "snow_shot/presentation/settings/settingsregistry.h"
 
 class ApplicationSearchWidget;
-class QItemSelectionModel;
 class QEvent;
 class QString;
 class QStandardItemModel;
@@ -30,7 +29,6 @@ class SidebarWidget : public QFrame {
     [[nodiscard]] bool isCollapsed() const;
     void setCurrentRoute(const QString& routeKey);
     void setCollapsed(bool collapsed);
-    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void setSkinMaskOpacity(qreal opacity, bool skinActive = false);
 
   signals:
@@ -42,6 +40,7 @@ class SidebarWidget : public QFrame {
     void changeEvent(QEvent* event) override;
 
   private:
+    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void rebuildNavigationModel();
     void applyRouteSelection(const QString& routeKey, bool revealAncestors = true);
     QString normalizeRouteKey(const QString& routeKey) const;
@@ -59,7 +58,6 @@ class SidebarWidget : public QFrame {
     adqt::widgets::AdNavigationMenu* m_menu = nullptr;
     adqt::widgets::AdScrollArea* m_menuScroll = nullptr;
     QStandardItemModel* m_menuModel = nullptr;
-    QItemSelectionModel* m_menuSelectionModel = nullptr;
     const snow_shot::presentation::settings::SettingsRegistry& m_registry;
     qreal m_skinMaskOpacity = 1.0;
     bool m_skinActive = false;

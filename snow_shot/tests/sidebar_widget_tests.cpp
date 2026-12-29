@@ -172,6 +172,12 @@ void navigationUsesAntDesignDefaultsAndCollapseTriggerStyle() {
             "optional translation navigation defaults hidden");
     sidebar.setCurrentRoute(QStringLiteral("/settings/files-history"));
     menu->setExpanded(findByStableId(menu->model(), QStringLiteral("nav.settings")), false);
+    QEvent languageChange(QEvent::LanguageChange);
+    QApplication::sendEvent(&sidebar, &languageChange);
+    require(menu->currentIndex() ==
+                    findByStableId(menu->model(), QStringLiteral("/settings/files-history")) &&
+                !menu->isExpanded(findByStableId(menu->model(), QStringLiteral("nav.settings"))),
+            "retranslating the menu preserves its selected leaf and collapsed parent");
     require(snow_shot::storage::ExtendedFeaturesSettings().setTranslationPageEnabled(true),
             "enable optional page");
     require(findByStableId(menu->model(), QStringLiteral("/tools/translation")).isValid() &&

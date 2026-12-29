@@ -3642,8 +3642,8 @@ void searchIndexIsGeneratedAndRanked() {
                 "toolbar auto-hide and hover-reveal guidance must be searchable");
     }
 
-    index.setRuntimeValues({7});
-    const auto delayedScreenshot = index.search(QStringLiteral("run after 7 seconds"));
+    const settings::SettingsSearchIndex delayedIndex(settings::builtInSettingsRegistry(), {7});
+    const auto delayedScreenshot = delayedIndex.search(QStringLiteral("run after 7 seconds"));
     require(!delayedScreenshot.isEmpty() &&
                 delayedScreenshot.constFirst().id ==
                     QStringLiteral("item:quick.screenshot-delay") &&
@@ -3653,10 +3653,9 @@ void searchIndexIsGeneratedAndRanked() {
 }
 
 void searchIndexRebuildsLocalizedFields() {
-    settings::SettingsSearchIndex index(settings::builtInSettingsRegistry());
     CatalogTranslator translator;
     require(QCoreApplication::installTranslator(&translator), "test translator must install");
-    index.rebuild();
+    const settings::SettingsSearchIndex index(settings::builtInSettingsRegistry());
     const auto localizedModel = index.search(QStringLiteral("Localized Small V6"));
     require(!localizedModel.isEmpty() && localizedModel.constFirst().location.itemId ==
                                              QStringLiteral("text-recognition.model-type"),
@@ -3699,8 +3698,8 @@ void searchIndexRebuildsLocalizedFields() {
                         }),
             "screenshot cancellation is searchable in the new category");
     QCoreApplication::removeTranslator(&translator);
-    index.rebuild();
-    require(index.search(QStringLiteral("localized theme")).isEmpty(),
+    const settings::SettingsSearchIndex restored(settings::builtInSettingsRegistry());
+    require(restored.search(QStringLiteral("localized theme")).isEmpty(),
             "removing a translator must remove stale normalized search fields");
 }
 

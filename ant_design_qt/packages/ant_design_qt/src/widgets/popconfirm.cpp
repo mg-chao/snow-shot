@@ -8,7 +8,6 @@
 #include <QEvent>
 #include <QFontMetricsF>
 #include <QHBoxLayout>
-#include <QKeyEvent>
 #include <QLabel>
 #include <QLayout>
 #include <QLayoutItem>
@@ -55,27 +54,8 @@ void applySemanticSlot(const AdPopconfirm::SemanticSlotStyle& slot, QColor* text
   }
 }
 
-template <typename Callback>
-void traverseObjectTree(QObject* root, Callback&& callback) {
-  if (!root) {
-    return;
-  }
-  callback(root);
-  const QObjectList children = root->children();
-  for (QObject* child : children) {
-    traverseObjectTree(child, callback);
-  }
-}
-
 bool iconRefsEqual(const adqt::icons::IconRef& lhs, const adqt::icons::IconRef& rhs) {
   return lhs == rhs;
-}
-
-bool widgetInTree(const QWidget* candidate, const QWidget* root) {
-  if (!candidate || !root) {
-    return false;
-  }
-  return candidate == root || root->isAncestorOf(const_cast<QWidget*>(candidate));
 }
 
 bool isVisualRefreshEvent(QEvent::Type type) {
@@ -480,6 +460,9 @@ class PopconfirmPanel final : public QWidget {
 
   AdButton* addButton(StandardButton buttonType, QDialogButtonBox::ButtonRole role) {
     auto* button = new AdButton(buttonBox_);
+    // We observe presses here as well as on the panel. An ignored press
+    // (for example a right-click) must not bubble up as a second popup click.
+    button->setAttribute(Qt::WA_NoMousePropagation);
     button->setSizeClass(AdButton::SizeClass::Small);
     button->setAutoDefault(false);
     button->setDefault(false);
@@ -524,19 +507,7 @@ class PopconfirmPanel final : public QWidget {
 
  private:
   QSize constrainedHint(QSize hint) const {
-    if (minimumWidth() > 0) {
-      hint.setWidth(std::max(hint.width(), minimumWidth()));
-    }
-    if (maximumWidth() < QWIDGETSIZE_MAX) {
-      hint.setWidth(std::min(hint.width(), maximumWidth()));
-    }
-    if (minimumHeight() > 0) {
-      hint.setHeight(std::max(hint.height(), minimumHeight()));
-    }
-    if (maximumHeight() < QWIDGETSIZE_MAX) {
-      hint.setHeight(std::min(hint.height(), maximumHeight()));
-    }
-    return hint;
+    return hint.expandedTo(minimumSize()).boundedTo(maximumSize());
   }
 
   QVBoxLayout* rootLayout_ = nullptr;
@@ -583,21 +554,6 @@ class AdPopconfirmPrivate {
   };
 
   explicit AdPopconfirmPrivate(AdPopconfirm* qptr) : q(qptr) {}
-
-  ~AdPopconfirmPrivate() {
-    clearSourceObservation();
-    clearObservedObjects();
-
-    if (popover && popover->contentWidget() == panel) {
-      QWidget* detached = popover->takeContentWidget();
-      if (detached) {
-        detached->hide();
-        delete detached;
-      }
-    } else if (panel) {
-      delete panel.data();
-    }
-  }
 
   Qt::LayoutDirection effectiveLayoutDirection() const {
     if (sourceWidget) {
@@ -647,17 +603,16 @@ class AdPopconfirmPrivate {
   }
 
   StandardButton resolvedDefaultButton() const {
-    if (standardButtons.testFlag(defaultButton)) {
+    if (renderedButtons.contains(defaultButton)) {
       return defaultButton;
     }
 
-    const QList<StandardButton> visibleButtons = orderedVisibleButtons();
-    for (StandardButton buttonType : visibleButtons) {
+    for (StandardButton buttonType : renderedButtons) {
       if (isDefaultRole(roleForStandardButton(buttonType))) {
         return buttonType;
       }
     }
-    return visibleButtons.isEmpty() ? StandardButton::NoButton : visibleButtons.constFirst();
+    return renderedButtons.isEmpty() ? StandardButton::NoButton : renderedButtons.constFirst();
   }
 
   StandardButton resolvedEscapeButton() const {
@@ -760,7 +715,7 @@ class AdPopconfirmPrivate {
     style.descriptionFont.setPixelSize(std::max(12, qRound(map.fontSize)));
     style.descriptionFont.setWeight(QFont::Normal);
 
-    if (!enabled || (sourceWidget && !sourceWidget->isEnabled())) {
+    if (!effectivelyEnabled()) {
       const QColor disabledText = toColor(map.colorTextQuaternary, QColor("#bfbfbf"));
       style.titleColor = disabledText;
       style.descriptionColor = disabledText;
@@ -800,7 +755,7 @@ class AdPopconfirmPrivate {
     context.visibilityMode =
         popover ? popover->visibilityPolicy() : AdPopconfirm::VisibilityMode::Automatic;
     context.visible = popover && popover->isVisible();
-    context.enabled = enabled && (!sourceWidget || sourceWidget->isEnabled());
+    context.enabled = effectivelyEnabled();
     context.arrowVisible = popover ? popover->arrowVisible() : true;
     context.standardButtons = standardButtons;
     context.icon = icon;
@@ -820,6 +775,10 @@ class AdPopconfirmPrivate {
     return style;
   }
 
+  bool effectivelyEnabled() const {
+    return popover && popover->isEnabled() && (!sourceWidget || sourceWidget->isEnabled());
+  }
+
   void clearSourceObservation() {
     if (sourceWidget) {
       sourceWidget->removeEventFilter(q);
@@ -832,36 +791,8 @@ class AdPopconfirmPrivate {
     }
   }
 
-  bool watchesPopupObject(const QObject* object) const {
-    if (!object) {
-      return false;
-    }
-    return std::any_of(
-        watchedPopupObjects.cbegin(), watchedPopupObjects.cend(),
-        [object](const QPointer<QObject>& watchedObject) { return watchedObject == object; });
-  }
-
-  void clearObservedObjects() {
-    for (auto it = watchedPopupObjects.begin(); it != watchedPopupObjects.end(); ++it) {
-      if (it->data()) {
-        it->data()->removeEventFilter(q);
-      }
-    }
-    watchedPopupObjects.clear();
-  }
-
-  void refreshObservedObjects() {
-    clearObservedObjects();
-    if (!panel) {
-      return;
-    }
-    traverseObjectTree(panel, [this](QObject* object) {
-      if (!object) {
-        return;
-      }
-      object->installEventFilter(q);
-      watchedPopupObjects.append(object);
-    });
+  const QString& promptDescription() const {
+    return accessibleDetail.isEmpty() ? accessibleTitle : accessibleDetail;
   }
 
   void refreshAccessibility() {
@@ -869,44 +800,35 @@ class AdPopconfirmPrivate {
       return;
     }
 
-    const QString accessibleTitle = plainTextForAccessibility(text);
-    const QString accessibleDescriptionText = plainTextForAccessibility(informativeText);
-    const StandardButton fallbackButton = resolvedDefaultButton() != StandardButton::NoButton
-                                              ? resolvedDefaultButton()
-                                              : resolvedEscapeButton();
-    const QString fallbackButtonText =
-        plainTextForAccessibility(resolvedButtonText(fallbackButton));
-    const QString accessibleName =
-        firstNonEmpty({accessibleTitle, accessibleDescriptionText, fallbackButtonText,
-                       AdPopconfirm::tr("Confirmation")});
-    const QString accessibleDescription =
-        firstNonEmpty({accessibleDescriptionText, accessibleTitle});
-
-    panel->setAccessibleName(accessibleName);
-    panel->setAccessibleDescription(accessibleDescription);
+    QString name = firstNonEmpty({accessibleTitle, accessibleDetail});
+    if (name.isEmpty()) {
+      StandardButton fallback = resolvedDefaultButton();
+      if (fallback == StandardButton::NoButton) {
+        fallback = resolvedEscapeButton();
+      }
+      name = firstNonEmpty({plainTextForAccessibility(resolvedButtonText(fallback)),
+                            AdPopconfirm::tr("Confirmation")});
+    }
+    panel->setAccessibleName(name);
+    panel->setAccessibleDescription(promptDescription());
     panel->titleLabel()->setAccessibleName(accessibleTitle);
-    panel->titleLabel()->setAccessibleDescription(accessibleDescriptionText);
-    panel->descriptionLabel()->setAccessibleName(accessibleDescriptionText);
-    panel->descriptionLabel()->setAccessibleDescription(accessibleDescriptionText);
+    panel->titleLabel()->setAccessibleDescription(accessibleDetail);
+    panel->descriptionLabel()->setAccessibleName(accessibleDetail);
+    panel->descriptionLabel()->setAccessibleDescription(accessibleDetail);
 
-    const QList<StandardButton> orderedButtons = orderedVisibleButtons();
-    for (StandardButton buttonType : orderedButtons) {
+    for (StandardButton buttonType : renderedButtons) {
       if (AdButton* control = panel->button(buttonType)) {
         const QString buttonAccessibleText =
             plainTextForAccessibility(resolvedButtonText(buttonType));
         control->setAccessibleName(buttonAccessibleText);
-        control->setAccessibleDescription(accessibleDescription);
+        control->setAccessibleDescription(promptDescription());
       }
     }
   }
 
-  void ensurePanel() {
-    if (panel) {
-      return;
-    }
-
+  void createPanel() {
     auto* contentPanel = new PopconfirmPanel();
-    contentPanel->setLayoutDirection(effectiveLayoutDirection());
+    contentPanel->installEventFilter(q);
     panel = contentPanel;
 
     QObject::connect(contentPanel->escapeShortcut(), &QShortcut::activated, q, [this]() {
@@ -925,12 +847,14 @@ class AdPopconfirmPrivate {
                          handleButtonClicked(standardButton, false);
                        }
                      });
+  }
 
-    if (popover) {
-      popover->setContentWidget(panel);
+  PopconfirmPanel* preparePanel() {
+    if (!panel) {
+      createPanel();
     }
-    refreshObservedObjects();
-    refreshAccessibility();
+    refreshVisualStyle();
+    return panel;
   }
 
   void syncButtons(const DerivedVisualStyle& style) {
@@ -939,8 +863,7 @@ class AdPopconfirmPrivate {
     }
 
     const QList<StandardButton> visibleButtons = orderedVisibleButtons();
-    const StandardButton defaultAction = resolvedDefaultButton();
-    const bool effectiveEnabled = enabled && (!sourceWidget || sourceWidget->isEnabled());
+    const bool enabled = effectivelyEnabled();
     const bool rebuildButtons =
         renderedButtons != visibleButtons ||
         std::any_of(visibleButtons.cbegin(), visibleButtons.cend(),
@@ -951,7 +874,7 @@ class AdPopconfirmPrivate {
       renderedButtons = visibleButtons;
 
       for (StandardButton buttonType : renderedButtons) {
-        panel->addButton(buttonType, roleForStandardButton(buttonType));
+        panel->addButton(buttonType, roleForStandardButton(buttonType))->installEventFilter(q);
       }
 
       QList<StandardButton> visualButtons = renderedButtons;
@@ -961,6 +884,7 @@ class AdPopconfirmPrivate {
       panel->setButtonOrder(visualButtons);
     }
 
+    const StandardButton defaultAction = resolvedDefaultButton();
     for (StandardButton buttonType : renderedButtons) {
       AdButton* control = panel->button(buttonType);
       if (!control) {
@@ -973,7 +897,7 @@ class AdPopconfirmPrivate {
           buttonConfig(buttonType)
               .accentRole.value_or(defaultAccentRoleForStandardButton(buttonType)));
       control->setBusy(buttonConfig(buttonType).busy);
-      control->setEnabled(effectiveEnabled);
+      control->setEnabled(enabled);
 
       const bool isDefault = buttonType == defaultAction;
       control->setAutoDefault(isDefault);
@@ -987,46 +911,48 @@ class AdPopconfirmPrivate {
     panel->buttonBox()->setVisible(!renderedButtons.isEmpty());
   }
 
-  void refreshVisualStyle() {
+  void syncPrompt() {
     if (!popover) {
+      return;
+    }
+    accessibleTitle = plainTextForAccessibility(text);
+    accessibleDetail = plainTextForAccessibility(informativeText);
+    popover->setContentAccessibleDescription(promptDescription());
+
+    if (text.trimmed().isEmpty() && informativeText.trimmed().isEmpty()) {
+      if (popover->contentWidget()) {
+        // Keep an already built panel for the next prompt.
+        popover->takeContentWidget();
+      } else if (popover->contentFactory()) {
+        popover->setContentFactory({});
+      }
+      return;
+    }
+
+    if (popover->contentWidget()) {
+      refreshVisualStyle();
+    } else if (popover->isVisible()) {
+      // A manually controlled popup can stay open without content. Installing
+      // a new factory would close it, so attach the prepared panel directly.
+      popover->setContentWidget(preparePanel());
+    } else if (!popover->contentFactory()) {
+      popover->setContentFactory([this]() { return preparePanel(); });
+    }
+  }
+
+  void refreshVisualStyle() {
+    if (!panel || !popover) {
       return;
     }
 
     const bool hasTitleText = !text.trimmed().isEmpty();
     const bool hasDescriptionText = !informativeText.trimmed().isEmpty();
-    const bool hasOverlayContent = hasTitleText || hasDescriptionText;
-
-    if (!hasOverlayContent) {
-      clearObservedObjects();
-      if (popover->contentWidget() == panel) {
-        QWidget* detached = popover->takeContentWidget();
-        if (detached) {
-          detached->hide();
-          detached->setParent(nullptr);
-        }
-      }
-      if (panel) {
-        panel->hide();
-      }
-      return;
-    }
-
-    ensurePanel();
-    if (!panel) {
-      return;
-    }
-
     panel->setLayoutDirection(effectiveLayoutDirection());
-    panel->show();
     panel->titleLabel()->setText(text);
     panel->titleLabel()->setVisible(hasTitleText);
     panel->descriptionLabel()->setText(informativeText);
     panel->descriptionLabel()->setVisible(hasDescriptionText);
     panel->messageHost()->setVisible(true);
-
-    if (popover->contentWidget() != panel) {
-      popover->setContentWidget(panel);
-    }
 
     const DerivedVisualStyle style = deriveVisualStyle();
     panel->textLayout()->setSpacing(
@@ -1060,10 +986,9 @@ class AdPopconfirmPrivate {
     panel->messageLayout()->setSpacing(showIcon ? std::max(0, style.messageGap) : 0);
 
     syncButtons(style);
-    panel->rootLayout()->setSpacing(
-        panel->buttonBox()->isVisible() ? std::max(0, style.messageBottom) : 0);
+    panel->rootLayout()->setSpacing(style.messageBottom);
     const auto intrinsicTextWidth = [](const QLabel* label, const QString& value) {
-      if (!label || !label->isVisible()) {
+      if (label->isHidden()) {
         return 0;
       }
       return measureIntrinsicTextWidth(value, label->font(), label->textFormat());
@@ -1082,28 +1007,21 @@ class AdPopconfirmPrivate {
       }
     }
 
-    int preferredPanelWidth = std::max(0, style.titleMinWidth);
-    preferredPanelWidth = std::max(preferredPanelWidth, preferredMessageWidth);
-    if (panel->buttonBox()->isVisible()) {
-      const QSize buttonBoxSize =
-          panel->buttonBox()->sizeHint().expandedTo(panel->buttonBox()->minimumSizeHint());
-      preferredPanelWidth = std::max(preferredPanelWidth, buttonBoxSize.width());
-    }
-
-    int contentMaximumWidth = std::max(0, style.popupMaximumWidth);
-    if (popover) {
-      const QMargins margins = popover->contentMargins();
-      const int horizontalMargins = std::max(0, margins.left()) + std::max(0, margins.right());
-      contentMaximumWidth = std::max(0, style.popupMaximumWidth - horizontalMargins);
-    }
-    contentMaximumWidth = std::max(contentMaximumWidth, std::max(0, style.titleMinWidth));
-    const int panelWidth = std::min(preferredPanelWidth, contentMaximumWidth);
-    panel->setFixedWidth(panelWidth);
+    // The button row inherits its theme when the panel enters the popup.
+    // Constrain the message here and let the layout use the live button hints.
+    const QMargins margins = popover->contentMargins();
+    const int horizontalMargins = std::max(0, margins.left()) + std::max(0, margins.right());
+    const int contentMaximumWidth =
+        std::max(style.titleMinWidth, style.popupMaximumWidth - horizontalMargins);
+    const int messageWidth =
+        std::clamp(preferredMessageWidth, style.titleMinWidth, contentMaximumWidth);
+    panel->setMinimumWidth(messageWidth);
+    panel->setMaximumWidth(contentMaximumWidth);
 
     const int availableTextWidth =
-        std::max(1, panelWidth - (showIcon ? iconWidth + std::max(0, style.messageGap) : 0));
+        std::max(1, messageWidth - (showIcon ? iconWidth + std::max(0, style.messageGap) : 0));
     const auto measuredLabelHeight = [&](QLabel* label, const QString& value) {
-      if (!label || !label->isVisible()) {
+      if (label->isHidden()) {
         return 0;
       }
       return measureIntrinsicTextHeight(value, label->font(), label->textFormat(),
@@ -1124,37 +1042,23 @@ class AdPopconfirmPrivate {
     const int messageHeight = std::max(textHeight, showIcon ? panel->iconLabel()->height() : 0);
     panel->messageHost()->setFixedHeight(messageHeight);
 
-    const int buttonHeight = panel->buttonBox()->isVisible()
-                                 ? panel->buttonBox()
-                                       ->sizeHint()
-                                       .expandedTo(panel->buttonBox()->minimumSizeHint())
-                                       .height()
-                                 : 0;
-    panel->setFixedHeight(messageHeight +
-                          (buttonHeight > 0 ? std::max(0, style.messageBottom) + buttonHeight : 0));
-    if (QLayout* panelLayout = panel->layout()) {
-      panelLayout->activate();
-    }
     panel->updateGeometry();
 
     refreshAccessibility();
-    refreshObservedObjects();
 
     popover->setTitleMinimumWidth(style.titleMinWidth);
     popover->setMaximumWidth(style.popupMaximumWidth);
     popover->setZIndex(style.zIndexPopup);
     popover->setBackgroundColor(style.popoverBackgroundColor);
     popover->setBorderColor(style.popoverBorderColor);
-    popover->setEnabled(enabled);
-    popover->refreshPopupLayout();
+    if (popover->contentWidget() == panel) {
+      popover->refreshPopupLayout();
+    }
   }
 
   void scheduleInitialFocus() {
-    const StandardButton defaultAction = resolvedDefaultButton();
-    const QList<StandardButton> orderedButtons = orderedVisibleButtons();
-    QPointer<AdPopconfirm> self(q);
-    QTimer::singleShot(0, q, [self, defaultAction, orderedButtons]() {
-      if (!self || !self->isVisible()) {
+    QTimer::singleShot(0, q, [this]() {
+      if (!q->isVisible() || !panel) {
         return;
       }
 
@@ -1166,12 +1070,13 @@ class AdPopconfirmPrivate {
         return true;
       };
 
-      if (focusIfReady(self->button(defaultAction))) {
+      // Visibility handlers can change both the default and the available buttons.
+      if (focusIfReady(panel->button(resolvedDefaultButton()))) {
         return;
       }
 
-      for (StandardButton buttonType : orderedButtons) {
-        if (focusIfReady(self->button(buttonType))) {
+      for (StandardButton buttonType : std::as_const(renderedButtons)) {
+        if (focusIfReady(panel->button(buttonType))) {
           return;
         }
       }
@@ -1230,14 +1135,14 @@ class AdPopconfirmPrivate {
   AdPopconfirm* q = nullptr;
   QPointer<AdPopover> popover;
   QPointer<QWidget> sourceWidget;
-  bool enabled = true;
 
   QPointer<PopconfirmPanel> panel;
   QList<StandardButton> renderedButtons;
-  QList<QPointer<QObject>> watchedPopupObjects;
 
   QString text;
   QString informativeText;
+  QString accessibleTitle;
+  QString accessibleDetail;
   StandardButtons standardButtons = StandardButton::Ok | StandardButton::Cancel;
   StandardButton defaultButton = StandardButton::NoButton;
   StandardButton escapeButton = StandardButton::NoButton;
@@ -1258,16 +1163,14 @@ class AdPopconfirmPrivate {
 
 AdPopconfirm::AdPopconfirm(QObject* parent)
     : QObject(parent), d_(std::make_unique<AdPopconfirmPrivate>(this)) {
-  if (qApp) {
-    qApp->installEventFilter(this);
-  }
-
   d_->popover = new AdPopover(this);
-  d_->popover->setTitle(QString());
-  d_->popover->setText(QString());
   d_->popover->setTriggers(Trigger::Click);
-  d_->popover->setEnabled(d_->enabled);
-
+  connect(d_->popover, &AdPopover::popupOpening, this, [this] {
+    // The factory prepares new content. Retained panels need the current visible style.
+    if (d_->popover->contentWidget()) {
+      d_->refreshVisualStyle();
+    }
+  });
   connect(d_->popover, &AdPopover::placementChanged, this, [this](AdPopover::Placement value) {
     emit placementChanged(value);
     d_->refreshVisualStyle();
@@ -1277,11 +1180,10 @@ AdPopconfirm::AdPopconfirm(QObject* parent)
     d_->refreshVisualStyle();
   });
   connect(d_->popover, &AdPopover::visibleChanged, this, [this](bool value) {
-    emit visibleChanged(value);
     if (value) {
       d_->scheduleInitialFocus();
     }
-    d_->refreshVisualStyle();
+    emit visibleChanged(value);
   });
   connect(d_->popover, &AdPopover::visibilityRequested, this, &AdPopconfirm::visibilityRequested);
   connect(d_->popover, &AdPopover::visibilityPolicyChanged, this,
@@ -1306,29 +1208,25 @@ AdPopconfirm::AdPopconfirm(QObject* parent)
   connect(d_->popover, &AdPopover::hoverCloseDelayMsChanged, this,
           &AdPopconfirm::hoverCloseDelayMsChanged);
   connect(d_->popover, &AdPopover::enabledChanged, this, [this](bool value) {
-    if (d_->enabled == value) {
-      return;
-    }
-    d_->enabled = value;
-    emit enabledChanged(d_->enabled);
     d_->refreshVisualStyle();
+    emit enabledChanged(value);
   });
   connect(d_->popover, &AdPopover::sourceWidgetChanged, this, [this](QWidget* value) {
     d_->clearSourceObservation();
     d_->sourceWidget = value;
     d_->refreshSourceObservation();
-    emit sourceWidgetChanged(value);
     d_->refreshVisualStyle();
+    emit sourceWidgetChanged(value);
   });
   connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged, this,
           [this]() { d_->refreshVisualStyle(); });
-
-  d_->refreshVisualStyle();
 }
 
 AdPopconfirm::~AdPopconfirm() {
-  if (qApp) {
-    qApp->removeEventFilter(this);
+  // AdPopover owns attached content. Clearing the prompt transfers the hidden
+  // panel back to us, possibly while a button is still dispatching a click.
+  if (d_->panel && (!d_->popover || d_->popover->contentWidget() != d_->panel)) {
+    d_->panel->deleteLater();
   }
 }
 
@@ -1452,18 +1350,12 @@ void AdPopconfirm::setHoverCloseDelayMs(int value) {
   }
 }
 
-bool AdPopconfirm::isEnabled() const { return d_->enabled; }
+bool AdPopconfirm::isEnabled() const { return d_->popover && d_->popover->isEnabled(); }
 
 void AdPopconfirm::setEnabled(bool value) {
-  if (d_->enabled == value) {
-    return;
-  }
-  d_->enabled = value;
-  emit enabledChanged(d_->enabled);
   if (d_->popover) {
-    d_->popover->setEnabled(d_->enabled);
+    d_->popover->setEnabled(value);
   }
-  d_->refreshVisualStyle();
 }
 
 QString AdPopconfirm::text() const { return d_->text; }
@@ -1473,8 +1365,11 @@ void AdPopconfirm::setText(const QString& value) {
     return;
   }
   d_->text = value;
-  emit textChanged(d_->text);
-  d_->refreshVisualStyle();
+  const QPointer<AdPopconfirm> lifetime(this);
+  d_->syncPrompt();
+  if (lifetime) {
+    emit textChanged(d_->text);
+  }
 }
 
 QString AdPopconfirm::informativeText() const { return d_->informativeText; }
@@ -1484,8 +1379,11 @@ void AdPopconfirm::setInformativeText(const QString& value) {
     return;
   }
   d_->informativeText = value;
-  emit informativeTextChanged(d_->informativeText);
-  d_->refreshVisualStyle();
+  const QPointer<AdPopconfirm> lifetime(this);
+  d_->syncPrompt();
+  if (lifetime) {
+    emit informativeTextChanged(d_->informativeText);
+  }
 }
 
 AdPopconfirm::StandardButtons AdPopconfirm::standardButtons() const { return d_->standardButtons; }
@@ -1687,35 +1585,16 @@ void AdPopconfirm::setSemanticStyleResolver(SemanticStyleResolver resolver) {
 }
 
 bool AdPopconfirm::eventFilter(QObject* watched, QEvent* event) {
-  if (event && event->type() == QEvent::LanguageChange && d_->watchesPopupObject(watched)) {
-    d_->refreshAccessibility();
+  if (watched == d_->sourceWidget) {
+    if (isVisualRefreshEvent(event->type())) {
+      d_->refreshVisualStyle();
+    }
+  } else if (watched == d_->panel && event->type() == QEvent::LanguageChange) {
     d_->refreshVisualStyle();
-  }
-
-  if (event && event->type() == QEvent::KeyPress && d_->popover && d_->popover->isVisible()) {
-    auto* keyEvent = static_cast<QKeyEvent*>(event);
-    if (!keyEvent->isAutoRepeat() && keyEvent->key() == Qt::Key_Escape) {
-      QWidget* watchedWidget = qobject_cast<QWidget*>(watched);
-      QWidget* focusWidget = QApplication::focusWidget();
-      if (widgetInTree(watchedWidget, d_->panel) || widgetInTree(focusWidget, d_->panel)) {
-        const StandardButton escape = d_->resolvedEscapeButton();
-        if (escape != StandardButton::NoButton) {
-          d_->handleButtonClicked(escape, true);
-          return true;
-        }
-      }
-    }
-  }
-
-  if (watched && event && d_->watchesPopupObject(watched)) {
-    if (event->type() == QEvent::MouseButtonPress) {
-      emit popupClicked();
-    }
-  } else if (watched == d_->sourceWidget && event && isVisualRefreshEvent(event->type())) {
-    if (d_->popover) {
-      d_->popover->setEnabled(d_->enabled);
-    }
-    d_->refreshVisualStyle();
+  } else if (event->type() == QEvent::MouseButtonPress) {
+    const QPointer<QObject> receiver(watched);
+    emit popupClicked();
+    return !receiver;
   }
   return QObject::eventFilter(watched, event);
 }

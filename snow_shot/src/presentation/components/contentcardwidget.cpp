@@ -23,7 +23,6 @@
 
 #include <QEvent>
 #include <QPainter>
-#include <QStackedWidget>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -45,13 +44,6 @@ ContentCardWidget::ContentCardWidget(
     cardLayout->setContentsMargins(0, 0, 0, 0);
     cardLayout->setSpacing(0);
 
-    m_stack = new QStackedWidget(this);
-    m_stack->setFrameShape(QFrame::NoFrame);
-    m_stack->setLineWidth(0);
-    m_stack->setAutoFillBackground(false);
-
-    cardLayout->addWidget(m_stack, 1);
-    navigateTo(m_registry.defaultLocation());
 #if SNOW_SHOT_ENABLE_EXTENDED_FEATURES
     auto& applicationStorage = snow_shot::storage::ApplicationStorage::instance();
     if (!applicationStorage.isInitialized()) {
@@ -75,7 +67,6 @@ ContentCardWidget::ContentCardWidget(
     const auto& themeManager = snow_shot::presentation::styles::ThemeManager::instance();
     connect(&themeManager, &snow_shot::presentation::styles::ThemeManager::themeChanged, this,
             &ContentCardWidget::applyTheme);
-    applyTheme(m_colorScheme);
 }
 
 ContentCardWidget::~ContentCardWidget() {
@@ -86,14 +77,14 @@ ContentCardWidget::~ContentCardWidget() {
 #endif
 }
 
+void ContentCardWidget::ensureInitialPage() {
+    if (!m_activePage)
+        navigateTo({m_registry.defaultLocation().pageId, {}, {}});
+}
+
 QString ContentCardWidget::currentRoute() const {
-    const auto& catalog = m_registry.catalog();
-    const auto* page = catalog.page(m_currentLocation.pageId);
-    if (page != nullptr) {
-        return page->route;
-    }
-    const auto* defaultPage = catalog.page(m_registry.defaultLocation().pageId);
-    return defaultPage != nullptr ? defaultPage->route : QStringLiteral("/");
+    const auto* page = m_registry.catalog().page(m_currentLocation.pageId);
+    return page ? page->route : QString();
 }
 
 snow_shot::presentation::settings::SettingsLocation ContentCardWidget::currentLocation() const {
@@ -127,45 +118,32 @@ void ContentCardWidget::navigateTo(
     }
 #endif
     const auto* pageDefinition = m_registry.catalog().page(resolved.pageId);
-    if (pageDefinition == nullptr || m_stack == nullptr) {
+    if (!pageDefinition)
         return;
-    }
 
-    const QString previousRoute = currentRoute();
-    const QString previousPageId = m_currentLocation.pageId;
-
-    const bool sameActivePage = m_activePage != nullptr && m_activePageId == resolved.pageId;
-    if (!sameActivePage) {
+    const bool pageChanged = !m_activePage || m_currentLocation.pageId != resolved.pageId;
+    if (pageChanged) {
         destroyActivePage();
-        QWidget* routeWidget = createPage(*pageDefinition);
-        if (routeWidget == nullptr) {
+        m_activePage = createPage(*pageDefinition);
+        if (!m_activePage)
             return;
-        }
-        m_activePage = routeWidget;
-        m_activePageId = resolved.pageId;
         updateHistoryBatchExportActions();
-        m_stack->addWidget(routeWidget);
-        m_stack->setCurrentWidget(routeWidget);
-        if (auto* historyPage = dynamic_cast<ScreenshotHistoryPageWidget*>(routeWidget);
-            historyPage != nullptr) {
-            historyPage->setActive(true);
-        }
+        layout()->addWidget(m_activePage);
     }
 
     m_currentLocation = resolved;
-    if (auto* page = dynamic_cast<SettingsPageWidget*>(m_activePage.data()); page != nullptr) {
+    if (pageChanged) {
+        emit routeChanged(pageDefinition->route);
+        emit sectionListChanged();
+        m_activePage->show();
+    }
+    if (auto* page = qobject_cast<SettingsPageWidget*>(m_activePage.data())) {
         // Keep page-level navigation distinct from an explicit request for the first section.
         // The canonical location selects that section for the header, but the page-level request
         // must leave any introductory content above it visible.
         page->reveal(requested.pageId == resolved.pageId ? requested : resolved);
     }
 
-    if (previousPageId != resolved.pageId) {
-        emit routeChanged(pageDefinition->route);
-        emit sectionListChanged();
-    } else if (previousRoute != pageDefinition->route) {
-        emit routeChanged(pageDefinition->route);
-    }
     emit locationChanged(m_currentLocation);
 }
 
@@ -187,9 +165,10 @@ void ContentCardWidget::updateHistoryBatchExportActions() {
 
 QWidget* ContentCardWidget::createPage(
     const snow_shot::presentation::settings::SettingsPageDefinition& definition) {
-    QWidget* page = nullptr;
-    if (definition.kind == snow_shot::presentation::settings::SettingsPageKind::ScreenshotHistory) {
-        auto* historyPage = new ScreenshotHistoryPageWidget(m_stack);
+    using snow_shot::presentation::settings::SettingsPageKind;
+    switch (definition.kind) {
+    case SettingsPageKind::ScreenshotHistory: {
+        auto* historyPage = new ScreenshotHistoryPageWidget(this);
         connect(historyPage, &ScreenshotHistoryPageWidget::imageDragRequested, this,
                 &ContentCardWidget::imageDragRequested);
         connect(historyPage, &ScreenshotHistoryPageWidget::batchExportRequested, this,
@@ -206,10 +185,10 @@ QWidget* ContentCardWidget::createPage(
                 &ContentCardWidget::screenshotHistoryImageEditingRequested);
         connect(historyPage, &ScreenshotHistoryPageWidget::imageCompressionRequested, this,
                 &ContentCardWidget::screenshotHistoryImageCompressionRequested);
-        page = historyPage;
-    } else if (definition.kind ==
-               snow_shot::presentation::settings::SettingsPageKind::PinnedWindowManagement) {
-        auto* pinnedPage = new PinnedWindowManagementPageWidget(m_stack);
+        return historyPage;
+    }
+    case SettingsPageKind::PinnedWindowManagement: {
+        auto* pinnedPage = new PinnedWindowManagementPageWidget(this);
         connect(pinnedPage, &PinnedWindowManagementPageWidget::imageDragRequested, this,
                 &ContentCardWidget::imageDragRequested);
         connect(pinnedPage, &PinnedWindowManagementPageWidget::batchExportRequested, this,
@@ -222,34 +201,35 @@ QWidget* ContentCardWidget::createPage(
                 &ContentCardWidget::pinnedWindowImageEditingRequested);
         connect(pinnedPage, &PinnedWindowManagementPageWidget::imageCompressionRequested, this,
                 &ContentCardWidget::pinnedWindowImageCompressionRequested);
-        page = pinnedPage;
-    } else if (definition.kind ==
-               snow_shot::presentation::settings::SettingsPageKind::Translation) {
+        return pinnedPage;
+    }
+    case SettingsPageKind::Translation: {
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-        auto* translationPage = new TranslationPageWidget(m_stack, m_translationClient);
+        auto* translationPage = new TranslationPageWidget(this, m_translationClient);
         connect(translationPage, &TranslationPageWidget::closeWindowRequested, this,
                 &ContentCardWidget::closeWindowRequested);
-        page = translationPage;
+        return translationPage;
+#else
+        return nullptr;
 #endif
-
-    } else if (definition.kind == snow_shot::presentation::settings::SettingsPageKind::Account) {
+    }
+    case SettingsPageKind::Account:
 #if !SNOW_SHOT_EDITION_MINI
-        page = new AccountPageWidget(
-            snow_shot::app::AccountSessionService::forClient(m_translationClient), m_stack);
+        return new AccountPageWidget(
+            snow_shot::app::AccountSessionService::forClient(m_translationClient), this);
+#else
+        return nullptr;
 #endif
-    } else if (definition.kind == snow_shot::presentation::settings::SettingsPageKind::About) {
-        page = new AboutPageWidget(m_stack);
-    } else {
+    case SettingsPageKind::About:
+        return new AboutPageWidget(this);
+    case SettingsPageKind::GeneratedSettings: {
         auto* settingsPage =
-            new SettingsPageWidget(m_registry, definition.id, m_runtimeSession, m_stack);
-        QPointer<SettingsPageWidget> pageGuard(settingsPage);
+            new SettingsPageWidget(m_registry, definition.id, m_runtimeSession, this);
         connect(settingsPage, &SettingsPageWidget::commandRequested, this,
                 &ContentCardWidget::handleCommand);
         connect(settingsPage, &SettingsPageWidget::visibleSectionChanged, this,
-                [this, pageGuard](const QString& sectionId) {
-                    if (pageGuard == nullptr || sectionId.isEmpty() || m_stack == nullptr ||
-                        m_activePage != pageGuard || m_stack->currentWidget() != pageGuard ||
-                        m_currentLocation.pageId != pageGuard->pageId() ||
+                [this, settingsPage](const QString& sectionId) {
+                    if (m_activePage != settingsPage || sectionId.isEmpty() ||
                         (m_currentLocation.sectionId == sectionId &&
                          m_currentLocation.itemId.isEmpty())) {
                         return;
@@ -258,62 +238,30 @@ QWidget* ContentCardWidget::createPage(
                     m_currentLocation.itemId.clear();
                     emit locationChanged(m_currentLocation);
                 });
-        page = settingsPage;
+        return settingsPage;
     }
-    return page;
+    }
+    return nullptr;
 }
 
 void ContentCardWidget::destroyActivePage() {
     QWidget* page = m_activePage.data();
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    if (auto* translationPage = qobject_cast<TranslationPageWidget*>(page)) {
-        translationPage->deactivate();
-    }
-#endif
-
-    if (page == nullptr) {
-        m_activePageId.clear();
+    if (!page)
         return;
-    }
 
-    if (auto* historyPage = dynamic_cast<ScreenshotHistoryPageWidget*>(page);
-        historyPage != nullptr) {
-        historyPage->setActive(false);
-    }
-    if (m_stack != nullptr && m_stack->indexOf(page) >= 0) {
-        m_stack->removeWidget(page);
-    }
-    // Detach the page from services immediately. Avoid QObject::disconnect()
-    // without an explicit receiver: Qt treats that wildcard form specially
-    // for destroyed(), and emits a warning while the page leaves the object
-    // tree. The page and all generated descendants use these known receivers.
-    QObject::disconnect(page, nullptr, this, nullptr);
-    QObject::disconnect(&m_runtimeSession, nullptr, page, nullptr);
-    QObject::disconnect(&snow_shot::presentation::styles::ThemeManager::instance(), nullptr, page,
-                        nullptr);
-    const QList<QObject*> descendants = page->findChildren<QObject*>();
-    for (QObject* object : descendants) {
-        QObject::disconnect(object, nullptr, this, nullptr);
-        QObject::disconnect(object, nullptr, page, nullptr);
-        QObject::disconnect(&m_runtimeSession, nullptr, object, nullptr);
-        QObject::disconnect(&snow_shot::presentation::styles::ThemeManager::instance(), nullptr,
-                            object, nullptr);
-    }
+    // Navigation can originate in a page's own signal handler. Stop forwarding
+    // its commands now and let Qt destroy the subtree after that handler returns.
     m_activePage.clear();
-    m_activePageId.clear();
+    m_currentLocation = {};
+    disconnect(page, nullptr, this, nullptr);
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    if (auto* translation = qobject_cast<TranslationPageWidget*>(page))
+        translation->deactivate();
+#endif
+    page->hide();
+    layout()->removeWidget(page);
     page->setParent(nullptr);
     page->deleteLater();
-}
-
-void ContentCardWidget::showTranslation(const QString& text) {
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    setCurrentRoute(QStringLiteral("/tools/translation"));
-    if (auto* page = translationPage()) {
-        page->setSourceText(text);
-    }
-#else
-    Q_UNUSED(text);
-#endif
 }
 
 TranslationPageWidget* ContentCardWidget::translationPage() const {
@@ -322,14 +270,6 @@ TranslationPageWidget* ContentCardWidget::translationPage() const {
 #else
     return nullptr;
 #endif
-}
-
-void ContentCardWidget::showScreenshotSettings() {
-    navigateTo({QStringLiteral("screenshots"), QStringLiteral("screenshot-settings"), {}});
-}
-
-void ContentCardWidget::showGeneralSettings() {
-    navigateTo({QStringLiteral("general"), QStringLiteral("language"), {}});
 }
 
 void ContentCardWidget::handleCommand(
@@ -354,42 +294,7 @@ void ContentCardWidget::applyTheme(
     const snow_shot::presentation::styles::ThemeColorScheme& scheme) {
     m_colorScheme = scheme;
     updateBackgroundBrush();
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    if (auto* page = qobject_cast<TranslationPageWidget*>(m_activePage.data())) {
-        page->applyTheme(scheme);
-    }
-#endif
-
-    // Generated settings pages subscribe to the theme themselves, including when
-    // used outside this card. Do not deliver a second full-page theme pass.
-    if (auto* historyPage = dynamic_cast<ScreenshotHistoryPageWidget*>(m_activePage.data());
-        historyPage != nullptr) {
-        historyPage->applyTheme(scheme);
-    } else if (auto* pinnedPage =
-                   dynamic_cast<PinnedWindowManagementPageWidget*>(m_activePage.data());
-               pinnedPage != nullptr) {
-        pinnedPage->applyTheme(scheme);
-    }
     update();
-}
-
-void ContentCardWidget::retranslateUi() {
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    if (auto* page = qobject_cast<TranslationPageWidget*>(m_activePage.data())) {
-        page->retranslateUi();
-    }
-#endif
-
-    // SettingsPageWidget handles its own LanguageChange event.
-    if (auto* historyPage = dynamic_cast<ScreenshotHistoryPageWidget*>(m_activePage.data());
-        historyPage != nullptr) {
-        historyPage->retranslateUi();
-    } else if (auto* pinnedPage =
-                   dynamic_cast<PinnedWindowManagementPageWidget*>(m_activePage.data());
-               pinnedPage != nullptr) {
-        pinnedPage->retranslateUi();
-    }
-    emit sectionListChanged();
 }
 
 void ContentCardWidget::setSkinMaskOpacity(qreal opacity) {
@@ -413,7 +318,7 @@ void ContentCardWidget::updateBackgroundBrush() {
 void ContentCardWidget::changeEvent(QEvent* event) {
     QFrame::changeEvent(event);
     if (event->type() == QEvent::LanguageChange) {
-        retranslateUi();
+        emit sectionListChanged();
     }
 }
 

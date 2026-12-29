@@ -25,20 +25,20 @@ class MainContentHeaderWidget final : public QFrame {
 
     [[nodiscard]] QString currentSection() const;
     void
-    setSections(const QVector<snow_shot::presentation::settings::SettingsSectionSummary>& sections);
+    setSections(const QVector<snow_shot::presentation::settings::SettingsSectionSummary>& sections,
+                const QString& selectedSectionId);
     void setCurrentSection(const QString& sectionId);
-    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void setSkinMaskOpacity(qreal opacity);
 
   signals:
     void sectionRequested(const QString& sectionId);
 
   private:
+    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void updateLayoutMargins(const snow_shot::presentation::styles::ThemeAliasMetricToken& metric);
     void updateSkinMask();
 
     adqt::widgets::AdTabs* m_tabs = nullptr;
-    QVector<snow_shot::presentation::settings::SettingsSectionSummary> m_sections;
     qreal m_skinMaskOpacity = 1.0;
     QColor m_surfaceColor;
 };

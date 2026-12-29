@@ -429,7 +429,10 @@ void OverlayPopupController::popupContentChanged(bool emitSignal) {
 
 void OverlayPopupController::refreshVisiblePopup() {
   invalidatePopupGeometry();
-  if (!popupVisible_ || pendingPopupVisible_ == false || !delegate_) {
+  // Opening callbacks and content factories can change several style properties.
+  // The opening pass will measure them together before presenting the surface.
+  if (visibilityPhase_ == VisibilityPhase::PreparingToOpen || !popupVisible_ ||
+      pendingPopupVisible_ == false || !delegate_) {
     return;
   }
   noteGeometryActivity();
@@ -1182,7 +1185,11 @@ void OverlayPopupController::setPopupVisibleInternal(bool visible, bool emitSign
   if (!delegate_) {
     return;
   }
-  if (updatingPopupVisible_) {
+  if (visibilityPhase_ != VisibilityPhase::Idle) {
+    if (visibilityPhase_ == VisibilityPhase::PreparingToOpen && visible &&
+        !pendingPopupVisible_.has_value()) {
+      return;
+    }
     // QWidget show/hide events are synchronous and can request the opposite
     // state before the current surface transition has finished.
     if (pendingPopupVisible_.has_value() && pendingPopupVisible_.value() == visible) {
@@ -1193,7 +1200,7 @@ void OverlayPopupController::setPopupVisibleInternal(bool visible, bool emitSign
     }
     return;
   }
-  updatingPopupVisible_ = true;
+  visibilityPhase_ = VisibilityPhase::Applying;
   const QPointer<OverlayPopupController> lifetime(this);
 
   if (popupVisible_ == visible) {
@@ -1222,17 +1229,12 @@ void OverlayPopupController::setPopupVisibleInternal(bool visible, bool emitSign
   if (popupVisible_) {
     // Owners must retain their editing session before preparing or showing a
     // native popup can transfer focus. Visibility observers run after the show.
+    visibilityPhase_ = VisibilityPhase::PreparingToOpen;
     emit popupOpening();
-    if (!lifetime) {
+    if (!lifetime || !preparePopupSurface()) {
       return;
     }
-    if (pendingPopupVisible_ == false) {
-      finishPopupVisibilityUpdate();
-      return;
-    }
-    if (!preparePopupSurface()) {
-      return;
-    }
+    visibilityPhase_ = VisibilityPhase::Applying;
     if (pendingPopupVisible_ == false) {
       finishPopupVisibilityUpdate();
       return;
@@ -1283,7 +1285,7 @@ void OverlayPopupController::setPopupVisibleInternal(bool visible, bool emitSign
 }
 
 void OverlayPopupController::finishPopupVisibilityUpdate() {
-  updatingPopupVisible_ = false;
+  visibilityPhase_ = VisibilityPhase::Idle;
   if (!pendingPopupVisible_.has_value()) {
     return;
   }

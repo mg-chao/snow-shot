@@ -21,7 +21,6 @@ class TitleBarWidget : public QFrame {
   public:
     explicit TitleBarWidget(const snow_shot::presentation::styles::ThemeAliasMetricToken& metric,
                             QWidget* parent = nullptr);
-    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void setMaximized(bool maximized);
     void setSkinMaskOpacity(qreal opacity);
 
@@ -37,6 +36,7 @@ class TitleBarWidget : public QFrame {
     void mousePressEvent(QMouseEvent* event) override;
 
   private:
+    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void retranslateUi();
     void updateSkinMask(QPalette palette);
 

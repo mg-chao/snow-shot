@@ -2,7 +2,6 @@
 #include "snow_shot/presentation/components/standalonetranslationwindow.h"
 #include "snow_shot/presentation/components/translationpagewidget.h"
 #include "snow_shot/presentation/languagemanager.h"
-#include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/presentation/windowgeometrymemory.h"
 #include "snow_shot/storage/persistedwindowgeometry.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -94,12 +93,6 @@ StandaloneTranslationWindow::StandaloneTranslationWindow(SnowShotApiClient* clie
         m_modal->setAcceptText(tr("Copy and close"));
         m_modal->setRejectText(tr("Close"));
     });
-    connect(&styles::ThemeManager::instance(), &styles::ThemeManager::themeChanged, this,
-            [this](const styles::ThemeColorScheme& scheme) {
-                if (m_page) {
-                    m_page->applyTheme(scheme);
-                }
-            });
 }
 
 StandaloneTranslationWindow::~StandaloneTranslationWindow() {

@@ -1502,9 +1502,12 @@ void ScreenshotHistoryPageWidget::rebuildFilteredRecords(bool resetPage) {
         m_entryViewport->resetScroll();
     QVector<storage::CaptureHistoryRecord> filtered;
     const auto filter = history_page::currentFilter(m_sourceFilter, m_dateRangeFilter);
-    for (const storage::CaptureHistoryRecord& record : m_records) {
-        if (filter.matches(sourceKey(record.source), record.createdUtc)) {
-            filtered.push_back(record);
+    if (filter.isEmpty()) {
+        filtered = m_records;
+    } else {
+        for (const auto& record : std::as_const(m_records)) {
+            if (filter.matches(sourceKey(record.source), record.createdUtc))
+                filtered.push_back(record);
         }
     }
     const bool changed = filtered != m_filteredRecords;
@@ -1520,7 +1523,7 @@ void ScreenshotHistoryPageWidget::rebuildFilteredRecords(bool resetPage) {
 const storage::CaptureHistoryRecord*
 ScreenshotHistoryPageWidget::filteredRecord(const QString& id) const {
     const auto it = m_recordPositions.constFind(id);
-    return it == m_recordPositions.cend() ? nullptr : &m_filteredRecords[it->recordIndex];
+    return it == m_recordPositions.cend() ? nullptr : &m_filteredRecords.at(it->recordIndex);
 }
 
 void ScreenshotHistoryPageWidget::rebuildPreview(bool recordsOrModeChanged) {
@@ -1535,9 +1538,10 @@ void ScreenshotHistoryPageWidget::rebuildPreview(bool recordsOrModeChanged) {
     m_previewCoverText = coverText;
     m_previewViewer->close();
     m_recordPositions.clear();
+    m_recordPositions.reserve(m_filteredRecords.size());
     if (m_viewMode == HistoryViewMode::Grid) {
         for (int index = 0; index < m_filteredRecords.size(); ++index)
-            m_recordPositions.insert(m_filteredRecords[index].id, {index, index});
+            m_recordPositions.insert(m_filteredRecords.at(index).id, {index, index});
         m_previewModel->reset(static_cast<int>(m_filteredRecords.size()),
                               [records = m_filteredRecords, coverText](int row) {
                                   return historyCoverItem(records[row].id, coverText);
@@ -1548,7 +1552,7 @@ void ScreenshotHistoryPageWidget::rebuildPreview(bool recordsOrModeChanged) {
     ends.reserve(m_filteredRecords.size());
     int count = 0;
     for (int index = 0; index < m_filteredRecords.size(); ++index) {
-        const auto& record = m_filteredRecords[index];
+        const auto& record = m_filteredRecords.at(index);
         m_recordPositions.insert(record.id, {index, count});
         count += static_cast<int>(record.displays.size()) + (record.result ? 1 : 0);
         ends.push_back(count);
@@ -1578,10 +1582,10 @@ void ScreenshotHistoryPageWidget::rebuildPage() {
         history_page::pageRange(m_pagination, static_cast<int>(m_filteredRecords.size()));
     m_pageRecordIds.clear();
     for (int index = firstIndex; index < lastIndex; ++index)
-        m_pageRecordIds.push_back(m_filteredRecords[index].id);
+        m_pageRecordIds.push_back(m_filteredRecords.at(index).id);
     if (m_viewMode == HistoryViewMode::Grid) {
         m_entryGrid->setPage(m_pageRecordIds, m_assetGeneration, [&](int index) {
-            const auto& record = m_filteredRecords[firstIndex + index];
+            const auto& record = m_filteredRecords.at(firstIndex + index);
             if (auto* menu = m_entryGrid->menu(record.id)) {
                 history_page::updateEntryMenu(menu, [&](EntryActionId action) {
                     return HistoryEntryWidget::action(
@@ -1625,7 +1629,7 @@ void ScreenshotHistoryPageWidget::rebuildEntries(bool updateRetained) {
     m_entryViewport->updateEntries(
         m_pageRecordIds,
         [&](int row, QWidget* retained) -> QWidget* {
-            const auto& record = m_filteredRecords[firstIndex + row];
+            const auto& record = m_filteredRecords.at(firstIndex + row);
             auto assets = m_resolvedAssets.constFind(record.id);
             if (assets == m_resolvedAssets.cend() && m_dataSource) {
                 if (!m_dataSource->supportsAsyncDisplayAssets()) {
@@ -1791,6 +1795,8 @@ void ScreenshotHistoryPageWidget::requestImageDrag(QObject* gesture, const QStri
 }
 
 QVector<storage::CaptureHistoryRecord> ScreenshotHistoryPageWidget::selectedRecords() const {
+    if (m_selectedRecordIds.isEmpty())
+        return {};
     QVector<storage::CaptureHistoryRecord> selected;
     selected.reserve(m_selectedRecordIds.size());
     for (const auto& record : m_records) {
@@ -1819,6 +1825,7 @@ void ScreenshotHistoryPageWidget::updateBatchActions() {
         m_batchPinAction->setText(tr("Pin to screen"));
         m_batchPinAction->setToolTip(m_batchPinAction->text());
         m_batchPinAction->setEnabled(
+            hasSelection &&
             std::any_of(m_records.cbegin(), m_records.cend(), [this](const auto& record) {
                 return m_selectedRecordIds.contains(record.id) && record.result.has_value();
             }));

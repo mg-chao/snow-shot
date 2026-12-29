@@ -98,19 +98,6 @@ void expandAncestors(AdNavigationMenu* menu, const QModelIndex& index) {
     }
 }
 
-void selectMenuIndex(AdNavigationMenu* menu, QItemSelectionModel* selectionModel,
-                     const QModelIndex& index, bool revealAncestors) {
-    if (menu == nullptr || selectionModel == nullptr || !index.isValid()) {
-        return;
-    }
-
-    if (revealAncestors) {
-        expandAncestors(menu, index);
-    }
-    selectionModel->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
-    selectionModel->select(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
-    menu->setCurrentIndex(index);
-}
 } // namespace
 
 QString SidebarWidget::currentRoute() const {
@@ -167,21 +154,10 @@ QString SidebarWidget::normalizeRouteKey(const QString& routeKey) const {
 }
 
 void SidebarWidget::rebuildNavigationModel() {
-    if (m_menu == nullptr || m_menuModel == nullptr) {
-        return;
-    }
-
-    QHash<QString, bool> expansion;
-    for (int row = 0; row < m_menuModel->rowCount(); ++row) {
-        const auto index = m_menuModel->index(row, 0);
-        if (m_menuModel->rowCount(index) > 0) {
-            expansion.insert(index.data(AdNavigationMenu::StableIdRole).toString(),
-                             m_menu->isExpanded(index));
-        }
-    }
-    m_menu->collapseAll();
-    m_menuModel->clear();
-
+    // Build off-view so inserting each row doesn't relayout the menu. AdNavigationMenu
+    // restores the expanded and selected items by stable ID when replacing the model.
+    auto* previous = m_menuModel;
+    m_menuModel = new QStandardItemModel(m_menu);
     m_leafRoutes.clear();
     const auto appendPage =
         [this](QStandardItem* parent,
@@ -235,20 +211,14 @@ void SidebarWidget::rebuildNavigationModel() {
     }
 
     m_menu->setModel(m_menuModel);
-    m_menu->setSelectionModel(m_menuSelectionModel);
-    m_menu->setCurrentIndex(QModelIndex());
-    for (int row = 0; row < m_menuModel->rowCount(); ++row) {
-        const auto index = m_menuModel->index(row, 0);
-        if (m_menuModel->rowCount(index) > 0) {
-            m_menu->setExpanded(
-                index,
-                expansion.value(index.data(AdNavigationMenu::StableIdRole).toString(), true));
-        }
-    }
+    if (previous)
+        previous->deleteLater();
+    else
+        m_menu->expandAll();
 }
 
 void SidebarWidget::applyRouteSelection(const QString& routeKey, bool revealAncestors) {
-    if (m_menu == nullptr || m_menuModel == nullptr || m_menuSelectionModel == nullptr) {
+    if (m_menu == nullptr || m_menuModel == nullptr || m_menu->selectionModel() == nullptr) {
         m_currentRoute.clear();
         return;
     }
@@ -260,7 +230,10 @@ void SidebarWidget::applyRouteSelection(const QString& routeKey, bool revealAnce
         return;
     }
 
-    selectMenuIndex(m_menu, m_menuSelectionModel, targetIndex, revealAncestors);
+    if (revealAncestors)
+        expandAncestors(m_menu, targetIndex);
+    m_menu->selectionModel()->setCurrentIndex(targetIndex, QItemSelectionModel::ClearAndSelect |
+                                                               QItemSelectionModel::Rows);
     m_currentRoute = resolvedRouteKey;
 }
 
@@ -394,10 +367,6 @@ SidebarWidget::SidebarWidget(const snow_shot::presentation::settings::SettingsRe
     m_menu->setComponentTokens(menuTokens);
     m_menu->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
-    m_menuModel = new QStandardItemModel(m_menu);
-    m_menuSelectionModel = new QItemSelectionModel(m_menuModel, m_menu);
-
-    rebuildNavigationModel();
     auto* menuScroll = new adqt::widgets::AdScrollArea(this);
     m_menuScroll = menuScroll;
     menuScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -432,6 +401,10 @@ SidebarWidget::SidebarWidget(const snow_shot::presentation::settings::SettingsRe
     connect(&themeManager, &snow_shot::presentation::styles::ThemeManager::themeChanged, this,
             &SidebarWidget::applyTheme);
     applyTheme(themeManager.themeColorScheme());
+
+    // Reparenting and palette changes both resynchronize the menu's views.
+    // Attach the populated model only after the surrounding widgets are ready.
+    rebuildNavigationModel();
 
     connect(m_collapseButton, &adqt::widgets::AdButton::clicked, this,
             [this]() { setCollapsed(!m_isCollapsed); });
@@ -478,9 +451,7 @@ void SidebarWidget::changeEvent(QEvent* event) {
         return;
     }
 
-    const QString route = m_currentRoute;
     rebuildNavigationModel();
-    applyRouteSelection(route);
     syncCollapsedPresentation();
 }
 

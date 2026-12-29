@@ -71,7 +71,7 @@ void sidebarPlacesSearchAboveNavigation() {
     sidebar.setCollapsed(false);
     layout->addWidget(&sidebar);
     layout->addWidget(&header, 1, Qt::AlignTop);
-    header.setSections(globalShortcutSections());
+    header.setSections(globalShortcutSections(), QStringLiteral("screenshot"));
     host.resize(900, 540);
     host.show();
     flushEvents();
@@ -279,7 +279,7 @@ void tabsRequestCategoriesWithoutChangingPages() {
 
     MainContentHeaderWidget header(ThemeManager::instance().themeColorScheme().metricAlias);
     require(header.isHidden(), "a new header should not reserve space before it has tabs");
-    header.setSections(globalShortcutSections());
+    header.setSections(globalShortcutSections(), QStringLiteral("screenshot"));
     auto* tabs = header.findChild<adqt::widgets::AdTabs*>(QStringLiteral("mainSectionTabs"));
     require(tabs != nullptr, "section tabs should exist");
 
@@ -296,6 +296,12 @@ void tabsRequestCategoriesWithoutChangingPages() {
             "clicking a tab should request its in-page category anchor");
 
     categoryRequests.clear();
+    auto translated = globalShortcutSections();
+    translated[1].label = QStringLiteral("Translated section");
+    header.setSections(translated, translated.at(1).id);
+    require(header.currentSection() == translated.at(1).id &&
+                tabs->tabText(1) == translated.at(1).label && categoryRequests.isEmpty(),
+            "updating labels preserves the requested section without a navigation request");
     header.setCurrentSection(QStringLiteral("screenshot"));
     require(header.currentSection() == QStringLiteral("screenshot") && categoryRequests.isEmpty(),
             "external category synchronization should not emit a navigation loop");
@@ -305,7 +311,7 @@ void tabsRequestCategoriesWithoutChangingPages() {
             "unknown categories should resolve to the first current-page category");
 
     const auto interfaceSections = catalog().sectionSummaries(QStringLiteral("general-appearance"));
-    header.setSections(interfaceSections);
+    header.setSections(interfaceSections, {});
     require(tabs->count() == interfaceSections.size(),
             "Interface settings tabs should cover every registry section");
     for (int index = 0; index < interfaceSections.size(); ++index) {
@@ -318,11 +324,11 @@ void tabsRequestCategoriesWithoutChangingPages() {
                 categoryRequests.isEmpty(),
             "rebuilding categories should select the first anchor without emitting a request");
 
-    header.setSections(catalog().sectionSummaries(QStringLiteral("screenshot-history")));
+    header.setSections(catalog().sectionSummaries(QStringLiteral("screenshot-history")), {});
     require(tabs->count() == 0 && tabs->isHidden() && header.isHidden(),
             "pages without sections should hide the entire top component");
 
-    header.setSections(globalShortcutSections());
+    header.setSections(globalShortcutSections(), QStringLiteral("screenshot"));
     require(tabs->count() == globalShortcutSections().size() && !tabs->isHidden() &&
                 !header.isHidden() && header.layout()->contentsMargins().bottom() == 0,
             "section tabs should become visible again with their original header spacing");
