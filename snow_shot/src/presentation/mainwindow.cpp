@@ -110,16 +110,16 @@ MainWindow::MainWindow(const snow_shot::presentation::settings::SettingsRegistry
 
     snow_shot::presentation::installWindowCloseShortcut(this, [this] { close(); });
 
+    // Let the child widgets inherit the final palette during construction. Changing it
+    // after buildUi() would send another palette change through the entire settings page.
+    const auto& themeManager = snow_shot::presentation::styles::ThemeManager::instance();
+    applyTheme(themeManager.themeColorScheme());
     menuBar()->hide();
     statusBar()->hide();
 
     buildUi();
-    const auto& themeManager = snow_shot::presentation::styles::ThemeManager::instance();
     connect(&themeManager, &snow_shot::presentation::styles::ThemeManager::themeChanged, this,
-            [this](const snow_shot::presentation::styles::ThemeColorScheme& scheme) {
-                applyTheme(scheme);
-            });
-    applyTheme(themeManager.themeColorScheme());
+            &MainWindow::applyTheme);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {

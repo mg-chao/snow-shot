@@ -435,9 +435,11 @@ AdNavigationMenu::ResolvedColorTokens colorTokensFromStyle(const MenuVisualStyle
 }
 
 int rootBorderWidthForStyle(AdNavigationMenu::Mode mode, AdNavigationMenu::ColorScheme colorScheme,
-                            adqt::theme::ThemeScheme themeScheme, const MenuVisualStyle& style) {
+                            const AdNavigationMenu* owner, const MenuVisualStyle& style) {
   if (mode == AdNavigationMenu::Mode::Horizontal &&
-      resolvedColorScheme(colorScheme, themeScheme) == AdNavigationMenu::ColorScheme::Dark) {
+      resolvedColorScheme(colorScheme,
+                          adqt::theme::ThemeManager::instance().resolveTheme(owner).scheme) ==
+          AdNavigationMenu::ColorScheme::Dark) {
     return 0;
   }
   return std::max(0, style.metrics.borderWidth);
@@ -1056,6 +1058,15 @@ class AdNavigationMenu::Private {
   ComponentTokens componentTokens;
   SemanticStyles semanticStyles;
   SemanticStyleResolver semanticStyleResolver;
+  struct CachedStyle {
+    quint64 revision;
+    QFont font;
+    Mode mode;
+    ColorScheme colorScheme;
+    bool collapsed;
+    MenuVisualStyle style;
+  };
+  std::optional<CachedStyle> cachedStyle;
   QPointer<AdNavigationMenuPopupFactory> popupFactory;
   QMetaObject::Connection popupFactoryDestroyedConnection;
   quint64 popupFactoryGeneration = 0;
@@ -1685,12 +1696,10 @@ void AdNavigationMenu::Private::updateViewProperties(QWidget* view, Mode viewMod
   view->setProperty("AdNavigationMenu.popupLevel", popupLevel);
   const MenuVisualStyle style = q->resolvedVisualStyle(popupLevel ? Mode::Vertical : viewMode,
                                                        popupColorScheme, collapsedValue);
-  const adqt::theme::ThemeScheme themeScheme =
-      adqt::theme::ThemeManager::instance().resolve(q).values.scheme;
   const QColor backgroundColor = popupLevel ? QColor(Qt::transparent) : style.menuBackground;
   const QColor borderColor = style.borderColor;
   const int borderWidth =
-      popupLevel ? 0 : rootBorderWidthForStyle(viewMode, popupColorScheme, themeScheme, style);
+      popupLevel ? 0 : rootBorderWidthForStyle(viewMode, popupColorScheme, q, style);
   int borderEdge = kMenuRootBorderNone;
   if (borderWidth > 0) {
     borderEdge = viewMode == Mode::Horizontal ? kMenuRootBorderBottom : kMenuRootBorderRight;
@@ -1731,15 +1740,10 @@ void AdNavigationMenu::Private::syncTreeView(detail::AdMenuTreeView* view,
   if (view->rootIndex() != rootIndex) {
     view->setRootIndex(rootIndex);
   }
-  const bool popupLevel = rootIndex.isValid();
-  const Mode rootViewMode =
-      inlineMode
-          ? Mode::Inline
-          : ((mode == Mode::Inline && collapsed && !popupLevel) ? Mode::Inline : Mode::Vertical);
-  updateViewProperties(view, rootViewMode, inlineMode ? false : collapsed, colorScheme,
-                       popupLevel ? sourceDepth(rootIndex) + 1 : 0, popupLevel);
-
-  if (!model) {
+  // Root and popup properties are already installed by rebuildModeView and syncPopupLevel.
+  // Accessibility needs each tree's row count before selection. Otherwise the hidden
+  // root tree can wait until it becomes active.
+  if (!model || (!rootIndex.isValid() && view != activeViewWidget() && !QAccessible::isActive())) {
     return;
   }
 
@@ -1769,14 +1773,12 @@ void AdNavigationMenu::Private::syncTreeView(detail::AdMenuTreeView* view,
 
 void AdNavigationMenu::Private::syncAllViews() {
   hideTooltip();
-  rebuildRootViews();
+  rebuildModeView();
   barProxyModel->setSourceModel(model);
   syncTreeView(inlineView, QModelIndex(), true);
   syncTreeView(verticalView, QModelIndex(), false);
   syncViewSelectionModels();
-  syncBarSelectionState();
   updateCurrentForViews();
-  updateAllViewports();
   const QModelIndex tooltipIndex =
       hoveredIndex.isValid() ? static_cast<QModelIndex>(hoveredIndex)
                              : (selectionModel ? selectionModel->currentIndex() : QModelIndex());
@@ -1821,6 +1823,9 @@ void AdNavigationMenu::Private::syncViewSelectionModels() {
 }
 
 void AdNavigationMenu::Private::syncBarSelectionState() {
+  if (mode != Mode::Horizontal) {
+    return;
+  }
   QItemSelectionModel* barSm = ensureBarSelectionModel();
   if (!barSm || !barProxyModel) {
     return;
@@ -2071,16 +2076,9 @@ void AdNavigationMenu::Private::setExpandedInternal(const QModelIndex& index, bo
 
   syncAllViews();
   syncPopupVisibility();
+  // The containing layout or scroll area owns the width. Forcing its layout here can
+  // also measure partially constructed siblings before their visibility is final.
   q->updateGeometry();
-  if (mode == Mode::Inline && !collapsed) {
-    q->adjustSize();
-    if (QWidget* parent = q->parentWidget()) {
-      parent->updateGeometry();
-      if (QLayout* layout = parent->layout()) {
-        layout->activate();
-      }
-    }
-  }
 }
 
 void AdNavigationMenu::Private::clearPopupExpandedSubmenus() {
@@ -2267,22 +2265,24 @@ QSize AdNavigationMenu::Private::popupContentSize(const QModelIndex& submenuInde
                std::max(height, style.metrics.itemHeight));
 }
 
+int menuItemHeight(const QWidget* widget, const QModelIndex& index, const QModelIndex& sourceIndex,
+                   const MenuVisualStyle& style, AdNavigationMenu::Mode mode, bool collapsed,
+                   bool popupLevel);
+
 QSize AdNavigationMenu::Private::rootContentSize() const {
   const MenuVisualStyle style = q->resolvedVisualStyle(mode, colorScheme, collapsed);
-  const adqt::theme::ThemeScheme themeScheme =
-      adqt::theme::ThemeManager::instance().resolve(q).values.scheme;
+  const int borderWidth = rootBorderWidthForStyle(mode, colorScheme, q, style);
   const int collapsedWidth = collapsedInlineRootWidth(style);
   if (!model) {
     if (mode == Mode::Horizontal) {
-      return QSize(160, std::max(1, style.metrics.horizontalLineHeight) +
-                            rootBorderWidthForStyle(mode, colorScheme, themeScheme, style));
+      return QSize(160, std::max(1, style.metrics.horizontalLineHeight) + borderWidth);
     }
     return QSize(collapsed ? collapsedWidth : 256,
                  style.metrics.itemHeight + style.metrics.itemMarginBlock * 2);
   }
   QVector<QModelIndex> rows;
   appendVisibleRows(QModelIndex(), mode == Mode::Inline && !collapsed, rows);
-  int width = mode == Mode::Horizontal ? 0 : (collapsed ? collapsedWidth : 180);
+  int width = mode == Mode::Horizontal ? 0 : (collapsed ? collapsedWidth : 256);
   int height = 0;
   int visibleCount = 0;
   QModelIndex lastRow;
@@ -2291,30 +2291,30 @@ QSize AdNavigationMenu::Private::rootContentSize() const {
                                            : static_cast<QWidget*>(activeTreeView());
   QAbstractItemDelegate* activeDelegate = effectiveDelegate();
   if (!activeDelegate) {
-    return QSize(mode == Mode::Horizontal ? 160 : (collapsed ? collapsedWidth : 180),
+    return QSize(mode == Mode::Horizontal ? 160 : width,
                  std::max(style.metrics.itemHeight, style.metrics.horizontalLineHeight));
   }
   for (const QModelIndex& row : rows) {
-    const QSize hint = activeDelegate->sizeHint(option, row);
     if (mode == Mode::Horizontal) {
+      const QSize hint = activeDelegate->sizeHint(option, row);
       if (visibleCount > 0) {
         width += style.metrics.horizontalSpacing;
       }
       width += hint.width();
-      height = std::max(
-          height, hint.height() + rootBorderWidthForStyle(mode, colorScheme, themeScheme, style));
+      height = std::max(height, hint.height() + borderWidth);
     } else {
-      width = std::max(width, hint.width());
-      height += hint.height();
+      // Only horizontal bars and popup menus fit their width to the labels. The tree
+      // root needs just the row heights and can share one style for the whole pass.
+      height += activeDelegate == delegate
+                    ? menuItemHeight(option.widget, row, row, style, mode, collapsed, false)
+                    : activeDelegate->sizeHint(option, row).height();
       lastRow = row;
     }
     ++visibleCount;
   }
   if (mode == Mode::Horizontal) {
-    return QSize(
-        std::max(160, width),
-        std::max(height, std::max(1, style.metrics.horizontalLineHeight) +
-                             rootBorderWidthForStyle(mode, colorScheme, themeScheme, style)));
+    return QSize(std::max(160, width),
+                 std::max(height, std::max(1, style.metrics.horizontalLineHeight) + borderWidth));
   }
   if (isMenuRowIndex(lastRow)) {
     height += style.metrics.itemMarginBlock;
@@ -3426,6 +3426,14 @@ int menuItemTrailingSpacing(const QWidget* widget, const QModelIndex& index,
                                       nextSourceIndex);
 }
 
+int menuItemHeight(const QWidget* widget, const QModelIndex& index, const QModelIndex& sourceIndex,
+                   const MenuVisualStyle& style, AdNavigationMenu::Mode mode, bool collapsed,
+                   bool popupLevel) {
+  return menuItemBaseHeight(sourceIndex, style, mode, popupLevel) +
+         menuItemLeadingSpacing(widget, index, sourceIndex, style, mode, collapsed, popupLevel) +
+         menuItemTrailingSpacing(widget, index, sourceIndex, style, mode, collapsed, popupLevel);
+}
+
 QSize AdNavigationMenuItemDelegate::sizeHint(const QStyleOptionViewItem& option,
                                              const QModelIndex& index) const {
   if (!owner_) {
@@ -3448,10 +3456,7 @@ QSize AdNavigationMenuItemDelegate::sizeHint(const QStyleOptionViewItem& option,
   const MenuVisualStyle style = owner_->resolvedVisualStyle(
       popupLevel ? AdNavigationMenu::Mode::Vertical : mode, colorScheme, collapsed);
   const int relativeDepth = std::max(0, sourceDepth(sourceIndex) - rootDepth);
-  const int height =
-      menuItemBaseHeight(sourceIndex, style, mode, popupLevel) +
-      menuItemLeadingSpacing(widget, index, sourceIndex, style, mode, collapsed, popupLevel) +
-      menuItemTrailingSpacing(widget, index, sourceIndex, style, mode, collapsed, popupLevel);
+  const int height = menuItemHeight(widget, index, sourceIndex, style, mode, collapsed, popupLevel);
   return QSize(measureMenuItemWidth(sourceIndex, style, mode, collapsed,
                                     owner_->effectiveIndentation(style), relativeDepth, popupLevel),
                height);
@@ -3975,6 +3980,7 @@ AdNavigationMenu::ResolvedColorTokens AdNavigationMenu::resolveColorTokens(
 void AdNavigationMenu::setComponentTokens(const ComponentTokens& tokens) {
   const int previousIndentation = indentation();
   d_->componentTokens = tokens;
+  d_->cachedStyle.reset();
   d_->syncAllViews();
   d_->syncPopupVisibility();
   if (previousIndentation != indentation()) {
@@ -3992,6 +3998,7 @@ AdNavigationMenu::SemanticStyles AdNavigationMenu::semanticStyles() const {
 
 void AdNavigationMenu::setSemanticStyles(const SemanticStyles& styles) {
   d_->semanticStyles = styles;
+  d_->cachedStyle.reset();
   d_->syncAllViews();
   d_->syncPopupVisibility();
   emit semanticStylesChanged();
@@ -4000,6 +4007,7 @@ void AdNavigationMenu::setSemanticStyles(const SemanticStyles& styles) {
 
 void AdNavigationMenu::setSemanticStyleResolver(SemanticStyleResolver resolver) {
   d_->semanticStyleResolver = std::move(resolver);
+  d_->cachedStyle.reset();
   d_->syncAllViews();
   d_->syncPopupVisibility();
   emit semanticStylesChanged();
@@ -4231,18 +4239,13 @@ void AdNavigationMenu::expandAll() {
 
   d_->expandedStableIds = expandedStableIds;
   d_->inlineExpandedCacheStableIds = expandedStableIds;
+  if (d_->mode == Mode::Inline && d_->collapsed) {
+    // The collapsed view has its own popup state. Apply inline expansion on restore.
+    return;
+  }
   d_->syncAllViews();
   d_->syncPopupVisibility();
   updateGeometry();
-  if (d_->mode == Mode::Inline && !d_->collapsed) {
-    adjustSize();
-    if (QWidget* parent = parentWidget()) {
-      parent->updateGeometry();
-      if (QLayout* layout = parent->layout()) {
-        layout->activate();
-      }
-    }
-  }
 }
 
 void AdNavigationMenu::collapseAll() {
@@ -4254,15 +4257,6 @@ void AdNavigationMenu::collapseAll() {
   d_->syncAllViews();
   d_->syncPopupVisibility();
   updateGeometry();
-  if (d_->mode == Mode::Inline && !d_->collapsed) {
-    adjustSize();
-    if (QWidget* parent = parentWidget()) {
-      parent->updateGeometry();
-      if (QLayout* layout = parent->layout()) {
-        layout->activate();
-      }
-    }
-  }
 }
 
 QSize AdNavigationMenu::sizeHint() const {
@@ -4270,11 +4264,7 @@ QSize AdNavigationMenu::sizeHint() const {
   if (d_->mode == Mode::Horizontal) {
     return QSize(std::max(width(), content.width()), content.height());
   }
-  if (d_->collapsed) {
-    const auto style = resolvedVisualStyle(d_->mode, d_->colorScheme, d_->collapsed);
-    return QSize(collapsedInlineRootWidth(style), content.height());
-  }
-  return QSize(256, content.height());
+  return content;
 }
 
 QSize AdNavigationMenu::minimumSizeHint() const {
@@ -4294,7 +4284,8 @@ void AdNavigationMenu::changeEvent(QEvent* event) {
   if (event->type() == QEvent::FontChange || event->type() == QEvent::ApplicationFontChange ||
       event->type() == QEvent::StyleChange || event->type() == QEvent::PaletteChange ||
       event->type() == QEvent::ApplicationPaletteChange ||
-      event->type() == QEvent::LayoutDirectionChange) {
+      event->type() == QEvent::LayoutDirectionChange || event->type() == QEvent::ParentChange) {
+    d_->cachedStyle.reset();
     d_->syncAllViews();
     d_->syncPopupVisibility();
     updateGeometry();
@@ -4409,30 +4400,44 @@ int AdNavigationMenu::effectiveIndentation(const detail::MenuVisualStyle& style)
 AdNavigationMenu::SemanticStyles AdNavigationMenu::resolvedSemanticStyles(Mode mode,
                                                                           ColorScheme colorScheme,
                                                                           bool collapsed) const {
-  const adqt::theme::ResolvedTheme resolvedTheme =
-      adqt::theme::ThemeManager::instance().resolve(this);
+  if (!d_->semanticStyleResolver) {
+    return d_->semanticStyles;
+  }
   StyleContext ctx;
   ctx.model = model();
   ctx.selectionModel = selectionModel();
   ctx.mode = mode;
-  ctx.colorScheme = resolvedColorScheme(colorScheme, resolvedTheme.values.scheme);
+  ctx.colorScheme = colorScheme;
   ctx.collapsed = collapsed;
   ctx.popupVisible = popupIsVisible();
-  return d_->semanticStyleResolver ? d_->semanticStyleResolver(ctx) : d_->semanticStyles;
+  return d_->semanticStyleResolver(ctx);
 }
 
 detail::MenuVisualStyle AdNavigationMenu::resolvedVisualStyle(Mode mode, ColorScheme colorScheme,
                                                               bool collapsed) const {
-  const adqt::theme::ResolvedTheme resolvedTheme =
-      adqt::theme::ThemeManager::instance().resolve(this);
+  const auto& manager = adqt::theme::ThemeManager::instance();
+  const auto revision = manager.themeRevision();
+  const QFont baseFont = font();
+  const auto& cached = d_->cachedStyle;
+  if (cached && cached->revision == revision && cached->font == baseFont && cached->mode == mode &&
+      cached->colorScheme == colorScheme && cached->collapsed == collapsed) {
+    return cached->style;
+  }
+  const auto resolvedTheme = manager.resolve(this);
   MenuStyleInput input;
   input.mode = mode;
   input.colorScheme = resolvedColorScheme(colorScheme, resolvedTheme.values.scheme);
   input.collapsed = collapsed;
-  input.baseFont = font();
+  input.baseFont = baseFont;
   input.componentTokens = componentTokens();
-  input.semanticStyles = resolvedSemanticStyles(mode, colorScheme, collapsed);
-  return detail::resolveMenuVisualStyle(input, resolvedTheme);
+  input.semanticStyles = resolvedSemanticStyles(mode, input.colorScheme, collapsed);
+  auto style = detail::resolveMenuVisualStyle(input, resolvedTheme);
+  // A resolver may depend on selection and popup state. Static styles can be shared
+  // across all rows measured or painted by the active view.
+  if (!d_->semanticStyleResolver) {
+    d_->cachedStyle = Private::CachedStyle{revision, baseFont, mode, colorScheme, collapsed, style};
+  }
+  return style;
 }
 
 }  // namespace adqt::widgets

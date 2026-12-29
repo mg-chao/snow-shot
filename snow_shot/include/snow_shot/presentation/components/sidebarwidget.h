@@ -7,7 +7,6 @@
 #include "snow_shot/presentation/settings/settingsregistry.h"
 
 class ApplicationSearchWidget;
-class QItemSelectionModel;
 class QEvent;
 class QString;
 class QStandardItemModel;
@@ -59,7 +58,6 @@ class SidebarWidget : public QFrame {
     adqt::widgets::AdNavigationMenu* m_menu = nullptr;
     adqt::widgets::AdScrollArea* m_menuScroll = nullptr;
     QStandardItemModel* m_menuModel = nullptr;
-    QItemSelectionModel* m_menuSelectionModel = nullptr;
     const snow_shot::presentation::settings::SettingsRegistry& m_registry;
     qreal m_skinMaskOpacity = 1.0;
     bool m_skinActive = false;
