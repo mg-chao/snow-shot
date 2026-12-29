@@ -1004,7 +1004,7 @@ void documentResetFailureBlocksReuseUntilRecovery() {
         int terminations = 0;
         ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
                                                  interaction, selection, intelligent, {}};
-        context.captureFailed = [&](const QString&) { ++failures; };
+        context.captureFailed = [&](ScreenshotCaptureFailureReason) { ++failures; };
         context.captureTerminated = [&](ScreenshotCaptureEndReason) { ++terminations; };
         context.captureEnded = [&] { ++ended; };
         ScreenshotCaptureWorkflow workflow(std::move(context));
@@ -1174,7 +1174,7 @@ void failureCallbackCanReplaceCapture() {
     ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
                                              interaction, selection, intelligent, {}};
     ScreenshotCaptureWorkflow* current = nullptr;
-    context.captureFailed = [&](const QString&) {
+    context.captureFailed = [&](ScreenshotCaptureFailureReason) {
         runtime.failCaptureSynchronously = false;
         current->startCapture();
     };
@@ -2498,6 +2498,35 @@ void externalDragBypassesSelectorAndPreparesBeforeReveal() {
     }
 }
 
+void nativeDisplayChangeRefreshesTheLayoutAndCancelsStartup() {
+    ScreenshotCaptureState state;
+    ScreenshotDisplaySession displays;
+    ScreenshotGeometryMapper geometry;
+    ScreenshotInteractionState interaction;
+    ScreenshotSelectionModel selection;
+    ScreenshotIntelligentSelectionModel intelligent;
+    CaptureRuntime runtime;
+    ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
+                                             interaction, selection, intelligent, {}};
+    QList<ScreenshotCaptureFailureReason> failures;
+    context.captureFailed = [&](ScreenshotCaptureFailureReason reason) { failures.append(reason); };
+    ScreenshotCaptureWorkflow workflow(std::move(context));
+    workflow.startCapture();
+    const auto revision = runtime.lastCaptureRequest.layoutRevision;
+    ScreenshotCaptureResult failed;
+    failed.requestId = runtime.lastCaptureRequest.requestId;
+    failed.failure = {QStringLiteral("Injected geometry mismatch"),
+                      snow_shot::CaptureFailure::Kind::DisplayChange};
+    runtime.deliverResult(failed);
+    require(failures == QList{ScreenshotCaptureFailureReason::DisplayChange} &&
+                !state.captureInProgress && runtime.lastRefreshRequestId > revision,
+            "a native layout mismatch must cancel startup and schedule a fresh revision");
+    workflow.startCapture();
+    require(runtime.lastCaptureRequest.layoutRevision == runtime.lastRefreshRequestId,
+            "a shortcut during layout recovery must use the new revision");
+    workflow.cancelCapture();
+}
+
 void externalDragDisplayChangesInvalidatePendingCapture() {
     ScreenshotCaptureState state;
     state.sessionState = ScreenshotSessionState::IdlePrepared;
@@ -2648,19 +2677,31 @@ void recapturePreservesEditingStateAndRollsBackFailures() {
                 displays.displayAt(0).image.pixelColor(0, 0) == QColor(Qt::blue),
             "empty successful results must refresh the layout and preserve the old image");
 
-    require(workflow.startRecapture(), "recapture must start before stale-result validation");
+    require(workflow.startRecapture(), "recapture must resume after an empty result");
+    const auto previousRevision = runtime.lastCaptureRequest.layoutRevision;
+    failed.requestId = runtime.lastCaptureRequest.requestId;
+    failed.failure = {QStringLiteral("native display mismatch"),
+                      snow_shot::CaptureFailure::Kind::DisplayChange};
+    runtime.deliverResult(failed);
+    require(completions == 4 && !lastSucceeded && selection.pixelSelection() == selectionBefore &&
+                displays.displayAt(0).image.pixelColor(0, 0) == QColor(Qt::blue),
+            "a native layout change must preserve the selection and previous image");
+
+    require(workflow.startRecapture() &&
+                runtime.lastCaptureRequest.layoutRevision > previousRevision,
+            "recapture must use a fresh layout revision after a native mismatch");
     const quint64 pendingRequestId = runtime.lastCaptureRequest.requestId;
     ScreenshotCaptureResult wrongPurpose = successfulRecaptureResult(pendingRequestId, replacement);
     wrongPurpose.purpose = ScreenshotCapturePurpose::Initial;
     runtime.deliverResult(wrongPurpose);
-    require(workflow.recaptureInProgress() && completions == 3,
+    require(workflow.recaptureInProgress() && completions == 4,
             "an initial-capture result must not complete a pending recapture");
     workflow.shutdownCaptureWorker();
-    require(!workflow.recaptureInProgress() && completions == 4 && !lastSucceeded &&
+    require(!workflow.recaptureInProgress() && completions == 5 && !lastSucceeded &&
                 displays.displayAt(0).image.pixelColor(0, 0) == QColor(Qt::blue),
             "worker teardown must cancel recapture without changing the current image");
     runtime.deliverResult(successfulRecaptureResult(pendingRequestId, replacement));
-    require(completions == 4 && displays.displayAt(0).image.pixelColor(0, 0) == QColor(Qt::blue),
+    require(completions == 5 && displays.displayAt(0).image.pixelColor(0, 0) == QColor(Qt::blue),
             "a stale recapture callback after teardown must be ignored");
     require(sessionTransitions == 0,
             "recapture success, failure, and cancellation must retain the session's focus and "
@@ -2678,8 +2719,8 @@ void colorPickerFollowsCaptureSessionLifetime() {
     runtime.seedActiveDisplayOnPrepare = true;
     ScreenshotCaptureWorkflowContext context{
         state, runtime, geometry, displays, interaction, selection, intelligentSelection, {}};
-    QStringList failures;
-    context.captureFailed = [&](const QString& reason) { failures.append(reason); };
+    QList<ScreenshotCaptureFailureReason> failures;
+    context.captureFailed = [&](ScreenshotCaptureFailureReason reason) { failures.append(reason); };
     ScreenshotCaptureWorkflow workflow(std::move(context));
     workflow.startCapture(ScreenshotCaptureWorkflow::StartMode::ExternalDrag,
                           ScreenshotCaptureWorkflow::ToolbarPreparation::OnDemand);
@@ -2712,14 +2753,21 @@ void colorPickerFollowsCaptureSessionLifetime() {
     failed.purpose = ScreenshotCapturePurpose::Initial;
     failed.failure = QStringLiteral("Frame acquisition failed");
     runtime.deliverResult(failed);
-    require(failures == QStringList{QStringLiteral("The screen could not be captured")},
-            "capture failure must report the user-facing message");
+    require(failures == QList{ScreenshotCaptureFailureReason::Acquisition},
+            "a native capture error must report acquisition failure");
     require(!runtime.colorPickerAlive && runtime.releaseColorPickerCalls == 3,
             "asynchronous capture failure must release the picker");
     const int preparations = runtime.prepareColorPickerCalls;
     runtime.deliverResult(failed);
+    require(failures.size() == 1, "a stale failure must not send duplicate feedback");
     require(runtime.createColorPickerCalls == 3 && runtime.prepareColorPickerCalls == preparations,
             "stale capture results must not recreate or prepare the picker");
+    workflow.startCapture();
+    failed.requestId = runtime.lastCaptureRequest.requestId;
+    failed.failure.kind = snow_shot::CaptureFailure::Kind::BlockingFirstFrameTimeout;
+    runtime.deliverResult(failed);
+    require(failures.size() == 1 && !state.captureInProgress,
+            "an intentionally silent timeout must end the session without feedback");
 }
 
 void invocationSnapshotIsSharedUntilInput() {
@@ -3204,6 +3252,7 @@ int main(int argc, char** argv) {
     explicitToolCommandEnablesOnlyVisibleCaptureToolbar();
     noToolbarCaptureWaitsForUserSelection();
     normalCaptureRestoresToolbarAfterSuppressedCapture();
+    nativeDisplayChangeRefreshesTheLayoutAndCancelsStartup();
     externalDragDisplayChangesInvalidatePendingCapture();
     globalDragCoordinatesStayPhysicalAcrossDifferentDisplayScales();
     externalDragBypassesSelectorAndPreparesBeforeReveal();

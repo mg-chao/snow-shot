@@ -1,5 +1,5 @@
 //! Capability discovery never requests permission or starts a stream. Target
-//! queries enumerate current geometry and therefore require screen permission.
+//! capabilities explicitly check access even when Quartz can supply geometry alone.
 use crate::{MacError, MacResult};
 use snow_media::{DynamicRange, PixelFormat};
 

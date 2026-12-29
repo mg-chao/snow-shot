@@ -122,13 +122,13 @@ fn main() {
                 let mut config = DesktopConfig::new(DesktopTarget::PrimaryDisplay);
                 config.opaque = true;
                 let started = std::time::Instant::now();
-                let mut session = DesktopSession::new_for_snapshots(config)?;
+                let mut session = DesktopSession::new_for_snapshots(config, None)?;
                 setup.push(started.elapsed().as_secs_f64() * 1000.0);
                 let started = std::time::Instant::now();
-                std::hint::black_box(session.snapshot()?);
+                std::hint::black_box(session.snapshot(None)?);
                 first.push(started.elapsed().as_secs_f64() * 1000.0);
                 let started = std::time::Instant::now();
-                std::hint::black_box(session.snapshot()?);
+                std::hint::black_box(session.snapshot(None)?);
                 warm.push(started.elapsed().as_secs_f64() * 1000.0);
             }
             for (label, mut samples) in [("setup", setup), ("first", first), ("warm", warm)] {
@@ -142,7 +142,7 @@ fn main() {
             }
             return Ok(());
         }
-        let displays = content::displays(Duration::from_secs(5))?;
+        let displays = snow_macos::display::active_displays()?;
         if args[0] == "list" {
             for display in displays {
                 println!(
@@ -150,7 +150,7 @@ fn main() {
                     display.id, display.bounds, display.pixels, display.primary
                 );
             }
-            for window in content::windows(Duration::from_secs(5))? {
+            for window in content::windows(Duration::from_secs(5), content::WindowScope::All)? {
                 println!(
                     "window={} pid={} points={:?} on_screen={}",
                     window.id, window.process_id, window.bounds, window.on_screen

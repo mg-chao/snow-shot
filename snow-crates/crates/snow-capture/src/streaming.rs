@@ -1606,7 +1606,11 @@ mod tests {
                 panic!("the stream must own publication")
             }
 
-            fn capture_pending(&mut self, _: Option<Frame>) -> CaptureResult<PendingFrame> {
+            fn capture_pending(
+                &mut self,
+                _: Option<Frame>,
+                _: Option<&crate::capture_session::DesktopSnapshotContext>,
+            ) -> CaptureResult<PendingFrame> {
                 let budget = if self.expire {
                     Duration::from_nanos(1)
                 } else {

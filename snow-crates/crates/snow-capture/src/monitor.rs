@@ -39,6 +39,13 @@ pub struct MonitorDesktopGeometry {
 }
 
 #[derive(Clone, Debug)]
+enum MonitorObservation {
+    Frame(MonitorDesktopGeometry),
+    #[cfg(target_os = "macos")]
+    Quartz(snow_macos::display::DisplayInfo),
+}
+
+#[derive(Clone, Debug)]
 pub struct MonitorId {
     pub(crate) key: MonitorKey,
 
@@ -47,7 +54,7 @@ pub struct MonitorId {
     name: String,
 
     is_primary: bool,
-    desktop_geometry: Option<MonitorDesktopGeometry>,
+    observation: Option<MonitorObservation>,
 }
 
 impl MonitorId {
@@ -66,7 +73,7 @@ impl MonitorId {
             handle: raw_handle,
             name: name.into(),
             is_primary,
-            desktop_geometry: None,
+            observation: None,
         }
     }
 
@@ -77,7 +84,7 @@ impl MonitorId {
             handle: raw_handle,
             name,
             is_primary,
-            desktop_geometry: None,
+            observation: None,
         }
     }
 
@@ -96,11 +103,44 @@ impl MonitorId {
 
     /// Logical desktop bounds and oriented pixel dimensions from the same native enumeration.
     pub fn desktop_geometry(&self) -> Option<MonitorDesktopGeometry> {
-        self.desktop_geometry
+        match self.observation.as_ref()? {
+            MonitorObservation::Frame(geometry) => Some(*geometry),
+            #[cfg(target_os = "macos")]
+            MonitorObservation::Quartz(display) => Some(MonitorDesktopGeometry {
+                x: display.bounds.x,
+                y: display.bounds.y,
+                width: display.bounds.width,
+                height: display.bounds.height,
+                pixel_width: display.pixels.width,
+                pixel_height: display.pixels.height,
+            }),
+        }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn macos_display(&self) -> Option<&snow_macos::display::DisplayInfo> {
+        match &self.observation {
+            Some(MonitorObservation::Quartz(display)) => Some(display),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn from_display(display: snow_macos::display::DisplayInfo) -> Self {
+        let mut id = Self::from_parts(
+            0,
+            u64::from(display.id),
+            display.id as isize,
+            format!("display:{}", display.id),
+            display.primary,
+        );
+        id.observation = Some(MonitorObservation::Quartz(display));
+        id
+    }
+
+    /// A direct capture can describe its frame without a second live enumeration.
     pub fn with_desktop_geometry(mut self, bounds: MonitorDesktopGeometry) -> Self {
-        self.desktop_geometry = Some(bounds);
+        self.observation = Some(MonitorObservation::Frame(bounds));
         self
     }
 

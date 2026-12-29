@@ -11,6 +11,8 @@ pub enum MacError {
     UnsupportedOs,
     #[error("capture target is unavailable")]
     TargetUnavailable,
+    #[error("the display configuration changed during capture")]
+    DisplayChanged,
     #[error("unsupported capture capability: {0}")]
     Unsupported(String),
     #[error("invalid capture configuration: {0}")]

@@ -2260,12 +2260,22 @@ void ScreenshotController::Impl::createCaptureWorkflow() {
 #else
             [] {},
 #endif
-            [this](const QString& error) {
-                // Acquisition can fail before the background copy owns desktop feedback.
-                if (m_pendingCaptureCommand.invocation.feedback == ActionFeedback::Desktop ||
-                    (m_mcpOptions.isEmpty() && m_pendingCaptureCommand.copiesRecognizedText())) {
-                    QTimer::singleShot(0, &owner, [error] { showSilentResult(false, error); });
-                }
+            [this](ScreenshotCaptureFailureReason reason) {
+                // Acquisition can fail before a screenshot overlay exists to show feedback.
+                if (!m_mcpOptions.isEmpty())
+                    return;
+                const bool displayChange = reason == ScreenshotCaptureFailureReason::DisplayChange;
+                if (displayChange &&
+                    m_pendingCaptureCommand.invocation.feedback != ActionFeedback::Desktop &&
+                    !m_pendingCaptureCommand.copiesRecognizedText())
+                    return;
+                const auto error =
+                    displayChange ? QCoreApplication::translate(
+                                        "ScreenshotController",
+                                        "The display configuration changed during capture")
+                                  : QCoreApplication::translate("ScreenshotController",
+                                                                "The screen could not be captured");
+                QTimer::singleShot(0, &owner, [error] { showSilentResult(false, error); });
             },
         });
 }
@@ -8279,16 +8289,23 @@ bool ScreenshotControllerTestAccess::startsInMinimalMode(
            ScreenshotCaptureWorkflow::PresentationMode::Minimal;
 }
 
-void ScreenshotControllerTestAccess::changeDisplayDuringStartup(
+void ScreenshotControllerTestAccess::failCaptureDuringStartup(
     ScreenshotController& controller, ScreenshotController::CaptureAction action,
-    ScreenshotController::CaptureOrigin origin) {
+    ScreenshotController::CaptureOrigin origin, ScreenshotCaptureFailureReason reason) {
     auto& state = *controller.m_impl;
     state.setPendingSelectionAction(action, origin);
     state.m_captureState.sessionState = ScreenshotSessionState::Capturing;
     state.m_captureState.captureInProgress = true;
     state.m_interaction.beginCapture();
     state.m_displaySession.startup->phase = ScreenshotStartupContext::Phase::Preparing;
-    state.m_captureWorkflow->handleDisplayConfigurationChanged();
+    if (reason == ScreenshotCaptureFailureReason::DisplayChange) {
+        state.m_captureWorkflow->handleDisplayConfigurationChanged();
+        return;
+    }
+    ScreenshotCaptureResult result;
+    result.requestId = state.m_captureState.sessionId;
+    result.failure = QStringLiteral("desktop frame acquisition timed out");
+    state.m_captureWorkflow->handleCaptureFinished(result);
 }
 
 void ScreenshotControllerTestAccess::setDisplayScale(ScreenshotController& controller,

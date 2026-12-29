@@ -40,6 +40,57 @@ macOS. Targets include primary display, an enumerated display, an enumerated
 session-scoped window, or a tagged desktop region. Primary display resolves once;
 it never changes to another monitor when the original disappears.
 
+Display enumeration, display and region preparation, and layout refresh use
+Core Graphics. `CGGetActiveDisplayList` supplies the display IDs. Each mirror
+set contributes its source display. The current mode's pixel-to-point ratios
+applied to `CGDisplayBounds` preserve the oriented backing size, including on
+rotated Retina displays. These queries need neither screen recording permission
+nor a list of windows. Independent-window targets use ScreenCaptureKit for
+their geometry.
+
+One Core Graphics observation supplies the geometry for all monitor workers.
+Each worker reuses its display descriptor only while the display ID and the
+reconfiguration generation still match. From the first reconfiguration
+begin callback until the first completion, layout reads and reuse are
+unavailable. A running stream can refresh its plan on the next poll. While
+the source is interrupted, the recording worker allows up to 20 ms between
+polls, bounded by the caller's timeout. Cancellation wakes it immediately.
+Overdue video output slots do not shorten this retry interval.
+
+For a native-size monitor snapshot, ScreenCaptureKit determines the backing
+size from the filter. The worker compares the raw buffer with the planned
+pixel dimensions before composition, including when exclusions are active.
+Regions and explicit output sizes retain their requested scaling. The desktop
+C API checks the supplied layout before dispatch and checks each frame's
+geometry and the generation again before returning pixels. A mismatch reports
+`SNOW_CAPTURE_ERROR_DISPLAY_CHANGE` so Qt can invalidate the layout revision
+even when its screen-change notification has yet to arrive. Without a supplied
+layout, the session refreshes stale workers once before dispatch, even if the
+caller omitted the refresh flag. A further change during preparation or
+capture rejects the request. Recapture checks each frame against the refreshed
+worker layout and keeps the current image and selection on failure.
+
+ScreenCaptureKit provides the filters for acquiring pixels. Ordinary captures
+and `snow_capture::native::enumerate_windows()` request on-screen windows only.
+Persistent window pins, explicit offscreen lookups and window or process
+exclusions need the complete inventory. Exclusions must still apply if a hidden
+window becomes visible during capture.
+
+Explicit idle preparation queues an optional lookup for whole-display
+screenshots without exclusions. A 16 ms delay lets an already queued shortcut
+cancel this work before it starts. The dispatch queue checks permission without
+prompting and only publishes filters within 150 ms of scheduling. No pixels or
+window inventory are cached by idle work. A foreground request takes ready
+filters immediately and does its own lookup if necessary. Only a successful
+acquisition promotes an idle filter for reuse. Cold capture, layout refresh
+and recovery do not start speculative work.
+
+Before an ordinary window stream starts or restarts, and before a direct
+window screenshot, the worker checks the window's owner, visibility and
+bounds against the plan. A missing or changed probe requires fresh discovery.
+Only an active stream can defer this check until the next inspection interval.
+An independent-window screenshot can use its planning filter once.
+
 All macOS desktop geometry is in **points**, with a top-left origin and downward
 positive Y. Frame dimensions and destination rectangles are **pixels**. Regions
 default to the highest intersecting display scale. Shared projected edges avoid
@@ -94,7 +145,13 @@ cursor mode fails explicitly in that case. It never invents an arrow. Input
 Monitoring and secure input are separately observed; interrupted input state is
 cleared before accepting a new generation.
 
-Synchronous snapshot stages share a deadline across enumeration and acquisition.
+Each desktop dispatch owns its deadline, cancellation token and one lazy
+ScreenCaptureKit lookup per window scope. Workers share a completed lookup
+even when they start at different times. A successful whole-display filter
+can survive across screenshots in the same layout. If ScreenCaptureKit rejects
+it as inactive or unavailable, the worker replaces it once within the same
+deadline. A failed screenshot releases the frame and leaves the worker usable
+for the next request. Stream failures retain their own lifecycle.
 Capture and audio configs carry a cloneable broadcast `CancellationToken`.
 Cancel wakes all waiters; it invalidates late frame/audio delivery and cannot enter
 an automatic retry loop. A pre-canceled operation performs no acquisition. C
@@ -238,6 +295,26 @@ Export with a progress bar using
 Rust examples directory. FPS defaults to 30. Set `DYLD_LIBRARY_PATH="$FFMPEG_DIR/lib"` when running
 that unbundled executable.
 
+### Desktop screenshot benchmark
+
+With Screen Recording permission, run the following from the repository root
+on Apple silicon. Use the x64 preset and `x86_64-apple-darwin` on Intel.
+
+```sh
+scripts/build.sh snow-shot-macos-arm64-performance --target snow-shot-desktop-session-performance-benchmark
+build/snow-shot-macos-arm64-performance/cargo/aarch64-apple-darwin/release/examples/desktop_session_benchmark
+```
+
+The benchmark rotates four scenarios over 24 trials each. It reports session
+setup, first capture and repeat capture separately in CSV. Compare `idle_cold`
+and `idle` for the effect of explicit preparation after the same 200 ms pause.
+Compare `cold` and `immediate` for capture without a pause. Include setup time
+when evaluating work on the critical path. The timed capture covers the desktop
+C API through layout validation. The benchmark also checks every returned
+BGRA buffer outside the timed interval. It saves no images. For
+shortcut-to-overlay timings and pixel checks, see the
+[Qt startup benchmark](../../snow_shot/tests/macos_screenshots.md#capture-startup-benchmark).
+
 ## Historical validation record (2026-09-16)
 
 These results predate the removal of HDR video processing, the original
@@ -297,22 +374,7 @@ September 16 continuation checks (Mac16,10, arm64, macOS 27.0):
   Both filtered C ABI tests passed.
 - License collection completed: 183 notices, 98 Rust packages, 5 vcpkg packages.
 
-Short release measurements on the single display:
-
-To measure the application-facing desktop session (16 fresh sessions, first and
-warm snapshots) on macOS with Screen Recording permission, run:
-
-```sh
-CARGO_TARGET_DIR="$PWD/build/cargo" cargo run --locked --release \
-  --target aarch64-apple-darwin --manifest-path snow-crates/Cargo.toml \
-  -p snow-macos --example media_harness -- benchmark-desktop
-```
-
-Normal single-display session creation retains no shareable-content snapshot;
-the direct frame path does not construct a compositor. This adds no resident
-content cache. One-shot capture may enumerate visible windows only when it has
-no window or process exclusions; exclusions request the complete window list so
-hidden windows cannot escape the filter during acquisition.
+### Historical single-display measurements
 
 On an Apple M4 with one 1920×1080 display, separate 16-sample Release runs
 observed desktop-session setup p50 of 43.9 ms before lazy composition, 34.2 ms

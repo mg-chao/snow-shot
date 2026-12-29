@@ -2,18 +2,17 @@
 //! desktop points; native surfaces and per-source timestamps remain explicit.
 use crate::{
     MacError, MacResult,
-    capture::{CaptureConfig, NativeFrame, SnapshotFilter, Target, VideoStream},
+    capture::{CaptureConfig, NativeFrame, Target, VideoStream},
     compositor::{Compositor, Layer},
-    content::{self, DisplayInfo, SharedSnapshot, WindowProbe},
+    content::{self, SharedSnapshot, WindowProbe, WindowScope},
     deadline::Deadline,
+    display::{self, DisplayInfo, topology},
     exclusion_update::{
         ExclusionRequest, ExclusionSnapshot, ExclusionState, NativeUpdateBarrier,
         NativeUpdateProgress,
     },
     startup::CaptureStartup,
 };
-use objc2::rc::Retained;
-use objc2_screen_capture_kit::SCShareableContent;
 use snow_media::{
     CursorMode, DynamicRange, PixelFormat,
     follow_mouse::{FollowMouseOptions, FollowViewport},
@@ -22,16 +21,17 @@ use snow_media::{
     time::MediaTime,
 };
 use std::{
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 mod follow;
 mod follow_policy;
 mod follow_wait;
+mod snapshot;
+pub use snapshot::{DesktopSnapshotContext, DisplayFilterWarmup};
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DisplayId(pub u32);
@@ -132,7 +132,7 @@ impl DesktopConfig {
             dynamic_range: DynamicRange::Sdr,
             cursor: CursorMode::Embedded,
             fps: 60,
-            timeout: Duration::from_secs(5),
+            timeout: DEFAULT_TIMEOUT,
             excluded_windows: Vec::new(),
             excluded_processes: Vec::new(),
             opaque: false,
@@ -142,6 +142,14 @@ impl DesktopConfig {
             follow_mouse_optimize_full_screen: false,
         }
     }
+    fn window_scope(&self) -> WindowScope {
+        WindowScope::for_capture(
+            self.persistent_window,
+            &self.excluded_windows,
+            &self.excluded_processes,
+        )
+    }
+
     fn stream_startup(&self) -> MacResult<Option<CaptureStartup>> {
         // A live pin can remain offscreen indefinitely. Its owner controls
         // availability, while discovery and each native operation stay bounded.
@@ -193,7 +201,8 @@ impl DesktopConfig {
         }
         let support = crate::capabilities::CaptureSupport::current();
         self.validate(support)?;
-        let plan = Plan::resolve(self)?;
+        crate::permission::check_access()?;
+        let plan = Layout::discover(self, Deadline::new(self.timeout)?)?.plan;
         Ok(TargetCapabilities {
             support,
             transform: plan.transform,
@@ -319,57 +328,127 @@ fn persistent_window_plan(
     plan.sources[0].destination.height = output.height;
     Ok(plan)
 }
-impl Plan {
-    fn content(config: &DesktopConfig) -> MacResult<Retained<SCShareableContent>> {
-        content::shareable_content_cancelable_filtered(
-            Deadline::new(config.timeout)?,
-            &config.cancellation,
-            !config.persistent_window,
-        )
-    }
-    fn resolve(config: &DesktopConfig) -> MacResult<Self> {
-        let content = Self::content(config)?;
-        Self::resolve_with(config, &content)
-    }
-    fn resolve_with(config: &DesktopConfig, content: &SCShareableContent) -> MacResult<Self> {
-        let displays = if matches!(config.target, DesktopTarget::Window(_)) {
-            Vec::new()
-        } else {
-            content::displays_from(content)?
-        };
-        if let DesktopTarget::Region(bounds) = config.target {
-            return region_plan(bounds, &displays, config.output);
+/// Display and region plans use only Quartz. A window needs ScreenCaptureKit's
+/// independent-window geometry, so keep its snapshot for the corresponding filter.
+struct Layout {
+    plan: Plan,
+    displays: Vec<DisplayInfo>,
+    window: Option<WindowSource>,
+}
+
+struct WindowSource {
+    content: SharedSnapshot,
+    filter: crate::capture::SnapshotFilter,
+}
+
+impl Layout {
+    /// A monitor worker can plan directly from the enumeration which created
+    /// it. A raw ID or a stale generation must still resolve the target.
+    fn for_snapshot(
+        config: &DesktopConfig,
+        generation: u64,
+        display: Option<&DisplayInfo>,
+        discover: impl FnOnce() -> MacResult<Self>,
+    ) -> MacResult<Self> {
+        match display {
+            Some(d)
+                if d.topology == generation
+                    && config.target == DesktopTarget::Display(DisplayId(d.id)) =>
+            {
+                Self::for_display(config, d)
+            }
+            _ => discover(),
         }
-        let (target, process_id, bounds, size) = match config.target {
+    }
+
+    fn for_display(config: &DesktopConfig, display: &DisplayInfo) -> MacResult<Self> {
+        Ok(Self {
+            plan: Plan::single(
+                config,
+                Target::Display(display.id),
+                None,
+                display.bounds,
+                display.pixels,
+            )?,
+            displays: Vec::new(),
+            window: None,
+        })
+    }
+
+    fn discover(config: &DesktopConfig, deadline: Deadline) -> MacResult<Self> {
+        deadline.remaining()?;
+        let layout = Self::discover_with(config, display::active_displays, |scope| {
+            content::shareable_content(deadline, &config.cancellation, scope)
+        })?;
+        deadline.remaining()?;
+        Ok(layout)
+    }
+
+    fn discover_with(
+        config: &DesktopConfig,
+        displays: impl FnOnce() -> MacResult<Vec<DisplayInfo>>,
+        shareable: impl FnOnce(WindowScope) -> MacResult<SharedSnapshot>,
+    ) -> MacResult<Self> {
+        if config.cancellation.is_canceled() {
+            return Err(MacError::Canceled);
+        }
+        let (plan, displays, window) = match config.target {
             DesktopTarget::Window(WindowId(id)) => {
-                let window = content::window_from(content, id)?;
+                let snapshot = shareable(config.window_scope())?;
+                let (window, filter) =
+                    crate::capture::SnapshotFilter::inspect_window(&snapshot, id)?;
                 if !window.on_screen && !config.persistent_window {
                     return Err(MacError::TargetUnavailable);
                 }
-                let size = window.pixels.ok_or(MacError::TargetUnavailable)?;
-                (
+                let plan = Plan::single(
+                    config,
                     Target::Window(id),
                     Some(window.process_id),
                     window.bounds,
-                    size,
+                    window.pixels.ok_or(MacError::TargetUnavailable)?,
+                )?;
+                (
+                    plan,
+                    Vec::new(),
+                    Some(WindowSource {
+                        content: snapshot,
+                        filter,
+                    }),
                 )
             }
-            _ => {
+            DesktopTarget::Region(bounds) => {
+                let displays = displays()?;
+                let plan = region_plan(bounds, &displays, config.output)?;
+                (plan, displays, None)
+            }
+            target @ (DesktopTarget::PrimaryDisplay | DesktopTarget::Display(_)) => {
+                let displays = displays()?;
                 let display = displays
                     .iter()
-                    .find(|d| match config.target {
+                    .find(|d| match target {
                         DesktopTarget::Display(DisplayId(id)) => d.id == id,
                         _ => d.primary,
                     })
                     .ok_or(MacError::TargetUnavailable)?;
-                (
-                    Target::Display(display.id),
-                    None,
-                    display.bounds,
-                    display.pixels,
-                )
+                return Self::for_display(config, display);
             }
         };
+        Ok(Self {
+            plan,
+            displays,
+            window,
+        })
+    }
+}
+
+impl Plan {
+    fn single(
+        config: &DesktopConfig,
+        target: Target,
+        process_id: Option<i32>,
+        bounds: DesktopRect,
+        size: PixelSize,
+    ) -> MacResult<Self> {
         let output = config.output.unwrap_or(size);
         Ok(Self {
             transform: DesktopTransform::new(bounds, output).map_err(geometry)?,
@@ -407,112 +486,19 @@ impl Plan {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct DisplaySnapshotKey {
-    display_id: u32,
-    topology: u64,
-}
-
-struct DisplaySnapshotCache<F = SnapshotFilter> {
-    entry: Option<(DisplaySnapshotKey, F)>,
-}
-
-impl<F> DisplaySnapshotCache<F> {
-    fn capture<T>(
-        &mut self,
-        key: DisplaySnapshotKey,
-        mut capture: impl FnMut(&F) -> MacResult<T>,
-        prepare: impl FnOnce() -> MacResult<F>,
-    ) -> MacResult<T> {
-        if let Some((cached_key, filter)) = &self.entry
-            && *cached_key == key
-        {
-            match capture(filter) {
-                // The display may be retired before its layout callback arrives.
-                Err(MacError::Inactive | MacError::TargetUnavailable) => {}
-                result => return result,
-            }
-        }
-
-        // A failed replacement must leave the cache empty so the next request
-        // cannot reuse a filter already rejected by ScreenCaptureKit.
-        self.entry = None;
-        let filter = prepare()?;
-        let frame = capture(&filter)?;
-        self.entry = Some((key, filter));
-        Ok(frame)
-    }
-}
-
-fn complete_display_snapshot(config: &DesktopConfig, plan: &Plan) -> Option<u32> {
-    if !matches!(
-        config.target,
-        DesktopTarget::Display(_) | DesktopTarget::PrimaryDisplay
-    ) || !content::snapshot_uses_visible_windows(
-        &config.excluded_windows,
-        &config.excluded_processes,
-    ) {
-        return None;
-    }
-    match plan.sources.as_slice() {
-        [
-            SourcePlan {
-                target: Target::Display(id),
-                source: None,
-                ..
-            },
-        ] => Some(*id),
-        _ => None,
-    }
-}
-
-fn snapshot_content(
+fn filter_content(
     pending: &mut Option<SharedSnapshot>,
     config: &DesktopConfig,
     deadline: Deadline,
+    request: Option<&DesktopSnapshotContext>,
 ) -> MacResult<SharedSnapshot> {
     if let Some(content) = pending.take() {
         return Ok(content);
     }
-    content::shareable_content_cancelable_filtered(
-        deadline,
-        &config.cancellation,
-        content::snapshot_uses_visible_windows(
-            &config.excluded_windows,
-            &config.excluded_processes,
-        ),
-    )
-    .map(SharedSnapshot::new)
-}
-
-static TOPOLOGY: AtomicU64 = AtomicU64::new(1);
-fn topology() -> MacResult<u64> {
-    static REGISTERED: OnceLock<bool> = OnceLock::new();
-    unsafe extern "C-unwind" fn changed(
-        _: u32,
-        _: objc2_core_graphics::CGDisplayChangeSummaryFlags,
-        _: *mut std::ffi::c_void,
-    ) {
-        TOPOLOGY.fetch_add(1, Ordering::AcqRel);
+    if let Some(request) = request {
+        return request.content(config.window_scope());
     }
-    if !REGISTERED.get_or_init(|| unsafe {
-        objc2_core_graphics::CGDisplayRegisterReconfigurationCallback(
-            Some(changed),
-            std::ptr::null_mut(),
-        ) == objc2_core_graphics::CGError::Success
-    }) {
-        return Err(MacError::Unsupported(
-            "display reconfiguration notifications unavailable".into(),
-        ));
-    }
-    Ok(TOPOLOGY.load(Ordering::Acquire))
-}
-
-struct WindowSnapshot {
-    filter: SnapshotFilter,
-    probe: WindowProbe,
-    topology: u64,
-    inspected_at: Instant,
+    content::shareable_content(deadline, &config.cancellation, config.window_scope())
 }
 
 const WINDOW_REINSPECTION_INTERVAL: Duration = Duration::from_millis(250);
@@ -536,25 +522,22 @@ pub struct DesktopSession {
     topology: u64,
     generation: u64,
     configuration_pending: bool,
-    failure: Option<MacError>,
+    stream_failure: Option<MacError>,
     inspected_at: Instant,
-    window_probe: Option<WindowProbe>,
     pending_content: Option<SharedSnapshot>,
-    display_snapshot: Option<DisplaySnapshotCache>,
-    window_snapshot: Option<WindowSnapshot>,
+    snapshots: snapshot::SnapshotCache,
     exclusion_control: Option<ExclusionControl>,
     exclusion_flight: Option<ExclusionFlight>,
     follow: Option<follow::FollowState>,
 }
-/// A single desktop discovery supplies both native geometry and stream filters.
+/// Desktop geometry can be prepared before the screenshot request owns a cancellation token.
 /// Only moving viewports render at the consumer's canvas size. Fixed captures
 /// keep the backing resolution until the consumer scales them.
 pub struct PreparedDesktop {
     config: DesktopConfig,
     topology: u64,
     inspected_at: Instant,
-    layout_content: Retained<SCShareableContent>,
-    plan: Plan,
+    layout: Layout,
     startup: Option<CaptureStartup>,
 }
 
@@ -564,13 +547,24 @@ pub struct InitialFrame {
     pub startup: CaptureStartup,
 }
 
+fn startup_error(error: MacError) -> MacError {
+    match error {
+        MacError::Timeout => MacError::StartupTimeout,
+        error => error,
+    }
+}
+
 impl PreparedDesktop {
     pub fn new(config: DesktopConfig) -> MacResult<Self> {
         let startup = config.stream_startup()?;
-        Self::discover(config, startup)
+        Self::discover(config, startup, None)
     }
 
-    fn discover(mut config: DesktopConfig, startup: Option<CaptureStartup>) -> MacResult<Self> {
+    fn discover(
+        mut config: DesktopConfig,
+        startup: Option<CaptureStartup>,
+        display: Option<&DisplayInfo>,
+    ) -> MacResult<Self> {
         if config.cancellation.is_canceled() {
             return Err(MacError::Canceled);
         }
@@ -580,83 +574,49 @@ impl PreparedDesktop {
         config.excluded_processes.sort_unstable();
         config.excluded_processes.dedup();
         let topology = topology()?;
-        // Reuse content once, within this session only. Exclusions can refer to windows
-        // that are offscreen during startup. Snapshot and live-window policies are separate.
-        let stream_region = startup.is_some() && matches!(config.target, DesktopTarget::Region(_));
-        let needs_offscreen = config.follow_mouse
-            || config.persistent_window
-            || (stream_region
-                && !content::snapshot_uses_visible_windows(
-                    &config.excluded_windows,
-                    &config.excluded_processes,
-                ));
-        let layout_content = if let Some(startup) = &startup {
-            startup
-                .trace
-                .record(c"layout_requested", i64::from(needs_offscreen));
-            let content = content::shareable_content_cancelable_filtered(
-                startup.deadline,
-                &config.cancellation,
-                !needs_offscreen,
-            )
-            .map_err(|error| match error {
-                MacError::Timeout => MacError::StartupTimeout,
-                error => error,
-            })?;
+        let layout = if let Some(startup) = &startup {
+            startup.trace.record(c"layout_requested", 0);
+            let layout = Layout::discover(&config, startup.deadline).map_err(startup_error)?;
             startup.trace.record(c"layout_ready", 0);
-            content
+            layout
         } else {
-            Plan::content(&config)?
+            Layout::for_snapshot(&config, topology, display, || {
+                Layout::discover(&config, Deadline::new(config.timeout)?)
+            })?
         };
-        let inspected_at = Instant::now();
-        let plan = Plan::resolve_with(&config, &layout_content)?;
         Ok(Self {
             config,
             topology,
-            inspected_at,
-            layout_content,
-            plan,
+            inspected_at: Instant::now(),
+            layout,
             startup,
         })
     }
 
     pub fn native_size(&self) -> PixelSize {
-        self.plan.transform.output
+        self.layout.plan.transform.output
     }
 
-    pub fn open(self, canvas: PixelSize) -> MacResult<DesktopSession> {
+    pub fn open(mut self, canvas: PixelSize) -> MacResult<DesktopSession> {
+        if let Some(startup) = &self.startup {
+            startup.remaining()?;
+        }
+        let snapshots = snapshot::SnapshotCache::prepare(&mut self);
         let Self {
             mut config,
             topology,
             inspected_at,
-            layout_content,
-            mut plan,
+            layout,
             startup,
         } = self;
-        if let Some(startup) = &startup {
-            startup.remaining()?;
-        }
-        let prepare_snapshot_filter = startup.is_none() && !config.persistent_window;
-        let display_snapshot = if prepare_snapshot_filter {
-            complete_display_snapshot(&config, &plan).map(|display_id| DisplaySnapshotCache {
-                entry: SnapshotFilter::for_display(&layout_content, display_id)
-                    .ok()
-                    .map(|filter| {
-                        (
-                            DisplaySnapshotKey {
-                                display_id,
-                                topology,
-                            },
-                            filter,
-                        )
-                    }),
-            })
-        } else {
-            None
-        };
+        let Layout {
+            mut plan,
+            displays,
+            window,
+        } = layout;
         let follow = if config.follow_mouse {
             let (follow, transform) =
-                follow::FollowState::new(&config, canvas, topology, &layout_content)?;
+                follow::FollowState::new(&config, canvas, topology, displays)?;
             plan.transform = transform;
             plan.sources = vec![SourcePlan {
                 target: Target::Display(follow.display.id),
@@ -679,28 +639,11 @@ impl PreparedDesktop {
         {
             config.target = DesktopTarget::Display(DisplayId(id));
         }
-        let window_probe = match config.target {
-            DesktopTarget::Window(WindowId(id)) => content::probe_window(id),
-            _ => None,
+        let pending_content = if startup.is_some() {
+            window.map(|w| w.content)
+        } else {
+            None
         };
-        let window_snapshot = match (prepare_snapshot_filter, config.target, window_probe) {
-            (true, DesktopTarget::Window(WindowId(id)), Some(probe))
-                if !config.persistent_window && probe_matches_plan(probe, &plan) =>
-            {
-                SnapshotFilter::for_window(&layout_content, id)
-                    .ok()
-                    .map(|filter| WindowSnapshot {
-                        filter,
-                        probe,
-                        topology,
-                        inspected_at,
-                    })
-            }
-            _ => None,
-        };
-        let pending_content = (startup.is_some()
-            && matches!(config.target, DesktopTarget::Region(_)))
-        .then(|| SharedSnapshot::new(layout_content));
         Ok(DesktopSession {
             startup,
             latest: vec![None; plan.sources.len()],
@@ -712,12 +655,10 @@ impl PreparedDesktop {
             topology,
             generation: 1,
             configuration_pending: true,
-            failure: None,
+            stream_failure: None,
             inspected_at,
-            window_probe,
             pending_content,
-            display_snapshot,
-            window_snapshot,
+            snapshots,
             exclusion_control: None,
             exclusion_flight: None,
             follow,
@@ -736,9 +677,20 @@ impl DesktopSession {
     }
 
     /// Snapshot filters can be retained between independent screenshot requests.
-    pub fn new_for_snapshots(config: DesktopConfig) -> MacResult<Self> {
-        PreparedDesktop::discover(config, None)?.open_native()
+    pub fn new_for_snapshots(
+        config: DesktopConfig,
+        display: Option<&DisplayInfo>,
+    ) -> MacResult<Self> {
+        PreparedDesktop::discover(config, None, display)?.open_native()
     }
+
+    pub fn has_current_display_plan(&self) -> bool {
+        matches!(
+            self.config.target,
+            DesktopTarget::Display(_) | DesktopTarget::Region(_)
+        ) && topology().is_ok_and(|current| current == self.topology)
+    }
+
     /// Assign cancellation before starting streams or between one-shot operations.
     /// Existing streams must be stopped before replacing their token.
     pub fn set_cancellation(&mut self, token: crate::CancellationToken) {
@@ -746,10 +698,10 @@ impl DesktopSession {
         // A new request can follow a cancellation or a permission grant.
         // Binding the worker token to a prepared session keeps its deadline.
         if matches!(
-            self.failure,
+            self.stream_failure,
             Some(MacError::Canceled | MacError::PermissionDenied)
         ) {
-            self.failure = None;
+            self.stream_failure = None;
             self.startup = None;
         } else if let Some(startup) = &mut self.startup {
             startup.cancellation = token.clone();
@@ -886,7 +838,8 @@ impl DesktopSession {
             && let Some(request) = control.take_pending()
         {
             let cancellation = self.config.cancellation.clone();
-            let timeout = self.config.timeout;
+            let deadline = Deadline::new(self.config.timeout)?;
+            let scope = WindowScope::for_capture(false, &request.windows, &request.processes);
             let required = request.required.clone();
             let (tx, result) = crossbeam_channel::bounded(1);
             match std::thread::Builder::new()
@@ -894,8 +847,9 @@ impl DesktopSession {
                 .spawn(move || {
                     snow_core::qos::apply_current_thread();
                     let _ = tx.send(content::shareable_content_with_required_windows(
-                        timeout,
+                        deadline,
                         &cancellation,
+                        scope,
                         &required,
                     ));
                 }) {
@@ -963,11 +917,35 @@ impl DesktopSession {
                 .ok_or_else(|| geometry("configuration generation overflow"))?;
             self.configuration_pending = true;
         }
-        self.window_probe = Some(probe);
         self.inspected_at = Instant::now();
         self.topology = topology()?;
         Ok(())
     }
+
+    /// A prepared session can sit idle during encoder setup or between the
+    /// configuration event and stream startup. Only a running stream can
+    /// throttle window checks. Snapshots and restarts must verify the plan.
+    fn can_reuse_plan(
+        &mut self,
+        current: u64,
+        probe: impl FnOnce(u32) -> Option<WindowProbe>,
+    ) -> bool {
+        if current != self.topology {
+            return false;
+        }
+        let DesktopTarget::Window(WindowId(id)) = self.config.target else {
+            return true;
+        };
+        if !self.streams.is_empty() && self.inspected_at.elapsed() < WINDOW_REINSPECTION_INTERVAL {
+            return true;
+        }
+        if !probe(id).is_some_and(|probe| probe_matches_plan(probe, &self.plan)) {
+            return false;
+        }
+        self.inspected_at = Instant::now();
+        true
+    }
+
     fn refresh(&mut self, deadline: Deadline) -> MacResult<()> {
         if self.follow.is_some() {
             return self.refresh_follow();
@@ -986,48 +964,38 @@ impl DesktopSession {
             return Ok(());
         }
         let current = topology()?;
-        let window_check = matches!(self.config.target, DesktopTarget::Window(_))
-            && self.inspected_at.elapsed() >= WINDOW_REINSPECTION_INTERVAL;
-        if current == self.topology && !window_check {
+        if self.can_reuse_plan(current, content::probe_window) {
             return Ok(());
         }
-        if window_check
-            && current == self.topology
-            && let DesktopTarget::Window(WindowId(id)) = self.config.target
-            && content::probe_window(id)
-                .is_some_and(|probe| self.window_probe.as_ref() == Some(&probe))
-        {
-            self.inspected_at = Instant::now();
-            return Ok(());
-        }
-        let content = content::shareable_content_cancelable_filtered(
-            deadline,
-            &self.config.cancellation,
-            false,
-        )?;
+        self.snapshots.discard_window();
+        self.pending_content = None;
+        let layout = Layout::discover(&self.config, deadline)?;
+        let mut pending = layout.window.map(|w| w.content);
+        let required = self.exclusion_snapshot().required;
         // A prepared popup can disappear temporarily from discovery. Retain
         // the existing verified streams until replacements can include every ID.
-        if !content::has_required_windows(&content, &self.exclusion_snapshot().required) {
-            if self.streams.is_empty() {
-                // A paused or new session has no verified stream to keep.
-                self.pending_content = None;
-                return Err(MacError::Inactive);
+        if !required.is_empty() {
+            let content =
+                content::shareable_content(deadline, &self.config.cancellation, WindowScope::All)?;
+            if !content::has_required_windows(&content, &required) {
+                if self.streams.is_empty() {
+                    // A paused or new session has no verified stream to keep.
+                    self.pending_content = None;
+                    return Err(MacError::Inactive);
+                }
+                return Ok(());
             }
-            return Ok(());
+            pending = Some(content);
         }
-        let next = Plan::resolve_with(&self.config, &content)?;
-        self.pending_content = Some(SharedSnapshot::new(content));
+        let next = layout.plan;
         if matches!(self.config.target, DesktopTarget::Window(_))
             && self.plan.sources.first().map(|s| s.process_id)
                 != next.sources.first().map(|s| s.process_id)
         {
             return Err(MacError::TargetUnavailable);
         }
+        self.pending_content = pending;
         self.inspected_at = Instant::now();
-        self.window_probe = match self.config.target {
-            DesktopTarget::Window(WindowId(id)) => content::probe_window(id),
-            _ => None,
-        };
         if current != self.topology || next != self.plan {
             VideoStream::retire(&mut self.streams, deadline);
             self.latest = vec![None; next.sources.len()];
@@ -1091,12 +1059,12 @@ impl DesktopSession {
         }
         Ok(())
     }
-    fn complete<T>(&mut self, mut result: MacResult<T>) -> MacResult<T> {
+    fn complete_stream<T>(&mut self, mut result: MacResult<T>) -> MacResult<T> {
         if self.config.cancellation.is_canceled() && result.is_ok() {
             result = Err(MacError::Canceled);
         }
         if let Err(error) = &result
-            && latch_failure(&mut self.failure, error)
+            && latch_stream_failure(&mut self.stream_failure, error)
         {
             self.release_capture_access();
         }
@@ -1106,10 +1074,7 @@ impl DesktopSession {
         // A caller may hold a prepared session (e.g. during encoder setup). Never
         // use an old list of windows to build a new exclusion filter.
         if self.inspected_at.elapsed() >= WINDOW_REINSPECTION_INTERVAL
-            && !content::snapshot_uses_visible_windows(
-                &self.config.excluded_windows,
-                &self.config.excluded_processes,
-            )
+            && self.config.window_scope() == WindowScope::All
         {
             self.pending_content = None;
         }
@@ -1121,14 +1086,7 @@ impl DesktopSession {
             c"filters_requested",
             i64::from(self.pending_content.is_some()),
         );
-        let shared = match self.pending_content.take() {
-            Some(content) => content,
-            None => SharedSnapshot::new(content::shareable_content_cancelable_filtered(
-                deadline,
-                &self.config.cancellation,
-                false,
-            )?),
-        };
+        let shared = filter_content(&mut self.pending_content, &self.config, deadline, None)?;
         if !content::has_required_windows(&shared, &self.exclusion_snapshot().required) {
             return Err(MacError::Inactive);
         }
@@ -1184,7 +1142,7 @@ impl DesktopSession {
     }
 
     fn startup_event(&mut self) -> MacResult<DesktopEvent> {
-        if let Some(error) = &self.failure {
+        if let Some(error) = &self.stream_failure {
             return Err(error.clone());
         }
         if self.startup.is_none() {
@@ -1202,7 +1160,7 @@ impl DesktopSession {
             }
             let startup = self.startup.as_ref().expect("pending first frame");
             let wait = startup.wait_to_retry(Duration::from_millis(20));
-            self.complete(wait)?;
+            self.complete_stream(wait)?;
         }
     }
 
@@ -1233,16 +1191,16 @@ impl DesktopSession {
         if matches!(event, DesktopEvent::Frame(_))
             && let Some(startup) = self.take_startup()
         {
-            return self.complete(startup.commit(|| event));
+            return self.complete_stream(startup.commit(|| event));
         }
         Ok(event)
     }
 
     fn poll_event(&mut self, timeout: Duration) -> MacResult<DesktopEvent> {
         if self.config.cancellation.is_canceled() {
-            return self.complete(Err(MacError::Canceled));
+            return self.complete_stream(Err(MacError::Canceled));
         }
-        if let Some(error) = &self.failure {
+        if let Some(error) = &self.stream_failure {
             return Err(error.clone());
         }
         // Resume and topology replacement open a new group asynchronously.
@@ -1256,7 +1214,8 @@ impl DesktopSession {
         };
         let mut result = deadline
             .remaining()
-            .and_then(|remaining| self.next_event_inner(timeout.min(remaining), deadline));
+            .and_then(|remaining| self.next_event_inner(timeout.min(remaining), deadline))
+            .map_err(stream_observation_error);
         // A transient poll timeout can be retried. Crossing the original
         // deadline, including inside composition, permanently ends this open.
         if let Some(startup) = &self.startup
@@ -1265,7 +1224,7 @@ impl DesktopSession {
         {
             result = Err(error);
         }
-        self.complete(result)
+        self.complete_stream(result)
     }
     fn next_event_inner(
         &mut self,
@@ -1425,80 +1384,6 @@ impl DesktopSession {
         self.previous = Some(frame.clone());
         Ok(frame)
     }
-    pub fn snapshot(&mut self) -> MacResult<DesktopFrame> {
-        if self.config.cancellation.is_canceled() {
-            return self.complete(Err(MacError::Canceled));
-        }
-        if let Some(error) = &self.failure {
-            return Err(error.clone());
-        }
-        let result = self.snapshot_inner();
-        self.complete(result)
-    }
-    fn snapshot_inner(&mut self) -> MacResult<DesktopFrame> {
-        let deadline = Deadline::new(self.config.timeout)?;
-        self.refresh(deadline)?;
-        self.capture_snapshot_sources(deadline)?;
-        if topology()? != self.topology {
-            return Err(MacError::Inactive);
-        }
-        let result = self.compose()?;
-        if self.config.cancellation.is_canceled() {
-            return Err(MacError::Canceled);
-        }
-        deadline.remaining()?;
-        Ok(result)
-    }
-    fn capture_snapshot_sources(&mut self, deadline: Deadline) -> MacResult<()> {
-        if let Some(cache) = &mut self.display_snapshot
-            && let Some(display_id) = complete_display_snapshot(&self.config, &self.plan)
-        {
-            let options = self.plan.capture_config(&self.config, 0);
-            let pending = &mut self.pending_content;
-            let config = &self.config;
-            let key = DisplaySnapshotKey {
-                display_id,
-                topology: self.topology,
-            };
-            let frame = cache.capture(
-                key,
-                |filter| filter.capture(&options, deadline),
-                || {
-                    let content = snapshot_content(pending, config, deadline)?;
-                    SnapshotFilter::for_display(&content, display_id)
-                },
-            )?;
-            self.latest[0] = Some(frame);
-            return Ok(());
-        }
-        // A direct window request plans and captures back to back. The
-        // retained filter carries no raster and is consumed on the first
-        // attempt. Check the window identity and bounds before using it.
-        if let Some(window) = self.window_snapshot.take()
-            && let DesktopTarget::Window(WindowId(id)) = self.config.target
-            && window.topology == self.topology
-            && window.inspected_at.elapsed() < WINDOW_REINSPECTION_INTERVAL
-            && content::probe_window(id) == Some(window.probe)
-        {
-            match window.filter.capture(&self.capture_config(0), deadline) {
-                Ok(frame) => {
-                    self.latest[0] = Some(frame);
-                    return Ok(());
-                }
-                // A rejected prepared filter can fall back within this deadline.
-                Err(MacError::Inactive | MacError::TargetUnavailable) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        let content = snapshot_content(&mut self.pending_content, &self.config, deadline)?;
-        for i in 0..self.plan.sources.len() {
-            let options = self.capture_config(i);
-            self.latest[i] = Some(crate::capture::screenshot_with(
-                &options, &content, deadline,
-            )?);
-        }
-        Ok(())
-    }
     fn compose(&mut self) -> MacResult<DesktopFrame> {
         let size = self.plan.transform.output;
         if !snow_core::raster_admission::allows(size.width, size.height) {
@@ -1619,7 +1504,7 @@ impl DesktopSession {
         }
         self.latest.fill(None);
         self.previous = None;
-        self.window_snapshot = None;
+        self.snapshots.discard_window();
     }
     fn retire_streams(&mut self) {
         if self.streams.is_empty() {
@@ -1641,7 +1526,16 @@ impl Drop for DesktopSession {
     }
 }
 
-fn latch_failure(slot: &mut Option<MacError>, error: &MacError) -> bool {
+// A stream can refresh its plan on the next poll. One-shot callers instead
+// need the typed display change so they can discard their published layout.
+fn stream_observation_error(error: MacError) -> MacError {
+    match error {
+        MacError::DisplayChanged => MacError::Inactive,
+        other => other,
+    }
+}
+
+fn latch_stream_failure(slot: &mut Option<MacError>, error: &MacError) -> bool {
     if !matches!(error, MacError::Timeout | MacError::Inactive) {
         if slot.is_none() {
             *slot = Some(error.clone());
@@ -1675,7 +1569,9 @@ fn output_format(config: &DesktopConfig) -> PixelFormat {
     }
 }
 pub fn inspect(config: &DesktopConfig) -> MacResult<DesktopTransform> {
-    Ok(Plan::resolve(config)?.transform)
+    Ok(Layout::discover(config, Deadline::new(config.timeout)?)?
+        .plan
+        .transform)
 }
 
 #[cfg(test)]
@@ -1706,31 +1602,36 @@ mod tests {
         }
     }
     #[test]
-    fn a_prepared_window_must_match_the_planned_process_visibility_and_geometry() {
-        let plan = live_window_plan();
+    fn a_prepared_window_is_rechecked_even_immediately_before_stream_start() {
+        let mut session = session_for_plan(live_window_plan());
+        session.config.target = DesktopTarget::Window(WindowId(42));
+        session.startup = session.config.stream_startup().unwrap();
+        let generation = session.topology;
         let probe = live_window_probe();
-        assert!(probe_matches_plan(probe, &plan));
-        assert!(!probe_matches_plan(
+        assert!(session.can_reuse_plan(generation, |id| {
+            assert_eq!(id, 42);
+            Some(probe)
+        }));
+        // The configuration event may be returned before the first acquisition.
+        // A second poll within the normal reinspection interval must still probe.
+        for changed in [
             WindowProbe {
                 process_id: 8,
                 ..probe
             },
-            &plan
-        ));
-        assert!(!probe_matches_plan(
             WindowProbe {
                 on_screen: false,
                 ..probe
             },
-            &plan
-        ));
-        assert!(!probe_matches_plan(
             WindowProbe {
                 width: 101.0,
                 ..probe
             },
-            &plan
-        ));
+        ] {
+            assert!(!session.can_reuse_plan(generation, |_| Some(changed)));
+        }
+        assert!(!session.can_reuse_plan(generation, |_| None));
+        assert!(!session.can_reuse_plan(generation + 1, |_| panic!("stale generation")));
     }
 
     fn live_window_probe() -> WindowProbe {
@@ -1836,7 +1737,7 @@ mod tests {
         config.target = DesktopTarget::PrimaryDisplay;
         assert!(config.validate(support).is_err());
     }
-    fn display(id: u32, x: f64, width: f64, scale: f64) -> DisplayInfo {
+    pub(super) fn display(id: u32, x: f64, width: f64, scale: f64) -> DisplayInfo {
         let bounds = DesktopRect {
             space: DesktopSpace::Points,
             x,
@@ -1849,9 +1750,102 @@ mod tests {
             bounds,
             pixels: bounds.pixels_at_scale(scale).unwrap(),
             primary: id == 1,
+            topology: 1,
         }
     }
-    fn session_for_plan(plan: Plan) -> DesktopSession {
+
+    #[test]
+    fn desktop_layout_and_snapshot_preparation_never_request_shareable_windows() {
+        let primary = display(1, 0.0, 100.0, 2.0);
+        let left = display(2, -100.0, 100.0, 1.0);
+        let region = DesktopRect {
+            width: 200.0,
+            ..left.bounds
+        };
+        let displays = || Ok(vec![left.clone(), primary.clone()]);
+        let no_windows = |_| panic!("display layout must be independent of ScreenCaptureKit");
+        for (target, bounds, pixels) in [
+            (
+                DesktopTarget::PrimaryDisplay,
+                primary.bounds,
+                primary.pixels,
+            ),
+            (
+                DesktopTarget::Display(DisplayId(2)),
+                left.bounds,
+                left.pixels,
+            ),
+            (
+                DesktopTarget::Region(region),
+                region,
+                PixelSize::new(400, 200).unwrap(),
+            ),
+        ] {
+            let mut config = DesktopConfig::new(target);
+            for excluded_windows in [vec![], vec![123]] {
+                config.excluded_windows = excluded_windows;
+                let layout = Layout::discover_with(&config, displays, no_windows).unwrap();
+                let session = PreparedDesktop {
+                    config: config.clone(),
+                    topology: 42,
+                    inspected_at: Instant::now(),
+                    layout,
+                    startup: None,
+                }
+                .open_native()
+                .unwrap();
+                assert_eq!(session.transform().source, bounds);
+                assert_eq!(session.transform().output, pixels);
+                assert!(session.pending_content.is_none());
+                if !matches!(target, DesktopTarget::Region(_)) && config.excluded_windows.is_empty()
+                {
+                    assert!(matches!(
+                        session.snapshots,
+                        snapshot::SnapshotCache::Display(_)
+                    ));
+                } else {
+                    assert!(matches!(
+                        session.snapshots,
+                        snapshot::SnapshotCache::Uncached
+                    ));
+                }
+                if target == DesktopTarget::PrimaryDisplay {
+                    assert_eq!(
+                        session.config().target,
+                        DesktopTarget::Display(DisplayId(1))
+                    );
+                }
+            }
+        }
+        let missing = DesktopConfig::new(DesktopTarget::Display(DisplayId(3)));
+        assert!(matches!(
+            Layout::discover_with(&missing, displays, no_windows),
+            Err(MacError::TargetUnavailable)
+        ));
+        missing.cancellation.cancel();
+        assert!(matches!(
+            Layout::discover_with(&missing, || panic!("canceled"), no_windows),
+            Err(MacError::Canceled)
+        ));
+    }
+
+    #[test]
+    fn window_planning_only_requests_offscreen_sources_for_persistent_windows() {
+        let mut config = DesktopConfig::new(DesktopTarget::Window(WindowId(42)));
+        for (persistent, expected) in [(false, WindowScope::OnScreen), (true, WindowScope::All)] {
+            config.persistent_window = persistent;
+            let result = Layout::discover_with(
+                &config,
+                || panic!("window geometry is independent of displays"),
+                |scope| {
+                    assert_eq!(scope, expected);
+                    Err(MacError::Timeout)
+                },
+            );
+            assert!(matches!(result, Err(MacError::Timeout)));
+        }
+    }
+    pub(super) fn session_for_plan(plan: Plan) -> DesktopSession {
         DesktopSession {
             startup: None,
             config: DesktopConfig::new(DesktopTarget::PrimaryDisplay),
@@ -1863,12 +1857,10 @@ mod tests {
             topology: 1,
             generation: 1,
             configuration_pending: true,
-            failure: None,
+            stream_failure: None,
             inspected_at: Instant::now(),
-            window_probe: None,
             pending_content: None,
-            display_snapshot: None,
-            window_snapshot: None,
+            snapshots: snapshot::SnapshotCache::Uncached,
             exclusion_control: None,
             exclusion_flight: None,
             follow: None,
@@ -1876,125 +1868,34 @@ mod tests {
     }
 
     #[test]
-    fn only_whole_display_snapshots_without_exclusions_use_a_cached_filter() {
-        let display = display(1, 0.0, 100.0, 2.0);
-        let mut plan = region_plan(display.bounds, std::slice::from_ref(&display), None).unwrap();
-        let mut config = DesktopConfig::new(DesktopTarget::Display(DisplayId(1)));
-        assert_eq!(complete_display_snapshot(&config, &plan), None);
-
-        plan.sources[0].source = None;
-        assert_eq!(complete_display_snapshot(&config, &plan), Some(1));
-        config.excluded_windows.push(42);
-        assert_eq!(complete_display_snapshot(&config, &plan), None);
-        config.excluded_windows.clear();
-        config.excluded_processes.push(7);
-        assert_eq!(complete_display_snapshot(&config, &plan), None);
-        config.excluded_processes.clear();
-        config.target = DesktopTarget::Region(display.bounds);
-        assert_eq!(complete_display_snapshot(&config, &plan), None);
-        config.target = DesktopTarget::Window(WindowId(42));
-        assert_eq!(complete_display_snapshot(&config, &plan), None);
-    }
-
-    #[test]
-    fn snapshot_filter_is_reused_until_the_display_or_topology_changes() {
-        let initial = DisplaySnapshotKey {
-            display_id: 1,
-            topology: 1,
-        };
-        let mut cache = DisplaySnapshotCache {
-            entry: Some((initial, 10)),
-        };
-        for _ in 0..2 {
-            let frame = cache
-                .capture(
-                    initial,
-                    |filter| Ok(*filter),
-                    || panic!("layout already prepared"),
-                )
-                .unwrap();
-            assert_eq!(frame, 10);
-        }
-
-        let changed_topology = DisplaySnapshotKey {
-            topology: 2,
-            ..initial
-        };
-        let changed_display = DisplaySnapshotKey {
-            display_id: 2,
-            ..changed_topology
-        };
-        for (key, expected) in [(changed_topology, 20), (changed_display, 30)] {
-            let frame = cache
-                .capture(key, |filter| Ok(*filter), || Ok(expected))
-                .unwrap();
-            assert_eq!(frame, expected);
+    fn a_single_layout_seeds_all_workers_until_the_generation_changes() {
+        let displays = [
+            display(1, 0.0, 100.0, 2.0),
+            display(2, -100.0, 100.0, 1.0),
+            display(3, 100.0, 100.0, 1.5),
+        ];
+        for d in &displays {
+            let config = DesktopConfig::new(DesktopTarget::Display(DisplayId(d.id)));
+            let plan = Layout::for_snapshot(&config, d.topology, Some(d), || {
+                panic!("preparing an enumerated display must not re-read the desktop")
+            })
+            .unwrap()
+            .plan;
+            assert_eq!(plan.transform.source, d.bounds);
+            assert_eq!(plan.transform.output, d.pixels);
+            for (generation, observation) in [
+                (d.topology + 1, Some(d)),
+                (d.topology, None),
+                (d.topology, Some(&displays[d.id as usize % displays.len()])),
+            ] {
+                let result = Layout::for_snapshot(&config, generation, observation, || {
+                    Err(MacError::TargetUnavailable)
+                });
+                assert!(matches!(result, Err(MacError::TargetUnavailable)));
+            }
         }
     }
 
-    #[test]
-    fn rejected_snapshot_filter_is_discarded_even_when_replacement_fails() {
-        let key = DisplaySnapshotKey {
-            display_id: 1,
-            topology: 1,
-        };
-        for rejection in [MacError::Inactive, MacError::TargetUnavailable] {
-            let mut cache = DisplaySnapshotCache {
-                entry: Some((key, 10)),
-            };
-            let mut submitted = Vec::new();
-            let result: MacResult<()> = cache.capture(
-                key,
-                |filter| {
-                    submitted.push(*filter);
-                    if *filter == 10 {
-                        Err(rejection.clone())
-                    } else {
-                        Err(MacError::Inactive)
-                    }
-                },
-                || Ok(20),
-            );
-            assert!(matches!(result, Err(MacError::Inactive)));
-            assert_eq!(submitted, [10, 20]);
-            assert_eq!(
-                cache.capture(key, |filter| Ok(*filter), || Ok(30)).unwrap(),
-                30
-            );
-            assert_eq!(
-                cache
-                    .capture(
-                        key,
-                        |filter| Ok(*filter),
-                        || panic!("replacement is reusable")
-                    )
-                    .unwrap(),
-                30
-            );
-        }
-    }
-
-    #[test]
-    fn snapshot_filter_does_not_retry_permission_or_cancellation_errors() {
-        let key = DisplaySnapshotKey {
-            display_id: 1,
-            topology: 1,
-        };
-        let mut cache = DisplaySnapshotCache {
-            entry: Some((key, 10)),
-        };
-        for error in [MacError::PermissionDenied, MacError::Canceled] {
-            let result = cache.capture::<()>(
-                key,
-                |_| Err(error.clone()),
-                || panic!("permission and cancellation do not trigger rediscovery"),
-            );
-            assert_eq!(
-                std::mem::discriminant(&result.unwrap_err()),
-                std::mem::discriminant(&error)
-            );
-        }
-    }
     #[test]
     fn final_source_update_retries_after_compositor_backpressure() {
         let display = display(1, 0.0, 100.0, 1.0);
@@ -2206,7 +2107,10 @@ mod tests {
                 Err(MacError::StartupTimeout)
             ));
         }
-        assert!(matches!(session.failure, Some(MacError::StartupTimeout)));
+        assert!(matches!(
+            session.stream_failure,
+            Some(MacError::StartupTimeout)
+        ));
     }
 
     #[test]
@@ -2225,7 +2129,10 @@ mod tests {
                 session.next_cpu_event(Duration::from_millis(20)),
                 Err(MacError::StartupTimeout)
             ));
-            assert!(matches!(session.failure, Some(MacError::StartupTimeout)));
+            assert!(matches!(
+                session.stream_failure,
+                Some(MacError::StartupTimeout)
+            ));
             assert_eq!(session.active_sources(), 0);
         }
     }
@@ -2233,13 +2140,19 @@ mod tests {
     #[test]
     fn target_loss_is_sticky_but_temporary_interruptions_are_not() {
         let mut state = None;
-        assert!(!latch_failure(&mut state, &MacError::Inactive));
-        assert!(!latch_failure(&mut state, &MacError::Timeout));
+        assert!(!latch_stream_failure(&mut state, &MacError::Inactive));
+        let changing = stream_observation_error(MacError::DisplayChanged);
+        assert!(matches!(changing, MacError::Inactive));
+        assert!(!latch_stream_failure(&mut state, &changing));
+        assert!(!latch_stream_failure(&mut state, &MacError::Timeout));
         assert!(state.is_none());
-        assert!(latch_failure(&mut state, &MacError::StreamStopped));
+        assert!(latch_stream_failure(&mut state, &MacError::StreamStopped));
         assert!(matches!(state.take(), Some(MacError::StreamStopped)));
-        assert!(latch_failure(&mut state, &MacError::TargetUnavailable));
-        assert!(latch_failure(&mut state, &MacError::Canceled));
+        assert!(latch_stream_failure(
+            &mut state,
+            &MacError::TargetUnavailable
+        ));
+        assert!(latch_stream_failure(&mut state, &MacError::Canceled));
         assert!(matches!(state, Some(MacError::TargetUnavailable)));
     }
     #[test]
@@ -2257,7 +2170,7 @@ mod tests {
         let mut config = DesktopConfig::new(DesktopTarget::Region(bounds));
         config.output = Some(PixelSize::new(128, 64).unwrap());
         let mut session = DesktopSession::new(config).unwrap();
-        assert!(session.pending_content.is_some());
+        assert!(session.pending_content.is_none());
         let mut left = session.plan.sources[0].clone();
         left.source.as_mut().unwrap().width = 64.0;
         left.destination.width = 64;

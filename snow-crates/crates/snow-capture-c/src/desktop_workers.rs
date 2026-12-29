@@ -12,19 +12,18 @@ pub(super) struct MonitorWorker {
 pub(super) enum LayoutRefresh {
     Reconcile,
     Recover,
-    #[cfg(windows)]
+    // Windows defers backend preparation to the capture itself.
     Capture,
 }
 
 pub(super) enum WorkerCommand {
-    Prepare(mpsc::Sender<Result<(), String>>),
+    Prepare(mpsc::Sender<Result<(), CaptureFailure>>),
     Capture {
         reply: mpsc::Sender<Result<Frame, CaptureFailure>>,
         snapshot: TargetSnapshot,
-        #[cfg(windows)]
         desktop: Arc<DesktopSnapshotContext>,
     },
-    ResetToPrepared(mpsc::Sender<Result<(), String>>),
+    ResetToPrepared(mpsc::Sender<Result<(), CaptureFailure>>),
     ActiveCaptureAccessCount(mpsc::Sender<Result<usize, String>>),
     Stop,
 }
@@ -63,9 +62,8 @@ impl MonitorSession {
                         self.options.clone(),
                     )
                     .map_err(|error| {
-                        let message =
-                            capture_stage_error("monitor session initialization", started, &error);
-                        CaptureFailure::from(error).with_message(message)
+                        CaptureFailure::from(error)
+                            .at_stage("monitor session initialization", started)
                     })?;
                 Ok(slot.insert(session))
             }
@@ -76,55 +74,31 @@ impl MonitorSession {
         match command {
             WorkerCommand::Prepare(reply) => {
                 let started = Instant::now();
-                let result = self
-                    .get()
-                    .map_err(|error| error.message)
-                    .and_then(|session| {
-                        session.prewarm_environment().map(|_| ()).map_err(|error| {
-                            capture_stage_error("monitor preparation", started, error)
-                        })
-                    });
+                let result = self.get().and_then(|session| {
+                    session.prewarm_environment().map(|_| ()).map_err(|error| {
+                        CaptureFailure::from(error).at_stage("monitor preparation", started)
+                    })
+                });
                 let _ = reply.send(result);
             }
             WorkerCommand::Capture {
                 reply,
                 snapshot,
-                #[cfg(windows)]
                 desktop,
             } => {
                 let started = Instant::now();
                 let result = snapshot
                     .open(|| self.get())
-                    .and_then(|session| {
-                        snapshot.capture_for_delivery(
-                            session,
-                            #[cfg(windows)]
-                            Some(&desktop),
-                        )
-                    })
-                    .map_err(|error| {
-                        let message = capture_stage_error(
-                            "monitor frame acquisition",
-                            started,
-                            &error.message,
-                        );
-                        error.with_message(message)
-                    });
+                    .and_then(|session| snapshot.capture_for_delivery(session, Some(&desktop)))
+                    .map_err(|error| error.at_stage("monitor frame acquisition", started));
                 send_snapshot(reply, result);
-                // Release passive D3D handles after publishing, on the last
-                // monitor worker, before taking another command.
-                #[cfg(windows)]
+                // Drop shared native resources on the last worker after delivery.
                 drop(desktop);
             }
             WorkerCommand::ResetToPrepared(reply) => {
                 let result = self
                     .get()
-                    .map_err(|error| error.message)
-                    .and_then(|session| {
-                        session
-                            .reset_to_prepared()
-                            .map_err(|error| error.to_string())
-                    });
+                    .and_then(|session| session.reset_to_prepared().map_err(CaptureFailure::from));
                 let _ = reply.send(result);
             }
             WorkerCommand::ActiveCaptureAccessCount(reply) => {
@@ -175,36 +149,35 @@ impl MonitorWorker {
         })
     }
 
-    fn request_prepare(&self) -> Result<mpsc::Receiver<Result<(), String>>, String> {
+    fn request_prepare(&self) -> Result<LifecycleReply, CaptureFailure> {
         let (tx, rx) = mpsc::channel();
         self.tx
             .send(WorkerCommand::Prepare(tx))
-            .map_err(|_| "capture worker is not running".to_owned())?;
+            .map_err(|_| "capture worker is not running")?;
         Ok(rx)
     }
 
     fn request_capture(
         &self,
         snapshot: TargetSnapshot,
-        #[cfg(windows)] desktop: Arc<DesktopSnapshotContext>,
+        desktop: Arc<DesktopSnapshotContext>,
     ) -> Result<mpsc::Receiver<Result<Frame, CaptureFailure>>, CaptureFailure> {
         let (tx, rx) = mpsc::channel();
         self.tx
             .send(WorkerCommand::Capture {
                 reply: tx,
                 snapshot,
-                #[cfg(windows)]
                 desktop,
             })
             .map_err(|_| "capture worker is not running")?;
         Ok(rx)
     }
 
-    fn request_reset_to_prepared(&self) -> Result<mpsc::Receiver<Result<(), String>>, String> {
+    fn request_reset_to_prepared(&self) -> Result<LifecycleReply, CaptureFailure> {
         let (tx, rx) = mpsc::channel();
         self.tx
             .send(WorkerCommand::ResetToPrepared(tx))
-            .map_err(|_| "capture worker is not running".to_owned())?;
+            .map_err(|_| "capture worker is not running")?;
         Ok(rx)
     }
 
@@ -229,6 +202,14 @@ impl Drop for MonitorWorker {
 }
 
 impl MonitorEntry {
+    fn can_reuse_worker(&self, next: &Self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.id.macos_display() != next.id.macos_display() {
+            return false;
+        }
+        self.same_geometry(next)
+    }
+
     pub(super) fn same_geometry(&self, other: &Self) -> bool {
         self.id == other.id
             && self.x == other.x
@@ -250,12 +231,12 @@ impl SnowCaptureDesktopSessionImpl {
     }
 }
 
-type LifecycleReply = mpsc::Receiver<Result<(), String>>;
+type LifecycleReply = mpsc::Receiver<Result<(), CaptureFailure>>;
 
 fn update_workers<'a>(
     workers: impl IntoIterator<Item = &'a mut MonitorWorker>,
-    request: fn(&MonitorWorker) -> Result<LifecycleReply, String>,
-) -> Result<(), String> {
+    request: fn(&MonitorWorker) -> Result<LifecycleReply, CaptureFailure>,
+) -> Result<(), CaptureFailure> {
     let pending: Vec<_> = workers
         .into_iter()
         .map(|worker| {
@@ -267,23 +248,19 @@ fn update_workers<'a>(
     for (worker, reply) in pending {
         let result = reply.and_then(|rx| {
             rx.recv()
-                .map_err(|_| "capture worker stopped during preparation".to_owned())?
+                .map_err(|_| "capture worker stopped during preparation")?
         });
         worker.prepared = result.is_ok();
         if let Err(error) = result {
             errors.push(error);
         }
     }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("; "))
-    }
+    CaptureFailure::aggregate(errors).map_or(Ok(()), Err)
 }
 
 pub(super) fn prepare_workers<'a>(
     workers: impl IntoIterator<Item = &'a mut MonitorWorker>,
-) -> Result<(), String> {
+) -> Result<(), CaptureFailure> {
     update_workers(workers, MonitorWorker::request_prepare)
 }
 
@@ -291,7 +268,7 @@ pub(super) fn reconcile_workers(
     session: &mut SnowCaptureDesktopSessionImpl,
     entries: Vec<MonitorEntry>,
     refresh: LayoutRefresh,
-) -> Result<(), String> {
+) -> Result<(), CaptureFailure> {
     let recover = refresh == LayoutRefresh::Recover;
     if recover && entries.is_empty() {
         return Err("no active displays are available".into());
@@ -308,7 +285,7 @@ pub(super) fn reconcile_workers(
     for entry in &entries {
         if !existing
             .get(&entry.id)
-            .is_some_and(|old| entry.same_geometry(old))
+            .is_some_and(|old| old.can_reuse_worker(entry))
         {
             let worker = MonitorWorker::start(
                 session.system.clone(),
@@ -325,7 +302,7 @@ pub(super) fn reconcile_workers(
             (recover || !w.prepared)
                 && retained
                     .get(&w.entry.id)
-                    .is_some_and(|entry| w.entry.same_geometry(entry))
+                    .is_some_and(|entry| w.entry.can_reuse_worker(entry))
         });
         prepare_workers(created.values_mut().chain(revalidate))?;
     }
@@ -352,12 +329,14 @@ pub(super) fn reconcile_workers(
 pub(super) fn rebuild_workers(
     session: &mut SnowCaptureDesktopSessionImpl,
     refresh: LayoutRefresh,
-) -> Result<(), String> {
+) -> Result<(), CaptureFailure> {
     let started = Instant::now();
     session
         .system
         .refresh_display_configuration()
-        .map_err(|error| capture_stage_error("display configuration refresh", started, error))?;
+        .map_err(|error| {
+            CaptureFailure::from(error).at_stage("display configuration refresh", started)
+        })?;
     reconcile_current_layout(session, refresh)
 }
 
@@ -365,10 +344,10 @@ pub(super) fn rebuild_workers(
 pub(super) fn reconcile_current_layout(
     session: &mut SnowCaptureDesktopSessionImpl,
     refresh: LayoutRefresh,
-) -> Result<(), String> {
+) -> Result<(), CaptureFailure> {
     let started = Instant::now();
     let entries = build_monitor_entries(&session.system)
-        .map_err(|error| capture_stage_error("display enumeration", started, error))?;
+        .map_err(|error| CaptureFailure::from(error).at_stage("display enumeration", started))?;
     reconcile_workers(session, entries, refresh)
 }
 
@@ -399,6 +378,7 @@ impl DesktopAttempt {
         correction: &Option<PendingScreenColorTransform>,
         include_cursor: bool,
         cancellation: &CancellationToken,
+        #[cfg(target_os = "macos")] warmup: Option<snow_macos::desktop::DisplayFilterWarmup>,
     ) -> Result<(), CaptureFailure> {
         if !self.frames.is_empty() {
             let displays: HashMap<_, _> = workers.iter().map(|w| (&w.entry.id, &w.entry)).collect();
@@ -408,8 +388,13 @@ impl DesktopAttempt {
                     .is_some_and(|entry| frame.matches_display(entry))
             });
         }
-        #[cfg(windows)]
+        #[cfg(not(target_os = "macos"))]
         let desktop = Arc::new(DesktopSnapshotContext::default());
+        #[cfg(target_os = "macos")]
+        let desktop = Arc::new(
+            DesktopSnapshotContext::new(cancellation.clone(), warmup)
+                .map_err(|error| CaptureFailure::from(error.to_string()))?,
+        );
         let mut pending = Vec::with_capacity(workers.len());
         for worker in workers {
             if self.frames.contains_key(&worker.entry.id) {
@@ -431,12 +416,10 @@ impl DesktopAttempt {
                     #[cfg(windows)]
                     deadline,
                 },
-                #[cfg(windows)]
                 desktop.clone(),
             );
             pending.push((worker, reply));
         }
-        #[cfg(windows)]
         drop(desktop);
         let mut errors = Vec::new();
         for (worker, reply) in pending {
@@ -489,6 +472,8 @@ pub(super) fn capture_all_frames_with_layout_retry(
         &correction,
         include_cursor,
         &cancellation,
+        #[cfg(target_os = "macos")]
+        session.warmup.take(),
     );
     #[cfg(target_os = "macos")]
     first?;
@@ -503,11 +488,7 @@ pub(super) fn capture_all_frames_with_layout_retry(
             if same_monitor_layout(&entries, session.workers.iter().map(|worker| &worker.entry)) {
                 return Ok(false);
             }
-            #[cfg(windows)]
-            let refresh = LayoutRefresh::Capture;
-            #[cfg(not(windows))]
-            let refresh = LayoutRefresh::Reconcile;
-            reconcile_workers(session, entries, refresh)?;
+            reconcile_workers(session, entries, LayoutRefresh::Capture)?;
             attempt.capture(
                 &mut session.workers,
                 &correction,
@@ -570,7 +551,7 @@ pub(super) fn active_capture_access_count(
 
 pub(super) fn reset_workers_to_prepared(
     session: &mut SnowCaptureDesktopSessionImpl,
-) -> Result<(), String> {
+) -> Result<(), CaptureFailure> {
     update_workers(
         &mut session.workers,
         MonitorWorker::request_reset_to_prepared,

@@ -60,8 +60,10 @@ bool failLayoutRefresh = false;
 int leases = 0;
 bool failCreation = false;
 bool failCapture = false;
+SnowCaptureErrorStatus captureErrorStatus = SNOW_CAPTURE_ERROR_OTHER;
 bool failPreparation = false;
 bool failReset = false;
+thread_local SnowCaptureErrorStatus lastStatus = SNOW_CAPTURE_ERROR_OTHER;
 thread_local const char* lastError = "injected native capture failure";
 bool invalidLayout = false;
 uint8_t preparedBackend = SNOW_CAPTURE_BACKEND_AUTO;
@@ -449,6 +451,19 @@ void failedResetRebuildsSessionForNextCapture() {
             "a recovered session must be reusable");
 }
 
+void nativeDisplayChangeSurvivesWorkerRecovery() {
+    ScreenshotCaptureWorker worker;
+    failCapture = true;
+    captureErrorStatus = SNOW_CAPTURE_ERROR_DISPLAY_CHANGE;
+    const auto result = capture(worker);
+    captureErrorStatus = SNOW_CAPTURE_ERROR_OTHER;
+    failCapture = false;
+    require(!result.succeeded &&
+                result.failure.kind == snow_shot::CaptureFailure::Kind::DisplayChange,
+            "the worker must preserve the typed layout change across native reset");
+    require(capture(worker).succeeded, "a fresh request must capture after a layout change");
+}
+
 void failedCaptureIsReportedBeforeSessionTeardownCompletes() {
     ScreenshotCaptureCoordinator coordinator;
     ScreenshotCaptureResult result;
@@ -688,6 +703,7 @@ uint8_t snow_capture_desktop_session_recover(SnowCaptureDesktopSession* session)
 }
 
 uint8_t snow_capture_desktop_session_reset_to_prepared(SnowCaptureDesktopSession* session) {
+    lastStatus = SNOW_CAPTURE_ERROR_OTHER;
     if (failReset) {
         lastError = "injected native reset failure";
         return 0;
@@ -702,6 +718,7 @@ snow_capture_desktop_session_capture(SnowCaptureDesktopSession* session,
     capturedFlags = request->flags;
     capturedWindowIds = session->excludedWindowIds;
     ++captured;
+    lastStatus = failCapture ? captureErrorStatus : SNOW_CAPTURE_ERROR_OTHER;
     lastError = "injected native capture failure";
     if (blockCapture) {
         captureEntered.release();
@@ -812,7 +829,7 @@ const char* snow_capture_last_error_message() {
 }
 
 SnowCaptureErrorStatus snow_capture_last_error_status() {
-    return SNOW_CAPTURE_ERROR_OTHER;
+    return lastStatus;
 }
 
 SnowCaptureCancellationToken* snow_capture_cancellation_token_create() {
@@ -853,6 +870,7 @@ int main(int argc, char** argv) {
     modeChangeAfterCaptureFailurePreservesRetainedFrame();
     failedPreparationRebuildsSessionForCapture();
     failedResetRebuildsSessionForNextCapture();
+    nativeDisplayChangeSurvivesWorkerRecovery();
     failedCaptureIsReportedBeforeSessionTeardownCompletes();
 #if defined(Q_OS_WIN) || defined(_WIN32)
     captureOwnsCursorBeforeDispatch(ScreenshotCapturePurpose::Initial, false);

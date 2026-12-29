@@ -62,12 +62,11 @@ impl FollowState {
         config: &DesktopConfig,
         nominal_output: PixelSize,
         topology: u64,
-        content: &SCShareableContent,
+        displays: Vec<DisplayInfo>,
     ) -> MacResult<(Self, DesktopTransform)> {
         let DesktopTarget::Region(nominal) = config.target else {
             return Err(geometry("follow mouse requires a desktop region"));
         };
-        let displays = content::displays_from(content)?;
         let point = cursor_position().unwrap_or((
             nominal.x + nominal.width * 0.5,
             nominal.y + nominal.height * 0.5,
@@ -301,17 +300,18 @@ impl FollowState {
                         return Err(MacError::Canceled);
                     }
                     let deadline = crate::deadline::Deadline::new(worker_config.timeout)?;
-                    let content = content::shareable_content_with_required_windows(
-                        deadline.remaining()?,
-                        &worker_config.cancellation,
-                        &required,
-                    )?;
-                    let displays = content::displays_from(&content)?;
+                    let displays = display::active_displays()?;
                     let display = displays
                         .iter()
                         .find(|display| super::follow_policy::contains(display.bounds, cursor))
                         .cloned()
                         .ok_or(MacError::TargetUnavailable)?;
+                    let content = content::shareable_content_with_required_windows(
+                        deadline,
+                        &worker_config.cancellation,
+                        worker_config.window_scope(),
+                        &required,
+                    )?;
                     let stream = VideoStream::begin(
                         &capture_config(&worker_config, &display),
                         &content,
@@ -426,6 +426,7 @@ mod tests {
     #[test]
     fn full_display_follow_starts_at_the_pointer_and_keeps_native_retina_pixels() {
         let landscape = DisplayInfo {
+            topology: 1,
             id: 1,
             primary: true,
             bounds: DesktopRect {
@@ -438,6 +439,7 @@ mod tests {
             pixels: PixelSize::new(800, 600).unwrap(),
         };
         let portrait = DisplayInfo {
+            topology: 1,
             id: 2,
             primary: false,
             bounds: DesktopRect {

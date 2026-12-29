@@ -54,6 +54,76 @@ fn descriptor(entry: &MonitorEntry) -> SnowCaptureDisplayDescriptor {
     }
 }
 
+// Quartz enumerates all entries in the same generation. A native callback
+// may arrive before Qt observes a display change.
+fn layout_is_current(first: Option<&MonitorEntry>) -> bool {
+    #[cfg(target_os = "macos")]
+    if let Some(display) = first.and_then(|entry| entry.id.macos_display()) {
+        return display.is_current();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = first;
+    true
+}
+
+impl SnowCaptureDesktopLayoutImpl {
+    fn validate_workers(&self, workers: &[MonitorWorker]) -> Result<(), CaptureFailure> {
+        if !layout_is_current(self.entries.first())
+            || !same_monitor_layout(&self.entries, workers.iter().map(|worker| &worker.entry))
+        {
+            return Err(CaptureFailure::display_change(
+                "desktop layout changed before capture",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// A layout snapshot and an unbound capture both start from the current
+// desktop. Reconcile once before dispatch, even if Qt hasn't requested a
+// refresh. A change during preparation belongs to the next request.
+fn ensure_current_workers(
+    session: &mut SnowCaptureDesktopSessionImpl,
+    published: Option<&SnowCaptureDesktopLayoutImpl>,
+    refresh: bool,
+    mut current: impl FnMut(Option<&MonitorEntry>) -> bool,
+    rebuild: impl FnOnce(
+        &mut SnowCaptureDesktopSessionImpl,
+        LayoutRefresh,
+    ) -> Result<(), CaptureFailure>,
+) -> Result<(), CaptureFailure> {
+    // Bound requests already validated the published layout at entry.
+    if !refresh
+        && let Some(first) = session.workers.first()
+        && (published.is_some() || current(Some(&first.entry)))
+    {
+        return Ok(());
+    }
+    rebuild(session, LayoutRefresh::Capture)?;
+    let first = session
+        .workers
+        .first()
+        .ok_or("no active displays are available")?;
+    if !current(Some(&first.entry)) {
+        return Err(CaptureFailure::display_change(
+            "desktop layout changed during preparation",
+        ));
+    }
+    // An explicit refresh cannot rebind the overlay to a different desktop.
+    if let Some(layout) = published {
+        layout.validate_workers(&session.workers)?;
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_capture_layout(
+    session: &mut SnowCaptureDesktopSessionImpl,
+    layout: Option<&SnowCaptureDesktopLayoutImpl>,
+    refresh: bool,
+) -> Result<(), CaptureFailure> {
+    ensure_current_workers(session, layout, refresh, layout_is_current, rebuild_workers)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn snow_capture_desktop_session_layout_snapshot(
     session: *mut SnowCaptureDesktopSessionImpl,
@@ -62,23 +132,31 @@ pub extern "C" fn snow_capture_desktop_session_layout_snapshot(
     let Some(session) = session_mut(session) else {
         return ptr::null_mut();
     };
-    #[cfg(windows)]
-    let refresh_kind = LayoutRefresh::Capture;
-    #[cfg(not(windows))]
-    let refresh_kind = LayoutRefresh::Reconcile;
-    if (refresh != 0 || session.workers.is_empty())
-        && let Err(error) = rebuild_workers(session, refresh_kind)
-    {
-        set_last_error(error);
-        return ptr::null_mut();
+    match snapshot_layout(session, refresh != 0, layout_is_current) {
+        Ok(layout) => {
+            clear_last_error();
+            Box::into_raw(Box::new(layout))
+        }
+        Err(error) => {
+            set_capture_failure(error);
+            ptr::null_mut()
+        }
     }
+}
+
+fn snapshot_layout(
+    session: &mut SnowCaptureDesktopSessionImpl,
+    refresh: bool,
+    mut current: impl FnMut(Option<&MonitorEntry>) -> bool,
+) -> Result<SnowCaptureDesktopLayoutImpl, CaptureFailure> {
+    ensure_current_workers(session, None, refresh, &mut current, rebuild_workers)?;
     let entries: Vec<_> = session.workers.iter().map(|w| w.entry.clone()).collect();
-    if entries.is_empty() {
-        set_last_error("no active displays are available");
-        return ptr::null_mut();
+    if !current(entries.first()) {
+        return Err(CaptureFailure::display_change(
+            "desktop layout changed during preparation",
+        ));
     }
-    clear_last_error();
-    Box::into_raw(Box::new(SnowCaptureDesktopLayoutImpl { entries }))
+    Ok(SnowCaptureDesktopLayoutImpl { entries })
 }
 
 #[unsafe(no_mangle)]
@@ -121,9 +199,12 @@ pub unsafe extern "C" fn snow_capture_desktop_layout_display(
 
 impl SnapshotFrame {
     pub(super) fn matches_display(&self, expected: &MonitorEntry) -> bool {
-        let display = descriptor(expected);
-        self.entry.same_geometry(expected)
-            && self.frame.dimensions() == (display.pixel_width, display.pixel_height)
+        self.entry.same_geometry(expected) && self.pixels_match_entry()
+    }
+
+    fn pixels_match_entry(&self) -> bool {
+        let display = descriptor(&self.entry);
+        self.frame.dimensions() == (display.pixel_width, display.pixel_height)
             && self
                 .frame
                 .metadata()
@@ -156,52 +237,75 @@ fn matches_frames(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_capture_desktop_session_capture(
+    session: *mut SnowCaptureDesktopSessionImpl,
+    request: *const SnowCaptureScreenshotRequest,
+) -> *mut SnowCaptureScreenshotResultImpl {
+    publish_screenshot(unsafe { capture_desktop(session, request, None) })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn snow_capture_desktop_session_capture_with_layout(
     session: *mut SnowCaptureDesktopSessionImpl,
     request: *const SnowCaptureScreenshotRequest,
     layout: *const SnowCaptureDesktopLayoutImpl,
 ) -> *mut SnowCaptureScreenshotResultImpl {
-    let (Some(session_ref), Some(layout)) =
-        (unsafe { session.as_ref() }, unsafe { layout.as_ref() })
-    else {
-        set_last_error("desktop session or layout is null");
+    let Some(layout) = (unsafe { layout.as_ref() }) else {
+        set_last_error("desktop layout is null");
         return ptr::null_mut();
     };
-    if !same_monitor_layout(
-        &layout.entries,
-        session_ref.workers.iter().map(|worker| &worker.entry),
-    ) {
-        set_last_error("desktop layout changed before capture");
-        return ptr::null_mut();
+    publish_screenshot(unsafe { capture_desktop(session, request, Some(layout)) })
+}
+
+// Keep ownership in Rust until every frame is validated. Initial capture is
+// bound to Qt's published layout. Recapture uses the workers' refreshed layout.
+unsafe fn capture_desktop(
+    session: *mut SnowCaptureDesktopSessionImpl,
+    request: *const SnowCaptureScreenshotRequest,
+    layout: Option<&SnowCaptureDesktopLayoutImpl>,
+) -> Result<SnowCaptureScreenshotResultImpl, CaptureFailure> {
+    let session = unsafe { session.as_mut() }.ok_or("desktop session is null")?;
+    if let Some(layout) = layout {
+        layout.validate_workers(&session.workers)?;
     }
-    #[cfg(windows)]
-    let system = session_ref.system.clone();
-    let result = unsafe { snow_capture_desktop_session_capture(session, request) };
-    let Some(frames) = (unsafe { result.as_ref() }) else {
-        return result;
+    let request = unsafe { read_screenshot_request(request) }?;
+    let cancellation = unsafe { request.cancellation_token.as_ref() }
+        .map(|token| token.canceled.clone())
+        .unwrap_or_default();
+    if cancellation.is_canceled() {
+        return Err("screenshot capture canceled".into());
+    }
+    let result = capture_desktop_frames(session, &request, &cancellation, layout);
+    if cancellation.is_canceled() {
+        return Err("screenshot capture canceled".into());
+    }
+    // A reconfiguration can make native acquisition itself fail.
+    let first = match layout {
+        Some(layout) => layout.entries.first(),
+        None => session.workers.first().map(|worker| &worker.entry),
     };
-    let validate = || -> Result<bool, String> {
-        if !matches_frames(layout, frames) {
-            return Ok(false);
+    let changed = || CaptureFailure::display_change("desktop layout changed during capture");
+    if !layout_is_current(first) {
+        return Err(changed());
+    }
+    let result = result?;
+    if let Some(layout) = layout {
+        if !matches_frames(layout, &result) {
+            return Err(changed());
         }
-        // Windows monitor pixels carry no desktop origin. A same-size move can succeed
-        // without a worker retry, so confirm the layout paired with these pixels.
+        // Windows monitor pixels carry no desktop origin. A same-size move can
+        // succeed without a worker retry, so verify the published layout again.
         #[cfg(windows)]
-        return Ok(same_monitor_layout(
-            &layout.entries,
-            &build_monitor_entries(&system)?,
-        ));
-        #[cfg(not(windows))]
-        Ok(true)
-    };
-    let error = match validate() {
-        Ok(true) => return result,
-        Ok(false) => "desktop layout changed during capture".to_owned(),
-        Err(error) => error,
-    };
-    unsafe { snow_capture_screenshot_result_destroy(result) };
-    set_last_error(error);
-    ptr::null_mut()
+        if !same_monitor_layout(&layout.entries, &build_monitor_entries(&session.system)?) {
+            return Err(changed());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if layout.is_none() && !result.frames.iter().all(SnapshotFrame::pixels_match_entry) {
+        return Err(changed());
+    }
+    session.prepare_requested = true;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -219,6 +323,27 @@ mod tests {
             is_primary: true,
         }
     }
+
+    fn session_with_workers(workers: Vec<MonitorWorker>) -> SnowCaptureDesktopSessionImpl {
+        SnowCaptureDesktopSessionImpl {
+            system: CaptureSystem::builder().build().unwrap(),
+            options: CaptureOptions::default(),
+            workers,
+            prepare_requested: false,
+            #[cfg(target_os = "macos")]
+            warmup: None,
+        }
+    }
+
+    fn idle_worker() -> MonitorWorker {
+        MonitorWorker {
+            prepared: false,
+            entry: entry(),
+            tx: mpsc::channel().0,
+            join: None,
+        }
+    }
+
     #[test]
     fn snapshot_owns_strings_and_validates_descriptor_version() {
         let source = entry();
@@ -247,6 +372,244 @@ mod tests {
             0
         );
     }
+    #[test]
+    fn stale_layout_reports_a_typed_change_before_dispatch() {
+        let mut session = session_with_workers(Vec::new());
+        let stale = SnowCaptureDesktopLayoutImpl {
+            entries: vec![entry()],
+        };
+        let result = unsafe {
+            snow_capture_desktop_session_capture_with_layout(&mut session, ptr::null(), &stale)
+        };
+        assert!(result.is_null());
+        assert_eq!(
+            snow_capture_last_error_status(),
+            SnowCaptureErrorStatus::DisplayChange
+        );
+        clear_last_error();
+        assert_eq!(
+            snow_capture_last_error_status(),
+            SnowCaptureErrorStatus::Other
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_generation_change_before_layout_publication_requires_a_fresh_request() {
+        let mut session = session_with_workers(vec![idle_worker()]);
+        let mut observations = [true, false].into_iter();
+        let result = snapshot_layout(&mut session, false, |_| observations.next().unwrap());
+        let Err(error) = result else {
+            panic!("a stale layout must not reach Qt");
+        };
+        assert_eq!(error.status, SnowCaptureErrorStatus::DisplayChange);
+        assert!(!error.retry_layout);
+    }
+
+    #[test]
+    fn stale_workers_are_reconciled_once_and_the_next_capture_reuses_them() {
+        let mut session = session_with_workers(vec![idle_worker()]);
+        let current = |first: Option<&MonitorEntry>| first.is_some_and(|entry| entry.x == 40);
+        ensure_current_workers(&mut session, None, false, current, |session, refresh| {
+            assert!(refresh == LayoutRefresh::Capture);
+            let moved = MonitorEntry { x: 40, ..entry() };
+            reconcile_workers(session, vec![moved], refresh)
+        })
+        .unwrap();
+        assert_eq!(session.workers[0].entry.x, 40);
+        ensure_current_workers(&mut session, None, false, current, |_, _| {
+            panic!("a current worker should not be rebuilt")
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn an_explicit_refresh_cannot_rebind_a_published_layout() {
+        let mut session = session_with_workers(vec![idle_worker()]);
+        let published = snapshot_layout(&mut session, false, |_| true).unwrap();
+        published.validate_workers(&session.workers).unwrap();
+        let error = ensure_current_workers(
+            &mut session,
+            Some(&published),
+            true,
+            |_| true,
+            |session, refresh| {
+                let moved = MonitorEntry { x: 40, ..entry() };
+                reconcile_workers(session, vec![moved], refresh)
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.status, SnowCaptureErrorStatus::DisplayChange);
+        let updated = snapshot_layout(&mut session, false, |_| true).unwrap();
+        updated.validate_workers(&session.workers).unwrap();
+    }
+
+    #[test]
+    fn a_second_display_change_during_reconciliation_fails_before_dispatch() {
+        let mut session = session_with_workers(vec![idle_worker()]);
+        let error = ensure_current_workers(&mut session, None, false, |_| false, |_, _| Ok(()))
+            .unwrap_err();
+        assert_eq!(error.status, SnowCaptureErrorStatus::DisplayChange);
+        assert!(!error.retry_layout);
+    }
+
+    #[test]
+    fn an_empty_session_and_an_explicit_refresh_both_require_reconciliation() {
+        for (workers, refresh) in [(vec![], false), (vec![idle_worker()], true)] {
+            let mut session = session_with_workers(workers);
+            let error = ensure_current_workers(
+                &mut session,
+                None,
+                refresh,
+                |_| true,
+                |session, _| {
+                    session.workers.clear();
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.message, "no active displays are available");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn worker_display_changes_survive_preparation_and_reset() {
+        let (tx, rx) = mpsc::channel();
+        let join = thread::spawn(move || {
+            while let Ok(WorkerCommand::Prepare(reply) | WorkerCommand::ResetToPrepared(reply)) =
+                rx.recv()
+            {
+                let failure = CaptureFailure::from(CaptureError::DisplayChanged)
+                    .at_stage("monitor preparation", Instant::now());
+                assert!(!failure.retry_layout);
+                reply.send(Err(failure)).unwrap();
+            }
+        });
+        let mut session = session_with_workers(vec![MonitorWorker {
+            prepared: false,
+            entry: entry(),
+            tx,
+            join: Some(join),
+        }]);
+        for operation in [
+            snow_capture_desktop_session_prepare,
+            snow_capture_desktop_session_reset_to_prepared,
+        ] {
+            clear_last_error();
+            assert_eq!(operation(&mut session), 0);
+            assert_eq!(
+                snow_capture_last_error_status(),
+                SnowCaptureErrorStatus::DisplayChange
+            );
+            assert!(!session.is_prepared());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_dispatch_shares_only_one_attempt_and_rejects_mismatched_pixels() {
+        // Fake only the native capture. Exercise the C entry point, worker
+        // fan-out, result validation and the next request on the same session.
+        let (observed, contexts) = mpsc::channel();
+        let workers = [
+            entry(),
+            MonitorEntry {
+                id: MonitorId::from_name(2, "secondary", false),
+                x: 0,
+                is_primary: false,
+                ..entry()
+            },
+        ]
+        .into_iter()
+        .map(|entry| {
+            let (tx, commands) = mpsc::channel();
+            let observed = observed.clone();
+            let primary = entry.is_primary;
+            let join = thread::spawn(move || {
+                let mut attempt = 0;
+                while let Ok(WorkerCommand::Capture { reply, desktop, .. }) = commands.recv() {
+                    observed.send(Arc::downgrade(&desktop)).unwrap();
+                    drop(desktop);
+                    attempt += 1;
+                    // The native source can now reject a mismatch before it
+                    // reaches the compositor or the final C frame checks.
+                    if primary && matches!(attempt, 3 | 4) {
+                        reply
+                            .send(Err(CaptureError::DisplayChanged.into()))
+                            .unwrap();
+                        continue;
+                    }
+                    let (w, h) = if primary && attempt <= 2 {
+                        (2, 4)
+                    } else {
+                        (4, 2)
+                    };
+                    let frame = Frame::from_rgba8(w, h, vec![0; 32]).unwrap();
+                    reply.send(Ok(frame)).unwrap();
+                }
+            });
+            MonitorWorker {
+                prepared: false,
+                entry,
+                tx,
+                join: Some(join),
+            }
+        })
+        .collect();
+        let mut session = session_with_workers(workers);
+        let request = SnowCaptureScreenshotRequest {
+            version: SCREENSHOT_REQUEST_VERSION,
+            struct_size: SCREENSHOT_REQUEST_SIZE,
+            flags: 0,
+            reserved0: 0,
+            focused_window: 0,
+            cancellation_token: ptr::null(),
+            reserved: [0; 32],
+        };
+        let layout = snow_capture_desktop_session_layout_snapshot(&mut session, 0);
+        assert!(!layout.is_null());
+        let mut capture = |with_layout| unsafe {
+            if with_layout {
+                snow_capture_desktop_session_capture_with_layout(&mut session, &request, layout)
+            } else {
+                snow_capture_desktop_session_capture(&mut session, &request)
+            }
+        };
+        let dispatch = || {
+            let first = contexts.try_recv().unwrap();
+            let second = contexts.try_recv().unwrap();
+            assert!(first.ptr_eq(&second));
+            assert!(first.upgrade().is_none());
+            first
+        };
+        let mut reject_mismatch = |with_layout| {
+            assert!(capture(with_layout).is_null());
+            assert_eq!(
+                snow_capture_last_error_status(),
+                SnowCaptureErrorStatus::DisplayChange
+            );
+            dispatch()
+        };
+        let initial = reject_mismatch(true);
+        let recapture = reject_mismatch(false);
+        assert!(!initial.ptr_eq(&recapture));
+        let native_initial = reject_mismatch(true);
+        let native_recapture = reject_mismatch(false);
+        assert!(!native_initial.ptr_eq(&native_recapture));
+        let result = capture(true);
+        assert!(!result.is_null());
+        assert_eq!(
+            snow_capture_last_error_status(),
+            SnowCaptureErrorStatus::Other
+        );
+        assert!(!native_recapture.ptr_eq(&dispatch()));
+        unsafe {
+            snow_capture_screenshot_result_destroy(result);
+            snow_capture_desktop_layout_destroy(layout);
+        }
+    }
+
     #[test]
     fn frame_geometry_must_match_snapshot() {
         let expected = entry();

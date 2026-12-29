@@ -38,9 +38,6 @@ bool hasGuiApplication() {
     return qobject_cast<QGuiApplication*>(QCoreApplication::instance()) != nullptr;
 }
 
-QString captureFailedMessage() {
-    return QCoreApplication::translate("ScreenshotController", "The screen could not be captured");
-}
 } // namespace
 
 ScreenshotCaptureWorkflow::ScreenshotCaptureWorkflow(ScreenshotCaptureWorkflowContext context)
@@ -194,13 +191,12 @@ void ScreenshotCaptureWorkflow::handleInitialSmartSelectionResolved(quint64 sess
 
 void ScreenshotCaptureWorkflow::failCaptureForDisplayChange() {
     ++m_layoutRevision;
-    failCapture(QCoreApplication::translate("ScreenshotController",
-                                            "The display configuration changed during capture"));
+    failCapture(ScreenshotCaptureFailureReason::DisplayChange);
 }
 
-void ScreenshotCaptureWorkflow::failCapture(const QString& message) {
+void ScreenshotCaptureWorkflow::failCapture(ScreenshotCaptureFailureReason reason) {
     const auto failedSession = m_state.sessionId;
-    m_context.captureFailed(message);
+    m_context.captureFailed(reason);
     if (failedSession == m_state.sessionId)
         cancelCapture();
 }
@@ -336,7 +332,7 @@ void ScreenshotCaptureWorkflow::finishResourceTransition(bool canvasReady, NextU
         } else if (rejected) {
             // Balance the admitted request's activity and focus hooks. No new session
             // owns the canvas, so there is nothing to hide or release a second time.
-            m_context.captureFailed(captureFailedMessage());
+            m_context.captureFailed(ScreenshotCaptureFailureReason::Acquisition);
             m_context.captureEnding(ScreenshotCaptureFocusDisposition::RestorePrevious);
             if (m_context.captureTerminated)
                 m_context.captureTerminated(ScreenshotCaptureEndReason::Cancel);
@@ -503,9 +499,13 @@ void ScreenshotCaptureWorkflow::finishCapturePreparation(const ScreenshotCapture
             cancelCapture();
             return;
         }
+        if (result.failure.kind == snow_shot::CaptureFailure::Kind::DisplayChange) {
+            failCaptureForDisplayChange();
+            return;
+        }
         if (!result.failure.detail.isEmpty())
             qWarning("Screenshot capture failed: %s", qPrintable(result.failure.detail));
-        failCapture(captureFailedMessage());
+        failCapture(ScreenshotCaptureFailureReason::Acquisition);
         return;
     }
 
@@ -573,7 +573,8 @@ void ScreenshotCaptureWorkflow::finishRecapturePreparation(const ScreenshotCaptu
             return display.active && !display.image.isNull() && !display.physicalRect.isEmpty();
         });
     if (!validResult) {
-        if (result.succeeded)
+        if (result.succeeded ||
+            result.failure.kind == snow_shot::CaptureFailure::Kind::DisplayChange)
             ++m_layoutRevision;
         completeRecapture(false, result.failure.detail.isEmpty()
                                      ? QStringLiteral("Screenshot recapture returned invalid data")

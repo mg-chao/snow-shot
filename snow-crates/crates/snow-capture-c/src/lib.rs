@@ -23,7 +23,6 @@ use std::time::{Duration, Instant};
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
 use snow_capture::backend::AutoBackendPolicy;
-#[cfg(windows)]
 use snow_capture::capture_session::DesktopSnapshotContext;
 use snow_capture::color_effect::{ColorCorrection, PendingScreenColorTransform};
 use snow_capture::cursor_snapshot::ScreenshotCursorSnapshot;
@@ -45,6 +44,8 @@ pub struct SnowCaptureDesktopSessionImpl {
     options: CaptureOptions,
     workers: Vec<MonitorWorker>,
     prepare_requested: bool,
+    #[cfg(target_os = "macos")]
+    warmup: Option<snow_macos::desktop::DisplayFilterWarmup>,
 }
 
 #[repr(C)]
@@ -175,12 +176,13 @@ pub struct SnowCaptureFrameLeaseImpl {
 }
 
 #[repr(C)]
+#[derive(Default)]
 pub struct SnowCaptureDesktopSessionConfig {
-    capture_retry_count: usize,
-    wgc_update_mode: u8,
-    capture_backend: u8,
-    pixel_format: u8,
-    reserved: [u8; 29],
+    pub capture_retry_count: usize,
+    pub wgc_update_mode: u8,
+    pub capture_backend: u8,
+    pub pixel_format: u8,
+    pub reserved: [u8; 29],
     pub exclusions: SnowCaptureExclusions,
 }
 
@@ -587,11 +589,12 @@ thread_local! {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnowCaptureErrorStatus {
     Other = 0,
     FirstFrameTimeout = 1,
     BlockingFirstFrameTimeout = 2,
+    DisplayChange = 3,
 }
 
 #[derive(Clone, Debug)]
@@ -619,6 +622,9 @@ impl From<&str> for CaptureFailure {
 
 impl From<CaptureError> for CaptureFailure {
     fn from(error: CaptureError) -> Self {
+        if matches!(error, CaptureError::DisplayChanged) {
+            return Self::display_change(error.to_string());
+        }
         let status = match error.first_frame_timeout_kind() {
             Some(FirstFrameTimeoutKind::Exhausted) => SnowCaptureErrorStatus::FirstFrameTimeout,
             Some(FirstFrameTimeoutKind::BlockingCall) => {
@@ -640,12 +646,35 @@ impl From<CaptureError> for CaptureFailure {
 }
 
 impl CaptureFailure {
-    fn with_message(self, message: String) -> Self {
-        Self { message, ..self }
+    fn display_change(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retry_layout: false,
+            status: SnowCaptureErrorStatus::DisplayChange,
+        }
+    }
+
+    fn at_stage(mut self, stage: &str, started: Instant) -> Self {
+        self.message = format!(
+            "{stage} failed after {} ms: {}",
+            started.elapsed().as_millis(),
+            self.message
+        );
+        self
     }
 
     fn append(&mut self, other: Self) {
-        self.status = self.status.max(other.status);
+        // Preserve the blocking timeout's silent feedback policy independently
+        // of the numeric values exposed by the C ABI.
+        use SnowCaptureErrorStatus::*;
+        self.status = match (self.status, other.status) {
+            (BlockingFirstFrameTimeout, _) | (_, BlockingFirstFrameTimeout) => {
+                BlockingFirstFrameTimeout
+            }
+            (FirstFrameTimeout, _) | (_, FirstFrameTimeout) => FirstFrameTimeout,
+            (DisplayChange, _) | (_, DisplayChange) => DisplayChange,
+            _ => Other,
+        };
         self.retry_layout &= other.retry_layout;
         self.message.push_str("; ");
         self.message.push_str(&other.message);
@@ -851,8 +880,8 @@ unsafe fn apply_exclusions(
     Ok(options)
 }
 
-fn build_monitor_entries(system: &CaptureSystem) -> Result<Vec<MonitorEntry>, String> {
-    let MonitorLayout { monitors, .. } = system.monitor_layout().map_err(|err| err.to_string())?;
+fn build_monitor_entries(system: &CaptureSystem) -> Result<Vec<MonitorEntry>, CaptureError> {
+    let MonitorLayout { monitors, .. } = system.monitor_layout()?;
     Ok(monitors
         .into_iter()
         .map(|geometry| {
@@ -880,13 +909,6 @@ fn with_capture_autoreleasepool<T>(work: impl FnOnce() -> T + objc2::rc::Autorel
 #[cfg(not(target_os = "macos"))]
 fn with_capture_autoreleasepool<T>(work: impl FnOnce() -> T) -> T {
     work()
-}
-
-fn capture_stage_error(stage: &str, started: Instant, error: impl std::fmt::Display) -> String {
-    format!(
-        "{stage} failed after {} ms: {error}",
-        started.elapsed().as_millis()
-    )
 }
 
 fn session_mut<'a>(
@@ -968,38 +990,23 @@ impl TargetSnapshot {
     }
 
     fn capture(self, session: &mut CaptureSession) -> Result<Frame, CaptureFailure> {
-        self.capture_for_delivery(
-            session,
-            #[cfg(windows)]
-            None,
-        )
-        .map(|(frame, _)| frame)
+        self.capture_for_delivery(session, None)
+            .map(|(frame, _)| frame)
     }
 
     fn capture_for_delivery(
         self,
         session: &mut CaptureSession,
-        #[cfg(windows)] desktop: Option<&Arc<DesktopSnapshotContext>>,
+        desktop: Option<&Arc<DesktopSnapshotContext>>,
     ) -> Result<(Frame, SnapshotCleanup), CaptureFailure> {
-        #[cfg(windows)]
         let (frame, cleanup) = session.capture_snapshot_with_context(
             self.include_cursor,
             self.cancellation,
             self.correction,
+            #[cfg(windows)]
             self.deadline,
             desktop,
         )?;
-        #[cfg(not(windows))]
-        let cleanup = ();
-        #[cfg(not(windows))]
-        let frame = match self.correction {
-            Some(query) => session.capture_snapshot_with_color_query(
-                self.include_cursor,
-                self.cancellation,
-                query,
-            ),
-            None => session.capture_snapshot(self.include_cursor, self.cancellation),
-        }?;
         let mut frame = frame;
         if session.active_capture_access_count() != 0 {
             session.release_capture_access();
@@ -1134,9 +1141,11 @@ pub extern "C" fn snow_capture_desktop_session_create(
                 options,
                 workers: Vec::new(),
                 prepare_requested: false,
+                #[cfg(target_os = "macos")]
+                warmup: None,
             };
             if let Err(error) = reconcile_current_layout(&mut session, LayoutRefresh::Reconcile) {
-                set_last_error(error);
+                set_capture_failure(error);
             } else {
                 clear_last_error();
             }
@@ -1167,10 +1176,23 @@ pub extern "C" fn snow_capture_desktop_session_prepare(
     };
 
     if let Err(error) = prepare_workers(&mut session.workers) {
-        set_last_error(error);
+        set_capture_failure(error);
         return 0;
     }
 
+    // Only explicit idle preparation may speculate. Cold capture, refresh and
+    // recovery stay independent of ScreenCaptureKit until a request needs pixels.
+    #[cfg(target_os = "macos")]
+    if session.options.excluded_windows.is_empty() && session.options.excluded_processes.is_empty()
+    {
+        session.warmup = snow_macos::desktop::DisplayFilterWarmup::start(
+            session
+                .workers
+                .iter()
+                .filter_map(|w| w.entry.id.macos_display_id())
+                .collect(),
+        );
+    }
     clear_last_error();
     session.prepare_requested = true;
     1
@@ -1254,7 +1276,7 @@ fn refresh_desktop_layout(
             1
         }
         Err(error) => {
-            set_last_error(error);
+            set_capture_failure(error);
             0
         }
     }
@@ -1274,7 +1296,7 @@ pub extern "C" fn snow_capture_desktop_session_reset_to_prepared(
             1
         }
         Err(error) => {
-            set_last_error(error);
+            set_capture_failure(error);
             0
         }
     }
@@ -1307,44 +1329,34 @@ pub unsafe extern "C" fn snow_capture_cancellation_token_destroy(
     }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn snow_capture_desktop_session_capture(
-    session: *mut SnowCaptureDesktopSessionImpl,
-    request: *const SnowCaptureScreenshotRequest,
+fn publish_screenshot(
+    result: Result<SnowCaptureScreenshotResultImpl, CaptureFailure>,
 ) -> *mut SnowCaptureScreenshotResultImpl {
-    let Some(session) = session_mut(session) else {
-        return ptr::null_mut();
-    };
-    let request = match unsafe { read_screenshot_request(request) } {
-        Ok(request) => request,
-        Err(error) => {
-            set_last_error(error);
-            return ptr::null_mut();
+    match result {
+        Ok(result) => {
+            clear_last_error();
+            Box::into_raw(Box::new(result))
         }
-    };
-
-    let canceled = if request.cancellation_token.is_null() {
-        None
-    } else {
-        Some(unsafe { &*request.cancellation_token }.canceled.clone())
-    };
-    let is_canceled = || canceled.as_ref().is_some_and(|state| state.is_canceled());
-    if is_canceled() {
-        set_last_error("screenshot capture canceled");
-        return ptr::null_mut();
+        Err(error) => {
+            set_capture_failure(error);
+            ptr::null_mut()
+        }
     }
+}
 
-    // Start one query before capture preparation and share it with every source.
-    // Its owner joins on every return path; no query thread survives the request.
+fn capture_desktop_frames(
+    session: &mut SnowCaptureDesktopSessionImpl,
+    request: &SnowCaptureScreenshotRequest,
+    cancellation: &CancellationToken,
+    layout: Option<&SnowCaptureDesktopLayoutImpl>,
+) -> Result<SnowCaptureScreenshotResultImpl, CaptureFailure> {
+    // Keep the color query alive until all sources have finished.
     #[cfg(windows)]
     let color_query = if request.flags & SCREENSHOT_REQUEST_RESTORE_ORIGINAL_COLORS != 0 {
-        match snow_capture::color_effect::ScreenColorQuery::start_current() {
-            Ok(query) => Some(query),
-            Err(error) => {
-                set_last_error(format!("failed to start screen-color query: {error}"));
-                return ptr::null_mut();
-            }
-        }
+        Some(
+            snow_capture::color_effect::ScreenColorQuery::start_current()
+                .map_err(|error| format!("failed to start screen-color query: {error}"))?,
+        )
     } else {
         None
     };
@@ -1353,44 +1365,18 @@ pub unsafe extern "C" fn snow_capture_desktop_session_capture(
     #[cfg(not(windows))]
     let correction = None;
 
-    #[cfg(windows)]
-    let refresh = LayoutRefresh::Capture;
-    #[cfg(not(windows))]
-    let refresh = LayoutRefresh::Reconcile;
-    if session.workers.is_empty() {
-        if let Err(error) = rebuild_workers(session, refresh) {
-            set_last_error(error);
-            return ptr::null_mut();
-        }
-        if session.workers.is_empty() {
-            set_last_error("no active displays are available");
-            return ptr::null_mut();
-        }
-    }
-
-    #[cfg(not(windows))]
-    if !session.is_prepared() && snow_capture_desktop_session_prepare(session as *mut _) == 0 {
-        return ptr::null_mut();
-    }
-
-    if request.flags & SCREENSHOT_REQUEST_REFRESH_LAYOUT != 0
-        && let Err(error) = rebuild_workers(session, refresh)
-    {
-        set_last_error(error);
-        return ptr::null_mut();
+    let refresh = request.flags & SCREENSHOT_REQUEST_REFRESH_LAYOUT != 0;
+    desktop_layout::prepare_capture_layout(session, layout, refresh)?;
+    if cancellation.is_canceled() {
+        return Err("screenshot capture canceled".into());
     }
 
     let include_cursor = request.flags & SCREENSHOT_REQUEST_INCLUDE_CURSOR != 0;
     let focused_window_worker = if request.focused_window != 0 {
         let hwnd = request.focused_window;
         #[cfg(windows)]
-        let deadline = match native_window_id(hwnd) {
-            Ok(window) => FirstFrameDeadline::snapshot(&CaptureTarget::Window(window)),
-            Err(error) => {
-                set_last_error(error);
-                return ptr::null_mut();
-            }
-        };
+        let deadline =
+            FirstFrameDeadline::snapshot(&CaptureTarget::Window(native_window_id(hwnd)?));
         let options = CaptureOptions {
             backend_tuning: platform_tuning(snow_capture::tuning::windows::WindowsCaptureOptions {
                 color_correction: ColorCorrection::Disabled,
@@ -1400,85 +1386,63 @@ pub unsafe extern "C" fn snow_capture_desktop_session_capture(
         };
         let snapshot = TargetSnapshot {
             include_cursor,
-            cancellation: canceled.clone().unwrap_or_default(),
+            cancellation: cancellation.clone(),
             correction: correction.clone(),
             #[cfg(windows)]
             deadline,
         };
-        match thread::Builder::new()
-            .name("snow-capture-window-once".to_owned())
-            .spawn(move || {
-                snow_core::qos::apply_current_thread();
-                with_capture_autoreleasepool(|| {
-                    capture_window_snapshot(
-                        hwnd,
-                        options,
-                        ScreenshotBackendPreference::Backend(CaptureBackendKind::Auto),
-                        snapshot,
-                    )
+        Some(
+            thread::Builder::new()
+                .name("snow-capture-window-once".to_owned())
+                .spawn(move || {
+                    snow_core::qos::apply_current_thread();
+                    with_capture_autoreleasepool(|| {
+                        capture_window_snapshot(
+                            hwnd,
+                            options,
+                            ScreenshotBackendPreference::Backend(CaptureBackendKind::Auto),
+                            snapshot,
+                        )
+                    })
                 })
-            }) {
-            Ok(worker) => Some(worker),
-            Err(error) => {
-                set_last_error(format!("failed to start focused-window capture: {error}"));
-                return ptr::null_mut();
-            }
-        }
+                .map_err(|error| format!("failed to start focused-window capture: {error}"))?,
+        )
     } else {
         None
     };
 
-    let frames_result = capture_all_frames_with_layout_retry(
+    // Join the independent window even when desktop capture fails or is canceled.
+    let frames = capture_all_frames_with_layout_retry(
         session,
         correction,
         include_cursor,
-        canceled.clone().unwrap_or_default(),
+        cancellation.clone(),
     );
-    let focused_window_result = focused_window_worker.map(|worker| {
-        worker
-            .join()
-            .map_err(|_| CaptureFailure::from("focused-window capture worker panicked"))
-            .and_then(|result| result)
-    });
+    let focused_window = focused_window_worker
+        .map(|worker| {
+            worker
+                .join()
+                .map_err(|_| CaptureFailure::from("focused-window capture worker panicked"))
+                .and_then(|result| result)
+                .map_err(|mut error| {
+                    error.message = format!("focused-window capture failed: {}", error.message);
+                    error
+                })
+        })
+        .transpose();
 
-    if is_canceled() {
-        set_last_error("screenshot capture canceled");
-        return ptr::null_mut();
+    match (frames, focused_window) {
+        (Ok(frames), Ok(focused_window)) => Ok(SnowCaptureScreenshotResultImpl {
+            frames,
+            focused_window,
+        }),
+        (Err(mut desktop), Err(window)) => {
+            desktop.message = format!("desktop capture failed: {}", desktop.message);
+            desktop.append(window);
+            Err(desktop)
+        }
+        (Err(error), _) | (_, Err(error)) => Err(error),
     }
-    let frames = match frames_result {
-        Ok(frames) => frames,
-        Err(error) => {
-            let combined = match focused_window_result {
-                Some(Err(mut window_error)) => {
-                    let mut desktop = error;
-                    desktop.message = format!("desktop capture failed: {}", desktop.message);
-                    window_error.message =
-                        format!("focused-window capture failed: {}", window_error.message);
-                    desktop.append(window_error);
-                    desktop
-                }
-                _ => error,
-            };
-            set_capture_failure(combined);
-            return ptr::null_mut();
-        }
-    };
-    let focused_window = match focused_window_result {
-        Some(Ok(frame)) => Some(frame),
-        Some(Err(error)) => {
-            let message = format!("focused-window capture failed: {}", error.message);
-            set_capture_failure(error.with_message(message));
-            return ptr::null_mut();
-        }
-        None => None,
-    };
-
-    session.prepare_requested = true;
-    clear_last_error();
-    Box::into_raw(Box::new(SnowCaptureScreenshotResultImpl {
-        frames,
-        focused_window,
-    }))
 }
 
 #[unsafe(no_mangle)]
@@ -2886,6 +2850,8 @@ mod tests {
             options: CaptureOptions::default(),
             workers: Vec::new(),
             prepare_requested: true,
+            #[cfg(target_os = "macos")]
+            warmup: None,
         };
         let mut state = SnowCaptureDesktopSessionState {
             worker_count: usize::MAX,
@@ -2921,6 +2887,8 @@ mod tests {
                 join: None,
             }],
             prepare_requested: true,
+            #[cfg(target_os = "macos")]
+            warmup: None,
         };
         assert!(reconcile_workers(&mut session, vec![], LayoutRefresh::Recover).is_err());
         assert_eq!(session.workers.len(), 1);

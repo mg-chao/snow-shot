@@ -425,7 +425,16 @@ mod windows_benchmark {
 fn main() -> anyhow::Result<()> {
     windows_benchmark::main()
 }
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+#[path = "desktop_session_benchmark/macos.rs"]
+mod macos;
+
+#[cfg(target_os = "macos")]
+fn main() -> anyhow::Result<()> {
+    macos::run()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
-    eprintln!("This benchmark requires Windows.");
+    eprintln!("This benchmark requires Windows or macOS.");
 }

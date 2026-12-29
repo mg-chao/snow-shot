@@ -414,6 +414,8 @@ SnowCaptureDesktopSession*
 snow_capture_desktop_session_create(const SnowCaptureDesktopSessionConfig* config);
 void snow_capture_desktop_session_destroy(SnowCaptureDesktopSession* session);
 
+/* Optional idle preparation. On macOS an authorized session may also start an
+ * asynchronous filter lookup. Capture never waits for that lookup to finish. */
 uint8_t snow_capture_desktop_session_prepare(SnowCaptureDesktopSession* session);
 uint8_t snow_capture_desktop_session_state(SnowCaptureDesktopSession* session,
                                            SnowCaptureDesktopSessionState* out_state);
@@ -433,6 +435,8 @@ void snow_capture_desktop_layout_destroy(SnowCaptureDesktopLayout*);
 size_t snow_capture_desktop_layout_count(const SnowCaptureDesktopLayout*);
 uint8_t snow_capture_desktop_layout_display(const SnowCaptureDesktopLayout*, size_t,
                                             SnowCaptureDisplayDescriptor*);
+/* A stale layout or mismatched frame returns NULL with SNOW_CAPTURE_ERROR_DISPLAY_CHANGE.
+ * Obtain a new layout before submitting the next request. */
 SnowCaptureScreenshotResult*
 snow_capture_desktop_session_capture_with_layout(SnowCaptureDesktopSession*,
                                                  const SnowCaptureScreenshotRequest*,
@@ -448,8 +452,9 @@ uint8_t snow_capture_desktop_session_refresh_layout_for_capture(SnowCaptureDeskt
 uint8_t snow_capture_desktop_session_recover(SnowCaptureDesktopSession* session);
 uint8_t snow_capture_desktop_session_reset_to_prepared(SnowCaptureDesktopSession* session);
 /* Captures every display and, when focused_window is nonzero, the requested
- * window as one all-or-nothing transaction. The returned result owns its
- * frame buffers and must be destroyed by the caller. */
+ * window as one all-or-nothing transaction. On macOS a stale display generation
+ * triggers one layout refresh before capture, even without REFRESH_LAYOUT.
+ * The returned result owns its frame buffers and must be destroyed by the caller. */
 SnowCaptureScreenshotResult*
 snow_capture_desktop_session_capture(SnowCaptureDesktopSession* session,
                                      const SnowCaptureScreenshotRequest* request);
@@ -509,7 +514,8 @@ const char* snow_capture_last_error_message(void);
 typedef enum SnowCaptureErrorStatus {
     SNOW_CAPTURE_ERROR_OTHER = 0,
     SNOW_CAPTURE_ERROR_FIRST_FRAME_TIMEOUT = 1,
-    SNOW_CAPTURE_ERROR_BLOCKING_FIRST_FRAME_TIMEOUT = 2
+    SNOW_CAPTURE_ERROR_BLOCKING_FIRST_FRAME_TIMEOUT = 2,
+    SNOW_CAPTURE_ERROR_DISPLAY_CHANGE = 3
 } SnowCaptureErrorStatus;
 SnowCaptureErrorStatus snow_capture_last_error_status(void);
 

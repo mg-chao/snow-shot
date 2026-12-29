@@ -214,7 +214,7 @@ pub(crate) trait MonitorCapturer: Send {
     #[cfg(windows)]
     fn set_acquisition(&mut self, _acquisition: crate::first_frame::Acquisition) {}
 
-    /// Geometry already resolved by a continuous producer for stream preparation.
+    /// Geometry already resolved by the native producer and still valid for preparation.
     /// Only persistent windows also use it for explicit inspection during minimization.
     fn retained_target_info(&self) -> Option<crate::CaptureTargetInfo> {
         None
@@ -270,7 +270,11 @@ pub(crate) trait MonitorCapturer: Send {
     fn capture(&mut self, reuse: Option<Frame>) -> CaptureResult<Frame>;
 
     /// Native streams can defer committing the first picture until delivery.
-    fn capture_pending(&mut self, reuse: Option<Frame>) -> CaptureResult<PendingFrame> {
+    fn capture_pending(
+        &mut self,
+        reuse: Option<Frame>,
+        _desktop: Option<&crate::capture_session::DesktopSnapshotContext>,
+    ) -> CaptureResult<PendingFrame> {
         self.capture(reuse).map(PendingFrame::from)
     }
 

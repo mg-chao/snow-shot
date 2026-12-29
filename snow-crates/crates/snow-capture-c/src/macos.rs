@@ -44,7 +44,7 @@ fn status(error: MacError) -> SnowMacStatus {
         MacError::Timeout => SnowMacStatus::Timeout,
         MacError::StartupTimeout => SnowMacStatus::StartupTimeout,
         MacError::Canceled => SnowMacStatus::Canceled,
-        MacError::Inactive => SnowMacStatus::Interrupted,
+        MacError::Inactive | MacError::DisplayChanged => SnowMacStatus::Interrupted,
         MacError::StreamStopped => SnowMacStatus::StreamStopped,
         _ => SnowMacStatus::Internal,
     }
@@ -314,6 +314,7 @@ mod tests {
     fn stream_termination_is_distinct_from_temporary_observation_loss() {
         assert_eq!(status(MacError::Timeout), SnowMacStatus::Timeout);
         assert_eq!(status(MacError::Inactive), SnowMacStatus::Interrupted);
+        assert_eq!(status(MacError::DisplayChanged), SnowMacStatus::Interrupted);
         assert_eq!(
             status(MacError::StreamStopped),
             SnowMacStatus::StreamStopped
