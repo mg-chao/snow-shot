@@ -88,16 +88,6 @@ QModelIndex findIndexByStableId(const QAbstractItemModel* model, const QString& 
     return QModelIndex();
 }
 
-void expandAncestors(AdNavigationMenu* menu, const QModelIndex& index) {
-    if (menu == nullptr || !index.isValid()) {
-        return;
-    }
-
-    for (QModelIndex parent = index.parent(); parent.isValid(); parent = parent.parent()) {
-        menu->setExpanded(parent, true);
-    }
-}
-
 } // namespace
 
 QString SidebarWidget::currentRoute() const {
@@ -119,19 +109,14 @@ void SidebarWidget::setCurrentRoute(const QString& routeKey) {
 }
 
 void SidebarWidget::setCollapsed(bool collapsed) {
-    const bool changed = m_isCollapsed != collapsed;
+    if (m_isCollapsed == collapsed) {
+        return;
+    }
+
     m_isCollapsed = collapsed;
-
     syncCollapsedPresentation();
-
-    if (m_menu != nullptr) {
-        m_menu->setCollapsed(m_isCollapsed);
-    }
-
-    if (changed) {
-        snow_shot::storage::InterfaceSettings().setSidebarCollapsed(m_isCollapsed);
-        emit collapsedChanged(m_isCollapsed);
-    }
+    snow_shot::storage::InterfaceSettings().setSidebarCollapsed(m_isCollapsed);
+    emit collapsedChanged(m_isCollapsed);
 }
 
 QString SidebarWidget::normalizeRouteKey(const QString& routeKey) const {
@@ -154,9 +139,13 @@ QString SidebarWidget::normalizeRouteKey(const QString& routeKey) const {
 }
 
 void SidebarWidget::rebuildNavigationModel() {
-    // Build off-view so inserting each row doesn't relayout the menu. AdNavigationMenu
-    // restores the expanded and selected items by stable ID when replacing the model.
-    auto* previous = m_menuModel;
+    if (m_menu == nullptr) {
+        return;
+    }
+
+    // Populate off-view. Binding the finished model preserves expansion by stable ID
+    // and avoids a full menu layout for each row during a language or feature change.
+    auto* previousModel = m_menuModel;
     m_menuModel = new QStandardItemModel(m_menu);
     m_leafRoutes.clear();
     const auto appendPage =
@@ -211,18 +200,13 @@ void SidebarWidget::rebuildNavigationModel() {
     }
 
     m_menu->setModel(m_menuModel);
-    if (previous)
-        previous->deleteLater();
-    else
+    if (previousModel == nullptr) {
         m_menu->expandAll();
+    }
+    delete previousModel;
 }
 
 void SidebarWidget::applyRouteSelection(const QString& routeKey, bool revealAncestors) {
-    if (m_menu == nullptr || m_menuModel == nullptr || m_menu->selectionModel() == nullptr) {
-        m_currentRoute.clear();
-        return;
-    }
-
     const QString resolvedRouteKey = normalizeRouteKey(routeKey);
     const QModelIndex targetIndex = findIndexByStableId(m_menuModel, resolvedRouteKey);
     if (!targetIndex.isValid()) {
@@ -230,10 +214,18 @@ void SidebarWidget::applyRouteSelection(const QString& routeKey, bool revealAnce
         return;
     }
 
-    if (revealAncestors)
-        expandAncestors(m_menu, targetIndex);
-    m_menu->selectionModel()->setCurrentIndex(targetIndex, QItemSelectionModel::ClearAndSelect |
-                                                               QItemSelectionModel::Rows);
+    if (revealAncestors && !m_isCollapsed) {
+        for (auto parent = targetIndex.parent(); parent.isValid(); parent = parent.parent()) {
+            if (!m_menu->isExpanded(parent)) {
+                m_menu->setExpanded(parent, true);
+            }
+        }
+    }
+    auto* selection = m_menu->selectionModel();
+    if (selection->currentIndex() != targetIndex || !selection->isSelected(targetIndex)) {
+        selection->setCurrentIndex(targetIndex,
+                                   QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    }
     m_currentRoute = resolvedRouteKey;
 }
 
@@ -334,13 +326,14 @@ SidebarWidget::SidebarWidget(const snow_shot::presentation::settings::SettingsRe
     sidebarLayout->setContentsMargins(0, 0, 0, 0);
     sidebarLayout->setSpacing(0);
 
-    const auto& metric =
-        snow_shot::presentation::styles::ThemeManager::instance().themeColorScheme().metricAlias;
+    const auto& themeManager = snow_shot::presentation::styles::ThemeManager::instance();
+    const auto scheme = themeManager.themeColorScheme();
+    m_isCollapsed = snow_shot::storage::InterfaceSettings().sidebarCollapsed();
     m_searchContainer = new QWidget(this);
     m_searchContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto* searchLayout = new QVBoxLayout(m_searchContainer);
     searchLayout->setSpacing(0);
-    m_globalSearch = new ApplicationSearchWidget(registry, metric, m_searchContainer);
+    m_globalSearch = new ApplicationSearchWidget(registry, scheme.metricAlias, m_searchContainer);
     m_globalSearch->setObjectName(QStringLiteral("globalTopSearchBar"));
     m_globalSearch->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     searchLayout->addWidget(m_globalSearch);
@@ -358,7 +351,8 @@ SidebarWidget::SidebarWidget(const snow_shot::presentation::settings::SettingsRe
         m_globalSearch->setFocus(Qt::ShortcutFocusReason);
     });
 
-    m_menu = new AdNavigationMenu(this);
+    m_menuScroll = new adqt::widgets::AdScrollArea(this);
+    m_menu = new AdNavigationMenu(m_menuScroll->viewport());
     m_menu->setMode(AdNavigationMenu::Mode::Inline);
     m_menu->setAutoFillBackground(true);
     auto menuTokens = m_menu->componentTokens();
@@ -367,13 +361,7 @@ SidebarWidget::SidebarWidget(const snow_shot::presentation::settings::SettingsRe
     m_menu->setComponentTokens(menuTokens);
     m_menu->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
-    auto* menuScroll = new adqt::widgets::AdScrollArea(this);
-    m_menuScroll = menuScroll;
-    menuScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    menuScroll->setContentWidget(m_menu);
-    m_originalScrollAutoFillBackground = menuScroll->autoFillBackground();
-    m_originalViewportAutoFillBackground = menuScroll->viewport()->autoFillBackground();
-    sidebarLayout->addWidget(menuScroll, 1);
+    sidebarLayout->addWidget(m_menuScroll, 1);
 
     m_collapseTrigger = new QFrame(this);
     m_collapseTrigger->setObjectName(QStringLiteral("sidebarCollapseTrigger"));
@@ -397,14 +385,15 @@ SidebarWidget::SidebarWidget(const snow_shot::presentation::settings::SettingsRe
     collapseTriggerLayout->addWidget(m_collapseButton);
     sidebarLayout->addWidget(m_collapseTrigger);
 
-    const auto& themeManager = snow_shot::presentation::styles::ThemeManager::instance();
     connect(&themeManager, &snow_shot::presentation::styles::ThemeManager::themeChanged, this,
             &SidebarWidget::applyTheme);
-    applyTheme(themeManager.themeColorScheme());
-
-    // Reparenting and palette changes both resynchronize the menu's views.
-    // Attach the populated model only after the surrounding widgets are ready.
+    // The first layout must measure just the active search control with its themed margins.
+    applyTheme(scheme);
+    syncCollapsedPresentation();
     rebuildNavigationModel();
+    m_menuScroll->setContentWidget(m_menu);
+    m_originalScrollAutoFillBackground = m_menuScroll->autoFillBackground();
+    m_originalViewportAutoFillBackground = m_menuScroll->viewport()->autoFillBackground();
 
     connect(m_collapseButton, &adqt::widgets::AdButton::clicked, this,
             [this]() { setCollapsed(!m_isCollapsed); });
@@ -426,7 +415,6 @@ SidebarWidget::SidebarWidget(const snow_shot::presentation::settings::SettingsRe
     const auto& catalog = m_registry.catalog();
     const auto* defaultPage = catalog.page(catalog.defaultLocation().pageId);
     setCurrentRoute(defaultPage != nullptr ? defaultPage->route : QStringLiteral("/"));
-    setCollapsed(snow_shot::storage::InterfaceSettings().sidebarCollapsed());
 #if SNOW_SHOT_ENABLE_EXTENDED_FEATURES
     connect(&snow_shot::storage::ApplicationStorage::instance().configuration(),
             &snow_shot::storage::ConfigurationStore::valueChanged, this,
@@ -451,6 +439,7 @@ void SidebarWidget::changeEvent(QEvent* event) {
         return;
     }
 
+    // The menu restores selection by stable ID. Revealing the route would reopen closed groups.
     rebuildNavigationModel();
     syncCollapsedPresentation();
 }
@@ -465,6 +454,7 @@ void SidebarWidget::syncCollapsedPresentation() {
         m_searchButton->setAccessibleName(searchText);
     }
     if (m_menu != nullptr) {
+        m_menu->setCollapsed(m_isCollapsed);
         const int width = m_isCollapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_EXPANDED_WIDTH;
         setFixedWidth(width);
     }
