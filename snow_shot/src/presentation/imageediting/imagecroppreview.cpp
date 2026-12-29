@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imagecroppreview.h"
+#include "imagecroppixels_p.h"
 #include "snow_draw_qt/snow_canvas_image.h"
 
 #include <QPainter>
@@ -9,6 +10,24 @@
 
 namespace snow_shot::presentation {
 namespace {
+// A moved band needs new pixels, but can usually keep its allocation. Convert
+// opaque byte formats into the destination rows directly, as for a committed cut.
+bool copyTile(QImage& pixels, const QImage& source, const QRect& tile, QImage::Format format) {
+    const crop::PixelSource from{source, format};
+    if (!from.convert && source.format() != format && source.format() != QImage::Format_RGB32) {
+        pixels = snowCanvasConvertImage(snowCanvasCopyImage(source, tile), format);
+        return !pixels.isNull();
+    }
+    if (pixels.size() != tile.size() || pixels.format() != format || !pixels.isDetached()) {
+        pixels = from.allocate(tile.size());
+        if (pixels.isNull())
+            return false;
+    }
+    return crop::copyRows(pixels, {}, [&](uchar* out, qsizetype stride, int first, int last) {
+        from.copyRect(out, stride, {tile.left(), tile.top() + first, tile.width(), last - first});
+    });
+}
+
 // Round shared endpoints independently so neighboring clips partition whole pixels.
 // At the perimeter include even partially covered pixels for Qt to antialias.
 QRect deviceClip(QRect area, QRect image, const QTransform& toDevice) {
@@ -41,44 +60,60 @@ QRegion ImageCropPreview::update(const QImage& image, const ImageEditingStrip& s
         }
     }
     // A fixed edge reuses its pixels and the filtered tiles that depend on it.
+    const bool reuse = m_image.cacheKey() == image.cacheKey() && m_renderer.history() == history;
     QRegion damage;
     for (auto& band : m_bands) {
         const auto found = std::ranges::find(previous, band.edges, &Band::edges);
-        if (m_image.cacheKey() == image.cacheKey() && found != previous.end()) {
+        if (reuse && found != previous.end()) {
             band = std::move(*found);
             previous.erase(found);
         } else {
             damage += band.coverage;
         }
     }
-    for (const auto& band : std::as_const(previous))
-        damage += band.coverage;
+    for (auto& old : previous) {
+        damage += old.coverage;
+        if (reuse) {
+            const auto empty = std::ranges::find_if(
+                m_bands, [](const Band& band) { return band.pixels.isNull(); });
+            if (empty != m_bands.end())
+                empty->pixels = std::move(old.pixels);
+        }
+    }
 
+    if (!damage.isEmpty())
+        m_downsample = {};
     m_image = isEmpty() ? QImage{} : image;
-    m_history = isEmpty() ? ImageCropHistory{} : history;
+    if (isEmpty())
+        m_renderer = ImageCropRenderer{};
+    else if (!reuse)
+        m_renderer = ImageCropRenderer(history, ImageCropRenderer::Purpose::Preview);
     m_format = plan.resultFormat;
     return damage;
 }
 
-bool ImageCropPreview::prepareTile(Band& band, const QRect& tile) const {
+bool ImageCropPreview::prepareTile(Band& band, QRect tile) {
     if (band.tile.contains(tile))
         return true;
-    auto pixels = snowCanvasCopyImage(m_image, tile);
-    if (pixels.format() == QImage::Format_RGB32 &&
-        m_format == QImage::Format_ARGB32_Premultiplied) {
-        if (!pixels.reinterpretAsFormat(m_format))
-            return false;
-    } else if (pixels.format() != m_format) {
-        pixels = snowCanvasConvertImage(pixels, m_format);
+    // Rounding the clip to the device grid can change its source size every
+    // frame. Refill the existing tile when the extra area is small.
+    const auto size = band.pixels.size();
+    if (size.width() >= tile.width() && size.height() >= tile.height() &&
+        qint64(size.width()) * size.height() <= qint64(tile.width()) * tile.height() * 3 / 2) {
+        tile.setSize(size);
+        if (tile.right() >= m_image.width())
+            tile.moveRight(m_image.width() - 1);
+        if (tile.bottom() >= m_image.height())
+            tile.moveBottom(m_image.height() - 1);
     }
-    if (pixels.isNull())
+    band.tile = {};
+    if (!copyTile(band.pixels, m_image, tile, m_format))
         return false;
     for (const auto& edge : std::as_const(band.edges)) {
-        if (!paintCropEdge(pixels, tile.topLeft(), edge, m_history))
+        if (!m_renderer.paintEdge(band.pixels, tile.topLeft(), edge))
             return false;
     }
     band.tile = tile;
-    band.pixels = std::move(pixels);
     return true;
 }
 
@@ -87,10 +122,10 @@ void ImageCropPreview::draw(QPainter& painter, const QTransform& imageToView,
     const QPainterStateGuard guard(&painter);
     painter.setTransform(imageToView, true);
     const auto toDevice = painter.deviceTransform();
-    // The reference image shares the source pixel grid. Blit its dirty spans
-    // directly. Translated filter surfaces benefit from a single clipped draw
-    // of the untouched background, as do resampled widget previews.
-    if (imageToView.isIdentity() && toDevice.isIdentity()) {
+    // Both the reference image and integer-translated filter surfaces share
+    // the source pixel grid. Blit their dirty spans directly.
+    if (imageToView.isIdentity() && toDevice.type() <= QTransform::TxTranslate &&
+        toDevice.dx() == qRound(toDevice.dx()) && toDevice.dy() == qRound(toDevice.dy())) {
         auto untouched = exposed.intersected(m_image.rect());
         for (auto& band : m_bands) {
             const auto area = untouched.intersected(band.coverage);
@@ -111,6 +146,20 @@ void ImageCropPreview::draw(QPainter& painter, const QTransform& imageToView,
                              .intersected(QRectF(m_image.rect()))
                              .toAlignedRect();
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    // Qt can round downsampled pixels differently when a horizontal scanline is
+    // split into very short spans. When the image fits in one small tile, sample
+    // both edges together. Large images keep the bounded, visible band path.
+    constexpr qsizetype tileBytes = 256 * 1024;
+    if (toDevice.m11() < 1 && snowCanvasImageStorageBytes(m_image.size(), m_format) <= tileBytes) {
+        if (m_downsample.edges.isEmpty()) {
+            for (const auto& band : std::as_const(m_bands))
+                m_downsample.edges.append(band.edges);
+        }
+        if (prepareTile(m_downsample, m_image.rect())) {
+            painter.drawImage(QPoint(), m_downsample.pixels);
+            return;
+        }
+    }
     const auto world = painter.worldTransform();
     const auto fromDevice = toDevice.inverted();
     const auto clipPixels = [&](const QRegion& pixels) {

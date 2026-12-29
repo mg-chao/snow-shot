@@ -886,7 +886,10 @@ bool ScreenshotSelectionExportUiServices::presentPinnedArtifact(
     config.canvasSourceRect = request.surfaceCanvasRect;
     config.initialCanvasSession = request.canvasSession;
     config.initialCanvasTool = request.canvasTool;
-    config.borderAppearance = screenshotSelectionBorderAppearance(request);
+    const auto appearance = artifact->clipboardAppearance();
+    config.borderAppearance = appearance && appearance->borderAppearance
+                                  ? appearance->borderAppearance
+                                  : screenshotSelectionBorderAppearance(request);
     config.checkerboardEnabled = screenshotSelectionNeedsCheckerboard(config.borderAppearance);
     config.initialWindowSize = request.initialWindowSize;
     config.screen = request.screen;
@@ -1009,8 +1012,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImage(
     const QSize& initialWindowSize, std::shared_ptr<QTextDocument> formattedTextDocument,
     const QString& formattedPlainText, qreal formattedTextDevicePixelRatio,
     ScreenshotClipboardOriginalContent originalContent, ScreenshotImageLoader imageLoader,
-    PinnedCompletion completion,
-    std::optional<snow_shot::storage::PinnedBorderAppearance> borderAppearance,
+    PinnedCompletion completion, std::optional<snow_shot::ImageFrame> borderAppearance,
     std::optional<bool> checkerboardEnabled, snow_shot::storage::PinnedWindowCreationSource source,
     snow_shot::storage::PinnedSourceIdentity sourceIdentity,
     std::optional<bool> initialBorderVisible, std::optional<bool> initialShadowVisible,

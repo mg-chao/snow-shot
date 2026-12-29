@@ -1,29 +1,24 @@
 #pragma once
 
+#include "snow_shot/image/screenshotselectionrasterplan.h"
 #include "snow_shot/presentation/screenshotselectionbackground.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_draw_qt/snow_canvas_runtime.h"
 
 #include <utility>
 
-[[nodiscard]] std::shared_ptr<const ScreenshotLayoutCompactionPlan>
+[[nodiscard]] ScreenshotSelectionRasterPlan
 screenshotSelectionExportPlan(const ScreenshotResultStyle& style,
                               const ScreenshotSelectionRenderSpec& spec,
                               ScreenshotLayoutCompaction compaction);
-
-[[nodiscard]] bool validScreenshotSelectionExportSize(
-    const ScreenshotResultStyle& style, const ScreenshotSelectionRenderSpec& spec,
-    const std::shared_ptr<const ScreenshotLayoutCompactionPlan>& plan);
 
 void resetScreenshotSelectionRenderCaches(const ScreenshotResultStyle& style);
 
 // Pass a null runtime to render only the background for an editable pin.
 // The returned raster includes the selection mask, background and effects.
 [[nodiscard]] QImage renderScreenshotSelection(SnowCanvasRuntime* runtime, const QRect& selection,
-                                               const QSize& pixelSize, qreal scale,
-                                               const ScreenshotResultStyle& style,
-                                               const QList<CanvasExportSource>& sources,
-                                               const ScreenshotLayoutCompactionPlan* plan);
+                                               const ScreenshotSelectionRasterPlan& raster,
+                                               const QList<CanvasExportSource>& sources);
 
 // Draw annotations over an already composed capture. The selection mask belongs
 // only to the capture; document pixels may occupy gaps inside the content bounds.

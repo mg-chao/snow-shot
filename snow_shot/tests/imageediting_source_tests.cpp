@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/presentation/imageeditingwindow.h"
+#include "snow_shot/presentation/historypinplacement.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
 #include "snow_shot/presentation/screenshotselectioncomposition.h"
+#include "snow_shot/presentation/screenshotselectionpin.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotpinnedrenderpreparation.h"
 #include "snow_draw_qt/snow_canvas_image.h"
@@ -65,27 +67,31 @@ void requirePixels(const QImage& actual, const QImage& expected, const char* mes
         }
 }
 
-QImage exportPixels(ScreenshotExportSource source) {
-    ScreenshotExportArtifact artifact(std::move(source));
+ScreenshotExportImageResult requestPixels(ScreenshotExportArtifact& artifact) {
     QObject receiver;
     QEventLoop loop;
     QTimer timeout;
     timeout.setSingleShot(true);
     QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
     bool completed = false;
-    QImage output;
+    ScreenshotExportImageResult output;
     require(artifact.requestImage(&receiver,
                                   [&](auto result) {
                                       completed = true;
-                                      output = std::move(result.image);
+                                      output = std::move(result);
                                       loop.quit();
                                   }),
             "history editor export starts");
     timeout.start(15000);
     if (!completed)
         loop.exec();
-    require(completed && !output.isNull(), "history editor export completes");
+    require(completed && output.succeeded(), "history editor export completes");
     return output;
+}
+
+QImage exportPixels(ScreenshotExportSource source) {
+    ScreenshotExportArtifact artifact(std::move(source));
+    return requestPixels(artifact).image;
 }
 
 QImage exportSource(const ImageEditingSource& source) {
@@ -128,9 +134,9 @@ QImage composeHistoryResult(SnowCanvasRuntime& runtime, const CaptureHistoryDraf
     if (selection.region)
         style.region = selection.region->translated(-selection.rectangle.topLeft());
     std::optional<ScreenshotLayoutCompactionPlan> plan;
-    if (style.region && selection.layoutCompaction.enabled) {
+    if (style.region && draft.resultLayout.compaction.enabled) {
         plan = makeScreenshotLayoutCompactionPlan(
-            *style.region, pixels, 1.0, selection.layoutCompaction, selection.shadowWidth);
+            *style.region, pixels, 1.0, draft.resultLayout.compaction, selection.shadowWidth);
         require(plan->isValid() && plan->changed, "history fixture compacts separate regions");
         style = compactedScreenshotResultStyle(style, *plan);
     }
@@ -154,7 +160,7 @@ void appearanceSurvivesHistoryEditing() {
                  R"({"version":1,"operations":[{"type":"rectangle","bounds":[-2,26,10,6],"style":{"fill":[255,0,0,255],"stroke":[0,0,0,0]}}]})")
              .isEmpty(),
         "history appearance fixture has an editable annotation");
-    for (int variant = 0; variant < 7; ++variant) {
+    for (int variant = 0; variant < 8; ++variant) {
         auto draft = makeDraft(runtime);
         const QRect selection = draft.selection.rectangle;
         switch (variant) {
@@ -178,6 +184,7 @@ void appearanceSurvivesHistoryEditing() {
             break;
         case 4:
         case 5:
+        case 7:
             draft.selection.region = ScreenshotRegionGeometry(
                 QRegion(QRect(selection.topLeft(), QSize(20, selection.height()))) +
                 QRect(selection.topLeft() + QPoint(44, 0), QSize(20, selection.height())));
@@ -185,6 +192,8 @@ void appearanceSurvivesHistoryEditing() {
                 draft.selection.backgroundOpacityPercent = 50;
             else
                 draft.selection.layoutCompaction = {true, 3};
+            if (variant == 5)
+                draft.resultLayout.compaction = draft.selection.layoutCompaction;
             break;
         default:
             // These preferences alone do not change plain rectangular output.
@@ -205,6 +214,11 @@ void appearanceSurvivesHistoryEditing() {
         const auto revision = repository->recordsSnapshot().revision;
         const auto imported = readImageEditingHistory(*repository, published.record);
         require(imported.error.isEmpty(), "history appearance imports successfully");
+        if (variant == 5 || variant == 7) {
+            require(imported.borderAppearance &&
+                        imported.borderAppearance->sourceSize == stored->size(),
+                    "history outlines follow the rendered grid for flattened and editable pins");
+        }
         require(imported.flattened && imported.canvasHistory.isEmpty() &&
                     imported.canvasSession.isEmpty(),
                 "every selection appearance opens its stored result as a new image");
@@ -229,6 +243,9 @@ void appearanceSurvivesHistoryEditing() {
     requirePixels(*storedDecoration, *decorated.resultImage,
                   "history PNG preserves the unannotated fixture's rendered decoration");
     const auto importedDecoration = readImageEditingHistory(*repository, decoratedRecord.record);
+    require(importedDecoration.borderAppearance && importedDecoration.borderAppearance->hasShadow &&
+                importedDecoration.borderAppearance->contentRect.left() == 4,
+            "history restores the inner outline separately from the decorated pixels");
     require(importedDecoration.flattened && importedDecoration.canvasHistory.isEmpty(),
             "unannotated history also explicitly imports its complete decorated image");
     require(importedDecoration.image == *storedDecoration,
@@ -491,6 +508,7 @@ void pinnedAppearanceSurvivesEditing() {
         }
         const auto scaled = ScreenshotResultCompositor::scaledStyle(style, scale);
         const auto layout = ScreenshotResultCompositor::layoutForContent(capture.size(), scaled);
+        record.borderAppearance = screenshotSelectionBorderAppearance(QSize(48, 32), style);
         record.image = ScreenshotResultCompositor::compose(capture, scaled);
         record.canvasSourceRect = record.contentCanvasRect = record.surfaceCanvasRect = QRectF(
             QPointF(layout.outputRect.topLeft()) / scale, QSizeF(record.image.size()) / scale);
@@ -499,6 +517,13 @@ void pinnedAppearanceSurvivesEditing() {
         const auto expected = runtime.renderToImage(record.contentCanvasRect, record.image.size(),
                                                     {{record.image, record.contentCanvasRect}});
         const auto flattened = readImageEditingPinned(record, preparation);
+        require(flattened.borderAppearance &&
+                    flattened.borderAppearance->sourceSize == record.image.size() &&
+                    flattened.borderAppearance->contentRect == QRectF(layout.contentRect) &&
+                    flattened.borderAppearance->cornerRadius == scaled.cornerRadius &&
+                    flattened.borderAppearance->hasBorder == (variant == 3) &&
+                    flattened.borderAppearance->hasShadow == (variant == 1),
+                "a stored pin maps its outline into the rendered pixels exactly once");
         require(flattened.error.isEmpty(), "closed styled pin renders before editing import");
         require(flattened.flattened && flattened.canvasSession.isEmpty() &&
                     flattened.canvasHistory.isEmpty() && !flattened.resultStyle &&
@@ -516,6 +541,7 @@ void pinnedAppearanceSurvivesEditing() {
                     "excluded pin pixels remain excluded when opening the editor");
         }
     }
+    record.borderAppearance.reset();
     record.image = capture;
     record.canvasSourceRect = record.contentCanvasRect = record.surfaceCanvasRect =
         QRectF(0, 0, 48, 32);
@@ -527,6 +553,128 @@ void pinnedAppearanceSurvivesEditing() {
     const auto invalid = readImageEditingPinned(record, preparation);
     require(invalid.image.isNull() && invalid.error == ImageEditingError::LoadFailed,
             "a missing composed pin image cannot be replaced by its drawing session");
+}
+
+void historyUsesTheOriginalRenderGrid() {
+    CaptureHistoryRecord record;
+    record.selection.rectangle = QRect(0, 0, 100, 60);
+    record.selection.layoutCompaction = {true, 10};
+    QPainterPath path;
+    path.addRect(0, 0, 25.25, 60);
+    path.addRect(26.75, 0, 73.25, 60);
+    record.selection.region = ScreenshotRegionGeometry::fromPath(path, ScreenshotRegionType::Curve);
+    record.result =
+        CaptureHistoryResultRecord{QSize(218, 120), 1, {2.0, record.selection.layoutCompaction}};
+    const auto frame = historySelectionBorderAppearance(record);
+    require(frame && frame->sourceSize == record.result->imageSize,
+            "history compacts on the 2x grid where the islands separate");
+    for (const auto size : {QSize(218, 120), QSize(109, 60)}) {
+        ImageEditingSource input;
+        input.image = QImage(size, QImage::Format_ARGB32_Premultiplied);
+        input.image.fill(Qt::black);
+        input.canvasRect = input.image.rect();
+        input.borderAppearance = frame;
+        ImageEditingDocument document;
+        require(document.load(input), "open resampled history raster");
+        const ImageEditingStrip strip{
+            ImageStripAxis::Rows, 40, -3, {snow_shot::ImageCropEffect::Style::Wave, 12, Qt::red}};
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                    document.stripRequest(strip))) == SnowCanvasImageEditResult::Applied,
+                "cut across both islands");
+        const int scale = size.width() == 218 ? 2 : 1;
+        for (int x = 26 * scale; x < 35 * scale; ++x)
+            for (int y = 0; y < document.image().height(); ++y)
+                require(!qRed(document.image().pixel(x, y)),
+                        "the gap between compacted islands must stay uncolored");
+    }
+}
+
+void shadowOnlyPinExcludesColoredGaps() {
+    QImage content(176, 176, QImage::Format_ARGB32_Premultiplied);
+    content.fill(Qt::black);
+    ScreenshotResultStyle style;
+    style.shadowWidth = 40;
+    style.shadowColor = Qt::black;
+    PinnedWindowRecord record;
+    record.image = ScreenshotResultCompositor::compose(content, style);
+    record.borderAppearance = screenshotSelectionBorderAppearance(content.size(), style);
+    record.canvasSourceRect = record.contentCanvasRect = QRectF(record.image.rect());
+    record.cropRect = QRectF(0, 0, 32, 128);
+    auto preparation = captureScreenshotPinnedRenderPreparation();
+    preparation.exportOptions.ignoreTransform = false;
+    auto source = readImageEditingPinned(record, preparation);
+    require(source.borderAppearance && source.borderAppearance->isEmpty(),
+            "a shadow-only pin has known empty content");
+    const ImageEditingStrip cut{
+        ImageStripAxis::Rows, 32, -2, {snow_shot::ImageCropEffect::Style::Sawtooth, 12, Qt::red}};
+    for (bool constrained : {true, false}) {
+        if (!constrained)
+            source.borderAppearance.reset();
+        ImageEditingDocument document;
+        require(document.load(source), "load shadow-only viewport");
+        auto edit = ImageEditingDocument::prepareEdit(document.stripRequest(cut));
+        require(document.applyEdit(std::move(edit)) == SnowCanvasImageEditResult::Applied,
+                "cut through a shadow-only viewport");
+        int red = 0;
+        const auto& result = document.image();
+        for (int y = 0; y < result.height(); ++y)
+            for (int x = 0; x < result.width(); ++x)
+                red += qRed(result.pixel(x, y)) > 100;
+        require(constrained ? red == 0 : red > 0,
+                "empty content excludes fills while ordinary raster imports allow them");
+    }
+}
+
+void pinnedOutlineFollowsTheVisibleRaster() {
+    PinnedWindowRecord record;
+    record.image = QImage(60, 40, QImage::Format_ARGB32_Premultiplied);
+    record.image.fill(Qt::black);
+    record.canvasSourceRect = QRectF(-70, 12, 60, 40);
+    record.contentCanvasRect = QRectF(11, 40, 40, 60);
+    record.imageTransform.rotate(90);
+    record.quarterTurns = 1;
+    record.borderAppearance =
+        snow_shot::ImageFrame{record.image.size(), QRectF(5, 3, 48, 30), 6, true, {}};
+    auto preparation = captureScreenshotPinnedRenderPreparation();
+    preparation.exportOptions.ignoreTransform = false;
+    const auto full = readImageEditingPinned(record, preparation);
+    require(full.borderAppearance && full.borderAppearance->sourceSize == QSize(40, 60) &&
+                full.borderAppearance->contentRect == QRectF(7, 5, 30, 48) &&
+                full.borderAppearance->cornerRadius == 6,
+            "a rotated pin carries its asymmetric margins with it");
+    record.cropRect = QRectF(8, 0, 40, 40);
+    const auto cropped = readImageEditingPinned(record, preparation);
+    const auto& frame = cropped.borderAppearance;
+    require(frame && frame->sourceSize == QSize(40, 40) &&
+                frame->contentRect == QRectF(7, 0, 30, 40) && frame->region &&
+                frame->region->path().contains(QPointF(1.5, 0.5)) &&
+                !frame->region->path().contains(QPointF(0.1, 0.1)) &&
+                frame->region->path().contains(QPointF(0.1, 39.9)),
+            "a pin crop cuts through the old curve without rounding the new edges");
+
+    ImageEditingDocument document;
+    require(document.load(cropped), "load the cropped pin into the editor");
+    ScreenshotExportArtifact exported(document.exportSource());
+    for (int i = 0; i < 2; ++i) {
+        const auto raster = requestPixels(exported);
+        require(raster.appearance && raster.appearance->rasterSize == cropped.image.size() &&
+                    raster.appearance->borderAppearance == frame,
+                "fresh and cached editor exports preserve an unchanged frame");
+    }
+    require(document.crop(ImageStripAxis::Rows, 12, 15), "crop the imported pin again");
+    ScreenshotExportArtifact changed(document.exportSource());
+    require(document.cropHistory().hasOutline() && !requestPixels(changed).appearance,
+            "only the active edit history can use the old frame after pixels are removed");
+    require(document.undo() && document.snapshot().borderAppearance == frame,
+            "undo restores the original frame for reuse");
+
+    ScreenshotResultStyle style;
+    style.region = QRegion(0, 0, 30, 20).subtracted(QRect(11, 5, 5, 10));
+    const auto scaled = ScreenshotResultCompositor::scaledStyle(style, 2);
+    const auto outline = screenshotSelectionBorderAppearance(record.image.size(), scaled);
+    require(outline.region && outline.region->path().contains(QPointF(55, 35)) &&
+                !outline.region->path().contains(QPointF(24, 20)),
+            "scaled screenshot metadata stores holes in physical pixels");
 }
 
 void pinnedRasterPreparationUsesExpandedGeometry() {
@@ -962,6 +1110,9 @@ void runImageEditingSourceTests() {
     layeredImportsRetainInteriorCoverage();
     layeredImportsPreserveResampledExportPixels();
     pinnedAppearanceSurvivesEditing();
+    historyUsesTheOriginalRenderGrid();
+    shadowOnlyPinExcludesColoredGaps();
+    pinnedOutlineFollowsTheVisibleRaster();
     pinnedRasterPreparationUsesExpandedGeometry();
     pinnedRenderPlansRejectOverflowAndInvalidGeometry();
     pinnedHighDepthTransformsReserveNativeWorkingImages();

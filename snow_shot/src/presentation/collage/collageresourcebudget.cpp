@@ -133,6 +133,29 @@ bool ResourceReservation::resize(qint64 bytes, QString* error) {
     return true;
 }
 
+std::shared_ptr<ResourceReservation> ResourceReservation::splitOff(qint64 bytes) {
+    if (bytes <= 0)
+        return {};
+    try {
+        auto part = std::make_shared<ResourceReservation>(m_working, m_preview);
+        auto& shared = budget();
+        const std::lock_guard lock(shared.mutex);
+        const auto found = shared.reservations.find(this);
+        if (found == shared.reservations.end() || bytes > found->second)
+            return {};
+        // Insertion may rehash the map. References to existing balances remain valid.
+        // Both owners use the same pools, so their combined charge never changes.
+        auto& balance = found->second;
+        shared.reservations.emplace(part.get(), bytes);
+        balance -= bytes;
+        if (!balance)
+            shared.reservations.erase(this);
+        return part;
+    } catch (const std::bad_alloc&) {
+        return {};
+    }
+}
+
 std::shared_ptr<ResourceReservation> reserve(qint64 bytes, QString* error) {
     try {
         auto reservation = std::make_shared<ResourceReservation>();
@@ -187,6 +210,10 @@ ImageStitchingImportReservation::~ImageStitchingImportReservation() = default;
 
 bool ImageStitchingImportReservation::resize(qint64 bytes, QString* error) {
     return m_impl->reservation.resize(bytes, error);
+}
+
+std::shared_ptr<void> ImageStitchingImportReservation::splitOff(qint64 bytes) {
+    return m_impl->reservation.splitOff(bytes);
 }
 
 std::shared_ptr<ImageStitchingImportReservation> reserveImageStitchingImport(qint64 bytes,

@@ -84,6 +84,8 @@ renderScreenshotPinnedViewport(const ScreenshotPinnedViewportExportSource& sourc
 struct ScreenshotExportImageResult final {
     QImage image;
     QString error;
+    // The reference outline can be in different units from the delivered raster.
+    std::optional<ScreenshotClipboardAppearance> appearance = std::nullopt;
 
     [[nodiscard]] bool succeeded() const {
         return !image.isNull() && error.isEmpty();
@@ -370,7 +372,7 @@ class ScreenshotExportArtifact final : public QObject {
     void assertOwnerThread() const;
 
     void startImage();
-    void prepareLoadedImage(QImage image);
+    void prepareLoadedImage(ScreenshotExportImageResult loaded);
     void completeImage(ScreenshotExportImageResult result);
     void startRowSource();
     void prepareScaledRowSource(ScreenshotImageRowSource source);

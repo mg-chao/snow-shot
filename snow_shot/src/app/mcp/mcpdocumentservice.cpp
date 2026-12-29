@@ -326,8 +326,8 @@ QImage renderDocumentResult(Document& document, const QSize& size, qreal scale,
     if (!includeBackground)
         style.backgroundOpacityPercent = 0;
     const auto selection = document.selection.pixelSelection();
-    return renderScreenshotSelection(&document.runtime, selection, size, scale, style,
-                                     document.renderSources(selection, size), plan.get());
+    return renderScreenshotSelection(&document.runtime, selection, {size, scale, style, plan},
+                                     document.renderSources(selection, size));
 }
 
 struct WorkerResult {
@@ -716,9 +716,9 @@ class DocumentWorker final : public QObject {
             if (moved && !prepareErase(pin.selection))
                 return {failure(request, QStringLiteral("output_failed")), {}};
             QImage image = renderScreenshotSelection(
-                moved ? &document.runtime : nullptr, pin.selection, pin.selection.size(), 1.0,
-                pin.resultStyle, document.renderSources(pin.selection, pin.selection.size()),
-                pin.layoutPlan.get());
+                moved ? &document.runtime : nullptr, pin.selection,
+                {pin.selection.size(), 1.0, pin.resultStyle, pin.layoutPlan},
+                document.renderSources(pin.selection, pin.selection.size()));
             if (image.isNull() || image.size() != pin.initialWindowSize)
                 return {failure(request, QStringLiteral("output_failed")), {}};
             WorkerResult result{success(request, document.state()), std::move(image)};

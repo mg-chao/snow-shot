@@ -180,9 +180,13 @@ QJsonObject recordJson(const StoredRecord& stored) {
         object.insert(QStringLiteral("cursor_available"), record.cursorAvailable);
     }
     if (record.result.has_value()) {
-        object.insert(QStringLiteral("result"),
-                      imageJson(record.result->imageSize, record.result->encodedBytes,
-                                *stored.resultFileName));
+        auto image = imageJson(record.result->imageSize, record.result->encodedBytes,
+                               *stored.resultFileName);
+        const auto& layout = record.result->layout;
+        image.insert(QStringLiteral("render_scale"), layout.renderScale);
+        image.insert(QStringLiteral("layout_compaction_enabled"), layout.compaction.enabled);
+        image.insert(QStringLiteral("layout_compaction_spacing"), layout.compaction.spacing);
+        object.insert(QStringLiteral("result"), image);
     }
     if (record.contentKind == CaptureHistoryContentKind::ResultOnly) {
         object.insert(QStringLiteral("content_kind"), QStringLiteral("result_only"));
@@ -308,12 +312,31 @@ bool parseRecord(const QJsonObject& object, StoredRecord* stored) {
     qint64 pixels = 0;
     qint64 bytes = record.canvasBytes;
     const QJsonValue result = object.value(QStringLiteral("result"));
+    const auto resultObject = result.toObject();
+    const auto scale = resultObject.value(QStringLiteral("render_scale"));
     if (!result.isUndefined()) {
         CaptureHistoryResultRecord image;
         stored->resultFileName = QStringLiteral("capture_result.png");
-        if (!result.isObject() || !parseImage(result.toObject(), *stored->resultFileName,
+        if (!result.isObject() || !parseImage(resultObject, *stored->resultFileName,
                                               &image.imageSize, &image.encodedBytes, &pixels)) {
             return false;
+        }
+        if (!scale.isUndefined()) {
+            image.layout.renderScale = scale.toDouble();
+            if (!qIsFinite(image.layout.renderScale) || image.layout.renderScale < 1.0)
+                return false;
+        }
+        const auto enabled = resultObject.value(QStringLiteral("layout_compaction_enabled"));
+        const auto spacing = resultObject.value(QStringLiteral("layout_compaction_spacing"));
+        if (enabled.isUndefined() && spacing.isUndefined()) {
+            // Older results stored only the capture session's layout preference.
+            image.layout.compaction = record.selection.layoutCompaction;
+        } else {
+            qint64 gap = 0;
+            if (!enabled.isBool() ||
+                !integer(spacing, 0, ScreenshotLayoutCompaction::maximumSpacing, &gap))
+                return false;
+            image.layout.compaction = {enabled.toBool(), static_cast<int>(gap)};
         }
         record.result = image;
         bytes += image.encodedBytes;
@@ -382,6 +405,12 @@ bool parseRecord(const QJsonObject& object, StoredRecord* stored) {
                                                         image.imageSize.height() / double(rh)));
             if (!std::isfinite(image.backingScale) || image.backingScale <= 0)
                 return false;
+            // Older sessions kept the source displays but omitted the render
+            // scale. Match the highest backing scale used by the selection.
+            if (record.result && scale.isUndefined() && image.canvasUsesPoints &&
+                image.sourceCanvasRect->intersects(record.selection.rectangle))
+                record.result->layout.renderScale =
+                    std::max(record.result->layout.renderScale, image.backingScale);
         }
         const auto cursor = display.value(QStringLiteral("cursor_patch"));
         if (!cursor.isUndefined()) {
@@ -525,6 +554,10 @@ bool encodeDraft(const CaptureHistoryDraft& draft, qint64 quota, EncodedDraft* r
         return length;
     };
     if (draft.resultImage.has_value() || draft.preparedResultImage.has_value()) {
+        const auto& layout = draft.resultLayout;
+        if (!std::isfinite(layout.renderScale) || layout.renderScale < 1.0 ||
+            layout.compaction != layout.compaction.normalized())
+            return false;
         const QSize size = draft.preparedResultImage ? draft.preparedResultImage->pixelSize()
                                                      : draft.resultImage->size();
         stored.resultFileName = QStringLiteral("capture_result.png");
@@ -535,7 +568,7 @@ bool encodeDraft(const CaptureHistoryDraft& draft, qint64 quota, EncodedDraft* r
         });
         if (bytes == 0)
             return false;
-        record.result = CaptureHistoryResultRecord{size, bytes};
+        record.result = CaptureHistoryResultRecord{size, bytes, layout};
     }
     for (qsizetype i = 0; i < draft.displays.size(); ++i) {
         const auto& display = draft.displays[i];

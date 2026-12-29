@@ -181,8 +181,9 @@ void asymmetricFootprintsDefineSpacing() {
     const auto shifted =
         ScreenshotResultCompositor::layoutCompactionForContent({80, 70}, style, {true, 3});
     require(shifted && shifted->outputSize == QSize(59, 54) &&
-                screenshotSelectionBorderAppearance({80, 70}, style, {true, 3}).contentRect ==
-                    QRectF(0, 11, 59, 54),
+                ScreenshotSelectionRasterPlan::make({80, 70}, 1.0, style, {true, 3})
+                        .frame()
+                        .contentRect == QRectF(0, 11, 59, 54),
             "compaction separates each pair of shifted footprints by the requested spacing");
     style.shadowOffset = QPoint();
     const auto centered =
@@ -198,7 +199,7 @@ void shadowFootprintsDefineSpacing() {
         for (int spacing : {0, 5}) {
             const ScreenshotResultStyle style{6, shadow, Qt::black, geometry};
             const auto appearance =
-                screenshotSelectionBorderAppearance({80, 70}, style, {true, spacing});
+                ScreenshotSelectionRasterPlan::make({80, 70}, 1.0, style, {true, spacing}).frame();
             require(appearance.sourceSize ==
                             QSize(40 + 4 * shadow + spacing, 40 + 4 * shadow + spacing) &&
                         appearance.contentRect == QRectF(shadow, shadow, 40 + 2 * shadow + spacing,

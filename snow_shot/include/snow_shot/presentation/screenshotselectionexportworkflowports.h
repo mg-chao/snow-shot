@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTSELECTIONEXPORTWORKFLOWPORTS_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTSELECTIONEXPORTWORKFLOWPORTS_H
 
+#include "snow_shot/image/imageframe.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
 #include "snow_shot/presentation/screenshotrecognitionresults.h"
@@ -171,6 +172,8 @@ struct ScreenshotPinnedSelectionRequest {
     ScreenshotResultStyle resultStyle;
     ScreenshotLayoutCompaction layoutCompaction = {};
     std::shared_ptr<const ScreenshotLayoutCompactionPlan> layoutPlan;
+    // Physical render geometry can differ from the logical window layout.
+    std::optional<snow_shot::ImageFrame> rasterFrame;
     ScreenshotPinnedImageGeometry geometry;
     QSize initialWindowSize;
     QPointer<QScreen> screen;

@@ -4,6 +4,7 @@
 #include <QFontDatabase>
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
 #include "../src/presentation/services/screenshotclipboardcontentsnapshot.h"
+#include "../src/presentation/services/screenshotclipboardappearance_p.h"
 #include "snowimageqtcodec.h"
 #include "snowimagecodecbridge.h"
 #include "pinned_animation_fixtures.h"
@@ -1097,6 +1098,32 @@ void oversizedDirectImagesAreIgnored() {
             "oversized direct clipboard images should be ignored");
 }
 
+void appearanceAdmissionPrecedesLazyRetrieval() {
+    class LazyAppearance final : public QMimeData {
+      public:
+        mutable int requests = 0;
+        QVariant retrieveData(const QString& type, QMetaType preferred) const override {
+            if (type == screenshotClipboardAppearanceNativeMimeType())
+                ++requests;
+            return QMimeData::retrieveData(type, preferred);
+        }
+    } mime;
+    using snow_shot::presentation::detail::copyAppearanceBytes;
+    ScreenshotClipboardAppearance appearance;
+    appearance.rasterSize = {24, 32};
+    setScreenshotClipboardAppearance(mime, appearance);
+    require(!copyAppearanceBytes(&mime, [](qint64) { return false; }) && !mime.requests,
+            "denying an outline reservation does not invoke the MIME provider");
+    QList<qint64> charges;
+    const auto bytes = copyAppearanceBytes(&mime, [&](qint64 size) {
+        charges.append(size);
+        return true;
+    });
+    require(bytes && !bytes->isEmpty() && mime.requests == 1 &&
+                charges == QList<qint64>{kScreenshotClipboardAppearanceMaximumBytes, bytes->size()},
+            "lazy outlines reserve the limit before retrieval and retain only the copied bytes");
+}
+
 void automationAdmissionPrecedesDecodeAndRasterization() {
     QImage image(QSize(64, 32), QImage::Format_RGB32);
     image.fill(Qt::red);
@@ -2010,7 +2037,7 @@ void nativeDibSnapshotDecodesOffClipboard() {
 
 void nativeDibMaskColoredPixelsRemainPixels() {
     for (DWORD headerSize : {DWORD(sizeof(BITMAPV5HEADER)), DWORD(sizeof(BITMAPV4HEADER))}) {
-        for (int trailingBytes : {0, 1, 11, 12, 13, 16}) {
+        for (const DWORD trailingBytes : {0UL, 1UL, 11UL, 12UL, 13UL, 16UL}) {
             if (headerSize == sizeof(BITMAPV4HEADER) && trailingBytes == 12)
                 continue;
             BITMAPV5HEADER header{};
@@ -2156,6 +2183,7 @@ int main(int argc, char** argv) {
     directManagedImageKeepsSharedStorage();
     directReadOnlyImageRetainsCleanupOwner();
     oversizedDirectImagesAreIgnored();
+    appearanceAdmissionPrecedesLazyRetrieval();
     automationAdmissionPrecedesDecodeAndRasterization();
     encodedImageAndTextAreSupported();
     imageColorProfilesSurviveImport();

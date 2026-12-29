@@ -22,7 +22,7 @@ struct ImageEditingServices {
     std::function<ScreenshotPinnedRecognitionProviders()> providers;
     PinnedWindowGroupManager* pins = nullptr;
     ScreenshotPrintService* printing = nullptr;
-    std::function<bool(QImage, std::function<void(bool)>)> pin = {};
+    std::function<bool(ScreenshotExportImageResult, std::function<void(bool)>)> pin = {};
     std::function<void(QWidget*, std::function<void(QStringList)>)> chooseFiles = {};
     ScreenshotAirDropService* airDrop = nullptr;
     platform::OpenWithLauncher openWith = {};
@@ -36,7 +36,8 @@ class ImageEditingWindow final : public QObject {
     void presentFile(QString path);
     void openFiles(const QStringList& paths);
     void paste();
-    void present(ImageEditingSource source);
+    // Completion belongs to this document, including cancellation by replacement or shutdown.
+    void present(ImageEditingSource source, std::function<void(bool)> completion = {});
     void presentSource(ScreenshotExportSource source, QString originalFileName = {});
     void presentHistory(storage::CaptureHistoryRecord record);
     void presentPinnedRecord(QString id);
@@ -55,13 +56,16 @@ class ImageEditingWindow final : public QObject {
     void closed();
     void loaded(bool success);
     void exportFinished(bool success);
-    void additionalFilesRequested(const QStringList& paths);
+    void additionalFilesRequested(const QStringList& paths,
+                                  const std::optional<ScreenshotClipboardAppearance>& appearance);
 
   protected:
     bool eventFilter(QObject*, QEvent*) override;
 
   private:
     friend class ImageEditingWindowCoordinator;
+    void continuePresentation(ImageEditingSource source);
+    void publishLoad(const ImageEditingDocument::Load& load);
     void presentRecordSource(ImageEditingRecordSource source, quint64 generation);
     void loadImportedImage(QStringList paths,
                            std::optional<ScreenshotClipboardContentSnapshot> snapshot,
@@ -78,7 +82,8 @@ class ImageEditingWindowCoordinator final : public QObject {
     ~ImageEditingWindowCoordinator() override;
     void presentFiles(const QStringList& paths, bool skipUnreadable = false);
     void presentDroppedImage(ScreenshotClipboardContentSnapshot snapshot,
-                             std::shared_ptr<ImageStitchingImportReservation> reservation);
+                             std::shared_ptr<ImageStitchingImportReservation> reservation,
+                             QStringList paths = {});
     void presentSelectedFiles(std::shared_ptr<platform::SelectedFileBackend> backend,
                               platform::SelectedFileTarget target);
     void presentHistory(const storage::CaptureHistoryRecord& record);

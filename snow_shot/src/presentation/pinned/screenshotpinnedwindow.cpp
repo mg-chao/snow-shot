@@ -6938,15 +6938,19 @@ std::optional<SnowCanvasRenderSnapshot> ScreenshotPinnedWindow::exportDocumentSn
     return snapshot;
 }
 
-ScreenshotExportSource
-ScreenshotPinnedWindow::cachedPinnedExportSource(ScreenshotPinnedViewportExportSource request,
-                                                 ScreenshotPinnedImageSnapshot& snapshot,
-                                                 bool recognitionImage) {
+ScreenshotExportSource ScreenshotPinnedWindow::cachedPinnedExportSource(
+    ScreenshotPinnedViewportExportSource request, ScreenshotPinnedImageSnapshot& snapshot,
+    bool recognitionImage, const QTransform& orientation) {
     const auto applyPlan = [&](const ScreenshotPinnedViewportRenderPlan& plan) {
         snapshot.outputSize = plan.outputSize();
         snapshot.renderingBytes = plan.workingBytes;
-        if (request.clipboardAppearance)
+        if (request.clipboardAppearance) {
             request.clipboardAppearance->rasterSize = snapshot.outputSize;
+            request.clipboardAppearance->borderAppearance =
+                screenshot_pinned_export::borderForViewport(
+                    m_borderAppearance, orientation, request.backgroundCanvasRect,
+                    plan.renderCanvasRect, snapshot.outputSize);
+        }
     };
     if (recognitionImage || request.recognitionOverlay || !request.presentationImage.isNull()) {
         if (!recognitionImage) {
@@ -7178,43 +7182,6 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
     clipboardAppearance.checkerboardEnabled = m_checkerboardEnabled.value_or(false);
     clipboardAppearance.showBorder = m_showBorder;
     clipboardAppearance.showShadow = m_showShadow;
-    if (m_borderAppearance && !m_originalPixelSize.isEmpty()) {
-        auto border = *m_borderAppearance;
-        QTransform sourceScale;
-        sourceScale.scale(qreal(m_originalPixelSize.width()) / border.sourceSize.width(),
-                          qreal(m_originalPixelSize.height()) / border.sourceSize.height());
-        const auto rotation = QImage::trueMatrix(
-            background.imageTransform, m_originalPixelSize.width(), m_originalPixelSize.height());
-        const auto transformed = rotation.mapRect(QRectF(QPointF(), QSizeF(m_originalPixelSize)));
-        QTransform outputScale;
-        outputScale.scale(contentPixelSize.width() / transformed.width(),
-                          contentPixelSize.height() / transformed.height());
-        const auto mapping = sourceScale * rotation * outputScale;
-        const auto contentRect = mapping.mapRect(border.contentRect);
-        const qreal scale = std::max(std::hypot(mapping.m11(), mapping.m12()),
-                                     std::hypot(mapping.m21(), mapping.m22()));
-        if (border.region && (border.region->custom() || border.region->rectCount() != 1)) {
-            auto outline = border.region->custom()
-                               ? border.region->path(scale)
-                               : screenshotRegionPath(*border.region, border.cornerRadius);
-            outline.translate(border.contentRect.topLeft());
-            outline = mapping.map(outline);
-            outline.translate(-contentRect.topLeft());
-            border.region =
-                ScreenshotRegionGeometry::fromPath(outline, ScreenshotRegionType::Curve);
-            border.cornerRadius = 0;
-        } else {
-            // A rectangular outline remains rectangular after the pin's quarter-turn rotation.
-            border.region.reset();
-            border.cornerRadius *= scale;
-        }
-        border.sourceSize = contentPixelSize;
-        border.contentRect = contentRect;
-        clipboardAppearance.borderAppearance = std::move(border);
-    }
-    if (background.crop) {
-        clipboardAppearance.borderAppearance.reset();
-    }
     request.clipboardAppearance = std::move(clipboardAppearance);
     if (recognitionImage) {
         if (!recognitionImage->lines.isEmpty() || !recognitionImage->filteredImage.isNull()) {
@@ -7294,8 +7261,8 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
             }
         }
     }
-    snapshot.source =
-        cachedPinnedExportSource(std::move(request), snapshot, recognitionImage.has_value());
+    snapshot.source = cachedPinnedExportSource(
+        std::move(request), snapshot, recognitionImage.has_value(), background.imageTransform);
     return snapshot.source.isValid() ? snapshot : fail();
 }
 

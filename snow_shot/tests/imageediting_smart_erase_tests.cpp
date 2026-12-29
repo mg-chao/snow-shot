@@ -115,7 +115,7 @@ void styledPinExportsCompleteReconstruction(
             require(actual.succeeded(), "pending and closed pin erasures reconstruct on export");
             requirePixels(actual.image, expected.image,
                           "styled pin flattening preserves all completed erasure pixels");
-            const auto flattened = completeImageEditingComposite(source, actual.image);
+            const auto flattened = completeImageEditingComposite(source, actual);
             require(flattened.flattened && flattened.canvasSession.isEmpty(),
                     "completed pin composite owns its reconstructed pixels");
         }

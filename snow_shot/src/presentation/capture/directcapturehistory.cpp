@@ -34,6 +34,7 @@ storage::CaptureHistoryDraft draftWithoutPayload(const DirectCaptureHistory& his
         auto params = *request.previousSelection;
         params.translate(offset);
         draft.selection = persistedSelection(params);
+        draft.resultLayout = {frame.selectionRenderScale, params.layoutCompaction.normalized()};
     } else {
         draft.selection.rectangle = targetBounds.translated(offset);
     }

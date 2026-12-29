@@ -11,7 +11,7 @@ class QScreen;
 
 namespace snow_shot::presentation {
 
-[[nodiscard]] std::optional<snow_shot::storage::PinnedBorderAppearance>
+[[nodiscard]] std::optional<snow_shot::ImageFrame>
 historySelectionBorderAppearance(const snow_shot::storage::CaptureHistoryRecord& record);
 
 // Native monitor rectangle for one screen in the coordinate space the capture backend reports.

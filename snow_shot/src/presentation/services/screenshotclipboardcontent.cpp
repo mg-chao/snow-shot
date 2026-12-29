@@ -5,6 +5,7 @@
 #include "snow_shot/image/imageimportlimits.h"
 #include "snow_shot/presentation/screenshotdocumentformatting.h"
 #include "screenshotclipboardcontentsnapshot.h"
+#include "screenshotclipboardappearance_p.h"
 #include "screenshotclipboarddibdecoder_p.h"
 
 #include "../../image/snowimageqtcodec.h"
@@ -62,7 +63,7 @@ namespace {
 constexpr int kMaximumRichTextWidth = 1024;
 constexpr int kMaximumRichTextHeight = 32768;
 constexpr qint64 kMaximumRichTextPixels = 64LL * 1024LL * 1024LL;
-constexpr qint64 kMaximumClipboardImagePixels = 64LL * 1000LL * 1000LL;
+using snow_shot::image::maximumClipboardImagePixels;
 constexpr qint64 kMaximumClipboardImageBytes = 256LL * 1024LL * 1024LL;
 constexpr qint64 kMaximumEncodedImageBytes = 256LL * 1024LL * 1024LL;
 constexpr int kFormattedTextFontPixelSize = 16;
@@ -100,17 +101,21 @@ qint64 snapshotBytes(const ScreenshotClipboardContentSnapshot& snapshot) {
     if (snapshot.textStyle)
         bytes += static_cast<qint64>(sizeof(snow_shot::storage::PinnedTextStyle)) +
                  snapshot.textStyle->fontFamily.size() * 2;
+    bytes += snapshot.encodedAppearance.size();
     if (snapshot.appearance) {
         bytes += static_cast<qint64>(sizeof(ScreenshotClipboardAppearance)) +
                  snapshot.appearance->filePath.size() * 2;
-        if (snapshot.appearance->borderAppearance && snapshot.appearance->borderAppearance->region)
-            bytes += snapshot.appearance->borderAppearance->region->retainedBytesEstimate();
+        if (snapshot.appearance->borderAppearance) {
+            const auto& region = snapshot.appearance->borderAppearance->region;
+            if (region && !region->hasStorageLease())
+                bytes += region->retainedBytesEstimate();
+        }
     }
     return bytes;
 }
 
 bool admitImage(QSize size, qint64 retained, const AllocationCheck& allocate,
-                qint64 maximumPixels = kMaximumClipboardImagePixels) {
+                qint64 maximumPixels = maximumClipboardImagePixels) {
     const auto pixels = static_cast<qint64>(size.width()) * size.height();
     return size.isValid() && !size.isEmpty() && pixels <= maximumPixels &&
            (!allocate || allocate(retained + pixels * 8));
@@ -231,7 +236,7 @@ QImage normalizedImage(QImage image, bool imageImport = false) {
     }
     const qint64 pixels = static_cast<qint64>(image.width()) * image.height();
     const auto maximumPixels =
-        imageImport ? snow_shot::image::maximumImageImportPixels : kMaximumClipboardImagePixels;
+        imageImport ? snow_shot::image::maximumImageImportPixels : maximumClipboardImagePixels;
     const auto maximumBytes =
         imageImport ? snow_shot::image::maximumImageImportBytes : kMaximumClipboardImageBytes;
     if (pixels <= 0 || pixels > maximumPixels || image.sizeInBytes() <= 0 ||
@@ -680,7 +685,7 @@ readFileContent(const ScreenshotClipboardLocalImage& localImage, qreal devicePix
         !admitImage(snow_shot::image_codec::inspectCanvasSize(encoded, codecFormat),
                     retained + encoded.size(), allocate,
                     firstFrameOnly ? snow_shot::image::maximumImageImportPixels
-                                   : kMaximumClipboardImagePixels))
+                                   : maximumClipboardImagePixels))
         return std::nullopt;
     QString animationError;
     const AllocationCheck animationAdmission =
@@ -720,11 +725,56 @@ readFileContent(const ScreenshotClipboardLocalImage& localImage, qreal devicePix
 
 } // namespace
 
+namespace {
+using snow_shot::presentation::detail::SnapshotMode;
+
+SnapshotMode imageMode(ScreenshotClipboardContentReader::ImageMetadata metadata) {
+    return metadata == ScreenshotClipboardContentReader::ImageMetadata::PreserveFrame
+               ? SnapshotMode::EditableImage
+               : SnapshotMode::Pixels;
+}
+
+bool captureAppearance(ScreenshotClipboardContentSnapshot& snapshot, const QMimeData* mime,
+                       SnapshotMode mode, const AllocationCheck& allocate) {
+    using namespace snow_shot::presentation::detail;
+    if (mode == SnapshotMode::Pixels || !mime ||
+        !mime->hasFormat(screenshotClipboardAppearanceNativeMimeType()))
+        return true;
+    const auto retained = snapshotBytes(snapshot);
+    auto payload = copyAppearanceBytes(
+        mime, [&](qint64 bytes) { return !allocate || allocate(retained + bytes); });
+    if (!payload)
+        return false;
+    snapshot.encodedAppearance = std::move(*payload);
+    if (mode == SnapshotMode::EditableImage)
+        return true;
+    return decodeSnapshotAppearance(snapshot, mode, allocate);
+}
+} // namespace
+
+bool snow_shot::presentation::detail::decodeSnapshotAppearance(
+    ScreenshotClipboardContentSnapshot& snapshot, SnapshotMode mode,
+    const AllocationCheck& allocate) {
+    if (!snapshot.encodedAppearance.isEmpty()) {
+        if (allocate &&
+            !allocate(snapshotBytes(snapshot) + 3 * qint64(snapshot.encodedAppearance.size())))
+            return false;
+        // Validation resolves Boolean operands. The editor can reuse that
+        // contour on this worker, and snapshotBytes includes its storage.
+        snapshot.appearance = mode == SnapshotMode::EditableImage
+                                  ? decodeAppearanceWithContour(snapshot.encodedAppearance)
+                                  : decodeScreenshotClipboardAppearance(snapshot.encodedAppearance);
+        snapshot.encodedAppearance.clear();
+    }
+    return !allocate || allocate(snapshotBytes(snapshot));
+}
+
 std::optional<ScreenshotClipboardContentSnapshot>
 snow_shot::presentation::detail::snapshotClipboardMimeData(
     const QMimeData* mimeData, qreal devicePixelRatio, const QColor& baseColor,
     bool includeDetachedImage, const AllocationCheck& allocate,
-    std::optional<ScreenshotClipboardContentSnapshot> nativeSnapshot, bool imagesOnly) {
+    std::optional<ScreenshotClipboardContentSnapshot> nativeSnapshot, SnapshotMode mode) {
+    const bool imagesOnly = mode != SnapshotMode::Content;
     ensureScreenshotClipboardAppearanceMimeSupport();
     if (!std::isfinite(devicePixelRatio) || devicePixelRatio <= 0.0) {
         return std::nullopt;
@@ -744,12 +794,8 @@ snow_shot::presentation::detail::snapshotClipboardMimeData(
         snapshot.placement = readScreenshotClipboardPlacement(mimeData);
     }
 
-    if (!imagesOnly && !nativeCaptured &&
-        mimeData->hasFormat(screenshotClipboardAppearanceNativeMimeType())) {
-        snapshot.appearance = readScreenshotClipboardAppearance(mimeData);
-        if (allocate && !allocate(snapshotBytes(snapshot)))
-            return std::nullopt;
-    }
+    if (!nativeCaptured && !captureAppearance(snapshot, mimeData, mode, allocate))
+        return std::nullopt;
 
     const auto fileIconTypes = clipboardFileIconMimeTypes(*mimeData);
     for (const EncodedImageFormat& candidate : kEncodedImageFormats) {
@@ -790,8 +836,17 @@ snow_shot::presentation::detail::snapshotClipboardMimeData(
         }
     }
 
+    // The native clipboard path requests imageData() later, after checking encoded
+    // formats. Keep its metadata even when that fallback is the only source of pixels.
+    const auto finish = [&]() -> std::optional<ScreenshotClipboardContentSnapshot> {
+        if (snapshot.isValid() ||
+            (!includeDetachedImage &&
+             (snapshot.appearance || !snapshot.encodedAppearance.isEmpty() || snapshot.placement)))
+            return std::move(snapshot);
+        return std::nullopt;
+    };
     if (imagesOnly)
-        return snapshot.isValid() ? std::optional(std::move(snapshot)) : std::nullopt;
+        return finish();
 
     const auto files = ScreenshotClipboardContentReader::snapshotLocalFiles(
         ScreenshotClipboardContentReader::localFilePaths(mimeData));
@@ -813,9 +868,7 @@ snow_shot::presentation::detail::snapshotClipboardMimeData(
         if (allocate && snapshot.text.size() > 1024 * 1024)
             return std::nullopt;
     }
-    return snapshot.isValid()
-               ? std::optional<ScreenshotClipboardContentSnapshot>(std::move(snapshot))
-               : std::nullopt;
+    return finish();
 }
 
 namespace {
@@ -906,7 +959,7 @@ std::optional<ScreenshotClipboardNativeDib> captureNativeDib(const AllocationChe
     const auto rawHeight = rawHeader.biHeight < 0 ? -static_cast<qint64>(rawHeader.biHeight)
                                                   : static_cast<qint64>(rawHeader.biHeight);
     if (rawHeader.biWidth <= 0 || rawHeight <= 0 ||
-        static_cast<qint64>(rawHeader.biWidth) * rawHeight > kMaximumClipboardImagePixels ||
+        static_cast<qint64>(rawHeader.biWidth) * rawHeight > maximumClipboardImagePixels ||
         (allocate && !allocate(retained + static_cast<qint64>(size) +
                                static_cast<qint64>(rawHeader.biWidth) * rawHeight * 4))) {
         GlobalUnlock(handle);
@@ -926,10 +979,10 @@ std::optional<ScreenshotClipboardNativeDib> captureNativeDib(const AllocationChe
                                               : static_cast<qint64>(header.biHeight);
     const qint64 width = header.biWidth;
     const qint64 stride = ((width * 4) + 3) & ~qint64(3);
-    if (width * height > kMaximumClipboardImagePixels)
+    if (width * height > maximumClipboardImagePixels)
         return std::nullopt;
     const qint64 pixelOffset = nativeDibPixelOffset(bytes, header, stride * height);
-    if (width <= 0 || height <= 0 || width * height > kMaximumClipboardImagePixels || stride <= 0 ||
+    if (width <= 0 || height <= 0 || width * height > maximumClipboardImagePixels || stride <= 0 ||
         pixelOffset < 0 || pixelOffset + stride * height > bytes.size()) {
         return std::nullopt;
     }
@@ -1008,7 +1061,7 @@ QImage decodeNativeDib(const ScreenshotClipboardNativeDib& native) {
                                               : static_cast<qint64>(header.biHeight);
     const bool topDown = header.biHeight < 0;
     if (height <= 0 || width > std::numeric_limits<qint64>::max() / 4 ||
-        width * height > kMaximumClipboardImagePixels || width > std::numeric_limits<int>::max() ||
+        width * height > maximumClipboardImagePixels || width > std::numeric_limits<int>::max() ||
         height > std::numeric_limits<int>::max()) {
         return {};
     }
@@ -1229,7 +1282,8 @@ QStringList ScreenshotClipboardContentReader::localImageFilePaths(const QMimeDat
 
 static std::optional<ScreenshotClipboardContentSnapshot>
 snapshotClipboardOnce(QClipboard* clipboard, qreal devicePixelRatio, AllocationCheck allocate,
-                      bool imagesOnly) {
+                      SnapshotMode mode) {
+    const bool imagesOnly = mode != SnapshotMode::Content;
     if (clipboard == nullptr) {
         return std::nullopt;
     }
@@ -1264,6 +1318,8 @@ snapshotClipboardOnce(QClipboard* clipboard, qreal devicePixelRatio, AllocationC
             snapshot.devicePixelRatio = devicePixelRatio;
             snapshot.baseColor = baseColor;
             snapshot.nativeTiff = std::move(tiff);
+            if (!captureAppearance(snapshot, clipboard->mimeData(), mode, checked))
+                return std::nullopt;
             return snapshot;
         }
     }
@@ -1313,17 +1369,24 @@ snapshotClipboardOnce(QClipboard* clipboard, qreal devicePixelRatio, AllocationC
                     GlobalUnlock(handle);
                 }
             }
+        }
+        if (mode != SnapshotMode::Pixels) {
             const UINT appearanceFormat = RegisterClipboardFormatW(L"SnowShotScreenshotAppearance");
             const auto appearanceHandle = static_cast<HGLOBAL>(GetClipboardData(appearanceFormat));
             const auto appearanceSize = appearanceHandle ? GlobalSize(appearanceHandle) : 0;
             if (appearanceSize &&
                 appearanceSize <= static_cast<SIZE_T>(kScreenshotClipboardAppearanceMaximumBytes) &&
                 (!checked || checked(snapshotBytes(*nativeSnapshot) +
-                                     static_cast<qint64>(appearanceSize) * 4))) {
+                                     static_cast<qint64>(appearanceSize) *
+                                         (mode == SnapshotMode::EditableImage ? 1 : 4)))) {
                 if (const void* bytes = GlobalLock(appearanceHandle)) {
-                    nativeSnapshot->appearance = decodeScreenshotClipboardAppearance(QByteArray(
-                        static_cast<const char*>(bytes), static_cast<qsizetype>(appearanceSize)));
+                    QByteArray payload(static_cast<const char*>(bytes),
+                                       static_cast<qsizetype>(appearanceSize));
                     GlobalUnlock(appearanceHandle);
+                    if (mode == SnapshotMode::EditableImage)
+                        nativeSnapshot->encodedAppearance = std::move(payload);
+                    else
+                        nativeSnapshot->appearance = decodeScreenshotClipboardAppearance(payload);
                 }
             }
         }
@@ -1332,10 +1395,10 @@ snapshotClipboardOnce(QClipboard* clipboard, qreal devicePixelRatio, AllocationC
         return std::nullopt;
     auto snapshot = snow_shot::presentation::detail::snapshotClipboardMimeData(
         clipboard->mimeData(), devicePixelRatio, baseColor, false, checked,
-        std::move(nativeSnapshot), imagesOnly);
+        std::move(nativeSnapshot), mode);
 #else
     auto snapshot = snow_shot::presentation::detail::snapshotClipboardMimeData(
-        clipboard->mimeData(), devicePixelRatio, baseColor, false, checked, {}, imagesOnly);
+        clipboard->mimeData(), devicePixelRatio, baseColor, false, checked, {}, mode);
 #endif
     if (rejected)
         return std::nullopt;
@@ -1378,7 +1441,7 @@ snapshotClipboardOnce(QClipboard* clipboard, qreal devicePixelRatio, AllocationC
 static std::optional<ScreenshotClipboardContentSnapshot> snapshotClipboard(QClipboard* clipboard,
                                                                            qreal devicePixelRatio,
                                                                            AllocationCheck allocate,
-                                                                           bool imagesOnly) {
+                                                                           SnapshotMode mode) {
 #ifdef Q_OS_MACOS
     // A process that has never copied an image must also recognize native PNG.
     snow_shot::platform::macos::initializeImageClipboardConverter();
@@ -1387,7 +1450,7 @@ static std::optional<ScreenshotClipboardContentSnapshot> snapshotClipboard(QClip
     ensureScreenshotClipboardAppearanceMimeSupport();
     for (int attempt = 0; attempt < 2; ++attempt) {
         const auto revision = screenshotClipboardRevision();
-        auto result = snapshotClipboardOnce(clipboard, devicePixelRatio, allocate, imagesOnly);
+        auto result = snapshotClipboardOnce(clipboard, devicePixelRatio, allocate, mode);
         if (revision == screenshotClipboardRevision())
             return result;
     }
@@ -1397,13 +1460,14 @@ static std::optional<ScreenshotClipboardContentSnapshot> snapshotClipboard(QClip
 std::optional<ScreenshotClipboardContentSnapshot>
 ScreenshotClipboardContentReader::snapshot(QClipboard* clipboard, qreal devicePixelRatio,
                                            AllocationCheck allocate) {
-    return snapshotClipboard(clipboard, devicePixelRatio, std::move(allocate), false);
+    return snapshotClipboard(clipboard, devicePixelRatio, std::move(allocate),
+                             SnapshotMode::Content);
 }
 
 std::optional<ScreenshotClipboardContentSnapshot>
 ScreenshotClipboardContentReader::snapshotImage(QClipboard* clipboard, qreal devicePixelRatio,
-                                                AllocationCheck allocate) {
-    auto captured = snapshotClipboard(clipboard, devicePixelRatio, allocate, true);
+                                                AllocationCheck allocate, ImageMetadata metadata) {
+    auto captured = snapshotClipboard(clipboard, devicePixelRatio, allocate, imageMode(metadata));
     // Lazy providers require conservative admission before capture. Queue only the bytes
     // actually retained so another window can capture its own clipboard image concurrently.
     if (captured && allocate && !allocate(snapshotBytes(*captured)))
@@ -1414,9 +1478,10 @@ ScreenshotClipboardContentReader::snapshotImage(QClipboard* clipboard, qreal dev
 std::optional<ScreenshotClipboardContentSnapshot>
 ScreenshotClipboardContentReader::snapshotImageMimeData(const QMimeData* mimeData,
                                                         qreal devicePixelRatio,
-                                                        AllocationCheck allocate) {
+                                                        AllocationCheck allocate,
+                                                        ImageMetadata metadata) {
     auto snapshot = snow_shot::presentation::detail::snapshotClipboardMimeData(
-        mimeData, devicePixelRatio, {}, true, allocate, {}, true);
+        mimeData, devicePixelRatio, {}, true, allocate, {}, imageMode(metadata));
     if (snapshot && allocate && !allocate(snapshotBytes(*snapshot)))
         return std::nullopt;
     return snapshot;
@@ -1446,9 +1511,10 @@ ScreenshotClipboardContentReader::decode(ScreenshotClipboardContentSnapshot snap
         return !*rejected;
     })
                                              : AllocationCheck{};
-    const auto retained = snapshotBytes(snapshot);
-    if (checked && !checked(retained))
+    if (!snow_shot::presentation::detail::decodeSnapshotAppearance(
+            snapshot, SnapshotMode::EditableImage, checked))
         return std::nullopt;
+    const auto retained = snapshotBytes(snapshot);
 
     const auto attachPlacement = [&snapshot](std::optional<ScreenshotClipboardContent> result,
                                              const ScreenshotClipboardLocalImage* file = nullptr) {
@@ -1511,7 +1577,7 @@ ScreenshotClipboardContentReader::decode(ScreenshotClipboardContentSnapshot snap
             checked ? AllocationCheck([&](qint64 bytes) { return checked(retained + bytes); })
                     : AllocationCheck{};
         auto image = snow_shot::platform::macos::decodeNativeClipboardImage(
-            *nativeBitmap, kMaximumClipboardImagePixels, reserveWorkingBytes);
+            *nativeBitmap, maximumClipboardImagePixels, reserveWorkingBytes);
         if (*rejected || cancellationRequested(cancelled))
             return std::nullopt;
         if (auto result = imageContent(std::move(image)); result.has_value())
@@ -1676,7 +1742,7 @@ bool ScreenshotClipboardContentReader::prepareAnimationDisplay(ScreenshotClipboa
                          transform.dy() - bounds.top(), transform.m33());
     const qint64 width = static_cast<qint64>(std::ceil(bounds.width()));
     const qint64 height = static_cast<qint64>(std::ceil(bounds.height()));
-    if (width * height > kMaximumClipboardImagePixels ||
+    if (width * height > maximumClipboardImagePixels ||
         width * height * 4 > kMaximumClipboardImageBytes)
         return false;
 

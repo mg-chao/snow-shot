@@ -201,7 +201,7 @@ class ScreenshotPinnedWindow final : public QWidget {
         // The source bitmap includes selection effects. The outline is
         // retained separately for the window decoration and toolbar.
         QRectF canvasSourceRect;
-        std::optional<snow_shot::storage::PinnedBorderAppearance> borderAppearance;
+        std::optional<snow_shot::ImageFrame> borderAppearance;
         // Known from a selection's shape or rendered text. Imported images
         // with unknown opacity use their alpha capability conservatively.
         std::optional<bool> checkerboardEnabled;
@@ -769,7 +769,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     viewportArtifact(ViewportExportMode mode, ExportOptions options);
     [[nodiscard]] ScreenshotExportSource
     cachedPinnedExportSource(ScreenshotPinnedViewportExportSource request,
-                             ScreenshotPinnedImageSnapshot& snapshot, bool recognitionImage);
+                             ScreenshotPinnedImageSnapshot& snapshot, bool recognitionImage,
+                             const QTransform& orientation);
     [[nodiscard]] std::optional<SnowCanvasRenderSnapshot> exportDocumentSnapshot() const;
     void quickSave();
     void quickSavePreparedImage(std::shared_ptr<ScreenshotExportArtifact> artifact,
@@ -1105,7 +1106,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     snow_shot::storage::PinnedSourceIdentity m_sourceIdentity;
     QRectF m_canvasSourceRect;
     QRectF m_backgroundCanvasRect;
-    std::optional<snow_shot::storage::PinnedBorderAppearance> m_borderAppearance;
+    std::optional<snow_shot::ImageFrame> m_borderAppearance;
     ScreenshotImageSource m_imageSource;
     QImage m_originalImage;
     QImage m_transformedImage;

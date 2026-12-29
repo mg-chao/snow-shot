@@ -391,8 +391,9 @@ class ImageCompressionWindow final : public ImageExportEditor {
             [snapshot = std::move(*snapshot),
              budget = std::move(budget)](const auto& cancellation) {
                 return readImageImportClipboard(
-                    snapshot, [&] { return cancellation.isCancellationRequested(); },
-                    [budget](qint64 bytes) { return budget->resize(bytes); });
+                           snapshot, [&] { return cancellation.isCancellationRequested(); },
+                           [budget](qint64 bytes) { return budget->resize(bytes); })
+                    .image;
             }));
     }
     bool eventFilter(QObject* watched, QEvent* event) override {

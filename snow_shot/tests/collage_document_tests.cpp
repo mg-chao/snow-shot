@@ -953,6 +953,26 @@ void alphaAndRowReads() {
             "transparent backgrounds preserve source alpha");
 }
 
+void importReservationCanTransferStorage() {
+    const auto usage = [] { return imageStitchingResourceUsage().reservedBytes; };
+    const auto baseline = usage();
+    auto aggregate = reserveImageStitchingImport(1024);
+    require(aggregate && !aggregate->splitOff(-1) && !aggregate->splitOff(0) &&
+                !aggregate->splitOff(1025) && usage() == baseline + 1024,
+            "invalid transfers leave the admission intact");
+    auto first = aggregate->splitOff(384);
+    require(first && !aggregate->splitOff(641) && usage() == baseline + 1024,
+            "a split transfers existing bytes without double charging them");
+    auto second = aggregate->splitOff(640);
+    require(second && aggregate->resize(128) && usage() == baseline + 1152,
+            "a fully transferred reservation can admit new work");
+    aggregate.reset();
+    first.reset();
+    require(usage() == baseline + 640, "independent owners release only their own bytes");
+    second.reset();
+    require(usage() == baseline, "all transferred storage is released");
+}
+
 void snapshotsAndResources() {
     const qint64 baseline = imageStitchingResourceUsage().reservedBytes;
     QVector<ImageStitchingItem> snapshot;
@@ -1365,6 +1385,7 @@ int main(int argc, char** argv) {
         regionReadsAndLazyResize();
         regionReadsAndLazyResize(true);
         alphaAndRowReads();
+        importReservationCanTransferStorage();
         snapshotsAndResources();
         capturedImagesAdmitMemoryBeforePaintingAndOwnTheirReservation();
         staticPlacementGeometryAndLifecycle();

@@ -352,9 +352,17 @@ QList<SnowCanvasBaseImageSource> ImageEditingCanvas::baseImageSources() const {
 std::optional<SnowCanvasFilterRenderReference> ImageEditingCanvas::filterRenderReference() const {
     if (m_document.bounds().isEmpty())
         return {};
-    return SnowCanvasFilterRenderReference{
-        m_document.bounds(), m_document.image().width() / m_document.bounds().width(),
-        SnowCanvasFilterRenderReference::Presentation::Composite};
+    const auto& image = m_document.image();
+    const auto scale = image.width() / m_document.bounds().width();
+    SnowCanvasFilterRenderReference reference{
+        m_document.bounds(), scale, SnowCanvasFilterRenderReference::Presentation::Composite};
+    // An unscaled preview partitions the damage into disjoint blits of the
+    // original and the cropped bands. Each pixel is replaced exactly once.
+    reference.replacesReferenceBackground =
+        !m_recognitionActive && (m_cropPreview.isEmpty() || imageToCanvas().isIdentity()) &&
+        image.format() == QImage::Format_ARGB32_Premultiplied &&
+        QSizeF(image.size()) == m_document.bounds().size() * scale;
+    return reference;
 }
 void ImageEditingCanvas::renderBeforeCanvas(QPainter& painter,
                                             const SnowCanvasRenderContext& context) {

@@ -2246,18 +2246,14 @@ void ScreenshotController::Impl::createCaptureWorkflow() {
             [this]() { m_playShutterSound(); },
 #ifdef Q_OS_MACOS
             [this](bool visible) { m_sessionFocus->begin(visible); },
-#else
-            [](bool) {},
-#endif
-            [this]([[maybe_unused]] ScreenshotCaptureFocusDisposition focus) {
-#ifdef Q_OS_MACOS
+            [this](ScreenshotCaptureFocusDisposition focus) {
                 m_sessionFocus->beforeHide(focus ==
                                            ScreenshotCaptureFocusDisposition::RestorePrevious);
-#endif
             },
-#ifdef Q_OS_MACOS
             [this]() { m_sessionFocus->afterHide(); },
 #else
+            [](bool) {},
+            [](ScreenshotCaptureFocusDisposition) {},
             [] {},
 #endif
             [this](ScreenshotCaptureFailureReason reason) {
@@ -3205,8 +3201,11 @@ void ScreenshotController::Impl::enableCopyAfterRecognitionFromToolbar() {
     const QPointer<ScreenshotOverlayWindow> keyboardOwner(keyboardOwnerOverlay());
     auto* dialogOwner = screenshotSelectionDialogOwner(m_displaySession, m_geometry,
                                                        dialogSelectionBounds(), keyboardOwner);
-    auto* modal = snow_shot::presentation::modal_window::createConfirmation(
-        &owner, dialogOwner, {.preferredWidth = 540, .windowModality = Qt::ApplicationModal});
+    adqt::widgets::AdModalService::Request options;
+    options.preferredWidth = 540;
+    options.windowModality = Qt::ApplicationModal;
+    auto* modal = snow_shot::presentation::modal_window::createConfirmation(&owner, dialogOwner,
+                                                                            std::move(options));
     m_copyAfterRecognitionPrompt = modal;
     modal->setObjectName(QStringLiteral("screenshotCopyAfterRecognitionPrompt"));
     const auto translate = [modal] {
@@ -3658,12 +3657,13 @@ bool ScreenshotController::Impl::beginScrollingScreenshot(ScreenshotScrollingRec
 void ScreenshotController::Impl::showScrollingInterfacePrompt(
     ScreenshotOverlayWindow* dialogOwner, ScreenshotScrollingRecognitionMode mode, bool fromMcp) {
     using adqt::widgets::AdModal;
-    auto* modal = snow_shot::presentation::modal_window::createConfirmation(
-        &owner, dialogOwner,
-        {.closeButtonVisible = false,
-         .closeOnEscape = false,
-         .preferredWidth = 540,
-         .windowModality = Qt::ApplicationModal});
+    adqt::widgets::AdModalService::Request options;
+    options.closeButtonVisible = false;
+    options.closeOnEscape = false;
+    options.preferredWidth = 540;
+    options.windowModality = Qt::ApplicationModal;
+    auto* modal = snow_shot::presentation::modal_window::createConfirmation(&owner, dialogOwner,
+                                                                            std::move(options));
     modal->setObjectName(QStringLiteral("screenshotScrollingInterfacePrompt"));
     modal->setClosePolicy(AdModal::ClosePolicy::Manual);
     const auto translate = [modal] {
@@ -4112,8 +4112,9 @@ CaptureActionStart ScreenshotController::Impl::pinSelection(bool userInitiated,
     ScreenshotPinnedSelectionResultHandle resultHandle;
     const bool renderScheduled = m_exportService->schedulePinnedSelection(
         *request, &owner,
-        [&resultHandle](ScreenshotPinnedSelectionRequest,
-                        ScreenshotPinnedSelectionResultHandle result) {
+        [&resultHandle, &request](ScreenshotPinnedSelectionRequest prepared,
+                                  ScreenshotPinnedSelectionResultHandle result) {
+            request = std::move(prepared);
             resultHandle = std::move(result);
         });
     if (!renderScheduled || !resultHandle.isValid()) {
@@ -4125,6 +4126,9 @@ CaptureActionStart ScreenshotController::Impl::pinSelection(bool userInitiated,
         return {};
     }
 
+    // Editable pins retain the original canvas even with compaction enabled in the toolbar.
+    if (*historyCandidate)
+        historyCandidate->value().resultLayout.compaction = request->layoutCompaction;
     playExportShutterSound(userInitiated);
     auto artifact =
         std::make_shared<ScreenshotExportArtifact>(ScreenshotExportSource::fromImageLoader(
@@ -4135,10 +4139,7 @@ CaptureActionStart ScreenshotController::Impl::pinSelection(bool userInitiated,
                 ? m_exportService->prepareClipboardPlacement(m_selection.pixelSelection(), style,
                                                              compaction)
                 : std::nullopt,
-            output.tasks.selected.testFlag(ExportTask::CopyImage)
-                ? std::optional(screenshotSelectionClipboardAppearance(
-                      m_selection.pixelSelection().size(), style, compaction))
-                : std::nullopt));
+            screenshotSelectionClipboardAppearance(screenshotSelectionBorderAppearance(*request))));
     const QPointer<ScreenshotController> receiver(&owner);
     std::function<void(bool)> firstFrame;
     if (desktop) {
@@ -4674,17 +4675,16 @@ void ScreenshotController::Impl::pinCopiedArtifact(ScreenshotExportTasks::Artifa
     // the shortcut never cancels the artifact used by history and other export consumers.
     m_clipboardPinArtifact = artifact;
     auto present = clipboardPresenter(pin);
-    const auto ready = [present, placement = artifact->clipboardPlacement(),
-                        appearance =
-                            artifact->clipboardAppearance()](ScreenshotExportImageResult result) {
-        if (!result.succeeded())
-            return present(std::nullopt);
-        ScreenshotClipboardContent content;
-        content.image = std::move(result.image);
-        content.placement = placement;
-        content.appearance = appearance;
-        present(std::move(content));
-    };
+    const auto ready =
+        [present, placement = artifact->clipboardPlacement()](ScreenshotExportImageResult result) {
+            if (!result.succeeded())
+                return present(std::nullopt);
+            ScreenshotClipboardContent content;
+            content.image = std::move(result.image);
+            content.placement = placement;
+            content.appearance = std::move(result.appearance);
+            present(std::move(content));
+        };
     if (!artifact->requestImage(&owner, ready))
         present(std::nullopt);
 }
@@ -5054,10 +5054,16 @@ ScreenshotController::Impl::selectionImageOutput(ScreenshotExportTasks& tasks) {
         return {ScreenshotExportSource::fromRecognitionImage(std::move(*snapshot))};
     }
     prepareFollowUpPin(tasks);
-    auto load = m_exportService->freezeSelectionResult(m_selection.pixelSelection(),
-                                                       m_selection.resultStyle(),
-                                                       m_selection.exportLayoutCompaction());
-    return {ScreenshotExportSource::fromImageLoader(std::move(load)), imageExportScale()};
+    const auto selection = m_selection.pixelSelection();
+    const auto style = m_selection.resultStyle();
+    const auto compaction = m_selection.exportLayoutCompaction();
+    auto frozen = m_exportService->freezeSelectionResult(selection, style, compaction);
+    if (!frozen.load)
+        return {};
+    return {ScreenshotExportSource::fromImageLoader(
+                std::move(frozen.load), {},
+                screenshotSelectionClipboardAppearance(std::move(frozen.frame))),
+            imageExportScale()};
 }
 
 bool ScreenshotController::Impl::requestScrollingImageOutput(
@@ -5795,7 +5801,7 @@ void ScreenshotController::Impl::openSelectionInImageEditor() {
             if (history->has_value())
                 history->value().resultImage = result.image;
             const auto present = receiver->m_impl->m_imageEditingPresenter;
-            if (!present || !present(std::move(result.image), finish))
+            if (!present || !present(std::move(result), finish))
                 finish(false);
         });
     if (!requested)
@@ -6601,20 +6607,20 @@ CaptureActionStart ScreenshotController::Impl::copySelection(bool userInitiated,
     const auto placement = m_exportService->prepareClipboardPlacement(
         m_selection.pixelSelection(), m_selection.resultStyle(),
         m_selection.exportLayoutCompaction());
-    const auto appearance = screenshotSelectionClipboardAppearance(
-        m_selection.pixelSelection().size(), m_selection.resultStyle(),
-        m_selection.exportLayoutCompaction());
+    auto frozen = m_exportService->freezeSelectionResult(m_selection.pixelSelection(),
+                                                         m_selection.resultStyle(),
+                                                         m_selection.exportLayoutCompaction());
     const QPointer<ScreenshotController> receiver(&owner);
-    const bool scheduled = m_exportService->requestSelectionResult(
-        m_selection.pixelSelection(), m_selection.resultStyle(), &owner,
-        [receiver, generation = *exportGeneration, output, historyCandidate, placement,
-         appearance](QImage image) mutable {
+    const bool scheduled =
+        frozen.load && frozen.load(&owner, [receiver, generation = *exportGeneration, output,
+                                            historyCandidate, placement,
+                                            appearance = screenshotSelectionClipboardAppearance(
+                                                std::move(frozen.frame))](QImage image) mutable {
             if (receiver && receiver->m_impl && receiver->m_impl->imageExportCurrent(generation))
                 receiver->m_impl->saveImageForCopy(std::move(image), generation, std::move(output),
                                                    historySource, historyCandidate, placement,
-                                                   appearance);
-        },
-        m_selection.exportLayoutCompaction());
+                                                   std::move(appearance));
+        });
     if (!scheduled) {
         static_cast<void>(finishImageExport(*exportGeneration));
         qWarning("Failed to schedule screenshot clipboard export");
@@ -8956,16 +8962,17 @@ std::shared_ptr<ScreenshotExportArtifact> ScreenshotController::mcpExportArtifac
         m_impl->m_captureEpoch != epoch)
         return {};
     const auto compaction = m_impl->m_selection.exportLayoutCompaction();
-    auto load = m_impl->m_exportService->freezeSelectionResult(selection, style, compaction, scale);
-    if (!load)
+    auto frozen =
+        m_impl->m_exportService->freezeSelectionResult(selection, style, compaction, scale);
+    if (!frozen.load)
         return {};
     return std::make_shared<ScreenshotExportArtifact>(ScreenshotExportSource::fromImageLoader(
-        [guard, epoch, load = std::move(load)](QObject* receiver,
-                                               std::function<void(QImage)> done) {
+        [guard, epoch, load = std::move(frozen.load)](QObject* receiver,
+                                                      std::function<void(QImage)> done) {
             return guard && guard->m_impl->m_captureEpoch == epoch &&
                    load(receiver, std::move(done));
         },
-        placement, screenshotSelectionClipboardAppearance(selection.size(), style, compaction)));
+        placement, screenshotSelectionClipboardAppearance(std::move(frozen.frame))));
 }
 bool ScreenshotController::mcpPinArtifact(std::shared_ptr<ScreenshotExportArtifact> artifact,
                                           std::function<void(bool)> completion) {

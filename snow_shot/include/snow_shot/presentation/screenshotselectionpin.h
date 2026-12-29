@@ -2,64 +2,42 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTSELECTIONPIN_H
 
 #include "snow_shot/presentation/screenshotselectionexportworkflowports.h"
-#include "snow_shot/storage/pinnedwindowtypes.h"
+#include "snow_shot/image/screenshotselectionrasterplan.h"
 #include "snow_shot/presentation/screenshotclipboardappearance.h"
 
 class ScreenshotDisplaySession;
 
-// The image already contains its effects. Retain their outline independently.
-[[nodiscard]] inline snow_shot::storage::PinnedBorderAppearance
-screenshotSelectionBorderAppearance(const QSize& contentSize, const ScreenshotResultStyle& style,
-                                    ScreenshotLayoutCompaction compaction = {}) {
-    const auto normalized = ScreenshotResultCompositor::normalizedStyle(style);
-    if (compaction.enabled && style.region) {
-        const auto plan = ScreenshotResultCompositor::layoutCompactionForContent(
-            contentSize, normalized, compaction);
-        if (!plan->isValid())
-            return {};
-        if (plan->changed)
-            return screenshotSelectionBorderAppearance(
-                plan->outputSize, compactedScreenshotResultStyle(style, *plan));
-    }
-    const auto layout = ScreenshotResultCompositor::layoutForContent(contentSize, normalized);
-    return {layout.outputRect.size(),
-            QRectF(layout.contentRect),
-            static_cast<qreal>(normalized.cornerRadius),
-            normalized.borderType == ScreenshotSelectionBorderType::Shadow &&
-                normalized.shadowWidth > 0,
-            normalized.region,
-            normalized.borderType == ScreenshotSelectionBorderType::Border &&
-                normalized.borderWidth > 0};
-}
-
 // Use the exact placement plan that produced the selection, including when the
 // plan was computed on a document worker with its own layout cache.
-[[nodiscard]] inline snow_shot::storage::PinnedBorderAppearance
+[[nodiscard]] inline snow_shot::ImageFrame
 screenshotSelectionBorderAppearance(const ScreenshotPinnedSelectionRequest& request) {
-    if (request.layoutChanged())
-        return screenshotSelectionBorderAppearance(
-            request.layoutPlan->outputSize,
-            compactedScreenshotResultStyle(request.resultStyle, *request.layoutPlan));
-    return screenshotSelectionBorderAppearance(request.selection.size(), request.resultStyle);
+    if (request.rasterFrame)
+        return *request.rasterFrame;
+    return ScreenshotSelectionRasterPlan{request.selection.size(), 1.0, request.resultStyle,
+                                         request.layoutPlan}
+        .frame();
 }
 
-[[nodiscard]] inline bool screenshotSelectionNeedsCheckerboard(
-    const std::optional<snow_shot::storage::PinnedBorderAppearance>& appearance) {
-    return appearance && appearance->region &&
-           (appearance->region->custom() || appearance->region->rectCount() != 1 ||
-            appearance->region->boundingRect() !=
-                QRect(QPoint(), appearance->contentRect.size().toSize()));
+[[nodiscard]] inline bool
+screenshotSelectionNeedsCheckerboard(const std::optional<snow_shot::ImageFrame>& appearance) {
+    return appearance && (appearance->isEmpty() || !appearance->isRectangle());
 }
 
-// Snapshot the presentation of an already composited selection. Raster size is
-// finalized by the export worker, independently of the platform window units.
 [[nodiscard]] inline ScreenshotClipboardAppearance
-screenshotSelectionClipboardAppearance(const QSize& contentSize, const ScreenshotResultStyle& style,
-                                       ScreenshotLayoutCompaction compaction = {}) {
+screenshotSelectionClipboardAppearance(snow_shot::ImageFrame frame) {
     ScreenshotClipboardAppearance result;
-    result.borderAppearance = screenshotSelectionBorderAppearance(contentSize, style, compaction);
-    result.rasterSize = result.borderAppearance->sourceSize;
+    result.rasterSize = frame.sourceSize;
+    result.borderAppearance = std::move(frame);
     result.checkerboardEnabled = screenshotSelectionNeedsCheckerboard(result.borderAppearance);
+    return result;
+}
+
+[[nodiscard]] inline std::optional<ScreenshotClipboardAppearance>
+screenshotRasterAppearance(const QSize& pixels, const std::optional<snow_shot::ImageFrame>& frame) {
+    if (!frame)
+        return {};
+    auto result = screenshotSelectionClipboardAppearance(*frame);
+    result.rasterSize = pixels;
     return result;
 }
 

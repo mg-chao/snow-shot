@@ -1,6 +1,6 @@
 #pragma once
 
-#include "snow_shot/presentation/screenshotresultcompositor.h"
+#include "snow_shot/image/screenshotselectionrasterplan.h"
 #include "snow_draw_qt/snow_canvas_export_types.h"
 #include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_draw_qt/snow_canvas_region_filter.h"
@@ -12,7 +12,6 @@
 #include <functional>
 
 namespace screenshot_selection_background {
-inline constexpr qint64 kMaximumRasterPixels = 100000000;
 enum class CaptureArea { FullResult, Content };
 
 struct Span {
@@ -146,8 +145,8 @@ inline QImage renderScreenshotSelectionBackground(
         return {};
     using namespace screenshot_selection_background;
     const auto layout = ScreenshotResultCompositor::layoutForContent(contentSize, outputStyle);
-    if (!layout.isValid() ||
-        qint64(layout.outputRect.width()) * layout.outputRect.height() > kMaximumRasterPixels)
+    if (!layout.isValid() || qint64(layout.outputRect.width()) * layout.outputRect.height() >
+                                 ScreenshotSelectionRasterPlan::maximumRasterPixels)
         return {};
     const QSizeF canvasUnitsPerPixel(selection.width() / sourcePixelSize.width(),
                                      selection.height() / sourcePixelSize.height());
@@ -161,7 +160,8 @@ inline QImage renderScreenshotSelectionBackground(
                                                       1.0 / canvasUnitsPerPixel.width());
         const qreal sigma = parameters.logicalSigma * parameters.devicePixelRatio;
         // Even a one-pixel tile would exceed the raster budget with this much support.
-        if (!std::isfinite(sigma) || sigma * sigma > kMaximumRasterPixels)
+        if (!std::isfinite(sigma) ||
+            sigma * sigma > ScreenshotSelectionRasterPlan::maximumRasterPixels)
             return {};
         support = snowCanvasRegionFilterSupportPixels(parameters);
         parameters.gridOriginInImage = QPointF(layout.contentRect.topLeft()) -
@@ -198,7 +198,8 @@ inline QImage renderScreenshotSelectionBackground(
             const QRect tile = QRect(x, y, tileSide, tileSide).intersected(result.rect());
             const QRect targetTile = tile.translated(target.topLeft());
             const QRect samples = targetTile.adjusted(-support, -support, support, support);
-            if (qint64(samples.width()) * samples.height() > kMaximumRasterPixels)
+            if (qint64(samples.width()) * samples.height() >
+                ScreenshotSelectionRasterPlan::maximumRasterPixels)
                 return {};
             auto source = snowCanvasAllocateZeroedImage(samples.size(), result.format());
             if (source.isNull() || !paintCapture(source, samples.topLeft(), sources, selection,

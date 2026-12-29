@@ -3639,7 +3639,7 @@ void combinedCopiesPreserveImagePlacementAndAppearance(ScreenshotController& con
     appearance.checkerboardEnabled = true;
     appearance.showBorder = false;
     appearance.showShadow = true;
-    appearance.borderAppearance = snow_shot::storage::PinnedBorderAppearance{
+    appearance.borderAppearance = snow_shot::ImageFrame{
         image.size(), QRectF(4, 4, image.width() - 8, image.height() - 8), 6, true, {}};
     QObject receiver;
     for (const auto format : {ScreenshotImageFileFormat::Png, ScreenshotImageFileFormat::Jpeg,
@@ -4487,10 +4487,15 @@ void capturePinKeepsEditableAnnotations() {
         if (!redoOnly) {
             waitUntil([&] { return storage.captureHistory().records().size() > historyCount; },
                       "pin history preview is published");
-            const auto preview = storage.captureHistory().loadResultImage(
-                storage.captureHistory().records().first());
+            const auto record = storage.captureHistory().records().first();
+            const auto preview = storage.captureHistory().loadResultImage(record);
             require(preview && samePixels(*preview, composite),
                     "history preview includes annotations and retains the original layout");
+            if (compact)
+                require(
+                    record.result && !record.result->layout.compaction.enabled &&
+                        record.selection.layoutCompaction == selection.layoutCompaction,
+                    "editable pin history stores its uncompressed layout and toolbar preference");
         }
         if (!editable) {
             require(!imported.hasDocumentContent() && !imported.canUndo() && !imported.canRedo() &&
@@ -5660,10 +5665,11 @@ void screenshotImageEditingHandoffPreservesNewerCaptureActions() {
     auto& commands = Access::commands(controller);
 
     std::function<void(bool)> loaded;
-    controller.setImageEditingPresenter([&](QImage, std::function<void(bool)> completion) {
-        loaded = std::move(completion);
-        return true;
-    });
+    controller.setImageEditingPresenter(
+        [&](ScreenshotExportImageResult, std::function<void(bool)> completion) {
+            loaded = std::move(completion);
+            return true;
+        });
     const auto invoke = [&] {
         return commands.invoke(&ScreenshotToolbarCommandSink::openSelectionInImageEditor);
     };
@@ -5910,8 +5916,11 @@ void screenshotImageEditingHandoff() {
     std::function<void(bool)> loaded;
     QImage firstExport;
     int presentations = 0;
-    const auto deferLoad = [&](QImage image, std::function<void(bool)> completion) {
-        firstExport = std::move(image);
+    std::optional<ScreenshotClipboardAppearance> frame;
+    const auto deferLoad = [&](ScreenshotExportImageResult result,
+                               std::function<void(bool)> completion) {
+        firstExport = std::move(result.image);
+        frame = std::move(result.appearance);
         loaded = std::move(completion);
         ++presentations;
         return true;
@@ -5923,7 +5932,10 @@ void screenshotImageEditingHandoff() {
     };
     require(invoke() && !invoke(), "only one Image editing handoff can wait on a capture");
     waitUntil([&] { return bool(loaded); }, "render the capture before opening the editor");
-    require(firstExport.size() == QSize(40, 25) &&
+    require(firstExport.size() == QSize(40, 25) && frame &&
+                frame->rasterSize == firstExport.size() && frame->borderAppearance &&
+                frame->borderAppearance->sourceSize == QSize(80, 50) &&
+                frame->borderAppearance->cornerRadius == 6 &&
                 firstExport.pixelColor(11, 9) == QColor(Qt::red) &&
                 firstExport.pixelColor(0, 0).alpha() < firstExport.pixelColor(2, 12).alpha() &&
                 !controller.captureAvailable(),
@@ -5947,13 +5959,10 @@ void screenshotImageEditingHandoff() {
     Access::selection(controller).setSelectionRect(originalSelection);
 
     ImageEditingWindowCoordinator editors({});
-    const auto presentDocument = [&](QImage image, std::function<void(bool)> completion) {
-        ImageEditingSource source;
-        source.pixelSize = image.size();
-        source.canvasRect = QRectF(QPointF(), QSizeF(source.pixelSize));
-        source.image = std::move(image);
-        source.flattened = true;
-        return editors.presentDocument(std::move(source), std::move(completion));
+    const auto presentDocument = [&](ScreenshotExportImageResult result,
+                                     std::function<void(bool)> completion) {
+        return editors.presentDocument(completeImageEditingComposite({}, std::move(result)),
+                                       std::move(completion));
     };
     controller.setImageEditingPresenter(presentDocument);
     for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
@@ -5984,6 +5993,7 @@ void screenshotImageEditingHandoff() {
     controller.setImageEditingPresenter(deferLoad);
     require(invoke(), "start an editor handoff from a scrolling capture");
     waitUntil([&] { return bool(loaded); }, "the scrolling raster is ready for the editor");
+    require(!frame || !frame->borderAppearance, "scrolling does not inherit the selection outline");
     require(Access::scrollingCapturePausedForExport(controller),
             "scrolling stays paused past snapshot acquisition until editor completion");
     bool trimChanged = false;
@@ -6080,10 +6090,11 @@ void scrollingMcpExportCompletesWhenMaterializationIsRejected() {
             "rejection completes once without adding work or waiting for unrelated exports");
 
     int editorRequests = 0;
-    controller.setImageEditingPresenter([&](QImage, std::function<void(bool)>) {
-        ++editorRequests;
-        return false;
-    });
+    controller.setImageEditingPresenter(
+        [&](ScreenshotExportImageResult, std::function<void(bool)>) {
+            ++editorRequests;
+            return false;
+        });
     require(ScreenshotControllerTestAccess::commands(controller)
                 .invoke(&ScreenshotToolbarCommandSink::openSelectionInImageEditor),
             "the scrolling handoff can start before materialization is rejected");
@@ -6368,11 +6379,12 @@ void scrollingImageToolsShareHiDpiOutput() {
 
         QImage editorImage;
         std::function<void(bool)> loaded;
-        controller.setImageEditingPresenter([&](QImage image, std::function<void(bool)> done) {
-            editorImage = std::move(image);
-            loaded = std::move(done);
-            return true;
-        });
+        controller.setImageEditingPresenter(
+            [&](ScreenshotExportImageResult result, std::function<void(bool)> done) {
+                editorImage = std::move(result.image);
+                loaded = std::move(done);
+                return true;
+            });
         edit->click();
         require(Access::imageEditingHandoffPending(controller) &&
                     !Access::commands(controller)
@@ -9538,9 +9550,10 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
         ScreenshotController controller;
         snow_shot::presentation::ImageEditingServices services;
-        services.pin = [&controller](QImage image, auto completion) {
+        services.pin = [&controller](ScreenshotExportImageResult rendered, auto completion) {
             ScreenshotClipboardContent content;
-            content.image = std::move(image);
+            content.image = std::move(rendered.image);
+            content.appearance = std::move(rendered.appearance);
             return controller.mcpPinContent(std::move(content), std::move(completion));
         };
         snow_shot::presentation::ImageEditingWindow editor(std::move(services));
@@ -9571,6 +9584,18 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         require(visiblePins()[0]->persistenceSnapshot().id !=
                     visiblePins()[1]->persistenceSnapshot().id,
                 "successive editor pins have independent persistent identities");
+        source.borderAppearance = snow_shot::ImageFrame{
+            source.image.size(), source.canvasRect.adjusted(1, 1, -1, -1), 3, true, {}};
+        editor.present(source);
+        editor.palette()->pinRequested();
+        waitUntil([&] { return exports == 3 && visiblePins().size() == 3; },
+                  "pin an unchanged screenshot through the controller");
+        require(std::ranges::any_of(visiblePins(),
+                                    [&](auto* pin) {
+                                        return pin->persistenceSnapshot().borderAppearance ==
+                                               source.borderAppearance;
+                                    }),
+                "editor pinning keeps the original frame for the next edit");
         editor.shutdown();
         closePins();
         return EXIT_SUCCESS;

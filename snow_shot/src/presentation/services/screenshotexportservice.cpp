@@ -28,24 +28,21 @@
 #include <utility>
 
 namespace {
-using LayoutPlan = std::shared_ptr<const ScreenshotLayoutCompactionPlan>;
-
 class ScreenshotExportWorker final : public QObject {
   public:
     QImage renderSelection(const SnowCanvasRenderSnapshot& snapshot,
                            const SnowCanvasSmartEraseSnapshot& smartErase, const QRect& selection,
-                           const ScreenshotResultStyle& style,
                            const QList<CanvasExportSource>& sources,
-                           const ScreenshotSelectionRenderSpec& spec = {}, LayoutPlan plan = {},
+                           const ScreenshotSelectionRasterPlan& raster,
                            bool renderAnnotations = true) {
         // This thread outlives captures. Release caches on the owning thread,
         // including failure exits, before publishing the completed result.
-        const auto releaseCaches = qScopeGuard([this, &style] {
+        const auto releaseCaches = qScopeGuard([this, &raster] {
             if (m_runtime != nullptr && !m_runtime->clearDocumentPreservingViewports()) {
                 // An invalid runtime must not retain the previous export's document.
                 m_runtime.reset();
             }
-            resetScreenshotSelectionRenderCaches(style);
+            resetScreenshotSelectionRenderCaches(raster.outputStyle);
         });
         // The pin trace needs the export baseline even though these stages are
         // shared with the clipboard-copy flows; the sink drops records whenever
@@ -74,10 +71,8 @@ class ScreenshotExportWorker final : public QObject {
             }
             m_runtime->restoreSmartEraseSnapshot(smartErase);
         }
-        const auto pixelSize = spec.isValid() ? spec.pixelSize : selection.size();
-        QImage image =
-            renderScreenshotSelection(renderAnnotations ? m_runtime.get() : nullptr, selection,
-                                      pixelSize, spec.scale, style, sources, plan.get());
+        QImage image = renderScreenshotSelection(renderAnnotations ? m_runtime.get() : nullptr,
+                                                 selection, raster, sources);
         if (image.isNull()) {
             return {};
         }
@@ -89,19 +84,20 @@ class ScreenshotExportWorker final : public QObject {
         return image;
     }
 
-    ScreenshotSelectionClipboardResult prepareSelectionClipboard(
-        const SnowCanvasRenderSnapshot& snapshot, const SnowCanvasSmartEraseSnapshot& smartErase,
-        const QRect& selection, const ScreenshotResultStyle& style,
-        const QList<CanvasExportSource>& sources, const ScreenshotSelectionRenderSpec& spec,
-        std::optional<ScreenshotClipboardPlacement> placement,
-        ScreenshotImageEncodingOptions encoding, ScreenshotLayoutCompaction compaction,
-        LayoutPlan plan) {
-        const auto releasePlan = qScopeGuard([] { resetScreenshotLayoutCompactionCache(); });
+    ScreenshotSelectionClipboardResult
+    prepareSelectionClipboard(const SnowCanvasRenderSnapshot& snapshot,
+                              const SnowCanvasSmartEraseSnapshot& smartErase,
+                              const QRect& selection, const QList<CanvasExportSource>& sources,
+                              const ScreenshotSelectionRasterPlan& raster,
+                              std::optional<ScreenshotClipboardPlacement> placement,
+                              ScreenshotImageEncodingOptions encoding) {
+        // A scaled frame derives the same contour as the renderer. Build it first so
+        // renderSelection can reuse it and release the caches on every return path.
+        auto appearance = screenshotSelectionClipboardAppearance(raster.frame());
         ScreenshotSelectionClipboardResult result;
-        result.image = renderSelection(snapshot, smartErase, selection, style, sources, spec, plan);
+        result.image = renderSelection(snapshot, smartErase, selection, sources, raster);
         result.payload = ScreenshotClipboardService::prepareImage(
-            result.image, encoding, std::move(placement),
-            screenshotSelectionClipboardAppearance(selection.size(), style, compaction));
+            result.image, encoding, std::move(placement), std::move(appearance));
         return result;
     }
 
@@ -153,11 +149,11 @@ bool ScreenshotExportService::requestSelectionResultAtScale(const QRect& selecti
                                                             ScreenshotLayoutCompaction compaction) {
     if (!receiver || !callback)
         return false;
-    auto load = freezeSelectionResult(selection, style, compaction, scale);
-    return load && load(receiver, std::move(callback));
+    auto frozen = freezeSelectionResult(selection, style, compaction, scale);
+    return frozen.load && frozen.load(receiver, std::move(callback));
 }
 
-ScreenshotExportService::SelectionImageLoader
+ScreenshotExportService::FrozenSelection
 ScreenshotExportService::freezeSelectionResult(const QRect& selection,
                                                const ScreenshotResultStyle& style,
                                                ScreenshotLayoutCompaction compaction, qreal scale) {
@@ -179,7 +175,7 @@ ScreenshotExportService::freezeSelectionResult(const QRect& selection,
     spec.scale *= scale;
     spec.pixelSize = screenshotSelectionRenderedPixelSize(selection.size(), spec.scale);
     const auto plan = screenshotSelectionExportPlan(style, spec, compaction);
-    if (!validScreenshotSelectionExportSize(style, spec, plan))
+    if (!plan.isValid())
         return {};
     QList<CanvasExportSource> sources;
     {
@@ -195,9 +191,9 @@ ScreenshotExportService::freezeSelectionResult(const QRect& selection,
     }
     const QPointer<ScreenshotExportWorker> worker(static_cast<ScreenshotExportWorker*>(m_worker));
     const QPointer<QObject> guardedCompletionContext(m_completionContext);
-    return [worker, guardedCompletionContext, snapshot = std::move(snapshot),
-            smartErase = std::move(smartErase), selection, style, sources = std::move(sources),
-            spec, plan, requestTimer](QObject* receiver, ImageCallback callback) mutable {
+    auto load = [worker, guardedCompletionContext, snapshot = std::move(snapshot),
+                 smartErase = std::move(smartErase), selection, sources = std::move(sources), plan,
+                 requestTimer](QObject* receiver, ImageCallback callback) mutable {
         if (!guardedCompletionContext || !worker || !receiver || !callback ||
             snapshot.document.isEmpty())
             return false;
@@ -209,14 +205,14 @@ ScreenshotExportService::freezeSelectionResult(const QRect& selection,
             snow_shot::runtime::trackRuntimeWork(
                 [worker, guardedReceiver, guardedCompletionContext,
                  snapshot = std::exchange(snapshot, {}), smartErase = std::move(smartErase),
-                 selection, style, sources = std::move(sources), spec, plan, requestTimer,
-                 workerQueueTimer, callback = std::move(callback)]() mutable {
+                 selection, sources = std::move(sources), plan, requestTimer, workerQueueTimer,
+                 callback = std::move(callback)]() mutable {
                     if (guardedReceiver.isNull() || guardedCompletionContext.isNull())
                         return;
                     snow_shot::presentation::clipboard_perf::duration(
                         "export.worker_queue_delay", workerQueueTimer.elapsedNanoseconds());
-                    QImage image = worker->renderSelection(snapshot, smartErase, selection, style,
-                                                           sources, spec, plan);
+                    QImage image =
+                        worker->renderSelection(snapshot, smartErase, selection, sources, plan);
                     smartErase = {};
                     snapshot.document.clear();
                     sources.clear();
@@ -251,6 +247,7 @@ ScreenshotExportService::freezeSelectionResult(const QRect& selection,
             scheduled ? "export.request_scheduled" : "export.failure.schedule_worker", 1);
         return scheduled;
     };
+    return {std::move(load), plan.frame()};
 }
 
 bool ScreenshotExportService::requestSelectionClipboard(const QRect& selection,
@@ -280,7 +277,7 @@ bool ScreenshotExportService::requestSelectionClipboard(const QRect& selection,
     }
     const auto spec = screenshotSelectionRenderSpec(m_context.displaySession, selection);
     const auto plan = screenshotSelectionExportPlan(style, spec, compaction);
-    if (!validScreenshotSelectionExportSize(style, spec, plan))
+    if (!plan.isValid())
         return false;
     QList<CanvasExportSource> sources;
     {
@@ -301,15 +298,14 @@ bool ScreenshotExportService::requestSelectionClipboard(const QRect& selection,
     const bool scheduled = QMetaObject::invokeMethod(
         worker,
         snow_shot::runtime::trackRuntimeWork([worker, guardedReceiver, guardedCompletionContext,
-                                              snapshot, smartErase, selection, style, sources, spec,
-                                              placement, encoding, compaction, plan, requestTimer,
-                                              workerQueueTimer,
+                                              snapshot, smartErase, selection, sources, placement,
+                                              encoding, plan, requestTimer, workerQueueTimer,
                                               callback = std::move(callback)]() mutable {
             snow_shot::presentation::clipboard_perf::duration(
                 "export.worker_queue_delay", workerQueueTimer.elapsedNanoseconds());
             auto result = std::make_shared<ScreenshotSelectionClipboardResult>(
-                worker->prepareSelectionClipboard(snapshot, smartErase, selection, style, sources,
-                                                  spec, placement, encoding, compaction, plan));
+                worker->prepareSelectionClipboard(snapshot, smartErase, selection, sources, plan,
+                                                  placement, encoding));
             smartErase = {};
             snapshot.document.clear();
             sources.clear();
@@ -406,8 +402,8 @@ bool ScreenshotExportService::schedulePinnedSelection(ScreenshotPinnedSelectionR
     return true;
 }
 
-ScreenshotExportService::PinnedSelectionRender ScreenshotExportService::freezePinnedSelection(
-    const ScreenshotPinnedSelectionRequest& request) const {
+ScreenshotExportService::PinnedSelectionRender
+ScreenshotExportService::freezePinnedSelection(ScreenshotPinnedSelectionRequest& request) const {
     if (!request.isPrepared() || !m_worker || !m_thread || !m_thread->isRunning() ||
         !m_completionContext)
         return {};
@@ -433,12 +429,13 @@ ScreenshotExportService::PinnedSelectionRender ScreenshotExportService::freezePi
 
     const auto plan =
         screenshotSelectionExportPlan(request.resultStyle, renderSpec, request.layoutCompaction);
-    if (!validScreenshotSelectionExportSize(request.resultStyle, renderSpec, plan))
+    if (!plan.isValid())
         return {};
+    request.rasterFrame = plan.frame();
     const QPointer<ScreenshotExportWorker> worker(static_cast<ScreenshotExportWorker*>(m_worker));
     return [worker, snapshot = std::move(snapshot), smartErase = std::move(smartErase),
-            sources = std::move(sources), selection = request.selection,
-            style = request.resultStyle, plan, renderSpec, renderAnnotations]() mutable {
+            sources = std::move(sources), selection = request.selection, plan,
+            renderAnnotations]() mutable {
         if (!worker || sources.isEmpty())
             return ScreenshotPinnedSelectionResultHandle{};
         const auto resultState = std::make_shared<ScreenshotPinnedSelectionResultHandle::State>();
@@ -446,15 +443,14 @@ ScreenshotExportService::PinnedSelectionRender ScreenshotExportService::freezePi
             worker,
             snow_shot::runtime::trackRuntimeWork(
                 [worker, resultState, snapshot = std::move(snapshot),
-                 smartErase = std::move(smartErase), sources = std::move(sources), selection, style,
-                 plan, renderSpec, renderAnnotations]() mutable {
+                 smartErase = std::move(smartErase), sources = std::move(sources), selection, plan,
+                 renderAnnotations]() mutable {
                     SNOW_SHOT_PIN_PERF_SCOPE("export.worker_callback");
                     if (!worker || resultState->isCancelled())
                         return;
                     SNOW_SHOT_PIN_PERF_MILESTONE("export.render_started");
-                    QImage image =
-                        worker->renderSelection(snapshot, smartErase, selection, style, sources,
-                                                renderSpec, plan, renderAnnotations);
+                    QImage image = worker->renderSelection(snapshot, smartErase, selection, sources,
+                                                           plan, renderAnnotations);
                     smartErase = {};
                     snapshot.document.clear();
                     sources.clear();

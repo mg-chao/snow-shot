@@ -21,6 +21,7 @@
 #include <QDropEvent>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
@@ -29,6 +30,7 @@
 #include <QThread>
 #include <QUrl>
 #include <QScopeGuard>
+#include <algorithm>
 #include <atomic>
 #include <stdexcept>
 
@@ -68,12 +70,15 @@ void loaded(ImageEditingWindow& window) {
     awaitCondition([&] { return !window.loading(); }, "file import finishes");
     require(!window.document()->image().isNull(), "file import loads pixels");
 }
-void drop(ImageEditingWindow& window, const QStringList& paths) {
+void drop(ImageEditingWindow& window, const QStringList& paths,
+          const std::optional<ScreenshotClipboardAppearance>& appearance = {}) {
     QMimeData mime;
     QList<QUrl> urls;
     for (const auto& path : paths)
         urls.append(QUrl::fromLocalFile(path));
     mime.setUrls(urls);
+    if (appearance)
+        setScreenshotClipboardAppearance(mime, *appearance);
     QDragEnterEvent enter(QPointF(50, 50), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(surface(window), &enter);
     require(enter.isAccepted(), "empty editor accepts local image drag");
@@ -175,6 +180,187 @@ void stripRastersRetainTheirBudget(const QString& path) {
             "budget denial precedes allocation");
 }
 
+ScreenshotRegionGeometry regionWithCutout(QSize size) {
+    QPainterPath outer;
+    outer.addRect(QRectF(QPointF(), size));
+    QPainterPath hole;
+    hole.addEllipse(QRectF(15, 15, 30, 30));
+    return ScreenshotRegionGeometry::fromPath(outer, ScreenshotRegionType::Rectangle)
+        .subtracted(ScreenshotRegionGeometry::fromPath(hole, ScreenshotRegionType::Curve));
+}
+
+void importedOutlinesRetainTheirBudget(const QString& first, const QString& second) {
+    const auto usage = [] { return imageStitchingResourceUsage().reservedBytes; };
+    const auto baseline = usage();
+    const QSize size(100, 80);
+    ScreenshotClipboardAppearance appearance;
+    appearance.rasterSize = size;
+    appearance.borderAppearance = snow_shot::ImageFrame{
+        size, QRectF(QPointF(), size), 0, false,
+        ScreenshotRegionGeometry(QRegion(0, 0, 30, 80) + QRect(70, 0, 30, 80))};
+    for (const bool files : {false, true}) {
+        QImage retainedPixels;
+        std::optional<snow_shot::ImageFrame> retainedFrame;
+        ImageCropHistory retainedHistory;
+        qint64 outlineBytes = 0;
+        qint64 coverageBytes = 0;
+        {
+            ImageEditingWindowCoordinator coordinator({});
+            ScreenshotClipboardContentSnapshot snapshot;
+            QStringList paths;
+            if (files) {
+                appearance.borderAppearance->region = regionWithCutout(size);
+                const QFileInfo file(first);
+                paths = {second, first};
+                appearance.filePath = screenshotClipboardFilePath(first);
+                appearance.fileSize = file.size();
+                appearance.fileModifiedMs = file.lastModified().toMSecsSinceEpoch();
+            } else {
+                snapshot.detachedImage = QImage(size, QImage::Format_ARGB32);
+                snapshot.detachedImage.fill(Qt::red);
+            }
+            snapshot.encodedAppearance = encodeScreenshotClipboardAppearance(appearance);
+            require(!snapshot.encodedAppearance.isEmpty(), "encode a compound import outline");
+            auto reservation = reserveImageStitchingImport(snapshot.encodedAppearance.size() +
+                                                           snapshot.detachedImage.sizeInBytes());
+            coordinator.presentDroppedImage(std::move(snapshot), std::move(reservation), paths);
+            awaitCondition([&] { return coordinator.windows().size() == (files ? 2 : 1); },
+                           "open the window that owns the outline");
+            qint64 rasterBytes = 0;
+            for (const auto& window : coordinator.windows()) {
+                loaded(*window);
+                rasterBytes += window->document()->image().sizeInBytes();
+            }
+            auto* document = coordinator.windows().last()->document();
+            retainedFrame = document->snapshot().borderAppearance;
+            require(retainedFrame && retainedFrame->region, "keep the imported outline");
+            outlineBytes = retainedFrame->region->operandBytesEstimate();
+            retainedPixels = document->image();
+            retainedHistory = document->cropHistory();
+            coverageBytes = usage() - baseline - rasterBytes - outlineBytes;
+            require(
+                retainedFrame == appearance.borderAppearance && retainedHistory.hasOutline() &&
+                    coverageBytes > 0,
+                "the matching image reserves its original outline and crop coverage separately");
+            require(document->crop(ImageStripAxis::Columns, 0, 5),
+                    "replace the imported raster while the original outline remains live");
+            coordinator.shutdown();
+        }
+        awaitCondition(
+            [&] {
+                return usage() ==
+                       baseline + retainedPixels.sizeInBytes() + outlineBytes + coverageBytes;
+            },
+            "a worker holding history retains the same coverage after the window closes");
+        retainedPixels = {};
+        require(usage() == baseline + outlineBytes + coverageBytes,
+                "the outlines outlive the source pixels");
+        retainedFrame.reset();
+        require(usage() == baseline + coverageBytes,
+                "a retained history owns only its crop coverage");
+        retainedHistory = {};
+        require(usage() == baseline, "the last history releases the coverage reservation");
+    }
+}
+
+void validatedContourSurvivesUntilPreparation() {
+    const QSize size(100, 80);
+    ScreenshotClipboardAppearance appearance;
+    appearance.rasterSize = size;
+    appearance.borderAppearance =
+        snow_shot::ImageFrame{size, QRectF(QPointF(), size), 0, false, regionWithCutout(size)};
+    ScreenshotClipboardContentSnapshot snapshot;
+    snapshot.detachedImage = QImage(size, QImage::Format_ARGB32);
+    snapshot.detachedImage.fill(Qt::white);
+    snapshot.encodedAppearance = encodeScreenshotClipboardAppearance(appearance);
+    const auto ordinary = decodeScreenshotClipboardAppearance(snapshot.encodedAppearance);
+    require(ordinary && ordinary->borderAppearance && ordinary->borderAppearance->region,
+            "decode a frame with a Boolean cutout");
+    const auto cold = ordinary->borderAppearance->region->retainedBytesEstimate();
+    const auto decoded = ScreenshotClipboardContentReader::decode(std::move(snapshot));
+    require(decoded && decoded->appearance && decoded->appearance->borderAppearance &&
+                decoded->appearance->borderAppearance->region &&
+                decoded->appearance->borderAppearance->region->retainedBytesEstimate() > cold,
+            "editable clipboard decoding keeps its validated Boolean contour for preparation");
+    ImageEditingSource source;
+    source.image = decoded->image;
+    source.canvasRect = source.image.rect();
+    source.borderAppearance = decoded->appearance->borderAppearance;
+    const auto load = ImageEditingDocument::prepareLoad(std::move(source));
+    require(load.source().error.isEmpty() &&
+                load.source().borderAppearance->region->retainedBytesEstimate() == cold,
+            "preparation retires the cached contour after taking the crop path");
+}
+
+void compoundOutlinePreparation() {
+    const auto usage = [] { return imageStitchingResourceUsage().reservedBytes; };
+    const auto baseline = usage();
+    ImageEditingSource source;
+    source.image = QImage(200, 160, QImage::Format_ARGB32_Premultiplied);
+    source.image.fill(Qt::white);
+    source.canvasRect = source.image.rect();
+    QPainterPath path;
+    path.moveTo(0, 0);
+    constexpr int segments = 4096;
+    for (int i = 1; i <= segments; ++i)
+        path.lineTo(100.0 * i / segments, (i % 2) ? 30 : 50);
+    path.lineTo(100, 80);
+    path.lineTo(0, 80);
+    path.closeSubpath();
+    source.borderAppearance = snow_shot::ImageFrame{
+        QSize(100, 80), QRectF(0, 0, 100, 80), 0, false,
+        ScreenshotRegionGeometry::fromPath(path, ScreenshotRegionType::Freehand)};
+    const auto originalBytes = source.borderAppearance->region->retainedBytesEstimate();
+    {
+        ImageEditingDocument document;
+        auto original = source;
+        original.borderAppearance.reset();
+        require(document.load(original), "start with an unrestricted image");
+        const auto checkpoint = document.checkpoint();
+        const auto cancelled = ImageEditingDocument::prepareLoad(source, [] { return true; });
+        require(cancelled.source().error == ImageEditingError::LoadFailed &&
+                    !document.applyLoad(cancelled) && usage() == baseline,
+                "cancelled preparation stops before acquiring outline storage");
+        // Only reserve accounting entries. Small increments keep the per-request
+        // physical headroom check independent of the machine's total RAM.
+        const auto target = imageStitchingResourceUsage().limitBytes - baseline - originalBytes -
+                            qint64(path.capacity()) * qint64(sizeof(QPainterPath::Element)) - 1024;
+        const auto pressure = reserveImageStitchingImport(0);
+        constexpr qint64 increment = 16 * 1024 * 1024;
+        for (qint64 bytes = 0; bytes < target; bytes += increment)
+            require(pressure && pressure->resize(std::min(bytes + increment, target)),
+                    "leave room for the source and path but not the boundary index");
+        const auto denied = ImageEditingDocument::prepareLoad(source);
+        require(denied.source().error == ImageEditingError::ImageTooLarge &&
+                    !document.applyLoad(denied) && document.checkpoint() == checkpoint &&
+                    !document.cropHistory().hasOutline(),
+                "denying the index keeps the prior document instead of discarding its outline");
+    }
+    require(usage() == baseline, "failed preparations release every reservation");
+    {
+        ImageEditingWindow window;
+        window.present(source);
+        require(window.loading() && window.document()->image().isNull(),
+                "compound geometry is prepared before the GUI can publish the source");
+        loaded(window);
+        const auto retained = usage() - baseline - originalBytes;
+        require(retained >=
+                    qint64(segments) * qint64(sizeof(QRectF) + sizeof(QPainterPath::Element)),
+                "reserve both the transformed outline and its per-segment boundary index");
+        require(window.document()->cropHistory().hasOutline(), "adopt the prepared crop geometry");
+        auto replacement = source;
+        replacement.borderAppearance.reset();
+        window.present(source);
+        require(window.loading(), "the next compound load starts asynchronously");
+        window.present(std::move(replacement));
+        loaded(window);
+        require(!window.document()->cropHistory().hasOutline(),
+                "a superseded preparation cannot replace a newer image");
+    }
+    awaitCondition([&] { return usage() == baseline; },
+                   "closing releases pending coverage and source");
+}
+
 void previewBackgroundFollowsImageAvailability() {
     auto& theme = styles::ThemeManager::instance();
     const auto originalTheme = theme.themeMode();
@@ -249,8 +435,8 @@ void emptyAndChooser(const QString& first, const QString& second) {
     std::function<void(QStringList)> choose;
     QImage exportedImage;
     ImageEditingServices services;
-    services.pin = [&](QImage image, auto complete) {
-        exportedImage = std::move(image);
+    services.pin = [&](ScreenshotExportImageResult rendered, auto complete) {
+        exportedImage = std::move(rendered.image);
         complete(true);
         return true;
     };
@@ -547,15 +733,28 @@ void clipboardPixelsAndReplacement() {
     ImageEditingWindow window;
     window.presentEmpty();
     const auto first = clipboardImage();
-    QApplication::clipboard()->setImage(first);
+    auto* styled = new QMimeData;
+    styled->setImageData(first);
+    ScreenshotClipboardAppearance appearance;
+    appearance.rasterSize = first.size();
+    appearance.borderAppearance =
+        snow_shot::ImageFrame{QSize(25, 20), QRectF(3, 2, 20, 15), 4, true, {}};
+    setScreenshotClipboardAppearance(*styled, appearance);
+    QApplication::clipboard()->setMimeData(styled);
     auto* add = surface(window)->findChild<AdButton*>(QStringLiteral("imageEditingAddImages"));
     keyPaste(add);
     require(window.loading(), "Paste in an empty editor starts asynchronous import");
     const auto second = clipboardImage(QSize(70, 60));
-    QApplication::clipboard()->setImage(second);
+    auto* mismatched = new QMimeData;
+    mismatched->setImageData(second);
+    setScreenshotClipboardAppearance(*mismatched, appearance);
+    QApplication::clipboard()->setMimeData(mismatched);
     window.paste();
     loaded(window);
     requireImage(window, first);
+    require(window.document()->snapshot().borderAppearance == appearance.borderAppearance &&
+                window.document()->cropHistory().hasOutline(),
+            "a pending paste keeps the frame from the same clipboard snapshot");
     require(!window.dirty() && window.canvas()->isVisible(),
             "pasted image opens a clean editable document and ignores busy Paste");
 
@@ -577,7 +776,8 @@ void clipboardPixelsAndReplacement() {
     discardDialog(window)->accept();
     loaded(window);
     requireImage(window, second);
-    require(!window.dirty() && !window.document()->undo(),
+    require(!window.dirty() && !window.document()->undo() &&
+                !window.document()->cropHistory().hasOutline(),
             "accepted replacement starts a clean independent editing history");
 
     QByteArray bytes;
@@ -616,16 +816,49 @@ void clipboardFilesAndShortcutScope(const QString& first, const QString& second,
     auto* mime = new QMimeData;
     mime->setUrls({QUrl::fromLocalFile(first), QUrl::fromLocalFile(second),
                    QUrl(QStringLiteral("https://example.com/remote.png"))});
+    ScreenshotClipboardAppearance appearance;
+    appearance.rasterSize = QSize(100, 80);
+    appearance.borderAppearance =
+        snow_shot::ImageFrame{appearance.rasterSize, QRectF(2, 2, 96, 76), 9, false, {}, true};
+    const QFileInfo file(first);
+    appearance.filePath = screenshotClipboardFilePath(first);
+    appearance.fileSize = file.size();
+    appearance.fileModifiedMs = file.lastModified().toMSecsSinceEpoch();
+    setScreenshotClipboardAppearance(*mime, appearance);
     QApplication::clipboard()->setMimeData(mime);
     window->paste();
     awaitCondition([&] { return coordinator.windows().size() == 2; },
                    "pasted image files open separate editor windows");
     loaded(*window);
     loaded(*coordinator.windows()[1]);
+    require(window->document()->snapshot().borderAppearance == appearance.borderAppearance &&
+                !coordinator.windows()[1]->document()->cropHistory().hasOutline(),
+            "file paste only applies the frame to the identified file");
     require(window->document()->snapshot().originalFileName == QStringLiteral("first.png") &&
                 coordinator.windows()[1]->document()->snapshot().originalFileName ==
                     QStringLiteral("second.PNG"),
             "pasted files retain order and export filenames");
+
+    ImageEditingWindowCoordinator drops({});
+    ScreenshotClipboardContentSnapshot captured;
+    captured.appearance = appearance;
+    drops.presentDroppedImage(std::move(captured), {}, {second, first});
+    awaitCondition([&] { return drops.windows().size() == 2; }, "drop both files in source order");
+    loaded(*drops.windows().first());
+    require(!drops.windows().first()->document()->cropHistory().hasOutline(),
+            "an unmatched file does not inherit the next file's outline");
+    auto* dropped = drops.windows().last().data();
+    loaded(*dropped);
+    require(dropped->document()->snapshot().borderAppearance == appearance.borderAppearance,
+            "a toolbar file drop keeps its matching screenshot outline");
+    ImageEditingWindow stale;
+    stale.presentEmpty();
+    ++appearance.fileModifiedMs;
+    drop(stale, {first}, appearance);
+    loaded(stale);
+    require(!stale.document()->cropHistory().hasOutline(),
+            "a stale file timestamp cannot apply an old outline to a new image");
+    stale.shutdown();
 
     QLineEdit input(surface(*window));
     input.show();
@@ -678,7 +911,7 @@ void clipboardBusyAndShutdown() {
     std::function<void(bool)> pin;
     ImageEditingServices services;
     services.chooseFiles = [&](QWidget*, auto done) { choose = std::move(done); };
-    services.pin = [&](QImage, auto done) {
+    services.pin = [&](ScreenshotExportImageResult, auto done) {
         pin = std::move(done);
         return true;
     };
@@ -711,13 +944,28 @@ void clipboardBusyAndShutdown() {
 void toolbarDropOpensInlineImage() {
     ImageEditingWindowCoordinator coordinator({});
     const auto pixels = clipboardImage();
-    ScreenshotClipboardContentSnapshot snapshot;
-    snapshot.detachedImage = pixels;
-    coordinator.presentDroppedImage(std::move(snapshot), reserveImageStitchingImport(0));
+    QMimeData mime;
+    mime.setImageData(pixels);
+    ScreenshotClipboardAppearance appearance;
+    appearance.rasterSize = pixels.size();
+    appearance.borderAppearance =
+        snow_shot::ImageFrame{pixels.size(), QRectF(3, 3, 44, 34), 4, true, {}};
+    setScreenshotClipboardAppearance(mime, appearance);
+    const auto pixelsOnly = ScreenshotClipboardContentReader::snapshotImageMimeData(&mime, 1);
+    require(pixelsOnly && !pixelsOnly->appearance && pixelsOnly->encodedAppearance.isEmpty(),
+            "pixel-only consumers skip screenshot metadata");
+    auto snapshot = ScreenshotClipboardContentReader::snapshotImageMimeData(
+        &mime, 1, {}, ScreenshotClipboardContentReader::ImageMetadata::PreserveFrame);
+    require(snapshot && !snapshot->appearance && !snapshot->encodedAppearance.isEmpty(),
+            "the editor defers appearance decoding to its import worker");
+    require(snapshot.has_value(), "capture inline image MIME data");
+    coordinator.presentDroppedImage(std::move(*snapshot), reserveImageStitchingImport(0));
     const auto windows = coordinator.windows();
     require(windows.size() == 1, "an inline toolbar drop opens an editor");
     loaded(*windows.first());
     const auto& imported = windows.first()->document()->image();
+    require(windows.first()->document()->snapshot().borderAppearance == appearance.borderAppearance,
+            "the inline image and its outline survive a toolbar drop");
     require(imported.size() == pixels.size() && imported.devicePixelRatio() == 1 &&
                 imported.colorSpace() == pixels.colorSpace() && pixels.devicePixelRatio() == 2,
             "the dropped image keeps physical pixels and profile without changing the source");
@@ -767,6 +1015,9 @@ void runImageEditingImportTests() {
             "write corrupt image");
     corrupt.close();
     stripRastersRetainTheirBudget(first);
+    importedOutlinesRetainTheirBudget(first, second);
+    validatedContourSurvivesUntilPreparation();
+    compoundOutlinePreparation();
     previewBackgroundFollowsImageAvailability();
     emptyAndChooser(first, second);
     selectionAndDrop(first, second, broken, folder);

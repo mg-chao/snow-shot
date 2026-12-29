@@ -39,6 +39,7 @@ class ScreenshotPrintService;
 class ScreenshotAirDropService;
 class ScreenRecordingController;
 class ScreenshotExportSource;
+struct ScreenshotExportImageResult;
 struct ScreenshotPinnedImageSnapshot;
 struct ScreenshotClipboardContent;
 struct ScreenshotClipboardContentSnapshot;
@@ -118,7 +119,8 @@ class ScreenshotController : public QObject {
     void setAirDropService(ScreenshotAirDropService* service);
     void setOpenWithLauncher(snow_shot::platform::OpenWithLauncher launcher);
     // Accepted handoffs report the editor's load result through the completion callback.
-    using ImageEditingPresenter = std::function<bool(QImage, std::function<void(bool)>)>;
+    using ImageEditingPresenter =
+        std::function<bool(ScreenshotExportImageResult, std::function<void(bool)>)>;
     void setImageEditingPresenter(ImageEditingPresenter presenter);
     void setRecordingPermissionCheck(std::function<bool(bool, bool, bool, bool)> check);
 #ifdef Q_OS_MACOS

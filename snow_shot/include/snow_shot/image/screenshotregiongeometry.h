@@ -15,6 +15,7 @@
 #include <cmath>
 #include <memory>
 #include <optional>
+#include <utility>
 
 enum class ScreenshotRegionType { Rectangle, Polyline, Curve, Freehand };
 
@@ -157,24 +158,47 @@ class ScreenshotRegionGeometry {
         return true;
     }
 
-    // Capacity-based estimate of vector storage and its bounded contour cache.
-    // Implicitly shared allocations may also belong to other snapshots.
-    qsizetype retainedBytesEstimate() const {
+    // Imported outlines can outlive their raster and be shared by several snapshots.
+    // Keep the storage owner with the geometry, independent of its value and encoding.
+    void retainStorage(std::shared_ptr<void> operands, std::shared_ptr<void> contours = {}) {
+        m_storageLease = std::move(operands);
+        if (m_vector && contours) {
+            QMutexLocker lock(&m_vector->mutex);
+            m_vector->contourLease = std::move(contours);
+        }
+    }
+    [[nodiscard]] bool hasStorageLease() const {
+        return bool(m_storageLease);
+    }
+
+    // Immutable operands outlive the derived contours used during import.
+    qsizetype operandBytesEstimate() const {
         if (!m_vector)
             return static_cast<qsizetype>(sizeof(*this)) +
                    static_cast<qsizetype>(m_rectangles.rectCount()) *
                        static_cast<qsizetype>(sizeof(QRect));
-        QMutexLocker lock(&m_vector->mutex);
         qsizetype bytes = static_cast<qsizetype>(sizeof(*this)) +
                           static_cast<qsizetype>(sizeof(VectorData)) +
                           m_vector->operands.capacity() * static_cast<qsizetype>(sizeof(Operand));
-        for (const auto& operand : m_vector->operands)
+        for (const auto& operand : std::as_const(m_vector->operands))
             bytes += static_cast<qsizetype>(operand.path.capacity()) *
                      static_cast<qsizetype>(sizeof(QPainterPath::Element));
+        return bytes;
+    }
+
+    qsizetype contourBytesEstimate() const {
+        if (!m_vector)
+            return 0;
+        QMutexLocker lock(&m_vector->mutex);
+        qsizetype bytes = 0;
         for (const auto& contour : m_vector->contours)
             bytes += static_cast<qsizetype>(contour.path.capacity()) *
                      static_cast<qsizetype>(sizeof(QPainterPath::Element));
         return bytes;
+    }
+
+    qsizetype retainedBytesEstimate() const {
+        return operandBytesEstimate() + contourBytesEstimate();
     }
 
 #if defined(SNOW_SHOT_BENCH_INTERNALS)
@@ -189,8 +213,10 @@ class ScreenshotRegionGeometry {
     void clearDerivedCache() const {
         if (!m_vector)
             return;
+        std::shared_ptr<void> retired;
         QMutexLocker lock(&m_vector->mutex);
         m_vector->contours = {};
+        retired = std::move(m_vector->contourLease);
     }
 
     QJsonObject toJson() const {
@@ -319,6 +345,7 @@ class ScreenshotRegionGeometry {
     struct VectorData {
         QVector<Operand> operands;
         mutable QMutex mutex;
+        std::shared_ptr<void> contourLease;
         // Slot zero is the canonical contour used by bounds/hit tests/edits.
         // Rendering at another DPI must never evict it. The other slots are MRU.
         mutable std::array<Contour, 3> contours;
@@ -419,6 +446,7 @@ class ScreenshotRegionGeometry {
     QRegion m_rectangles;
     QPoint m_offset;
     std::shared_ptr<VectorData> m_vector;
+    std::shared_ptr<void> m_storageLease;
 };
 
 inline QDataStream& operator<<(QDataStream& stream, const ScreenshotRegionGeometry& region) {

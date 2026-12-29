@@ -1163,7 +1163,7 @@ void ImageSplitWindow::loadImageSnapshot(
     d.job = ScreenshotExportCoordinator::shared().submit(
         this, ScreenshotExportCoordinator::Priority::Background,
         [snapshot = std::move(*snapshot), loaded](const auto& cancellation) mutable {
-            QImage image = readImageImportClipboard(
+            auto imported = readImageImportClipboard(
                 std::move(snapshot),
                 [&cancellation] { return cancellation.isCancellationRequested(); },
                 [loaded](qint64 bytes) {
@@ -1173,6 +1173,7 @@ void ImageSplitWindow::loadImageSnapshot(
                         "The image is too large or there is not enough memory to load it";
                     return false;
                 });
+            QImage image = std::move(imported.image);
             if (loaded->errorSource)
                 return loadingFailure(loaded, ScreenshotExportFailureStage::Source,
                                       loaded->errorSource);

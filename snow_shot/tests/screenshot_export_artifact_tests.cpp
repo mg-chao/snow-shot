@@ -4513,6 +4513,39 @@ void quickSaveUsesOnlyConfiguredOutput() {
 }
 } // namespace
 
+void deferredFrameSurvivesOutputScaling() {
+    QObject receiver;
+    QImage pixels(80, 60, QImage::Format_ARGB32_Premultiplied);
+    pixels.fill(Qt::black);
+    ScreenshotClipboardAppearance appearance;
+    appearance.rasterSize = pixels.size();
+    appearance.borderAppearance =
+        snow_shot::ImageFrame{pixels.size(), QRectF(8, 6, 64, 48), 5, true, {}};
+    auto source = ScreenshotExportSource::fromDeferredImageResult(
+        [pixels, appearance](QObject*, auto ready) {
+            ready(ScreenshotExportImageResult{pixels, {}, appearance});
+            return true;
+        },
+        {}, {});
+    ScreenshotExportArtifact artifact(std::move(source).withOutputScale(0.5));
+    for (int request = 0; request < 2; ++request) {
+        bool completed = false;
+        require(artifact.requestImage(
+                    &receiver,
+                    [&](ScreenshotExportImageResult result) {
+                        require(result.succeeded() && result.image.size() == QSize(40, 30) &&
+                                    result.appearance &&
+                                    result.appearance->rasterSize == result.image.size() &&
+                                    result.appearance->borderAppearance ==
+                                        appearance.borderAppearance,
+                                "scaled and cached results preserve the original render grid");
+                        completed = true;
+                    }),
+                "request the decoded frame");
+        processUntil([&] { return completed; });
+    }
+}
+
 void clipboardPlacementIsAnImmutableArtifactProperty() {
     ScreenshotClipboardPlacement placement;
     placement.placement = {QStringLiteral("display"), {}, QPointF(50, 60), QSize(20, 10)};
@@ -4529,7 +4562,7 @@ void clipboardPlacementIsAnImmutableArtifactProperty() {
     ScreenshotClipboardAppearance appearance;
     appearance.rasterSize = pixels.size();
     appearance.borderAppearance =
-        snow_shot::storage::PinnedBorderAppearance{QSize(20, 10), QRectF(2, 2, 16, 6), 2, true, {}};
+        snow_shot::ImageFrame{QSize(20, 10), QRectF(2, 2, 16, 6), 2, true, {}};
     appearance.showBorder = false;
     ScreenshotExportArtifact artifact(
         ScreenshotExportSource::fromImage(pixels, placement, appearance),
@@ -4675,6 +4708,7 @@ int main(int argc, char** argv) {
             diagnostics.shutdown();
             return EXIT_SUCCESS;
         }
+        deferredFrameSurvivesOutputScaling();
         clipboardPlacementIsAnImmutableArtifactProperty();
         {
             QObject receiver;

@@ -42,6 +42,57 @@ inline Geometry geometry(QSize pixels, QRectF source, QRectF displayed, QTransfo
     return result;
 }
 
+// Map an already composited frame using the same orientation and viewport as its pixels.
+// In particular, a crop can cut through a rounded corner without creating a new corner.
+inline std::optional<snow_shot::ImageFrame>
+borderForViewport(const std::optional<snow_shot::ImageFrame>& original,
+                  const QTransform& orientation, const QRectF& canvas, const QRectF& visible,
+                  QSize output) {
+    if (!original || original->sourceSize.isEmpty() ||
+        !screenshot_pinned_crop_geometry::valid(canvas) ||
+        !screenshot_pinned_crop_geometry::valid(visible) || output.isEmpty())
+        return {};
+    if (original->isEmpty())
+        return snow_shot::ImageFrame::empty(output);
+    if (!original->contentRect.isValid())
+        return {};
+    const auto toCanvas =
+        screenshot_pinned_crop_geometry::sourceToCanvas(original->sourceSize, orientation, canvas);
+    QTransform toPixels;
+    toPixels.scale(output.width() / visible.width(), output.height() / visible.height());
+    toPixels.translate(-visible.left(), -visible.top());
+    const auto mapping = toCanvas * toPixels;
+    const QRectF bounds{QPointF(), QSizeF(output)};
+    const auto content = mapping.mapRect(original->contentRect);
+    auto border = *original;
+    border.sourceSize = output;
+    border.contentRect = content.intersected(bounds);
+    if (border.contentRect.isEmpty())
+        return snow_shot::ImageFrame::empty(output);
+    const auto sx = std::hypot(mapping.m11(), mapping.m12());
+    const auto sy = std::hypot(mapping.m21(), mapping.m22());
+    const auto& region = original->region;
+    if (original->isRectangle() &&
+        (original->cornerRadius == 0 || (qFuzzyCompare(sx, sy) && content == border.contentRect))) {
+        border.region.reset();
+        border.cornerRadius *= sx;
+    } else {
+        auto outline = mapping.map(
+            screenshotSelectionPath(original->contentRect, region, original->cornerRadius));
+        if (!bounds.contains(content)) {
+            QPainterPath clip;
+            clip.addRect(bounds);
+            outline = outline.intersected(clip);
+        }
+        if (outline.isEmpty())
+            return snow_shot::ImageFrame::empty(output);
+        outline.translate(-border.contentRect.topLeft());
+        border.region = ScreenshotRegionGeometry::fromPath(outline, ScreenshotRegionType::Curve);
+        border.cornerRadius = 0;
+    }
+    return border;
+}
+
 struct Appearance {
     QSize pixels;
     qreal scale;

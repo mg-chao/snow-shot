@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingdocument.h"
+#include "snow_shot/image/imagecontentgeometry.h"
+#include "snow_shot/image/screenshotselectionrasterplan.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
 #include "snow_shot/presentation/imageeditingmode.h"
+#include "snow_shot/image/screenshotresultcompositor.h"
 #include "snow_draw_qt/snow_canvas_image.h"
+#include "../src/presentation/imageediting/imagecroppixels_p.h"
 #include <QApplication>
 #include <QColorSpace>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPainterPath>
 #include <QPointer>
+#include <QSemaphore>
 #include <QThread>
+#include <QThreadPool>
 #include <chrono>
 #include <cmath>
 #include <future>
 #include <memory>
+#include <new>
 #include <stdexcept>
 
 namespace {
@@ -574,6 +582,362 @@ void cropHistoryTracksOnlySurvivingPixels() {
             "alternating cuts retain one reversible operation per edit");
 }
 
+void coloredGapsStayInsideTheScreenshot() {
+    using Axis = ImageStripAxis;
+    using Style = ImageCropEffect::Style;
+    // Geometry is half the raster size. All pixels have the same alpha, including the
+    // shadow and border, so using transparency as a mask cannot satisfy this test.
+    auto original = source();
+    original.image = QImage(96, 96, QImage::Format_ARGB32_Premultiplied);
+    original.image.fill(QColor(40, 90, 160, 180));
+    original.canvasRect = QRectF(11, -8, 48, 48);
+    const auto base = original.image.pixel(0, 0);
+    const QColor gap(230, 10, 20, 128);
+    const auto full = gap.rgba64().premultiplied().toArgb32();
+    ImageEditingDocument document;
+    for (const auto axis : {Axis::Rows, Axis::Columns}) {
+        const auto point = [axis](int along, int depth) {
+            return axis == Axis::Rows ? QPoint(along, depth) : QPoint(depth, along);
+        };
+        for (const auto style : {Style::Wave, Style::Sawtooth, Style::TornPaper}) {
+            const ImageEditingStrip cut{axis, 18, -3, {style, 12, gap}, 73};
+            original.borderAppearance.reset();
+            require(document.load(original), "open plain reference");
+            applyStrip(document, cut);
+            const auto regular = document.image();
+            for (const bool shadow : {true, false}) {
+                original.borderAppearance = snow_shot::ImageFrame{
+                    QSize(48, 48), QRectF(3, 3, 40, 40), 10, shadow, {}, !shadow};
+                require(document.load(original), "open scaled screenshot with a frame");
+                applyStrip(document, cut);
+                const auto result = document.image();
+                bool clippedCorner = false, partial = false, filled = false;
+                for (int i = 0; i < 96; ++i) {
+                    for (int j = 6; j < 30; ++j) {
+                        const auto p = point(i, j);
+                        const int y = j < 18 ? j : j + 3;
+                        const auto pixel = result.pixel(p);
+                        const auto expected = regular.pixel(p);
+                        if (i < 6 || i >= 86) {
+                            require(pixel == base,
+                                    "gap cannot overwrite a border or offset shadow");
+                            continue;
+                        }
+                        const double dx = std::max({26 - i - 0.5, i + 0.5 - 66, 0.0});
+                        const double dy = std::max(26 - y - 0.5, 0.0);
+                        const double distance = std::hypot(dx, dy);
+                        if (distance > 21) {
+                            require(pixel == base, "rounded corners reject exterior gap pixels");
+                            clippedCorner |= expected != base;
+                        } else if (distance < 19) {
+                            require(pixel == expected,
+                                    "the pattern keeps its phase inside the frame");
+                            filled |= pixel == full;
+                        } else {
+                            partial |= expected == full && pixel != full && pixel != base;
+                        }
+                    }
+                }
+                require(filled && clippedCorner && partial,
+                        "clip the gap with antialiased corners");
+                require(document.undo() && document.image() == original.image && document.redo() &&
+                            document.image() == result,
+                        "framed crop replays pixel for pixel");
+            }
+        }
+        const ImageEditingStrip transparent{axis, 40, -5, {Style::Wave, 8, Qt::transparent}};
+        require(document.load(original), "reload framed screenshot");
+        applyStrip(document, transparent);
+        const auto erased = document.image();
+        original.borderAppearance.reset();
+        require(document.load(original) && !document.cropHistory().hasOutline(),
+                "a replacement image forgets the previous frame");
+        applyStrip(document, transparent);
+        require(document.image() == erased, "transparent crop remains a full edge erasure");
+    }
+}
+
+void cropOutlineFollowsRetainedPixels() {
+    using Axis = ImageStripAxis;
+    using Style = ImageCropEffect::Style;
+    auto original = source();
+    original.image.fill(Qt::black);
+    const auto shape = QRegion(0, 0, 24, 16).subtracted(QRect(6, 0, 4, 16));
+    original.borderAppearance = snow_shot::ImageFrame{QSize(32, 24), QRectF(3, 2, 24, 16), 0, true,
+                                                      ScreenshotRegionGeometry(shape)};
+    ImageEditingDocument document;
+    require(document.load(original) && document.crop(Axis::Columns, 4, 7),
+            "a plain cut moves the right side of a custom outline");
+    transform(document, Transform::FlipHorizontal);
+    transform(document, Transform::RotateClockwise);
+    const ImageEditingStrip cut{Axis::Columns, 13, -2, {Style::Wave, 5, Qt::red}};
+    applyStrip(document, cut);
+    const auto result = document.image();
+    for (int y = 0; y < result.height(); ++y) {
+        const int x = 28 - y;
+        const bool inside = shape.contains(QPoint(x + (x >= 4 ? 3 : 0) - 3, 8));
+        require((result.pixelColor(12, y) == QColor(Qt::red) ||
+                 result.pixelColor(13, y) == QColor(Qt::red)) == inside,
+                "rotated gap follows the translated hole and both margins");
+    }
+    require(document.undo() && document.undo() && document.undo() && document.undo(),
+            "return to original before branching");
+    applyStrip(document, {Axis::Rows, 10, -2, {Style::Sawtooth, 5, Qt::green}});
+    require(!document.redo() && document.image().pixelColor(10, 9) == QColor(Qt::black) &&
+                document.image().pixelColor(10, 10) == QColor(Qt::black),
+            "a new branch uses the original hole");
+}
+
+void simpleCropFramesMatchPathCoverage() {
+    using Axis = ImageStripAxis;
+    using Style = ImageCropEffect::Style;
+    auto original = source();
+    original.image = QImage(256, 288, QImage::Format_ARGB32_Premultiplied);
+    original.image.fill(QColor(70, 120, 130, 170));
+    original.canvasRect = original.image.rect();
+    for (const bool fractional : {false, true}) {
+        const QRectF bounds(fractional ? 4.25 : 4, fractional ? 5.25 : 5, 119, 84);
+        original.borderAppearance = snow_shot::ImageFrame{
+            QSize(128, 96), bounds, 9, true, ScreenshotRegionGeometry(QRegion(0, 0, 119, 84))};
+        ImageEditingDocument document;
+        require(document.load(original), "open scaled rectangular frame");
+        const auto& frame = *original.borderAppearance;
+        const auto path = QTransform::fromScale(2, 3).map(
+            screenshotSelectionPath(bounds, frame.region, frame.cornerRadius));
+        // An arbitrary path with identical geometry always takes the exact coverage path.
+        auto reference = ImageCropHistory::prepare({path, {}}).value();
+        const auto compare = [&](ImageEditingStrip strip, bool straight) {
+            const auto& image = document.image();
+            const auto history = document.cropHistory();
+            const auto plan = ImageStripPlan::make(strip, image);
+            auto expected = image;
+            auto actual = image;
+            for (const auto& edge : plan.edges) {
+                if (straight)
+                    require((history.coverageBytes(edge) == 0) == !fractional,
+                            "only integer-aligned straight sides bypass path coverage");
+                require(ImageCropRenderer(reference).paintEdge(expected, {}, edge) &&
+                            ImageCropRenderer(history).paintEdge(actual, {}, edge),
+                        "render the same cut through both frame representations");
+            }
+            require(actual == expected, "direct frame clipping preserves the antialiased raster");
+        };
+        for (const auto axis : {Axis::Rows, Axis::Columns}) {
+            for (const auto style : {Style::Wave, Style::Sawtooth, Style::TornPaper}) {
+                const ImageCropEffect effect{style, 24, QColor(230, 40, 90, 140)};
+                compare({axis, 100, -15, effect, 41}, true);
+                compare({axis, 17, -5, effect, 81}, false);
+            }
+        }
+        const auto append = [&](ImageEditingStrip strip) {
+            reference.append(ImageStripPlan::make(strip, document.image()));
+            applyStrip(document, strip);
+        };
+        append({Axis::Rows, 110, -19, {Style::Wave, 18, Qt::red}});
+        append({Axis::Columns, 20, 9});
+        const auto transparentBudget = [&](Axis axis) {
+            const ImageEditingStrip strip{axis, 82, -7, {Style::Sawtooth, 12, Qt::transparent}};
+            const auto plan = ImageStripPlan::make(strip, document.image());
+            return document.cropHistory().coverageBytes(plan.edges.first());
+        };
+        require(transparentBudget(Axis::Rows) == 0 && transparentBudget(Axis::Columns) > 0,
+                "only perpendicular colored cuts can require a mask for erasure");
+        reference.append(QTransform(0, 1, -1, 0, document.image().height(), 0));
+        transform(document, Transform::RotateClockwise);
+        require(transparentBudget(Axis::Columns) == 0 && transparentBudget(Axis::Rows) > 0,
+                "quarter turns swap the axes of colored contours");
+        for (const auto axis : {Axis::Rows, Axis::Columns})
+            for (const QColor& color : {QColor(Qt::blue), QColor(Qt::transparent)})
+                compare({axis, 97, -8, {Style::TornPaper, 35, color}, 123}, false);
+    }
+}
+
+void longCropBandsKeepTheirPhase(int length) {
+    for (const auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
+        const bool rows = axis == ImageStripAxis::Rows;
+        const QSize size = rows ? QSize(length, 48) : QSize(48, length);
+        QImage image(size, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::black);
+        const ImageEditingStrip strip{
+            axis, 19, -3, {ImageCropEffect::Style::TornPaper, 13, Qt::red}, 75};
+        const auto plan = ImageStripPlan::make(strip, image);
+        QPainterPath outline;
+        outline.addRect(QRectF(image.rect()).adjusted(4, 4, -4, -4));
+        outline.addRect(rows ? QRectF(2045, 5, 8, 35) : QRectF(5, 2045, 35, 8));
+        outline.addEllipse(rows ? QPointF(4096.25, 19.5) : QPointF(19.5, 4096.25), 8.25, 7.5);
+        const auto history = ImageCropHistory::prepare({outline, {}}).value();
+        ImageCropRenderer preview(history, ImageCropRenderer::Purpose::Preview);
+        auto whole = image;
+        for (const auto& edge : plan.edges) {
+            require(history.coverageBytes(edge) < qint64(length) * strip.effect.size &&
+                        ImageCropRenderer(history).paintEdge(whole, {}, edge),
+                    "the coverage allocation stays bounded along a long seam");
+        }
+        for (const int offset : {2032, 4080}) {
+            const QRect bounds = rows ? QRect(offset, 0, 40, 48) : QRect(0, offset, 48, 40);
+            auto tile = image.copy(bounds);
+            for (const auto& edge : plan.edges)
+                require(ImageCropRenderer(history).paintEdge(tile, bounds.topLeft(), edge),
+                        "render partial seam");
+            require(whole.copy(bounds) == tile && tile != image.copy(bounds),
+                    "preview and output agree across coverage tile boundaries");
+        }
+        for (int move : {0, 2, -4, 7, -1}) {
+            auto moved = strip;
+            moved.start += move;
+            if (move == 7)
+                moved.effect.style = ImageCropEffect::Style::Wave;
+            if (move == -1)
+                ++moved.seed;
+            auto cached = image;
+            auto fresh = image;
+            for (const auto& edge : ImageStripPlan::make(moved, image).edges) {
+                require(preview.paintEdge(cached, {}, edge) &&
+                            ImageCropRenderer(history).paintEdge(fresh, {}, edge),
+                        "paint a moving edge across the hole");
+            }
+            require(cached == fresh, "cached coverage stays anchored to absolute source pixels");
+        }
+    }
+}
+
+void uniformCropPiecesRespectFillRules() {
+    QImage original(180, 96, QImage::Format_ARGB32_Premultiplied);
+    original.fill(Qt::black);
+    const ImageEditingStrip strip{
+        ImageStripAxis::Columns, 80, -8, {ImageCropEffect::Style::Wave, 16, Qt::red}};
+    const auto plan = ImageStripPlan::make(strip, original);
+    QPainterPath outline;
+    outline.addRect(-3, -3, 186, 102);
+    outline.addRect(45.25, -2, 80, 100);
+    for (const auto rule : {Qt::OddEvenFill, Qt::WindingFill}) {
+        outline.setFillRule(rule);
+        const auto history = ImageCropHistory::prepare({outline, {}}).value();
+        auto actual = original;
+        auto expected = original;
+        for (const auto& edge : plan.edges) {
+            require(history.coverageBytes(edge) == 0 &&
+                        ImageCropRenderer(history).paintEdge(actual, {}, edge),
+                    "uniform pieces in a compound outline need no mask");
+            if (rule == Qt::WindingFill)
+                require(ImageCropRenderer().paintEdge(expected, {}, edge), "paint solid interior");
+        }
+        require(actual == expected,
+                "the path fill rule determines eligibility inside nested contours");
+    }
+    QPainterPath frame;
+    frame.addRect(4, 6, 172, 84);
+    frame.addEllipse(QPointF(15, 43), 4, 10);
+    const auto straight = ImageCropHistory::prepare({frame, {}}).value();
+    auto clipped = original;
+    for (const auto& edge : plan.edges) {
+        require(straight.coverageBytes(edge) == 0 &&
+                    ImageCropRenderer(straight).paintEdge(clipped, {}, edge),
+                "straight outside edges with a distant hole need only a rectangle");
+    }
+    require(clipped.pixelColor(79, 2) == Qt::black && clipped.pixelColor(79, 47) == Qt::red,
+            "the rectangular fast path preserves the outer margins");
+    frame.addEllipse(QPointF(80, 48), 13, 26);
+    for (const auto rule : {Qt::OddEvenFill, Qt::WindingFill}) {
+        frame.setFillRule(rule);
+        const auto curved = ImageCropHistory::prepare({frame, {}}).value();
+        auto actual = original;
+        for (const auto& edge : plan.edges)
+            require(ImageCropRenderer(curved).paintEdge(actual, {}, edge),
+                    "paint a tile with local and distant subpaths");
+        require(actual.pixelColor(79, 47) == (rule == Qt::OddEvenFill ? Qt::black : Qt::red) &&
+                    actual.pixelColor(79, 2) == Qt::black && actual.pixelColor(79, 15) == Qt::red,
+                "culling preserves the enclosing contour, hole winding and margins");
+    }
+
+    QPainterPath open;
+    open.moveTo(20, 0);
+    open.lineTo(20, 110);
+    open.lineTo(150, 110);
+    for (const auto& edge : plan.edges)
+        require(ImageCropHistory::prepare({open, {}}).value().coverageBytes(edge) > 0,
+                "the implicit closing segment can cross a crop band");
+}
+
+void longCropCrossingsMatchSerialTiles() {
+    using Axis = ImageStripAxis;
+    using Style = ImageCropEffect::Style;
+    for (const auto axis : {Axis::Rows, Axis::Columns}) {
+        const bool rows = axis == Axis::Rows;
+        QImage image(rows ? QSize(4173, 96) : QSize(96, 4173), QImage::Format_ARGB32_Premultiplied);
+        image.fill(QColor(70, 80, 30, 120));
+        QPainterPath path;
+        path.addRoundedRect(QRectF(image.rect()).adjusted(3, 4, -3, -4), 20, 20);
+        path.addEllipse(rows ? QPointF(2048.5, 48) : QPointF(48, 2048.5), 16.5, 19.25);
+        auto history = ImageCropHistory::prepare({path, {}}).value();
+        for (int at : {255, 270, 2047, 4094}) {
+            const ImageEditingStrip old{rows ? Axis::Columns : Axis::Rows,
+                                        at,
+                                        -1,
+                                        {Style::Wave, 35, QColor(240, 70, 20, 160)}};
+            const auto plan = ImageStripPlan::make(old, image);
+            history.append(plan);
+            image = image.copy(QRect(QPoint(), plan.resultSize));
+        }
+        for (const auto& color : {QColor(Qt::transparent), QColor(20, 70, 220, 130)}) {
+            const ImageEditingStrip strip{axis, 48, -5, {Style::TornPaper, 40, color}, 75};
+            const auto plan = ImageStripPlan::make(strip, image);
+            auto whole = image;
+            for (const auto& edge : plan.edges)
+                require(ImageCropRenderer(history).paintEdge(whole, {}, edge),
+                        "paint long crossing");
+            for (int i = 0; i < (rows ? image.width() : image.height()); i += 173) {
+                const auto bounds =
+                    (rows ? QRect(i, 0, 173, 96) : QRect(0, i, 96, 173)) & image.rect();
+                auto tile = image.copy(bounds);
+                for (const auto& edge : plan.edges)
+                    require(ImageCropRenderer(history).paintEdge(tile, bounds.topLeft(), edge),
+                            "paint serial tile of the crossing");
+                require(whole.copy(bounds) == tile,
+                        "worker boundaries preserve seam order and alpha");
+            }
+            int polls = 0;
+            auto* caller = QThread::currentThread();
+            require(!ImageCropRenderer(history).paintEdge(
+                        whole, {}, plan.edges.first(),
+                        [&] {
+                            require(QThread::currentThread() == caller,
+                                    "only the caller polls cancellation");
+                            return ++polls == 2;
+                        }),
+                    "a cancelled edge is never published");
+        }
+    }
+}
+
+void cropChunkFailuresRejectPartialResults() {
+    QThreadPool pool;
+    pool.setMaxThreadCount(1);
+    QSemaphore workerStarted, callerFinished;
+    auto* caller = QThread::currentThread();
+    bool processed = false;
+    bool threw = false;
+    // The helper claims the first chunk. Let it fail only once the caller has
+    // processed the final chunk, even on hosts with a single logical CPU.
+    const auto cancelled = [&] { return !processed && !workerStarted.tryAcquire(1, 5000); };
+    const bool success = crop::runChunks(pool, 2, 2, cancelled, [&](int) {
+        if (QThread::currentThread() == caller) {
+            processed = true;
+            callerFinished.release();
+        } else {
+            workerStarted.release();
+            if (callerFinished.tryAcquire(1, 5000)) {
+                threw = true;
+                throw std::bad_alloc();
+            }
+        }
+    });
+    require(processed && threw && !success,
+            "the caller waits for a failed crop worker and rejects its partial result");
+    require(!crop::runChunks(pool, 1, 1, {}, [](int) { throw std::bad_alloc(); }),
+            "a caller-side allocation failure also rejects the crop");
+}
+
 void clippedCropIntersectionsMatchWholeImage() {
     using Axis = ImageStripAxis;
     using Style = ImageCropEffect::Style;
@@ -584,6 +948,8 @@ void clippedCropIntersectionsMatchWholeImage() {
         original.image = QImage(95, 81, format);
         original.image.fill(QColor(145, 85, 70, 110));
         original.canvasRect = original.image.rect();
+        original.borderAppearance =
+            snow_shot::ImageFrame{original.image.size(), QRectF(7, 5, 75, 72), 19, true, {}};
         require(document.load(original), "open overlapping crop fixture");
         applyStrip(document, {Axis::Rows, 30, -6, {Style::Wave, 14, QColor(190, 20, 80, 170)}});
         applyStrip(document, {Axis::Rows, 33, -8, {Style::Sawtooth, 12, Qt::transparent}});
@@ -596,14 +962,15 @@ void clippedCropIntersectionsMatchWholeImage() {
         const auto plan = ImageStripPlan::make(strip, image);
         auto whole = image;
         for (const auto& edge : plan.edges)
-            require(paintCropEdge(whole, {}, edge, history), "paint the entire crossing");
+            require(ImageCropRenderer(history).paintEdge(whole, {}, edge),
+                    "paint the entire crossing");
         // Tile boundaries cut across old and new bands, including the expanded region.
         for (int y = 0; y < image.height(); y += 11) {
             for (int x = 0; x < image.width(); x += 7) {
                 const auto bounds = QRect(x, y, 7, 11).intersected(image.rect());
                 auto tile = image.copy(bounds);
                 for (const auto& edge : plan.edges)
-                    require(paintCropEdge(tile, bounds.topLeft(), edge, history),
+                    require(ImageCropRenderer(history).paintEdge(tile, bounds.topLeft(), edge),
                             "paint clipped crossing");
                 require(tile == whole.copy(bounds),
                         "clipping preserves contour phase, alpha and overlap order");
@@ -616,6 +983,52 @@ void clippedCropIntersectionsMatchWholeImage() {
         require(result.copy(prefix) == whole.copy(prefix) &&
                     result.copy(suffix) == whole.copy(suffix.translated(0, strip.length())),
                 "the committed bands match both sides of the preview");
+    }
+}
+
+void transparentCrossingsNeverAddOpacity() {
+    using Style = ImageCropEffect::Style;
+    for (bool fractional : {false, true}) {
+        ImageEditingSource input;
+        input.image = QImage(100, 100, QImage::Format_ARGB32_Premultiplied);
+        input.canvasRect = input.image.rect();
+        if (fractional) {
+            input.image.fill(Qt::transparent);
+            input.borderAppearance =
+                snow_shot::ImageFrame{input.image.size(), QRectF(26.9375, 0, 70, 100), 0, true, {}};
+        } else {
+            input.image.fill(Qt::black);
+            ScreenshotResultStyle style;
+            style.cornerRadius = 30;
+            input.borderAppearance = screenshotSelectionBorderAppearance(input.image.size(), style);
+            input.image = ScreenshotResultCompositor::compose(input.image, style);
+        }
+        ImageEditingDocument document;
+        require(document.load(input), "load partially covered edge");
+        applyStrip(document,
+                   {ImageStripAxis::Columns, fractional ? 33 : 18, -3, {Style::Wave, 12, Qt::red}});
+        const auto previous = document.image();
+        const ImageEditingStrip cut{
+            ImageStripAxis::Rows, fractional ? 68 : 20, -3, {Style::Wave, 12, Qt::transparent}};
+        auto preview = previous;
+        ImageCropRenderer renderer(document.cropHistory(), ImageCropRenderer::Purpose::Preview);
+        for (const auto& edge : ImageStripPlan::make(cut, previous).edges) {
+            auto colored = edge;
+            colored.effect.gapColor = Qt::blue;
+            auto discarded = previous;
+            require(renderer.paintEdge(discarded, {}, colored), "prime the colored preview cache");
+            require(renderer.paintEdge(preview, {}, edge), "paint a transparent crossing");
+        }
+        applyStrip(document, cut);
+        for (int y = 0; y < document.image().height(); ++y) {
+            const int sourceY = y < cut.start ? y : y + cut.length();
+            for (int x = 0; x < previous.width(); ++x) {
+                const auto alpha = qAlpha(previous.pixel(x, sourceY));
+                require(qAlpha(preview.pixel(x, sourceY)) <= alpha &&
+                            qAlpha(document.image().pixel(x, y)) <= alpha,
+                        "an erasing edge cannot restore color outside fractional coverage");
+            }
+        }
     }
 }
 
@@ -662,9 +1075,18 @@ void largeStripCopiesMatchNativePixels() {
     pattern.setText(QStringLiteral("test"), QStringLiteral("crop"));
     for (const auto format :
          {QImage::Format_ARGB32_Premultiplied, QImage::Format_RGB32, QImage::Format_RGB888,
-          QImage::Format_BGR888, QImage::Format_Grayscale8, QImage::Format_Grayscale16}) {
+          QImage::Format_BGR888, QImage::Format_Grayscale8, QImage::Format_Grayscale16,
+          QImage::Format_RGBA64_Premultiplied}) {
         auto original = source();
         original.image = pattern.convertToFormat(format);
+        if (format == QImage::Format_Grayscale16) {
+            // Exercise all 16-bit values, including those between 8-bit levels.
+            for (int y = 0; y < pattern.height(); ++y) {
+                auto* row = reinterpret_cast<quint16*>(original.image.scanLine(y));
+                for (int x = 0; x < pattern.width(); ++x)
+                    row[x] = static_cast<quint16>(y * pattern.width() + x);
+            }
+        }
         original.image.setColorSpace(QColorSpace::SRgb);
         original.canvasRect = original.image.rect();
         for (auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
@@ -674,7 +1096,7 @@ void largeStripCopiesMatchNativePixels() {
                 axis, 287, -73, {ImageCropEffect::Style::TornPaper, 26}, 697};
             const auto plan = ImageStripPlan::make(strip, original.image);
             if (format == QImage::Format_RGB888 || format == QImage::Format_BGR888 ||
-                format == QImage::Format_Grayscale8) {
+                format == QImage::Format_Grayscale8 || format == QImage::Format_Grayscale16) {
                 require(document.stripRequest(strip).workingBytes() ==
                             snowCanvasImageStorageBytes(plan.resultSize, plan.resultFormat),
                         "direct alpha promotion reserves only the final output");
@@ -686,7 +1108,8 @@ void largeStripCopiesMatchNativePixels() {
                                              : plan.resultFormat;
             auto whole = original.image.convertToFormat(referenceFormat);
             for (const auto& edge : plan.edges)
-                require(paintCropEdge(whole, {}, edge, {}), "paint full reference image");
+                require(ImageCropRenderer().paintEdge(whole, {}, edge),
+                        "paint full reference image");
             whole = whole.convertToFormat(plan.resultFormat);
             applyStrip(document, strip);
             const auto result = document.image();
@@ -1172,7 +1595,16 @@ void runImageEditingDocumentTests() {
     expandedBoundsExcludeOriginalSamplingDonors();
     cropHistoryPreservesPixelsAndCancellation();
     cropEffectsPreserveGeometryAndHistory();
+    coloredGapsStayInsideTheScreenshot();
+    cropOutlineFollowsRetainedPixels();
+    simpleCropFramesMatchPathCoverage();
+    longCropBandsKeepTheirPhase(4160);
+    longCropBandsKeepTheirPhase(8320);
+    uniformCropPiecesRespectFillRules();
+    longCropCrossingsMatchSerialTiles();
+    cropChunkFailuresRejectPartialResults();
     cropIntersectionsAndConversions();
+    transparentCrossingsNeverAddOpacity();
     transparentCropKeepsEarlierGapColors();
     largeStripCopiesMatchNativePixels();
     cropHistoryTracksOnlySurvivingPixels();

@@ -1712,6 +1712,14 @@ void historyPinMatchesScreenshotSelectionPlacement() {
                             "rectangle");
         require(plain.geometry.nativeGeometry == QRect(40, 50, 200, 100),
                 "a shadowless history pin must keep the selection position and size");
+        auto editable = historyRecord(QRect(40, 50, 200, 100), QSize(200, 100), 0);
+        editable.selection.region = QRegion(40, 50, 50, 100) + QRect(190, 50, 50, 100);
+        editable.selection.layoutCompaction = {true, 3};
+        const auto restored = placeHistoryPin(displays, editable, editable.selection.rectangle,
+                                              "re-pinning preserves the original island positions");
+        require(!restored.layoutChanged() && restored.rasterFrame &&
+                    restored.rasterFrame->sourceSize == restored.initialWindowSize,
+                "the history pin window and outline use the same rendered layout");
         const auto shadowed =
             placeHistoryPin(displays, historyRecord(QRect(40, 50, 200, 100), QSize(216, 116), 8),
                             QRect(40, 50, 200, 100),
@@ -1911,6 +1919,11 @@ void historyBorderAppearanceDoesNotDependOnPlacement() {
             "history fallback must retain capture-time appearance and logical-to-raster scale");
     record.selection.region = QRegion(5000, 5000, 20, 50).united(QRegion(5080, 5000, 20, 50));
     record.selection.layoutCompaction = {true, 3};
+    const auto original = snow_shot::presentation::historySelectionBorderAppearance(record);
+    require(original && original->sourceSize == QSize(116, 66) &&
+                original->contentRect == QRectF(8, 8, 100, 50),
+            "editable history uses the rendered layout despite the compaction preference");
+    record.result->layout.compaction = record.selection.layoutCompaction;
     const auto compacted = snow_shot::presentation::historySelectionBorderAppearance(record);
     require(compacted && compacted->sourceSize == QSize(75, 66) &&
                 compacted->contentRect == QRectF(8, 8, 59, 50),

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingdocument.h"
+#include "snow_shot/presentation/historypinplacement.h"
 #include "../services/imageimportsourcereader_p.h"
+#include "../pinned/screenshotpinnedexportgeometry.h"
 #include "../services/screenshotpinnedrenderbytes_p.h"
 #include "snow_shot/presentation/pinnedwindowgroupmanager.h"
 #include "snow_shot/presentation/screenshotimagesource.h"
@@ -14,6 +16,17 @@
 
 namespace snow_shot::presentation {
 namespace {
+ScreenshotExportImageResult loadHistoryImage(storage::CaptureHistoryRepository& repository,
+                                             const storage::CaptureHistoryRecord& record) {
+    ScreenshotExportImageResult result;
+    result.image = repository.loadResultImagePreservingRecord(record).value_or(QImage());
+    if (record.result && record.result->imageSize == result.image.size()) {
+        result.appearance = screenshotRasterAppearance(result.image.size(),
+                                                       historySelectionBorderAppearance(record));
+    }
+    return result;
+}
+
 qint64 historyDecodeWorkingBytes(const storage::CaptureHistoryRecord& record) {
     if (!record.result)
         return 0;
@@ -49,7 +62,8 @@ ScreenshotExportJobHandle requestStoredEditingRecord(QObject& receiver, Read rea
         },
         [result, ready](ScreenshotExportTaskResult task) {
             if (task.succeeded()) {
-                ready({ScreenshotExportSource::fromImage(std::move(result->image)),
+                ready({ScreenshotExportSource::fromImage(std::move(result->image), {},
+                                                         std::move(result->appearance)),
                        std::move(result->originalFileName),
                        {}});
             } else {
@@ -118,9 +132,10 @@ void restrictImageEditingSource(ImageEditingSource& source, const QRectF& visibl
         const auto style = ScreenshotResultCompositor::scaledStyle(*source.resultStyle, sx);
         const auto layout =
             ScreenshotResultCompositor::layoutForContent(source.image.size(), style);
+        source.borderAppearance = screenshotSelectionBorderAppearance(source.image.size(), style);
         source.image = ScreenshotResultCompositor::compose(source.image, style);
         rasterBounds =
-            QRectF(full.x() + layout.outputRect.x() / sx, full.y() + layout.outputRect.y() / sy,
+            QRectF(full.x() - layout.contentRect.x() / sx, full.y() - layout.contentRect.y() / sy,
                    layout.outputRect.width() / sx, layout.outputRect.height() / sy);
         source.resultStyle.reset();
     }
@@ -130,6 +145,8 @@ void restrictImageEditingSource(ImageEditingSource& source, const QRectF& visibl
               std::max(1, qRound(visible.height() * sy))),
         {{source.image, rasterBounds}});
     source.image.setColorSpace(colorSpace);
+    source.borderAppearance = screenshot_pinned_export::borderForViewport(
+        source.borderAppearance, {}, rasterBounds, visible, source.image.size());
     source.canvasRect = visible;
     source.pixelSize = source.image.size();
     source.layeredImage = {};
@@ -137,8 +154,7 @@ void restrictImageEditingSource(ImageEditingSource& source, const QRectF& visibl
 
 ImageEditingSource readImageEditingHistory(storage::CaptureHistoryRepository& repository,
                                            const storage::CaptureHistoryRecord& record) {
-    return completeImageEditingComposite(
-        {}, repository.loadResultImagePreservingRecord(record).value_or(QImage()));
+    return completeImageEditingComposite({}, loadHistoryImage(repository, record));
 }
 ImageEditingSource readImageEditingPinned(storage::PinnedWindowRecord record,
                                           const ScreenshotPinnedRenderPreparation& preparation) {
@@ -147,7 +163,7 @@ ImageEditingSource readImageEditingPinned(storage::PinnedWindowRecord record,
                                                       ScreenshotPinnedRenderMode::SourceResolution);
     ImageEditingSource result;
     result.originalFileName = name;
-    return completeImageEditingComposite(std::move(result), std::move(rendered.image));
+    return completeImageEditingComposite(std::move(result), std::move(rendered));
 }
 
 ImageEditingSource readImageEditingPinned(storage::PinnedWindowRecord record,
@@ -168,9 +184,11 @@ ScreenshotExportJobHandle requestImageEditingRecord(QObject& receiver,
     return requestStoredEditingRecord(
         receiver,
         [record = std::move(record)](const ScreenshotExportCancellation&) {
-            const auto& repository = storage::ApplicationStorage::instance().captureHistory();
+            auto& repository = storage::ApplicationStorage::instance().captureHistory();
+            auto result = loadHistoryImage(repository, record);
             ImageImportSource loaded;
-            loaded.image = repository.loadResultImagePreservingRecord(record).value_or(QImage());
+            loaded.image = std::move(result.image);
+            loaded.appearance = std::move(result.appearance);
             return loaded;
         },
         std::move(ready), workingBytes);
@@ -230,11 +248,21 @@ ScreenshotExportSource imageEditingExportSource(const ImageEditingSource& source
                                                   source.smartErase};
     viewport.samplingSources = source.samplingSources;
     viewport.textAnnotations = source.textAnnotations;
+    if (source.resultStyle)
+        viewport.clipboardAppearance = screenshotSelectionClipboardAppearance(
+            screenshotSelectionBorderAppearance(source.image.size(), outputStyle));
+    else
+        viewport.clipboardAppearance =
+            screenshotRasterAppearance(source.image.size(), source.borderAppearance);
     return ScreenshotExportSource::fromPinnedViewport(std::move(viewport));
 }
 
-ImageEditingSource completeImageEditingComposite(ImageEditingSource source, QImage image) {
-    source.image = std::move(image);
+ImageEditingSource completeImageEditingComposite(ImageEditingSource source,
+                                                 ScreenshotExportImageResult result) {
+    source.image = std::move(result.image);
+    source.borderAppearance.reset();
+    if (result.appearance && result.appearance->rasterSize == source.image.size())
+        source.borderAppearance = std::move(result.appearance->borderAppearance);
     source.layeredImage = {};
     source.pixelSize = source.image.size();
     source.canvasRect = QRectF(QPointF(), QSizeF(source.pixelSize));
