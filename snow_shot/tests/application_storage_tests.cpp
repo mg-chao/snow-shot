@@ -2359,8 +2359,12 @@ void verifyPinToScreenShortcutSettings() {
     const storage::PinToScreenShortcutSettings shortcutSettings;
     const shortcuts::ShortcutBindingMap defaults = shortcutSettings.allShortcuts();
     require(
-        defaults.size() == 39 && !defaults.contains(QStringLiteral("open_in_another_app")) &&
+        defaults.size() == 41 && !defaults.contains(QStringLiteral("open_in_another_app")) &&
             !defaults.contains(QStringLiteral("copy_to_clipboard")) &&
+            defaults.contains(QStringLiteral("copy_to_clipboard_and_close")) &&
+            defaults.value(QStringLiteral("copy_to_clipboard_and_close")).isEmpty() &&
+            defaults.contains(QStringLiteral("copy_text_to_clipboard")) &&
+            defaults.value(QStringLiteral("copy_text_to_clipboard")).isEmpty() &&
             !defaults.contains(QStringLiteral("move_cursor_up")) &&
             defaults.contains(QStringLiteral("apply_crop")) &&
             defaults.value(QStringLiteral("apply_crop")).isEmpty() &&

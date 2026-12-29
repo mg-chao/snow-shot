@@ -285,6 +285,8 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "drawing_shortcuts/watermark",
     "drawing_shortcuts/cycle_annotation_tool_options",
     "pin_to_screen_shortcuts/copy_original_content",
+    "pin_to_screen_shortcuts/copy_to_clipboard_and_close",
+    "pin_to_screen_shortcuts/copy_text_to_clipboard",
     "pin_to_screen_shortcuts/split_image",
     "pin_to_screen_shortcuts/image_compression",
     "pin_to_screen_shortcuts/apply_crop",

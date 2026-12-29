@@ -2853,6 +2853,10 @@
             <translation>複製文字並結束截圖（全域）</translation>
         </message>
         <message>
+            <source>Copy text to clipboard</source>
+            <translation>複製文字到剪貼簿</translation>
+        </message>
+        <message>
             <source>Copy the confirmed screenshot selection to the clipboard</source>
             <translation>將已確認的截圖選取範圍複製到剪貼簿</translation>
         </message>
@@ -2871,6 +2875,10 @@
         <message>
             <source>Copy to clipboard (Scrolling screenshot)</source>
             <translation>複製到剪貼簿（捲動截圖）</translation>
+        </message>
+        <message>
+            <source>Copy to clipboard and close</source>
+            <translation>複製到剪貼簿並關閉</translation>
         </message>
         <message>
             <source>Copy translation results as an image</source>

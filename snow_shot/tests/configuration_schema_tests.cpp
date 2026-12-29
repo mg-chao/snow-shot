@@ -464,7 +464,7 @@ void cloudSyncConfiguration() {
             "microphone IDs default to empty and preserve opaque device identifiers");
     const auto exportPresetKey = QStringLiteral("screen_recording/export_encoding_preset");
     require(
-        keys.size() == 367 &&
+        keys.size() == 369 &&
             unique.contains(QStringLiteral("screenshot_ui/toolbar_tooltip_delay")) &&
             unique.contains(QStringLiteral("global_shortcuts/screenshot_repeat_last_capture")) &&
             unique.contains(QStringLiteral("screen_recording/audio_quality")) &&
@@ -473,8 +473,8 @@ void cloudSyncConfiguration() {
             unique.contains(QStringLiteral("global_shortcuts/radial_menu")) &&
             unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
             unique.size() == keys.size() &&
-            std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 197,
-        "cloud allowlist requires all 367 unique schema keys and 197 platform records");
+            std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 199,
+        "cloud allowlist requires all 369 unique schema keys and 199 platform records");
     for (const auto& key :
          {QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"),
           QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"),
@@ -491,12 +491,14 @@ void cloudSyncConfiguration() {
             "radial menu preferences and the image editor toolbar sync across platforms in Full");
     }
     for (const auto* name :
-         {"pin_to_screen_shortcuts/apply_crop", "pin_to_screen_shortcuts/cancel_crop",
-          "pin_to_screen_mouse/apply_crop", "pin_to_screen_mouse/cancel_crop"}) {
+         {"pin_to_screen_shortcuts/copy_to_clipboard_and_close",
+          "pin_to_screen_shortcuts/copy_text_to_clipboard", "pin_to_screen_shortcuts/apply_crop",
+          "pin_to_screen_shortcuts/cancel_crop", "pin_to_screen_mouse/apply_crop",
+          "pin_to_screen_mouse/cancel_crop"}) {
         const auto key = QString::fromLatin1(name);
         require(unique.contains(key) && cloudSettingPlatformSpecific(key) &&
                     cloudSettingSupported(key) == !snow_shot::app::edition::isMini,
-                "pinned crop bindings sync per platform in Full");
+                "pinned clipboard and crop bindings sync per platform in Full");
     }
     require(unique.contains(exportPresetKey) && !cloudSettingPlatformSpecific(exportPresetKey) &&
                 cloudSettingSupported(exportPresetKey) == !snow_shot::app::edition::isMini,

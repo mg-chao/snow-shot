@@ -153,6 +153,8 @@ const QStringList& screenshotShortcutActionIds() {
 const QStringList& pinToScreenShortcutActionIds() {
     static const QStringList ids = {
         QStringLiteral("copy_original_content"),
+        QStringLiteral("copy_to_clipboard_and_close"),
+        QStringLiteral("copy_text_to_clipboard"),
         QStringLiteral("drawing_mode"),
         QStringLiteral("resize_window"),
         QStringLiteral("toggle_playback"),

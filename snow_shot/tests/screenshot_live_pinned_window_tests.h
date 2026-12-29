@@ -1214,10 +1214,13 @@ void statusAndCapabilityGates() {
     window.activateWindow();
     window.setFocus();
     waitForUi(10);
-    const QStringList frameCommands{
-        QStringLiteral("copy_to_clipboard"), QStringLiteral("save_as_file"),
-        QStringLiteral("convert_to_image"),  QStringLiteral("split_image"),
-        QStringLiteral("image_editing"),     QStringLiteral("image_compression")};
+    const QStringList frameCommands{QStringLiteral("copy_to_clipboard_and_close"),
+                                    QStringLiteral("copy_to_clipboard"),
+                                    QStringLiteral("save_as_file"),
+                                    QStringLiteral("convert_to_image"),
+                                    QStringLiteral("split_image"),
+                                    QStringLiteral("image_editing"),
+                                    QStringLiteral("image_compression")};
     const QStringList independent{
         QStringLiteral("toggle_click_through"), QStringLiteral("toggle_lock"),
         QStringLiteral("always_on_top"),        QStringLiteral("show_border"),
@@ -1276,7 +1279,8 @@ void statusAndCapabilityGates() {
          {QStringLiteral("destroy_window"), QStringLiteral("drawing_mode"),
           QStringLiteral("thumbnail"), QStringLiteral("hide_to_top"), QStringLiteral("print"),
           QStringLiteral("upload_to_cloud"), QStringLiteral("copy_original_image"),
-          QStringLiteral("close_all"), QStringLiteral("close_others")}) {
+          QStringLiteral("copy_text_to_clipboard"), QStringLiteral("close_all"),
+          QStringLiteral("close_others")}) {
         require(!Access::allowed(window, command),
                 "nonwhitelisted commands are rejected centrally");
         require(!window.automationAction(command),
