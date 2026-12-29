@@ -2,7 +2,7 @@
 #define SNOW_SHOT_STORAGE_FLOATINGTOOLBARSETTINGS_H
 
 #include "snow_shot/app/editionfeatures.h"
-#include "snow_shot/presentation/globalactiontraits.h"
+#include "snow_shot/shortcuts/globalactioncatalog.h"
 #include "snow_shot/storage/settingsadapters.h"
 
 #include <QJsonObject>

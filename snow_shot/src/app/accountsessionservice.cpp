@@ -202,8 +202,11 @@ AccountSessionService* AccountSessionService::forClient(SnowShotApiClient* clien
         return service;
     Options options;
     const auto& appStorage = storage::ApplicationStorage::instance();
-    if (appStorage.isInitialized())
-        options.profileIdentity = appStorage.configurationDirectory();
+    if (appStorage.isInitialized()) {
+        const auto profile = appStorage.accountProfileIdentity();
+        options.profileIdentity = profile.current;
+        options.previousProfileIdentity = profile.previous;
+    }
     return new AccountSessionService(*client, std::move(options), client);
 }
 
@@ -361,10 +364,17 @@ void AccountSessionService::resetOrigin() {
     m_accountRefresh.stop();
     m_accountRefreshPending = m_transactionsRefreshPending = false;
     m_tokenRefresh.stop();
-    m_secrets = std::make_unique<storage::AccountSecretStore>(
-        QCoreApplication::applicationName() + u'|' + m_options.profileIdentity + u'|' + m_origin,
-        m_options.secretDirectory);
+    const auto identity = [this](const QString& profile) {
+        return QCoreApplication::applicationName() + u'|' + profile + u'|' + m_origin;
+    };
+    m_secrets = std::make_unique<storage::AccountSecretStore>(identity(m_options.profileIdentity),
+                                                              m_options.secretDirectory);
     if (m_options.persistSecrets) {
+        const auto previous = m_options.previousProfileIdentity.isEmpty()
+                                  ? QString()
+                                  : identity(m_options.previousProfileIdentity);
+        if (!m_secrets->migrate(previous))
+            qWarning("Could not import the existing account session");
         const auto stored = QJsonDocument::fromJson(m_secrets->read()).object();
         m_refreshToken = stored.value(QStringLiteral("refresh_token")).toString();
         if (!m_refreshToken.isEmpty())

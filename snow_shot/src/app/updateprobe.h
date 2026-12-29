@@ -1,9 +1,9 @@
 #pragma once
 
+#include "snow_shot/storage/internalpaths.h"
 #include <QByteArray>
 #include <QScopeGuard>
 #include <QString>
-#include <QTemporaryDir>
 
 #include <functional>
 #include <optional>
@@ -32,7 +32,7 @@ struct UpdateProbeOperations {
 };
 
 inline int runIsolatedUpdateProbe(const UpdateProbeOperations& operations) {
-    QTemporaryDir directory;
+    auto directory = storage::createIsolatedStorageRoot();
     if (!directory.isValid())
         return 4;
     // Initialization may publish degraded repositories before reporting failure. Always close

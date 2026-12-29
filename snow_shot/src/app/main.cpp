@@ -1,8 +1,8 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/app/edition.h"
 #include "snow_shot/platform/applicationqos.h"
 #include "snow_shot/app/applicationcontroller.h"
 #include "snow_shot/app/applicationrestart.h"
-#include <QTemporaryDir>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QUuid>
@@ -95,15 +95,16 @@ int runOcrProxyStartupTests(int argc, char** argv);
 namespace {
 snow_shot::diagnostics::DiagnosticsOptions
 startupDiagnosticsOptions(const QString& selectedDirectory, const QString& applicationName) {
-    const bool storeManaged = snow_shot::app::distribution::isStoreManaged();
-    const QString stableRoot =
-        storeManaged ? snow_shot::app::distribution::writableDataDirectory()
-                     : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    const QString temporaryRoot =
-        QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).canonicalPath();
+    const auto& paths = snow_shot::storage::storageLayout();
+    // A portable launch must not open or maintain log sessions in inactive
+    // system directories. If a custom folder fails, try the portable base.
+    const auto& stableRoot = paths.defaultDirectory;
+    const auto temporaryRoot = !paths.portable() && !paths.temporary.isEmpty()
+                                   ? QDir(paths.temporary).canonicalPath()
+                                   : QString();
     return snow_shot::diagnostics::diagnosticsOptionsForPaths(
         {selectedDirectory, stableRoot, temporaryRoot, applicationName,
-         storeManaged ? snow_shot::app::distribution::packageFamilyName() : QString()});
+         paths.packaged() ? snow_shot::app::distribution::packageFamilyName() : QString()});
 }
 
 #ifndef Q_OS_MACOS
@@ -260,6 +261,7 @@ int main(int argc, char* argv[]) {
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == u"--administrator-helper") {
         if (snow_shot::app::distribution::isStoreManaged())
             return 2;
+        snow_shot::storage::initializeStorageLayout();
         QCoreApplication helper(argc, argv);
         const int result =
             snow_shot::platform::windows::dispatchAdministratorHelper(helper.arguments());
@@ -401,6 +403,10 @@ int main(int argc, char* argv[]) {
         config.record_letters_and_symbols = 1;
         config.record_control_keys = 1;
         config.preserve_keyboard_shortcuts = 1;
+        const auto temporary =
+            snow_shot::storage::prepareStorageLayout(snow_shot::storage::inspectStorageLayout())
+                .temporary.toUtf8();
+        config.temporary_directory_utf8 = temporary.constData();
         const auto result = snow_recording_gpu_probe(&config, recover ? 1 : 0);
         if (result != SNOW_RECORDING_RESULT_OK) {
             qWarning().noquote() << snow_recording_last_error_message();
@@ -418,7 +424,10 @@ int main(int argc, char* argv[]) {
         auto& storage = snow_shot::storage::ApplicationStorage::instance();
         return snow_shot::app::runIsolatedUpdateProbe(
             {[&](const QString& root) {
-                 snow_shot::storage::StorageInitializationOptions options{root, root, 8000};
+                 // Bind all path consumers, including presentation helpers, to the
+                 // probe's private directory before any repositories are opened.
+                 snow_shot::storage::initializeStorageLayout({root, root});
+                 snow_shot::storage::StorageInitializationOptions options;
                  options.isolateAuxiliaryStorage = true;
                  return storage.initialize(options).success;
              },
@@ -437,6 +446,8 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 #endif
+    if (!administratorRestart)
+        snow_shot::storage::initializeStorageLayout();
     struct DiagnosticsLifetime {
         bool started = false;
         ~DiagnosticsLifetime() {
@@ -571,10 +582,11 @@ int main(int argc, char* argv[]) {
             if (!server.listen(pipe)) {
                 return recoveryFailure(QStringLiteral("listen"));
             }
-            const QString result =
-                QDir(QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-                         .canonicalPath())
-                    .filePath(pipe + QStringLiteral(".txt"));
+            const QString temporary =
+                snow_shot::storage::storageLayout().prepareTemporaryDirectory();
+            if (temporary.isEmpty())
+                return recoveryFailure(QStringLiteral("temporary_directory"));
+            const QString result = QDir(temporary).filePath(pipe + QStringLiteral(".txt"));
             const QStringList args{
                 QStringLiteral("--launch"), QStringLiteral("--recovery"),
                 QStringLiteral("--target"), updateRoot,
@@ -785,9 +797,11 @@ int main(int argc, char* argv[]) {
     });
     applicationController.start(launchArguments, [&] {
 #ifdef Q_OS_WIN
-        snow_shot::platform::windows::removeExpiredShellBatches(
-            snow_shot::platform::windows::shellBatchDirectory(
-                snow_shot::app::edition::isMini, snow_shot::app::distribution::isStoreManaged()));
+        if (!snow_shot::storage::storageLayout().portable())
+            snow_shot::platform::windows::removeExpiredShellBatches(
+                snow_shot::platform::windows::shellBatchDirectory(
+                    snow_shot::app::edition::isMini,
+                    snow_shot::app::distribution::isStoreManaged()));
         const snow_shot::platform::windows::ShellContextMenuRegistration registration;
         const auto result = registration.change(registration.preferences(
             snow_shot::storage::ApplicationStorage::instance().configuration().snapshot()));

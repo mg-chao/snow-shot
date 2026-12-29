@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
 #include "snow_shot/presentation/screenshotencodingsettings.h"
 #include "snow_shot/presentation/screenshothidpiimagescaling.h"
@@ -431,7 +432,7 @@ struct ScreenshotExportArtifact::FileSource final {
             }
             if (!m_file.isOpen()) {
                 m_source.directory = std::make_shared<QTemporaryDir>(
-                    QDir::temp().filePath(QStringLiteral("snow-shot-export-XXXXXX")));
+                    snow_shot::storage::temporaryTemplate(QStringLiteral("snow-shot-export")));
                 if (!m_source.directory->isValid()) {
                     setErrorString(m_source.directory->errorString());
                     return -1;
@@ -2067,7 +2068,7 @@ void ScreenshotExportArtifact::requestPreparedFile(ScreenshotImageRowSource rows
                 // TIFF backpatches its directory offsets. Retain a seekable spool; the final
                 // atomic copy hashes only the finalized bytes and keeps memory bounded.
                 prepared->directory = std::make_shared<QTemporaryDir>(
-                    QDir::temp().filePath(QStringLiteral("snow-shot-export-XXXXXX")));
+                    snow_shot::storage::temporaryTemplate(QStringLiteral("snow-shot-export")));
                 if (!prepared->directory->isValid()) {
                     error = prepared->directory->errorString();
                 } else {

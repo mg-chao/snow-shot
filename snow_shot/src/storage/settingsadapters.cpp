@@ -15,6 +15,7 @@
 #include "snow_shot/storage/pinnedimageexportoptions.h"
 
 #include "capturehistorypolicy_p.h"
+#include "storagedirectoryutils_p.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -40,10 +41,6 @@ ConfigurationStore& cache() {
     }
     return storage.configuration();
 }
-
-constexpr auto kScrollingInterfaceAcknowledgment =
-    QLatin1StringView("scrolling-interface-acknowledged");
-constexpr auto kGlobalShortcutInfoDismissed = QLatin1StringView("global-shortcut-info-dismissed");
 
 bool hasDeviceMarker(QLatin1StringView name) {
     const auto directory = ApplicationStorage::instance().deviceStateDirectory();

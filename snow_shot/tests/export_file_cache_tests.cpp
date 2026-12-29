@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/storage/exportfilecache.h"
 #include "snow_shot/app/distribution.h"
 
@@ -213,11 +214,11 @@ void defaultRootFollowsTheDistributionPolicy() {
     require(!QFileInfo::exists(storePath) && QFileInfo::exists(nativePath),
             "Store expiry must preserve standalone file exports");
     require(qunsetenv("LOCALAPPDATA"), "Store export LOCALAPPDATA fixture must be unset");
-    require(ExportFileCache::defaultRootDirectory().isEmpty(),
+    require(snow_shot::storage::platformStorageLayout().clipboardDirectory().isEmpty(),
             "missing Store storage must not fall back to the shared export root");
     require(qputenv("LOCALAPPDATA", "relative-store-data"),
             "relative Store export LOCALAPPDATA fixture must be set");
-    require(ExportFileCache::defaultRootDirectory().isEmpty(),
+    require(snow_shot::storage::platformStorageLayout().clipboardDirectory().isEmpty(),
             "relative Store storage must not create working-directory file exports");
 }
 } // namespace

@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/app/distribution.h"
 #include "snow_shot/app/mcp/mcpedition.h"
 #include "snow_shot/platform/applicationqos.h"
@@ -20,7 +21,6 @@
 #include <QElapsedTimer>
 #include <QRandomGenerator>
 #include <QSaveFile>
-#include <QStandardPaths>
 #include <QTimer>
 #include <QTemporaryDir>
 #include <QUuid>
@@ -498,31 +498,16 @@ class ScreenshotMcpServer::SocketWorker final : public QObject {
     bool m_draining = false;
 };
 
-QString ScreenshotMcpServer::defaultRuntimeDirectory() {
-    if (!edition::isMini && distribution::isStoreManaged())
-        return distribution::mcpRuntimeDirectory();
-#ifdef Q_OS_WIN
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
-        .filePath(edition::registryName() + QStringLiteral("/mcp"));
-#else
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
-        .filePath(edition::registryName() + QStringLiteral("/mcp"));
-#endif
-}
 ScreenshotMcpServer::ScreenshotMcpServer(QObject* parent, QString runtimeDirectory)
     : QObject(parent) {
     if (!runtimeDirectory.isEmpty()) {
         m_runtimeDirectory = std::move(runtimeDirectory);
         m_descriptorPath =
             QDir(m_runtimeDirectory).filePath(edition::productId() + QStringLiteral("-mcp.json"));
-    } else if (qEnvironmentVariableIsSet("SNOW_SHOT_MCP_DESCRIPTOR")) {
-        m_descriptorPath = qEnvironmentVariable("SNOW_SHOT_MCP_DESCRIPTOR");
+    } else {
+        m_descriptorPath = storage::mcpDescriptorPath(edition::productId());
         if (!m_descriptorPath.isEmpty())
             m_runtimeDirectory = QFileInfo(m_descriptorPath).absolutePath();
-    } else {
-        m_runtimeDirectory = defaultRuntimeDirectory();
-        m_descriptorPath =
-            QDir(m_runtimeDirectory).filePath(edition::productId() + QStringLiteral("-mcp.json"));
     }
 }
 ScreenshotMcpServer::~ScreenshotMcpServer() {

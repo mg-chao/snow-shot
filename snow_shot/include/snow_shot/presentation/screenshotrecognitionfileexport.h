@@ -18,6 +18,7 @@ class QMimeData;
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION || SNOW_SHOT_ENABLE_LATEX_RECOGNITION ||                     \
     SNOW_SHOT_ENABLE_QR_RECOGNITION || SNOW_SHOT_ENABLE_TABLE_RECOGNITION
 #include <QStringList>
+#include "snow_shot/storage/exportfilecache.h"
 
 class QWidget;
 #endif
@@ -97,16 +98,17 @@ class ScreenshotRecognitionFileExport final {
     estimatedWorkingBytes(const ScreenshotRecognitionFileSnapshot& snapshot);
     [[nodiscard]] static ScreenshotRecognitionFileKind
     kindForPath(ScreenshotRecognitionFileKind kind, const QString& path);
-#if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
-    [[nodiscard]] static ScreenshotRecognitionFileSaveResult
-    openTemporaryDocument(const ScreenshotRecognitionFileSnapshot& snapshot,
-                          std::function<bool(const QUrl&)> openUrl = {});
-#endif
-#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
-    // Successful launches retain their temporary workbook for the external application.
-    [[nodiscard]] static ScreenshotRecognitionFileSaveResult
-    openTemporaryTable(const ScreenshotRecognitionFileSnapshot& snapshot,
-                       std::function<bool(const QUrl&)> openUrl = {});
+#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION || SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
+    // Serialize on the worker, then transfer the directory lease to the UI.
+    // Cancellation or a rejected launch discards the staged files.
+    struct PreparedOpen {
+        std::unique_ptr<snow_shot::storage::ExportFileCache::ExportDirectory> directory;
+        ScreenshotRecognitionFileSaveResult result;
+        [[nodiscard]] ScreenshotRecognitionFileSaveResult
+        open(const std::function<bool(const QUrl&)>& openUrl = {}) const;
+    };
+    [[nodiscard]] static PreparedOpen
+    prepareForOpening(const ScreenshotRecognitionFileSnapshot& snapshot);
 #endif
     [[nodiscard]] static ScreenshotRecognitionFileSaveResult
     copyDocumentFile(const ScreenshotRecognitionFileSnapshot& snapshot,

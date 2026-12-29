@@ -96,7 +96,8 @@ bool sameStorageStatus(const storage::StorageStatus& first, const storage::Stora
     return first.paths == second.paths && first.directoryChanging == second.directoryChanging &&
            first.requestedDirectory == second.requestedDirectory &&
            first.effectiveDirectory == second.effectiveDirectory &&
-           first.fallbackReason == second.fallbackReason &&
+           first.fallbackReasons == second.fallbackReasons &&
+           first.unavailableSelector == second.unavailableSelector &&
            first.effectiveMode == second.effectiveMode &&
            first.configurationCompatibility == second.configurationCompatibility &&
            first.readAvailable == second.readAvailable &&
@@ -1153,7 +1154,8 @@ bool SettingsRuntimeSession::writeValue(const SettingsFieldDescriptor& descripto
                                value.value<storage::ScreenshotToolbarLayout>());
                 case SettingsCustomRenderer::RadialMenuEditor:
                     return value.canConvert<storage::RadialMenuLayout>() &&
-                           m_backend.applyRadialMenuLayout(value.value<storage::RadialMenuLayout>());
+                           m_backend.applyRadialMenuLayout(
+                               value.value<storage::RadialMenuLayout>());
                 case SettingsCustomRenderer::PinnedToolbarEditor:
                     return value.canConvert<storage::ScreenshotToolbarLayout>() &&
                            m_backend.applyToolbarLayout(

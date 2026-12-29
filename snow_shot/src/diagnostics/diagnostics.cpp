@@ -829,7 +829,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                     session.live |= entry.liveSession;
                 continue;
             }
-            if ((entry.evidence == Artifact::Evidence::None && !entry.collector) ||
+            if ((entry.evidence == Artifact::Evidence::None && !entry.isDump()) ||
                 !safePath(entry.path))
                 continue;
             if (entry.evidence == Artifact::Evidence::Checkpoint) {
@@ -849,7 +849,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                 const auto exit = readWindowsExit(entry.path);
                 if (!exit.isEmpty())
                     exits.insert(entry.sessionId, exit);
-            } else if (entry.collector) {
+            } else if (entry.isDump()) {
                 const auto dump = entry.dumpSummary();
                 if (entry.sessionId.isEmpty()) {
                     if (entry.reportCreated >= from && entry.reportCreated < until)
@@ -971,7 +971,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
         }
         {
             for (const Artifact& report : files) {
-                if (!report.collector || report.date != date)
+                if (!report.isDump() || report.date != date)
                     continue;
                 const auto context = report.dumpSummary();
                 std::lock_guard<std::mutex> lock(mutex);
@@ -1073,7 +1073,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                   [](const Artifact& a, const Artifact& b) { return a.path < b.path; });
         const QDateTime now = currentTime();
         for (auto& entry : files)
-            if (entry.text || entry.collector)
+            if (entry.text || entry.isDump())
                 entry.bytes = QFileInfo(entry.path).size();
         const QString directory =
             QDir(state.directory)
@@ -1111,18 +1111,20 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
         QSet<QString> names;
         QByteArray buffer(64 * 1024, Qt::Uninitialized);
         for (const Artifact& entry : files) {
-            if ((!entry.text && !entry.collector) || !safePath(entry.path))
+            if ((!entry.text && !entry.isDump()) || !safePath(entry.path))
                 continue;
             const QString canonical = QFileInfo(entry.path).canonicalFilePath();
             if (!canonical.isEmpty() && sources.contains(canonical))
                 continue;
             sources.insert(canonical);
             QString name;
-            if (entry.collector) {
+            if (entry.isDump()) {
                 name =
                     QStringLiteral("crashes/%1.dmp").arg(QFileInfo(entry.path).completeBaseName());
             } else {
-                for (const QString& root : roots) {
+                for (const QString& root : options.directories) {
+                    if (!QDir::isAbsolutePath(root))
+                        continue;
                     const QString relative = QDir(root).relativeFilePath(entry.path);
                     if (!relative.startsWith(u"../") && QDir::isRelativePath(relative)) {
                         name = relative;
@@ -1164,7 +1166,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
             }
             if (mz_zip_writer_entry_close(writer) != MZ_OK)
                 return failure(saveError);
-            if (entry.collector) {
+            if (entry.isDump()) {
                 const auto context = entry.dumpSummary();
                 const QByteArray json = QJsonDocument(context).toJson(QJsonDocument::Compact);
                 const QByteArray contextName = (name + QStringLiteral(".json")).toUtf8();
@@ -1394,17 +1396,15 @@ DiagnosticsStartup::DiagnosticsStartup(DiagnosticsOptions options)
     impl.options.queueBytes = std::max<qsizetype>(kRecordLimit, impl.options.queueBytes);
     impl.options.queueRecords = std::max<qsizetype>(1, impl.options.queueRecords);
     impl.state.sessionId = QUuid::createUuid().toString(QUuid::Id128);
+    QStringList candidates;
     for (const QString& candidate : impl.options.directories) {
-        if (!candidate.isEmpty() && QDir::isAbsolutePath(candidate)) {
+        if (QDir::isAbsolutePath(candidate)) {
             const QString root = QDir::cleanPath(candidate);
-            if (!impl.roots.contains(root, Qt::CaseInsensitive))
-                impl.roots.append(root);
+            if (!candidates.contains(root, Qt::CaseInsensitive))
+                candidates.append(root);
         }
     }
-    for (const QString& root : impl.roots) {
-        impl.crashDatabases.append(QDir(root).filePath(QStringLiteral("crashes")));
-    }
-    for (const QString& root : impl.roots) {
+    for (const QString& root : candidates) {
         if (!prepareDirectory(root))
             continue;
         QFile probe(QDir(root).filePath(QStringLiteral("probe-%1").arg(impl.state.sessionId)));
@@ -1420,7 +1420,11 @@ DiagnosticsStartup::DiagnosticsStartup(DiagnosticsOptions options)
             "DiagnosticsService", "No writable diagnostics directory is available"));
         return;
     }
-    if (impl.state.directory != impl.roots.value(0)) {
+    // Recovery, usage and retention own only the live directory and the registered
+    // crash database. Trying a fallback must never claim its previous sessions.
+    impl.roots.append(impl.state.directory);
+    impl.crashDatabases.append(QDir(impl.state.directory).filePath(QStringLiteral("crashes")));
+    if (impl.state.directory != candidates.front()) {
         impl.state.fallbackReason = QString::fromUtf8(
             QT_TRANSLATE_NOOP("DiagnosticsService",
                               "The preferred log directory is unavailable; a fallback is in use"));

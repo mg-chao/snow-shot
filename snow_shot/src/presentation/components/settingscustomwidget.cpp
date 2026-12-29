@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/app/distribution.h"
 #include "../radialmenu/radialmenueditor.h"
 #include "toollayouteditor_p.h"
@@ -43,7 +44,6 @@
 #include <QClipboard>
 #include <QFontDatabase>
 #include <QShowEvent>
-#include <QStandardPaths>
 #include <QTimer>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
@@ -74,11 +74,11 @@
 namespace {
 namespace toolbar_layout = snow_shot::presentation::toolbar_layout;
 
+using snow_shot::presentation::components::kToolbarItemMimeType;
+using snow_shot::presentation::components::kToolbarItemProperty;
 using snow_shot::presentation::components::kToolLayoutButtonSize;
 using snow_shot::presentation::components::kToolLayoutRadius;
 using snow_shot::presentation::components::kToolLayoutSpacing;
-using snow_shot::presentation::components::kToolbarItemMimeType;
-using snow_shot::presentation::components::kToolbarItemProperty;
 using snow_shot::presentation::components::SettingsLayoutUpdate;
 using snow_shot::presentation::components::ToolLayoutDragButton;
 using snow_shot::presentation::components::ToolLayoutEditorView;
@@ -1371,13 +1371,8 @@ class McpStatusSettingsWidget final : public SettingsCustomWidget {
         QJsonObject config;
         config.insert(QStringLiteral("mcpServers"), servers);
         m_config->setPlainText(QString::fromUtf8(QJsonDocument(config).toJson()));
-        const QString endpoint =
-            snow_shot::app::distribution::isStoreManaged()
-                ? QDir(snow_shot::app::distribution::mcpRuntimeDirectory())
-                      .filePath(QStringLiteral("snow-shot-mcp.json"))
-                : QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
-                      .filePath(snow_shot::app::edition::registryName() + QStringLiteral("/mcp/") +
-                                snow_shot::app::edition::productId() + QStringLiteral("-mcp.json"));
+        const auto endpoint =
+            snow_shot::storage::mcpDescriptorPath(snow_shot::app::edition::productId());
         m_endpoint->setText(
             QCoreApplication::translate("ScreenshotMcpSettings", "Local endpoint descriptor: %1")
                 .arg(QDir::toNativeSeparators(endpoint)));

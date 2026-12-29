@@ -6588,6 +6588,10 @@ Unavailable: %2</source>
             <translation>正在移轉截圖歷史 — %1/%2</translation>
         </message>
         <message>
+            <source>No files will be moved. Keep using the default directory %1 instead of the unavailable directory %2?</source>
+            <translation>不會移動任何檔案。是否繼續使用預設目錄 %1，取代無法存取的目錄 %2？</translation>
+        </message>
+        <message>
             <source>None</source>
             <translation>無</translation>
         </message>
@@ -6602,6 +6606,10 @@ Unavailable: %2</source>
         <message>
             <source>OK</source>
             <translation>確定</translation>
+        </message>
+        <message>
+            <source>Only data from %1 is available. Files in %2 will stay there</source>
+            <translation>僅能使用目錄 %1 中的資料。目錄 %2 中的檔案會保留在原處</translation>
         </message>
         <message>
             <source>Other app data disk usage</source>
@@ -6658,6 +6666,10 @@ Unavailable: %2</source>
         <message>
             <source>Restore default directory</source>
             <translation>還原預設目錄</translation>
+        </message>
+        <message>
+            <source>Runtime directory</source>
+            <translation>執行階段目錄</translation>
         </message>
         <message>
             <source>Scanning…</source>

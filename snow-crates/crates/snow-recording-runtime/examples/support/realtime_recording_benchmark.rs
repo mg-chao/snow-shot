@@ -1129,6 +1129,7 @@ fn run_sample(
         options.duration_seconds
     };
     let config = DirectRecordingConfig {
+        temporary_directory: None,
         follow_mouse: options.follow_mouse.is_some(),
         follow_mouse_optimize_full_screen: false,
         follow_mouse_options: options.follow_mouse_options,

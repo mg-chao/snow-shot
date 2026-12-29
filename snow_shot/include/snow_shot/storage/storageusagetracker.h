@@ -35,6 +35,8 @@ struct StorageUsageTrackerOptions {
         std::function<void(const AppStorageUsage&)> usageChanged;
         std::function<void(StorageCacheKind kind, const StorageResult& result)> clearFinished;
     } callbacks;
+    // Fixed portable state remains in use after a profile move.
+    QString deviceStateDirectory{};
 };
 
 // Scans the app-owned storage locations on a worker thread and keeps a cached
@@ -60,9 +62,6 @@ class StorageUsageTracker final {
     [[nodiscard]] std::shared_future<StorageResult> requestClear(StorageCacheKind kind);
     void drain();
 
-    [[nodiscard]] static QString defaultThumbnailCacheDirectory();
-    [[nodiscard]] static QString defaultRecordingTempDirectory();
-
   private:
     struct Command {
         StorageCacheKind kind = StorageCacheKind::ThumbnailCache;
@@ -78,6 +77,7 @@ class StorageUsageTracker final {
     [[nodiscard]] StorageResult clearNow(StorageCacheKind kind);
 
     QString m_appDataDirectory;
+    QString m_deviceStateDirectory;
     QString m_thumbnailCacheDirectory;
     QString m_recordingTempDirectory;
     QStringList m_diagnosticsDirectories;

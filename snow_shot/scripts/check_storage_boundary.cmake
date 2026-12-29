@@ -7,6 +7,7 @@ file(GLOB_RECURSE _snow_shot_sources
     "${SNOW_SHOT_SOURCE_DIR}/include/*.hpp"
     "${SNOW_SHOT_SOURCE_DIR}/src/*.h"
     "${SNOW_SHOT_SOURCE_DIR}/src/*.cpp"
+    "${SNOW_SHOT_SOURCE_DIR}/src/*.mm"
 )
 
 # Sources allowed to mention storage internals. The update transaction writes
@@ -19,8 +20,8 @@ set(_snow_shot_boundary_allowlist
 )
 
 # Full and Mini editions share installation metadata. The edition descriptor
-# defines their portable marker names; ApplicationStorage still owns all marker
-# reads and writes. This exception covers only these names, not settings APIs or
+# defines the portable marker names. Storage owns marker resolution.
+# This exception covers only these names and excludes settings APIs or
 # application data files.
 set(_snow_shot_marker_metadata_sources
     "${SNOW_SHOT_SOURCE_DIR}/include/snow_shot/app/edition.h"
@@ -29,6 +30,18 @@ set(_snow_shot_marker_metadata_sources
 foreach(_source IN LISTS _snow_shot_sources)
     file(TO_CMAKE_PATH "${_source}" _normalized_source)
     file(READ "${_source}" _contents)
+
+    if(NOT _normalized_source MATCHES "/src/storage/internalpaths[.]cpp$")
+        # Member declarations can receive a template in the constructor or before open().
+        string(REGEX REPLACE "QTemporary(Dir|File)[ \t]+m_[a-zA-Z0-9_]+[ \t]*;" ""
+            _path_source "${_contents}")
+        if(_path_source MATCHES "QStandardPaths::(GenericData|AppData|AppLocalData|Cache|GenericCache|Temp|AppConfig|GenericConfig|Config|Runtime|State|GenericState)Location"
+           OR _path_source MATCHES "QDir::temp(Path)?[ \t]*[(]"
+           OR _path_source MATCHES "make_(unique|shared)<QTemporary(Dir|File)>[ \t]*[(][ \t]*[)]"
+           OR _path_source MATCHES "QTemporary(Dir|File)[ \t]+[a-zA-Z0-9_]+[ \t]*([{][ \t]*[}])?[ \t]*;")
+            message(FATAL_ERROR "Storage boundary violation: use StorageLayout in ${_source}")
+        endif()
+    endif()
 
     string(FIND "${_contents}" "QSettings" _qsettings_position)
     if(NOT _qsettings_position EQUAL -1 AND NOT _normalized_source IN_LIST _snow_shot_boundary_allowlist)

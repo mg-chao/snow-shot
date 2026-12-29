@@ -201,6 +201,7 @@ fn config(path: &Path, initial: (i32, i32)) -> DirectRecordingConfig {
         },
         region: RecordingRegion::new(initial.0 - 160, initial.1 - 90, 321, 181),
         output_path: path.into(),
+        temporary_directory: None,
         capture_backend: CaptureBackendKind::Gdi,
         format: ExportFormat::Mp4,
         capture_fps: 15,

@@ -161,6 +161,7 @@ pub struct DirectRecordingConfig {
     /// Preferred recording backend on Windows; other backends remain available as fallbacks.
     pub capture_backend: CaptureBackendKind,
     pub output_path: PathBuf,
+    pub temporary_directory: Option<PathBuf>,
     pub format: ExportFormat,
     pub capture_fps: u32,
     pub output_fps: u32,
@@ -221,6 +222,7 @@ impl DirectRecordingConfig {
             region: RecordingRegion::new(0, 0, 0, 0),
             capture_backend: CaptureBackendKind::Auto,
             output_path,
+            temporary_directory: None,
             format: ExportFormat::M4a,
             capture_fps: 0,
             output_fps: 0,

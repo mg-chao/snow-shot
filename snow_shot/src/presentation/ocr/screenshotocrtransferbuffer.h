@@ -1,5 +1,6 @@
 #pragma once
 
+#include "snow_shot/storage/internalpaths.h"
 #include "screenshotocrprotocol.h"
 #include "snow_shot/diagnostics/diagnostics.h"
 #include <QTemporaryFile>
@@ -15,7 +16,8 @@ class ScreenshotOcrTransferBuffer final {
     }
     bool allocate(qsizetype bytes, quint64 generation) {
         release();
-        m_file = std::make_unique<QTemporaryFile>();
+        m_file = std::make_unique<QTemporaryFile>(
+            snow_shot::storage::temporaryTemplate(QStringLiteral("ocr-transfer")));
         if (!m_file->open() || !m_file->resize(bytes) ||
             (m_mapping = m_file->map(0, bytes)) == nullptr) {
             release();

@@ -13,7 +13,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -174,7 +174,7 @@ impl Drop for PendingGuard {
 }
 #[derive(Clone)]
 pub struct AppClient {
-    descriptor_path: PathBuf,
+    descriptor_path: Option<PathBuf>,
     connection: Arc<AsyncMutex<Option<Arc<Connection>>>>,
     timeout: Duration,
     launch_enabled: bool,
@@ -184,9 +184,7 @@ pub struct AppClient {
 impl AppClient {
     pub fn new() -> Self {
         Self {
-            descriptor_path: std::env::var_os("SNOW_SHOT_MCP_DESCRIPTOR")
-                .map(PathBuf::from)
-                .unwrap_or_else(default_descriptor_path),
+            descriptor_path: std::env::var_os("SNOW_SHOT_MCP_DESCRIPTOR").map(PathBuf::from),
             connection: Arc::new(AsyncMutex::new(None)),
             timeout: Duration::from_secs(65),
             launch_enabled: false,
@@ -262,8 +260,53 @@ impl AppClient {
         if let Some(connection) = slot.as_ref().filter(|c| c.alive.load(Ordering::Acquire)) {
             return Ok(connection.clone());
         }
-        let file =
-            fs::File::open(&self.descriptor_path).map_err(|_| AppClientError::Unavailable)?;
+        let connection = match &self.descriptor_path {
+            Some(path) => self.connect_at(path).await?,
+            None => self.discover().await?,
+        };
+        *slot = Some(connection.clone());
+        Ok(connection)
+    }
+
+    async fn discover(&self) -> Result<Arc<Connection>, AppClientError> {
+        if cfg!(windows)
+            && let Some(family) = package_family_name()
+        {
+            let local = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            return self
+                .connect_at(&packaged_descriptor_path(local, &family))
+                .await;
+        }
+        // Portable discovery intentionally follows only this bridge's marker, even
+        // if single-instance forwarding sends the launch request to another copy.
+        // The system descriptor covers launches that fall back to system storage.
+        let portable = std::env::current_exe()
+            .ok()
+            .and_then(|exe| portable_descriptor_path(exe.parent()?));
+        self.connect_standalone(portable.as_deref(), &system_descriptor_path())
+            .await
+    }
+
+    async fn connect_standalone(
+        &self,
+        portable: Option<&Path>,
+        system: &Path,
+    ) -> Result<Arc<Connection>, AppClientError> {
+        // A crashed portable process can leave a descriptor behind when the next
+        // launch falls back to system storage. Only discovery can try another path.
+        if let Some(path) = portable {
+            match self.connect_at(path).await {
+                Err(AppClientError::Unavailable | AppClientError::InvalidDescriptor) => {}
+                result => return result,
+            }
+        }
+        self.connect_at(system).await
+    }
+
+    async fn connect_at(&self, descriptor_path: &Path) -> Result<Arc<Connection>, AppClientError> {
+        let file = fs::File::open(descriptor_path).map_err(|_| AppClientError::Unavailable)?;
         let metadata = file
             .metadata()
             .map_err(|_| AppClientError::InvalidDescriptor)?;
@@ -288,7 +331,7 @@ impl AppClient {
             serde_json::from_slice(&bytes).map_err(|_| AppClientError::InvalidDescriptor)?;
         validate_descriptor(&descriptor)?;
         #[cfg(all(unix, not(target_os = "macos")))]
-        if PathBuf::from(&descriptor.socket).parent() != self.descriptor_path.parent() {
+        if PathBuf::from(&descriptor.socket).parent() != descriptor_path.parent() {
             return Err(AppClientError::InvalidDescriptor);
         }
         #[cfg(target_os = "macos")]
@@ -423,7 +466,6 @@ impl AppClient {
             .reader
             .lock()
             .map_err(|_| AppClientError::Disconnected)? = Some(task.abort_handle());
-        *slot = Some(connection.clone());
         Ok(connection)
     }
     pub async fn request(
@@ -614,16 +656,34 @@ fn request_id() -> Result<String, AppClientError> {
     getrandom::fill(&mut bytes).map_err(|_| AppClientError::Unavailable)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn default_descriptor_path() -> PathBuf {
+fn portable_descriptor_path(bin: &Path) -> Option<PathBuf> {
+    let name = if crate::edition::MINI {
+        "__mini_data_directory"
+    } else {
+        "__data_directory"
+    };
+    let mut marker = String::new();
+    fs::File::open(bin.join(name))
+        .ok()?
+        .take(32_769)
+        .read_to_string(&mut marker)
+        .ok()?;
+    if marker.len() > 32_768 || marker.contains('\0') {
+        return None;
+    }
+    let value = marker.trim_start_matches('\u{feff}').trim();
+    if value.is_empty() {
+        return None;
+    }
+    let path = bin
+        .join(value)
+        .join(".snow-shot-device-state/mcp")
+        .join(format!("{}.json", crate::edition::MCP_NAME));
+    path.is_file().then_some(path)
+}
+
+fn system_descriptor_path() -> PathBuf {
     if cfg!(windows) {
-        if let Some(family) = package_family_name() {
-            return packaged_descriptor_path(
-                std::env::var_os("LOCALAPPDATA")
-                    .map(PathBuf::from)
-                    .unwrap_or_default(),
-                &family,
-            );
-        }
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_default()
@@ -695,6 +755,39 @@ mod tests {
     use crate::wire::{read_frame, write_frame};
     use interprocess::local_socket::{ListenerOptions, Stream};
     use serde_json::json;
+    #[test]
+    fn portable_discovery_is_read_only_and_follows_publication() {
+        let bin = std::env::temp_dir().join(format!("mcp-storage-{}", request_id().unwrap()));
+        fs::create_dir(&bin).unwrap();
+        assert!(portable_descriptor_path(&bin).is_none());
+        let marker = bin.join(if crate::edition::MINI {
+            "__mini_data_directory"
+        } else {
+            "__data_directory"
+        });
+        fs::write(&marker, "\u{feff}portable\n").unwrap();
+        assert!(portable_descriptor_path(&bin).is_none());
+        assert!(!bin.join("portable").exists());
+        let path = bin
+            .join("portable/.snow-shot-device-state/mcp")
+            .join(format!("{}.json", crate::edition::MCP_NAME));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"{}").unwrap();
+        assert_eq!(portable_descriptor_path(&bin), Some(path.clone()));
+        fs::write(&marker, bin.join("portable").to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(portable_descriptor_path(&bin), Some(path.clone()));
+        fs::write(&marker, format!("portable{}", " ".repeat(32_768))).unwrap();
+        assert!(portable_descriptor_path(&bin).is_none());
+        for invalid in [b"portable\0other".as_slice(), b"\xff"] {
+            fs::write(&marker, invalid).unwrap();
+            assert!(portable_descriptor_path(&bin).is_none());
+        }
+        fs::write(&marker, b"portable").unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(portable_descriptor_path(&bin).is_none());
+        fs::remove_dir_all(bin).unwrap();
+    }
+
     #[test]
     fn store_descriptor_is_stable_and_separate_from_desktop() {
         let local = std::env::temp_dir().join("snow-shot-store-descriptor-test");
@@ -807,7 +900,7 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         }
         let client = AppClient {
-            descriptor_path: path,
+            descriptor_path: Some(path),
             connection: Arc::new(AsyncMutex::new(None)),
             timeout: Duration::from_millis(250),
             launch_enabled: false,
@@ -933,10 +1026,52 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[tokio::test]
+    async fn stale_portable_descriptor_does_not_hide_the_live_system_endpoint() {
+        for malformed in [false, true] {
+            let (client, server, dir) = fixture(|_| {});
+            let system = client.descriptor_path.as_ref().unwrap();
+            let stale = dir.join("stale.json");
+            fs::copy(system, &stale).unwrap();
+            if malformed {
+                fs::write(&stale, b"{}").unwrap();
+            } else {
+                let mut descriptor: Descriptor =
+                    serde_json::from_slice(&fs::read(&stale).unwrap()).unwrap();
+                #[cfg(windows)]
+                {
+                    descriptor.socket =
+                        format!("{}-{}", crate::edition::MCP_NAME, request_id().unwrap());
+                }
+                #[cfg(unix)]
+                {
+                    descriptor.socket = dir.join("absent").to_string_lossy().into_owned();
+                }
+                fs::write(&stale, serde_json::to_vec(&descriptor).unwrap()).unwrap();
+            }
+            let error = client.connect_at(&stale).await.err().unwrap();
+            assert_eq!(
+                error.code(),
+                if malformed || cfg!(target_os = "macos") {
+                    "invalid_descriptor"
+                } else {
+                    "unavailable"
+                }
+            );
+            let connection = client
+                .connect_standalone(Some(&stale), system)
+                .await
+                .unwrap();
+            drop(connection);
+            server.join().unwrap();
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn oversized_request_fails_before_discovery_or_connection() {
         let mut client = AppClient::new();
         client.descriptor_path =
-            std::env::temp_dir().join(format!("absent-{}", request_id().unwrap()));
+            Some(std::env::temp_dir().join(format!("absent-{}", request_id().unwrap())));
         assert!(matches!(
             client
                 .request(

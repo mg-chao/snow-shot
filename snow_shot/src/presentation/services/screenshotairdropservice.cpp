@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/presentation/screenshotairdropservice.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include "nativeairdropbackend.h"
@@ -196,7 +197,7 @@ bool ScreenshotAirDropService::shareImage(QObject* receiver, QWidget* owner, QIm
             if (cancelled())
                 return stopped();
             prepared->directory = std::make_shared<QTemporaryDir>(
-                QDir::tempPath() + QStringLiteral("/snow-shot-airdrop-XXXXXX"));
+                snow_shot::storage::temporaryTemplate(QStringLiteral("snow-shot-airdrop")));
             if (!prepared->directory->isValid())
                 return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::File,
                                                            prepared->directory->errorString());

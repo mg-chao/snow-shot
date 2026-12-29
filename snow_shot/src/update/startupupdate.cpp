@@ -1,12 +1,11 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/update/startupupdate.h"
 #include "snow_shot/app/shellimagelaunch.h"
 
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDir>
 #include <QEventLoop>
 #include <QFileInfo>
-#include <QStandardPaths>
 #include <QScopeGuard>
 #include <QTimer>
 
@@ -29,12 +28,7 @@ UpdateService::Options defaultUpdateServiceOptions() {
     UpdateService::Options options;
     options.applicationDirectory = QCoreApplication::applicationDirPath();
     options.root = QFileInfo(options.applicationDirectory).dir().absolutePath();
-    const QString identity = QString::fromLatin1(
-        QCryptographicHash::hash(options.root.toUtf8(), QCryptographicHash::Sha256)
-            .toHex()
-            .left(24));
-    options.cacheDirectory = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
-                                 .filePath(QStringLiteral("updates/") + identity);
+    options.cacheDirectory = storage::storageLayout().updateCache(options.root);
     return options;
 }
 

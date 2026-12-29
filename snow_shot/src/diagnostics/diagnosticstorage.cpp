@@ -160,14 +160,15 @@ bool DiagnosticsStorage::fileActive(const QString& path) const {
     return !lock.tryLock(0);
 }
 
-QVector<Artifact> DiagnosticsStorage::managedFiles(ScanMode mode) const {
-    const bool checkLocks = mode != ScanMode::Usage;
+QVector<Artifact> DiagnosticsStorage::managedFiles(ScanMode mode, const QStringList& roots) const {
     QVector<Artifact> result;
     static const QRegularExpression logName(
         QStringLiteral("^snow-shot-([a-f0-9]{32})-[0-9]{6,}\\.log$"));
     static const QRegularExpression emergencyName(
         QStringLiteral("^emergency-([a-f0-9]{32})\\.log$"));
-    for (const QString& root : locations.roots) {
+    for (const QString& root : roots) {
+        const bool activeRoot = locations.roots.contains(root, Qt::CaseInsensitive);
+        const bool checkLocks = activeRoot && mode != ScanMode::Usage;
         if (!safePath(root) || !QFileInfo(root).isDir()) {
             continue;
         }
@@ -245,11 +246,13 @@ QVector<Artifact> DiagnosticsStorage::managedFiles(ScanMode mode) const {
             entry.sessionId = checkpointMatch.captured(1);
             entry.modified = file.lastModified();
             // Maintenance only needs to check a session lock when it evicts the checkpoint.
-            if (mode == ScanMode::Export)
+            if (activeRoot && mode == ScanMode::Export)
                 entry.liveSession = active(root, entry.sessionId);
             result.append(entry);
 #endif
         }
+        if (!activeRoot)
+            continue;
         const QString exports = QDir(root).filePath(QStringLiteral("exports"));
         QString publishedSnapshot;
         const QString publicationPath =
@@ -303,8 +306,23 @@ QVector<Artifact> DiagnosticsStorage::managedFiles(ScanMode mode) const {
 }
 
 QVector<Artifact> DiagnosticsStorage::artifacts(CrashReportScan* scan) {
-    auto result = managedFiles(scan ? ScanMode::Export : ScanMode::Retention);
-    for (const QString& database : locations.crashDatabases) {
+    auto roots = locations.roots;
+    auto databases = locations.crashDatabases;
+    // Explicit exports can read earlier fallback sessions. Keep them out of the
+    // writer's ownership, lock probes, recovery, usage and retention inventories.
+    if (scan) {
+        for (const auto& candidate : options.directories) {
+            const auto root = QDir::cleanPath(candidate);
+            if (!QDir::isAbsolutePath(root) || roots.contains(root, Qt::CaseInsensitive))
+                continue;
+            roots.append(root);
+            const auto database = QDir(root).filePath(QStringLiteral("crashes"));
+            if (!databases.contains(database, Qt::CaseInsensitive))
+                databases.append(database);
+        }
+    }
+    auto result = managedFiles(scan ? ScanMode::Export : ScanMode::Retention, roots);
+    for (const QString& database : std::as_const(databases)) {
 #ifdef Q_OS_WIN
         static const QRegularExpression exitName(
             QStringLiteral(R"(^exit-([0-9a-f]{32})\.record$)"));
@@ -344,7 +362,8 @@ QVector<Artifact> DiagnosticsStorage::artifacts(CrashReportScan* scan) {
                 continue;
             }
             reportCollector = archiveCollectors.value(database);
-            if (!reportCollector) {
+            if (!reportCollector &&
+                locations.crashDatabases.contains(database, Qt::CaseInsensitive)) {
                 reportCollector = makeCrashCollector();
                 QString error;
                 if (!reportCollector->initialize(database, {}, {}, &error)) {
@@ -355,27 +374,25 @@ QVector<Artifact> DiagnosticsStorage::artifacts(CrashReportScan* scan) {
                 archiveCollectors.insert(database, reportCollector);
             }
         }
-        if (reportCollector) {
-            auto listing = reportCollector->listReports();
-            for (const CrashReport& report : listing.reports) {
-                if (safePath(report.path)) {
-                    result.push_back({report.path, report.created.toLocalTime().date(),
-                                      report.bytes, false, false, false, report.id,
-                                      reportCollector});
-                    result.back().reportContext = report.context;
-                    result.back().reportCreated = report.created;
-                    result.back().modified = QFileInfo(report.path).lastModified();
+        auto listing =
+            reportCollector ? reportCollector->listReports() : readArchivedCrashReports(database);
+        for (const CrashReport& report : listing.reports) {
+            if (safePath(report.path)) {
+                result.push_back({report.path, report.created.toLocalTime().date(), report.bytes,
+                                  false, false, false, report.id, reportCollector});
+                result.back().reportContext = report.context;
+                result.back().reportCreated = report.created;
+                result.back().modified = QFileInfo(report.path).lastModified();
 #ifdef Q_OS_WIN
-                    result.back().sessionId =
-                        report.context.value(QStringLiteral("crash_session")).toString();
+                result.back().sessionId =
+                    report.context.value(QStringLiteral("crash_session")).toString();
 #endif
-                } else if (listing.status == CrashReportListing::Status::Complete) {
-                    listing.status = CrashReportListing::Status::Partial;
-                }
+            } else if (listing.status == CrashReportListing::Status::Complete) {
+                listing.status = CrashReportListing::Status::Partial;
             }
-            if (scan)
-                scan->add(listing.status);
         }
+        if (scan)
+            scan->add(listing.status);
     }
     return result;
 }
@@ -402,7 +419,7 @@ StorageUsage DiagnosticsStorage::storageUsage(const QVector<Artifact>& files) co
 }
 
 StorageUsage DiagnosticsStorage::measure() const {
-    return storageUsage(managedFiles(ScanMode::Usage));
+    return storageUsage(managedFiles(ScanMode::Usage, locations.roots));
 }
 
 RetentionResult DiagnosticsStorage::prune(QVector<Artifact> files, QDate today,

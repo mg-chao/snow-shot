@@ -89,6 +89,7 @@ class AccountSessionService final : public QObject {
         QString secretDirectory;
         QString profileIdentity;
         int pollIntervalMs = 3000;
+        QString previousProfileIdentity{};
     };
     explicit AccountSessionService(SnowShotApiClient& client, QObject* parent = nullptr);
     AccountSessionService(SnowShotApiClient& client, Options options, QObject* parent = nullptr);

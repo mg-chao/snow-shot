@@ -135,6 +135,11 @@ target_include_directories(snow_shot_runtime_activity PUBLIC include)
 set_target_properties(snow_shot_runtime_activity PROPERTIES AUTOMOC OFF)
 
 add_library(snow_shot_distribution STATIC
+    include/snow_shot/storage/internalpaths.h
+    src/storage/internalpaths.cpp
+    include/snow_shot/storage/storagelayout.h
+    include/snow_shot/storage/storagemigration.h
+    src/storage/storagemigration.cpp
     include/snow_shot/app/distribution.h
     src/app/distribution.cpp)
 target_include_directories(snow_shot_distribution PUBLIC include)
@@ -3219,6 +3224,11 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
     )
+    if(WIN32)
+        # The wrapped selection panel uses the installed fonts to measure its inline position.
+        set_property(TEST snow-shot-screenshot-history-page-tests snow-shot-history-sticky-selection-tests
+            APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
+    endif()
     set_tests_properties(snow-shot-history-entry-layout-tests PROPERTIES LABELS unit
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
@@ -3276,6 +3286,21 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
     )
+
+    add_executable(snow-shot-internal-paths-tests
+        tests/internal_paths_tests.cpp
+        include/snow_shot/app/singleinstancecoordinator.h
+        src/app/singleinstancecoordinator.cpp)
+    target_link_libraries(snow-shot-internal-paths-tests PRIVATE
+        snow_shot_storage snow_shot_export_files snow_shot_translation Qt6::Network)
+    add_test(NAME snow-shot-internal-paths-tests COMMAND snow-shot-internal-paths-tests)
+    set_tests_properties(snow-shot-internal-paths-tests PROPERTIES LABELS unit TIMEOUT 60)
+    if(WIN32)
+        add_test(NAME snow-shot-packaged-account-migration-tests COMMAND snow-shot-internal-paths-tests --packaged)
+        add_test(NAME snow-shot-portable-account-migration-tests COMMAND snow-shot-internal-paths-tests --portable-account)
+        set_tests_properties(snow-shot-packaged-account-migration-tests snow-shot-portable-account-migration-tests
+            PROPERTIES LABELS "unit;windows" TIMEOUT 60)
+    endif()
 
     add_test(NAME snow-shot-storage-boundary-check
         COMMAND ${CMAKE_COMMAND}
@@ -10307,19 +10332,18 @@ if(SNOW_SHOT_BUILD_TESTS)
     )
     set_tests_properties(snow-shot-recognition-session-controller-tests PROPERTIES
         TIMEOUT 120
-        ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
     )
     if(WIN32)
-        set_tests_properties(snow-shot-recognition-session-controller-tests PROPERTIES
-            ENVIRONMENT
-                "QT_QPA_PLATFORM=windows;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QWindowsIntegrationPlugin>"
-        )
-    else()
-        set_tests_properties(snow-shot-recognition-session-controller-tests PROPERTIES
-            ENVIRONMENT
-                "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
-        )
+        # The unit run owns its clipboard. Exercise the same assertions on the
+        # Windows desktop separately, where clipboard viewers can hold the lock.
+        add_test(NAME snow-shot-recognition-session-controller-native-tests
+            COMMAND snow-shot-recognition-session-controller-tests -platform windows)
+        set_tests_properties(snow-shot-recognition-session-controller-native-tests PROPERTIES
+            LABELS "interactive;windows" TIMEOUT 120 RESOURCE_LOCK snow-shot-system-clipboard
+            ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QWindowsIntegrationPlugin>"
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endif()
 
     foreach(_original_image_test IN ITEMS screenshot-tool-palette recognition-window recognition-session-controller)
@@ -10349,6 +10373,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     if(WIN32)
         # Offscreen Qt needs real font metrics for both overlay and editor image copies.
         set_property(TEST snow-shot-original-image-translation-tests snow-shot-recognition-defaults-tests
+            snow-shot-recognition-session-controller-tests
             APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
     endif()
     add_test(NAME snow-shot-recognition-notification-lifetime-tests

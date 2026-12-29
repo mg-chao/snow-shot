@@ -1,12 +1,15 @@
 #include "snow_shot/diagnostics/diagnostics.h"
 #include "diagnosticsbridge.h"
+#include "diagnosticstorage.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFileInfo>
 #include <QHash>
 #include <QFile>
 #include <QRegularExpression>
 #include <QTimeZone>
+#include <QUuid>
 
 #include <QtEndian>
 
@@ -124,7 +127,7 @@ QJsonObject crashpadContext(QFile& file, quint32 offset, quint32 size) {
 
 // Minidumps use the same little-endian wire format on Windows and macOS.
 // Read bounded fields rather than host SDK structs (whose layout is platform-specific).
-QJsonObject dumpContext(const QString& path) {
+std::optional<QJsonObject> dumpContext(const QString& path) {
     const QFileInfo info(path);
     if (!info.isFile() || info.isSymLink())
         return {};
@@ -248,7 +251,9 @@ class LocalCrashCollector final : public CrashCollector {
             const auto id = QString::fromStdString(report.uuid.ToString());
             const auto path = qtPath(report.file_path);
             const auto cached = m_contexts.constFind(id);
-            const auto context = cached == m_contexts.cend() ? dumpContext(path) : cached.value();
+            const auto context = cached == m_contexts.cend()
+                                     ? dumpContext(path).value_or(QJsonObject{})
+                                     : cached.value();
             if (!context.isEmpty())
                 contexts.insert(id, context);
             result.reports.push_back(
@@ -299,6 +304,49 @@ class LocalCrashCollector final : public CrashCollector {
 #endif
 };
 } // namespace
+
+CrashReportListing detail::readArchivedCrashReports(const QString& database) {
+    // Even InitializeWithoutCreating can create Crashpad subdirectories and open
+    // metadata for writing. An inactive database is strictly an export source.
+    CrashReportListing listing;
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+#ifdef Q_OS_WIN
+    const QStringList directories{QStringLiteral("reports")};
+#else
+    // Crashpad writes unfinished macOS dumps into a separate "new" directory.
+    const QStringList directories{QStringLiteral("pending"), QStringLiteral("completed")};
+#endif
+    for (const auto& name : directories) {
+        const auto path = QDir(database).filePath(name);
+        const QFileInfo folder(path);
+        if (!safePath(path) || (folder.exists() && (!folder.isDir() || !folder.isReadable()))) {
+            listing.status = CrashReportListing::Status::Partial;
+            continue;
+        }
+        if (!folder.exists())
+            continue;
+        for (const auto& file :
+             QDir(path).entryInfoList({QStringLiteral("*.dmp")}, QDir::Files | QDir::Hidden)) {
+            const auto id = file.completeBaseName();
+            if (id.size() != 36 || QUuid::fromString(id).isNull())
+                continue;
+            const auto report = file.absoluteFilePath();
+            const auto context = safePath(report) ? dumpContext(report) : std::nullopt;
+            if (!context) {
+                listing.status = CrashReportListing::Status::Partial;
+                continue;
+            }
+            listing.reports.append(
+                {id, report, file.lastModified().toUTC(), file.size(), *context});
+        }
+    }
+#else
+    Q_UNUSED(database);
+    listing.status = CrashReportListing::Status::Failed;
+#endif
+    return listing;
+}
+
 std::shared_ptr<CrashCollector> makeCrashCollector() {
     return std::make_shared<LocalCrashCollector>();
 }

@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/presentation/screenshotrecognitionfileexport.h"
 #include "recognition_workbook_test_support.h"
 
@@ -238,8 +239,9 @@ void temporaryWorkbooksOpenOnlyAfterSavingAndSurviveSuccess() {
         const QString path = url.toLocalFile();
         require(QFileInfo(path).fileName().startsWith(QStringLiteral("Table-")) &&
                     QFileInfo(path).suffix() == QStringLiteral("xlsx") &&
-                    QFileInfo(QFileInfo(path).absolutePath()).absolutePath() == QDir::tempPath(),
-                "workbooks use a reserved directory directly under the system temporary directory");
+                    QFileInfo(QFileInfo(path).absolutePath()).absolutePath() ==
+                        snow_shot::storage::ExportFileCache::defaultRootDirectory(),
+                "workbooks use a reserved directory in the managed export cache");
         const auto sheet = recognition_workbook_test::sheet(recognition_workbook_test::parts(path));
         require(sheet.dimension == QStringLiteral("A1:C3") && sheet.merges.size() == 2 &&
                     sheet.cells.value(QStringLiteral("A2")) == QStringLiteral("雪\n00123") &&
@@ -251,11 +253,12 @@ void temporaryWorkbooksOpenOnlyAfterSavingAndSurviveSuccess() {
         paths.append(path);
         return true;
     };
-    require(ScreenshotRecognitionFileExport::openTemporaryTable(snapshot, launch).succeeded() &&
-                ScreenshotRecognitionFileExport::openTemporaryTable(snapshot, launch).succeeded() &&
-                paths.size() == 2 && paths[0] != paths[1] &&
-                QFileInfo(paths[0]).fileName() != QFileInfo(paths[1]).fileName(),
-            "repeated opens retain workbooks with unique filenames as well as unique paths");
+    require(
+        ScreenshotRecognitionFileExport::prepareForOpening(snapshot).open(launch).succeeded() &&
+            ScreenshotRecognitionFileExport::prepareForOpening(snapshot).open(launch).succeeded() &&
+            paths.size() == 2 && paths[0] != paths[1] &&
+            QFileInfo(paths[0]).fileName() != QFileInfo(paths[1]).fileName(),
+        "repeated opens retain workbooks with unique filenames as well as unique paths");
     for (const QString& path : paths) {
         require(QFileInfo::exists(path),
                 "the workbook survives the temporary helper's destruction");
@@ -264,7 +267,7 @@ void temporaryWorkbooksOpenOnlyAfterSavingAndSurviveSuccess() {
     }
     QString rejectedPath;
     const auto rejected =
-        ScreenshotRecognitionFileExport::openTemporaryTable(snapshot, [&](const QUrl& url) {
+        ScreenshotRecognitionFileExport::prepareForOpening(snapshot).open([&](const QUrl& url) {
             rejectedPath = url.toLocalFile();
             return false;
         });
@@ -272,24 +275,26 @@ void temporaryWorkbooksOpenOnlyAfterSavingAndSurviveSuccess() {
                 !QFileInfo::exists(QFileInfo(rejectedPath).absolutePath()),
             "rejected launches remove the reserved directory and report an error");
     const auto before =
-        QDir(QDir::tempPath())
-            .entryList({QStringLiteral("SnowShot-table-*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+        QDir(snow_shot::storage::ExportFileCache::defaultRootDirectory())
+            .entryList({QStringLiteral("export-*")}, QDir::Dirs | QDir::NoDotAndDotDot);
     int launches = 0;
     const auto unexpectedLaunch = [&](const QUrl&) {
         ++launches;
         return true;
     };
     snapshot.table->setCellText(1, 0, QString(32768, QLatin1Char('x')));
-    require(!ScreenshotRecognitionFileExport::openTemporaryTable(snapshot, unexpectedLaunch)
+    require(!ScreenshotRecognitionFileExport::prepareForOpening(snapshot)
+                 .open(unexpectedLaunch)
                  .succeeded(),
             "workbook serialization failure prevents a launch");
     snapshot.table.reset();
-    require(!ScreenshotRecognitionFileExport::openTemporaryTable(snapshot, unexpectedLaunch)
+    require(!ScreenshotRecognitionFileExport::prepareForOpening(snapshot)
+                    .open(unexpectedLaunch)
                     .succeeded() &&
                 launches == 0 &&
-                before == QDir(QDir::tempPath())
-                              .entryList({QStringLiteral("SnowShot-table-*")},
-                                         QDir::Dirs | QDir::NoDotAndDotDot),
+                before ==
+                    QDir(snow_shot::storage::ExportFileCache::defaultRootDirectory())
+                        .entryList({QStringLiteral("export-*")}, QDir::Dirs | QDir::NoDotAndDotDot),
             "missing results and failed exports leave no temporary artifacts");
 }
 
@@ -342,7 +347,7 @@ void workbookPreservesColumnWidths() {
     require(quick.succeeded(), "quick save workbook with column widths");
     verify(quick.path);
     const auto opened =
-        ScreenshotRecognitionFileExport::openTemporaryTable(snapshot, [&](const QUrl& url) {
+        ScreenshotRecognitionFileExport::prepareForOpening(snapshot).open([&](const QUrl& url) {
             verify(url.toLocalFile());
             return false;
         });
@@ -496,7 +501,8 @@ void concurrentQuickSavesKeepBothResults() {
             require(read(path) == first.source.toUtf8(), "first quick save keeps all its outputs");
         for (const auto& path :
              ScreenshotRecognitionFileExport::outputPaths(secondResult.path, second))
-            require(read(path) == second.source.toUtf8(), "second quick save keeps all its outputs");
+            require(read(path) == second.source.toUtf8(),
+                    "second quick save keeps all its outputs");
         require(QDir(directory.path()).entryList(QDir::Files | QDir::Hidden).size() ==
                     (withCompanions ? 4 : 2),
                 "conflicting quick saves must remove partial and staged files");
@@ -646,6 +652,10 @@ void overwriteButtonsFollowSelectedLanguage() {
 
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
+    QTemporaryDir cache;
+    if (!cache.isValid())
+        return 1;
+    snow_shot::storage::initializeStorageLayout({cache.path(), cache.path()});
     try {
         cancellationLeavesExistingFilesAndCompanionsIntact();
         savesRealWorkbookWithLiteralCellsAndSpans();

@@ -5,6 +5,7 @@
 #include "snow_shot/platform/windows/autostartregistration.h"
 #include "snow_shot/platform/windows/packagedcontextmenupreference.h"
 #include "snow_shot/storage/storagedirectorychange.h"
+#include "snow_shot/storage/internalpaths.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -13,6 +14,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QScopeGuard>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <cstdlib>
 #include <iostream>
@@ -49,19 +51,20 @@ void storageChangesPreservePackageState() {
     move.source = snow_shot::app::distribution::writableDataDirectory();
     require(move.source.startsWith(fixture.path() + u'/'), "use the isolated LocalState");
     move.destination = fixture.filePath(QStringLiteral("custom"));
-    move.paths.defaultDirectory = move.source;
-    move.paths.executableDirectory = fixture.filePath(QStringLiteral("package/bin"));
+    snow_shot::storage::initializeStorageLayout({fixture.filePath(QStringLiteral("package/bin"))});
+    move.paths = snow_shot::storage::storageLayout();
+    require(move.paths.packaged() && move.paths.defaultDirectory == move.source,
+            "the Store launch layout owns LocalState");
     const QDir local(move.source);
     const QDir custom(move.destination);
-    move.paths.deviceStateDirectory = local.filePath(QStringLiteral(".snow-shot-device-state"));
     auto locks = snow_shot::app::SingleInstanceCoordinator::reservePrimaryLock();
     require(locks && locks.startup &&
                 QFileInfo(locks.ownership->fileName()).absolutePath() ==
                     QDir(move.paths.deviceStateDirectory).filePath(QStringLiteral("runtime")),
             "Store locks use a new runtime folder inside local device state");
-    const QStringList retained{QStringLiteral("context-menu-enabled"),
-                               QStringLiteral("mcp/snow-shot-mcp.json"),
-                               QStringLiteral("cache/clipboard/item")};
+    const QStringList retained{
+        QStringLiteral("context-menu-enabled"), QStringLiteral("mcp/snow-shot-mcp.json"),
+        QStringLiteral("account-secrets/profile.dat"), QStringLiteral("cache/clipboard/item")};
     for (const auto& name : retained + QStringList{QStringLiteral("config.json")}) {
         QFile file(local.filePath(name));
         require(QDir().mkpath(QFileInfo(file).absolutePath()) && file.open(QIODevice::WriteOnly) &&
@@ -85,9 +88,13 @@ void storageChangesPreservePackageState() {
 
     require(qputenv("LOCALAPPDATA", local.filePath(QStringLiteral("config.json")).toUtf8()),
             "use an existing file to block runtime directory creation");
-    requireLockDirectoryUnavailable();
+    require(QProcess::execute(QCoreApplication::applicationFilePath(),
+                              {QStringLiteral("--unavailable")}) == 0,
+            "a new Store launch fails closed without a runtime directory");
     require(qunsetenv("LOCALAPPDATA"), "simulate missing package storage");
-    requireLockDirectoryUnavailable();
+    require(QProcess::execute(QCoreApplication::applicationFilePath(),
+                              {QStringLiteral("--unavailable")}) == 0,
+            "a new Store launch fails closed without a runtime directory");
 }
 } // namespace
 
@@ -95,6 +102,11 @@ int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     using namespace snow_shot::platform::windows;
     require(snow_shot::app::distribution::isStoreManaged(), "test must compile the Store policy");
+    if (application.arguments().contains(QStringLiteral("--unavailable"))) {
+        snow_shot::storage::initializeStorageLayout();
+        requireLockDirectoryUnavailable();
+        return 0;
+    }
     storageChangesPreservePackageState();
     for (const auto state : {AutoStartState::Unavailable, AutoStartState::DisabledByUser,
                              AutoStartState::DisabledByPolicy, AutoStartState::EnabledByPolicy})
@@ -228,9 +240,9 @@ int main(int argc, char** argv) {
     require(selection.open(QIODevice::WriteOnly) && selection.write(bytes) == bytes.size(),
             "persist custom directory fixture");
     selection.close();
-    require(snow_shot::storage::savedStorageDirectory(
-                fixture.path(),
-                QStringLiteral("D:/WindowsApps/SnowApps.SnowShot_2.0.0.0_arm64/bin")) == custom,
+    const auto updatedPaths = snow_shot::storage::inspectStorageLayout(
+        {QStringLiteral("D:/WindowsApps/SnowApps.SnowShot_2.0.0.0_arm64/bin"), fixture.path()});
+    require(snow_shot::storage::savedStorageDirectory(updatedPaths).directory == custom,
             "an update restores the same custom data directory");
     return 0;
 }

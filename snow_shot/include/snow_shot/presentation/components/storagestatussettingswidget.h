@@ -74,6 +74,7 @@ class StorageStatusSettingsWidget final : public SettingsCustomWidget {
     QLabel* m_recordingTempValue = nullptr;
     QLabel* m_otherValue = nullptr;
     QLabel* m_locationValue = nullptr;
+    QLabel* m_runtimeLocationValue = nullptr;
     QLabel* m_modeValue = nullptr;
     QLabel* m_errorValue = nullptr;
     snow_shot::presentation::settings::SettingsRuntimeSession& m_runtimeSession;

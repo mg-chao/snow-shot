@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/storage/radialmenusettings.h"
 
-#include "snow_shot/presentation/globalactiontraits.h"
+#include "snow_shot/shortcuts/globalactioncatalog.h"
 #include "snow_shot/storage/applicationstorage.h"
 
 #include <QSet>

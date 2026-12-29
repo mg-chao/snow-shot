@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "screenshotpinneddragexport.h"
 #include "snow_shot/presentation/screenshotencodingsettings.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -256,7 +257,7 @@ void ScreenshotPinnedDragExport::prepareItem(const std::shared_ptr<Request>& req
             if (request->urls.isEmpty()) {
                 request->image = std::move(result.image);
                 request->directory = std::make_shared<QTemporaryDir>(
-                    QDir::temp().filePath(QStringLiteral("snow-shot-drag-XXXXXX")));
+                    snow_shot::storage::temporaryTemplate(QStringLiteral("snow-shot-drag")));
                 if (!request->directory->isValid()) {
                     finish(request,
                            ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::File,

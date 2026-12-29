@@ -1,3 +1,5 @@
+#include "snow_shot/storage/storagemigration.h"
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/app/edition.h"
 #include "snow_shot/platform/windows/administratorlaunch.h"
 #include "snow_shot/platform/windows/autostartregistration.h"
@@ -17,7 +19,6 @@
 #include <QLocalSocket>
 #include <QSaveFile>
 #include <QScopedValueRollback>
-#include <QStandardPaths>
 #include <QTimer>
 #include <QUuid>
 #include <future>
@@ -285,10 +286,18 @@ struct Tasks {
                            QStringLiteral("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;") + sid + u')');
     }
 };
+QString journalName() {
+    return QStringLiteral("startup-") + taskName(executablePath(), userSid()) +
+           QStringLiteral(".json");
+}
 QString journalPath() {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
-        .filePath(QStringLiteral("startup-") + taskName(executablePath(), userSid()) +
-                  QStringLiteral(".json"));
+    return snow_shot::storage::storageLayout().startupJournal(journalName());
+}
+void prepareStartupJournal() {
+    if (!snow_shot::storage::migration::importStartupJournal(snow_shot::storage::storageLayout(),
+                                                             journalName()))
+        throw std::runtime_error(
+            QT_TRANSLATE_NOOP("AdministratorLaunch", "Could not save startup recovery record"));
 }
 struct RegistrationTransaction {
     Tasks tasks;
@@ -719,6 +728,7 @@ AdministratorResult changeStartupMode(StartupMode mode, const std::function<bool
     QScopedValueRollback<bool> pending(operationPending, true);
 #ifdef Q_OS_WIN
     try {
+        prepareStartupJournal();
         Tasks tasks;
         if (mode == StartupMode::ElevatedTask || tasks.current() || QFile::exists(journalPath())) {
             const auto state = administratorState();
@@ -819,6 +829,7 @@ int dispatchAdministratorHelper(const QStringList& arguments) {
             return 24;
         const auto mode =
             restart ? StartupMode::ElevatedTask : static_cast<StartupMode>(operation.toInt());
+        prepareStartupJournal();
         // A previous interrupted operation is reconciled to the parent's persisted selection.
         // The journal contains no executable, command line, or task XML to trust across elevation.
         if (QFile::exists(journalPath()) && !QFile::remove(journalPath()))
@@ -869,6 +880,7 @@ AdministratorResult reconcileStartupMode(StartupMode mode) {
     }
 #ifdef Q_OS_WIN
     try {
+        prepareStartupJournal();
         Tasks tasks;
         const auto task = tasks.current();
         if (QFile::exists(journalPath()))
