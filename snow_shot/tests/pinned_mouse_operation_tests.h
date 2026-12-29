@@ -838,6 +838,60 @@ void doubleClickModifiers() {
             "restore the mouse bindings after double-click tests");
 }
 
+void tapShortcut(QWidget& target, Qt::Key key) {
+    sendShortcut(target, key);
+    releaseShortcut(target, key);
+}
+
+auto textPin(const QString& value) {
+    return [value](ScreenshotPinnedWindow::Config& config) {
+        config.formattedTextDocument = std::make_shared<QTextDocument>();
+        config.formattedTextDocument->setPlainText(value);
+        config.formattedPlainText = value;
+        config.originalClipboardContent.text = value;
+    };
+}
+
+void copyTextShortcutAvailability() {
+    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const snow_shot::storage::DrawingShortcutSettings drawing;
+    const auto id = QStringLiteral("copy_text_to_clipboard");
+    const auto brush = QStringLiteral("brush");
+    const auto previous = shortcuts.shortcuts(id);
+    const auto previousBrush = drawing.shortcuts(brush);
+    const auto restore = qScopeGuard([&] {
+        shortcuts.setShortcuts(id, previous);
+        drawing.setShortcuts(brush, previousBrush);
+    });
+    const snow_shot::shortcuts::ShortcutBindingList shared{QStringLiteral("P")};
+    require(drawing.setShortcuts(brush, shared) && shortcuts.setShortcuts(id, shared),
+            "share Copy text with Brush");
+
+    PinnedSelectionFixture fixture;
+    auto& image = fixture.add({60, 80}, {200, 140});
+    const auto text = QStringLiteral("Selected peer");
+    auto& peer = fixture.add({280, 80}, {200, 140}, textPin(text));
+    Access::editSelectionOffscreen(image, true);
+    auto* canvas = image.findChild<SnowCanvasWidget*>();
+    require(canvas && canvas->canvasTool() != SnowCanvasTool::FreeDraw,
+            "start with Brush inactive on an image-only pin");
+    image.activateWindow();
+    canvas->setFocus();
+    fixture.selection.selectAll({&image, &peer});
+    auto* clipboard = QApplication::clipboard();
+    const auto original = QStringLiteral("before Copy text");
+    clipboard->setText(original);
+    tapShortcut(*canvas, Qt::Key_P);
+    require(clipboard->text() == text && canvas->canvasTool() != SnowCanvasTool::FreeDraw,
+            "Copy text can use a selected peer when the receiving pin has no text");
+
+    fixture.selection.toggleSelection(&image);
+    clipboard->setText(original);
+    tapShortcut(*canvas, Qt::Key_P);
+    require(canvas->canvasTool() == SnowCanvasTool::FreeDraw && clipboard->text() == original,
+            "an image outside the text selection yields the shared shortcut to Brush");
+}
+
 void textAndHandleBindings() {
     auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
     require(store.setValues(
@@ -845,29 +899,52 @@ void textAndHandleBindings() {
                  {definition(Action::Menu).key(), encode({Kind::Click, Qt::ForwardButton})}}),
             "assign the menu to side button 2");
     PinnedSelectionFixture fixture;
-    const auto text = [](const QString& value) {
-        return [value](ScreenshotPinnedWindow::Config& config) {
-            config.formattedTextDocument = std::make_shared<QTextDocument>();
-            config.formattedTextDocument->setPlainText(value);
-            config.formattedPlainText = value;
-            config.originalClipboardContent.text = value;
-        };
-    };
-    auto& a = fixture.add({40, 60}, {200, 140}, text(QStringLiteral("First")));
-    auto& b = fixture.add({260, 70}, {200, 140}, text(QStringLiteral("Second")));
-    auto& c = fixture.add({40, 250}, {210, 160}, text(QStringLiteral("Third")));
+    auto& a = fixture.add({40, 60}, {200, 140}, textPin(QStringLiteral("First")));
+    auto& b = fixture.add({260, 70}, {200, 140}, textPin(QStringLiteral("Second")));
+    auto& c = fixture.add({40, 250}, {210, 160}, textPin(QStringLiteral("Third")));
     auto& empty = fixture.add({280, 250});
     fixture.selection.toggleSelection(&b);
     fixture.selection.toggleSelection(&a);
-    click(a, Qt::RightButton, Qt::ShiftModifier);
-    require(QApplication::clipboard()->text() == QStringLiteral("Second\nFirst"),
-            "copy text uses selection order");
-    click(c, Qt::RightButton, Qt::ShiftModifier);
+    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const auto textId = QStringLiteral("copy_text_to_clipboard");
+    require(shortcuts.setShortcuts(textId, {QStringLiteral("F6")}),
+            "bind Copy text while the pins are open");
+    for (const bool keyboard : {false, true}) {
+        const auto copy = [keyboard](ScreenshotPinnedWindow& pin) {
+            if (keyboard) {
+                pin.activateWindow();
+                pin.setFocus();
+                waitForUi(10);
+                tapShortcut(pin, Qt::Key_F6);
+            } else {
+                click(pin, Qt::RightButton, Qt::ShiftModifier);
+            }
+        };
+        copy(a);
+        require(QApplication::clipboard()->text() == QStringLiteral("Second\nFirst"),
+                "copy text uses selection order");
+        copy(c);
+        require(QApplication::clipboard()->text() == QStringLiteral("Third"),
+                "unselected text copy targets only the receiving window");
+        copy(empty);
+        require(QApplication::clipboard()->text() == QStringLiteral("Third") && a.isVisible() &&
+                    b.isVisible() && c.isVisible() && empty.isVisible(),
+                "unavailable text preserves clipboard contents and all pins stay open");
+    }
+    a.activateWindow();
+    QLineEdit input(&a);
+    input.show();
+    input.setFocus();
+    waitForUi(10);
+    tapShortcut(input, Qt::Key_F6);
+    require(input.hasFocus() && QApplication::clipboard()->text() == QStringLiteral("Third"),
+            "Copy text respects text input focus");
+    input.hide();
+    a.setFocus();
+    require(shortcuts.setShortcuts(textId, {}), "clear Copy text on open pins");
+    tapShortcut(a, Qt::Key_F6);
     require(QApplication::clipboard()->text() == QStringLiteral("Third"),
-            "unselected text copy targets only the clicked window");
-    click(empty, Qt::RightButton, Qt::ShiftModifier);
-    require(QApplication::clipboard()->text() == QStringLiteral("Third"),
-            "unavailable text preserves clipboard contents");
+            "clearing Copy text releases its key immediately");
     const auto copyText = definition(Action::CopyText).key();
     const auto menu = definition(Action::Menu).key();
     const auto close = definition(Action::Close).key();
@@ -1171,6 +1248,52 @@ void recognitionResizeEdges() {
     selection.clearSelection();
 }
 
+void copyAndCloseShortcut() {
+    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const auto id = QStringLiteral("copy_to_clipboard_and_close");
+    const auto previous = shortcuts.shortcuts(id);
+    const auto restore = qScopeGuard([&] { shortcuts.setShortcuts(id, previous); });
+    PinnedSelectionFixture fixture;
+    auto& source = fixture.add({60, 80});
+    auto& peer = fixture.add({260, 80});
+    fixture.selection.selectAll({&source, &peer});
+    source.activateWindow();
+    source.setFocus();
+    waitForUi(10);
+    require(shortcuts.setShortcuts(id, {QStringLiteral("F7")}),
+            "bind Copy and close on the selected pin");
+    const auto previousCopy = ScreenshotClipboardService::reservePublication();
+    source.setProperty("saveDialogOpen", true);
+    tapShortcut(source, Qt::Key_F7);
+    source.setProperty("saveDialogOpen", false);
+    require(ScreenshotClipboardService::publicationCurrent(previousCopy),
+            "a save dialog blocks Copy and close");
+    sendShortcut(source, Qt::Key_F7);
+    source.setProperty("saveDialogOpen", true);
+    releaseShortcut(source, Qt::Key_F7);
+    source.setProperty("saveDialogOpen", false);
+    require(ScreenshotClipboardService::publicationCurrent(previousCopy),
+            "a save dialog opened while the key is held cancels Copy and close");
+    sendShortcut(source, Qt::Key_F7);
+    sendShortcut(source, Qt::Key_F7, Qt::NoModifier, true);
+    require(ScreenshotClipboardService::publicationCurrent(previousCopy) && source.isVisible(),
+            "press and auto-repeat leave Copy and close pending until release");
+    releaseShortcut(source, Qt::Key_F7);
+    require(!ScreenshotClipboardService::publicationCurrent(previousCopy) && source.isVisible(),
+            "releasing Copy and close starts the copy before requesting closure");
+    Access::copyCurrentViewport(peer);
+    translation_tests::waitUntil(
+        [&] { return !Access::exportArtifact(source) && !Access::exportArtifact(peer); },
+        "a newer clipboard request supersedes the shortcut");
+    require(source.isVisible(), "a superseded keyboard copy leaves its pin open");
+    QApplication::clipboard()->setText(QStringLiteral("before successful copy"));
+    tapShortcut(source, Qt::Key_F7);
+    translation_tests::waitUntil([&] { return !source.sourcePinAvailable(); },
+                                 "Copy and close finishes the normal close request");
+    require(!exportedClipboardImage().isNull() && peer.sourcePinAvailable() && fixture.closed == 1,
+            "the shortcut copies the image and closes only the source pin");
+}
+
 void failedCopyKeepsSource() {
     const snow_shot::storage::ScreenshotSettings settings;
     require(settings.setCopyImageFileToClipboard(true) &&
@@ -1183,13 +1306,29 @@ void failedCopyKeepsSource() {
     auto* canvas = window.findChild<SnowCanvasWidget*>();
     require(edit && edit->editMode() && canvas, "enter annotation mode before failed copy");
     QApplication::clipboard()->setText(QStringLiteral("previous clipboard"));
-    click(*canvas, Qt::MiddleButton);
-    translation_tests::waitUntil([&] { return !Access::exportArtifact(window); },
-                                 "failed clipboard file export settles");
-    QCoreApplication::processEvents();
-    require(window.isVisible() && edit->editMode() &&
-                QApplication::clipboard()->text() == QStringLiteral("previous clipboard"),
-            "failed copy preserves the annotation mode, window and clipboard");
+    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const auto id = QStringLiteral("copy_to_clipboard_and_close");
+    require(shortcuts.setShortcuts(id, {QStringLiteral("F7")}), "bind Copy and close in edit mode");
+    for (const bool keyboard : {false, true}) {
+        const auto previousCopy = ScreenshotClipboardService::reservePublication();
+        if (keyboard) {
+            window.activateWindow();
+            canvas->setFocus();
+            waitForUi(10);
+            tapShortcut(*canvas, Qt::Key_F7);
+        } else {
+            click(*canvas, Qt::MiddleButton);
+        }
+        require(!ScreenshotClipboardService::publicationCurrent(previousCopy),
+                "Copy and close requests a clipboard export from annotation mode");
+        translation_tests::waitUntil([&] { return !Access::exportArtifact(window); },
+                                     "failed clipboard file export settles");
+        QCoreApplication::processEvents();
+        require(window.isVisible() && edit->editMode() &&
+                    QApplication::clipboard()->text() == QStringLiteral("previous clipboard"),
+                "failed copy preserves the annotation mode, window and clipboard");
+    }
+    require(shortcuts.setShortcuts(id, {}), "clear Copy and close");
 }
 
 void wheelCancelsCropGestures() {
@@ -1740,6 +1879,8 @@ void run() {
         "superseded copy settles");
     require(first.isVisible(), "a superseded copy does not close the source");
     nativeMoveKeepsPressAnchor();
+    copyTextShortcutAvailability();
+    copyAndCloseShortcut();
     failedCopyKeepsSource();
     textAndHandleBindings();
     doubleClickModifiers();

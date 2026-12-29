@@ -2853,6 +2853,10 @@
             <translation>Copy text and end screenshot (global)</translation>
         </message>
         <message>
+            <source>Copy text to clipboard</source>
+            <translation>Copy text to clipboard</translation>
+        </message>
+        <message>
             <source>Copy the confirmed screenshot selection to the clipboard</source>
             <translation>Copy the confirmed screenshot selection to the clipboard</translation>
         </message>
@@ -2871,6 +2875,10 @@
         <message>
             <source>Copy to clipboard (Scrolling screenshot)</source>
             <translation>Copy to clipboard (Scrolling screenshot)</translation>
+        </message>
+        <message>
+            <source>Copy to clipboard and close</source>
+            <translation>Copy to clipboard and close</translation>
         </message>
         <message>
             <source>Copy translation results as an image</source>

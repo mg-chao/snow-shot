@@ -2853,6 +2853,10 @@
             <translation>Копировать текст и завершить скриншот (глобально)</translation>
         </message>
         <message>
+            <source>Copy text to clipboard</source>
+            <translation>Копировать текст в буфер обмена</translation>
+        </message>
+        <message>
             <source>Copy the confirmed screenshot selection to the clipboard</source>
             <translation>Копировать подтверждённую область скриншота в буфер обмена</translation>
         </message>
@@ -2871,6 +2875,10 @@
         <message>
             <source>Copy to clipboard (Scrolling screenshot)</source>
             <translation>Копировать в буфер обмена (скриншот с прокруткой)</translation>
+        </message>
+        <message>
+            <source>Copy to clipboard and close</source>
+            <translation>Скопировать в буфер обмена и закрыть</translation>
         </message>
         <message>
             <source>Copy translation results as an image</source>

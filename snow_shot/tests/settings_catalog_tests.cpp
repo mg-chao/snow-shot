@@ -1890,7 +1890,7 @@ void builtInCatalogIsCompleteAndValid() {
     };
     bool playbackShortcutContractsMatch = pinToScreenShortcuts != nullptr;
     for (qsizetype index = 0; index < playbackShortcutIds.size(); ++index) {
-        const qsizetype row = 2 + index;
+        const qsizetype row = 4 + index;
         if (pinToScreenShortcuts == nullptr || pinToScreenShortcuts->items.size() <= row) {
             playbackShortcutContractsMatch = false;
             continue;
@@ -1927,14 +1927,14 @@ void builtInCatalogIsCompleteAndValid() {
             std::get<settings::SettingsLocalShortcutDefinition>(
                 drawingShortcuts->items.at(2).payload)
                     .scope == settings::SettingsLocalShortcutScope::Drawing &&
-            pinToScreenShortcuts != nullptr && pinToScreenShortcuts->items.size() == 39 &&
-            pinToScreenShortcuts->items.at(27).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/batch_select_all") &&
-            pinToScreenShortcuts->items.at(28).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/batch_image_stitching") &&
+            pinToScreenShortcuts != nullptr && pinToScreenShortcuts->items.size() == 41 &&
             pinToScreenShortcuts->items.at(29).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/batch_copy_files_to_clipboard") &&
+                QStringLiteral("pin_to_screen_shortcuts/batch_select_all") &&
             pinToScreenShortcuts->items.at(30).configurationKey ==
+                QStringLiteral("pin_to_screen_shortcuts/batch_image_stitching") &&
+            pinToScreenShortcuts->items.at(31).configurationKey ==
+                QStringLiteral("pin_to_screen_shortcuts/batch_copy_files_to_clipboard") &&
+            pinToScreenShortcuts->items.at(32).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/batch_save_as_file") &&
             playbackShortcutContractsMatch &&
             pinToScreenShortcuts->itemLayout ==
@@ -1943,60 +1943,68 @@ void builtInCatalogIsCompleteAndValid() {
             pinToScreenShortcuts->reset == settings::SettingsSectionReset::PinToScreenShortcuts &&
             pinToScreenShortcuts->items.constFirst().id ==
                 QStringLiteral("pin-to-screen-shortcut.copy_original_content") &&
-            pinToScreenShortcuts->items.at(1).id ==
+            pinToScreenShortcuts->items.at(1).configurationKey ==
+                QStringLiteral("pin_to_screen_shortcuts/copy_to_clipboard_and_close") &&
+            pinToScreenShortcuts->items.at(1).title.translated() ==
+                QStringLiteral("Copy to clipboard and close") &&
+            pinToScreenShortcuts->items.at(2).configurationKey ==
+                QStringLiteral("pin_to_screen_shortcuts/copy_text_to_clipboard") &&
+            pinToScreenShortcuts->items.at(2).title.translated() ==
+                QStringLiteral("Copy text to clipboard") &&
+            pinToScreenShortcuts->items.at(3).id ==
                 QStringLiteral("pin-to-screen-shortcut.drawing_mode") &&
-            pinToScreenShortcuts->items.at(8).id ==
+            pinToScreenShortcuts->items.at(10).id ==
                 QStringLiteral("pin-to-screen-shortcut.resize_window") &&
-            pinToScreenShortcuts->items.at(8).title.translated() ==
+            pinToScreenShortcuts->items.at(10).title.translated() ==
                 QStringLiteral("Resize window") &&
-            pinToScreenShortcuts->items.at(8).configurationKey ==
+            pinToScreenShortcuts->items.at(10).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/resize_window") &&
             std::get<settings::SettingsLocalShortcutDefinition>(
-                pinToScreenShortcuts->items.at(8).payload)
+                pinToScreenShortcuts->items.at(10).payload)
                 .iconFactory &&
             std::get<settings::SettingsLocalShortcutDefinition>(
-                pinToScreenShortcuts->items.at(8).payload)
+                pinToScreenShortcuts->items.at(10).payload)
                     .iconFactory() ==
                 snow_shot::presentation::icons::custom::outlined::ToolMove() &&
-            pinToScreenShortcuts->items.at(11).id ==
-                QStringLiteral("pin-to-screen-shortcut.toggle_click_through") &&
-            pinToScreenShortcuts->items.at(11).title.translated() ==
-                QStringLiteral("Click-through") &&
-            pinToScreenShortcuts->items.at(11).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/toggle_click_through") &&
-            pinToScreenShortcuts->items.at(12).id ==
-                QStringLiteral("pin-to-screen-shortcut.toggle_lock") &&
-            pinToScreenShortcuts->items.at(12).title.translated() == QStringLiteral("Lock mode") &&
-            pinToScreenShortcuts->items.at(12).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/toggle_lock") &&
             pinToScreenShortcuts->items.at(13).id ==
-                QStringLiteral("pin-to-screen-shortcut.always_on_top") &&
+                QStringLiteral("pin-to-screen-shortcut.toggle_click_through") &&
             pinToScreenShortcuts->items.at(13).title.translated() ==
-                QStringLiteral("Always on top") &&
+                QStringLiteral("Click-through") &&
             pinToScreenShortcuts->items.at(13).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/always_on_top") &&
+                QStringLiteral("pin_to_screen_shortcuts/toggle_click_through") &&
             pinToScreenShortcuts->items.at(14).id ==
-                QStringLiteral("pin-to-screen-shortcut.show_border") &&
-            pinToScreenShortcuts->items.at(14).title.translated() ==
-                QStringLiteral("Show border") &&
+                QStringLiteral("pin-to-screen-shortcut.toggle_lock") &&
+            pinToScreenShortcuts->items.at(14).title.translated() == QStringLiteral("Lock mode") &&
             pinToScreenShortcuts->items.at(14).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/show_border") &&
+                QStringLiteral("pin_to_screen_shortcuts/toggle_lock") &&
             pinToScreenShortcuts->items.at(15).id ==
-                QStringLiteral("pin-to-screen-shortcut.show_shadow") &&
+                QStringLiteral("pin-to-screen-shortcut.always_on_top") &&
             pinToScreenShortcuts->items.at(15).title.translated() ==
-                QStringLiteral("Show shadow") &&
+                QStringLiteral("Always on top") &&
             pinToScreenShortcuts->items.at(15).configurationKey ==
-                QStringLiteral("pin_to_screen_shortcuts/show_shadow") &&
+                QStringLiteral("pin_to_screen_shortcuts/always_on_top") &&
+            pinToScreenShortcuts->items.at(16).id ==
+                QStringLiteral("pin-to-screen-shortcut.show_border") &&
+            pinToScreenShortcuts->items.at(16).title.translated() ==
+                QStringLiteral("Show border") &&
+            pinToScreenShortcuts->items.at(16).configurationKey ==
+                QStringLiteral("pin_to_screen_shortcuts/show_border") &&
             pinToScreenShortcuts->items.at(17).id ==
-                QStringLiteral("pin-to-screen-shortcut.destroy_window") &&
-            pinToScreenShortcuts->items.at(17).title.translated() == QStringLiteral("Destroy") &&
+                QStringLiteral("pin-to-screen-shortcut.show_shadow") &&
+            pinToScreenShortcuts->items.at(17).title.translated() ==
+                QStringLiteral("Show shadow") &&
             pinToScreenShortcuts->items.at(17).configurationKey ==
+                QStringLiteral("pin_to_screen_shortcuts/show_shadow") &&
+            pinToScreenShortcuts->items.at(19).id ==
+                QStringLiteral("pin-to-screen-shortcut.destroy_window") &&
+            pinToScreenShortcuts->items.at(19).title.translated() == QStringLiteral("Destroy") &&
+            pinToScreenShortcuts->items.at(19).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/destroy_window") &&
             std::get<settings::SettingsLocalShortcutDefinition>(
-                pinToScreenShortcuts->items.at(11).payload)
+                pinToScreenShortcuts->items.at(13).payload)
                 .iconFactory &&
             std::get<settings::SettingsLocalShortcutDefinition>(
-                pinToScreenShortcuts->items.at(11).payload)
+                pinToScreenShortcuts->items.at(13).payload)
                     .iconFactory() == snow_shot::presentation::icons::custom::outlined::Mouse() &&
             std::get<settings::SettingsLocalShortcutDefinition>(
                 pinToScreenShortcuts->items.constFirst().payload)
@@ -4427,7 +4435,7 @@ int main(int argc, char** argv) {
         require(catalog.validationErrors().isEmpty(), "batch shortcuts preserve catalog validity");
         const auto* section = catalog.section(QStringLiteral("shortcuts-mouse"),
                                               QStringLiteral("pin-to-screen-shortcuts"));
-        require(section && section->items.size() == 39,
+        require(section && section->items.size() == 41,
                 "pinned shortcuts expose all four batch commands");
         for (const auto& id :
              {QStringLiteral("batch_select_all"), QStringLiteral("batch_image_stitching"),

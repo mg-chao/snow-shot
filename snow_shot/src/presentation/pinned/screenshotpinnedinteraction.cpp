@@ -557,9 +557,7 @@ void ScreenshotPinnedWindow::executeMouseClick(snow_shot::mouse::Action action,
         copyCurrentAndMaybeClose(action == CopyClose);
         break;
     case CopyText:
-        copyPinnedWindowText(m_selectionController && m_selectionController->isSelected(this)
-                                 ? m_selectionController->selectedWindows()
-                                 : QList<QPointer<ScreenshotPinnedWindow>>{this});
+        copyPinnedWindowText(commandWindows());
         break;
     case Save:
         saveAsFile();

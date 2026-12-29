@@ -1141,6 +1141,7 @@ ScreenshotPinnedWindow::ScreenshotPinnedWindow(QWidget* parent)
 
 void ScreenshotPinnedWindow::registerWindowShortcuts() {
     using ShortcutManager = snow_shot::presentation::WindowShortcutManager;
+    using Trigger = ShortcutManager::Binding::ActivationTrigger;
 
 #ifdef Q_OS_MACOS
     snow_shot::presentation::addWindowCloseShortcut(*m_shortcutManager, this,
@@ -1228,27 +1229,41 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
                                         m_shortcutManager->addBinding(this, std::move(binding)));
     }
 
-    ShortcutManager::Binding copyCurrent;
-    copyCurrent.id = QStringLiteral("pinned.copy_current");
-    copyCurrent.priority = ShortcutManager::StandardPriority::WindowCommand;
-    copyCurrent.canActivate = localCommandsAllowed;
-    copyCurrent.activate = [this](const auto&) {
-        copyCurrentViewport();
-        return true;
+    const auto bindCopy = [this, localCommandsAllowed](const QString& key, const QString& id,
+                                                       auto copy,
+                                                       Trigger trigger = Trigger::Command) {
+        ShortcutManager::Binding binding;
+        binding.id = id;
+        binding.activationTrigger = trigger;
+        binding.priority = ShortcutManager::StandardPriority::WindowCommand;
+        binding.canActivate = localCommandsAllowed;
+        binding.activate = [copy](const auto&) {
+            copy();
+            return true;
+        };
+        m_pinnedShortcutBindings.insert(key,
+                                        m_shortcutManager->addBinding(this, std::move(binding)));
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("copy_to_clipboard"),
-                                    m_shortcutManager->addBinding(this, std::move(copyCurrent)));
+    bindCopy(QStringLiteral("copy_to_clipboard"), QStringLiteral("pinned.copy_current"),
+             [this] { copyCurrentViewport(); });
+    bindCopy(QStringLiteral("copy_original_content"), QStringLiteral("pinned.copy_original"),
+             [this] { copyOriginalContent(); });
+    bindCopy(
+        QStringLiteral("copy_to_clipboard_and_close"), QStringLiteral("pinned.copy_and_close"),
+        [this] { copyCurrentAndMaybeClose(true); }, Trigger::Release);
 
-    ShortcutManager::Binding copyOriginal;
-    copyOriginal.id = QStringLiteral("pinned.copy_original");
-    copyOriginal.priority = ShortcutManager::StandardPriority::WindowCommand;
-    copyOriginal.canActivate = localCommandsAllowed;
-    copyOriginal.activate = [this](const auto&) {
-        copyOriginalContent();
+    ShortcutManager::Binding copyText;
+    copyText.id = QStringLiteral("pinned.copy_text");
+    copyText.priority = ShortcutManager::StandardPriority::WindowCommand;
+    copyText.canActivate = [this, localCommandsAllowed](const auto& context) {
+        return localCommandsAllowed(context) && hasBatchClipboardText(commandWindows());
+    };
+    copyText.activate = [this](const auto&) {
+        copyPinnedWindowText(commandWindows());
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("copy_original_content"),
-                                    m_shortcutManager->addBinding(this, std::move(copyOriginal)));
+    m_pinnedShortcutBindings.insert(QStringLiteral("copy_text_to_clipboard"),
+                                    m_shortcutManager->addBinding(this, std::move(copyText)));
 
     ShortcutManager::Binding paste;
     paste.id = QStringLiteral("pinned.paste");
@@ -1453,7 +1468,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding closeWindow;
     closeWindow.id = QStringLiteral("pinned.close");
-    closeWindow.activationTrigger = ShortcutManager::Binding::ActivationTrigger::Release;
+    closeWindow.activationTrigger = Trigger::Release;
     closeWindow.priority = ShortcutManager::StandardPriority::WindowCommand + 1;
     closeWindow.canActivate = localCommandsAllowed;
     closeWindow.activate = [this](const auto&) {
@@ -1465,7 +1480,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding destroyWindow;
     destroyWindow.id = QStringLiteral("pinned.destroy");
-    destroyWindow.activationTrigger = ShortcutManager::Binding::ActivationTrigger::Release;
+    destroyWindow.activationTrigger = Trigger::Release;
     destroyWindow.priority = ShortcutManager::StandardPriority::WindowCommand + 1;
     destroyWindow.canActivate = localCommandsAllowed;
     destroyWindow.activate = [this](const auto&) {
@@ -1495,7 +1510,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         binding.id = QStringLiteral("pinned.") + actionId;
         binding.priority = ShortcutManager::StandardPriority::ContextualFallback;
         if (command == MenuCommand::CloseOtherWindows || command == MenuCommand::CloseAllWindows)
-            binding.activationTrigger = ShortcutManager::Binding::ActivationTrigger::Release;
+            binding.activationTrigger = Trigger::Release;
         binding.canActivate = [this, command, localCommandsAllowed](const auto& context) {
             const bool useToolbar = command == MenuCommand::ImageEditing && m_editController &&
                                     m_editController->editMode();
