@@ -19,6 +19,7 @@
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/checkbox.h"
@@ -440,6 +441,45 @@ void skinMasksCompositeOnceAndSurviveThemeChanges() {
                 "clearing a skin mask must restore the original navigation tokens");
     }
     themeManager.setThemeAppearance(styles::ThemeAppearance::Light);
+}
+
+void sidebarLayoutIsFinalAtFirstShow() {
+    const auto& registry = settings::builtInSettingsRegistry();
+    snow_shot::presentation::GlobalShortcutManager shortcuts;
+    settings::BuiltInSettingsBackend backend(shortcuts);
+    settings::SettingsRuntimeSession session(registry, backend);
+    const auto metric = styles::ThemeManager::instance().themeColorScheme().metricAlias;
+    snow_shot::storage::InterfaceSettings preferences;
+
+    for (bool collapsed : {false, true}) {
+        preferences.setSidebarCollapsed(collapsed);
+        MainWindow window(registry, session);
+        auto* sidebar = window.findChild<SidebarWidget*>();
+        require(sidebar && sidebar->isCollapsed() == collapsed, "restore sidebar before showing");
+        auto* scroll = sidebar->findChild<adqt::widgets::AdScrollArea*>();
+        auto* search =
+            sidebar->findChild<QWidget*>(collapsed ? QStringLiteral("sidebarSearchButton")
+                                                   : QStringLiteral("globalTopSearchBar"));
+        auto* trigger = sidebar->findChild<QWidget*>(QStringLiteral("sidebarCollapseTrigger"));
+        require(scroll && search && trigger, "sidebar must contain search, navigation and trigger");
+
+        // Windows may paint synchronously inside show(), before posted layout requests run.
+        window.show();
+        const QPoint searchPosition = search->mapTo(sidebar, QPoint());
+        const QRect navigation = scroll->geometry();
+        const QRect triggerRect = trigger->geometry();
+        require(search->isVisible() && searchPosition.y() == metric.paddingXS &&
+                    navigation.top() == searchPosition.y() + search->height() + metric.paddingXXS &&
+                    navigation.width() == sidebar->width() &&
+                    navigation.bottom() + 1 == triggerRect.top() &&
+                    triggerRect.bottom() == sidebar->contentsRect().bottom(),
+                "first show must reserve space for only the active search control and its margins");
+        flushEvents();
+        require(search->mapTo(sidebar, QPoint()) == searchPosition &&
+                    scroll->geometry() == navigation && trigger->geometry() == triggerRect,
+                "processing posted layouts must not move the visible sidebar controls");
+    }
+    preferences.setSidebarCollapsed(false);
 }
 
 void mainWindowTitlesKeepSmoothRendering() {
@@ -1340,6 +1380,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 #endif
+    sidebarLayoutIsFinalAtFirstShow();
     applicationTypographyCoversUnownedSurfaces();
     pinnedImageStitchingRequestReachesMainWindow();
     customTitleBarUsesPlatformWindowControls();
