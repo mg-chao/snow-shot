@@ -6588,6 +6588,10 @@ Unavailable: %2</source>
             <translation>Перенос истории скриншотов — %1/%2</translation>
         </message>
         <message>
+            <source>No files will be moved. Keep using the default directory %1 instead of the unavailable directory %2?</source>
+            <translation>Файлы не будут перемещены. Продолжить использовать каталог по умолчанию %1 вместо недоступного каталога %2?</translation>
+        </message>
+        <message>
             <source>None</source>
             <translation>Нет</translation>
         </message>
@@ -6602,6 +6606,10 @@ Unavailable: %2</source>
         <message>
             <source>OK</source>
             <translation>ОК</translation>
+        </message>
+        <message>
+            <source>Only data from %1 is available. Files in %2 will stay there</source>
+            <translation>Доступны только данные из каталога %1. Файлы в каталоге %2 останутся на месте</translation>
         </message>
         <message>
             <source>Other app data disk usage</source>
@@ -6658,6 +6666,10 @@ Unavailable: %2</source>
         <message>
             <source>Restore default directory</source>
             <translation>Вернуть каталог по умолчанию</translation>
+        </message>
+        <message>
+            <source>Runtime directory</source>
+            <translation>Каталог среды выполнения</translation>
         </message>
         <message>
             <source>Scanning…</source>

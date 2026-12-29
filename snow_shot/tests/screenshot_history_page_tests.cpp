@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/presentation/components/screenshothistorypagewidget.h"
 #include "snow_shot/presentation/components/historypagecommon.h"
 #include "legacy_thumbnail_test_support.h"
@@ -2755,7 +2756,7 @@ void thumbnailsIgnoreDiskCacheAndRespectCancellation() {
     require(image.save(source), "failed to write image fixture");
     adqt::widgets::AdImageLoadOptions options;
     options.targetPixelSize = QSize(26, 16);
-    const QString directory = storage::StorageUsageTracker::defaultThumbnailCacheDirectory();
+    const QString directory = storage::platformStorageLayout().thumbnailDirectory();
     const QString cache = thumbnailCachePath(record, QUrl::fromLocalFile(source), options);
     require(QDir().mkpath(directory), "create legacy thumbnail fixture directory");
     QImage stale(26, 16, QImage::Format_RGB32);

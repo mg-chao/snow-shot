@@ -63,11 +63,6 @@ struct Policy {
                                   : QString();
 }
 
-[[nodiscard]] inline QString mcpRuntimeDirectory() {
-    const auto directory = writableDataDirectory();
-    return directory.isEmpty() ? QString() : QDir(directory).filePath(QStringLiteral("mcp"));
-}
-
 [[nodiscard]] inline QString mcpCommand() {
     if (!isStoreManaged())
         return {};

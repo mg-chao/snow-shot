@@ -280,10 +280,6 @@
             <translation>Text recognition request could not be prepared</translation>
         </message>
         <message>
-            <source>The document file could not be opened</source>
-            <translation>The document file could not be opened</translation>
-        </message>
-        <message>
             <source>The selected recognition model is unavailable. Choose another model or retry</source>
             <translation>The selected recognition model is unavailable. Choose another model or retry</translation>
         </message>

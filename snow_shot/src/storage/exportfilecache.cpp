@@ -1,5 +1,6 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/storage/exportfilecache.h"
-#include "snow_shot/app/distribution.h"
+#include "storagedirectoryutils_p.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -9,6 +10,17 @@
 #include <utility>
 
 namespace snow_shot::storage {
+namespace {
+bool linkedExportRoot(const QString& root) {
+    // A cache parent can be redirected after startup. Trust only the layout's
+    // base, which may itself be reached through a system alias such as /var.
+    const auto& paths = storageLayout();
+    const auto& base =
+        paths.portable() || paths.packaged() ? paths.defaultDirectory : paths.temporary;
+    return linkedPath(root, base);
+}
+} // namespace
+
 ExportFileCache::ExportDirectory::ExportDirectory(const QString& pathTemplate)
     : m_directory(pathTemplate) {
     if (!m_directory.isValid()) {
@@ -36,13 +48,7 @@ void ExportFileCache::ExportDirectory::retain() {
 ExportFileCache::ExportFileCache(QString root) : m_root(std::move(root)) {}
 
 QString ExportFileCache::defaultRootDirectory() {
-    // Keep the original cache roots so expiry also covers files from earlier releases.
-    if (app::distribution::isStoreManaged()) {
-        const QString localState = app::distribution::writableDataDirectory();
-        return localState.isEmpty() ? QString()
-                                    : QDir(localState).filePath(QStringLiteral("cache/clipboard"));
-    }
-    return QDir::temp().filePath(QStringLiteral("snow-shot-clipboard"));
+    return storageLayout().clipboardDirectory();
 }
 
 ExportFileCache& ExportFileCache::shared() {
@@ -52,10 +58,15 @@ ExportFileCache& ExportFileCache::shared() {
 
 std::unique_ptr<ExportFileCache::ExportDirectory> ExportFileCache::createDirectory(QString* error,
                                                                                    QDateTime now) {
-    if (m_root.isEmpty()) {
+    if (m_root.isEmpty() || linkedExportRoot(m_root)) {
         if (error)
-            *error = QCoreApplication::translate("StorageDirectoryChange",
-                                                 "The storage directory path is empty");
+            *error =
+                m_root.isEmpty()
+                    ? QCoreApplication::translate("StorageDirectoryChange",
+                                                  "The storage directory path is empty")
+                    : QCoreApplication::translate(
+                          "StorageDirectoryChange",
+                          "Storage directory paths must not contain symbolic links or junctions");
         return {};
     }
     // If creating the cache root fails, QTemporaryDir supplies the filesystem error below.
@@ -80,12 +91,14 @@ std::unique_ptr<ExportFileCache::ExportDirectory> ExportFileCache::createDirecto
 }
 
 void ExportFileCache::removeExpired(QDateTime now) const {
-    if (m_root.isEmpty())
+    if (m_root.isEmpty() || linkedExportRoot(m_root))
         return;
     const qint64 cutoff = now.addDays(-RetentionDays).toMSecsSinceEpoch();
     const auto directories = QDir(m_root).entryInfoList(
         {QStringLiteral("export-*")}, QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
     for (const auto& directory : directories) {
+        if (storageLink(directory))
+            continue;
         const auto parts = directory.fileName().split(u'-');
         bool validTimestamp = false;
         const qint64 createdAt = parts.size() == 3 ? parts.at(1).toLongLong(&validTimestamp) : 0;

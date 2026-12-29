@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/capturefailure.h"
 #include "snow_shot/presentation/screenshotcanvastools.h"
 #include "snow_shot/platform/screenshotwindownames.h"
@@ -1872,6 +1873,10 @@ struct ScreenRecordingController::Impl {
                         const QByteArray outputUtf8 =
                             QDir::toNativeSeparators(capturePath).toUtf8();
                         const RecordingKeyboardLabels labels(keyboard);
+                        // Only the native hardware encoder probe needs scratch space.
+                        const auto temporary =
+                            snow_shot::storage::storageLayout().temporary.toUtf8();
+                        config.temporary_directory_utf8 = temporary.constData();
                         config.output_file_utf8 = outputUtf8.constData();
                         config.microphone_device_id_utf8 =
                             microphoneId.isEmpty() ? nullptr : microphoneId.constData();

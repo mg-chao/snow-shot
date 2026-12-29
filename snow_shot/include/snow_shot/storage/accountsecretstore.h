@@ -9,6 +9,8 @@ namespace snow_shot::storage {
 class AccountSecretStore {
   public:
     explicit AccountSecretStore(QString identity, QString directory = {});
+    // Called when restoring a persisted session, once the profile and origin are known.
+    [[nodiscard]] bool migrate(const QString& previousIdentity = {}) const;
     [[nodiscard]] QByteArray read() const;
     [[nodiscard]] bool write(const QByteArray& value) const;
     [[nodiscard]] bool remove() const;

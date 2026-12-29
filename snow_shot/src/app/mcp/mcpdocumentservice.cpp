@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/app/mcp/mcpedition.h"
 #include "mcpasyncwork_p.h"
 #include "snow_shot/platform/applicationqos.h"
@@ -2569,7 +2570,7 @@ void McpDocumentService::storeFileArtifact(quint64 owner, const QString& sourceP
         [input, modified, size, canceled, retained,
          hash](const ScreenshotExportCancellation& cancellation) {
             auto temporary = std::make_shared<QTemporaryDir>(
-                QDir::tempPath() + QStringLiteral("/snow-shot-mcp-artifact-XXXXXX"));
+                snow_shot::storage::temporaryTemplate(QStringLiteral("snow-shot-mcp-artifact")));
             QFile output(temporary->filePath(QStringLiteral("content")));
             if (!temporary->isValid() || !output.open(QIODevice::WriteOnly))
                 return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::File,

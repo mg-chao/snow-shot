@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "../../presentation/services/nativeprintbackend.h"
 #include "nativeprintdocument.h"
 #include "nativeprintdialog.h"
@@ -332,8 +333,8 @@ class PhotoPrintJob final : public std::enable_shared_from_this<PhotoPrintJob> {
         const auto self = shared_from_this();
         m_ownerDestroyed =
             QObject::connect(owner, &QObject::destroyed, qApp, [self] { self->cancel(); });
-        m_directory = std::make_shared<QTemporaryDir>(QDir::tempPath() +
-                                                      QStringLiteral("/snow-shot-print-XXXXXX"));
+        m_directory = std::make_shared<QTemporaryDir>(
+            snow_shot::storage::temporaryTemplate(QStringLiteral("snow-shot-print")));
         const QString path =
             QDir::toNativeSeparators(m_directory->filePath(QStringLiteral("Screenshot.png")));
         logPrintEvent("print.native_snapshot_started",

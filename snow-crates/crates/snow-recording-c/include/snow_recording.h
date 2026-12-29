@@ -166,7 +166,7 @@ typedef struct SnowCaptureExclusions {
 } SnowCaptureExclusions;
 #endif
 
-#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 28u
+#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 29u
 
 /* Strings are bounded UTF-8 key names, copied during session creation. */
 typedef struct SnowCaptureKeyboardLabel {
@@ -283,6 +283,9 @@ typedef struct SnowCaptureDirectRecordingConfig {
     /* Optional UTF-8 input ID, copied during creation. NULL or empty follows the default.
        An unavailable preferred input falls back only at startup. */
     const char* microphone_device_id_utf8;
+    /* UTF-8 directory used only by hardware encoder probes. Null selects the host temporary
+       directory. An empty or unusable path fails the probe without redirecting its files. */
+    const char* temporary_directory_utf8;
 } SnowCaptureDirectRecordingConfig;
 
 #define SNOW_RECORDING_RENDER_PROGRESS_VERSION 2u

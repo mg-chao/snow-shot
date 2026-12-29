@@ -20,6 +20,13 @@ Verify the reserved product's identity in Partner Center against
 Keep this identity across releases. A change also affects startup, MCP and access
 to existing Store data.
 
+The Store build ignores portable markers. The default profile lives in the
+package's `LocalState` folder. Moving the profile leaves account records,
+runtime locks, the MCP descriptor, caches and the shell preference there.
+The first session restore imports the active profile's encrypted record from
+the previous Windows local data folder if needed. Signing out prevents that
+record from being imported again.
+
 Use PowerShell 7.2+, the repository's Windows build toolchain, static Qt and
 vcpkg dependencies, and Windows SDK 10.0.26100.0 or newer with MakeAppx, MakePri
 and SignTool.

@@ -166,6 +166,7 @@ class FakeSettingsBackend final : public settings::SettingsBackend {
         m_status.effectiveMode = storage::StorageMode::ApplicationData;
         m_status.effectiveDirectory = QStringLiteral("C:/storage-status-widget-tests");
         m_status.paths.defaultDirectory = m_status.effectiveDirectory;
+        m_status.paths.runtimeDirectory = QStringLiteral("C:/portable/runtime");
         m_status.historyUsage.entryCount = 3;
         m_status.appUsage.historyBytes = 1024;
         m_status.appUsage.pinnedWindowBytes = 2048;
@@ -439,6 +440,10 @@ void widgetRendersAppUsageBreakdown() {
     require(recordingTemp->text() == QStringLiteral("3.00 MiB"),
             "recording temp usage must be formatted");
     require(other->text() == QStringLiteral("128 B"), "other usage must be formatted");
+    auto* runtimeLocation =
+        widget.findChild<QLabel*>(QStringLiteral("settings-status-value-runtime-location"));
+    require(runtimeLocation && runtimeLocation->text() == QStringLiteral("C:/portable/runtime"),
+            "runtime directory is visible independently of the selected data directory");
     require(location->text() == QStringLiteral("C:/storage-status-widget-tests"),
             "storage location must be rendered");
     require(mode->text() == QStringLiteral("Application data"), "storage mode must be rendered");
@@ -1265,11 +1270,39 @@ class StorageDirectoryTranslator final : public QTranslator {
   public:
     QString translate(const char* context, const char* sourceText, const char*,
                       int) const override {
-        if (QString::fromLatin1(context) == QStringLiteral("StorageStatusSettingsWidget"))
+        if (QString::fromLatin1(context) == QStringLiteral("StorageStatusSettingsWidget") ||
+            QString::fromLatin1(context) == QStringLiteral("StorageDirectoryChange"))
             return QStringLiteral("Translated: ") + QString::fromUtf8(sourceText);
         return {};
     }
 };
+
+void fallbackWarningsFollowLanguageChanges() {
+    const auto registry = storageStatusRegistry();
+    FakeSettingsBackend backend;
+    auto status = backend.storageStatus();
+    status.fallbackReasons = {storage::StorageDirectoryIssue::CreationFailed,
+                              storage::StorageDirectoryIssue::InvalidSelection};
+    backend.publish(status);
+    settings::SettingsRuntimeSession session(registry, backend);
+    StorageStatusSettingsWidget widget(session);
+    auto* error = widget.findChild<QLabel*>(QStringLiteral("settings-status-value-error"));
+    const auto original = QStringLiteral("Could not create the storage directory\n"
+                                         "The saved storage directory selection could not be read");
+    require(error && error->text() == original, "display each startup warning");
+    StorageDirectoryTranslator translator;
+    QCoreApplication::installTranslator(&translator);
+    QEvent language(QEvent::LanguageChange);
+    QCoreApplication::sendEvent(&widget, &language);
+    require(
+        error->text() ==
+            QStringLiteral("Translated: Could not create the storage directory\n"
+                           "Translated: The saved storage directory selection could not be read"),
+        "translate each cached warning when the language changes without a status refresh");
+    QCoreApplication::removeTranslator(&translator);
+    QCoreApplication::sendEvent(&widget, &language);
+    require(error->text() == original, "removing the translator restores the source messages");
+}
 
 void directoryDialogMatchesApiEditor() {
 #ifdef Q_OS_WIN
@@ -1381,6 +1414,67 @@ void restoreDefaultDirectory() {
     emit backend.directoryChangeFinished({true, {}, {}});
     flushEvents();
     require(events.commits == 1, "successful restore commits the draft once");
+#endif
+}
+
+void restoreUnavailableSelection() {
+#ifdef Q_OS_WIN
+    using namespace adqt::widgets;
+    QTemporaryDir root;
+    const auto registry = storageStatusRegistry();
+    FakeSettingsBackend backend;
+    auto status = backend.storageStatus();
+    status.effectiveDirectory = root.path();
+    status.paths.defaultDirectory = root.path();
+    status.paths.executableDirectory = root.filePath(QStringLiteral("bin"));
+    status.requestedDirectory = root.filePath(QStringLiteral("blocked"));
+    status.unavailableSelector = {{QStringLiteral("directory"), status.requestedDirectory}};
+    QFile selector(status.paths.selectorPath());
+    require(root.isValid() && selector.open(QIODevice::WriteOnly) &&
+                selector.write(QJsonDocument(status.unavailableSelector).toJson()) > 0,
+            "write the unavailable selection");
+    selector.close();
+    backend.publish(status);
+    settings::SettingsRuntimeSession session(registry, backend);
+    StorageStatusSettingsWidget widget(session);
+    widget.resize(650, 850);
+    widget.show();
+    widget.findChild<AdButton*>(QStringLiteral("settings-storage-directory-choose"))->click();
+    flushEvents();
+    auto* modal = widget.findChild<AdModal*>(QStringLiteral("settings-storage-directory-modal"));
+    auto* body = modal->contentWidget();
+    auto* restore = body->findChild<AdButton*>(QStringLiteral("storage-directory-restore-default"));
+    auto* migrate = body->findChild<AdFormItem*>(QStringLiteral("storage-directory-migrate-field"));
+    auto* path = body->findChild<AdLineEdit*>(QStringLiteral("storage-directory-input"));
+    require(restore->isEnabled() && !migrate->isVisible(),
+            "a fallback offers to keep the active default without migrating its contents");
+    QTemporaryDir fresh;
+    path->setText(fresh.path());
+    require(migrate->isVisible(), "moving the fallback profile offers the migration choice");
+    modal->acceptButton()->click();
+    flushEvents();
+    auto* confirm = widget.findChild<AdModal*>(QStringLiteral("storage-directory-confirmation"));
+    require(confirm && confirm->text().contains(QDir::toNativeSeparators(root.path())) &&
+                confirm->text().contains(QDir::toNativeSeparators(status.requestedDirectory)) &&
+                confirm->text().contains(fresh.path()),
+            "the user can distinguish the active, unavailable and destination paths");
+    confirm->rejectButton()->click();
+    flushEvents();
+    restore->click();
+    require(!migrate->isVisible(), "restoring the current default hides migration options");
+    modal->acceptButton()->click();
+    flushEvents();
+    confirm = widget.findChild<AdModal*>(QStringLiteral("storage-directory-confirmation"));
+    require(confirm && confirm->text().contains(u"No files will be moved") &&
+                confirm->text().contains(QDir::toNativeSeparators(status.requestedDirectory)),
+            "reset explicitly confirms that the unavailable selection will be forgotten");
+    confirm->acceptButton()->click();
+    flushEvents();
+    require(backend.migrations == 1 && !backend.requestedMigration &&
+                QDir::fromNativeSeparators(backend.requestedDirectory) == root.path(),
+            "reset submits the default without migration");
+    emit backend.directoryChangeFinished({true, {}, {}});
+    flushEvents();
 #endif
 }
 
@@ -1676,6 +1770,7 @@ int main(int argc, char** argv) {
     static_cast<void>(storage::ApplicationStorage::instance().initialize(
         {storageDirectory.path(), storageDirectory.path(), 8000}));
     if (application.arguments().contains(QStringLiteral("--storage-status-only"))) {
+        fallbackWarningsFollowLanguageChanges();
         widgetUsesDescriptionsTitleAndThemeSpacing();
         widgetRendersAppUsageBreakdown();
         widgetShowsScanningStateAndForwardsRefresh();
@@ -1700,11 +1795,13 @@ int main(int argc, char** argv) {
     }
     directoryDialogMatchesApiEditor();
     restoreDefaultDirectory();
+    restoreUnavailableSelection();
     directoryDialogLifecycle();
     if (application.arguments().contains(QStringLiteral("--storage-directory-only"))) {
         storage::ApplicationStorage::instance().shutdown();
         return 0;
     }
+    fallbackWarningsFollowLanguageChanges();
     widgetUsesDescriptionsTitleAndThemeSpacing();
     widgetRendersAppUsageBreakdown();
     widgetShowsScanningStateAndForwardsRefresh();

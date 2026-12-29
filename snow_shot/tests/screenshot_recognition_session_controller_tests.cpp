@@ -13,6 +13,7 @@
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationstore.h"
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/translation/translationlanguages.h"
 #include "translation_test_support.h"
@@ -3137,9 +3138,10 @@ int main(int argc, char** argv) {
     require(temporary.isValid(), "create isolated recognition test storage");
     const QString executable = QDir(temporary.path()).filePath(QStringLiteral("bin"));
     require(QDir().mkpath(executable), "create test executable directory");
-    require(snow_shot::storage::ApplicationStorage::instance()
-                .initialize({executable, temporary.path(), 60000})
-                .success,
+    snow_shot::storage::initializeStorageLayout({executable, temporary.path()});
+    snow_shot::storage::StorageInitializationOptions options;
+    options.debounceMilliseconds = 60000;
+    require(snow_shot::storage::ApplicationStorage::instance().initialize(options).success,
             "initialize recognition test storage");
     if (application.arguments().contains(QStringLiteral("--content-attachment-only"))) {
         sharedContentAttachmentLifecycle();

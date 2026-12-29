@@ -13,11 +13,13 @@
 #include <QMimeData>
 #include <QTemporaryFile>
 #include <limits>
-#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
+#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION || SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
 #include <QDesktopServices>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QUuid>
+#endif
+#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
 #include <QScopeGuard>
 #include <QXmlStreamWriter>
 #include <mz.h>
@@ -515,8 +517,9 @@ ScreenshotRecognitionFileExport::outputPaths(const QString& primaryPath,
     if (kind == ScreenshotRecognitionFileKind::DocumentLatex ||
         (kind == ScreenshotRecognitionFileKind::DocumentMarkdown && snapshot.document &&
          !snapshot.document->markdownImageIds().isEmpty()))
-        paths.push_back(
-            QFileInfo(primaryPath).dir().filePath(screenshotDocumentImageDirectoryName(primaryPath)));
+        paths.push_back(QFileInfo(primaryPath)
+                            .dir()
+                            .filePath(screenshotDocumentImageDirectoryName(primaryPath)));
 #endif
     if (kind == ScreenshotRecognitionFileKind::Html ||
         kind == ScreenshotRecognitionFileKind::Markdown) {
@@ -548,28 +551,43 @@ bool ScreenshotRecognitionFileExport::confirmOverwrite(QWidget* owner, const QSt
     return dialog.exec() == QMessageBox::Yes;
 }
 
-#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
-ScreenshotRecognitionFileSaveResult ScreenshotRecognitionFileExport::openTemporaryTable(
-    const ScreenshotRecognitionFileSnapshot& snapshot, std::function<bool(const QUrl&)> openUrl) {
-    if (snapshot.kind != ScreenshotRecognitionFileKind::Table || !snapshot.hasContent())
-        return {{}, noResultMessage()};
-    QTemporaryDir directory(
-        QDir(QDir::tempPath()).filePath(QStringLiteral("SnowShot-table-XXXXXX")));
-    if (!directory.isValid())
-        return {{},
-                message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
-                                          "The temporary directory could not be created"))};
-    const QString fileName =
-        QStringLiteral("Table-%1.xlsx").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const auto result = saveToPath(snapshot, directory.filePath(fileName));
+#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION || SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
+ScreenshotRecognitionFileExport::PreparedOpen ScreenshotRecognitionFileExport::prepareForOpening(
+    const ScreenshotRecognitionFileSnapshot& snapshot) {
+    if (snapshot.kind < ScreenshotRecognitionFileKind::Table || !snapshot.hasContent())
+        return {nullptr, {{}, noResultMessage()}};
+    auto directory = snow_shot::storage::ExportFileCache::shared().createDirectory(nullptr);
+    if (!directory)
+        return {nullptr,
+                {{},
+                 message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
+                                           "The temporary directory could not be created"))}};
+
+    const QDir root(directory->path());
+    if (snapshot.kind == ScreenshotRecognitionFileKind::Table) {
+        const auto name =
+            QStringLiteral("Table-%1.xlsx").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        return {std::move(directory), saveToPath(snapshot, root.filePath(name))};
+    }
+    auto word = snapshot;
+    word.kind = ScreenshotRecognitionFileKind::DocumentWord;
+    return {std::move(directory), saveToPath(word, root.filePath(QStringLiteral("Document.docx")))};
+}
+
+ScreenshotRecognitionFileSaveResult ScreenshotRecognitionFileExport::PreparedOpen::open(
+    const std::function<bool(const QUrl&)>& openUrl) const {
     if (!result.succeeded())
         return result;
-    const QUrl url = QUrl::fromLocalFile(result.path);
-    if (!(openUrl ? openUrl(url) : QDesktopServices::openUrl(url)))
+    const auto url = QUrl::fromLocalFile(result.path);
+    if (!(openUrl ? openUrl(url) : QDesktopServices::openUrl(url))) {
         return {{},
-                message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
-                                          "The spreadsheet file could not be opened"))};
-    directory.setAutoRemove(false);
+                result.path.endsWith(QLatin1String(".xlsx"))
+                    ? message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
+                                                "The spreadsheet file could not be opened"))
+                    : message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
+                                                "The document file could not be opened"))};
+    }
+    directory->retain();
     return result;
 }
 #endif
@@ -610,27 +628,6 @@ ScreenshotRecognitionFileExport::kindForPath(ScreenshotRecognitionFileKind kind,
 }
 
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
-ScreenshotRecognitionFileSaveResult ScreenshotRecognitionFileExport::openTemporaryDocument(
-    const ScreenshotRecognitionFileSnapshot& snapshot, std::function<bool(const QUrl&)> openUrl) {
-    QTemporaryDir directory(QDir::tempPath() + QStringLiteral("/SnowShot-document-XXXXXX"));
-    if (!directory.isValid())
-        return {{},
-                message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
-                                          "The temporary directory could not be created"))};
-    auto word = snapshot;
-    word.kind = ScreenshotRecognitionFileKind::DocumentWord;
-    const auto result = saveToPath(word, directory.filePath(QStringLiteral("Document.docx")));
-    if (!result.succeeded())
-        return result;
-    const auto url = QUrl::fromLocalFile(result.path);
-    if (!(openUrl ? openUrl(url) : QDesktopServices::openUrl(url)))
-        return {{},
-                message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
-                                          "The document file could not be opened"))};
-    directory.setAutoRemove(false);
-    return result;
-}
-
 namespace {
 ScreenshotRecognitionFileSaveResult saveDocument(const ScreenshotRecognitionFileSnapshot& snapshot,
                                                  const QString& primary, bool overwrite,

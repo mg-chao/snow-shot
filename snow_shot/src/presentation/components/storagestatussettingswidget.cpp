@@ -141,6 +141,7 @@ StorageStatusSettingsWidget::StorageStatusSettingsWidget(
     m_logLocationValue = createStatusValue(m_descriptions, QStringLiteral("log-location"));
     m_logStatusValue = createStatusValue(m_descriptions, QStringLiteral("log-status"));
     m_locationValue = createStatusValue(m_descriptions, QStringLiteral("location"));
+    m_runtimeLocationValue = createStatusValue(m_descriptions, QStringLiteral("runtime-location"));
     m_modeValue = createStatusValue(m_descriptions, QStringLiteral("mode"));
     m_errorValue = createStatusValue(m_descriptions, QStringLiteral("error"));
     addStatusItem(m_descriptions, QStringLiteral("total"), m_totalValue);
@@ -154,6 +155,7 @@ StorageStatusSettingsWidget::StorageStatusSettingsWidget(
     addStatusItem(m_descriptions, QStringLiteral("logLocation"), m_logLocationValue);
     addStatusItem(m_descriptions, QStringLiteral("logStatus"), m_logStatusValue);
     addStatusItem(m_descriptions, QStringLiteral("location"), m_locationValue);
+    addStatusItem(m_descriptions, QStringLiteral("runtimeLocation"), m_runtimeLocationValue);
     addStatusItem(m_descriptions, QStringLiteral("mode"), m_modeValue);
     addStatusItem(m_descriptions, QStringLiteral("error"), m_errorValue);
     layout->addWidget(m_descriptions);
@@ -227,14 +229,29 @@ void StorageStatusSettingsWidget::retranslateUi() {
     }
     if (m_directoryConfirmation) {
         m_directoryConfirmation->setWindowTitle(tr("Change storage directory?"));
-        m_directoryConfirmation->setText(
-            m_migrateSwitch->isChecked()
-                ? tr("Existing data will be migrated to %1. Verified files will be removed from "
-                     "the old directory after the switch. Continue?")
-                      .arg(m_directoryInput->text())
-                : tr("Settings and open pinned windows will be copied to %1. Screenshot and closed "
-                     "pinned history will stay in the old directory. Continue?")
-                      .arg(m_directoryInput->text()));
+        const auto status = m_runtimeSession.storageStatus();
+        const auto destination = m_directoryInput->text().trimmed();
+        QString text;
+        if (status.resetsUnavailableDirectory(destination)) {
+            text = tr("No files will be moved. Keep using the default directory %1 instead of "
+                      "the unavailable directory %2?")
+                       .arg(destination, QDir::toNativeSeparators(status.requestedDirectory));
+        } else {
+            if (!status.unavailableSelector.isEmpty())
+                text = tr("Only data from %1 is available. Files in %2 will stay there")
+                           .arg(QDir::toNativeSeparators(status.effectiveDirectory),
+                                QDir::toNativeSeparators(status.requestedDirectory)) +
+                       u'\n';
+            text += m_migrateSwitch->isChecked()
+                        ? tr("Existing data will be migrated to %1. Verified files will be "
+                             "removed from the old directory after the switch. Continue?")
+                              .arg(destination)
+                        : tr("Settings and open pinned windows will be copied to %1. "
+                             "Screenshot and closed pinned history will stay in the old "
+                             "directory. Continue?")
+                              .arg(destination);
+        }
+        m_directoryConfirmation->setText(text);
         m_directoryConfirmation->setAcceptText(tr("Proceed"));
         m_directoryConfirmation->setRejectText(tr("Cancel"));
     }
@@ -277,6 +294,9 @@ void StorageStatusSettingsWidget::retranslateUi() {
     m_recordingTempValue->setAccessibleName(tr("Recording temporary disk usage"));
     m_otherValue->setAccessibleName(tr("Other app data disk usage"));
     m_locationValue->setAccessibleName(tr("Effective storage location"));
+    m_descriptions->setItemLabel(m_descriptions->indexOf(QStringLiteral("runtimeLocation")),
+                                 tr("Runtime directory"));
+    m_runtimeLocationValue->setAccessibleName(tr("Runtime directory"));
     m_modeValue->setAccessibleName(tr("Effective storage mode"));
     m_errorValue->setAccessibleName(tr("Latest storage error"));
 }
@@ -297,10 +317,14 @@ void StorageStatusSettingsWidget::showEvent(QShowEvent* event) {
 }
 
 void StorageStatusSettingsWidget::syncStatus(const snow_shot::storage::StorageStatus& status) {
-    if (m_restoreDirectoryButton)
+    if (m_restoreDirectoryButton) {
         m_restoreDirectoryButton->setEnabled(status.writeAvailable && !status.directoryChanging &&
                                              !status.paths.defaultDirectory.isEmpty() &&
-                                             !status.paths.isDefault(status.effectiveDirectory));
+                                             (!status.paths.isDefault(status.effectiveDirectory) ||
+                                              !status.unavailableSelector.isEmpty()));
+        m_migrateField->setVisible(
+            !status.resetsUnavailableDirectory(m_directoryInput->text().trimmed()));
+    }
     if (m_directoryButton) {
         m_directoryButton->setEnabled(status.writeAvailable && !status.directoryChanging);
         m_directoryDescription->setText(
@@ -333,11 +357,14 @@ void StorageStatusSettingsWidget::syncStatus(const snow_shot::storage::StorageSt
     m_logStatusValue->setText(diagnosticsState);
     m_locationValue->setText(status.effectiveDirectory.isEmpty() ? tr("Unavailable")
                                                                  : status.effectiveDirectory);
+    m_runtimeLocationValue->setText(status.paths.runtimeDirectory.isEmpty()
+                                        ? tr("Unavailable")
+                                        : status.paths.runtimeDirectory);
     m_modeValue->setText(modeText(status.effectiveMode));
     QString latestError = !status.lastHistoryError.isEmpty() ? status.lastHistoryError
                                                              : status.lastConfigurationError;
     if (latestError.isEmpty()) {
-        latestError = status.fallbackReason;
+        latestError = storageDirectoryMessages(status.fallbackReasons);
     }
     const bool hasError = !latestError.isEmpty();
     m_errorValue->setProperty("hasError", hasError);
@@ -396,8 +423,8 @@ void StorageStatusSettingsWidget::openDirectoryDialog() {
     m_directoryField->setFormValidator([this](const QVariant& value, AdFormItem*) {
         AdFormItem::ValidationResult result;
         const auto status = m_runtimeSession.storageStatus();
-        const auto validation = status.paths.validateChange(
-            status.effectiveDirectory, QDir::fromNativeSeparators(value.toString().trimmed()));
+        const auto validation =
+            status.validateDirectoryChange(QDir::fromNativeSeparators(value.toString().trimmed()));
         if (!validation.success) {
             result.status = AdFormItem::ValidateStatus::Error;
             result.errors.push_back(validation.error);
@@ -415,6 +442,11 @@ void StorageStatusSettingsWidget::openDirectoryDialog() {
     migrateField.field->syncValue(true);
     m_migrateField = migrateField.item();
     m_migrateField->setObjectName(QStringLiteral("storage-directory-migrate-field"));
+    connect(m_directoryInput, &DirectoryPathInput::textChanged, m_migrateField,
+            [this](const QString& text) {
+                m_migrateField->setVisible(
+                    !m_runtimeSession.storageStatus().resetsUnavailableDirectory(text.trimmed()));
+            });
     form->setInitialValues(form->values());
     form->resetFields();
     layout->addWidget(m_directoryForm);
@@ -475,10 +507,15 @@ void StorageStatusSettingsWidget::openDirectoryDialog() {
         confirmation->setAcceptAccentRole(AdButton::AccentRole::Danger);
         retranslateUi();
         connect(confirmation, &AdModal::accepted, this, [this] {
-            const QString directory = m_directoryInput->text();
-            const bool migrate = m_migrateSwitch->isChecked();
+            const QString directory = m_directoryInput->text().trimmed();
+            const bool reset =
+                m_runtimeSession.storageStatus().resetsUnavailableDirectory(directory);
+            const bool migrate = !reset && m_migrateSwitch->isChecked();
             setDirectoryBusy(true);
             m_directoryProgress = {};
+            if (reset)
+                m_directoryProgress.stage =
+                    snow_shot::storage::StorageDirectoryProgress::Stage::Switching;
             updateDirectoryProgress();
             QTimer::singleShot(0, this, [this, directory, migrate] {
                 const auto result = m_runtimeSession.changeStorageDirectory(directory, migrate);

@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "login_item_test_support.h"
 #include <QSemaphore>
 #include "snow_shot/app/mcp/mcpapplicationservice.h"
@@ -1229,8 +1230,7 @@ void runMcpApplicationTests() {
                                QJsonObject{{historyField->id, QStringLiteral("results_only")}}}};
             request.expectedRevision = configuration.revision();
         } else {
-            const QString directory =
-                storage::StorageUsageTracker::defaultThumbnailCacheDirectory();
+            const QString directory = storage::platformStorageLayout().thumbnailDirectory();
             require(!directory.isEmpty() && QDir().mkpath(directory),
                     "thumbnail cleanup fixture has a writable cache directory");
             thumbnailPath = QDir(directory).filePath(

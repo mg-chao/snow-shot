@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/presentation/globalmousetypes.h"
 #include "snow_shot/app/distribution.h"
 #include "snow_shot/app/edition.h"
@@ -761,7 +762,7 @@ void markerResolutionAndStatus() {
     writeBytes(marker, blocking.toUtf8());
     auto& fallbackStorage = initialize(executable, fallback);
     require(fallbackStorage.configurationDirectory() == QDir::cleanPath(fallback) &&
-                !fallbackStorage.status().fallbackReason.isEmpty(),
+                !fallbackStorage.status().fallbackReasons.isEmpty(),
             "unwritable portable target did not report fallback");
 }
 
@@ -885,7 +886,7 @@ void distributionStoragePaths() {
     require(selected.effectiveDirectory == expected && updated.effectiveDirectory == expected &&
                 selected.mode == storage::StorageMode::ApplicationData &&
                 !QFileInfo::exists(QDir(executable).filePath(QStringLiteral("portable"))) &&
-                snow_shot::app::distribution::mcpRuntimeDirectory() ==
+                storage::platformStorageLayout().mcp ==
                     QDir(expected).filePath(QStringLiteral("mcp")),
             "package updates and portable markers cannot redirect Store data or its MCP endpoint");
     auto& appStorage = storage::ApplicationStorage::instance();
@@ -899,7 +900,7 @@ void distributionStoragePaths() {
                 unavailable.requestedDirectory.isEmpty() &&
                 unavailable.effectiveDirectory.isEmpty() &&
                 unavailable.mode == storage::StorageMode::Degraded &&
-                !unavailable.fallbackReason.isEmpty(),
+                !unavailable.fallbackReasons.isEmpty(),
             "missing Store local application data must fail closed without a relative fallback");
     require(storage::ApplicationStorage::resolveDirectory({executable, explicitData, 60000})
                     .effectiveDirectory == explicitData,
@@ -4630,8 +4631,7 @@ void isolatedInitializationPreservesApplicationAuxiliaryStorage() {
     QTemporaryDir fixture;
     const QString thumbnail =
         QDir(cacheEnvironment.directory()).filePath(QStringLiteral("old.png"));
-    const QString recordingDirectory =
-        storage::StorageUsageTracker::defaultRecordingTempDirectory();
+    const QString recordingDirectory = storage::platformStorageLayout().recordingDirectory();
     const QString recording = QDir(recordingDirectory).filePath(QStringLiteral("old.pcm"));
     const QString diagnostic = fixture.filePath(QStringLiteral("external-logs/sentinel.log"));
     writeBytes(thumbnail, QByteArrayLiteral("thumbnail"));
@@ -4741,8 +4741,8 @@ void appUsageScanAndCacheCleanup() {
     require(!applicationStorage.status().appUsage.scanning,
             "a flushed storage must not report scanning");
 
-    const QString thumbnailCache = storage::StorageUsageTracker::defaultThumbnailCacheDirectory();
-    const QString recordingTemp = storage::StorageUsageTracker::defaultRecordingTempDirectory();
+    const QString thumbnailCache = storage::platformStorageLayout().thumbnailDirectory();
+    const QString recordingTemp = storage::platformStorageLayout().recordingDirectory();
     QDir(thumbnailCache).removeRecursively();
     QDir(recordingTemp).removeRecursively();
     const QString thumbnail = QDir(thumbnailCache).filePath(QStringLiteral("probe.png"));

@@ -1,9 +1,9 @@
+#include "snow_shot/storage/storagemigration.h"
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include "snow_shot/platform/applicationqos.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include <QThread>
-#include "snow_shot/app/distribution.h"
-#include "snow_shot/app/edition.h"
 #include <QTimer>
 
 #include "snow_shot/storage/capturehistoryrepository.h"
@@ -20,8 +20,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMetaObject>
-#include <QStandardPaths>
-#include <QTemporaryFile>
 #include <QSet>
 #include <QScopeGuard>
 
@@ -29,20 +27,16 @@
 #include <optional>
 #include <utility>
 
-#ifdef Q_OS_WIN
-#include <Windows.h>
-#elif defined(Q_OS_MACOS)
-#include <mach-o/dyld.h>
-#endif
-
 namespace snow_shot::storage {
 namespace {
 // A completed usage scan stays authoritative for this long, so settings-page
 // show events inside the window reuse the cached snapshot instead of rescanning.
 constexpr std::chrono::seconds kUsageRefreshStaleAfter{10};
 
-StorageMode selectedMode(const StorageDirectoryPaths& paths, const QString& directory) {
-    return paths.isDefault(directory) ? StorageMode::ApplicationData : StorageMode::Custom;
+StorageMode selectedMode(const StorageLayout& paths, const QString& directory) {
+    if (!paths.isDefault(directory))
+        return StorageMode::Custom;
+    return paths.portable() ? StorageMode::Portable : StorageMode::ApplicationData;
 }
 
 template <typename Result> std::shared_future<Result> readyFuture(Result result) {
@@ -50,66 +44,6 @@ template <typename Result> std::shared_future<Result> readyFuture(Result result)
     auto future = promise->get_future().share();
     promise->set_value(std::move(result));
     return future;
-}
-
-struct DirectoryCheck {
-    bool available = false;
-    QString error;
-};
-
-DirectoryCheck ensureWritableDirectory(const QString& path) {
-    if (path.trimmed().isEmpty()) {
-        return {false, QStringLiteral("The storage directory path is empty")};
-    }
-    QDir directory;
-    if (!directory.mkpath(path)) {
-        return {false, QStringLiteral("The storage directory could not be created")};
-    }
-    const QFileInfo info(path);
-    if (!info.isDir()) {
-        return {false, QStringLiteral("The storage path is not a directory")};
-    }
-    QTemporaryFile probe(QDir(path).filePath(QStringLiteral(".snow-shot-write-test-XXXXXX")));
-    probe.setAutoRemove(true);
-    if (!probe.open()) {
-        return {false, QStringLiteral("The storage directory is not writable")};
-    }
-    return {true, {}};
-}
-
-QString markerSelection(const QString& executableDirectory, bool* markerPresent,
-                        QString* markerError) {
-    if (markerPresent != nullptr) {
-        *markerPresent = false;
-    }
-    const QString markerPath =
-        QDir(executableDirectory).filePath(app::edition::portableMarkerName());
-    QFile marker(markerPath);
-    if (!marker.exists()) {
-        return {};
-    }
-    if (markerPresent != nullptr) {
-        *markerPresent = true;
-    }
-    if (!marker.open(QIODevice::ReadOnly)) {
-        if (markerError != nullptr) {
-            *markerError = QStringLiteral("The %1 marker could not be read")
-                               .arg(app::edition::portableMarkerName());
-        }
-        return {};
-    }
-    QString value = QString::fromUtf8(marker.readAll());
-    while (!value.isEmpty() && value.front() == QChar::ByteOrderMark) {
-        value.remove(0, 1);
-    }
-    value = value.trimmed();
-    if (value.isEmpty()) {
-        return {};
-    }
-    if (QDir::isAbsolutePath(value)) {
-        return QDir::cleanPath(value);
-    }
-    return QDir::cleanPath(QDir(executableDirectory).absoluteFilePath(value));
 }
 
 // Progress is a UI snapshot, not a transaction event log. Retain the latest snapshot while
@@ -183,109 +117,66 @@ ApplicationStorage::resolveDirectory(const StorageInitializationOptions& options
     if (options.resolvedDirectory) {
         return *options.resolvedDirectory;
     }
-    QString executableDirectory = options.executableDirectory;
-    if (executableDirectory.isEmpty()) {
-#ifdef Q_OS_WIN
-        wchar_t path[32768]{};
-        const DWORD length = GetModuleFileNameW(nullptr, path, 32768);
-        executableDirectory =
-            QFileInfo(QString::fromWCharArray(path, static_cast<int>(length))).absolutePath();
-#elif defined(Q_OS_MACOS)
-        // Diagnostics locate the bundled crash handler before QApplication exists.
-        // Qt's applicationDirPath() is unavailable until that application is created.
-        uint32_t size = 0;
-        _NSGetExecutablePath(nullptr, &size);
-        QByteArray path(static_cast<qsizetype>(size), Qt::Uninitialized);
-        if (_NSGetExecutablePath(path.data(), &size) == 0) {
-            executableDirectory = QFileInfo(QFile::decodeName(path.constData())).canonicalPath();
-        }
-#else
-        executableDirectory = QCoreApplication::applicationDirPath();
-#endif
-    }
-    executableDirectory = QDir::cleanPath(executableDirectory);
-    const QString requestedAppData =
-        options.appDataDirectory.isEmpty()
-            ? (app::distribution::isStoreManaged()
-                   ? app::distribution::writableDataDirectory()
-                   : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-            : options.appDataDirectory;
     StorageDirectorySelection selection;
-    selection.paths.executableDirectory = executableDirectory;
-    if (requestedAppData.isEmpty()) {
-        selection.fallbackReason = QCoreApplication::translate(
-            "StorageDirectoryChange", "The storage directory path is empty");
+    auto& paths = selection.paths;
+    const auto& launch = storageLayout();
+    if (launch.executableDirectory.isEmpty() || !options.executableDirectory.isEmpty() ||
+        !options.appDataDirectory.isEmpty()) {
+        paths = prepareStorageLayout(
+            inspectStorageLayout({options.executableDirectory, options.appDataDirectory}));
+        // Explicit repository roots in standalone hosts do not change the host's caches.
+        if (!paths.portable() && !options.appDataDirectory.isEmpty() &&
+            !options.isolateAuxiliaryStorage)
+            paths.cache = platformStorageLayout().cache;
+    } else {
+        paths = launch;
+    }
+    auto warn = [&](StorageDirectoryIssue issue) {
+        if (issue != StorageDirectoryIssue::None)
+            selection.fallbackReasons.append(issue);
+    };
+    warn(paths.fallbackIssue);
+    if (paths.defaultDirectory.isEmpty()) {
+        warn(StorageDirectoryIssue::EmptyPath);
         return selection;
     }
-    const QString appDataDirectory = QDir::cleanPath(requestedAppData);
-    selection.paths.defaultDirectory = appDataDirectory;
-    const QString localDirectory =
-        options.appDataDirectory.isEmpty() && !app::distribution::isStoreManaged()
-            ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
-            : appDataDirectory;
-    if (!localDirectory.isEmpty())
-        selection.paths.deviceStateDirectory = QDir(localDirectory).filePath(kDeviceStateDirectory);
 
-    bool markerPresent = false;
-    QString markerError;
-    QString markerDirectory =
-        app::distribution::isStoreManaged()
-            ? QString()
-            : markerSelection(executableDirectory, &markerPresent, &markerError);
-    bool savedSelection = false;
+    SavedStorageDirectory saved;
 #ifdef Q_OS_WIN
-    QString recoveryWarning;
-    const QString saved =
-        savedStorageDirectory(appDataDirectory, executableDirectory, &recoveryWarning);
-    if (!saved.isEmpty()) {
-        markerDirectory = saved;
-        markerPresent = true;
-        markerError.clear();
-        savedSelection = true;
-    }
+    saved = startupStorageDirectory(paths, selection.fallbackReasons);
+    if (paths.portable())
+        selection.legacyPortableProfileIdentity = saved.legacyPortableProfileIdentity(paths);
+    warn(saved.issue);
 #endif
-    const bool customRequested = markerPresent && !markerDirectory.isEmpty();
-    selection.requestedDirectory = customRequested ? markerDirectory : appDataDirectory;
-
-    QString effectiveDirectory;
-    StorageMode requestedMode = StorageMode::ApplicationData;
-    if (!markerError.isEmpty()) {
-        selection.fallbackReason = markerError;
-    } else if (customRequested) {
-        // An explicit return to application data still takes precedence over a portable marker.
-        requestedMode =
-            savedSelection ? selectedMode(selection.paths, markerDirectory) : StorageMode::Portable;
-        const DirectoryCheck custom = ensureWritableDirectory(markerDirectory);
-        if (custom.available) {
-            effectiveDirectory = markerDirectory;
-        } else {
-            selection.fallbackReason = custom.error;
+    selection.requestedDirectory = !saved.directory.isEmpty()           ? saved.directory
+                                   : !paths.requestedPortable.isEmpty() ? paths.requestedPortable
+                                                                        : paths.defaultDirectory;
+    if (!saved.directory.isEmpty() && !paths.isDefault(saved.directory)) {
+        const auto error = ensureWritableDirectory(saved.directory);
+        if (error == StorageDirectoryIssue::None) {
+            selection.effectiveDirectory = saved.directory;
+            selection.mode = saved.directory == paths.systemData ? StorageMode::ApplicationData
+                                                                 : StorageMode::Custom;
+            return selection;
         }
+        warn(error);
     }
-
-    if (effectiveDirectory.isEmpty()) {
-        const DirectoryCheck fallback = ensureWritableDirectory(appDataDirectory);
-        if (fallback.available) {
-            effectiveDirectory = appDataDirectory;
-            requestedMode = StorageMode::ApplicationData;
-        } else {
-            if (!selection.fallbackReason.isEmpty()) {
-                selection.fallbackReason += u' ';
-            }
-            selection.fallbackReason +=
-                QStringLiteral("The AppDataLocation fallback is unavailable: ") + fallback.error;
-        }
+    // Windows account keys include the exact saved spelling, even when the
+    // directory is a case alias of AppData. Only portable defaults follow the marker.
+    const auto& defaultDirectory = !paths.portable() && paths.isDefault(saved.directory)
+                                       ? saved.directory
+                                       : paths.defaultDirectory;
+    const auto error =
+        paths.portable() ? StorageDirectoryIssue::None : ensureWritableDirectory(defaultDirectory);
+    if (error == StorageDirectoryIssue::None) {
+        selection.effectiveDirectory = defaultDirectory;
+        selection.mode = selectedMode(paths, defaultDirectory);
+        if (saved.issue == StorageDirectoryIssue::None && !saved.directory.isEmpty() &&
+            !paths.isDefault(saved.directory))
+            selection.unavailableSelector = saved.state;
+    } else {
+        warn(error);
     }
-
-#ifdef Q_OS_WIN
-    if (!recoveryWarning.isEmpty()) {
-        if (!selection.fallbackReason.isEmpty())
-            selection.fallbackReason += u'\n';
-        selection.fallbackReason += recoveryWarning;
-    }
-#endif
-    selection.effectiveDirectory = effectiveDirectory;
-    selection.mode = effectiveDirectory.isEmpty() ? StorageMode::Degraded : requestedMode;
     return selection;
 }
 
@@ -310,9 +201,17 @@ StorageResult ApplicationStorage::initialize(const StorageInitializationOptions&
     const QString effectiveDirectory = selection.effectiveDirectory;
     m_status = {};
     m_status.paths = selection.paths;
+    if (!m_isolateAuxiliaryStorage && selection.paths.portable()) {
+        if (!migration::importDevicePreferences(selection.paths))
+            qCWarning(storageLog) << "Could not import device preferences";
+        if (!migration::importUpdateState(selection.paths))
+            qCWarning(storageLog) << "Could not import the previous update state";
+    }
     m_status.requestedDirectory = selection.requestedDirectory;
     m_status.effectiveDirectory = effectiveDirectory;
-    m_status.fallbackReason = selection.fallbackReason;
+    m_legacyPortableProfileIdentity = selection.legacyPortableProfileIdentity;
+    m_status.fallbackReasons = selection.fallbackReasons;
+    m_status.unavailableSelector = selection.unavailableSelector;
     m_status.readAvailable = !effectiveDirectory.isEmpty();
     m_status.writeAvailable = !effectiveDirectory.isEmpty();
     m_status.effectiveMode = selection.mode;
@@ -323,8 +222,8 @@ StorageResult ApplicationStorage::initialize(const StorageInitializationOptions&
     m_configuration = std::make_unique<ConfigurationStore>(
         configurationFile, m_status.readAvailable, m_status.writeAvailable,
         options.debounceMilliseconds, this,
-        selection.mode == StorageMode::Portable ? ConfigurationDefaults::Portable
-                                                : ConfigurationDefaults::Standard);
+        !selection.paths.requestedPortable.isEmpty() ? ConfigurationDefaults::Portable
+                                                     : ConfigurationDefaults::Standard);
 #ifdef Q_OS_MACOS
     platform::initializeApplicationQoS(
         platform::applicationQoSForValue(
@@ -460,14 +359,14 @@ StorageResult ApplicationStorage::initialize(const StorageInitializationOptions&
     requestPinnedWindowRetentionCleanup();
     // These pages now generate thumbnails only in memory. Reclaim files left by
     // older versions on the usage worker without delaying application startup.
-    const QString legacyThumbnails = m_isolateAuxiliaryStorage
-                                         ? QString()
-                                         : StorageUsageTracker::defaultThumbnailCacheDirectory();
-    if (!legacyThumbnails.isEmpty() && QFileInfo::exists(legacyThumbnails)) {
+    const auto legacyThumbnails =
+        m_isolateAuxiliaryStorage ? QString() : m_status.paths.thumbnailDirectory();
+    if (!legacyThumbnails.isEmpty() && !linkedPath(legacyThumbnails) &&
+        QFileInfo::exists(legacyThumbnails)) {
         static_cast<void>(requestThumbnailCacheClearAsync());
     }
     if (effectiveDirectory.isEmpty()) {
-        return StorageResult::failure(m_status.fallbackReason);
+        return StorageResult::failure(storageDirectoryMessages(m_status.fallbackReasons));
     }
     return StorageResult::ok();
 }
@@ -477,9 +376,10 @@ void ApplicationStorage::createUsageTracker() {
     StorageUsageTrackerOptions usageOptions;
     usageOptions.appDataDirectory = m_status.effectiveDirectory;
     if (!m_isolateAuxiliaryStorage) {
-        usageOptions.thumbnailCacheDirectory =
-            StorageUsageTracker::defaultThumbnailCacheDirectory();
-        usageOptions.recordingTempDirectory = StorageUsageTracker::defaultRecordingTempDirectory();
+        if (m_status.paths.portable())
+            usageOptions.deviceStateDirectory = m_status.paths.deviceStateDirectory;
+        usageOptions.thumbnailCacheDirectory = m_status.paths.thumbnailDirectory();
+        usageOptions.recordingTempDirectory = m_status.paths.recordingDirectory();
         usageOptions.diagnosticsDirectories =
             diagnostics::DiagnosticsService::instance().directories();
     }
@@ -658,6 +558,16 @@ CaptureHistoryPolicy ApplicationStorage::captureHistoryPolicy() const {
 
 QString ApplicationStorage::configurationDirectory() const {
     return m_status.effectiveDirectory;
+}
+
+AccountProfileIdentity ApplicationStorage::accountProfileIdentity() const {
+#ifdef Q_OS_WIN
+    // Only the default follows a portable installation across moves. Custom
+    // profiles retain their own absolute identity, even in a portable layout.
+    if (m_status.paths.portable() && m_status.paths.isDefault(m_status.effectiveDirectory))
+        return {QStringLiteral("portable-default"), m_legacyPortableProfileIdentity};
+#endif
+    return {m_status.effectiveDirectory, {}};
 }
 
 SmartSelectionMode ApplicationStorage::smartSelectionMode() const {
@@ -983,7 +893,7 @@ StorageResult ApplicationStorage::requestDirectoryChange(const QString& director
         return StorageResult::failure(
             tr("Storage is busy or unavailable. Try again when current operations finish"));
     const QString destination = QDir::cleanPath(QDir::fromNativeSeparators(directory.trimmed()));
-    const auto validation = m_status.paths.validateChange(m_status.effectiveDirectory, destination);
+    const auto validation = m_status.validateDirectoryChange(destination);
     if (!validation.success)
         return validation;
     // Reserve this admission before external suspension callbacks can reenter. Keep public
@@ -992,7 +902,9 @@ StorageResult ApplicationStorage::requestDirectoryChange(const QString& director
     auto clearPreparing = qScopeGuard([this] { m_preparingDirectoryChange = false; });
     auto operation = std::make_unique<DirectoryChange>();
     operation->before = status();
-    operation->destination = destination;
+    operation->destination = m_status.resetsUnavailableDirectory(destination)
+                                 ? m_status.effectiveDirectory
+                                 : destination;
     operation->poll = std::make_unique<QTimer>(this);
     operation->poll->setInterval(25);
     connect(operation->poll.get(), &QTimer::timeout, this, [this] {
@@ -1026,7 +938,8 @@ StorageResult ApplicationStorage::requestDirectoryChange(const QString& director
     m_captureHistory->suspendWrites(true);
     auto* active = operation.get();
     m_directoryChange = std::move(operation);
-    auto work = [this, before, destination, migrate, diagnosticOptions, active] {
+    auto work = [this, before, destination = active->destination, migrate, diagnosticOptions,
+                 active] {
         bool loggingPaused = false;
         auto resumeLogging = [&] {
             if (!loggingPaused)
@@ -1065,11 +978,21 @@ StorageResult ApplicationStorage::requestDirectoryChange(const QString& director
                 flush = m_pinnedWindows->flush();
             if (!flush.success)
                 return StorageDirectoryChangeResult{false, flush.error, {}};
+            StorageDirectoryChangeOptions options;
+            options.source = before.effectiveDirectory;
+            options.destination = destination;
+            options.paths = before.paths;
+            options.unavailableSelector = before.unavailableSelector;
+            options.migrate = migrate;
+            if (before.resetsUnavailableDirectory(destination)) {
+                active->outcome = changeStorageDirectory(options);
+                return *active->outcome;
+            }
             auto& diagnostics = diagnostics::DiagnosticsService::instance();
             const bool hadDiagnostics = !diagnosticOptions.directories.isEmpty();
             // Standalone logs stay with the startup-selected crash database for this process.
             // The next startup resolves the newly selected data directory for both kinds of log.
-            const bool fixedDiagnostics = !app::distribution::isStoreManaged();
+            const bool fixedDiagnostics = !before.paths.packaged();
             const QString captureDatabase = diagnostics.crashCaptureDirectory();
             if (hadDiagnostics && !fixedDiagnostics) {
                 diagnostics.shutdown();
@@ -1077,11 +1000,6 @@ StorageResult ApplicationStorage::requestDirectoryChange(const QString& director
             }
             std::unique_ptr<PinnedWindowRepository> prepared;
             bool exchanged = false;
-            StorageDirectoryChangeOptions options;
-            options.source = before.effectiveDirectory;
-            options.destination = destination;
-            options.paths = before.paths;
-            options.migrate = migrate;
             QSet<QString> expectedPins;
             for (const auto& pin : m_pinnedWindows->summaries()) {
                 if (migrate || !pin.ignored)
@@ -1225,7 +1143,10 @@ void ApplicationStorage::finishDirectoryChange() {
         m_status.requestedDirectory = operation->destination;
         m_status.effectiveDirectory = operation->destination;
         m_status.effectiveMode = selectedMode(m_status.paths, operation->destination);
-        m_status.fallbackReason.clear();
+        m_status.unavailableSelector = {};
+        m_status.fallbackReasons.clear();
+        if (m_status.paths.fallbackIssue != StorageDirectoryIssue::None)
+            m_status.fallbackReasons.append(m_status.paths.fallbackIssue);
     }
     m_configuration->suspendWrites(false);
     m_captureHistory->suspendWrites(false);

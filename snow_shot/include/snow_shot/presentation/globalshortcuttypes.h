@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_GLOBALSHORTCUTTYPES_H
 #define SNOW_SHOT_PRESENTATION_GLOBALSHORTCUTTYPES_H
 
+#include "snow_shot/shortcuts/globalactioncatalog.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
 
 #include <QMetaType>
@@ -12,45 +13,6 @@
 #include <variant>
 
 namespace snow_shot::presentation {
-enum class GlobalShortcutAction {
-    Screenshot,
-    ScreenshotDelay,
-    ScreenshotPinToScreen,
-    ScreenshotOcr,
-    ScreenshotTranslation,
-    ScreenshotCopy,
-    ScreenshotFullScreen,
-    ScreenshotFocusedWindow,
-    ScreenshotRepeatLastCapture,
-    ScreenRecord,
-    ScreenRecordCopy,
-    OpenScreenRecordingFolder,
-    OpenCaptureHistory,
-    OpenSettings,
-    PinClipboardContent,
-    TranslateSelectedText,
-    PinSelectedFiles,
-    RestoreLastClosedWindows,
-    ToggleGlobalShortcuts,
-    ToggleDisableOnFocusedFullscreenWindow,
-    OpenPinToScreenManagement,
-    GlobalCanvas,
-    SwitchWindowGroup,
-    ScreenshotSave,
-    ScreenshotQuickSave,
-    HideShowAllWindows,
-    StitchSelectedImages,
-    SplitSelectedImages,
-    ScreenshotOcrCopy,
-    ToggleWindowUnderCursorAlwaysOnTop,
-    ScreenshotScrolling,
-    EditSelectedImages,
-    ToggleGlobalMouse,
-    CompressSelectedImages,
-    ScreenshotPinWindowToScreen,
-    RadialMenu,
-};
-
 [[nodiscard]] constexpr bool controlsGlobalShortcutGates(GlobalShortcutAction action) {
     return action == GlobalShortcutAction::ToggleGlobalShortcuts ||
            action == GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow;

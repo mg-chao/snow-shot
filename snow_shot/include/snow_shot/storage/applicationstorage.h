@@ -48,16 +48,19 @@ enum class StorageMode {
 struct StorageDirectorySelection {
     QString requestedDirectory;
     QString effectiveDirectory;
-    QString fallbackReason;
-    StorageDirectoryPaths paths;
+    QString legacyPortableProfileIdentity;
+    QList<StorageDirectoryIssue> fallbackReasons;
+    QJsonObject unavailableSelector;
+    StorageLayout paths;
     StorageMode mode = StorageMode::Degraded;
 };
 
 struct StorageStatus {
-    StorageDirectoryPaths paths;
+    StorageLayout paths;
     QString requestedDirectory;
     QString effectiveDirectory;
-    QString fallbackReason;
+    QList<StorageDirectoryIssue> fallbackReasons;
+    QJsonObject unavailableSelector;
     StorageMode effectiveMode = StorageMode::Degraded;
     ConfigurationCompatibility configurationCompatibility = ConfigurationCompatibility::Unavailable;
     bool directoryChanging = false;
@@ -74,6 +77,19 @@ struct StorageStatus {
     QString lastConfigurationError;
     QString lastHistoryError;
     diagnostics::DiagnosticsStatus diagnostics;
+
+    [[nodiscard]] StorageResult validateDirectoryChange(const QString& destination) const {
+        return paths.validateChange(effectiveDirectory, destination, unavailableSelector);
+    }
+    [[nodiscard]] bool resetsUnavailableDirectory(const QString& destination) const {
+        return !unavailableSelector.isEmpty() && paths.isDefault(effectiveDirectory) &&
+               paths.isDefault(destination);
+    }
+};
+
+struct AccountProfileIdentity {
+    QString current;
+    QString previous;
 };
 
 struct StorageCheckpointResult {
@@ -138,6 +154,7 @@ class ApplicationStorage final : public QObject {
     [[nodiscard]] StorageStatus status() const;
     [[nodiscard]] CaptureHistoryPolicy captureHistoryPolicy() const;
     [[nodiscard]] QString configurationDirectory() const;
+    [[nodiscard]] AccountProfileIdentity accountProfileIdentity() const;
     [[nodiscard]] QString deviceStateDirectory() const {
         return m_status.paths.deviceStateDirectory;
     }
@@ -229,6 +246,7 @@ class ApplicationStorage final : public QObject {
     bool m_finishingDirectoryChange = false;
 
     StorageStatus m_status;
+    QString m_legacyPortableProfileIdentity;
     std::unique_ptr<ConfigurationStore> m_configuration;
     std::unique_ptr<QTimer> m_retentionCleanupTimer;
     std::unique_ptr<CaptureHistoryRepository> m_captureHistory;

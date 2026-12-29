@@ -32,11 +32,23 @@ class SingleInstanceCoordinator final : public QObject {
 
   public:
     struct PrimaryReservation {
+#ifdef Q_OS_WIN
+        struct CloseKernelHandle {
+            void operator()(void* handle) const;
+        };
+        using Handle = std::unique_ptr<void, CloseKernelHandle>;
+        // Declared first so the IPC identity stays reserved until the local locks close.
+        Handle instance;
+        Handle starting;
+        // Earlier standalone builds only consult the shared runtime lock files.
+        std::unique_ptr<QLockFile> previousOwnership;
+        std::unique_ptr<QLockFile> previousStartup;
+#endif
         std::unique_ptr<QLockFile> ownership;
         std::unique_ptr<QLockFile> startup;
 
         explicit operator bool() const {
-            return ownership != nullptr;
+            return ownership && ownership->isLocked();
         }
     };
 
@@ -79,8 +91,7 @@ class SingleInstanceCoordinator final : public QObject {
     QString m_lockFilePath;
     QString m_legacyServerName;
     QString m_receiptServerName;
-    std::unique_ptr<QLockFile> m_lock;
-    std::unique_ptr<QLockFile> m_startupLock;
+    PrimaryReservation m_reservation;
     std::unique_ptr<QLocalServer> m_receiptServer;
     std::unique_ptr<QLocalServer> m_legacyServer;
     std::function<void(const QStringList&)> m_handler;

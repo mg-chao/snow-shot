@@ -1,5 +1,6 @@
 #pragma once
 
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/presentation/screenshotsaveasfiledialog.h"
 #include "snow_shot/presentation/screenshotexportcoordinator.h"
 #include "snowimageqtcodec.h"
@@ -19,7 +20,7 @@ class MappedRaster final : public std::enable_shared_from_this<MappedRaster> {
     uchar* pixels = nullptr;
 
   private:
-    QTemporaryDir m_directory;
+    QTemporaryDir m_directory{snow_shot::storage::temporaryTemplate(QStringLiteral("raster"))};
     QFile m_file;
 };
 struct Source {
@@ -34,7 +35,7 @@ struct PreparedPixels {
     snow::image::AlphaContent alphaContent = snow::image::AlphaContent::opaque;
 };
 struct Encoded {
-    QTemporaryDir directory;
+    QTemporaryDir directory{snow_shot::storage::temporaryTemplate(QStringLiteral("export"))};
     QString path;
     qint64 fileBytes = 0;
     ScreenshotSaveExportOptions options;

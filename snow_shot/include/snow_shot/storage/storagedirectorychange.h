@@ -1,24 +1,12 @@
 #ifndef SNOW_SHOT_STORAGE_STORAGEDIRECTORYCHANGE_H
 #define SNOW_SHOT_STORAGE_STORAGEDIRECTORYCHANGE_H
 
-#include "snow_shot/storage/storageresult.h"
+#include "snow_shot/storage/storagelayout.h"
 #include <QStringList>
 #include <QMetaType>
 #include <functional>
 
 namespace snow_shot::storage {
-// These paths stay fixed when the active data directory changes.
-struct StorageDirectoryPaths {
-    QString defaultDirectory;
-    QString executableDirectory;
-    QString deviceStateDirectory;
-
-    bool operator==(const StorageDirectoryPaths&) const = default;
-    [[nodiscard]] bool isDefault(const QString& directory) const;
-    [[nodiscard]] StorageResult validateChange(const QString& source,
-                                               const QString& destination) const;
-};
-
 struct StorageDirectoryProgress {
     enum class Stage { Preparing, Copying, Verifying, Switching, Cleaning };
     Stage stage = Stage::Preparing;
@@ -32,6 +20,14 @@ struct StorageDirectoryChangeResult {
     QString warning;
 };
 
+struct SavedStorageDirectory {
+    QString directory;
+    QJsonObject state;
+    StorageDirectoryIssue issue = StorageDirectoryIssue::None;
+
+    [[nodiscard]] QString legacyPortableProfileIdentity(const StorageLayout& paths) const;
+};
+
 // The caller suspends producers and drains repositories before running this transaction.
 // Hooks run on the transaction worker. Activation must preserve repository identities.
 // Hook exceptions before selector commit roll back; exceptions after commit retain the new
@@ -39,7 +35,9 @@ struct StorageDirectoryChangeResult {
 struct StorageDirectoryChangeOptions {
     QString source;
     QString destination;
-    StorageDirectoryPaths paths;
+    StorageLayout paths;
+    // Only set for a valid custom selector that was unavailable at startup.
+    QJsonObject unavailableSelector;
     bool migrate = true;
     QStringList preparedFiles;
     std::function<bool(const QString&)> includePath;
@@ -52,8 +50,9 @@ struct StorageDirectoryChangeOptions {
 };
 
 QString storageBootstrapPath(const QString& directory, const QString& executableDirectory);
-QString savedStorageDirectory(const QString& directory, const QString& executableDirectory,
-                              QString* recoveryWarning = nullptr);
+[[nodiscard]] SavedStorageDirectory startupStorageDirectory(const StorageLayout& paths,
+                                                            QList<StorageDirectoryIssue>& warnings);
+[[nodiscard]] SavedStorageDirectory savedStorageDirectory(const StorageLayout& paths);
 StorageDirectoryChangeResult changeStorageDirectory(const StorageDirectoryChangeOptions& options);
 } // namespace snow_shot::storage
 Q_DECLARE_METATYPE(snow_shot::storage::StorageDirectoryProgress)

@@ -54,7 +54,6 @@ class ScreenshotMcpServer final : public QObject {
     using RequestCancellationHandler = std::function<bool(quint64, const QString&)>;
 
     explicit ScreenshotMcpServer(QObject* parent = nullptr, QString runtimeDirectory = {});
-    [[nodiscard]] static QString defaultRuntimeDirectory();
     ~ScreenshotMcpServer() override;
 
     ScreenshotMcpServer(const ScreenshotMcpServer&) = delete;

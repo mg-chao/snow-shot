@@ -3,6 +3,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QProcess>
 #include <QStringList>
 #include <QTemporaryDir>
 
@@ -71,6 +73,46 @@ void probeUsesOnlyTemporaryStorage() {
             "probe preserves the live startup-registration sentinel");
 }
 
+#ifdef Q_OS_WIN
+void portableApplicationProbe(const QString& application, const QString& version) {
+    QTemporaryDir fixture;
+    require(fixture.isValid(), "create an isolated installation");
+    const QFileInfo image(application);
+    const auto executable = fixture.filePath(image.fileName());
+    require(QFile::copy(application, executable), "stage the real application beside a marker");
+    QFile marker(fixture.filePath(snow_shot::app::edition::portableMarkerName()));
+    require(marker.open(QIODevice::WriteOnly) && marker.write("portable") == 8,
+            "write the portable marker");
+    marker.close();
+
+    const auto run = [&] {
+        QProcess process;
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("PATH"),
+                           image.absolutePath() + u';' + environment.value(QStringLiteral("PATH")));
+        process.setProcessEnvironment(environment);
+        process.setWorkingDirectory(fixture.path());
+        process.start(executable, {QStringLiteral("--update-probe"), version});
+        require(process.waitForFinished(30000) && process.exitStatus() == QProcess::NormalExit &&
+                    process.exitCode() == 0,
+                "the offscreen startup probe succeeds independently of live user storage");
+    };
+    run();
+    require(!QFileInfo::exists(fixture.filePath(QStringLiteral("portable"))),
+            "a health check never creates the marker-selected profile");
+    QDir state(fixture.filePath(QStringLiteral("portable/.snow-shot-device-state")));
+    require(QDir().mkpath(state.path()), "create an existing device state directory");
+    QFile blocked(state.filePath(QStringLiteral("temp")));
+    require(blocked.open(QIODevice::WriteOnly) && blocked.write("sentinel") == 8,
+            "block the live scratch path");
+    blocked.close();
+    run();
+    require(!state.exists(QStringLiteral("runtime")) && blocked.open(QIODevice::ReadOnly) &&
+                blocked.readAll() == "sentinel",
+            "the probe leaves existing device state untouched");
+}
+#endif
+
 void failedInitializationDoesNotStartPresentation() {
     int presentation = 0;
     int shutdown = 0;
@@ -117,6 +159,12 @@ void failedInitializationDoesNotStartPresentation() {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
+#ifdef Q_OS_WIN
+        if (argc == 4 && app.arguments().at(1) == u"--application") {
+            portableApplicationProbe(app.arguments().at(2), app.arguments().at(3));
+            return 0;
+        }
+#endif
         probeInvocationCannotFallThroughToLiveStartup();
         probeUsesOnlyTemporaryStorage();
         failedInitializationDoesNotStartPresentation();

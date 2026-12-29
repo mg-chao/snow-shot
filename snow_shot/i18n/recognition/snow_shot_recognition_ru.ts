@@ -280,10 +280,6 @@
             <translation>Не удалось подготовить запрос на распознавание текста</translation>
         </message>
         <message>
-            <source>The document file could not be opened</source>
-            <translation>Не удалось открыть файл документа</translation>
-        </message>
-        <message>
             <source>The selected recognition model is unavailable. Choose another model or retry</source>
             <translation>Выбранная модель распознавания недоступна. Выберите другую модель или повторите попытку</translation>
         </message>

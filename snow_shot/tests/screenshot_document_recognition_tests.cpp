@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/screenshotrecognizeddocument.h"
 #include "snow_shot/presentation/screenshotrecognitionfileexport.h"
 #include "snow_shot/presentation/screenshotlatexrenderer.h"
+#include "snow_shot/storage/internalpaths.h"
 #include "recognition_workbook_test_support.h"
 #include <QApplication>
 #include <QElapsedTimer>
@@ -120,6 +121,12 @@ int main(int argc, char** argv) {
             runSerializationBenchmark();
             return 0;
         }
+        QTemporaryDir cache;
+        require(cache.isValid(), "create isolated document export storage");
+        snow_shot::storage::initializeStorageLayout({cache.path(), cache.path()});
+        require(snow_shot::storage::ExportFileCache::defaultRootDirectory().startsWith(
+                    cache.path() + u'/'),
+                "export cleanup must stay inside the fixture");
         QImage original(200, 100, QImage::Format_ARGB32);
         original.fill(Qt::green);
         original.setPixelColor(40, 20, Qt::red);
@@ -188,6 +195,7 @@ int main(int argc, char** argv) {
         require(!ScreenshotRecognizedDocument::parse({}, original, &error),
                 "malformed provider result rejected");
         QTemporaryDir output;
+        require(output.isValid(), "create document output directory");
         ScreenshotRecognitionFileSnapshot snapshot;
         snapshot.kind = ScreenshotRecognitionFileKind::DocumentWord;
         snapshot.document = document;
@@ -363,18 +371,20 @@ int main(int argc, char** argv) {
                 "Markdown retains formula source with or without a raster");
         bool launched = false;
         auto opened =
-            ScreenshotRecognitionFileExport::openTemporaryDocument(snapshot, [&](const QUrl& url) {
+            ScreenshotRecognitionFileExport::prepareForOpening(snapshot).open([&](const QUrl& url) {
                 launched = url.isLocalFile() && QFile::exists(url.toLocalFile());
                 return false;
             });
         require(launched && !opened.succeeded(), "launcher failure reported without success");
         QString launchedPath;
         opened =
-            ScreenshotRecognitionFileExport::openTemporaryDocument(snapshot, [&](const QUrl& url) {
+            ScreenshotRecognitionFileExport::prepareForOpening(snapshot).open([&](const QUrl& url) {
                 launchedPath = url.toLocalFile();
                 return QFile::exists(launchedPath);
             });
-        require(opened.succeeded() && QFile::exists(launchedPath),
+        require(opened.succeeded() && QFile::exists(launchedPath) &&
+                    QFileInfo(QFileInfo(launchedPath).absolutePath()).absolutePath() ==
+                        snow_shot::storage::ExportFileCache::defaultRootDirectory(),
                 "successful handoff retains the document");
         // Only the unique task-owned temporary directory is removed by this fixture.
         require(QDir(QFileInfo(launchedPath).absolutePath()).removeRecursively(),

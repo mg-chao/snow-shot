@@ -752,6 +752,7 @@ pub struct SnowCaptureDirectRecordingConfig {
     animation_source: u32,
     merge_consecutive_text: u32,
     microphone_device_id_utf8: *const c_char,
+    temporary_directory_utf8: *const c_char,
 }
 
 #[repr(C)]
@@ -761,7 +762,7 @@ struct OptionsHeader {
     struct_size: u32,
 }
 
-pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 28;
+pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 29;
 // All recording options begin with the same two u32 fields. Read only that
 // header until the caller's version and allocation size have been checked.
 unsafe fn read_options<T: Copy>(options: *const T, version: u32, label: &str) -> Result<T, String> {
@@ -808,9 +809,6 @@ fn path_from_utf8(value: *const c_char, label: &str) -> Result<PathBuf, String> 
     let value = unsafe { CStr::from_ptr(value) }
         .to_str()
         .map_err(|_| format!("{label} is not valid UTF-8"))?;
-    if value.is_empty() {
-        return Err(format!("{label} is empty"));
-    }
     Ok(PathBuf::from(value))
 }
 
@@ -1089,6 +1087,9 @@ fn parse_direct_recording_config(
         return Err("direct recording audio enable flags must be zero or one".into());
     }
     let output_path = path_from_utf8(config.output_file_utf8, "direct recording output file")?;
+    if output_path.as_os_str().is_empty() {
+        return Err("direct recording output file is empty".into());
+    }
     let format = parse_output_format(config.output_format)?;
     let audio_mode = match config.audio_mode {
         0 => snow_recording_runtime::RecordingAudioMode::Mixed,
@@ -1096,6 +1097,14 @@ fn parse_direct_recording_config(
         value => return Err(format!("invalid recording audio mode: {value}")),
     };
     let common = DirectRecordingConfig {
+        temporary_directory: if config.temporary_directory_utf8.is_null() {
+            None
+        } else {
+            Some(path_from_utf8(
+                config.temporary_directory_utf8,
+                "recording temporary directory",
+            )?)
+        },
         format,
         playback_source: match config.playback_overlay {
             0 => config.retain_capture_identity != 0,
@@ -1997,6 +2006,7 @@ mod tests {
         let file = CString::new("recording.m4a").unwrap();
         let mut config = direct_config(&file);
         config.output_format = 4;
+        config.temporary_directory_utf8 = c"".as_ptr();
         for rate in [0, 128, 160, 192, 200] {
             config.audio_bitrate_kbps = rate;
             let raw = unsafe { read_direct_recording_config(&config) }.unwrap();
@@ -2006,6 +2016,7 @@ mod tests {
             } else {
                 let parsed = parsed.unwrap();
                 assert_eq!(parsed.format, ExportFormat::M4a);
+                assert_eq!(parsed.temporary_directory, Some(PathBuf::new()));
                 assert_eq!(
                     parsed.audio_bitrate_kbps,
                     if rate == 0 { 160 } else { rate as u16 }
@@ -2068,7 +2079,7 @@ mod tests {
 
     #[test]
     fn direct_recording_exclusion_abi_layout() {
-        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 28);
+        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 29);
         assert_eq!(
             std::mem::offset_of!(SnowCaptureDirectRecordingConfig, merge_consecutive_text),
             352
@@ -2085,7 +2096,11 @@ mod tests {
             std::mem::offset_of!(SnowCaptureDirectRecordingConfig, microphone_device_id_utf8),
             360
         );
-        assert_eq!(DIRECT_RECORDING_CONFIG_SIZE, 368);
+        assert_eq!(
+            std::mem::offset_of!(SnowCaptureDirectRecordingConfig, temporary_directory_utf8),
+            368
+        );
+        assert_eq!(DIRECT_RECORDING_CONFIG_SIZE, 376);
         assert_eq!(
             std::mem::offset_of!(SnowCaptureDirectRecordingConfig, playback_overlay),
             344
@@ -2440,6 +2455,7 @@ mod tests {
             encoder_preference: 1,
             enable_microphone: 1,
             microphone_device_id_utf8: ptr::null(),
+            temporary_directory_utf8: ptr::null(),
             enable_system_audio: 1,
             show_cursor: 1,
             retain_capture_identity: 0,
@@ -2535,7 +2551,12 @@ mod tests {
         let output = CString::new("recording.mp4").unwrap();
         let mut config = direct_config(&output);
         config.quality = 63;
+        config.temporary_directory_utf8 = c"portable/temp".as_ptr();
         let parsed = parse_direct_recording_config(&config).unwrap();
+        assert_eq!(
+            parsed.temporary_directory,
+            Some(PathBuf::from("portable/temp"))
+        );
         assert_eq!(parsed.region, RecordingRegion::new(-100, 50, 1280, 720));
         assert_eq!(
             parsed.capture_backend,

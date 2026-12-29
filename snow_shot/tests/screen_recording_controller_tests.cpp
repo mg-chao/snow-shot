@@ -11,6 +11,7 @@
 #include "../src/presentation/recording/recordingexportprofile.h"
 #include "../src/presentation/recording/recordingrenderdialog.h"
 #include "snow_shot/app/distribution.h"
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/app/mcp/recordingoptioncontracts.h"
 #include <QFontDatabase>
 #include <QFontMetrics>
@@ -4469,7 +4470,11 @@ snow_recording_session_create_direct(const SnowCaptureDirectRecordingConfig* con
         sessionCreateEntered = true;
         gate.wait();
     }
+    require(config->temporary_directory_utf8 &&
+                QDir::isAbsolutePath(QString::fromUtf8(config->temporary_directory_utf8)),
+            "the encoder probe receives the resolved scratch directory");
     lastDirectConfig = *config;
+    lastDirectConfig.temporary_directory_utf8 = nullptr;
     lastRecordingMicrophoneId = config->microphone_device_id_utf8;
     lastDirectConfig.microphone_device_id_utf8 = nullptr;
     // The FFI receives native paths; compare captured destinations using Qt's path spelling.
@@ -12728,7 +12733,23 @@ template <typename Application> int runRecordingControllerTests(Application& app
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--m4a-only"))) {
+        PathInputs inputs{temporary.path(), temporary.filePath(QStringLiteral("system"))};
+        inputs.packaged = false;
+        QFile marker(temporary.filePath(inputs.markerName));
+        require(marker.open(QIODevice::WriteOnly) && marker.write("portable") == 8,
+                "write portable recording fixture");
+        marker.close();
+        initializeStorageLayout(inputs);
+        const auto& paths = storageLayout();
+        // Unix keeps the runtime lock outside the portable device-state directory.
+        require(paths.portable() && QDir().mkpath(paths.deviceStateDirectory),
+                "prepare the portable recording fixture");
+        QFile blocked(paths.temporary);
+        require(blocked.open(QIODevice::WriteOnly), "block the portable hardware probe directory");
+        blocked.close();
         m4aRecordingLifecycle();
+        require(QFileInfo(blocked).isFile(),
+                "audio recording never prepares the hardware probe directory");
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--settings-dialog-only"))) {

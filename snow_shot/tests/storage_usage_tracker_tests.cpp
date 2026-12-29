@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/storage/storageusagetracker.h"
 #include "snow_shot/app/distribution.h"
 
@@ -255,13 +256,29 @@ void nestedCachesAreCountedOnce() {
     writeBytes(QDir(dirs.thumbnails).filePath(QStringLiteral("thumb.png")), 11);
     writeBytes(QDir(dirs.recordingTemp).filePath(QStringLiteral("session.pcm")), 13);
     writeBytes(QDir(dirs.appData).filePath(QStringLiteral("cache/clipboard/export.png")), 17);
-    storage::StorageUsageTracker tracker(trackerOptions(dirs, {}));
+    auto options = trackerOptions(dirs, {});
+    options.deviceStateDirectory = QDir(dirs.appData).filePath(QStringLiteral("cache"));
+    QStringList visited;
+    options.directoryScanObserved = [&](const QString& directory) { visited.append(directory); };
+    storage::StorageUsageTracker tracker(options);
     tracker.requestRefresh();
     tracker.drain();
     const auto usage = tracker.usage();
     require(usage.thumbnailCacheBytes == 11 && usage.recordingTempBytes == 13 &&
                 usage.otherBytes == 24 && usage.totalBytes() == 48,
             "nested caches must retain their category without double counting app data");
+    require(visited.count(dirs.thumbnails) == 1 && visited.count(dirs.recordingTemp) == 1,
+            "the scan must prune cache subtrees after measuring their usage");
+    visited.clear();
+    options.appDataDirectory = dirs.temporary.filePath(QStringLiteral("custom"));
+    writeBytes(QDir(options.appDataDirectory).filePath(QStringLiteral("config.json")), 9);
+    storage::StorageUsageTracker relocated(options);
+    relocated.requestRefresh();
+    relocated.drain();
+    require(visited.count(dirs.thumbnails) == 1 && visited.count(dirs.recordingTemp) == 1,
+            "a relocated profile must also visit each cache just once");
+    require(relocated.usage().otherBytes == 26 && relocated.usage().totalBytes() == 50,
+            "the active profile and its separate fixed state are counted exactly once");
 }
 
 void defaultCachesFollowTheDistributionPolicy() {
@@ -270,11 +287,11 @@ void defaultCachesFollowTheDistributionPolicy() {
         const QString root = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
         const QString recordingRoot =
             root.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::TempLocation) : root;
-        require(storage::StorageUsageTracker::defaultThumbnailCacheDirectory() ==
+        require(storage::platformStorageLayout().thumbnailDirectory() ==
                         (root.isEmpty() ? QString()
                                         : QDir(root).filePath(
                                               QStringLiteral("snow-shot/history-thumbnails"))) &&
-                    storage::StorageUsageTracker::defaultRecordingTempDirectory() ==
+                    storage::platformStorageLayout().recordingDirectory() ==
                         (recordingRoot.isEmpty()
                              ? QString()
                              : QDir(recordingRoot).filePath(QStringLiteral("recordings"))),
@@ -295,8 +312,8 @@ void defaultCachesFollowTheDistributionPolicy() {
             "Store cache LOCALAPPDATA fixture must be set");
     const QString localState = distribution::writableDataDirectory();
     const QString cache = QDir(localState).filePath(QStringLiteral("cache"));
-    const QString thumbnails = storage::StorageUsageTracker::defaultThumbnailCacheDirectory();
-    const QString recordings = storage::StorageUsageTracker::defaultRecordingTempDirectory();
+    const QString thumbnails = storage::platformStorageLayout().thumbnailDirectory();
+    const QString recordings = storage::platformStorageLayout().recordingDirectory();
     require(!localState.isEmpty() &&
                 thumbnails ==
                     QDir(cache).filePath(QStringLiteral("snow-shot/history-thumbnails")) &&
@@ -320,13 +337,13 @@ void defaultCachesFollowTheDistributionPolicy() {
                 QFile::exists(nativeThumbnail) && QFile::exists(nativeRecording),
             "clearing Store caches must preserve standalone files");
     require(qunsetenv("LOCALAPPDATA"), "Store cache LOCALAPPDATA fixture must be unset");
-    require(storage::StorageUsageTracker::defaultThumbnailCacheDirectory().isEmpty() &&
-                storage::StorageUsageTracker::defaultRecordingTempDirectory().isEmpty(),
+    require(storage::platformStorageLayout().thumbnailDirectory().isEmpty() &&
+                storage::platformStorageLayout().recordingDirectory().isEmpty(),
             "unavailable Store cache roots must not fall back to shared directories");
     require(qputenv("LOCALAPPDATA", "relative-store-data"),
             "relative Store cache LOCALAPPDATA fixture must be set");
-    require(storage::StorageUsageTracker::defaultThumbnailCacheDirectory().isEmpty() &&
-                storage::StorageUsageTracker::defaultRecordingTempDirectory().isEmpty(),
+    require(storage::platformStorageLayout().thumbnailDirectory().isEmpty() &&
+                storage::platformStorageLayout().recordingDirectory().isEmpty(),
             "relative Store cache roots must not create working-directory caches");
 }
 
@@ -477,6 +494,14 @@ void thumbnailClearSkipsLinkedDirectories() {
     const QString external = dirs.temporary.filePath(QStringLiteral("external"));
     const QString kept = QDir(external).filePath(QStringLiteral("keep.png"));
     writeBytes(kept, 19);
+    // The cache parent becomes a link after the worker has already scanned both roots.
+    auto options = trackerOptions(dirs, {}, {});
+    options.thumbnailCacheDirectory =
+        QDir(dirs.thumbnails).filePath(QStringLiteral("history-thumbnails"));
+    options.recordingTempDirectory = QDir(dirs.thumbnails).filePath(QStringLiteral("recordings"));
+    storage::StorageUsageTracker redirectedTracker(options);
+    redirectedTracker.requestRefresh();
+    redirectedTracker.drain();
 #ifdef Q_OS_WIN
     // Junctions need no symlink privilege and exercise the Windows reparse path.
     require(QDir().mkpath(dirs.thumbnails), "create junction fixture");
@@ -521,6 +546,19 @@ void thumbnailClearSkipsLinkedDirectories() {
     tracker.drain();
     require(linkedRoot.get().success && QFile::exists(kept),
             "cleanup must never traverse a linked cache root");
+    const auto redirected = QDir(external).filePath(QStringLiteral("history-thumbnails/keep.png"));
+    writeBytes(redirected, 11);
+    const auto recording = QDir(external).filePath(QStringLiteral("recordings/keep.mp4"));
+    writeBytes(recording, 13);
+    const auto thumbnails =
+        redirectedTracker.requestClear(storage::StorageCacheKind::ThumbnailCache);
+    const auto recordings =
+        redirectedTracker.requestClear(storage::StorageCacheKind::RecordingTemp);
+    redirectedTracker.drain();
+    require(thumbnails.get().success && recordings.get().success && QFile::exists(redirected) &&
+                QFile::exists(recording) && redirectedTracker.usage().thumbnailCacheBytes == 0 &&
+                redirectedTracker.usage().recordingTempBytes == 0,
+            "cache scans and cleanup must skip links in intermediate directories");
     const QString nestedLink = dirs.temporary.filePath(QStringLiteral("cache/link.png"));
     require(QDir().mkpath(QFileInfo(nestedLink).absolutePath()) &&
                 QDir().rename(dirs.thumbnails, nestedLink),

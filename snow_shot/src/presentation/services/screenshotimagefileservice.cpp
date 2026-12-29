@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/presentation/screenshotimagefileservice.h"
 #include "screenshotexportfiletransfer_p.h"
 
@@ -740,7 +741,8 @@ ScreenshotImageFileService::write(const ScreenshotImageRowSource& source, const 
             return {{},
                     QCoreApplication::translate("ScreenshotImageFileService",
                                                 "The save was cancelled")};
-        QTemporaryDir directory(QDir::temp().filePath(QStringLiteral("snow-shot-tiff-XXXXXX")));
+        QTemporaryDir directory(
+            snow_shot::storage::temporaryTemplate(QStringLiteral("snow-shot-tiff")));
         if (!directory.isValid())
             return {{}, directory.errorString()};
         const QString stagedPath = directory.filePath(QStringLiteral("encoded.tiff"));

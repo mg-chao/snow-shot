@@ -1,5 +1,4 @@
 #include "snow_shot/runtime/runtimeactivitytracker.h"
-#include "snow_shot/app/distribution.h"
 #include "snow_shot/platform/applicationqos.h"
 #include "snow_shot/storage/storageusagetracker.h"
 
@@ -7,10 +6,9 @@
 #include "pinnedwindowstorageconstants_p.h"
 
 #include <QDir>
+#include <QDirListing>
 #include <QFile>
 #include <QFileInfo>
-#include <QStandardPaths>
-#include <QSet>
 
 #include <algorithm>
 #include <utility>
@@ -29,14 +27,47 @@ QString cleanDirectory(const QString& path) {
     return path.isEmpty() ? QString() : QDir::cleanPath(path);
 }
 
-QString defaultCacheDirectory() {
-    if (app::distribution::isStoreManaged()) {
-        const QString localState = app::distribution::writableDataDirectory();
-        return localState.isEmpty() ? QString()
-                                    : QDir(localState).filePath(QStringLiteral("cache"));
-    }
-    return QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+#ifdef Q_OS_WIN
+constexpr auto pathCase = Qt::CaseInsensitive;
+#else
+constexpr auto pathCase = Qt::CaseSensitive;
+#endif
+
+bool containsDirectory(const QString& parent, const QString& path) {
+    return !parent.isEmpty() &&
+           (parent.compare(path, pathCase) == 0 || path.startsWith(parent + u'/', pathCase));
 }
+
+// Account for dedicated roots first. When a parent is visited later, prune
+// those subtrees before listing them, including caches nested in device state.
+struct UsageScan {
+    const std::function<void(const QString&)>& observed;
+    QStringList excluded{};
+
+    qint64 bytes(const QFileInfo& entry) const {
+        if (storageLink(entry))
+            return 0;
+        if (!entry.isDir())
+            return entry.size();
+        const auto path = entry.absoluteFilePath();
+        if (excluded.contains(path, pathCase))
+            return 0;
+        if (observed)
+            observed(path);
+        qint64 total = 0;
+        for (const auto& child : QDirListing(path, QDirListing::IteratorFlag::IncludeHidden))
+            total += bytes(child.fileInfo());
+        return total;
+    }
+
+    qint64 separateRoot(const QString& path) {
+        if (path.isEmpty())
+            return 0;
+        const auto size = bytes(QFileInfo(path));
+        excluded.append(path);
+        return size;
+    }
+};
 
 QString failureMessage(StorageCacheKind kind) {
     return kind == StorageCacheKind::ThumbnailCache
@@ -47,6 +78,7 @@ QString failureMessage(StorageCacheKind kind) {
 
 StorageUsageTracker::StorageUsageTracker(StorageUsageTrackerOptions options)
     : m_appDataDirectory(cleanDirectory(options.appDataDirectory)),
+      m_deviceStateDirectory(cleanDirectory(options.deviceStateDirectory)),
       m_thumbnailCacheDirectory(cleanDirectory(options.thumbnailCacheDirectory)),
       m_recordingTempDirectory(cleanDirectory(options.recordingTempDirectory)),
       m_diagnosticsDirectories(std::move(options.diagnosticsDirectories)),
@@ -109,20 +141,6 @@ void StorageUsageTracker::drain() {
     std::unique_lock<std::mutex> lock(m_queueMutex);
     m_drainCondition.wait(
         lock, [this]() { return !m_workerLive && m_queue.empty() && !m_refreshPending; });
-}
-
-QString StorageUsageTracker::defaultThumbnailCacheDirectory() {
-    const QString root = defaultCacheDirectory();
-    return root.isEmpty() ? QString()
-                          : QDir(root).filePath(QStringLiteral("snow-shot/history-thumbnails"));
-}
-
-QString StorageUsageTracker::defaultRecordingTempDirectory() {
-    QString root = defaultCacheDirectory();
-    if (root.isEmpty() && !app::distribution::isStoreManaged()) {
-        root = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
-    }
-    return root.isEmpty() ? QString() : QDir(root).filePath(QStringLiteral("recordings"));
 }
 
 void StorageUsageTracker::ensureWorkerLocked() {
@@ -191,111 +209,52 @@ AppStorageUsage StorageUsageTracker::scanNow() {
     AppStorageUsage scanned;
     // The capture-history repository maintains its byte total incrementally, so
     // walking its directories again would duplicate a scan on every refresh.
-    const bool historyProvided = m_historyBytesProvider != nullptr;
-    qint64 providedHistoryBytes = 0;
-    if (historyProvided) {
-        providedHistoryBytes = std::max<qint64>(0, m_historyBytesProvider());
+    if (m_historyBytesProvider)
+        scanned.historyBytes = std::max<qint64>(0, m_historyBytesProvider());
+
+    UsageScan scan{m_directoryScanObserved};
+    const auto cacheBytes = [&scan](const QString& path) {
+        return path.isEmpty() || linkedPath(path) ? 0 : scan.separateRoot(path);
+    };
+    scanned.thumbnailCacheBytes = cacheBytes(m_thumbnailCacheDirectory);
+    scanned.recordingTempBytes = cacheBytes(m_recordingTempDirectory);
+
+    // Only configured diagnostic roots are active. A relocated profile can
+    // contain old logs, and a crash folder can be nested under a log root.
+    QStringList roots;
+    for (const auto& directory : m_diagnosticsDirectories) {
+        if (!directory.isEmpty())
+            roots.append(cleanDirectory(directory));
     }
-    scanned.thumbnailCacheBytes = directoryBytes(m_thumbnailCacheDirectory);
-    scanned.recordingTempBytes = directoryBytes(m_recordingTempDirectory);
-    const QString insideRoot = m_appDataDirectory.isEmpty()
-                                   ? QString()
-                                   : QDir(m_appDataDirectory).filePath(QStringLiteral("logs"));
-    bool insideLogsCounted = false;
-    const QFileInfoList entries =
-        m_appDataDirectory.isEmpty()
-            ? QFileInfoList()
-            : QDir(m_appDataDirectory)
-                  .entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden |
-                                 QDir::System);
-    for (const QFileInfo& entry : entries) {
-        if (storageLink(entry)) {
-            continue;
-        }
-        const QString name = entry.fileName();
-        if (name == QLatin1String("logs")) {
-            const QString normalized = QDir::cleanPath(entry.absoluteFilePath()).toCaseFolded();
-            const bool configured =
-                std::any_of(m_diagnosticsDirectories.cbegin(), m_diagnosticsDirectories.cend(),
-                            [&](const QString& root) {
-                                if (root.isEmpty())
-                                    return false;
-                                const QString parent = QDir::cleanPath(root).toCaseFolded();
-                                return normalized == parent || normalized.startsWith(parent + u'/');
-                            });
-            // A former custom/portable data directory can still contain old logs.
-            // Only the explicitly configured diagnostics roots belong to this session.
-            if (!configured)
-                continue;
-            insideLogsCounted = true;
-        }
-        const bool history = name == QLatin1String(kHistoryDirectoryName);
-        if (history && historyProvided) {
-            continue;
-        }
-        if (entry.isDir() && m_directoryScanObserved) {
-            m_directoryScanObserved(entry.absoluteFilePath());
-        }
-        qint64 bytes = entry.isDir() ? directoryBytes(entry.absoluteFilePath()) : entry.size();
-        if (entry.isDir()) {
-            const QString root = QDir::cleanPath(entry.absoluteFilePath());
-            // Store caches live inside LocalState, while their usage is reported
-            // separately. Do not count those same files again as application data.
-            if (!m_thumbnailCacheDirectory.isEmpty() &&
-                (m_thumbnailCacheDirectory == root ||
-                 m_thumbnailCacheDirectory.startsWith(root + u'/'))) {
-                bytes -= scanned.thumbnailCacheBytes;
-            }
-            if (!m_recordingTempDirectory.isEmpty() &&
-                (m_recordingTempDirectory == root ||
-                 m_recordingTempDirectory.startsWith(root + u'/'))) {
-                bytes -= scanned.recordingTempBytes;
-            }
-            bytes = std::max<qint64>(0, bytes);
-        }
-        if (history) {
-            if (!historyProvided) {
-                scanned.historyBytes += bytes;
-            }
-        } else if (name == QLatin1String(pinned_window_storage::kDirectoryName)) {
-            scanned.pinnedWindowBytes += bytes;
-        } else if (name == QLatin1String(kAssetDirectoryName)) {
-            scanned.ocrAssetBytes += bytes;
-        } else if (name == QLatin1String("logs")) {
-            scanned.diagnosticsBytes += bytes;
-        } else {
-            scanned.otherBytes += bytes;
-        }
-    }
-    if (historyProvided) {
-        scanned.historyBytes = providedHistoryBytes;
-    }
-    QStringList counted;
-    if (insideLogsCounted)
-        counted.append(QDir::cleanPath(insideRoot).toCaseFolded());
-    QStringList roots = m_diagnosticsDirectories;
     std::sort(roots.begin(), roots.end(),
               [](const QString& a, const QString& b) { return a.size() < b.size(); });
-    for (const QString& root : roots) {
-        if (root.isEmpty())
+    QStringList counted;
+    scan.excluded.append(m_appDataDirectory);
+    for (const auto& root : std::as_const(roots)) {
+        if (std::any_of(counted.cbegin(), counted.cend(),
+                        [&](const QString& parent) { return containsDirectory(parent, root); }))
             continue;
-        const QString normalized = QDir::cleanPath(root).toCaseFolded();
-        const bool covered =
-            std::any_of(counted.begin(), counted.end(), [&](const QString& parent) {
-                return normalized == parent || normalized.startsWith(parent + u'/');
-            });
-        if (covered)
-            continue;
-        qint64 bytes = directoryBytes(root);
-        const QString appRoot = QDir::cleanPath(m_appDataDirectory).toCaseFolded();
-        if (!m_appDataDirectory.isEmpty() &&
-            (appRoot == normalized || appRoot.startsWith(normalized + u'/')))
-            bytes -= directoryBytes(m_appDataDirectory);
-        else if (insideLogsCounted &&
-                 QDir::cleanPath(insideRoot).toCaseFolded().startsWith(normalized + u'/'))
-            bytes -= directoryBytes(insideRoot);
-        scanned.diagnosticsBytes += std::max<qint64>(0, bytes);
-        counted.append(normalized);
+        scanned.diagnosticsBytes += scan.separateRoot(root);
+        counted.append(root);
+    }
+    if (!containsDirectory(m_appDataDirectory, m_deviceStateDirectory))
+        scanned.otherBytes += scan.separateRoot(m_deviceStateDirectory);
+
+    if (!m_appDataDirectory.isEmpty()) {
+        for (const auto& entry :
+             QDirListing(m_appDataDirectory, QDirListing::IteratorFlag::IncludeHidden)) {
+            const auto name = entry.fileName();
+            if (name == QLatin1String(kHistoryDirectoryName)) {
+                if (!m_historyBytesProvider)
+                    scanned.historyBytes += scan.bytes(entry.fileInfo());
+            } else if (name == QLatin1String(pinned_window_storage::kDirectoryName)) {
+                scanned.pinnedWindowBytes += scan.bytes(entry.fileInfo());
+            } else if (name == QLatin1String(kAssetDirectoryName)) {
+                scanned.ocrAssetBytes += scan.bytes(entry.fileInfo());
+            } else if (name != QLatin1String("logs")) {
+                scanned.otherBytes += scan.bytes(entry.fileInfo());
+            }
+        }
     }
 
     {
@@ -315,12 +274,13 @@ AppStorageUsage StorageUsageTracker::scanNow() {
 StorageResult StorageUsageTracker::clearNow(StorageCacheKind kind) {
     const QString& path = kind == StorageCacheKind::ThumbnailCache ? m_thumbnailCacheDirectory
                                                                    : m_recordingTempDirectory;
-    if (path.isEmpty())
+    // The worker may run long after layout selection or a previous scan.
+    if (path.isEmpty() || linkedPath(path))
         return StorageResult::ok();
     if (kind == StorageCacheKind::ThumbnailCache) {
         QDir directory(m_thumbnailCacheDirectory);
         const QFileInfo root(m_thumbnailCacheDirectory);
-        if (!root.exists() || storageLink(root)) {
+        if (!root.exists()) {
             return StorageResult::ok();
         }
         if (!root.isDir() || !directory.isReadable()) {
@@ -355,7 +315,7 @@ StorageResult StorageUsageTracker::clearNow(StorageCacheKind kind) {
         QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
     int failures = 0;
     for (const QFileInfo& entry : entries) {
-        if (entry.isSymLink()) {
+        if (storageLink(entry)) {
             continue;
         }
         if (m_activeFileCutoff.isValid() && entry.lastModified() >= m_activeFileCutoff) {

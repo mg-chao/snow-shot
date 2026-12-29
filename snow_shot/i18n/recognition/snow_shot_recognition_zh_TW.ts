@@ -280,10 +280,6 @@
             <translation>無法準備文字辨識請求</translation>
         </message>
         <message>
-            <source>The document file could not be opened</source>
-            <translation>無法開啟文件檔案</translation>
-        </message>
-        <message>
             <source>The selected recognition model is unavailable. Choose another model or retry</source>
             <translation>所選辨識模型無法使用。請選擇其他模型或重試</translation>
         </message>

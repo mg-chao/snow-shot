@@ -481,6 +481,7 @@ mod tests {
             region: crate::RecordingRegion::new(-321, -99, 641, 359),
             capture_backend: crate::CaptureBackendKind::Auto,
             output_path: "test.mp4".into(),
+            temporary_directory: None,
             format: ExportFormat::Mp4,
             capture_fps: 60,
             output_fps: 30,

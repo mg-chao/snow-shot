@@ -1,3 +1,4 @@
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/presentation/screenshotclouduploadservice.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include "snow_shot/network/s3uploadprotocol.h"
@@ -143,7 +144,8 @@ void ScreenshotCloudUploadJob::prepare() {
         readyToUpload();
         return;
     }
-    auto directory = std::make_shared<QTemporaryDir>();
+    auto directory = std::make_shared<QTemporaryDir>(
+        snow_shot::storage::temporaryTemplate(QStringLiteral("upload")));
     if (!directory->isValid()) {
         complete({ScreenshotCloudUploadResult::Status::Failed, {}, directory->errorString()});
         return;

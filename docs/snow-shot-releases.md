@@ -311,7 +311,8 @@ helper, whose bytes may now belong to the next release (or a restored earlier re
 Only a validated ready/go exchange lets the app exit. The transaction then acquires a
 per-install lock, extracts and checks the inventory, checks free space and user-file
 collisions, persists backups and a journal, replaces owned files, updates matching uninstall
-registration, and runs an isolated offscreen startup probe with temporary user storage.
+registration, and runs an isolated offscreen startup probe. The probe uses a private
+folder in the system temporary directory and skips the installation's portable marker.
 
 The `bin/__data_directory` marker and its selected data location are preserved, as are
 unowned files. A retained installation record allows the original uninstaller to remove
@@ -328,6 +329,56 @@ external CodeView/PDB information. macOS uses the Qt release-discovery service
 and opens the verified release page for manual installation.
 
 ## Operator setup and commands
+
+### Portable storage
+
+Each Windows ZIP selects `bin\portable` through the edition's marker in `bin`.
+Snow Shot resolves the marker before startup. A second launch by the same user
+for the same standalone edition forwards to the running instance, even if the
+two copies use different folders. Full and Mini can run independently.
+Earlier Windows releases coordinate through lock files in the edition's
+system runtime folder. When that folder already exists, a portable launch
+also uses those locks so either version can forward to the other. A fresh
+portable launch leaves an absent system runtime folder untouched.
+
+The active profile holds settings, history, pins and assets. Logs and crash
+reports use the profile selected at startup until the next restart. The
+`.snow-shot-device-state` folder under the portable root holds the profile
+selection, locks, MCP descriptor, account records, update state, device
+preferences, caches and temporary files. Changing the profile leaves that
+folder in place. If the root or runtime folder is unwritable, Snow Shot uses
+system locations and reports the fallback in Settings. An older selection
+that points back to the unavailable portable root stays on disk for recovery.
+It cannot reopen that root as a custom profile during fallback. When you reset
+or move the profile during fallback, Snow Shot checks whether the old location
+is writable without recreating a missing folder.
+
+Diagnostic exports can include earlier logs and crash reports from fallback
+directories without modifying them. Automatic recovery and cleanup stay within
+the active log directory and the registered crash database.
+
+Move the whole portable folder, including its hidden state. Restoring the
+default in Settings makes the profile follow the installation across renames
+and drive changes. An explicitly selected custom folder keeps its absolute
+path. During upgrade, an older selection pointing to the current portable
+default also follows the installation. Snow Shot accepts Scoop's junction at
+the root. Links below it that redirect account records or the update cache
+cause startup to fall back to system storage.
+
+On upgrade, Snow Shot imports missing records for the installation or active
+profile and leaves the originals in place. If Snow Shot can read the previous
+profile selection but cannot save it in portable storage, it uses that selection
+for this launch, reports the problem and retries the import on the next launch.
+When converting a saved portable default, Snow Shot retains its original path
+spelling in the selector to find the matching Windows account record. This
+lookup never changes the active directory. The Windows user account protects
+these records. Signing out prevents a later launch from importing the old
+record again.
+
+Spreadsheets and Word documents opened in external applications share the
+export cache with clipboard files. Failed handoffs discard their staged files.
+The cache removes eligible exports at least seven days old during subsequent
+export activity. Saving a file to a user-selected location bypasses expiry.
 
 ### Scoop
 

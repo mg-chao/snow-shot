@@ -14,6 +14,7 @@ namespace snow_shot::diagnostics::detail {
 bool linked(const QString& path);
 bool safePath(const QString& path);
 bool prepareDirectory(const QString& path);
+CrashReportListing readArchivedCrashReports(const QString& database);
 
 struct Artifact {
     QString path;
@@ -23,12 +24,16 @@ struct Artifact {
     bool text = false;
     bool protectedFile = false;
     QString reportId;
+    // Only managed reports have a collector that can remove them.
     std::shared_ptr<CrashCollector> collector;
     bool liveSession = false;
     QJsonObject reportContext = {};
     QDateTime reportCreated = {};
     QDateTime modified = {};
 
+    bool isDump() const {
+        return !reportId.isEmpty();
+    }
     QJsonObject dumpSummary() const;
 #ifdef Q_OS_WIN
     enum class Evidence { None, Checkpoint, ExitRecord };
@@ -105,7 +110,7 @@ class DiagnosticsStorage final {
     enum class ScanMode { Usage, Retention, Export };
     bool active(const QString& root, const QString& session) const;
     bool fileActive(const QString& path) const;
-    QVector<Artifact> managedFiles(ScanMode mode) const;
+    QVector<Artifact> managedFiles(ScanMode mode, const QStringList& roots) const;
     StorageUsage storageUsage(const QVector<Artifact>& files) const;
 
     const DiagnosticsOptions& options;

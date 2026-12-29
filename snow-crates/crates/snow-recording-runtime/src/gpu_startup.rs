@@ -88,9 +88,32 @@ fn finish_probe(
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+fn probe_directory(root: Option<&Path>) -> std::io::Result<tempfile::TempDir> {
+    let Some(root) = root else {
+        return tempfile::tempdir();
+    };
+    // An explicitly unavailable storage layout must never select the working directory.
+    if root.as_os_str().is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "encoder probe directory is unavailable",
+        ));
+    }
+    std::fs::create_dir_all(root)?;
+    if !std::fs::symlink_metadata(root)?.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "encoder probe directory must not be a link",
+        ));
+    }
+    tempfile::tempdir_in(root)
+}
+
 #[cfg(windows)]
 pub(crate) fn probe_encoder(
     settings: &snow_recording_export::StreamingEncoderBuilder,
+    temporary_directory: Option<&Path>,
     device: snow_d3d11::SharedDevice,
     diagnostics: &mut Negotiation,
     mut compose: impl FnMut(u64, &snow_recording_export::gpu::GpuEncoderFrame) -> Result<()>,
@@ -101,7 +124,7 @@ pub(crate) fn probe_encoder(
     if let Some(name) = encoder_name(device.identity().vendor, settings.video_codec()) {
         diagnostics.encoder_attempts.push(name.into());
     }
-    let directory = tempfile::tempdir()?;
+    let directory = probe_directory(temporary_directory)?;
     let path = directory.path().join("probe.mp4");
     let mut encoder = settings
         .clone()
@@ -173,6 +196,29 @@ mod tests {
         ExportExecutionMode, ExportFormat, StreamingEncoderConfig, VideoCodec,
     };
 
+    #[test]
+    fn encoder_probe_uses_supplied_directory_and_cleans_up() -> std::io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().join("portable/temp");
+        let dir = probe_directory(Some(&root))?;
+        assert!(dir.path().starts_with(&root));
+        std::fs::write(dir.path().join("probe.mp4"), b"video")?;
+        drop(dir);
+        assert!(std::fs::read_dir(root)?.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn encoder_probe_rejects_unavailable_scratch_without_redirecting() -> std::io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let blocked = fixture.path().join("temp");
+        std::fs::write(&blocked, b"keep")?;
+        assert!(probe_directory(Some(&blocked)).is_err());
+        assert_eq!(std::fs::read(blocked)?, b"keep");
+        assert!(probe_directory(Some(Path::new(""))).is_err());
+        Ok(())
+    }
+
     fn settings(path: std::path::PathBuf) -> StreamingEncoderConfig {
         StreamingEncoderConfig {
             output_path: path,
@@ -227,6 +273,7 @@ mod tests {
         let mut diagnostics = Negotiation::default();
         probe_encoder(
             &StreamingEncoder::builder(config),
+            Some(directory.path()),
             device.clone(),
             &mut diagnostics,
             |pts, output| {

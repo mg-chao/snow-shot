@@ -1,5 +1,6 @@
 #pragma once
 
+#include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/presentation/screenshotimagerowsource.h"
 #include <QDateTime>
 #include <QRectF>
@@ -35,7 +36,7 @@ struct Tile {
     qsizetype alphaBytes = 0;
 };
 struct Payload {
-    QTemporaryDir directory;
+    QTemporaryDir directory{snow_shot::storage::temporaryTemplate(QStringLiteral("export"))};
     QSize size;
     int quality = 100;
     QList<Tile> tiles;

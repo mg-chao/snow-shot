@@ -24,6 +24,17 @@ class StorageBoundaryTests(unittest.TestCase):
                 [CMAKE, '-DSNOW_SHOT_SOURCE_DIR=' + root.as_posix(), '-P', str(CHECKER)],
                 capture_output=True, text=True, encoding='utf-8', timeout=30)
 
+    def test_internal_directories_use_common_policy(self):
+        for token in ('QDir::tempPath()', 'QDir::temp()', 'QStandardPaths::AppLocalDataLocation',
+                      'QStandardPaths::CacheLocation', 'std::make_unique<QTemporaryDir>()',
+                      'QTemporaryDir scratch;', 'QTemporaryFile file{};'):
+            with self.subTest(token=token):
+                result = self.check_sources({'src/storage/extra.mm': token})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('use StorageLayout', result.stderr)
+        result = self.check_sources({'src/storage/internalpaths.cpp': 'QDir::tempPath()'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_storage_owns_persistence_file_names(self):
         result = self.check_sources({
             'src/storage/repository.cpp':

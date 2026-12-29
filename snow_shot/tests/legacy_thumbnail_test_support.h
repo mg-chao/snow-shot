@@ -1,7 +1,7 @@
 #ifndef SNOW_SHOT_TESTS_LEGACY_THUMBNAIL_TEST_SUPPORT_H
 #define SNOW_SHOT_TESTS_LEGACY_THUMBNAIL_TEST_SUPPORT_H
 
-#include "snow_shot/storage/storageusagetracker.h"
+#include "snow_shot/storage/internalpaths.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -28,7 +28,7 @@ class CacheEnvironment final {
             QStringLiteral("thumbnail-tests-%1")
                 .arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
         m_valid = m_storeData.isValid() && qputenv("LOCALAPPDATA", m_storeData.path().toUtf8());
-        m_directory = snow_shot::storage::StorageUsageTracker::defaultThumbnailCacheDirectory();
+        m_directory = snow_shot::storage::platformStorageLayout().thumbnailDirectory();
         m_valid = m_valid && !m_directory.isEmpty();
     }
 
@@ -66,7 +66,7 @@ class CacheEnvironment final {
 
 inline QString legacyPath(const QString& key) {
     const auto digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex();
-    return QDir(snow_shot::storage::StorageUsageTracker::defaultThumbnailCacheDirectory())
+    return QDir(snow_shot::storage::platformStorageLayout().thumbnailDirectory())
         .filePath(QString::fromLatin1(digest) + QStringLiteral(".png"));
 }
 

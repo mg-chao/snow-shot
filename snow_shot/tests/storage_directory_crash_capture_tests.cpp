@@ -174,15 +174,22 @@ void verifyMigration(bool stableDatabase) {
             "post-migration dump retains the current session and breadcrumbs");
     diagnostics::DiagnosticsOptions recoveryOptions;
     recoveryOptions.directories = {directory.filePath(QStringLiteral("second/logs"))};
-    recoveryOptions.crashCaptureDirectory = directory.filePath(
+    const auto previousDatabase = directory.filePath(
         stableDatabase ? QStringLiteral("runtime/crashes") : QStringLiteral("source/logs/crashes"));
+    if (stableDatabase)
+        recoveryOptions.crashCaptureDirectory = previousDatabase;
+    else
+        recoveryOptions.directories.append(directory.filePath(QStringLiteral("source/logs")));
     recoveryOptions.enableCrashCapture = false;
     recoveryOptions.installMessageHandler = false;
     diagnostics::DiagnosticsService recovery;
     require(recovery.initialize(recoveryOptions), "recovery logger starts without native capture");
+    if (!stableDatabase)
+        require(!recovery.directories().contains(recoveryOptions.directories.last()),
+                "the previous log root is available only to explicit exports");
 #ifdef Q_OS_WIN
     const auto exitRecord =
-        QDir(recoveryOptions.crashCaptureDirectory)
+        QDir(previousDatabase)
             .filePath(QStringLiteral("exit-%1.record").arg(QString::fromLatin1(session)));
     QElapsedTimer timer;
     timer.start();
@@ -193,8 +200,8 @@ void verifyMigration(bool stableDatabase) {
     QFile snapshot(exported.path);
     require(exported.success && snapshot.open(QIODevice::ReadOnly), "crash-day export opens");
     const auto day = snapshot.readAll();
-    require(day.contains("crash.summary"),
-            "stable capture database remains included in crash-day export");
+    require(day.contains("crash.summary") && day.contains(captured.front().id.toUtf8()),
+            "crash-day export finds the original report in stable and fallback databases");
 #ifdef Q_OS_WIN
     QJsonObject observed;
     for (const auto& line : day.split('\n')) {

@@ -280,10 +280,6 @@
             <translation>无法准备文本识别请求</translation>
         </message>
         <message>
-            <source>The document file could not be opened</source>
-            <translation>无法打开文档文件</translation>
-        </message>
-        <message>
             <source>The selected recognition model is unavailable. Choose another model or retry</source>
             <translation>所选识别模型不可用。请选择其他模型或重试</translation>
         </message>

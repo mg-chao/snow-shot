@@ -1,8 +1,6 @@
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "screenshotrecognitioncopyjob_p.h"
 #include "snow_shot/presentation/screenshotlatexrenderer.h"
-#include <QTemporaryDir>
-#include <QDesktopServices>
 #include <QPainter>
 #include <QThreadPool>
 #include <QJsonArray>
@@ -2422,8 +2420,8 @@ bool ScreenshotRecognitionSessionController::openSpreadsheetFile() {
         m_openingSpreadsheet = false;
         return false;
     }
-    const auto result = ScreenshotRecognitionFileExport::openTemporaryTable(
-        *snapshot, m_actions.openSpreadsheetUrl);
+    const auto result = ScreenshotRecognitionFileExport::prepareForOpening(*snapshot).open(
+        m_actions.openSpreadsheetUrl);
     if (!lifetime)
         return false;
     m_openingSpreadsheet = false;
@@ -4865,21 +4863,12 @@ bool ScreenshotRecognitionSessionController::openDocumentFile(std::function<void
         return false;
     QThreadPool::globalInstance()->start([guard, key, generation, snapshot = *snapshot,
                                           opened = std::move(opened)] {
-        auto directory = std::make_shared<QTemporaryDir>(
-            QDir::tempPath() + QStringLiteral("/SnowShot-document-XXXXXX"));
-        const auto result =
-            directory->isValid()
-                ? ScreenshotRecognitionFileExport::saveToPath(
-                      snapshot, directory->filePath(QStringLiteral("Document.docx")))
-                : ScreenshotRecognitionFileSaveResult{
-                      {},
-                      QCoreApplication::translate("ScreenshotRecognitionFileExport",
-                                                  "The temporary directory could not be created")};
+        auto prepared = ScreenshotRecognitionFileExport::prepareForOpening(snapshot);
         if (!guard)
             return;
         QMetaObject::invokeMethod(
             guard,
-            [guard, key, generation, directory, result, opened] {
+            [guard, key, generation, prepared = std::move(prepared), opened] {
                 if (!guard || generation != guard->m_documentGeneration)
                     return;
                 const auto current = [&] {
@@ -4889,17 +4878,12 @@ bool ScreenshotRecognitionSessionController::openDocumentFile(std::function<void
                 guard->m_openingDocument = false;
                 if (!guard->updateBusyState() || !current())
                     return;
+                const auto result = prepared.open();
                 if (!result.succeeded()) {
-                    static_cast<void>(guard->showStatus(result.error, true));
-                    return;
-                }
-                if (!QDesktopServices::openUrl(QUrl::fromLocalFile(result.path))) {
                     if (current())
-                        static_cast<void>(
-                            guard->showStatus(tr("The document file could not be opened"), true));
+                        static_cast<void>(guard->showStatus(result.error, true));
                     return;
                 }
-                directory->setAutoRemove(false);
                 if (current() && opened)
                     opened();
             },
