@@ -1835,15 +1835,39 @@ SOFTWARE.
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
-     std::string_view("open-in-another-app"),
-     std::string_view(
-         R"ADQT_SVG_134(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
-  <path d="M160 160h256v256H160ZM160 608h256v256H160ZM608 608h256v256H608Z"
-        fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="64" stroke-linejoin="round"/>
-  <path d="M632 112h248a32 32 0 0 1 32 32v248a8 8 0 0 1-8 8h-56a8 8 0 0 1-8-8V236L580 496q-6 6-12 0l-40-40q-6-6 0-12L788 184H632a8 8 0 0 1-8-8v-56a8 8 0 0 1 8-8Z"/>
+     std::string_view("open-in-another-app"), std::string_view(R"ADQT_SVG_134(<!--
+Adapted from Ant Design Icons outlined/appstore.svg.
+
+MIT License
+
+Copyright (c) 2018-present Ant UED, https://xtech.antfin.com/
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="__ADQT_SLOT_PRIMARY__">
+  <path d="M464 144H160c-8.8 0-16 7.2-16 16v304c0 8.8 7.2 16 16 16h304c8.8 0 16-7.2 16-16V160c0-8.8-7.2-16-16-16zm-52 268H212V212h200v200z"/>
+  <path d="M464 544H160c-8.8 0-16 7.2-16 16v304c0 8.8 7.2 16 16 16h304c8.8 0 16-7.2 16-16V560c0-8.8-7.2-16-16-16zm-52 268H212V612h200v200z"/>
+  <path d="M864 544H560c-8.8 0-16 7.2-16 16v304c0 8.8 7.2 16 16 16h304c8.8 0 16-7.2 16-16V560c0-8.8-7.2-16-16-16zm-52 268H612V612h200v200z"/>
+  <path d="M632 144h232a16 16 0 0 1 16 16v232a8 8 0 0 1-8 8h-52a8 8 0 0 1-8-8V260L598 474q-6 6-12 0l-36-36q-6-6 0-12L764 212H632a8 8 0 0 1-8-8v-52a8 8 0 0 1 8-8Z"/>
 </svg>
 )ADQT_SVG_134"),
-     std::string_view("65a6635320d98e598bfa4701d7c92c5d466695479211eb61f436760909ce3547"),
+     std::string_view("4c324b5a554f68f139a8628a22ee3276435733e614494c6fe68eb65d7bbdbae3"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
@@ -3119,7 +3143,7 @@ SOFTWARE.
 
 constexpr IconPack kStaticPack{
     std::string_view("snow-shot"), std::string_view("Snow Shot project-owned static SVG assets"),
-    std::string_view("ba3b884144c8c4358e8b56db3f3013076063617dd46c1c19cc4b66c1a9aa6a41"), kEntries,
+    std::string_view("d6ae3d96a480f97c6f41de7dfb856f73b77bac3fc4833ef8730df46c3a02faa6"), kEntries,
     sizeof(kEntries) / sizeof(kEntries[0])};
 
 } // namespace
