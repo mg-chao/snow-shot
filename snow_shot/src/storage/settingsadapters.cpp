@@ -3351,15 +3351,15 @@ bool PinToScreenSettings::setDuplicateContentAction(const QString& value) const 
     return cache().setValue(QStringLiteral("pin_to_screen/duplicate_content_action"), value);
 }
 
-QString PinToScreenSettings::textSelectionOnRecognitionResults() const {
+bool PinToScreenSettings::quickTextSelection() const {
     return cache()
         .value(QStringLiteral("pin_to_screen/text_selection_on_recognition_results"))
-        .toString();
+        .toBool();
 }
 
-bool PinToScreenSettings::setTextSelectionOnRecognitionResults(const QString& mode) const {
+bool PinToScreenSettings::setQuickTextSelection(bool enabled) const {
     return cache().setValue(QStringLiteral("pin_to_screen/text_selection_on_recognition_results"),
-                            mode);
+                            enabled);
 }
 
 bool PinToScreenSettings::rectangularTextSelectionWhenDisplayed() const {

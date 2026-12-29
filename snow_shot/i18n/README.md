@@ -12,6 +12,8 @@ official system setting names, keyboard key names, and unit symbols (for example
 
 User-visible messages do not end with a sentence-ending period (`.` or `。`). Keep
 punctuation between sentences and ellipses that indicate an ongoing operation.
+The English description for **Quick text selection** in Settings keeps its final
+period to match the specified copy.
 
 ## UI terminology
 

@@ -1809,6 +1809,7 @@ bool ScreenshotSelectionExportUiServices::presentRestoredRecord(
     config.persistedRecognitionResults = record.recognitionResults;
     config.persistedTextAnnotations = record.textAnnotations;
     config.persistedTextType = record.textType;
+    config.persistedQuickTextSelection = record.quickTextSelection;
     config.persistedRecognitionVisible = record.recognitionVisible;
     config.persistedTranslationVisible = record.translationVisible;
     config.groupManager = m_groupManager;

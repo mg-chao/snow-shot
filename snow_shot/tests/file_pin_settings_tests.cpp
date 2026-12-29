@@ -287,12 +287,12 @@ void windowConfirmationSettings() {
 
 void textSelectionSettings() {
     const storage::PinToScreenSettings stored;
-    const auto binding = settings::SettingsSelectBinding::PinTextSelectionOnRecognitionResults;
+    const auto binding = settings::SettingsSwitchBinding::PinQuickTextSelection;
     GlobalShortcutManager manager(std::make_unique<Backend>(), nullptr, [] { return false; });
     settings::BuiltInSettingsBackend backend(manager);
     settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
-    require(stored.textSelectionOnRecognitionResults() == QStringLiteral("always"),
-            "recognition result text selection defaults to always");
+    require(stored.quickTextSelection() && session.switchValue(binding),
+            "quick text selection defaults to on");
     const auto quickBinding = settings::SettingsSwitchBinding::PinQuickAnnotationForSelectedText;
     const auto rectangleBinding =
         settings::SettingsSwitchBinding::PinRectangularTextSelectionWhenDisplayed;
@@ -302,20 +302,17 @@ void textSelectionSettings() {
             "rectangular selection defaults on with fresh prompt history");
     require(stored.quickAnnotationForSelectedText() && session.switchValue(quickBinding) &&
                 session.switchEnabled(quickBinding),
-            "quick annotation defaults on and is available with Always selection");
-    const auto* field = settings::builtInSettingsRegistry().fieldForSelect(binding);
+            "quick annotation defaults to on");
+    const auto* field = settings::builtInSettingsRegistry().fieldForSwitch(binding);
     require(field &&
                 field->id ==
                     QStringLiteral("pin-to-screen.text-selection-on-recognition-results") &&
-                field->reset == settings::SettingsSectionReset::PinToScreenBehavior,
-            "select is registered in the pin behavior section");
-    const auto& select = std::get<settings::SettingsSelectDefinition>(field->definition->payload);
-    require(select.options.size() == 2 &&
-                select.options[0].value == QStringLiteral("only_when_displayed") &&
-                select.options[0].label.translated() == QStringLiteral("Only when displayed") &&
-                select.options[1].value == QStringLiteral("always") &&
-                select.options[1].label.translated() == QStringLiteral("Always"),
-            "dropdown options match the specified labels and order");
+                field->reset == settings::SettingsSectionReset::PinToScreenBehavior &&
+                field->definition->title.translated() == QStringLiteral("Quick text selection") &&
+                field->definition->description.translated() ==
+                    QStringLiteral("Drag to select text directly in a pinned window even when "
+                                   "recognition results are hidden."),
+            "the quick text selection switch explains selection with hidden results");
     const auto* section =
         settings::builtInSettingsRegistry().catalog().section(field->pageId, field->sectionId);
     require(section != nullptr, "pin section exists");
@@ -343,12 +340,12 @@ void textSelectionSettings() {
                 !stored.quickAnnotationForSelectedText(),
             "quick annotation switch persists its own preference");
     require(session.applySwitchValue(quickBinding, true), "restore quick annotation preference");
-    require(session.applySelectValue(binding, QStringLiteral("only_when_displayed")) &&
-                stored.textSelectionOnRecognitionResults() == QStringLiteral("only_when_displayed"),
-            "settings session writes selection policy through backend");
-    require(!session.switchEnabled(quickBinding) && stored.quickAnnotationForSelectedText() &&
-                !backend.applySwitchValue(quickBinding, false),
-            "Only when displayed disables the switch without forgetting its preference");
+    require(session.applySwitchValue(binding, false) && !stored.quickTextSelection(),
+            "settings session writes the quick text selection default");
+    require(session.switchEnabled(quickBinding) && stored.quickAnnotationForSelectedText() &&
+                session.applySwitchValue(quickBinding, false) &&
+                !stored.quickAnnotationForSelectedText(),
+            "quick annotation stays editable when quick text selection defaults to off");
     require(session.switchEnabled(rectangleBinding) &&
                 session.applySwitchValue(rectangleBinding, false) &&
                 !stored.rectangularTextSelectionWhenDisplayed() &&
@@ -362,15 +359,14 @@ void textSelectionSettings() {
     storage::ConfigurationStore reloaded(
         appStorage.configurationDirectory() + QStringLiteral("/config.json"), true, true, 60000);
     require(
-        !reloaded.value(rectangleField->configurationKey).toBool() &&
+        reloaded.value(field->configurationKey) == false &&
+            reloaded.value(quickField->configurationKey) == false &&
+            !reloaded.value(rectangleField->configurationKey).toBool() &&
             reloaded.value(QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"))
                 .toBool(),
-        "both values survive a configuration reload");
-    require(!stored.setTextSelectionOnRecognitionResults(QStringLiteral("invalid")) &&
-                stored.textSelectionOnRecognitionResults() == QStringLiteral("only_when_displayed"),
-            "schema rejects unsupported selection modes");
+        "selection, annotation and prompt history survive a configuration reload");
     require(session.reset(settings::SettingsSectionReset::PinToScreenBehavior) &&
-                stored.textSelectionOnRecognitionResults() == QStringLiteral("always") &&
+                stored.quickTextSelection() && session.switchValue(binding) &&
                 session.switchValue(rectangleBinding) &&
                 stored.rectangularTextSelectionPromptShown() &&
                 stored.quickAnnotationForSelectedText() && session.switchEnabled(quickBinding),

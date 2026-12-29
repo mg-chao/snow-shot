@@ -1165,7 +1165,7 @@ class ScreenshotPinnedWindowTestAccess {
             : config.formattedTextDocument ? config.formattedTextDevicePixelRatio
                                            : 1.0;
         window.m_ocrSupported = screenshotOcrImageWithinPixelLimit(window.m_originalPixelSize);
-        window.initializeTextType(config);
+        window.initializeTextSettings(config);
         window.m_transformedImage = window.m_originalImage;
         window.m_persistenceId = config.persistenceId;
         window.m_persistenceWriter = config.persistenceWriter;
@@ -2118,6 +2118,14 @@ QAction* pinnedMenuActionNamed(ScreenshotPinnedWindow& window, const QString& na
     return nullptr;
 }
 
+QAction* pinnedQuickTextSelectionAction(ScreenshotPinnedWindow& window) {
+    materializePinnedMenuTree(window);
+    auto* action =
+        window.findChild<QAction*>(QStringLiteral("screenshotPinnedQuickTextSelectionAction"));
+    require(action && action->isCheckable(), "the pin has a quick text selection checkbox");
+    return action;
+}
+
 QAction* pinnedMenuPercentAction(adqt::widgets::AdContextMenu& menu, int percent) {
     for (QAction* action : menu.actions()) {
         if (action->isCheckable() && action->data().toInt() == percent)
@@ -2745,11 +2753,10 @@ void pinnedOriginalImagePreviewFollowsViewAndAuxiliaryLifecycle() {
         [&] { static_cast<void>(settings.setShowOriginalImagePreview(previousPreview)); });
     require(settings.setShowOriginalImagePreview(true), "enable the original-image preview");
     const snow_shot::storage::PinToScreenSettings pinSettings;
-    const QString previousSelection = pinSettings.textSelectionOnRecognitionResults();
-    const auto restoreSelection = qScopeGuard([&] {
-        static_cast<void>(pinSettings.setTextSelectionOnRecognitionResults(previousSelection));
-    });
-    require(pinSettings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
+    const bool previousSelection = pinSettings.quickTextSelection();
+    const auto restoreSelection = qScopeGuard(
+        [&] { static_cast<void>(pinSettings.setQuickTextSelection(previousSelection)); });
+    require(pinSettings.setQuickTextSelection(true),
             "enable hidden text selection for the preview fixture");
 
     auto config = cachedOcrPinConfig(nullptr);
@@ -10418,10 +10425,10 @@ void pinnedControlsRemainAboveRecognitionContent() {
         }
     } recognition;
     const snow_shot::storage::PinToScreenSettings settings;
-    const QString previousPolicy = settings.textSelectionOnRecognitionResults();
-    const auto restorePolicy = qScopeGuard(
-        [&] { static_cast<void>(settings.setTextSelectionOnRecognitionResults(previousPolicy)); });
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
+    const bool previousPolicy = settings.quickTextSelection();
+    const auto restorePolicy =
+        qScopeGuard([&] { static_cast<void>(settings.setQuickTextSelection(previousPolicy)); });
+    require(settings.setQuickTextSelection(true),
             "enable selection on background recognition results");
     auto config = cachedOcrPinConfig(&recognition);
     const auto recognized = config.recognitionResults;
@@ -11816,8 +11823,7 @@ void pinnedNativeCaptureReleaseEndsGeometry() {
 void pinnedNativeMoveWithHiddenTextSelection() {
     using Access = ScreenshotPinnedWindowTestAccess;
     const snow_shot::storage::PinToScreenSettings settings;
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
-            "enable selection over a normal pin");
+    require(settings.setQuickTextSelection(true), "enable selection over a normal pin");
     ScreenshotPinnedWindow window;
     auto* platform = Access::installObservedPlatform(window);
     Access::hiddenSelectionOffscreen(window, cachedOcrPinConfig(nullptr));
@@ -17342,9 +17348,10 @@ void pinnedHiddenTextSelectionOffscreen() {
             "load offscreen selection font");
     QApplication::setFont(QFont(QStringLiteral("Segoe UI")));
 #endif
+    using Access = ScreenshotPinnedWindowTestAccess;
+    IsolatedPinnedStorage storage;
     const snow_shot::storage::PinToScreenSettings settings;
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("only_when_displayed")),
-            "set default text selection policy");
+    require(settings.setQuickTextSelection(false), "start with quick text selection off");
     class DeferredRecognition final : public ScreenshotOcrRecognitionPort {
       public:
         Completion pending;
@@ -17365,15 +17372,37 @@ void pinnedHiddenTextSelectionOffscreen() {
     auto config = cachedOcrPinConfig(&provider);
     ScreenshotPinnedWindow first;
     ScreenshotPinnedWindow second;
-    auto* session = ScreenshotPinnedWindowTestAccess::hiddenSelectionOffscreen(first, config);
-    ScreenshotPinnedWindowTestAccess::hiddenSelectionOffscreen(second, config);
-    require(!ScreenshotPinnedWindowTestAccess::hiddenSelection(first),
-            "default has no hidden layer");
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
-            "enable Always");
-    require(ScreenshotPinnedWindowTestAccess::hiddenSelection(first) &&
-                ScreenshotPinnedWindowTestAccess::hiddenSelection(second),
-            "all existing windows update synchronously");
+    ScreenshotPinnedWindow prewarmed;
+    auto* session = Access::hiddenSelectionOffscreen(first, config);
+    Access::hiddenSelectionOffscreen(second, config);
+    auto* quick = pinnedQuickTextSelectionAction(first);
+    require(!quick->isChecked() && !Access::hiddenSelection(first) &&
+                !Access::hiddenSelection(second),
+            "new pins start with the global default");
+    quick->trigger();
+    require(quick->isChecked() && Access::hiddenSelection(first) &&
+                first.persistenceSnapshot().quickTextSelection == true &&
+                !Access::hiddenSelection(second) && !settings.quickTextSelection(),
+            "enabling one window leaves the other window and default alone");
+    require(settings.setQuickTextSelection(true), "change the default for future pins");
+    Access::hiddenSelectionOffscreen(prewarmed, config);
+    require(Access::hiddenSelection(first) && !Access::hiddenSelection(second) &&
+                !pinnedQuickTextSelectionAction(second)->isChecked() &&
+                Access::hiddenSelection(prewarmed) &&
+                pinnedQuickTextSelectionAction(prewarmed)->isChecked(),
+            "only the pin presented after the default changed inherits the new value");
+    auto restored = config;
+    restored.restorePersistentState = true;
+    restored.persistedQuickTextSelection = second.persistenceSnapshot().quickTextSelection;
+    Access::hiddenSelectionOffscreen(prewarmed, restored);
+    require(!Access::hiddenSelection(prewarmed) &&
+                !pinnedQuickTextSelectionAction(prewarmed)->isChecked(),
+            "a saved off choice wins over an enabled default in a reused window");
+    restored.persistedQuickTextSelection.reset();
+    Access::hiddenSelectionOffscreen(prewarmed, restored);
+    require(Access::hiddenSelection(prewarmed) &&
+                prewarmed.persistenceSnapshot().quickTextSelection == true,
+            "an older pin inherits and saves the current default on its first restore");
     require(provider.requests == 0 && !session->active() &&
                 !first.persistenceSnapshot().recognitionVisible,
             "hidden selection must neither request OCR nor persist display activation");
@@ -17461,16 +17490,18 @@ void pinnedHiddenTextSelectionOffscreen() {
     session->deactivate();
     require(ScreenshotPinnedWindowTestAccess::hiddenSelection(first) &&
                 ScreenshotPinnedWindowTestAccess::displayedRecognition(first).hasTextSelection(),
-            "hiding displayed recognition preserves selection under Always");
+            "hiding displayed recognition preserves selection with quick selection on");
     session->activate(ScreenshotRecognitionSessionController::Mode::Text);
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("only_when_displayed")),
-            "disable Always while results displayed");
-    require(content->isVisible() && !ScreenshotPinnedWindowTestAccess::hiddenSelection(second),
-            "displayed results remain while hidden results disappear immediately");
+    quick->trigger();
+    require(!quick->isChecked() && content->isVisible() && session->active() &&
+                Access::displayedRecognition(first).hasTextSelection() &&
+                settings.quickTextSelection(),
+            "turning off quick selection leaves the displayed results and selection intact");
     session->deactivate();
-    require(!content->isVisible(), "default removes layer when display ends");
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
-            "reenable Always");
+    require(!content->isVisible() && !Access::hiddenSelection(first),
+            "disabling quick selection removes the layer when display ends");
+    quick->trigger();
+    require(Access::hiddenSelection(first), "re-enabling quick selection restores the layer");
     ScreenshotPinnedWindowTestAccess::editSelectionOffscreen(first, true);
     require(!ScreenshotPinnedWindowTestAccess::hiddenSelection(first), "annotation takes priority");
     ScreenshotPinnedWindowTestAccess::editSelectionOffscreen(first, false);
@@ -17498,7 +17529,7 @@ void pinnedHiddenTextSelectionOffscreen() {
             "newly available cached OCR immediately installs selection");
     emptyConfig.recognition = &delayed;
     session = ScreenshotPinnedWindowTestAccess::hiddenSelectionOffscreen(first, emptyConfig);
-    require(delayed.requests == 0, "Always alone does not request recognition");
+    require(delayed.requests == 0, "quick selection alone does not request recognition");
     session->prefetchText();
     require(delayed.requests == 1 && delayed.pending,
             "existing automatic recognition can run independently");
@@ -17513,13 +17544,11 @@ void pinnedHiddenTextSelectionOffscreen() {
     session->seedRecognitionResults(emptyResults);
     require(!ScreenshotPinnedWindowTestAccess::hiddenSelection(first), "empty OCR has no layer");
     // Display activation above can request background rendering; changing this setting cannot.
-    const int requests = provider.requests;
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("only_when_displayed")) &&
-                settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")) &&
-                provider.requests == requests,
-            "setting changes never start recognition work");
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("only_when_displayed")),
-            "restore default selection setting");
+    const int requests = delayed.requests;
+    pinnedQuickTextSelectionAction(first)->trigger();
+    pinnedQuickTextSelectionAction(first)->trigger();
+    require(delayed.requests == requests && !Access::hiddenSelection(first),
+            "changing quick selection never starts recognition work");
 }
 
 void pinnedAltDragIgnoresTextSelectionOffscreen() {
@@ -17531,8 +17560,7 @@ void pinnedAltDragIgnoresTextSelectionOffscreen() {
     QApplication::setFont(QFont(QStringLiteral("Segoe UI")));
 #endif
     const snow_shot::storage::PinToScreenSettings settings;
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
-            "enable hidden selection for Alt dragging");
+    require(settings.setQuickTextSelection(true), "enable hidden selection for Alt dragging");
     for (int scenario = 0; scenario < 3; ++scenario) {
         auto config = cachedOcrPinConfig(nullptr);
         if (scenario == 2) {
@@ -17681,13 +17709,12 @@ void pinnedAltDragIgnoresTextSelectionOffscreen() {
 void pinnedHiddenFormattedTextSelectionOffscreen() {
     using Access = ScreenshotPinnedWindowTestAccess;
     const snow_shot::storage::PinToScreenSettings settings;
-    const QString priorSelection = settings.textSelectionOnRecognitionResults();
-    const auto restore = qScopeGuard(
-        [&] { static_cast<void>(settings.setTextSelectionOnRecognitionResults(priorSelection)); });
+    const bool priorSelection = settings.quickTextSelection();
+    const auto restore =
+        qScopeGuard([&] { static_cast<void>(settings.setQuickTextSelection(priorSelection)); });
     for (const bool html : {false, true}) {
         for (const qreal dpr : {1.0, 2.0}) {
-            require(settings.setTextSelectionOnRecognitionResults(
-                        QStringLiteral("only_when_displayed")),
+            require(settings.setQuickTextSelection(false),
                     "start formatted pins with selection only when displayed");
             QMimeData mime;
             if (html)
@@ -17711,15 +17738,16 @@ void pinnedHiddenFormattedTextSelectionOffscreen() {
             auto* session = Access::hiddenSelectionOffscreen(window, config);
             require(session && session->hasTextResult() && !Access::hiddenSelection(window),
                     "formatted text is available without displaying recognition");
-            require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
-                    "enable Always on the existing formatted pin");
+            auto* quick = pinnedQuickTextSelectionAction(window);
+            quick->trigger();
             require(Access::hiddenSelection(window) && !session->active() &&
                         !window.persistenceSnapshot().recognitionVisible,
-                    "Always installs formatted text selection without activating recognition");
+                    "quick selection enables formatted text without activating recognition");
+            require(settings.setQuickTextSelection(true), "enable quick selection for new pins");
             ScreenshotPinnedWindow initial;
             auto* initialSession = Access::hiddenSelectionOffscreen(initial, config);
             require(Access::hiddenSelection(initial) && !initialSession->active(),
-                    "a formatted pin created under Always is immediately selectable");
+                    "a new formatted pin inherits quick text selection");
             auto* layer =
                 window.findChild<QGraphicsView*>(QStringLiteral("screenshotClipboardText"));
             require(layer && layer->isVisible(), "formatted hidden selection uses its document");
@@ -17864,11 +17892,10 @@ void pinnedHiddenFormattedTextSelectionOffscreen() {
                     "explicitly displayed formatted text remains available");
             session->deactivate();
             require(Access::hiddenSelection(window) && !session->active(),
-                    "hiding recognition restores formatted selection under Always");
-            require(settings.setTextSelectionOnRecognitionResults(
-                        QStringLiteral("only_when_displayed")),
-                    "disable hidden formatted selection");
-            require(!Access::hiddenSelection(window), "Only when displayed removes the overlay");
+                    "hiding recognition restores formatted selection");
+            quick->trigger();
+            require(!Access::hiddenSelection(window) && Access::hiddenSelection(initial),
+                    "only the selected formatted pin loses its hidden text layer");
         }
     }
 }
@@ -17876,10 +17903,10 @@ void pinnedHiddenFormattedTextSelectionOffscreen() {
 void pinnedHiddenFormattedSelectionFollowsImageCoordinates() {
     using Access = ScreenshotPinnedWindowTestAccess;
     const snow_shot::storage::PinToScreenSettings settings;
-    const QString prior = settings.textSelectionOnRecognitionResults();
-    const auto restore = qScopeGuard(
-        [&] { static_cast<void>(settings.setTextSelectionOnRecognitionResults(prior)); });
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
+    const bool prior = settings.quickTextSelection();
+    const auto restore =
+        qScopeGuard([&] { static_cast<void>(settings.setQuickTextSelection(prior)); });
+    require(settings.setQuickTextSelection(true),
             "enable hidden formatted selection for image alignment");
     for (const bool html : {false, true}) {
         for (const qreal dpr : {1.0, 2.0}) {
@@ -17972,13 +17999,13 @@ void pinnedHiddenFormattedSelectionFollowsImageCoordinates() {
 void pinnedHiddenFormattedBackgroundDoubleClickUsesPinAction() {
     using Access = ScreenshotPinnedWindowTestAccess;
     const snow_shot::storage::PinToScreenSettings settings;
-    const QString priorSelection = settings.textSelectionOnRecognitionResults();
+    const bool priorSelection = settings.quickTextSelection();
     const QString priorDoubleClick = settings.doubleClickAction();
     const auto restore = qScopeGuard([&] {
-        static_cast<void>(settings.setTextSelectionOnRecognitionResults(priorSelection));
+        static_cast<void>(settings.setQuickTextSelection(priorSelection));
         static_cast<void>(settings.setDoubleClickAction(priorDoubleClick));
     });
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")) &&
+    require(settings.setQuickTextSelection(true) &&
                 settings.setDoubleClickAction(QStringLiteral("thumbnail_mode")),
             "enable hidden selection with the thumbnail double-click action");
     for (const qreal dpr : {1.0, 2.0}) {
@@ -18055,10 +18082,10 @@ void pinnedHiddenTextCopyPreservesSelectionWithOcrDefaults() {
     const QString priorFormatting = textSettings.defaultFormatting();
     const QString priorPunctuation = textSettings.defaultPunctuation();
     const snow_shot::storage::PinToScreenSettings pinSettings;
-    const QString priorSelection = pinSettings.textSelectionOnRecognitionResults();
+    const bool priorSelection = pinSettings.quickTextSelection();
     require(textSettings.setDefaultFormatting(QStringLiteral("remove")) &&
                 textSettings.setDefaultPunctuation(QStringLiteral("full")) &&
-                pinSettings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
+                pinSettings.setQuickTextSelection(true),
             "enable OCR defaults and hidden text selection");
     auto config = cachedOcrPinConfig(nullptr);
     auto presentation = config.recognitionResults.text->presentation;
@@ -18103,14 +18130,13 @@ void pinnedHiddenTextCopyPreservesSelectionWithOcrDefaults() {
             "hidden OCR selection copy keeps the original text with Smart Typesetting set");
     require(textSettings.setDefaultFormatting(priorFormatting) &&
                 textSettings.setDefaultPunctuation(priorPunctuation) &&
-                pinSettings.setTextSelectionOnRecognitionResults(priorSelection),
+                pinSettings.setQuickTextSelection(priorSelection),
             "restore hidden text copy settings");
 }
 
 void pinnedHiddenTextSelectionRestores() {
     const snow_shot::storage::PinToScreenSettings settings;
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
-            "enable Always before creation");
+    require(settings.setQuickTextSelection(true), "enable quick text selection before creation");
     auto config = cachedOcrPinConfig(nullptr);
     QPointer<ScreenshotPinnedWindow> window = new ScreenshotPinnedWindow;
     require(window->present(config), "present native pin with cached text");
@@ -18138,8 +18164,10 @@ void pinnedHiddenTextSelectionRestores() {
             "persist cached OCR without persisting display activation");
     window->close();
     require(processUntilDeleted(window, 2000), "close first native pin");
+    require(settings.setQuickTextSelection(false), "change the default before restoring the pin");
     config.recognitionResults = {};
     config.restorePersistentState = true;
+    config.persistedQuickTextSelection = record.quickTextSelection;
     config.persistedRecognitionResults = record.recognitionResults;
     config.persistedRecognitionVisible = record.recognitionVisible;
     window = new ScreenshotPinnedWindow;
@@ -18149,9 +18177,13 @@ void pinnedHiddenTextSelectionRestores() {
                 ScreenshotPinnedWindowTestAccess::displayedRecognition(*window).lines[0].text ==
                     QStringLiteral("Saved OCR"),
             "restored hidden selection retains cached text and display state");
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("only_when_displayed")) &&
-                !ScreenshotPinnedWindowTestAccess::hiddenSelection(*window),
-            "restored windows update live");
+    auto* quick = pinnedQuickTextSelectionAction(*window);
+    require(quick->isChecked() && !settings.quickTextSelection(),
+            "the restored window remembers its choice despite a changed default");
+    quick->trigger();
+    require(!ScreenshotPinnedWindowTestAccess::hiddenSelection(*window) &&
+                window->persistenceSnapshot().quickTextSelection == false,
+            "the restored pin can still change and save its own preference");
     window->close();
     require(processUntilDeleted(window, 2000), "close restored native pin");
 }
@@ -18169,7 +18201,7 @@ void pinnedOcrHighlightingFollowsVisibleResultsWithoutRebuildingLabels() {
     const bool priorHighlighting = textSettings.showTextHighlighting();
     const bool priorPreview = textSettings.showOriginalImagePreview();
     const QColor priorMask = uiSettings.selectionMaskColor();
-    const QString priorSelection = pinSettings.textSelectionOnRecognitionResults();
+    const bool priorSelection = pinSettings.quickTextSelection();
     auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
     const QString fillKey = QStringLiteral("text_recognition/fill_style");
     const auto priorFill = configuration.value(fillKey);
@@ -18177,13 +18209,13 @@ void pinnedOcrHighlightingFollowsVisibleResultsWithoutRebuildingLabels() {
         textSettings.setShowTextHighlighting(priorHighlighting);
         textSettings.setShowOriginalImagePreview(priorPreview);
         uiSettings.setSelectionMaskColor(priorMask);
-        static_cast<void>(pinSettings.setTextSelectionOnRecognitionResults(priorSelection));
+        static_cast<void>(pinSettings.setQuickTextSelection(priorSelection));
         static_cast<void>(configuration.setValue(fillKey, priorFill));
     });
     require(textSettings.setShowTextHighlighting(false) &&
                 textSettings.setShowOriginalImagePreview(false) &&
                 uiSettings.setSelectionMaskColor(QColor(30, 180, 80, 110)) &&
-                pinSettings.setTextSelectionOnRecognitionResults(QStringLiteral("always")) &&
+                pinSettings.setQuickTextSelection(true) &&
                 configuration.setValue(fillKey, QStringLiteral("background_fill")),
             "configure highlighting without a comparison window");
     class CountingRecognition final : public ScreenshotOcrRecognitionPort {
@@ -19288,7 +19320,7 @@ void pinnedHiddenTextSelectionDragExportOffscreen() {
 #endif
     const snow_shot::storage::PinToScreenSettings pinSettings;
     const snow_shot::storage::ScreenshotSettings screenshotSettings;
-    require(pinSettings.setTextSelectionOnRecognitionResults(QStringLiteral("always")) &&
+    require(pinSettings.setQuickTextSelection(true) &&
                 screenshotSettings.setImageFormat(QStringLiteral("png")),
             "enable hidden selection with image drag export");
     auto config = cachedOcrPinConfig(nullptr);
@@ -19937,6 +19969,8 @@ void pinnedCtrlHoverKeepsWindowCursorOffscreen() {
 void pinnedOcrBoxSelectionNativeRouting() {
     using Access = ScreenshotPinnedWindowTestAccess;
     IsolatedPinnedStorage storage;
+    const snow_shot::storage::PinToScreenSettings settings;
+    require(settings.setQuickTextSelection(true), "enable quick text selection before creation");
     auto config = cachedOcrPinConfig(nullptr);
     ScreenshotPinnedWindow window;
     auto* session = Access::hiddenSelectionOffscreen(window, config);
@@ -20050,9 +20084,6 @@ void pinnedOcrBoxSelectionNativeRouting() {
     require(!content->lineBoxSelectionActive() &&
                 !Access::displayedRecognition(window).hasTextSelection(),
             "normal native button release commits the previewed full-line deselection");
-    const snow_shot::storage::PinToScreenSettings settings;
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
-            "enable the existing hidden selection mode");
     session->deactivate();
     require(Access::hiddenSelection(window) && !content->boxSelectionEnabled(),
             "hidden text selection does not activate box selection");
@@ -20067,6 +20098,9 @@ void pinnedOcrBoxSelectionNativeRouting() {
 void pinnedDragExportNativeHitTest() {
     using Access = ScreenshotPinnedWindowTestAccess;
     IsolatedPinnedStorage storage;
+    const snow_shot::storage::PinToScreenSettings settings;
+    require(settings.setQuickTextSelection(true),
+            "enable hidden selection for native drag routing");
     const auto config = cachedOcrPinConfig(nullptr);
     ScreenshotPinnedWindow window;
     Access::restoreOffscreen(window, config);
@@ -20089,9 +20123,6 @@ void pinnedDragExportNativeHitTest() {
     const QPoint resizeCorner = Access::contentViewport(window).topLeft().toPoint();
     require(hit(resizeCorner, true) == HTCLIENT && !Access::exportEligible(window, resizeCorner),
             "the resize border is excluded from image export");
-    const snow_shot::storage::PinToScreenSettings settings;
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
-            "enable hidden selection for native drag routing");
     Access::hiddenSelectionOffscreen(window, config);
     auto* content = window.findChild<ScreenshotRecognitionWindow*>(
         QStringLiteral("screenshotPinnedRecognitionContent"));
@@ -20484,6 +20515,9 @@ void pinnedShowTextPromptOffscreen() {
 void pinnedOcrBoxSelectionOffscreen() {
     using Access = ScreenshotPinnedWindowTestAccess;
     IsolatedPinnedStorage storage;
+    const snow_shot::storage::PinToScreenSettings settings;
+    require(settings.setQuickTextSelection(true),
+            "enable hidden text selection for Alt dragging checks");
 #ifdef Q_OS_WIN
     require(QFontDatabase::addApplicationFont(QStringLiteral("C:/Windows/Fonts/segoeui.ttf")) >= 0,
             "load offscreen pinned box-selection font");
@@ -20669,9 +20703,6 @@ void pinnedOcrBoxSelectionOffscreen() {
             "pinned box selection operates on displayed translation while retaining source OCR");
     auto* canvas = window.findChild<SnowCanvasWidget*>();
     require(canvas, "Alt text dragging requires the pinned image canvas");
-    const snow_shot::storage::PinToScreenSettings settings;
-    require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")),
-            "enable hidden text selection for Alt dragging checks");
     for (bool hidden : {false, true}) {
         if (hidden) {
             session->deactivate();

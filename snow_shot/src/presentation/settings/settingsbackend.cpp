@@ -708,8 +708,6 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
         return storage::FloatingToolbarSettings().dropBehavior();
     case SettingsSelectBinding::RadialMenuButtonSize:
         return storage::RadialMenuSettings().buttonSize();
-    case SettingsSelectBinding::PinTextSelectionOnRecognitionResults:
-        return storage::PinToScreenSettings().textSelectionOnRecognitionResults();
     case SettingsSelectBinding::PinMouseWheelZoomMode:
         return storage::PinToScreenSettings().mouseWheelZoomMode();
     case SettingsSelectBinding::ScreenRecordingMicrophoneDevice:
@@ -996,9 +994,6 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
         return storage::PinToScreenSettings().setDuplicateContentAction(value.toString());
     case SettingsSelectBinding::PinImageScalingEffect:
         return storage::PinToScreenSettings().setImageScalingEffect(value.toString());
-    case SettingsSelectBinding::PinTextSelectionOnRecognitionResults:
-        return storage::PinToScreenSettings().setTextSelectionOnRecognitionResults(
-            value.toString());
     case SettingsSelectBinding::PinMouseWheelZoomMode:
         return storage::PinToScreenSettings().setMouseWheelZoomMode(value.toString());
     case SettingsSelectBinding::ScreenRecordingMicrophoneDevice:
@@ -1112,6 +1107,8 @@ bool BuiltInSettingsBackend::switchValue(SettingsSwitchBinding binding) const {
         return storage::TextRecognitionSettings().showTextHighlighting();
     case SettingsSwitchBinding::PinAutomaticTextRecognition:
         return storage::PinToScreenSettings().automaticTextRecognition();
+    case SettingsSwitchBinding::PinQuickTextSelection:
+        return storage::PinToScreenSettings().quickTextSelection();
     case SettingsSwitchBinding::PinRectangularTextSelectionWhenDisplayed:
         return storage::PinToScreenSettings().rectangularTextSelectionWhenDisplayed();
     case SettingsSwitchBinding::PinQuickAnnotationForSelectedText:
@@ -1331,9 +1328,6 @@ QString BuiltInSettingsBackend::switchHint(SettingsSwitchBinding binding) const 
         .launchHint;
 }
 bool BuiltInSettingsBackend::switchEnabled(SettingsSwitchBinding binding) const {
-    if (binding == SettingsSwitchBinding::PinQuickAnnotationForSelectedText)
-        return storage::PinToScreenSettings().textSelectionOnRecognitionResults() ==
-               QStringLiteral("always");
     if (binding == SettingsSwitchBinding::ScreenshotShowSaveResult)
         return storage::ScreenshotSettings().saveAsFileDialog() == QStringLiteral("snow_shot");
     if (app::distribution::isStoreManaged()) {
@@ -1483,12 +1477,14 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     if (binding == SettingsSwitchBinding::PinAutomaticTextRecognition) {
         return storage::PinToScreenSettings().setAutomaticTextRecognition(value);
     }
+    if (binding == SettingsSwitchBinding::PinQuickTextSelection) {
+        return storage::PinToScreenSettings().setQuickTextSelection(value);
+    }
     if (binding == SettingsSwitchBinding::PinRectangularTextSelectionWhenDisplayed) {
         return storage::PinToScreenSettings().setRectangularTextSelectionWhenDisplayed(value);
     }
     if (binding == SettingsSwitchBinding::PinQuickAnnotationForSelectedText) {
-        return switchEnabled(binding) &&
-               storage::PinToScreenSettings().setQuickAnnotationForSelectedText(value);
+        return storage::PinToScreenSettings().setQuickAnnotationForSelectedText(value);
     }
     if (binding == SettingsSwitchBinding::PinAutoResizeWindow) {
         return storage::PinToScreenSettings().setAutoResizeWindow(value);
@@ -1644,6 +1640,7 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     case SettingsSwitchBinding::ShowOriginalImagePreview:
     case SettingsSwitchBinding::ShowTextHighlighting:
     case SettingsSwitchBinding::PinAutomaticTextRecognition:
+    case SettingsSwitchBinding::PinQuickTextSelection:
     case SettingsSwitchBinding::PinRectangularTextSelectionWhenDisplayed:
     case SettingsSwitchBinding::PinQuickAnnotationForSelectedText:
     case SettingsSwitchBinding::PinAutoResizeWindow:

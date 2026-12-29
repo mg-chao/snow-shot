@@ -2301,6 +2301,7 @@ void textTypeRoundTripsAndMigratesLegacyVisibility() {
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     auto record = recordWithId(id, patternedImage({24, 12}, 9));
     record.textType = storage::PinnedTextType::TranslationResults;
+    record.quickTextSelection = false;
     {
         storage::PinnedWindowRepository repository(directory.path());
         require(repository.upsert(record).success && repository.flush().success,
@@ -2309,10 +2310,13 @@ void textTypeRoundTripsAndMigratesLegacyVisibility() {
     {
         storage::PinnedWindowRepository repository(directory.path());
         const auto loaded = repository.loadRecord(id);
-        require(loaded && loaded->textType == storage::PinnedTextType::TranslationResults &&
-                    !loaded->recognitionVisible && !loaded->translationVisible,
-                "text type survives reopening independently of visibility");
+        require(
+            loaded && loaded->textType == storage::PinnedTextType::TranslationResults &&
+                loaded->quickTextSelection == false && !loaded->recognitionVisible &&
+                !loaded->translationVisible,
+            "text type and disabled quick selection survive reopening independently of visibility");
         record.textType = storage::PinnedTextType::RecognitionResults;
+        record.quickTextSelection = true;
         record.recognitionVisible = true;
         record.translationVisible = true;
         require(repository.updateState(record).success && repository.flush().success &&
@@ -2324,10 +2328,13 @@ void textTypeRoundTripsAndMigratesLegacyVisibility() {
         QDir(directory.path()).filePath(QStringLiteral("pinned_windows_v2/index.json"));
     auto root = QJsonDocument::fromJson(readBytes(manifest)).object();
     auto records = root.value(QStringLiteral("records")).toArray();
-    require(records.size() == 1, "one text type record is saved");
+    require(records.size() == 1 &&
+                records[0].toObject().value(QStringLiteral("quick_text_selection")) == true,
+            "the updated quick text selection choice reaches the manifest");
     for (int scenario : {0, 1, 2}) {
         auto legacy = records[0].toObject();
         legacy.remove(QStringLiteral("text_type"));
+        legacy.remove(QStringLiteral("quick_text_selection"));
         legacy.insert(QStringLiteral("translation_visible"), scenario == 0);
         if (scenario == 2)
             legacy.insert(QStringLiteral("text_type"), QStringLiteral("unknown"));
@@ -2341,6 +2348,8 @@ void textTypeRoundTripsAndMigratesLegacyVisibility() {
         file.close();
         storage::PinnedWindowRepository repository(directory.path());
         const auto loaded = repository.loadRecord(id);
+        require(loaded && !loaded->quickTextSelection.has_value(),
+                "older pins have no saved choice and can inherit the current default");
         require(loaded && loaded->textType == (scenario == 0
                                                    ? storage::PinnedTextType::TranslationResults
                                                    : storage::PinnedTextType::RecognitionResults),
