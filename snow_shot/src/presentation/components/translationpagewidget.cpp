@@ -256,6 +256,9 @@ TranslationPageWidget::TranslationPageWidget(QWidget* parent, SnowShotApiClient*
     connect(&snow_shot::shortcuts::ShortcutDisplayService::instance(),
             &snow_shot::shortcuts::ShortcutDisplayService::displayChanged, this,
             &TranslationPageWidget::retranslateUi);
+    connect(&translation::styles::ThemeManager::instance(),
+            &translation::styles::ThemeManager::themeChanged, this,
+            &TranslationPageWidget::applyTheme);
     connect(&configuration, &snow_shot::storage::ConfigurationStore::valueChanged, this,
             [this](const QString& key, const QJsonValue& value) {
                 if (key == TranslationPageSettings::textFontSizeKey) {
@@ -310,6 +313,8 @@ bool TranslationPageWidget::finishSelectedTextCapture(const QString& text) {
 }
 
 void TranslationPageWidget::deactivate() {
+    if (!m_active)
+        return;
     m_active = false;
     cancelSelectedTextCapture();
     m_resultUpdate.stop();
@@ -327,9 +332,11 @@ void TranslationPageWidget::dismissPopups() {
 }
 
 void TranslationPageWidget::hideEvent(QHideEvent* event) {
-    cancelSelectedTextCapture();
+    if (m_active) {
+        cancelSelectedTextCapture();
+        dismissPopups();
+    }
     m_zoomWheel.reset();
-    dismissPopups();
     QWidget::hideEvent(event);
 }
 

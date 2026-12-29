@@ -9,6 +9,8 @@
 #include <QVariant>
 #include <QWidget>
 
+#include <optional>
+
 class QAbstractItemDelegate;
 class QEvent;
 
@@ -32,7 +34,6 @@ class ApplicationSearchWidget final : public QWidget {
     void setPlaceholderText(const QString& text);
     [[nodiscard]] QString query() const;
     void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
-    void rebuildIndex();
 
   signals:
     void locationActivated(const snow_shot::presentation::settings::SettingsLocation& location);
@@ -44,7 +45,8 @@ class ApplicationSearchWidget final : public QWidget {
     void populateResults(const QString& query);
     void handleSelectedValue(const QVariant& value, const QString& label);
 
-    snow_shot::presentation::settings::SettingsSearchIndex m_index;
+    const snow_shot::presentation::settings::SettingsRegistry& m_registry;
+    std::optional<snow_shot::presentation::settings::SettingsSearchIndex> m_index;
     adqt::widgets::AdSelect* m_select = nullptr;
     QAbstractItemDelegate* m_resultDelegate = nullptr;
     QHash<QString, snow_shot::presentation::settings::SettingsLocation> m_locationsByValue;

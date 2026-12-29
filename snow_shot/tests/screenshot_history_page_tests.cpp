@@ -104,8 +104,11 @@ void recordFiltersPreserveLocalDateBoundaries() {
     const QDateTime timestamp(day, QTime(0, 30));
     const QVariant source = QStringLiteral("copy");
     const RecordFilter unrestricted;
-    require(unrestricted.matches(source, timestamp.toUTC()),
+    require(unrestricted.isEmpty() && unrestricted.matches(source, timestamp.toUTC()),
             "unfiltered history includes every source and date");
+    require(!RecordFilter{{source}, {}, {}}.isEmpty() && !RecordFilter{{}, day, {}}.isEmpty() &&
+                !RecordFilter{{}, {}, day}.isEmpty(),
+            "a source or either date boundary must disable unfiltered record sharing");
     const RecordFilter exact{{source}, day, day};
     require(exact.matches(source, timestamp.toUTC()),
             "date boundaries include the selected local day even for UTC records");

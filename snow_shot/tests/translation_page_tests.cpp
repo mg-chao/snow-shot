@@ -791,6 +791,21 @@ void selectedTextNavigation() {
     qunsetenv("SNOW_SHOT_API_BASE_URL");
 }
 
+void translationPagesFollowTheme(QWidget& embedded, QWidget& standalone) {
+    auto& themes = styles::ThemeManager::instance();
+    const auto originalMode = themes.themeMode();
+    auto* embeddedStatus = child<QLabel>(embedded, "translationStatus");
+    auto* standaloneStatus = child<QLabel>(standalone, "translationStatus");
+    for (const auto appearance : {styles::ThemeAppearance::Dark, styles::ThemeAppearance::Light}) {
+        themes.setThemeAppearance(appearance);
+        const auto muted = themes.themeColorScheme().map.colorTextTertiary;
+        require(embeddedStatus->palette().color(QPalette::WindowText) == muted &&
+                    standaloneStatus->palette().color(QPalette::WindowText) == muted,
+                "both translation hosts must follow the active theme");
+    }
+    themes.setThemeMode(originalMode);
+}
+
 void translationTextZoom() {
     namespace storage = snow_shot::storage;
     const auto& fontSizeKey = storage::TranslationPageSettings::textFontSizeKey;
@@ -890,6 +905,7 @@ void translationTextZoom() {
     auto* standaloneSource = child<AdTextEdit>(*modal->contentWidget(), "translationSourceText");
     require(size(standaloneSource) == size(source) && size(standaloneResult) == size(source),
             "standalone opens with the size chosen in the main window");
+    translationPagesFollowTheme(*page, *modal->contentWidget());
     wheel(standaloneResult->viewport(), Qt::ControlModifier, 0, 8);
     require(size(standaloneSource) == originalSize + 2 && size(result) == size(standaloneResult),
             "precise wheel movement in the result updates both open pages");

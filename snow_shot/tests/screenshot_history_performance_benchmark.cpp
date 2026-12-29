@@ -296,6 +296,7 @@ int main(int argc, char** argv) {
     ContentCardWidget content(registry, session);
     const qint64 constructionMs = constructionTimer.elapsed();
     content.resize(900, 556);
+    content.ensureInitialPage();
     content.show();
     QApplication::processEvents();
 

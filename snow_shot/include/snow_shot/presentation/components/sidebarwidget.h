@@ -29,7 +29,6 @@ class SidebarWidget : public QFrame {
     [[nodiscard]] bool isCollapsed() const;
     void setCurrentRoute(const QString& routeKey);
     void setCollapsed(bool collapsed);
-    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void setSkinMaskOpacity(qreal opacity, bool skinActive = false);
 
   signals:
@@ -41,6 +40,7 @@ class SidebarWidget : public QFrame {
     void changeEvent(QEvent* event) override;
 
   private:
+    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void rebuildNavigationModel();
     void applyRouteSelection(const QString& routeKey, bool revealAncestors = true);
     QString normalizeRouteKey(const QString& routeKey) const;

@@ -3,7 +3,6 @@
 
 #include "snow_shot/presentation/settings/settingsregistry.h"
 
-#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -25,39 +24,36 @@ struct SettingsSearchEntry {
     QString path;
     QStringList aliases;
     QStringList optionLabels;
-    int catalogOrder = 0;
 };
 
 struct SettingsSearchRuntimeValues {
     int screenshotDelaySeconds = 3;
 };
 
+// A snapshot of one catalog, locale and set of runtime labels.
 class SettingsSearchIndex final {
   public:
     explicit SettingsSearchIndex(const SettingsRegistry& registry,
                                  SettingsSearchRuntimeValues runtimeValues = {});
 
-    void rebuild();
-    void setRuntimeValues(SettingsSearchRuntimeValues runtimeValues);
+    [[nodiscard]] static QVector<SettingsSearchEntry> pageEntries(const SettingsRegistry& registry);
     [[nodiscard]] const QVector<SettingsSearchEntry>& entries() const;
     [[nodiscard]] QVector<SettingsSearchEntry> search(const QString& query) const;
 
-  public:
+  private:
     struct NormalizedFields {
         QString title;
         QString description;
         QString path;
         QStringList aliases;
         QStringList optionLabels;
+
+        [[nodiscard]] int scoreToken(const QString& token) const;
+        [[nodiscard]] int score(const QStringList& tokens, const QString& query) const;
     };
 
-  private:
-    const SettingsRegistry& m_registry;
-    SettingsSearchRuntimeValues m_runtimeValues;
     QVector<SettingsSearchEntry> m_entries;
     QVector<NormalizedFields> m_normalizedEntries;
-    QHash<QString, QVector<int>> m_postings;
-    QHash<QString, QVector<int>> m_trigramPostings;
 };
 
 } // namespace snow_shot::presentation::settings

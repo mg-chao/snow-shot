@@ -44,41 +44,38 @@ MainContentHeaderWidget::MainContentHeaderWidget(
 }
 
 QString MainContentHeaderWidget::currentSection() const {
-    return m_tabs != nullptr ? m_tabs->currentKey() : QString();
+    return m_tabs->currentKey();
 }
 
 void MainContentHeaderWidget::setSections(
-    const QVector<snow_shot::presentation::settings::SettingsSectionSummary>& sections) {
-    if (m_tabs == nullptr) {
-        return;
-    }
-
+    const QVector<snow_shot::presentation::settings::SettingsSectionSummary>& sections,
+    const QString& selectedSectionId) {
     const QSignalBlocker blocker(m_tabs);
-    m_tabs->clear();
-    m_sections = sections;
-    for (const auto& section : m_sections) {
-        if (section.id.trimmed().isEmpty()) {
-            continue;
+    bool sameSections = m_tabs->count() == sections.size();
+    for (int index = 0; sameSections && index < m_tabs->count(); ++index)
+        sameSections = m_tabs->tabKey(index) == sections.at(index).id;
+
+    if (sameSections) {
+        for (int index = 0; index < m_tabs->count(); ++index)
+            m_tabs->setTabText(index, sections.at(index).label);
+    } else {
+        m_tabs->clear();
+        for (const auto& section : sections) {
+            adqt::widgets::AdTabs::TabItem tab;
+            tab.key = section.id;
+            tab.label = section.label;
+            tab.closable = false;
+            m_tabs->addTab(tab);
         }
-        adqt::widgets::AdTabs::TabItem tab;
-        tab.key = section.id;
-        tab.label = section.label;
-        tab.closable = false;
-        m_tabs->addTab(tab);
     }
-    if (m_tabs->count() > 0) {
-        m_tabs->setCurrentIndex(0);
-    }
-    m_tabs->setVisible(m_tabs->count() > 0);
-    setVisible(m_tabs->count() > 0);
-    updateLayoutMargins(
-        snow_shot::presentation::styles::ThemeManager::instance().themeColorScheme().metricAlias);
+    setCurrentSection(selectedSectionId);
+    m_tabs->setVisible(!sections.isEmpty());
+    setVisible(!sections.isEmpty());
 }
 
 void MainContentHeaderWidget::setCurrentSection(const QString& sectionId) {
-    if (m_tabs == nullptr || m_tabs->count() == 0) {
+    if (m_tabs->count() == 0 || m_tabs->currentKey() == sectionId)
         return;
-    }
     const int sectionIndex = m_tabs->indexOf(sectionId);
     const QSignalBlocker blocker(m_tabs);
     m_tabs->setCurrentIndex(sectionIndex >= 0 ? sectionIndex : 0);

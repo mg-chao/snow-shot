@@ -1,3 +1,4 @@
+#include "theme/theme.h"
 #include "widgets/button.h"
 #include "widgets/checkbox.h"
 #include "widgets/modal.h"
@@ -15,10 +16,12 @@
 #include <QApplication>
 #include <QFocusEvent>
 #include <QImage>
+#include <QLabel>
 #include <QListView>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSignalSpy>
 #include <QTest>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -360,6 +363,247 @@ void modalDismissalPreservesCurrentFocus(AdModal::Mode mode) {
   require(current.hasFocus(), "closing a modal must not refocus its previous trigger");
 }
 
+void popconfirmDescribesPendingContent() {
+  AdButton first;
+  AdButton second;
+  AdButton custom;
+  custom.setAccessibleDescription(QStringLiteral("Application description"));
+  {
+    AdPopconfirm popup;
+    popup.setText(QStringLiteral("<b>Delete?</b>"));
+    popup.setSourceWidget(&first);
+    require(first.accessibleDescription() == QStringLiteral("Delete?"),
+            "a pending confirmation must describe the trigger in plain text");
+    popup.setInformativeText(QStringLiteral("Cannot be undone"));
+    popup.setEnabled(false);
+    popup.setEnabled(true);
+    require(first.accessibleDescription() == QStringLiteral("Cannot be undone"),
+            "pending details must survive changes to the trigger state");
+    popup.setSourceWidget(&custom);
+    popup.setInformativeText({});
+    require(first.accessibleDescription().isEmpty() &&
+                custom.accessibleDescription() == QStringLiteral("Application description"),
+            "rebinding restores the old trigger and respects explicit descriptions");
+    popup.setSourceWidget(&second);
+    popup.setText({});
+    require(second.accessibleDescription().isEmpty(), "clearing a prompt removes its description");
+    popup.setText(QStringLiteral("Try again?"));
+    require(!popup.button(AdPopconfirm::StandardButton::Ok) &&
+                second.accessibleDescription() == QStringLiteral("Try again?"),
+            "accessibility updates must not create controls");
+  }
+  require(second.accessibleDescription().isEmpty(),
+          "destroying a confirmation restores its trigger");
+}
+
+struct PopconfirmFixture {
+  QWidget owner;
+  AdButton trigger{QStringLiteral("Open")};
+  AdPopconfirm popup{&owner};
+
+  explicit PopconfirmFixture(AdPopconfirm::PopupLayerMode layer) {
+    auto* layout = new QVBoxLayout(&owner);
+    layout->addWidget(&trigger);
+    owner.show();
+    owner.activateWindow();
+    settle();
+    popup.setSourceWidget(&trigger);
+    popup.setPopupLayerMode(layer);
+  }
+};
+
+void popconfirmBuildsContentOnFirstOpen(AdPopconfirm::PopupLayerMode layer) {
+  using Button = AdPopconfirm::StandardButton;
+  PopconfirmFixture fixture(layer);
+  auto& popup = fixture.popup;
+  popup.setText(QStringLiteral("Initial"));
+  popup.setText({});
+  popup.show();
+  settle();
+  require(!popup.isVisible() && !popup.button(Button::Ok),
+          "clearing a pending confirmation must remove its content factory");
+  popup.hide();
+
+  popup.setText(QStringLiteral("Confirm"));
+  popup.setInformativeText(QStringLiteral("Latest details"));
+  popup.setButtonText(Button::Ok, QStringLiteral("Proceed"));
+  popup.setDefaultButton(Button::Cancel);
+  int accepted = 0;
+  int rejected = 0;
+  int presses = 0;
+  int visibleStyleResolutions = 0;
+  QSize firstSize;
+  popup.setSemanticStyleResolver([&](const AdPopconfirm::StyleContext& context) {
+    if (context.visible) ++visibleStyleResolutions;
+    return AdPopconfirm::SemanticStyles{};
+  });
+  QObject::connect(&popup, &AdPopconfirm::popupClicked, [&] { ++presses; });
+  QObject::connect(&popup, &AdPopconfirm::visibleChanged, [&](bool visible) {
+    if (!visible || !firstSize.isEmpty()) return;
+    auto* panel = popup.findChild<AdPopover*>()->contentWidget();
+    firstSize = panel->size();
+    int visibleLabels = 0;
+    for (auto* label : panel->findChildren<QLabel*>()) {
+      if (label->isVisible() && !label->text().isEmpty() && label->height() > 0) ++visibleLabels;
+    }
+    require(visibleLabels == 2 && popup.button(Button::Ok)->height() > 0,
+            "the first visibility notification must have fully measured content");
+  });
+  QObject::connect(&popup, &AdPopconfirm::accepted, [&] { ++accepted; });
+  QObject::connect(&popup, &AdPopconfirm::rejected, [&] { ++rejected; });
+  require(!popup.button(Button::Ok) && popup.buttonText(Button::Ok) == QStringLiteral("Proceed"),
+          "configuring a confirmation leaves its controls unbuilt");
+  QTest::mouseClick(&fixture.trigger, Qt::LeftButton);
+  settle();
+  auto* ok = popup.button(Button::Ok);
+  auto* cancel = popup.button(Button::Cancel);
+  require(popup.isVisible() && ok && cancel && cancel->hasFocus() &&
+              ok->text() == QStringLiteral("Proceed") &&
+              ok->accessibleDescription() == QStringLiteral("Latest details"),
+          "an automatic first open uses the latest content, accessibility and focus settings");
+  require(firstSize == popup.findChild<AdPopover*>()->contentWidget()->size() &&
+              visibleStyleResolutions == 1,
+          "opening must resolve the visible style and final size in one pass");
+  auto* panel = popup.findChild<AdPopover*>()->contentWidget();
+  QTest::mouseClick(panel->findChild<QLabel*>(), Qt::LeftButton);
+  require(presses == 1, "a press on the message bubbles to the panel once");
+  QTest::mouseClick(ok, Qt::RightButton);
+  require(presses == 2, "a non-activating button press emits a single popup click");
+  QTest::keyClick(cancel, Qt::Key_Escape);
+  settle();
+  require(!popup.isVisible() && rejected == 1 && accepted == 0,
+          "Escape rejects the newly created confirmation exactly once");
+  popup.setText({});
+  popup.setInformativeText({});
+  require(fixture.trigger.accessibleDescription().isEmpty(),
+          "clearing a retained panel removes its previous accessible description");
+  popup.setText(QStringLiteral("Confirm again"));
+  popup.show();
+  settle();
+  require(popup.isVisible() && popup.button(Button::Ok) == ok,
+          "restoring the prompt reuses the panel on explicit show");
+  popup.setButtonText(Button::Ok, QStringLiteral("Continue"));
+  require(ok->accessibleName() == QStringLiteral("Continue"),
+          "visible button changes update accessibility immediately");
+  QTest::mouseClick(ok, Qt::LeftButton);
+  settle();
+  require(presses == 3, "a button press emits exactly one popup click");
+  require(!popup.isVisible() && accepted == 1 && rejected == 1,
+          "reopening a confirmation must not duplicate action handlers");
+  popup.show();
+  settle();
+  require(popup.isVisible(), "destroying an open confirmation must be safe");
+}
+
+void popconfirmFocusUsesCurrentDefault(AdPopconfirm::PopupLayerMode layer) {
+  using Button = AdPopconfirm::StandardButton;
+  PopconfirmFixture fixture(layer);
+  auto& popup = fixture.popup;
+  popup.setText(QStringLiteral("Delete?"));
+  popup.setDefaultButton(Button::Ok);
+  QObject::connect(&popup, &AdPopconfirm::visibleChanged, &popup, [&](bool visible) {
+    if (visible) popup.setDefaultButton(Button::Cancel);
+  });
+  QSignalSpy accepted(&popup, &AdPopconfirm::accepted);
+  QSignalSpy rejected(&popup, &AdPopconfirm::rejected);
+  popup.show();
+  settle();
+  auto* cancel = popup.button(Button::Cancel);
+  require(cancel && cancel->hasFocus(),
+          "initial focus must follow the default selected by the visibility handler");
+  QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+  settle();
+  require(accepted.isEmpty() && rejected.count() == 1,
+          "Enter must activate the current default exactly once");
+}
+
+void popconfirmMeasuresButtonsInScope(AdPopconfirm::PopupLifetime lifetime) {
+  using Button = AdPopconfirm::StandardButton;
+  PopconfirmFixture fixture(AdPopconfirm::PopupLayerMode::InWindow);
+  fixture.owner.resize(600, 500);
+  adqt::theme::ThemeOverride scope;
+  scope.controlHeight = 48;
+  scope.fontSize = 24;
+  adqt::theme::ThemeManager::instance().setScopeOverride(&fixture.owner, scope);
+  auto& popup = fixture.popup;
+  popup.setPopupLifetime(lifetime);
+  AdPopconfirm::ComponentTokens tokens;
+  tokens.popupMaximumWidth = 480;
+  popup.setComponentTokens(tokens);
+  popup.setText(QStringLiteral("Delete?"));
+  popup.setButtonText(Button::Ok, QStringLiteral("Continue"));
+  QSize firstSize;
+  auto* popover = popup.findChild<AdPopover*>();
+  QObject::connect(&popup, &AdPopconfirm::visibleChanged, &popup, [&](bool visible) {
+    if (!visible || !firstSize.isEmpty()) return;
+    firstSize = popover->contentWidget()->size();
+    for (Button action : {Button::Ok, Button::Cancel}) {
+      const auto* button = popup.button(action);
+      require(button && button->width() >= button->sizeHint().width() &&
+                  button->height() >= button->sizeHint().height(),
+              "the first visible layout must accommodate the themed buttons");
+    }
+  });
+  popup.show();
+  settle();
+  require(!firstSize.isEmpty() && firstSize == popover->contentWidget()->size(),
+          "the first layout must be final at the visibility notification");
+  popup.hide();
+  settle();
+  popup.show();
+  settle();
+  require(firstSize == popover->contentWidget()->size(),
+          "themed confirmation content must keep its size on reopening");
+
+  popup.setStandardButtons({});
+  settle();
+  const QSize messageOnly = popover->contentWidget()->size();
+  require(messageOnly.height() < firstSize.height(),
+          "removing the buttons must release the space for the button row");
+  popup.setText(QStringLiteral("This confirmation needs more than one line. ").repeated(3));
+  settle();
+  const QSize wrapped = popover->contentWidget()->size();
+  const auto margins = popover->contentMargins();
+  require(wrapped.width() + margins.left() + margins.right() <= popover->maximumWidth() &&
+              wrapped.height() > messageOnly.height(),
+          "long prompts must wrap within the popup width even without buttons");
+}
+
+void popconfirmReplacesManualPromptInPlace(AdPopconfirm::PopupLayerMode layer) {
+  using Button = AdPopconfirm::StandardButton;
+  PopconfirmFixture fixture(layer);
+  auto& popup = fixture.popup;
+  popup.setVisibilityMode(AdPopconfirm::VisibilityMode::Manual);
+  popup.setText(QStringLiteral("Delete?"));
+  popup.show();
+  settle();
+  auto* popover = popup.findChild<AdPopover*>();
+  QPointer<QWidget> panel = popover->contentWidget();
+  QPointer<AdButton> cancel = popup.button(Button::Cancel);
+  require(popup.isVisible() && panel && cancel, "manual confirmation must open with content");
+  QSignalSpy changes(&popup, &AdPopconfirm::visibleChanged);
+  QSignalSpy requests(&popup, &AdPopconfirm::visibilityRequested);
+  popup.setText({});
+  popup.setText(QStringLiteral(" "));
+  settle();
+  require(popup.isVisible() && !popover->contentWidget() &&
+              fixture.trigger.accessibleDescription().isEmpty(),
+          "clearing manual content must remove the prompt without closing the popup");
+  popup.setInformativeText(QStringLiteral("Discard changes?"));
+  settle();
+  require(popup.isVisible() && changes.isEmpty() && requests.isEmpty(),
+          "replacing a manual prompt must not change or request visibility");
+  require(panel && popover->contentWidget() == panel && cancel && cancel->isVisible() &&
+              popup.button(Button::Cancel) == cancel &&
+              cancel->accessibleDescription() == QStringLiteral("Discard changes?"),
+          "replacing a manual prompt must restore the panel with updated content");
+  QTest::mouseClick(cancel, Qt::LeftButton);
+  settle();
+  require(popup.isVisible() && changes.isEmpty() && requests.count() == 1 &&
+              !requests.constFirst().constFirst().toBool(),
+          "the restored panel must request dismissal only when activated");
+}
+
 void popconfirmDismissalPreservesCurrentFocus(bool action) {
   QWidget owner;
   auto* layout = new QVBoxLayout(&owner);
@@ -563,6 +807,15 @@ int main(int argc, char* argv[]) {
     // of the focus outline classification.
     modalDismissalPreservesCurrentFocus(AdModal::Mode::Overlay);
     modalDismissalPreservesCurrentFocus(AdModal::Mode::Window);
+    popconfirmDescribesPendingContent();
+    for (auto layer :
+         {AdPopconfirm::PopupLayerMode::InWindow, AdPopconfirm::PopupLayerMode::QtTool}) {
+      popconfirmBuildsContentOnFirstOpen(layer);
+      popconfirmFocusUsesCurrentDefault(layer);
+      popconfirmReplacesManualPromptInPlace(layer);
+    }
+    popconfirmMeasuresButtonsInScope(AdPopconfirm::PopupLifetime::Retained);
+    popconfirmMeasuresButtonsInScope(AdPopconfirm::PopupLifetime::RecreateOnOpen);
     popconfirmDismissalPreservesCurrentFocus(false);
     popconfirmDismissalPreservesCurrentFocus(true);
     focusOutlineRequiresKeyboardInput<AdButton>();

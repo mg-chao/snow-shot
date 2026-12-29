@@ -5,6 +5,7 @@
 #include "snow_shot/presentation/components/contentcardwidget.h"
 #include "snow_shot/presentation/components/maincontentheaderwidget.h"
 #include "snow_shot/presentation/components/pinnedwindowmanagementpagewidget.h"
+#include "snow_shot/presentation/components/settingspagewidget.h"
 #include "snow_shot/presentation/components/sidebarwidget.h"
 #include "snow_shot/presentation/components/titlebarwidget.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
@@ -52,6 +53,7 @@
 #include <QSignalBlocker>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTranslator>
 #include <QWidget>
 
 #include <cstdlib>
@@ -379,10 +381,12 @@ void skinMasksCompositeOnceAndSurviveThemeChanges() {
     SidebarWidget sidebar(registry, &host);
     sidebar.setGeometry(0, 50, 220, 500);
     MainContentHeaderWidget header(themeManager.themeColorScheme().metricAlias, &host);
-    header.setSections(registry.catalog().sectionSummaries(QStringLiteral("global-hotkeys")));
+    header.setSections(registry.catalog().sectionSummaries(QStringLiteral("global-hotkeys")),
+                       registry.defaultLocation().sectionId);
     header.setGeometry(230, 50, 650, 90);
     ContentCardWidget card(registry, session, &host);
     card.setGeometry(230, 150, 650, 400);
+    card.ensureInitialPage();
     host.show();
     flushEvents();
 
@@ -482,6 +486,119 @@ void sidebarLayoutIsFinalAtFirstShow() {
     preferences.setSidebarCollapsed(false);
 }
 
+void firstShowUsesOnlyTheRequestedPage() {
+    class FilterTranslator final : public QTranslator {
+      public:
+        QString translate(const char*, const char* source, const char*, int) const override {
+            if (QLatin1StringView(source) == "All sources")
+                ++lookups;
+            return {};
+        }
+        mutable int lookups = 0;
+    };
+
+    const auto& registry = settings::builtInSettingsRegistry();
+    snow_shot::presentation::GlobalShortcutManager shortcuts;
+    settings::BuiltInSettingsBackend backend(shortcuts);
+    settings::SettingsRuntimeSession session(registry, backend);
+    int syncChecks = 0;
+    QObject::connect(&session, &settings::SettingsRuntimeSession::cloudSettingsSyncCheckRequested,
+                     &session, [&] { ++syncChecks; });
+    for (const auto& pageId :
+         {QStringLiteral("screenshot-history"), QStringLiteral("pin-to-screen-management"),
+          QStringLiteral("about")}) {
+        MainWindow window(registry, session);
+        auto* card = window.findChild<ContentCardWidget*>();
+        auto* sidebar = window.findChild<SidebarWidget*>();
+        auto* header = window.findChild<MainContentHeaderWidget*>();
+        require(card && sidebar && header && card->currentLocation().isEmpty() &&
+                    card->currentRoute().isEmpty() && !card->findChild<SettingsPageWidget*>(),
+                "constructing the window must leave the first destination open");
+        int navigations = 0;
+        QObject::connect(card, &ContentCardWidget::routeChanged, &window, [&] { ++navigations; });
+        QObject::connect(&window, &MainWindow::aboutToShowAndActivate, &window, [&] {
+            require(card->currentLocation().pageId == pageId &&
+                        sidebar->currentRoute() == registry.catalog().page(pageId)->route &&
+                        header->isHidden(),
+                    "the requested page and sidebar must be ready before activation");
+        });
+        if (pageId == u"screenshot-history")
+            window.showScreenshotHistory();
+        else if (pageId == u"pin-to-screen-management")
+            window.showPinToScreenManagement();
+        else
+            window.showAbout();
+        flushEvents();
+        window.hide();
+        window.showAndActivate();
+        flushEvents();
+        require(navigations == 1 && syncChecks == 0 && !card->findChild<SettingsPageWidget*>(),
+                "show and reactivation must skip the unrelated settings page and sync check");
+        if (pageId != u"about") {
+            FilterTranslator translator;
+            require(QCoreApplication::installTranslator(&translator), "install filter translator");
+            QEvent languageChange(QEvent::LanguageChange);
+            QApplication::sendEvent(&window, &languageChange);
+            require(translator.lookups == 1, "the active page translates its filters exactly once");
+            QCoreApplication::removeTranslator(&translator);
+        }
+    }
+
+    {
+        MainWindow activated(registry, session);
+        bool ready = false;
+        QObject::connect(&activated, &MainWindow::aboutToShowAndActivate, &activated, [&] {
+            auto* card = activated.findChild<ContentCardWidget*>();
+            auto* header = activated.findChild<MainContentHeaderWidget*>();
+            ready = card && header &&
+                    card->currentLocation().pageId == registry.defaultLocation().pageId &&
+                    card->currentLocation().itemId.isEmpty() &&
+                    header->currentSection() == registry.defaultLocation().sectionId;
+        });
+        activated.showAndActivate();
+        require(ready, "default navigation must finish before the activation notification");
+    }
+
+    MainWindow window(registry, session);
+    auto* card = window.findChild<ContentCardWidget*>();
+    auto* header = window.findChild<MainContentHeaderWidget*>();
+    auto* sidebar = window.findChild<SidebarWidget*>();
+    require(card && header && sidebar, "the main window must expose its navigation widgets");
+    window.show();
+    const QSize firstSize = card->size();
+    flushEvents();
+    require(card->size() == firstSize, "the first layout must already include the section header");
+    require(card->currentLocation().pageId == registry.defaultLocation().pageId &&
+                sidebar->currentRoute() == card->currentRoute() && header->isVisible() &&
+                header->currentSection() == registry.defaultLocation().sectionId,
+            "a generic first show must select the default page and section");
+
+    const auto sections = card->currentSections();
+    require(sections.size() > 2, "the default page has multiple sections");
+    const auto sectionId = sections.at(2).id;
+    card->activateSection(sectionId);
+    flushEvents();
+    QEvent languageChange(QEvent::LanguageChange);
+    QApplication::sendEvent(&window, &languageChange);
+    flushEvents();
+    require(card->currentLocation().sectionId == sectionId && header->currentSection() == sectionId,
+            "retranslating a page must preserve its active section and tab");
+
+    QPointer<SettingsPageWidget> retiring = card->findChild<SettingsPageWidget*>();
+    require(retiring, "the active settings page should own navigation until it is replaced");
+    settings::SettingsCommand command;
+    command.location.pageId = QStringLiteral("about");
+    retiring->commandRequested(command);
+    require(retiring && !retiring->isVisible() && !card->findChild<SettingsPageWidget*>(),
+            "a page may navigate away during its own signal and leave the layout immediately");
+    command.location.pageId = QStringLiteral("general");
+    retiring->commandRequested(command);
+    require(card->currentLocation().pageId == QStringLiteral("about"),
+            "a retiring page cannot navigate the new page");
+    flushEvents();
+    require(retiring.isNull(), "navigation releases the old page on the next event loop");
+}
+
 void mainWindowTitlesKeepSmoothRendering() {
     const QFont applicationFont = QApplication::font();
     const auto& registry = settings::builtInSettingsRegistry();
@@ -507,8 +624,8 @@ void mainWindowTitlesKeepSmoothRendering() {
     modal.setMode(adqt::widgets::AdModal::Mode::Window);
     modal.setContentWidget(new QWidget);
     modal.open();
-    auto* caption = modal.contentWidget()->window()->findChild<QWidget*>(
-        QStringLiteral("ad-modal-header"));
+    auto* caption =
+        modal.contentWidget()->window()->findChild<QWidget*>(QStringLiteral("ad-modal-header"));
     require(caption != nullptr, "the dialog must expose a platform caption");
     for (auto preset : {styles::ThemePreset::Compact, styles::ThemePreset::Default}) {
         auto& themes = styles::ThemeManager::instance();
@@ -589,7 +706,7 @@ void mainWindowFontSizeUpdates() {
     settings::BuiltInSettingsBackend backend(shortcuts);
     settings::SettingsRuntimeSession session(registry, backend);
     MainWindow window(registry, session);
-    window.showSettingsLocation(QStringLiteral("general-appearance"), QStringLiteral("general"));
+    window.showLocation({QStringLiteral("general-appearance"), QStringLiteral("general"), {}});
     window.show();
     flushEvents();
     auto* card = window.findChild<ContentCardWidget*>();
@@ -923,7 +1040,7 @@ void mainWindowSkinIsContinuousAndRestoresTheme(const QString& previewDirectory)
     };
     for (const auto appearance : {styles::ThemeAppearance::Light, styles::ThemeAppearance::Dark}) {
         themeManager.setThemeAppearance(appearance);
-        window.showSettingsLocation(QStringLiteral("general-appearance"), QStringLiteral("skin"));
+        window.showLocation({QStringLiteral("general-appearance"), QStringLiteral("skin"), {}});
         require(configuration.setValue(QStringLiteral("interface/skin_mask_opacity"), 100),
                 "restore control backgrounds before taking their reference");
         waitUntil([&] { return controller->maskOpacity() == 1.0; });
@@ -1008,8 +1125,7 @@ void mainWindowSkinIsContinuousAndRestoresTheme(const QString& previewDirectory)
             const QString theme = appearance == styles::ThemeAppearance::Light
                                       ? QStringLiteral("light")
                                       : QStringLiteral("dark");
-            window.showSettingsLocation(QStringLiteral("general-appearance"),
-                                        QStringLiteral("skin"));
+            window.showLocation({QStringLiteral("general-appearance"), QStringLiteral("skin"), {}});
             for (const QString& mode : {QStringLiteral("overlay"), QStringLiteral("contain")}) {
                 require(
                     configuration.setValues({{QStringLiteral("interface/skin_display_mode"), mode},
@@ -1357,6 +1473,11 @@ int main(int argc, char** argv) {
     require(storage.initialize({directory.path(), directory.path(), 8000}).success,
             "initialize isolated font test storage");
     styles::ThemeManager::instance().initialize(application);
+    if (QApplication::arguments().contains(QStringLiteral("--initial-navigation-only"))) {
+        firstShowUsesOnlyTheRequestedPage();
+        storage.shutdown();
+        return 0;
+    }
     if (QApplication::arguments().contains(QStringLiteral("--translation-navigation-only"))) {
         translationNavigationPreservesSelectionFeedback();
         storage.shutdown();

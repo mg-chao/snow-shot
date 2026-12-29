@@ -38,8 +38,6 @@ class TranslationPageWidget final : public QWidget {
     void beginSelectedTextCapture();
     void cancelSelectedTextCapture();
     [[nodiscard]] bool finishSelectedTextCapture(const QString& text);
-    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
-    void retranslateUi();
     void copyResult(bool closeWindow);
 
   signals:
@@ -52,6 +50,8 @@ class TranslationPageWidget final : public QWidget {
     void changeEvent(QEvent* event) override;
 
   private:
+    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
+    void retranslateUi();
     void syncState();
     void scheduleResultUpdate();
     void flushResultUpdate();

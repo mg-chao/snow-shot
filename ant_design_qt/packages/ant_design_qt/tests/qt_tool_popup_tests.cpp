@@ -2771,6 +2771,10 @@ void QtToolPopupTest::popoverOpeningPrecedesSurfaceVisibility() {
     QStringList transitions;
     connect(&popover, &AdPopover::popupOpening, &host, [&] {
       QVERIFY(!popover.surfaceWidget() || !popover.surfaceWidget()->isVisible());
+      // A retained content owner may update its style before each presentation.
+      popover.setMaximumWidth(popover.maximumWidth() + 1);
+      popover.refreshPopupLayout();
+      QVERIFY(!popover.surfaceWidget() || !popover.surfaceWidget()->isVisible());
       transitions.append(QStringLiteral("opening"));
     });
     connect(&popover, &AdPopover::visibleChanged, &host, [&](bool visible) {

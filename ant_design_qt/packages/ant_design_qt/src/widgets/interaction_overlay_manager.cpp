@@ -181,34 +181,21 @@ QList<QWidget*> visibleSurfaceWidgets(const QWidget* hostWindow) {
     return surfaces;
   }
 
-  QVector<const QObject*> pending;
-  const QObjectList& rootChildren = hostWindow->children();
-  pending.reserve(rootChildren.size());
-  for (const QObject* child : rootChildren) {
-    pending.push_back(child);
-  }
-
+  // Focus can move while Qt is deleting a popup's children. Walk only visible
+  // widget branches in this window, skipping empty slots in the child list.
+  QVector<const QWidget*> pending{hostWindow};
   while (!pending.isEmpty()) {
-    const QObject* node = pending.back();
-    pending.pop_back();
-
-    const QObjectList& childNodes = node->children();
-    for (const QObject* child : childNodes) {
+    const QWidget* parent = pending.takeLast();
+    for (QObject* object : parent->children()) {
+      auto* child = qobject_cast<QWidget*>(object);
+      if (!child || child->isWindow() || !child->isVisible()) {
+        continue;
+      }
       pending.push_back(child);
+      if (child->property(kInteractionSurfaceProperty).toBool() && !isOverlayWidget(child)) {
+        surfaces.append(child);
+      }
     }
-
-    const QWidget* candidate = qobject_cast<const QWidget*>(node);
-    if (!candidate || candidate->window() != hostWindow) {
-      continue;
-    }
-
-    if (!candidate->property(kInteractionSurfaceProperty).toBool()) {
-      continue;
-    }
-    if (!candidate->isVisible() || isOverlayWidget(candidate)) {
-      continue;
-    }
-    surfaces.append(const_cast<QWidget*>(candidate));
   }
   return surfaces;
 }

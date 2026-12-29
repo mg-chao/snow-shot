@@ -1,3 +1,4 @@
+#include "snow_shot/presentation/components/contentcardwidget.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
 #include "snow_shot/presentation/mainwindow.h"
 #include "snow_shot/presentation/settings/settingsbackend.h"
@@ -119,7 +120,8 @@ void requireNoSkinObjects(const QApplication& application, const MainWindow& win
     }
 }
 
-QJsonObject measure(QApplication& application, const QString& theme, const QString& label) {
+QJsonObject measure(QApplication& application, const QString& theme, const QString& label,
+                    const QString& route) {
     const double residentBeforeUi = residentBytes();
     QElapsedTimer startup;
     startup.start();
@@ -127,10 +129,22 @@ QJsonObject measure(QApplication& application, const QString& theme, const QStri
     snow_shot::presentation::GlobalShortcutManager shortcuts;
     settings::BuiltInSettingsBackend backend(shortcuts);
     settings::SettingsRuntimeSession session(registry, backend);
+    QElapsedTimer opening;
+    opening.start();
     MainWindow window(registry, session);
     const double constructionMs = milliseconds(startup);
-    window.showScreenshotSettings();
+    if (route == u"screenshot-history")
+        window.showScreenshotHistory();
+    else if (route == u"pin-to-screen-management")
+        window.showPinToScreenManagement();
+    else if (route == u"global-hotkeys")
+        window.showAndActivate();
+    else
+        window.showScreenshotSettings();
     flushEvents();
+    const double firstDisplayMs = milliseconds(opening);
+    const auto* card = window.findChild<ContentCardWidget*>();
+    require(card && card->currentLocation().pageId == route, "show the requested page");
     // Offscreen screens can clamp the initial show. Resize the visible window so
     // the baseline and feature builds render the same logical surface at any DPR.
     window.resize(900, 640);
@@ -169,7 +183,7 @@ QJsonObject measure(QApplication& application, const QString& theme, const QStri
     requireNoSkinObjects(application, window);
     return {{QStringLiteral("label"), label},
             {QStringLiteral("theme"), theme},
-            {QStringLiteral("route"), QStringLiteral("screenshots")},
+            {QStringLiteral("route"), route},
             {QStringLiteral("qt_version"), QString::fromLatin1(qVersion())},
             {QStringLiteral("platform"), QApplication::platformName()},
             {QStringLiteral("root_class"), QString::fromLatin1(central->metaObject()->className())},
@@ -182,6 +196,7 @@ QJsonObject measure(QApplication& application, const QString& theme, const QStri
             {QStringLiteral("warmup_paints"), WARMUP_PAINTS},
             {QStringLiteral("measured_paints"), MEASURED_PAINTS},
             {QStringLiteral("construction_ms"), constructionMs},
+            {QStringLiteral("first_display_ms"), firstDisplayMs},
             {QStringLiteral("first_render_ms"), firstPaintMs},
             {QStringLiteral("startup_ms"), startupMs},
             {QStringLiteral("cached_paint"), distribution(paints)},
@@ -199,15 +214,22 @@ int main(int argc, char** argv) {
     const auto outputIndex = arguments.indexOf(QStringLiteral("--output"));
     const auto labelIndex = arguments.indexOf(QStringLiteral("--label"));
     const auto themeIndex = arguments.indexOf(QStringLiteral("--theme"));
+    const auto routeIndex = arguments.indexOf(QStringLiteral("--route"));
     const QString outputPath = outputIndex < 0 ? QString{} : arguments.value(outputIndex + 1);
     const QString label =
         labelIndex < 0 ? QStringLiteral("unskinned") : arguments.value(labelIndex + 1);
     const QString theme =
         themeIndex < 0 ? QStringLiteral("light") : arguments.value(themeIndex + 1);
+    const QString route =
+        routeIndex < 0 ? QStringLiteral("screenshots") : arguments.value(routeIndex + 1);
     if (outputPath.isEmpty() || label.isEmpty() ||
+        (route != u"screenshots" && route != u"screenshot-history" &&
+         route != u"pin-to-screen-management" && route != u"global-hotkeys") ||
         (theme != QStringLiteral("light") && theme != QStringLiteral("dark"))) {
-        std::cerr << "Usage: no-skin benchmark --output result.json [--label baseline] "
-                     "[--theme light|dark]\n";
+        std::cerr
+            << "Usage: no-skin benchmark --output result.json [--label baseline] "
+               "[--theme light|dark] "
+               "[--route screenshots|screenshot-history|pin-to-screen-management|global-hotkeys]\n";
         return EXIT_FAILURE;
     }
     try {
@@ -222,7 +244,7 @@ int main(int argc, char** argv) {
                                             ? styles::ThemeAppearance::Light
                                             : styles::ThemeAppearance::Dark);
         flushEvents();
-        const QJsonDocument report(measure(application, theme, label));
+        const QJsonDocument report(measure(application, theme, label, route));
         storage.shutdown();
         require(QDir().mkpath(QFileInfo(outputPath).absolutePath()),
                 "create the benchmark report directory");

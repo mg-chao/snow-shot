@@ -439,9 +439,8 @@ void SidebarWidget::changeEvent(QEvent* event) {
         return;
     }
 
-    const QString route = m_currentRoute;
+    // The menu restores selection by stable ID. Revealing the route would reopen closed groups.
     rebuildNavigationModel();
-    applyRouteSelection(route);
     syncCollapsedPresentation();
 }
 

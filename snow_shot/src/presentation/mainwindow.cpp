@@ -110,16 +110,14 @@ MainWindow::MainWindow(const snow_shot::presentation::settings::SettingsRegistry
 
     snow_shot::presentation::installWindowCloseShortcut(this, [this] { close(); });
 
-    // Let the child widgets inherit the final palette during construction. Changing it
-    // after buildUi() would send another palette change through the entire settings page.
+    // Let the widget tree inherit the final palette during construction.
     const auto& themeManager = snow_shot::presentation::styles::ThemeManager::instance();
+    connect(&themeManager, &snow_shot::presentation::styles::ThemeManager::themeChanged, this,
+            &MainWindow::applyTheme);
     applyTheme(themeManager.themeColorScheme());
     menuBar()->hide();
     statusBar()->hide();
-
     buildUi();
-    connect(&themeManager, &snow_shot::presentation::styles::ThemeManager::themeChanged, this,
-            &MainWindow::applyTheme);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
@@ -272,16 +270,14 @@ void MainWindow::buildUi() {
             &ContentCardWidget::navigateTo);
     connect(m_contentCard, &ContentCardWidget::routeChanged, m_sidebar,
             &SidebarWidget::setCurrentRoute);
-    connect(m_contentCard, &ContentCardWidget::sectionListChanged, this, [this]() {
-        if (m_contentHeader != nullptr && m_contentCard != nullptr) {
-            m_contentHeader->setSections(m_contentCard->currentSections());
-        }
-    });
-    connect(m_contentCard, &ContentCardWidget::locationChanged, this,
-            [this](const snow_shot::presentation::settings::SettingsLocation& location) {
-                if (m_contentHeader != nullptr) {
-                    m_contentHeader->setCurrentSection(location.sectionId);
-                }
+    connect(contentCard, &ContentCardWidget::sectionListChanged, contentHeader,
+            [contentCard, contentHeader] {
+                contentHeader->setSections(contentCard->currentSections(),
+                                           contentCard->currentLocation().sectionId);
+            });
+    connect(contentCard, &ContentCardWidget::locationChanged, contentHeader,
+            [contentHeader](const snow_shot::presentation::settings::SettingsLocation& location) {
+                contentHeader->setCurrentSection(location.sectionId);
             });
     connect(m_contentCard, &ContentCardWidget::screenshotRequested, this,
             &MainWindow::screenshotRequested);
@@ -314,9 +310,6 @@ void MainWindow::buildUi() {
             &MainWindow::pinnedWindowImageEditingRequested);
     connect(m_contentCard, &ContentCardWidget::pinnedWindowImageCompressionRequested, this,
             &MainWindow::pinnedWindowImageCompressionRequested);
-    m_contentCard->setCurrentRoute(m_sidebar->currentRoute());
-    m_contentHeader->setSections(m_contentCard->currentSections());
-    m_contentHeader->setCurrentSection(m_contentCard->currentLocation().sectionId);
     auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
     connect(&configuration, &snow_shot::storage::ConfigurationStore::valueChanged, this,
             [this](const QString& key) {
@@ -392,53 +385,40 @@ void MainWindow::applySkinAppearance() {
 
 void MainWindow::showAppPermissions(const QString& permissionId) {
 #ifdef Q_OS_MACOS
-    if (m_contentCard)
-        m_contentCard->navigateTo(
-            {QStringLiteral("app-permissions"), QStringLiteral("permissions"), permissionId});
-#else
-    Q_UNUSED(permissionId);
-#endif
-    showAndActivate();
-#ifdef Q_OS_MACOS
+    showLocation({QStringLiteral("app-permissions"), QStringLiteral("permissions"), permissionId});
     adqt::widgets::AdMessage::Request request;
     request.key = QStringLiteral("main-app-permission-required");
     request.content = tr("Grant the required permission to continue");
     adqt::widgets::AdMessageService::warning(std::move(request), this);
+#else
+    Q_UNUSED(permissionId);
+    showAndActivate();
 #endif
 }
 
-void MainWindow::showScreenshotSettings() {
-    if (m_contentCard != nullptr) {
-        m_contentCard->showScreenshotSettings();
-    }
+void MainWindow::showLocation(const snow_shot::presentation::settings::SettingsLocation& location) {
+    m_contentCard->navigateTo(location);
     showAndActivate();
 }
 
-void MainWindow::showSettingsLocation(const QString& pageId, const QString& sectionId) {
-    if (m_contentCard)
-        m_contentCard->navigateTo({pageId, sectionId, {}});
-    showAndActivate();
+void MainWindow::showScreenshotSettings() {
+    showLocation({QStringLiteral("screenshots"), QStringLiteral("screenshot-settings"), {}});
 }
 
 void MainWindow::showGeneralSettings() {
-    if (m_contentCard != nullptr) {
-        m_contentCard->showGeneralSettings();
-    }
-
-    showAndActivate();
+    showLocation({QStringLiteral("general"), QStringLiteral("language"), {}});
 }
 
 void MainWindow::showAbout() {
-    showAndActivate();
-    if (m_contentCard != nullptr) {
-        m_contentCard->navigateTo({QStringLiteral("about"), {}, {}});
-    }
+    showLocation({QStringLiteral("about"), {}, {}});
 }
 
 void MainWindow::showTranslation(const QString& text) {
-    if (m_contentCard != nullptr) {
-        m_contentCard->showTranslation(text);
-    }
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    m_contentCard->navigateTo({QStringLiteral("translation"), {}, {}});
+    if (auto* page = m_contentCard->translationPage())
+        page->setSourceText(text);
+#endif
     showAndActivate();
     if (text.trimmed().isEmpty()) {
         showEmptyTranslationWarning();
@@ -475,7 +455,7 @@ std::optional<QString> MainWindow::selectedTextBeforeTranslation() const {
 }
 
 void MainWindow::beginSelectedTextTranslation() {
-    m_contentCard->setCurrentRoute(QStringLiteral("/tools/translation"));
+    m_contentCard->navigateTo({QStringLiteral("translation"), {}, {}});
     if (auto* page = m_contentCard->translationPage()) {
         page->beginSelectedTextCapture();
         emit aboutToShowAndActivate();
@@ -505,23 +485,15 @@ void MainWindow::cancelSelectedTextTranslation() {
 #endif
 
 void MainWindow::openTranslationPage() {
-    if (m_contentCard != nullptr)
-        m_contentCard->setCurrentRoute(QStringLiteral("/tools/translation"));
-    showAndActivate();
+    showLocation({QStringLiteral("translation"), {}, {}});
 }
 
 void MainWindow::showScreenshotHistory() {
-    showAndActivate();
-    if (m_contentCard != nullptr) {
-        m_contentCard->navigateTo({QStringLiteral("screenshot-history"), {}, {}});
-    }
+    showLocation({QStringLiteral("screenshot-history"), {}, {}});
 }
 
 void MainWindow::showPinToScreenManagement() {
-    showAndActivate();
-    if (m_contentCard != nullptr) {
-        m_contentCard->navigateTo({QStringLiteral("pin-to-screen-management"), {}, {}});
-    }
+    showLocation({QStringLiteral("pin-to-screen-management"), {}, {}});
 }
 
 void MainWindow::trackHistoryBatchExport(QObject& session) {
@@ -529,7 +501,15 @@ void MainWindow::trackHistoryBatchExport(QObject& session) {
         m_contentCard->trackHistoryBatchExport(session);
 }
 
+void MainWindow::setVisible(bool visible) {
+    // Direct QWidget::show() must also prepare the header before Qt's first layout.
+    if (visible && m_contentCard)
+        m_contentCard->ensureInitialPage();
+    QMainWindow::setVisible(visible);
+}
+
 void MainWindow::showAndActivate() {
+    m_contentCard->ensureInitialPage();
     emit aboutToShowAndActivate();
     if (isMinimized()) {
         showNormal();
@@ -582,24 +562,13 @@ void MainWindow::applyTheme(const snow_shot::presentation::styles::ThemeColorSch
         m_skinBackground->setBaseColor(scheme.map.colorBgLayout);
     }
 
-    if (m_titleBar != nullptr) {
-        m_titleBar->applyTheme(scheme);
 #ifdef Q_OS_MACOS
-        if (m_titleBar->height() != scheme.metricAlias.controlHeight) {
-            m_titleBar->setFixedHeight(scheme.metricAlias.controlHeight);
-            setupNativeTitleBar();
-            syncTitleBarBottomShadowGeometry();
-        }
+    if (m_titleBar != nullptr && m_titleBar->height() != scheme.metricAlias.controlHeight) {
+        m_titleBar->setFixedHeight(scheme.metricAlias.controlHeight);
+        setupNativeTitleBar();
+        syncTitleBarBottomShadowGeometry();
+    }
 #endif
-    }
-
-    if (m_contentCard != nullptr) {
-        m_contentCard->applyTheme(scheme);
-    }
-
-    if (m_contentHeader != nullptr) {
-        m_contentHeader->applyTheme(scheme);
-    }
 
     update();
 }

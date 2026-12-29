@@ -203,6 +203,7 @@ class AdPopconfirm final : public QObject {
   QWidget* sourceWidget() const;
   void setSourceWidget(QWidget* widget);
 
+  // Buttons are created on first open. Use the button properties to configure them before then.
   AdButton* button(StandardButton button) const;
 
   ComponentTokens componentTokens() const;
