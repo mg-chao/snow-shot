@@ -2084,7 +2084,8 @@ PinnedWindowRepository::PinnedWindowRepository(
                     }
                 } else {
                     impl->error = QStringLiteral("Pinned-window index could not be saved");
-                    qCWarning(storageLog) << impl->error << "root:" << impl->root;
+                    if (impl->error != previousError)
+                        qCWarning(storageLog) << impl->error << "root:" << impl->root;
                     if (impl->stopping) {
                         impl->dirty = false;
                         impl->flushRequested = false;

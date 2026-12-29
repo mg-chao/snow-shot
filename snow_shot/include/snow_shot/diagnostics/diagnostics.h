@@ -138,9 +138,12 @@ class DiagnosticsService final : public QObject {
     QString crashPipeName() const;
     QProcessEnvironment childProcessEnvironment() const;
     QString crashCaptureDirectory() const;
-    void record(QtMsgType level, const QString& category, const QString& event,
-                const QString& message = {}, const QJsonObject& fields = {},
-                const QMessageLogContext& context = {}) noexcept;
+    // Native and Qt adapters also honor admission when forwarding to the console.
+    // This decision is independent of eventual file delivery.
+    enum class ConsoleAction { Forward, Suppress };
+    ConsoleAction record(QtMsgType level, const QString& category, const QString& event,
+                         const QString& message = {}, const QJsonObject& fields = {},
+                         const QMessageLogContext& context = {}) noexcept;
     bool flush(std::chrono::milliseconds timeout = std::chrono::seconds(2));
     void requestMaintenance();
     std::shared_future<LogExportResult> exportDay(const QDate& date);

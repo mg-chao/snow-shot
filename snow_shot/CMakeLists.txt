@@ -10979,6 +10979,14 @@ if(APPLE AND SNOW_SHOT_BUILD_BENCHMARKS)
 endif()
 
 if(SNOW_SHOT_BUILD_BENCHMARKS)
+    add_executable(snow-shot-diagnostics-performance-benchmark
+        tests/diagnostics_performance_benchmark.cpp)
+    target_link_libraries(snow-shot-diagnostics-performance-benchmark PRIVATE snow_shot_diagnostics)
+    add_test(NAME snow-shot-diagnostics-performance-benchmark
+        COMMAND snow-shot-diagnostics-performance-benchmark)
+    set_tests_properties(snow-shot-diagnostics-performance-benchmark PROPERTIES LABELS benchmark
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
     add_executable(snow-shot-radial-menu-benchmark tests/radial_menu_benchmark.cpp
         src/presentation/radialmenu/radialmenupopup.h src/presentation/radialmenu/radialmenupopup.cpp
         ${SNOW_RADIAL_MENU_RENDER_SOURCES})

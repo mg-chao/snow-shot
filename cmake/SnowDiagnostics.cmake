@@ -31,6 +31,9 @@ target_compile_definitions(snow_shot_crash_bridge PRIVATE
 add_library(snow_shot_diagnostics STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include/snow_shot/diagnostics/diagnostics.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/diagnostics/diagnostics.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/diagnostics/diagnosticqueue.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/diagnostics/diagnosticrecord.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/diagnostics/diagnosticstorage.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/diagnostics/crashcollector.cpp")
 target_include_directories(snow_shot_diagnostics PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(snow_shot_diagnostics PUBLIC Qt6::Core

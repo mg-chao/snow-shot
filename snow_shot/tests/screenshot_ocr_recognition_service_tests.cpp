@@ -2,6 +2,7 @@
 #include "snow_shot/presentation/screenshotocrpresentation.h"
 #include "snow_shot/diagnostics/diagnostics.h"
 #include "../src/presentation/ocr/screenshotocrprotocol.h"
+#include "warning_counter.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -127,6 +128,102 @@ void processEventsFor(int durationMs) {
     QEventLoop loop;
     QTimer::singleShot(durationMs, &loop, &QEventLoop::quit);
     loop.exec();
+}
+
+void assetWarningsIdentifyFailuresWithoutDetails() {
+    using namespace snow_shot::diagnostics;
+    QTemporaryDir root(QDir(QDir::tempPath()).canonicalPath() +
+                       QStringLiteral("/snow-ocr-diagnostics-XXXXXX"));
+    DiagnosticsOptions logging;
+    logging.directories = {root.path()};
+    logging.clock = [] { return QDateTime(QDate(2026, 12, 26), QTime(12, 0)); };
+    logging.enableCrashCapture = false;
+    logging.mirrorToConsole = false;
+    DiagnosticsService diagnostics;
+    require(root.isValid() && diagnostics.initialize(logging), "start OCR asset diagnostics");
+    ScreenshotOcrRecognitionService::Options options;
+    options.offlineRoot = root.path();
+    options.modelType = ScreenshotOcrModelType::Small;
+    ScreenshotOcrRecognitionService service(options);
+    auto* manager = service.findChild<ScreenshotOcrAssets*>();
+    require(manager != nullptr, "OCR uses the asset manager");
+    using Cause = ScreenshotOcrAssetFailure::Cause;
+    manager->failed({Cause::BundledRuntime, {}});
+    manager->failed({Cause::BundledRuntime, {}});
+    manager->failed({Cause::StoreRuntime, {}});
+    manager->failed({Cause::Manifest, QStringLiteral("missing descriptor")});
+    require(diagnostics.flush(), "flush OCR asset warnings");
+    QFile log(diagnostics.status().currentFile);
+    require(log.open(QIODevice::ReadOnly), "read OCR asset warnings");
+    const auto records = log.readAll();
+    require(records.count("bundled_runtime_invalid") == 1 &&
+                records.count("store_runtime_invalid") == 1 &&
+                records.count("manifest_invalid") == 1 && records.contains("missing descriptor") &&
+                records.count("model: small") == 3,
+            "each distinct cause retains its identifier, model and any available detail");
+}
+
+void residentAssetRetriesReportTransitions() {
+    QTemporaryDir root;
+    require(root.isValid(), "an empty OCR asset directory is required");
+    snow_shot::test::WarningCounter warnings(QStringLiteral("OCR asset preparation failed:"));
+    ScreenshotOcrRecognitionService::Options options;
+    options.offlineRoot = root.path();
+    options.modelType = ScreenshotOcrModelType::Small;
+    options.retryTimeUnitMilliseconds = 5;
+    ScreenshotOcrRecognitionService service(options);
+    auto* manager = service.findChild<ScreenshotOcrAssets*>();
+    require(manager != nullptr, "resident OCR uses the asset manager");
+    using Cause = ScreenshotOcrAssetFailure::Cause;
+    int attempts = 0;
+    std::optional<ScreenshotOcrAssetFailure> last;
+    QObject::connect(manager, &ScreenshotOcrAssets::failed, &service,
+                     [&](const ScreenshotOcrAssetFailure& failure) {
+                         ++attempts;
+                         last = failure;
+                         if (attempts == 1)
+                             require(!failure.retryAutomatically(),
+                                     "a missing manifest requires repair");
+                     });
+    auto configuration = service.runtimeConfiguration();
+    configuration.residentProcess = true;
+    service.setRuntimeConfiguration(configuration);
+    require(waitUntil([&] { return attempts == 1; }, 5000), "observe a missing descriptor");
+    processEventsFor(150);
+    require(attempts == 1 && warnings.count() == 1,
+            "resident mode suspends idle checks of a broken installation");
+
+    int completions = 0;
+    const QImage image = whiteImage();
+    const auto token = service.recognize(
+        ScreenshotOcrRequest{image, QRectF(QPointF(), QSizeF(image.size()))}, &service,
+        [&](ScreenshotOcrRecognitionResult result) {
+            require(!result.error.isEmpty(), "the request receives its own asset failure");
+            ++completions;
+        });
+    require(token != 0 && waitUntil([&] { return completions == 1; }, 5000) && attempts == 2 &&
+                warnings.count() == 1,
+            "a new request retries without duplicating a persistent warning");
+
+    const auto original = *last;
+    manager->failed({Cause::CacheAccess, original.detail});
+    require(waitUntil([&] { return attempts >= 4; }, 5000) && warnings.count() == 3,
+            "a transient cause with the same detail is reported and automatically retried");
+    manager->failed({Cause::InvalidProxy, QStringLiteral("invalid proxy")});
+    service.setProxyUrl(QStringLiteral("http://127.0.0.1:1"));
+    require(waitUntil([&] { return attempts >= 6; }, 5000) && warnings.count() == 5,
+            "a proxy change resumes resident preparation after an invalid configuration");
+    ScreenshotOcrResolvedAssets ready;
+    ready.modelType = configuration.modelType;
+    manager->ready(ready);
+    manager->failed(original);
+    require(warnings.count() == 6, "asset recovery re-arms the warning");
+    configuration.modelType = ScreenshotOcrModelType::Medium;
+    service.setRuntimeConfiguration(configuration);
+    const int previous = attempts;
+    require(waitUntil([&] { return attempts > previous; }, 5000),
+            "a configuration change resumes resident asset preparation");
+    require(warnings.count() == 7, "the same cause for a different model is reported");
 }
 
 void explicitAssetsControlReadiness() {
@@ -1248,6 +1345,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--process-lifecycle"))) {
+        assetWarningsIdentifyFailuresWithoutDetails();
+        residentAssetRetriesReportTransitions();
         ocrProcessLifecycleTests();
         return 0;
     }

@@ -41,6 +41,7 @@
 #include <iterator>
 #include <optional>
 #include <mutex>
+#include <variant>
 
 namespace {
 namespace protocol = snow_shot::ocr::protocol;
@@ -575,22 +576,17 @@ class CacheLock {
     bool m_locked = false;
 };
 
-bool configureProxy(QNetworkAccessManager* manager, const QString& proxyUrl, QString* error) {
+std::optional<QNetworkProxy> downloadProxy(const QString& proxyUrl) {
     if (proxyUrl.trimmed().isEmpty())
-        return true;
+        return QNetworkProxy{};
     const QUrl url(proxyUrl);
-    if (!url.isValid() || url.host().isEmpty() || url.port() <= 0) {
-        if (error != nullptr)
-            *error = QStringLiteral("invalid OCR download proxy");
-        return false;
-    }
-    QNetworkProxy proxy(url.scheme().startsWith(QStringLiteral("socks"), Qt::CaseInsensitive)
-                            ? QNetworkProxy::Socks5Proxy
-                            : QNetworkProxy::HttpProxy,
-                        url.host(), static_cast<quint16>(url.port()), url.userName(),
-                        url.password());
-    manager->setProxy(proxy);
-    return true;
+    if (!url.isValid() || url.host().isEmpty() || url.port() <= 0)
+        return std::nullopt;
+    return QNetworkProxy(url.scheme().startsWith(QStringLiteral("socks"), Qt::CaseInsensitive)
+                             ? QNetworkProxy::Socks5Proxy
+                             : QNetworkProxy::HttpProxy,
+                         url.host(), static_cast<quint16>(url.port()), url.userName(),
+                         url.password());
 }
 
 using Progress = std::function<void(qint64, qint64)>;
@@ -846,10 +842,7 @@ class ScreenshotOcrAssets::Impl final {
         QPointer<ScreenshotOcrAssets> owner(m_owner);
         m_thread = QThread::create(snow_shot::runtime::trackRuntimeWork(
             [this, owner, options, generation, allowDownload, tryCachedFallback]() {
-                QString error;
-                ScreenshotOcrResolvedAssets assets;
-                const bool success =
-                    acquire(options, generation, allowDownload, tryCachedFallback, &assets, &error);
+                auto result = acquire(options, generation, allowDownload, tryCachedFallback);
                 if (owner == nullptr)
                     return;
                 // Networking and ZIP work above owns thread-local Qt objects.
@@ -857,21 +850,29 @@ class ScreenshotOcrAssets::Impl final {
                 QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                 QMetaObject::invokeMethod(
                     owner,
-                    snow_shot::runtime::trackRuntimeWork(
-                        [this, owner, generation, success, assets, error]() {
-                            if (owner == nullptr || generation != m_generation)
-                                return;
-                            if (success) {
-                                setStatus({assets.offline ? ScreenshotOcrAssetPhase::ReadyOffline
-                                                          : ScreenshotOcrAssetPhase::ReadyCached,
-                                           QStringLiteral("assets")});
-                                emit owner->ready(assets);
-                            } else {
-                                setStatus({ScreenshotOcrAssetPhase::Failed,
-                                           QStringLiteral("assets"), 0, 0, error});
-                                emit owner->failed(error);
-                            }
-                        }),
+                    snow_shot::runtime::trackRuntimeWork([this, owner, generation,
+                                                          result = std::move(result),
+                                                          proxy = options.proxyUrl]() {
+                        if (owner == nullptr || generation != m_generation)
+                            return;
+                        if (const auto* assets =
+                                std::get_if<ScreenshotOcrResolvedAssets>(&result)) {
+                            setStatus({assets->offline ? ScreenshotOcrAssetPhase::ReadyOffline
+                                                       : ScreenshotOcrAssetPhase::ReadyCached,
+                                       QStringLiteral("assets")});
+                            emit owner->ready(*assets);
+                            return;
+                        }
+                        const auto& failure = std::get<Failure>(result);
+                        if (failure.cause == Cause::InvalidProxy && proxy != m_options.proxyUrl) {
+                            // Configuration changed while this worker was validating it.
+                            prepare(true, false);
+                            return;
+                        }
+                        setStatus({ScreenshotOcrAssetPhase::Failed, QStringLiteral("assets"), 0, 0,
+                                   failure});
+                        emit owner->failed(failure);
+                    }),
                     Qt::QueuedConnection);
             }));
         QObject::connect(m_thread, &QThread::finished, m_owner, [this]() {
@@ -925,27 +926,27 @@ class ScreenshotOcrAssets::Impl final {
             Qt::QueuedConnection);
     }
 
-    bool acquire(const Options& options, quint64 generation, bool allowDownload,
-                 bool tryCachedFallback, ScreenshotOcrResolvedAssets* assets, QString* error) {
-        const auto cancelled = [error]() {
-            if (!interruptionRequested())
-                return false;
-            if (error != nullptr)
-                *error = QString::fromLatin1(kInterruptedError);
-            return true;
+    using Failure = ScreenshotOcrAssetFailure;
+    using Cause = Failure::Cause;
+    using Acquisition = std::variant<ScreenshotOcrResolvedAssets, Failure>;
+
+    Acquisition acquire(const Options& options, quint64 generation, bool allowDownload,
+                        bool tryCachedFallback) {
+        const auto interrupted = [] {
+            return Failure{Cause::Interrupted, QString::fromLatin1(kInterruptedError)};
         };
-        if (cancelled())
-            return false;
-        auto descriptor = loadDescriptor(options.offlineRoot, error);
+        if (interruptionRequested())
+            return interrupted();
+        QString error;
+        auto descriptor = loadDescriptor(options.offlineRoot, &error);
         const bool requireBundledRuntime =
             options.requireBundledRuntime || snow_shot::app::distribution::isStoreManaged();
-        if (!descriptor.has_value()) {
-            if (requireBundledRuntime)
-                *error = QStringLiteral("store_runtime_invalid");
+        if (!descriptor) {
 #ifdef Q_OS_MACOS
-            *error = QStringLiteral("bundled_runtime_invalid");
+            return Failure{Cause::BundledRuntime, error};
+#else
+            return Failure{requireBundledRuntime ? Cause::StoreRuntime : Cause::Manifest, error};
 #endif
-            return false;
         }
         const ModelDescriptor* model = modelDescriptor(*descriptor, options.modelType);
         ModelDescriptor paragraph;
@@ -954,25 +955,24 @@ class ScreenshotOcrAssets::Impl final {
             paragraph.id = object.value(QStringLiteral("id")).toString();
             const auto files = object.value(QStringLiteral("files")).toArray();
             if (paragraph.id != QStringLiteral("line2para-1-2-956253e") || files.size() != 1) {
-                *error = QStringLiteral("invalid paragraph model descriptor");
-                return false;
+                return Failure{Cause::Manifest,
+                               QStringLiteral("invalid paragraph model descriptor")};
             }
-            auto file = parseFile(files.first().toObject(), true, error);
+            auto file = parseFile(files.first().toObject(), true, &error);
             if (!file || file->name != QStringLiteral("line2para_1_2-epoch12-signed-1.625.onnx"))
-                return false;
+                return Failure{Cause::Manifest, QStringLiteral("invalid paragraph model file")};
             paragraph.files.push_back(std::move(*file));
             paragraph.paragraph = true;
             model = &paragraph;
         }
         if (model == nullptr) {
-            *error = QStringLiteral("selected OCR model is unavailable");
-            return false;
+            return Failure{Cause::Manifest, QStringLiteral("selected OCR model is unavailable")};
         }
         if (!model->paragraph && screenshotOcrModelIsLanguageSpecific(model->type) &&
             descriptor->runtimeVersion ==
                 QLatin1StringView(protocol::kWindowsV6OnlyRuntimeVersion)) {
-            *error = QStringLiteral("ocr_model_requires_new_runtime");
-            return false;
+            return Failure{Cause::IncompatibleModel,
+                           QStringLiteral("OCR model requires a newer runtime")};
         }
         QString validationError;
         const QString offlineRuntimeRoot =
@@ -992,50 +992,45 @@ class ScreenshotOcrAssets::Impl final {
             (!offlineRuntime ||
              !verifyComponentIntegrity(runtimeDirectory(offlineRuntimeRoot, *descriptor),
                                        descriptor->runtimeFiles, &validationError))) {
-            *error = QStringLiteral("store_runtime_invalid");
-            return false;
+            return Failure{Cause::StoreRuntime, validationError};
         }
-        if (descriptor->bundled && !offlineRuntime) {
-            *error = QStringLiteral("bundled_runtime_invalid");
-            return false;
-        }
+        if (descriptor->bundled && !offlineRuntime)
+            return Failure{Cause::BundledRuntime, validationError};
         const bool offlineModel =
             validateComponent(modelDirectory(options.offlineRoot, *model), model->files, model->id,
                               true, &validationError);
-        if (offlineRuntime && offlineModel) {
-            *assets = resolved(offlineRuntimeRoot, options.offlineRoot, *descriptor, *model, true);
-            return true;
-        }
+        if (offlineRuntime && offlineModel)
+            return resolved(offlineRuntimeRoot, options.offlineRoot, *descriptor, *model, true);
         const bool haveCache = !options.cacheRoot.trimmed().isEmpty();
-        if (allowDownload && !haveCache) {
-            *error = QStringLiteral("OCR component storage is unavailable");
-            return false;
-        }
+        if (allowDownload && !haveCache)
+            return Failure{Cause::MissingCacheRoot,
+                           QStringLiteral("OCR component storage is unavailable")};
         std::optional<CacheLock> lock;
         if (allowDownload) {
             lock.emplace(options.cacheRoot);
-            if (cancelled())
-                return false;
-            if (!lock->locked()) {
-                *error = QStringLiteral("timed out waiting for OCR component storage");
-                return false;
-            }
+            if (interruptionRequested())
+                return interrupted();
+            if (!lock->locked())
+                return Failure{Cause::CacheAccess,
+                               QStringLiteral("timed out waiting for OCR component storage")};
         }
-        bool cachedRuntime = haveCache && !requireBundledRuntime && !descriptor->bundled &&
-                             validateComponent(runtimeDirectory(options.cacheRoot, *descriptor),
-                                               descriptor->runtimeFiles, descriptor->runtimeVersion,
-                                               true, &validationError);
-        bool cachedModel =
+        const bool cachedRuntime =
+            haveCache && !requireBundledRuntime && !descriptor->bundled &&
+            validateComponent(runtimeDirectory(options.cacheRoot, *descriptor),
+                              descriptor->runtimeFiles, descriptor->runtimeVersion, true,
+                              &validationError);
+        const bool cachedModel =
             haveCache && validateComponent(modelDirectory(options.cacheRoot, *model), model->files,
                                            model->id, true, &validationError);
         if (!allowDownload) {
             if (offlineRuntime || cachedRuntime) {
                 const QString runtimeRoot = offlineRuntime ? offlineRuntimeRoot : options.cacheRoot;
                 if (offlineModel || cachedModel) {
-                    *assets = resolved(runtimeRoot,
-                                       offlineModel ? options.offlineRoot : options.cacheRoot,
-                                       *descriptor, *model, offlineRuntime && offlineModel);
-                    return !cancelled();
+                    if (interruptionRequested())
+                        return interrupted();
+                    return resolved(runtimeRoot,
+                                    offlineModel ? options.offlineRoot : options.cacheRoot,
+                                    *descriptor, *model, offlineRuntime && offlineModel);
                 }
                 if (tryCachedFallback && !options.paragraphGrouping &&
                     !screenshotOcrModelIsLanguageSpecific(model->type)) {
@@ -1043,7 +1038,7 @@ class ScreenshotOcrAssets::Impl final {
                          {ScreenshotOcrModelType::Small, ScreenshotOcrModelType::ExtraSmall,
                           ScreenshotOcrModelType::Medium}) {
                         const auto* candidate = modelDescriptor(*descriptor, type);
-                        if (candidate == nullptr || candidate == model || cancelled())
+                        if (candidate == nullptr || candidate == model || interruptionRequested())
                             continue;
                         const bool offline = validateComponent(
                             modelDirectory(options.offlineRoot, *candidate), candidate->files,
@@ -1054,73 +1049,76 @@ class ScreenshotOcrAssets::Impl final {
                                               candidate->files, candidate->id, true,
                                               &validationError);
                         if (offline || cached) {
-                            *assets = resolved(runtimeRoot,
-                                               offline ? options.offlineRoot : options.cacheRoot,
-                                               *descriptor, *candidate, offlineRuntime && offline);
-                            return !cancelled();
+                            if (interruptionRequested())
+                                return interrupted();
+                            return resolved(runtimeRoot,
+                                            offline ? options.offlineRoot : options.cacheRoot,
+                                            *descriptor, *candidate, offlineRuntime && offline);
                         }
                     }
                 }
             }
-            *error = QStringLiteral("OCR components are unavailable locally");
-            return false;
+            return Failure{Cause::LocalMiss,
+                           QStringLiteral("OCR components are unavailable locally")};
         }
-        const QString stagingRoot = QDir(options.cacheRoot).filePath(QStringLiteral(".staging"));
-        if (!QDir().mkpath(stagingRoot)) {
-            *error = QStringLiteral("OCR component storage is read-only");
-            return false;
-        }
-        // Clear abandoned transfers before staging a replacement. Retain cached
-        // components, including those used by earlier application versions.
-        cleanup(options.cacheRoot);
-        if (cancelled())
-            return false;
-        if (!offlineModel && !cachedModel &&
-            !ensureModel(options, *descriptor, *model, generation, stagingRoot, error)) {
-            return false;
-        }
-        cachedModel = cachedModel ||
-                      (!offlineModel && validateComponent(modelDirectory(options.cacheRoot, *model),
-                                                          model->files, model->id, true, error));
-        if (cancelled())
-            return false;
-        if (!offlineRuntime && !cachedRuntime &&
-            !ensureRuntime(options, *descriptor, generation, stagingRoot, error)) {
-            return false;
-        }
-        cachedRuntime =
-            cachedRuntime ||
-            (!offlineRuntime &&
-             validateComponent(runtimeDirectory(options.cacheRoot, *descriptor),
-                               descriptor->runtimeFiles, descriptor->runtimeVersion, true, error));
-        if ((!offlineRuntime && !cachedRuntime) || (!offlineModel && !cachedModel))
-            return false;
-        if (cancelled())
-            return false;
-        const QString runtimeRoot = offlineRuntime ? offlineRuntimeRoot : options.cacheRoot;
-        const QString modelRoot = offlineModel ? options.offlineRoot : options.cacheRoot;
-        const auto result = resolved(runtimeRoot, modelRoot, *descriptor, *model, false);
 
-        cleanup(options.cacheRoot);
-        *assets = result;
-        return true;
+        const auto resolvedAssets = [&] {
+            return resolved(offlineRuntime ? offlineRuntimeRoot : options.cacheRoot,
+                            offlineModel ? options.offlineRoot : options.cacheRoot, *descriptor,
+                            *model, false);
+        };
+        const bool needRuntime = !offlineRuntime && !cachedRuntime;
+        const bool needModel = !offlineModel && !cachedModel;
+        // The cache lock protects staging cleanup, including when the installed
+        // components are complete and a previous transfer was interrupted.
+        const QString stagingRoot = QDir(options.cacheRoot).filePath(QStringLiteral(".staging"));
+        if (QDir(stagingRoot).exists())
+            QDir(stagingRoot).removeRecursively();
+        if (interruptionRequested())
+            return interrupted();
+        if (!needModel && !needRuntime)
+            return resolvedAssets();
+        const auto proxy = downloadProxy(options.proxyUrl);
+        if (!proxy)
+            return Failure{Cause::InvalidProxy, QStringLiteral("invalid OCR download proxy")};
+
+        if (!QDir().mkpath(stagingRoot))
+            return Failure{Cause::CacheAccess,
+                           QStringLiteral("OCR component storage is read-only")};
+        if (needModel && (!ensureModel(options, *proxy, *model, generation, stagingRoot, &error) ||
+                          !validateComponent(modelDirectory(options.cacheRoot, *model),
+                                             model->files, model->id, true, &error))) {
+            return interruptionRequested() ? interrupted() : Failure{Cause::Acquisition, error};
+        }
+        if (interruptionRequested())
+            return interrupted();
+        if (needRuntime &&
+            (!ensureRuntime(options, *proxy, *descriptor, generation, stagingRoot, &error) ||
+             !validateComponent(runtimeDirectory(options.cacheRoot, *descriptor),
+                                descriptor->runtimeFiles, descriptor->runtimeVersion, true,
+                                &error))) {
+            return interruptionRequested() ? interrupted() : Failure{Cause::Acquisition, error};
+        }
+        if (interruptionRequested())
+            return interrupted();
+        QDir().rmdir(stagingRoot);
+        return resolvedAssets();
     }
 
-    bool ensureModel(const Options& options, const Descriptor& descriptor,
+    bool ensureModel(const Options& options, const QNetworkProxy& proxy,
                      const ModelDescriptor& model, quint64 generation, const QString& stagingRoot,
                      QString* error) {
-        Q_UNUSED(descriptor);
         const QString destination = modelDirectory(options.cacheRoot, model);
-        if (validateComponent(destination, model.files, model.id, true, error))
-            return true;
         const QString staging =
             QDir(stagingRoot)
                 .filePath(
                     QStringLiteral("model-%1").arg(QUuid::createUuid().toString(QUuid::Id128)));
-        QDir().mkpath(staging);
-        QNetworkAccessManager manager;
-        if (!configureProxy(&manager, options.proxyUrl, error))
+        if (!QDir().mkpath(staging)) {
+            *error = QStringLiteral("could not create OCR model staging directory");
             return false;
+        }
+        QNetworkAccessManager manager;
+        manager.setProxy(proxy);
         for (const FileDescriptor& file : model.files) {
             if (interruptionRequested()) {
                 QDir(staging).removeRecursively();
@@ -1153,12 +1151,10 @@ class ScreenshotOcrAssets::Impl final {
         return true;
     }
 
-    bool ensureRuntime(const Options& options, const Descriptor& descriptor, quint64 generation,
-                       const QString& stagingRoot, QString* error) {
+    bool ensureRuntime(const Options& options, const QNetworkProxy& proxy,
+                       const Descriptor& descriptor, quint64 generation, const QString& stagingRoot,
+                       QString* error) {
         const QString destination = runtimeDirectory(options.cacheRoot, descriptor);
-        if (validateComponent(destination, descriptor.runtimeFiles, descriptor.runtimeVersion, true,
-                              error))
-            return true;
         const QString token = QUuid::createUuid().toString(QUuid::Id128);
         const QString archive =
             QDir(stagingRoot).filePath(QStringLiteral("runtime-%1.zip").arg(token));
@@ -1175,18 +1171,18 @@ class ScreenshotOcrAssets::Impl final {
             QDir(staging).removeRecursively();
             return false;
         }
+        manager.setProxy(proxy);
         const bool downloaded =
             options.downloadOverride
                 ? options.downloadOverride(descriptor.runtimeArchive.url.toString(), archive,
                                            error) &&
                       verifyFile(archive, descriptor.runtimeArchive, error)
-                : configureProxy(&manager, options.proxyUrl, error) &&
-                      download(
-                          &manager, descriptor.runtimeArchive, archive,
-                          [this, generation](qint64 received, qint64 total) {
-                              progress(generation, QStringLiteral("runtime"), received, total);
-                          },
-                          error, options.paragraphGrouping ? 1 : 3);
+                : download(
+                      &manager, descriptor.runtimeArchive, archive,
+                      [this, generation](qint64 received, qint64 total) {
+                          progress(generation, QStringLiteral("runtime"), received, total);
+                      },
+                      error, options.paragraphGrouping ? 1 : 3);
         if (downloaded && interruptionRequested()) {
             if (error != nullptr)
                 *error = QString::fromLatin1(kInterruptedError);
@@ -1208,13 +1204,6 @@ class ScreenshotOcrAssets::Impl final {
         }
         QFile::remove(archive);
         return true;
-    }
-
-    static void cleanup(const QString& root) {
-        // Retired models and older runtimes remain available to previous app versions.
-        // Only unfinished transfers are transient; switching to V6 needs no cache migration.
-        QDir(QDir(root).filePath(QStringLiteral(".staging"))).removeRecursively();
-        QDir().mkpath(QDir(root).filePath(QStringLiteral(".staging")));
     }
 
     ScreenshotOcrAssets* m_owner = nullptr;
