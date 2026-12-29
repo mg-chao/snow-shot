@@ -564,7 +564,7 @@ bool placementFromJson(const QJsonValue& value, PinnedWindowPlacement* placement
     return placement->isValid();
 }
 
-QJsonValue borderAppearanceToJson(const std::optional<PinnedBorderAppearance>& appearance) {
+QJsonValue borderAppearanceToJson(const std::optional<ImageFrame>& appearance) {
     if (!appearance) {
         return QJsonValue();
     }
@@ -573,6 +573,8 @@ QJsonValue borderAppearanceToJson(const std::optional<PinnedBorderAppearance>& a
                        {QStringLiteral("corner_radius"), appearance->cornerRadius},
                        {QStringLiteral("has_shadow"), appearance->hasShadow},
                        {QStringLiteral("has_border"), appearance->hasBorder}};
+    if (appearance->isEmpty())
+        result.insert(QStringLiteral("empty"), true);
     if (appearance->region && appearance->region->custom()) {
         result.insert(QStringLiteral("geometry"), appearance->region->toJson());
     } else if (appearance->region) {
@@ -584,9 +586,14 @@ QJsonValue borderAppearanceToJson(const std::optional<PinnedBorderAppearance>& a
     return result;
 }
 
-std::optional<PinnedBorderAppearance> borderAppearanceFromJson(const QJsonValue& value) {
+std::optional<ImageFrame> borderAppearanceFromJson(const QJsonValue& value) {
     const auto object = value.toObject();
-    PinnedBorderAppearance appearance;
+    ImageFrame appearance;
+    if (object.value(QStringLiteral("empty")).toBool()) {
+        if (!sizeFromJson(object.value(QStringLiteral("source_size")), &appearance.sourceSize))
+            return {};
+        return ImageFrame::empty(appearance.sourceSize);
+    }
     double radius = 0;
     if (!sizeFromJson(object.value(QStringLiteral("source_size")), &appearance.sourceSize) ||
         !rectFFromJson(object.value(QStringLiteral("content_rect")), &appearance.contentRect) ||

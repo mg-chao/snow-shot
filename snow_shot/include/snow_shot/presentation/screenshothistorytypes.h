@@ -40,6 +40,7 @@ struct ScreenshotHistoryEntry {
     QByteArray canvasHistory;
     QVector<ScreenshotHistoryDisplay> displays;
     std::optional<QImage> resultImage;
+    snow_shot::storage::CaptureHistoryResultLayout resultLayout = {};
     std::optional<snow_shot::storage::PreparedPngPayload> preparedResultImage;
     snow_shot::storage::CaptureHistorySource source =
         snow_shot::storage::CaptureHistorySource::CopiedToClipboard;

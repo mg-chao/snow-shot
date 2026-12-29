@@ -33,6 +33,7 @@ class ResourceReservation final {
     ResourceReservation(const ResourceReservation&) = delete;
     ResourceReservation& operator=(const ResourceReservation&) = delete;
     bool resize(qint64 bytes, QString* error = nullptr);
+    [[nodiscard]] std::shared_ptr<ResourceReservation> splitOff(qint64 bytes);
 
   private:
     const bool m_working;

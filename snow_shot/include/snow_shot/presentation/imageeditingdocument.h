@@ -35,6 +35,8 @@ struct ImageEditingSource {
     QString originalFileName;
     ImageEditingError error;
     bool flattened = false;
+    // Geometry of effects already present in image, independent of pending composition.
+    std::optional<snow_shot::ImageFrame> borderAppearance;
     // A pending pin appearance is composed before importing into a rectangular document.
     std::optional<ScreenshotResultStyle> resultStyle;
     // Baked into the base raster before applying a pin appearance or publishing the document.
@@ -75,7 +77,7 @@ void restrictImageEditingSource(ImageEditingSource& source, const QRectF& visibl
 [[nodiscard]] ScreenshotExportSource imageEditingCompositeSource(const ImageEditingSource& source);
 [[nodiscard]] ScreenshotExportSource imageEditingExportSource(const ImageEditingSource& source);
 [[nodiscard]] ImageEditingSource completeImageEditingComposite(ImageEditingSource source,
-                                                               QImage image);
+                                                               ScreenshotExportImageResult result);
 
 class ImageEditingDocument final : public QObject {
     Q_OBJECT
@@ -132,7 +134,23 @@ class ImageEditingDocument final : public QObject {
         ImageCropHistory cropHistory;
     };
     explicit ImageEditingDocument(QObject* parent = nullptr);
-    bool load(const ImageEditingSource& source);
+    // Freeze the source and its raster-space outline together. Only the owner
+    // thread may restore the runtime and publish the prepared document.
+    class Load {
+      public:
+        const ImageEditingSource& source() const {
+            return m_source;
+        }
+
+      private:
+        friend class ImageEditingDocument;
+        ImageEditingSource m_source;
+        ImageCropHistory m_cropHistory;
+    };
+    [[nodiscard]] static Load prepareLoad(ImageEditingSource source,
+                                          const std::function<bool()>& cancelled = {});
+    bool applyLoad(const Load& load);
+    bool load(ImageEditingSource source);
     SnowCanvasRuntime& runtime() {
         return m_runtime;
     }
@@ -209,6 +227,8 @@ class ImageEditingDocument final : public QObject {
     QPointF m_origin;
     QSizeF m_unitsPerPixel;
     Raster m_original;
+    ImageCropHistory m_originalCropHistory;
+    std::optional<snow_shot::ImageFrame> m_originalAppearance;
     QMap<quint64, ImageEntry> m_imageEdits;
     QHash<QString, qsizetype> m_rasterReferences;
     quint64 m_serial = 0;

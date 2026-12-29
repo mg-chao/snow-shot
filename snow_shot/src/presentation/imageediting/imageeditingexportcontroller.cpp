@@ -328,7 +328,7 @@ struct ImageEditingExportController::Impl {
                     };
                     // Keep the callback alive if a synchronous completion destroys the editor.
                     const auto handler = lifetime->m_impl->pin;
-                    if (!handler || !handler(std::move(result.image), finish))
+                    if (!handler || !handler(std::move(result), finish))
                         finish(false);
                 })) {
                 if (lifetime)

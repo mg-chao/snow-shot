@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/floatingtoolbarcontroller.h"
+#include "../services/screenshotclipboardappearance_p.h"
 
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/presentation/floatingtoolbarplacement.h"
@@ -266,8 +267,23 @@ class DropSurface final : public QWidget {
         const auto* mime = event->mimeData();
         auto paths = imageDropFilePaths(mime);
         if (!paths.isEmpty()) {
+            ScreenshotClipboardContentSnapshot snapshot;
+            std::shared_ptr<ImageStitchingImportReservation> reservation;
+            if (action == FloatingToolbarImageAction::Edit) {
+                auto bytes = detail::copyAppearanceBytes(mime, [&](qint64 size) {
+                    if (!reservation)
+                        reservation = reserveImageStitchingImport(0);
+                    return reservation && reservation->resize(size);
+                });
+                if (!bytes)
+                    return;
+                if (!bytes->isEmpty())
+                    snapshot.encodedAppearance = std::move(*bytes);
+                else
+                    reservation.reset();
+            }
             acceptCopy(event);
-            imageDropped(action, {}, std::move(paths), {});
+            imageDropped(action, std::move(snapshot), std::move(paths), std::move(reservation));
             return;
         }
         if (!ScreenshotClipboardContentReader::hasSupportedInlineImage(mime))
@@ -277,7 +293,10 @@ class DropSurface final : public QWidget {
             return;
         auto snapshot = ScreenshotClipboardContentReader::snapshotImageMimeData(
             mime, devicePixelRatioF(),
-            [&reservation](qint64 bytes) { return reservation->resize(bytes); });
+            [&reservation](qint64 bytes) { return reservation->resize(bytes); },
+            action == FloatingToolbarImageAction::Edit
+                ? ScreenshotClipboardContentReader::ImageMetadata::PreserveFrame
+                : ScreenshotClipboardContentReader::ImageMetadata::PixelsOnly);
         if (!snapshot)
             return;
         acceptCopy(event);

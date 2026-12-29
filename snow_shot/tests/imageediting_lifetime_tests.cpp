@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QFileDialog>
+#include <QPainterPath>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QThread>
@@ -322,6 +323,69 @@ void lateImageLoadingCannotReopenSession() {
                    "late loading delivery releases its unused image backing");
 }
 
+void documentHandoffCompletesExactlyOnce() {
+    enum class Action { Close, Shutdown, Replace, Fail, Finish };
+    for (const auto action :
+         {Action::Close, Action::Shutdown, Action::Replace, Action::Fail, Action::Finish}) {
+        auto document = source();
+        QPainterPath ellipse;
+        ellipse.addEllipse(document.canvasRect);
+        document.borderAppearance = snow_shot::ImageFrame{
+            document.image.size(),
+            document.canvasRect,
+            0,
+            false,
+            ScreenshotRegionGeometry::fromPath(ellipse, ScreenshotRegionType::Curve),
+            false};
+        if (action == Action::Finish) {
+            // Rendering the base image and preparing its outline share one completion.
+            document.pixelSize = document.image.size();
+            document.layeredImage = ScreenshotImageSource::fromImage(
+                std::exchange(document.image, {}), document.canvasRect);
+        } else if (action == Action::Fail) {
+            document.canvasRect = {};
+        }
+        QList<bool> completions;
+        QList<bool> loads;
+        ImageEditingWindowCoordinator coordinator({});
+        require(coordinator.presentDocument(std::move(document),
+                                            [&](bool result) { completions.append(result); }),
+                "the coordinator accepts an outlined document");
+        const QPointer<ImageEditingWindow> window = coordinator.windows().first();
+        require(window && window->loading() && completions.isEmpty(),
+                "the outline is pending before processing queued worker results");
+        QObject::connect(window, &ImageEditingWindow::loaded, &coordinator,
+                         [&](bool success) { loads.append(success); });
+        switch (action) {
+        case Action::Close:
+            window->requestClose();
+            break;
+        case Action::Shutdown:
+            coordinator.shutdown();
+            break;
+        case Action::Replace:
+            window->present(source());
+            require(!window->loading() && !window->document()->image().isNull(),
+                    "a new document can replace the pending handoff");
+            window->requestClose();
+            break;
+        case Action::Fail:
+        case Action::Finish:
+            awaitCondition([&] { return !completions.isEmpty(); }, "document preparation finishes");
+            window->requestClose();
+            break;
+        }
+        awaitCondition([&] { return !window; }, "the editor closes after the handoff");
+        require(completions == QList<bool>{action == Action::Finish},
+                "only the requested document can complete its handoff successfully");
+        if (action == Action::Close || action == Action::Shutdown)
+            require(loads.isEmpty(), "cancelling a handoff does not publish a load to the editor");
+        else
+            require(loads == QList<bool>{action != Action::Fail},
+                    "only the final document publishes a load result");
+    }
+}
+
 void coordinatorDestructionCompletesPendingReview() {
     auto coordinator = std::make_unique<ImageEditingWindowCoordinator>(
         snow_shot::presentation::ImageEditingServices{});
@@ -405,6 +469,7 @@ void runImageEditingLifetimeTests() {
     coordinatorShutdownDestroysRecognitionSessions();
     coordinatorDestructionCompletesPendingReview();
     lateImageLoadingCannotReopenSession();
+    documentHandoffCompletesExactlyOnce();
     shutdownCancelsManualSaveDialog();
     shutdownStopsAutoFilterBeforeDestruction();
 }

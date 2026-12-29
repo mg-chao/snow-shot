@@ -790,14 +790,17 @@ void compoundExportsSnapshotTheirGeometry() {
     }
 }
 
-void exportWorkerReleasesSharedDerivedContours() {
-    ExportFixture fixture;
+void exportWorkerReleasesSharedDerivedContours(bool points) {
+    ExportFixture fixture(points);
     QPainterPath ellipse;
     ellipse.addEllipse(QRectF(0, 0, 40, 30));
     ScreenshotResultStyle style;
     style.region = ScreenshotRegionGeometry::fromPath(ellipse, ScreenshotRegionType::Curve)
                        .subtracted(QRect(10, 10, 10, 10));
     style.shadowWidth = 3;
+    const int scale = points ? 2 : 1;
+    const auto layout = ScreenshotResultCompositor::layoutForContent(
+        QSize(40, 30) * scale, ScreenshotResultCompositor::scaledStyle(style, scale));
     style.region->clearDerivedCache();
     const auto coldBytes = style.region->retainedBytesEstimate();
     for (const bool clipboard : {false, true}) {
@@ -816,7 +819,8 @@ void exportWorkerReleasesSharedDerivedContours() {
                                     QRect(0, 0, 40, 30), style, receiver, std::move(callback));
                             },
                             [](QImage value) { return value; });
-        require(!result.isNull(), "export survives cache cleanup");
+        require(result.size() == layout.outputRect.size(),
+                "export uses the fixture's backing scale");
         require(style.region->retainedBytesEstimate() == coldBytes,
                 "worker releases shared derived contours before publishing its result");
     }
@@ -992,7 +996,10 @@ void clipboardPlacementMatchesDirectPin() {
                         decodeScreenshotClipboardAppearance(value.payload.appearanceBytes());
                     require(appearance && appearance->rasterSize == value.image.size() &&
                                 appearance->borderAppearance ==
-                                    screenshotSelectionBorderAppearance(selection.size(), style),
+                                    ScreenshotSelectionRasterPlan::make(
+                                        selection.size() * (points ? 2 : 1), points ? 2.0 : 1.0,
+                                        style, {})
+                                        .frame(),
                             "scaled clipboard raster loses its reference outline");
                     received = true;
                     return value.image;
@@ -1036,7 +1043,46 @@ QImage compactedReference(SnowCanvasRuntime& runtime, const QRect& selection, co
     return ScreenshotResultCompositor::compose(content, outputStyle, 1.0, 1.0, background);
 }
 
+void fractionalCompactionUsesRenderedBands() {
+    ExportFixture fixture(true);
+    const QRect selection(0, 0, 40, 30);
+    QPainterPath path;
+    path.addRect(0, 0, 10.25, 30);
+    path.addRect(11.75, 0, 28.25, 30);
+    ScreenshotResultStyle style;
+    style.region = ScreenshotRegionGeometry::fromPath(path, ScreenshotRegionType::Curve);
+    const ScreenshotLayoutCompaction options{true, 10};
+    const auto frozen = fixture.service().freezeSelectionResult(selection, style, options);
+    const auto image =
+        waitForResult([&](QObject* receiver,
+                          auto callback) { return frozen.load(receiver, std::move(callback)); },
+                      [](QImage result) { return result; });
+    // At 1x the bands touch. At 2x a two-pixel gap becomes 20 pixels.
+    require(image.size() == QSize(98, 60) && frozen.frame.sourceSize == image.size() &&
+                frozen.frame.region && !frozen.frame.region->path().contains(QPointF(30, 20)) &&
+                !qAlpha(image.pixel(30, 20)),
+            "capture geometry uses the physical render grid");
+    const auto pin = fixture.service().preparePinnedSelection(selection, style, options);
+    std::optional<ScreenshotPinnedSelectionRequest> delivered;
+    require(pin && hasSamePixels(waitForPinnedResult(fixture.service(), *pin, &delivered), image) &&
+                delivered && delivered->rasterFrame == frozen.frame,
+            "pinning uses the same two islands as the physical render");
+    const auto copied = waitForResult(
+        [&](QObject* receiver, auto callback) {
+            return fixture.service().requestSelectionClipboard(selection, style, receiver,
+                                                               std::move(callback), options);
+        },
+        [&](ScreenshotSelectionClipboardResult result) {
+            auto metadata = decodeScreenshotClipboardAppearance(result.payload.appearanceBytes());
+            require(metadata && metadata->borderAppearance == frozen.frame,
+                    "clipboard geometry agrees with the rendered islands");
+            return result.image;
+        });
+    require(hasSamePixels(image, copied), "clipboard and capture pixels agree");
+}
+
 void compactionOutputsAgree() {
+    fractionalCompactionUsesRenderedBands();
     for (bool points : {false, true}) {
         ExportFixture fixture(points);
         const QRect selection(5, 5, 30, 20);
@@ -1094,8 +1140,11 @@ void compactionOutputsAgree() {
                         require(placement && appearance &&
                                     placement->windowRect == request->geometry.nativeGeometry &&
                                     appearance->borderAppearance ==
-                                        screenshotSelectionBorderAppearance(selection.size(), style,
-                                                                            options),
+                                        ScreenshotSelectionRasterPlan::make(
+                                            screenshotSelectionRenderedPixelSize(selection.size(),
+                                                                                 backing),
+                                            backing, style, options)
+                                            .frame(),
                                 "clipboard and pin metadata must agree");
                         return result.image;
                     });
@@ -1334,7 +1383,8 @@ int main(int argc, char** argv) {
     clipboardPlacementMatchesDirectPin();
     selectionClipboardSnapshotsExportSettings();
     fractionalDpiExportsPreserveCapturePixels();
-    exportWorkerReleasesSharedDerivedContours();
+    exportWorkerReleasesSharedDerivedContours(false);
+    exportWorkerReleasesSharedDerivedContours(true);
     flattenedExportsIgnoreOversizedHistory();
     exportWorkerReleasesDocumentSnapshotsBeforeCompletion();
     compoundExportsSnapshotTheirGeometry();

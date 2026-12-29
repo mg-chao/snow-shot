@@ -631,8 +631,9 @@ void verifyImageDrops() {
                          action = selected;
                          snapshot = std::move(captured);
                          paths = std::move(files);
-                         require(snapshot.isValid() == bool(reservation),
-                                 "inline image dispatch transfers the import reservation");
+                         require((snapshot.isValid() || !snapshot.encodedAppearance.isEmpty()) ==
+                                     bool(reservation),
+                                 "both inline pixels and file outlines carry their reservation");
                      });
 
     QMimeData text;
@@ -649,6 +650,14 @@ void verifyImageDrops() {
     QMimeData mixed;
     mixed.setUrls({first, unsupported.urls().first(), second, unsupported.urls().last()});
     mixed.setImageData(pixels);
+    ScreenshotClipboardAppearance appearance;
+    appearance.rasterSize = pixels.size();
+    appearance.borderAppearance =
+        snow_shot::ImageFrame{pixels.size(), QRectF(1, 1, 2, 2), 1, true, {}};
+    appearance.filePath = screenshotClipboardFilePath(first.toLocalFile());
+    appearance.fileSize = 123;
+    appearance.fileModifiedMs = 456;
+    setScreenshotClipboardAppearance(mixed, appearance);
     QMimeData image;
     image.setImageData(pixels);
     image.setHtml(text.html());
@@ -693,6 +702,11 @@ void verifyImageDrops() {
             require(imageCount == imagesBefore + 1 && action == expected && !snapshot.isValid() &&
                         paths == QStringList{first.toLocalFile(), second.toLocalFile()},
                     "the selected image action receives only supported local paths in order");
+            require(
+                !snapshot.appearance &&
+                    (expected == Action::Edit) ==
+                        decodeScreenshotClipboardAppearance(snapshot.encodedAppearance).has_value(),
+                "only the editor receives the encoded file identity and outline");
             drop(image);
             require(imageCount == imagesBefore + 2 && action == expected && paths.isEmpty() &&
                         snapshot.detachedImage == pixels && snapshot.html.isEmpty(),

@@ -86,22 +86,23 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
                           bool initialAnnotationMode = false);
     // A null image is accepted when imageLoader is provided and
     // initialWindowSize supplies the known canvas dimensions.
-    [[nodiscard]] bool presentPinnedImage(
-        const QImage& image, QScreen* screen, const QRect& nativeGeometry,
-        const QSize& initialWindowSize = {},
-        std::shared_ptr<QTextDocument> formattedTextDocument = {},
-        const QString& formattedPlainText = {}, qreal formattedTextDevicePixelRatio = 1.0,
-        ScreenshotClipboardOriginalContent originalContent = {},
-        ScreenshotImageLoader imageLoader = {}, PinnedCompletion completion = {},
-        std::optional<snow_shot::storage::PinnedBorderAppearance> borderAppearance = {},
-        std::optional<bool> checkerboardEnabled = {},
-        snow_shot::storage::PinnedWindowCreationSource source =
-            snow_shot::storage::PinnedWindowCreationSource::Other,
-        snow_shot::storage::PinnedSourceIdentity sourceIdentity = {},
-        std::optional<bool> initialBorderVisible = {},
-        std::optional<bool> initialShadowVisible = {},
-        std::shared_ptr<const ScreenshotAnimationSource> animationSource = {},
-        bool initialAnnotationMode = false, QImage preparedDisplayImage = {});
+    [[nodiscard]] bool
+    presentPinnedImage(const QImage& image, QScreen* screen, const QRect& nativeGeometry,
+                       const QSize& initialWindowSize = {},
+                       std::shared_ptr<QTextDocument> formattedTextDocument = {},
+                       const QString& formattedPlainText = {},
+                       qreal formattedTextDevicePixelRatio = 1.0,
+                       ScreenshotClipboardOriginalContent originalContent = {},
+                       ScreenshotImageLoader imageLoader = {}, PinnedCompletion completion = {},
+                       std::optional<snow_shot::ImageFrame> borderAppearance = {},
+                       std::optional<bool> checkerboardEnabled = {},
+                       snow_shot::storage::PinnedWindowCreationSource source =
+                           snow_shot::storage::PinnedWindowCreationSource::Other,
+                       snow_shot::storage::PinnedSourceIdentity sourceIdentity = {},
+                       std::optional<bool> initialBorderVisible = {},
+                       std::optional<bool> initialShadowVisible = {},
+                       std::shared_ptr<const ScreenshotAnimationSource> animationSource = {},
+                       bool initialAnnotationMode = false, QImage preparedDisplayImage = {});
     // An already composited selection bitmap placed by screenshotSelectionPinRequest.
     [[nodiscard]] bool
     presentCompositedSelectionImage(const QImage& image,

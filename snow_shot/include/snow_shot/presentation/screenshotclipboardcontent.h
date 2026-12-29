@@ -117,6 +117,8 @@ struct ScreenshotClipboardContentSnapshot final {
     qreal devicePixelRatio = 1.0;
     std::optional<ScreenshotClipboardPlacement> placement = std::nullopt;
     std::optional<ScreenshotClipboardAppearance> appearance = std::nullopt;
+    // Editor imports retain bounded bytes until the image decode worker runs.
+    QByteArray encodedAppearance;
     bool nativePngFallback = false;
 
     snow_shot::storage::PinnedTextFormat textFormat =
@@ -144,6 +146,7 @@ class ScreenshotClipboardContentReader final {
         std::function<bool(const ScreenshotClipboardContentSnapshot&, const QString&)>;
     // Editors admit files against their raster budget; clipboard pins retain their own limits.
     enum class FilePurpose { Clipboard, ImageImport };
+    enum class ImageMetadata { PixelsOnly, PreserveFrame };
 
     [[nodiscard]] static QStringList supportedImageFileExtensions();
     [[nodiscard]] static QStringList supportedFileExtensions();
@@ -172,10 +175,12 @@ class ScreenshotClipboardContentReader final {
     snapshot(QClipboard* clipboard, qreal devicePixelRatio, AllocationCheck allocate = {});
     // Image-only import: never rasterize clipboard text or follow file/HTML fallbacks.
     [[nodiscard]] static std::optional<ScreenshotClipboardContentSnapshot>
-    snapshotImage(QClipboard* clipboard, qreal devicePixelRatio, AllocationCheck allocate = {});
+    snapshotImage(QClipboard* clipboard, qreal devicePixelRatio, AllocationCheck allocate = {},
+                  ImageMetadata metadata = ImageMetadata::PixelsOnly);
     [[nodiscard]] static std::optional<ScreenshotClipboardContentSnapshot>
     snapshotImageMimeData(const QMimeData* mimeData, qreal devicePixelRatio,
-                          AllocationCheck allocate = {});
+                          AllocationCheck allocate = {},
+                          ImageMetadata metadata = ImageMetadata::PixelsOnly);
     [[nodiscard]] static std::optional<ScreenshotClipboardContentSnapshot>
     snapshotMimeData(const QMimeData* mimeData, qreal devicePixelRatio, const QColor& baseColor,
                      AllocationCheck allocate = {});

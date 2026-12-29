@@ -32,7 +32,7 @@ class ImageEditingExportController final : public QObject {
         QDateTime requestedAt;
     };
     using Completion = std::function<void(bool, ImageEditingError)>;
-    using Pin = std::function<bool(QImage, std::function<void(bool)>)>;
+    using Pin = std::function<bool(ScreenshotExportImageResult, std::function<void(bool)>)>;
 
     explicit ImageEditingExportController(ScreenshotPrintService* printing, QObject* parent,
                                           Pin pin = {}, ScreenshotAirDropService* airDrop = nullptr,

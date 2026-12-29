@@ -336,6 +336,8 @@ class ImageStitchingImportReservation final {
     ImageStitchingImportReservation();
     ~ImageStitchingImportReservation();
     bool resize(qint64 bytes, QString* error = nullptr);
+    // Transfer already admitted storage to an independently owned, fixed-size lease.
+    [[nodiscard]] std::shared_ptr<void> splitOff(qint64 bytes);
 
   private:
     struct Impl;

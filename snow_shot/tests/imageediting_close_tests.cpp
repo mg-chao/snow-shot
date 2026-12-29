@@ -363,8 +363,7 @@ void updateHandoffPreparesPendingCellsWithoutPrompting() {
     }
 }
 
-void updateHandoffCommitsCanvasDraftAndRejectsDetachedRuntime() {
-    ImageEditingWindowCoordinator coordinator({});
+QPointer<ImageEditingWindow> openCanvasDraft(ImageEditingWindowCoordinator& coordinator) {
     QImage image(200, 160, QImage::Format_ARGB32);
     image.fill(Qt::white);
     coordinator.presentSource(ScreenshotExportSource::fromImage(image));
@@ -382,6 +381,12 @@ void updateHandoffCommitsCanvasDraftAndRejectsDetachedRuntime() {
         QApplication::sendEvent(window->canvas(), &event);
     }
     require(window->canvas()->hasActiveTextEditing(), "canvas owns a pending text draft");
+    return window;
+}
+
+void updateHandoffCommitsCanvasDraftAndRejectsDetachedRuntime() {
+    ImageEditingWindowCoordinator coordinator({});
+    auto window = openCanvasDraft(coordinator);
     QKeyEvent input(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("Pending text"));
     QApplication::sendEvent(window->canvas(), &input);
     require(!coordinator.prepareForUpdateHandoff() && window &&
@@ -403,14 +408,14 @@ void updateHandoffRejectsReentrantMembershipChanges() {
                               Change::ReenterPreparation}) {
         auto coordinator = std::make_unique<ImageEditingWindowCoordinator>(
             snow_shot::presentation::ImageEditingServices{});
-        QPointer<ImageEditingWindow> window = openTable(*coordinator);
-        copyTable(*window, QStringLiteral("Original"));
-        require(window->canvas()->setCanvasTool(SnowCanvasTool::Shape) && !window->dirty(),
-                "a transient tool choice leaves the editor clean before preparation");
+        // Handoff preserves the active tool. Ending an empty text draft changes
+        // the style toolbar without creating an unsaved document edit.
+        auto window = openCanvasDraft(*coordinator);
+        require(!window->dirty(), "an empty text draft leaves the editor clean");
         bool changed = false;
         bool reentrantAccepted = true;
-        const auto connection =
-            QObject::connect(window->canvas(), &SnowCanvasWidget::activeToolChanged, qApp, [&] {
+        const auto connection = QObject::connect(
+            window->canvas(), &SnowCanvasWidget::styleToolbarStateChanged, qApp, [&] {
                 if (changed)
                     return;
                 changed = true;
@@ -426,7 +431,7 @@ void updateHandoffRejectsReentrantMembershipChanges() {
             });
         const bool accepted = coordinator->prepareForUpdateHandoff();
         QObject::disconnect(connection);
-        require(changed, "draft preparation publishes its transient canvas tool reset");
+        require(changed, "draft preparation publishes the end of text editing");
         if (change == Change::ReenterPreparation) {
             require(accepted && !reentrantAccepted && coordinator && window && !window->dirty(),
                     "nested final preparation refuses without disturbing the original clean scan");

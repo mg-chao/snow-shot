@@ -27,12 +27,13 @@ class ImageCropPreview {
         QRect tile;
         QImage pixels;
     };
-    bool prepareTile(Band& band, const QRect& tile) const;
+    bool prepareTile(Band& band, QRect tile);
 
     QList<Band> m_bands;
+    Band m_downsample;
     QImage m_image;
     QImage::Format m_format = QImage::Format_Invalid;
-    ImageCropHistory m_history;
+    ImageCropRenderer m_renderer;
 };
 
 } // namespace snow_shot::presentation

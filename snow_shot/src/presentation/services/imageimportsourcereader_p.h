@@ -11,6 +11,7 @@ struct ImageImportSource final {
     QString originalFileName;
     QDateTime createdUtc;
     QString error;
+    std::optional<ScreenshotClipboardAppearance> appearance = std::nullopt;
 };
 
 // Worker-side source restoration only. Each editor retains its own admission policy, native pixel
@@ -27,7 +28,7 @@ readImageImportFile(const QString& path,
     const ScreenshotPinnedRenderPreparation& preparation,
     ScreenshotPinnedRenderMode mode = ScreenshotPinnedRenderMode::WindowAppearance);
 
-[[nodiscard]] QImage
+[[nodiscard]] ImageImportSource
 readImageImportClipboard(ScreenshotClipboardContentSnapshot snapshot,
                          ScreenshotClipboardContentReader::CancellationCheck cancelled,
                          ScreenshotClipboardContentReader::AllocationCheck allocate);

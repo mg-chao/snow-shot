@@ -52,7 +52,7 @@ bool applyNativeMonitorRect(CapturedDisplayModel& display, const QScreen& screen
 #endif
 } // namespace
 
-std::optional<snow_shot::storage::PinnedBorderAppearance>
+std::optional<snow_shot::ImageFrame>
 historySelectionBorderAppearance(const snow_shot::storage::CaptureHistoryRecord& record) {
     if (record.contentKind == snow_shot::storage::CaptureHistoryContentKind::Image ||
         !record.result || record.result->imageSize.isEmpty()) {
@@ -60,8 +60,17 @@ historySelectionBorderAppearance(const snow_shot::storage::CaptureHistoryRecord&
     }
     const auto style = historyStyle(record.selection);
     if (!record.selection.rectangle.size().isEmpty() && record.scrolling != true) {
-        return screenshotSelectionBorderAppearance(record.selection.rectangle.size(), style,
-                                                   record.selection.layoutCompaction);
+        const auto& layout = record.result->layout;
+        const auto pixels = screenshotSelectionRenderedPixelSize(record.selection.rectangle.size(),
+                                                                 layout.renderScale);
+        if (pixels.isEmpty())
+            return {};
+        const auto raster = ScreenshotSelectionRasterPlan::make(pixels, layout.renderScale, style,
+                                                                layout.compaction);
+        const auto frame = raster.frame();
+        if (frame.sourceSize.isEmpty())
+            return {};
+        return frame;
     }
     // Scrolling changes the content height, but retains the selection width.
     const auto insets = screenshotSelectionEffectInsets(style.effectWidth(), style.effectOffset());
@@ -75,7 +84,7 @@ historySelectionBorderAppearance(const snow_shot::storage::CaptureHistoryRecord&
     if (!content.isValid()) {
         return {};
     }
-    return snow_shot::storage::PinnedBorderAppearance{
+    return snow_shot::ImageFrame{
         record.result->imageSize,
         content,
         style.cornerRadius * scale,
@@ -113,8 +122,10 @@ historySelectionPinPlacement(const snow_shot::storage::CaptureHistoryRecord& rec
         return {};
     }
     const auto style = historyStyle(record.selection);
-    return screenshotSelectionPinRequest(displays, geometry, selection, style,
-                                         record.selection.layoutCompaction);
+    auto request = screenshotSelectionPinRequest(displays, geometry, selection, style,
+                                                 record.result->layout.compaction);
+    request.rasterFrame = historySelectionBorderAppearance(record);
+    return request;
 }
 
 ScreenshotPinnedSelectionRequest

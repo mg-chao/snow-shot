@@ -7,6 +7,8 @@
 #include "imageeditcontroller.h"
 #include "snow_shot/storage/imageeditingsettings.h"
 #include "../services/imageimportsourcereader_p.h"
+#include "../services/screenshotclipboardappearance_p.h"
+#include "../services/screenshotclipboardcontentsnapshot.h"
 #include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/presentation/imageeditingcanvas.h"
 #include "snow_shot/presentation/components/canvasactiontoolbar.h"
@@ -102,19 +104,17 @@ ImageEditingError selectedFileError(platform::SelectedFileError error) {
     Q_UNREACHABLE();
 }
 
-QStringList imageFilePaths(const QStringList& paths,
-                           const ScreenshotClipboardContentReader::CancellationCheck& cancelled) {
+QList<ScreenshotClipboardLocalImage>
+imageFiles(const QStringList& paths,
+           const ScreenshotClipboardContentReader::CancellationCheck& cancelled) {
     QStringList images;
     const auto extensions = ScreenshotClipboardContentReader::supportedImageFileExtensions();
     for (const auto& path : paths) {
         if (extensions.contains(QFileInfo(path).suffix().toLower()))
             images.append(path);
     }
-    QStringList result;
-    for (const auto& file : ScreenshotClipboardContentReader::snapshotLocalFiles(
-             images, cancelled, ScreenshotClipboardContentReader::FilePurpose::ImageImport))
-        result.append(file.absolutePath);
-    return result;
+    return ScreenshotClipboardContentReader::snapshotLocalFiles(
+        images, cancelled, ScreenshotClipboardContentReader::FilePurpose::ImageImport);
 }
 
 QString imageFileFilter() {
@@ -209,31 +209,63 @@ ScreenshotToolPalette::Options editorOptions() {
     return options;
 }
 struct EditingImageImport {
-    ImageEditingSource source;
+    ImageEditingDocument::Load load;
+    ImageEditingError error;
     std::shared_ptr<ImageStitchingImportReservation> reservation;
     QStringList additionalFiles;
+    std::optional<ScreenshotClipboardAppearance> additionalAppearance;
 
     bool allocate(qint64 bytes) {
-        if (!source.error.isEmpty())
+        if (!error.isEmpty())
             return false;
         if (reservation && reservation->resize(bytes))
             return true;
-        source.error = ImageEditingError::ImageTooLarge;
+        error = ImageEditingError::ImageTooLarge;
         return false;
     }
 
-    void finishDecode(QImage image) {
-        if (!source.error.isEmpty())
+    // The decoder has already admitted the outline with its input. Give it an
+    // independent lease before the next resize, including when another file
+    // in this drop owns the outline or the editor later replaces its raster.
+    bool retainOutline(std::optional<ScreenshotClipboardAppearance>& appearance) {
+        if (!appearance || !appearance->borderAppearance)
+            return true;
+        auto& region = appearance->borderAppearance->region;
+        if (!region || region->hasStorageLease())
+            return true;
+        auto operands = reservation->splitOff(region->operandBytesEstimate());
+        const auto contourBytes = region->contourBytesEstimate();
+        auto contours = contourBytes ? reservation->splitOff(contourBytes) : nullptr;
+        if (!operands || (contourBytes && !contours)) {
+            error = ImageEditingError::ImageTooLarge;
+            return false;
+        }
+        region->retainStorage(std::move(operands), std::move(contours));
+        return true;
+    }
+
+    void finishDecode(QImage image, QString name,
+                      const ScreenshotClipboardContentReader::CancellationCheck& cancelled,
+                      std::optional<ScreenshotClipboardAppearance> appearance = {}) {
+        if (!error.isEmpty() || cancelled())
             return;
         if (image.isNull()) {
-            source.error = ImageEditingError::LoadFailed;
+            error = ImageEditingError::LoadFailed;
             return;
         }
+        ImageEditingSource source;
+        source.originalFileName = std::move(name);
+        if (appearance && appearance->rasterSize == image.size()) {
+            if (!retainOutline(appearance))
+                return;
+            source.borderAppearance = std::move(appearance->borderAppearance);
+        }
+        appearance.reset();
         // Normalize on the decode worker before attaching the lease. A metadata change
         // or mono conversion after retention would detach the pixels from their budget.
         const auto bytes = imageStitchingImageImportBytes(image.size());
         if (!bytes || !allocate(std::max(bytes, image.sizeInBytes()))) {
-            source.error = ImageEditingError::ImageTooLarge;
+            error = ImageEditingError::ImageTooLarge;
             return;
         }
         if (image.depth() < 8)
@@ -243,23 +275,25 @@ struct EditingImageImport {
         if (!image.isNull() && allocate(image.sizeInBytes()))
             source.image = snowCanvasRetainImage(image, std::move(reservation));
         if (source.image.isNull()) {
-            source.error = ImageEditingError::ImageTooLarge;
+            error = ImageEditingError::ImageTooLarge;
             return;
         }
         source.pixelSize = source.image.size();
         source.canvasRect = QRectF(QPointF(), QSizeF(source.pixelSize));
         source.flattened = true;
+        load = ImageEditingDocument::prepareLoad(std::move(source), cancelled);
+        error = load.source().error;
     }
 
     void readFile(const QString& path,
                   const ScreenshotClipboardContentReader::CancellationCheck& cancelled) {
-        source.originalFileName = QFileInfo(path).fileName();
         if (!reservation) {
-            source.error = ImageEditingError::ImageTooLarge;
+            error = ImageEditingError::ImageTooLarge;
             return;
         }
         finishDecode(readImageImportFile(path, std::nullopt, cancelled,
-                                         [this](qint64 bytes) { return allocate(bytes); }));
+                                         [this](qint64 bytes) { return allocate(bytes); }),
+                     QFileInfo(path).fileName(), cancelled);
     }
 };
 
@@ -317,6 +351,7 @@ struct ImageEditingWindow::Impl {
     QPointer<AdModal> confirmation;
     ScreenshotExportJobHandle loadJob;
     std::shared_ptr<ScreenshotExportArtifact> loadArtifact;
+    std::function<void(bool)> documentCompletion;
     ImageEditingExportController exporter;
     WheelStepAccumulator angleWheelSteps;
     QPoint toolbarOffset;
@@ -868,11 +903,28 @@ struct ImageEditingWindow::Impl {
             request.durationMs = 0;
         statusMessage = AdMessageService::instance(surface->window())->open(std::move(request));
     }
+    [[nodiscard]] bool beginLoad() {
+        if (closing)
+            return false;
+        const QPointer guard(&q);
+        const auto generation = ++loadGeneration;
+        cancelLoading();
+        // The previous client can close this window or start another load.
+        return guard && !closing && generation == loadGeneration;
+    }
     void cancelLoading() {
+        auto completion = std::exchange(documentCompletion, {});
         loadJob.cancel();
-        if (loadArtifact)
-            loadArtifact->cancel();
-        loadArtifact.reset();
+        if (auto artifact = std::exchange(loadArtifact, {}))
+            artifact->cancel();
+        if (completion)
+            completion(false);
+    }
+    void finishLoad(bool success) {
+        auto completion = std::exchange(documentCompletion, {});
+        emit q.loaded(success);
+        if (completion)
+            completion(success);
     }
     void setLoading(bool value) {
         loading = value;
@@ -1704,27 +1756,26 @@ ImageEditingWindow::~ImageEditingWindow() {
 }
 void ImageEditingWindow::presentEmpty() {
     auto& d = *m_impl;
-    if (d.closing || !d.document.image().isNull())
+    if (!d.document.image().isNull() || !d.beginLoad())
         return;
-    ++d.loadGeneration;
-    d.cancelLoading();
     d.setLoading(false);
     d.stack->setCurrentWidget(d.emptyState);
     d.show();
 }
 void ImageEditingWindow::openFiles(const QStringList& paths) {
     auto& d = *m_impl;
-    if (!d.canImport() || paths.isEmpty())
+    if (!d.canImport() || paths.isEmpty() || !d.beginLoad())
         return;
-    const auto generation = ++d.loadGeneration;
-    d.cancelLoading();
+    const auto generation = d.loadGeneration;
     d.setLoading(true);
     auto files = std::make_shared<QStringList>();
     d.loadJob = ScreenshotExportCoordinator::shared().submit(
         this, ScreenshotExportCoordinator::Priority::Background,
         [paths, files](const auto& cancellation) {
-            *files = imageFilePaths(
+            const auto snapshots = imageFiles(
                 paths, [&cancellation] { return cancellation.isCancellationRequested(); });
+            for (const auto& file : snapshots)
+                files->append(file.absolutePath);
             return ScreenshotExportTaskResult{};
         },
         [this, files, generation](auto result) {
@@ -1741,7 +1792,7 @@ void ImageEditingWindow::openFiles(const QStringList& paths) {
             const QPointer<ImageEditingWindow> guard(this);
             presentFile(files->first());
             if (guard && !m_impl->closing && files->size() > 1)
-                emit additionalFilesRequested(files->mid(1));
+                emit additionalFilesRequested(files->mid(1), {});
         });
     if (!d.loadJob.isValid()) {
         d.setLoading(false);
@@ -1753,18 +1804,25 @@ void ImageEditingWindow::paste() {
     if (!d.canPaste())
         return;
     auto* clipboard = QApplication::clipboard();
+    const auto revision = screenshotClipboardRevision();
     auto paths = ScreenshotClipboardContentReader::localImageFilePaths(clipboard->mimeData());
     auto reservation = reserveImageStitchingImport(0);
     bool rejected = !reservation;
+    const auto allocate = [&reservation, &rejected](qint64 bytes) {
+        rejected = rejected || !reservation->resize(bytes);
+        return !rejected;
+    };
     std::optional<ScreenshotClipboardContentSnapshot> snapshot;
     if (paths.isEmpty()) {
         snapshot = ScreenshotClipboardContentReader::snapshotImage(
-            clipboard, d.surface->devicePixelRatioF(), [&reservation, &rejected](qint64 bytes) {
-                rejected = rejected || !reservation->resize(bytes);
-                return !rejected;
-            });
+            clipboard, d.surface->devicePixelRatioF(), allocate,
+            ScreenshotClipboardContentReader::ImageMetadata::PreserveFrame);
         if (!snapshot && !rejected)
             return;
+    } else {
+        auto bytes = detail::copyAppearanceBytes(clipboard, allocate);
+        if (bytes && !bytes->isEmpty() && revision == screenshotClipboardRevision())
+            snapshot.emplace().encodedAppearance = std::move(*bytes);
     }
     if (rejected)
         reservation.reset();
@@ -1777,24 +1835,30 @@ void ImageEditingWindow::loadImportedImage(
     auto& d = *m_impl;
     auto pasted = std::make_shared<EditingImageImport>();
     pasted->reservation = std::move(reservation);
-    const auto generation = ++d.loadGeneration;
-    d.cancelLoading();
+    if (!paths.isEmpty() && snapshot && !snapshot->encodedAppearance.isEmpty() &&
+        !pasted->allocate(snapshot->encodedAppearance.size()))
+        pasted->reservation.reset();
+    if (!d.beginLoad())
+        return;
+    const auto generation = d.loadGeneration;
     d.setLoading(true);
     const auto finish = [this, pasted, generation](ScreenshotExportTaskResult result) {
         auto& impl = *m_impl;
         if (impl.closing || impl.loadGeneration != generation)
             return;
         const QPointer<ImageEditingWindow> guard(this);
-        if (!result.succeeded() || pasted->source.image.isNull()) {
+        if (!result.succeeded() || !pasted->error.isEmpty() ||
+            pasted->load.source().image.isNull()) {
             impl.setLoading(false);
-            impl.showStatus(pasted->source.error.isEmpty() ? ImageEditingError::LoadFailed
-                                                           : std::move(pasted->source.error));
+            impl.showStatus(pasted->error.isEmpty() ? ImageEditingError::LoadFailed
+                                                    : std::move(pasted->error));
             if (!guard)
                 return;
             emit loaded(false);
             if (guard && !impl.closing && impl.loadGeneration == generation &&
                 !pasted->additionalFiles.isEmpty())
-                emit additionalFilesRequested(pasted->additionalFiles);
+                emit additionalFilesRequested(pasted->additionalFiles,
+                                              pasted->additionalAppearance);
             return;
         }
         confirmDiscard([guard, pasted, generation](bool accepted) {
@@ -1804,15 +1868,16 @@ void ImageEditingWindow::loadImportedImage(
                 guard->m_impl->setLoading(false);
                 return;
             }
-            guard->present(std::move(pasted->source));
-            if (!guard || guard->m_impl->closing || guard->m_impl->loadGeneration != generation + 1)
+            guard->publishLoad(pasted->load);
+            if (!guard || guard->m_impl->closing || guard->m_impl->loadGeneration != generation)
                 return;
             if (!pasted->additionalFiles.isEmpty())
-                emit guard->additionalFilesRequested(pasted->additionalFiles);
+                emit guard->additionalFilesRequested(pasted->additionalFiles,
+                                                     pasted->additionalAppearance);
         });
     };
     if (!pasted->reservation) {
-        pasted->source.error = ImageEditingError::ImageTooLarge;
+        pasted->error = ImageEditingError::ImageTooLarge;
         finish({});
         return;
     }
@@ -1822,15 +1887,35 @@ void ImageEditingWindow::loadImportedImage(
             const auto cancelled = [&cancellation] {
                 return cancellation.isCancellationRequested();
             };
-            if (snapshot) {
-                pasted->finishDecode(readImageImportClipboard(
-                    std::move(*snapshot), cancelled,
-                    [pasted](qint64 bytes) { return pasted->allocate(bytes); }));
+            const auto allocate = [pasted](qint64 bytes) { return pasted->allocate(bytes); };
+            if (paths.isEmpty() && snapshot) {
+                auto imported = readImageImportClipboard(std::move(*snapshot), cancelled, allocate);
+                pasted->finishDecode(std::move(imported.image), {}, cancelled,
+                                     std::move(imported.appearance));
             } else {
-                const auto files = imageFilePaths(paths, cancelled);
+                const auto files = imageFiles(paths, cancelled);
                 if (!files.isEmpty()) {
-                    pasted->readFile(files.first(), cancelled);
-                    pasted->additionalFiles = files.mid(1);
+                    if (snapshot &&
+                        (!detail::decodeSnapshotAppearance(
+                             *snapshot, detail::SnapshotMode::EditableImage, allocate) ||
+                         !pasted->retainOutline(snapshot->appearance)))
+                        return ScreenshotExportTaskResult{};
+                    const auto& file = files.first();
+                    std::optional<ScreenshotClipboardAppearance> appearance;
+                    if (snapshot && snapshot->appearance) {
+                        if (snapshot->appearance->matchesFile(
+                                file.absolutePath, file.size,
+                                file.lastModifiedUtc.toMSecsSinceEpoch()))
+                            appearance = std::move(snapshot->appearance);
+                        else
+                            pasted->additionalAppearance = std::move(snapshot->appearance);
+                    }
+                    pasted->finishDecode(ScreenshotClipboardContentReader::decodeImageFile(
+                                             file, cancelled, allocate),
+                                         QFileInfo(file.absolutePath).fileName(), cancelled,
+                                         std::move(appearance));
+                    for (qsizetype i = 1; i < files.size(); ++i)
+                        pasted->additionalFiles.append(files.at(i).absolutePath);
                 }
             }
             return ScreenshotExportTaskResult{};
@@ -1841,10 +1926,9 @@ void ImageEditingWindow::loadImportedImage(
 }
 void ImageEditingWindow::presentFile(QString path) {
     auto& d = *m_impl;
-    if (d.closing)
+    if (!d.beginLoad())
         return;
-    const auto generation = ++d.loadGeneration;
-    d.cancelLoading();
+    const auto generation = d.loadGeneration;
     d.setLoading(true);
     auto file = std::make_shared<EditingImageImport>();
     d.loadJob = ScreenshotExportCoordinator::shared().submit(
@@ -1852,83 +1936,116 @@ void ImageEditingWindow::presentFile(QString path) {
         readEditingFile(std::move(path), file), [this, file, generation](auto result) {
             if (m_impl->closing || m_impl->loadGeneration != generation)
                 return;
-            if (!result.succeeded() && file->source.error.isEmpty())
-                file->source.error = ImageEditingError::LoadFailed;
-            present(std::move(file->source));
+            if (result.succeeded() && file->error.isEmpty())
+                publishLoad(file->load);
+            else {
+                ImageEditingSource failure;
+                failure.error = file->error.isEmpty() ? ImageEditingError::LoadFailed : file->error;
+                present(std::move(failure));
+            }
         });
     if (!d.loadJob.isValid())
         present({});
 }
-void ImageEditingWindow::present(ImageEditingSource source) {
+void ImageEditingWindow::present(ImageEditingSource source, std::function<void(bool)> completion) {
     auto& d = *m_impl;
-    if (d.closing)
+    if (!d.beginLoad()) {
+        if (completion)
+            completion(false);
         return;
-    const auto generation = ++d.loadGeneration;
-    d.cancelLoading();
+    }
+    d.documentCompletion = std::move(completion);
     d.imageEdits.cancel();
-    if (source.error.isEmpty() && source.image.isNull() && source.layeredImage.isValid()) {
+    continuePresentation(std::move(source));
+}
+
+// All preparation stages belong to one generation and one client completion.
+void ImageEditingWindow::continuePresentation(ImageEditingSource source) {
+    auto& d = *m_impl;
+    const auto generation = d.loadGeneration;
+    const bool renderLayers = source.image.isNull() && source.layeredImage.isValid();
+    if (source.error.isEmpty() && (renderLayers || !source.textAnnotations.empty())) {
         d.setLoading(true);
         auto result = std::make_shared<ImageEditingSource>(std::move(source));
         d.loadJob = ScreenshotExportCoordinator::shared().submit(
             this, ScreenshotExportCoordinator::Priority::Foreground,
-            [result](const auto& cancel) {
-                if (!cancel.isCancellationRequested())
+            [result, renderLayers](const auto& cancel) {
+                if (renderLayers && !cancel.isCancellationRequested()) {
                     result->image = renderImageEditingBaseImage(
                         result->layeredImage, result->canvasRect, result->pixelSize);
-                result->layeredImage = {};
-                return ScreenshotExportTaskResult{};
-            },
-            [this, result, generation](auto) {
-                if (!m_impl->closing && m_impl->loadGeneration == generation)
-                    present(std::move(*result));
-            });
-        if (d.loadJob.isValid())
-            return;
-    }
-    if (!source.textAnnotations.empty() && source.error.isEmpty()) {
-        d.setLoading(true);
-        auto result = std::make_shared<ImageEditingSource>(std::move(source));
-        d.loadJob = ScreenshotExportCoordinator::shared().submit(
-            this, ScreenshotExportCoordinator::Priority::Foreground,
-            [result](const auto& cancel) {
-                if (!cancel.isCancellationRequested()) {
+                    result->layeredImage = {};
+                }
+                if (!result->textAnnotations.empty() && !cancel.isCancellationRequested()) {
                     result->image = renderScreenshotTextAnnotations(
                         result->image, result->canvasRect, result->textAnnotations);
-                    if (result->image.isNull())
-                        result->error = ImageEditingError::LoadFailed;
                     result->textAnnotations = {};
                 }
                 return ScreenshotExportTaskResult{};
             },
-            [this, result, generation](auto) {
-                if (!m_impl->closing && m_impl->loadGeneration == generation)
-                    present(std::move(*result));
+            [this, result, generation](auto status) {
+                if (m_impl->closing || m_impl->loadGeneration != generation)
+                    return;
+                if (status.succeeded() && !result->image.isNull())
+                    continuePresentation(std::move(*result));
+                else
+                    publishLoad({});
             });
-        if (d.loadJob.isValid())
-            return;
-        source = std::move(*result);
-        source.error = ImageEditingError::LoadFailed;
+        if (!d.loadJob.isValid())
+            publishLoad({});
+        return;
     }
     if (source.resultStyle && source.error.isEmpty()) {
         d.setLoading(true);
         d.loadArtifact =
             std::make_shared<ScreenshotExportArtifact>(imageEditingCompositeSource(source));
-        if (d.loadArtifact->requestImage(this, [this, source = std::move(source),
-                                                generation](auto result) mutable {
+        const auto retainedArtifact = d.loadArtifact;
+        if (!retainedArtifact->requestImage(
+                this, [this, source = std::move(source), generation](auto result) mutable {
+                    if (m_impl->closing || m_impl->loadGeneration != generation)
+                        return;
+                    [[maybe_unused]] const auto artifact = std::move(m_impl->loadArtifact);
+                    continuePresentation(
+                        completeImageEditingComposite(std::move(source), std::move(result)));
+                }))
+            publishLoad({});
+        return;
+    }
+    // Clipboard and file imports arrive prepared. Other sources, including
+    // history and live pins, can also carry an arbitrary compound outline.
+    if (source.error.isEmpty() && !source.image.isNull() && source.borderAppearance &&
+        !source.borderAppearance->isRectangle()) {
+        d.setLoading(true);
+        auto load = std::make_shared<ImageEditingDocument::Load>();
+        d.loadJob = ScreenshotExportCoordinator::shared().submit(
+            this, ScreenshotExportCoordinator::Priority::Foreground,
+            [load, source = std::move(source)](const auto& cancellation) mutable {
+                *load = ImageEditingDocument::prepareLoad(
+                    std::move(source), [&] { return cancellation.isCancellationRequested(); });
+                return ScreenshotExportTaskResult{};
+            },
+            [this, generation, load](auto result) {
                 if (m_impl->closing || m_impl->loadGeneration != generation)
                     return;
-                [[maybe_unused]] const auto artifact = std::move(m_impl->loadArtifact);
-                present(completeImageEditingComposite(std::move(source), std::move(result.image)));
-            }))
-            return;
-        source.error = ImageEditingError::LoadFailed;
+                if (result.succeeded())
+                    publishLoad(*load);
+                else
+                    publishLoad({});
+            });
+        if (!d.loadJob.isValid())
+            publishLoad({});
+        return;
     }
+    publishLoad(ImageEditingDocument::prepareLoad(std::move(source)));
+}
+
+void ImageEditingWindow::publishLoad(const ImageEditingDocument::Load& load) {
+    auto& d = *m_impl;
+    const auto& source = load.source();
     d.setLoading(false);
     d.show();
-    if (!d.document.load(source)) {
-        d.showStatus(source.error.isEmpty() ? ImageEditingError::LoadFailed
-                                            : std::move(source.error));
-        emit loaded(false);
+    if (!d.document.applyLoad(load)) {
+        d.showStatus(source.error.isEmpty() ? ImageEditingError::LoadFailed : source.error);
+        d.finishLoad(false);
         return;
     }
     d.pruneRecognitionSessions(true);
@@ -1942,14 +2059,13 @@ void ImageEditingWindow::present(ImageEditingSource source) {
     d.stack->setCurrentWidget(d.canvas);
     d.canvas->fit();
     d.drawing(ImageEditingCanvas::Mode::Pan);
-    emit loaded(true);
+    d.finishLoad(true);
 }
 void ImageEditingWindow::presentSource(ScreenshotExportSource source, QString originalFileName) {
     auto& d = *m_impl;
-    if (d.closing)
+    if (!d.beginLoad())
         return;
-    const auto generation = ++d.loadGeneration;
-    d.cancelLoading();
+    const auto generation = d.loadGeneration;
     d.setLoading(true);
     d.loadArtifact = std::make_shared<ScreenshotExportArtifact>(std::move(source));
     const auto retainedArtifact = d.loadArtifact;
@@ -1962,18 +2078,16 @@ void ImageEditingWindow::presentSource(ScreenshotExportSource source, QString or
                 [[maybe_unused]] const auto artifact = std::move(m_impl->loadArtifact);
                 ImageEditingSource editingSource;
                 editingSource.originalFileName = originalFileName;
-                present(completeImageEditingComposite(std::move(editingSource),
-                                                      std::move(result.image)));
+                present(completeImageEditingComposite(std::move(editingSource), std::move(result)));
             })) {
         present({});
     }
 }
 void ImageEditingWindow::presentHistory(storage::CaptureHistoryRecord record) {
     auto& d = *m_impl;
-    if (d.closing)
+    if (!d.beginLoad())
         return;
-    const auto generation = ++d.loadGeneration;
-    d.cancelLoading();
+    const auto generation = d.loadGeneration;
     d.setLoading(true);
     d.loadJob = requestImageEditingRecord(*this, std::move(record),
                                           [this, generation](ImageEditingRecordSource source) {
@@ -1982,10 +2096,9 @@ void ImageEditingWindow::presentHistory(storage::CaptureHistoryRecord record) {
 }
 void ImageEditingWindow::presentPinnedRecord(QString id) {
     auto& d = *m_impl;
-    if (d.closing)
+    if (!d.beginLoad())
         return;
-    const auto generation = ++d.loadGeneration;
-    d.cancelLoading();
+    const auto generation = d.loadGeneration;
     d.setLoading(true);
     const QPointer guard(this);
     auto job = requestImageEditingRecord(*this, d.services.pins, id,
@@ -2103,6 +2216,9 @@ void ImageEditingWindow::shutdown() {
     d.closing = true;
     // Release the palette signal blocker before any close callback can destroy the editor.
     d.imageEdits.cancel();
+    d.cancelLoading();
+    if (!lifetime)
+        return;
     d.dropHint->hide();
     if (d.fileDialog) {
         d.fileDialog->reject();
@@ -2122,7 +2238,6 @@ void ImageEditingWindow::shutdown() {
     d.autoFilter->resetSession();
     if (!lifetime)
         return;
-    d.cancelLoading();
     d.exporter.cancel();
     if (!lifetime)
         return;
@@ -2172,7 +2287,19 @@ bool ImageEditingWindow::eventFilter(QObject* object, QEvent* event) {
             drop->accept();
             if (event->type() == QEvent::Drop) {
                 d.dropHint->hide();
-                openFiles(paths);
+                auto reservation = reserveImageStitchingImport(0);
+                auto bytes = detail::copyAppearanceBytes(drop->mimeData(), [&](qint64 size) {
+                    return reservation && reservation->resize(size);
+                });
+                if (!bytes) {
+                    d.showStatus(ImageEditingError::ImageTooLarge);
+                } else if (!bytes->isEmpty()) {
+                    ScreenshotClipboardContentSnapshot snapshot;
+                    snapshot.encodedAppearance = std::move(*bytes);
+                    loadImportedImage(paths, std::move(snapshot), std::move(reservation));
+                } else {
+                    openFiles(paths);
+                }
             } else {
                 d.dropHint->setGeometry(d.surface->rect());
                 d.dropHint->raise();
@@ -2249,10 +2376,22 @@ ImageEditingWindow* ImageEditingWindowCoordinator::createWindow() {
             ++m_windowRevision;
     });
     connect(window, &ImageEditingWindow::additionalFilesRequested, this,
-            [this](const QStringList& paths) {
+            [this](const QStringList& paths,
+                   const std::optional<ScreenshotClipboardAppearance>& appearance) {
                 for (const auto& path : paths) {
-                    if (auto* receiving = createWindow())
+                    auto* receiving = createWindow();
+                    if (!receiving)
+                        continue;
+                    if (appearance && appearance->filePath == screenshotClipboardFilePath(path)) {
+                        // Recheck size and mtime on the receiving decode worker. The
+                        // matching file may be anywhere in a multi-file publication.
+                        ScreenshotClipboardContentSnapshot snapshot;
+                        snapshot.appearance = appearance;
+                        receiving->loadImportedImage({path}, std::move(snapshot),
+                                                     reserveImageStitchingImport(0));
+                    } else {
                         receiving->presentFile(path);
+                    }
                 }
             });
     return window;
@@ -2263,10 +2402,11 @@ void ImageEditingWindowCoordinator::presentFiles(const QStringList& paths, bool 
             auto file = std::make_shared<EditingImageImport>();
             if (!m_fileImports.enqueue(ScreenshotExportCoordinator::Priority::Foreground,
                                        readEditingFile(path, file), [this, file](auto result) {
-                                           if (!result.succeeded() || file->source.image.isNull())
+                                           if (!result.succeeded() || !file->error.isEmpty() ||
+                                               file->load.source().image.isNull())
                                                return;
                                            if (auto* window = createWindow())
-                                               window->present(std::move(file->source));
+                                               window->publishLoad(file->load);
                                        }))
                 break;
         }
@@ -2279,10 +2419,16 @@ void ImageEditingWindowCoordinator::presentFiles(const QStringList& paths, bool 
 }
 void ImageEditingWindowCoordinator::presentDroppedImage(
     ScreenshotClipboardContentSnapshot snapshot,
-    std::shared_ptr<ImageStitchingImportReservation> reservation) {
+    std::shared_ptr<ImageStitchingImportReservation> reservation, QStringList paths) {
+    if (!paths.isEmpty() && !snapshot.appearance && snapshot.encodedAppearance.isEmpty()) {
+        presentFiles(paths);
+        return;
+    }
     if (auto* window = createWindow()) {
         window->presentEmpty();
-        window->loadImportedImage({}, std::move(snapshot), std::move(reservation));
+        if (!paths.isEmpty() && !reservation)
+            reservation = reserveImageStitchingImport(0);
+        window->loadImportedImage(std::move(paths), std::move(snapshot), std::move(reservation));
     }
 }
 void ImageEditingWindowCoordinator::presentSelectedFiles(
@@ -2294,7 +2440,9 @@ void ImageEditingWindowCoordinator::presentSelectedFiles(
     if (!backend || !backend->isValidTarget(target))
         return;
     auto& d = *window->m_impl;
-    const auto generation = ++d.loadGeneration;
+    if (!d.beginLoad())
+        return;
+    const auto generation = d.loadGeneration;
     d.setLoading(true);
     auto selection = std::make_shared<platform::SelectedFileResult>();
     d.loadJob = ScreenshotExportCoordinator::shared().submit(
@@ -2329,9 +2477,7 @@ bool ImageEditingWindowCoordinator::presentDocument(ImageEditingSource source,
     auto* window = createWindow();
     if (!window)
         return false;
-    connect(window, &ImageEditingWindow::loaded, window, std::move(completion),
-            Qt::SingleShotConnection);
-    window->present(std::move(source));
+    window->present(std::move(source), std::move(completion));
     return true;
 }
 void ImageEditingWindowCoordinator::presentSource(ScreenshotExportSource source) {

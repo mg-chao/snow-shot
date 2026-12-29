@@ -30294,8 +30294,8 @@ void pinnedShadowStateAndMarginsOffscreen() {
     require(!window.automationState().value(QStringLiteral("show_border")).toBool() &&
                 window.automationState().value(QStringLiteral("show_shadow")).toBool(),
             "new presentation uses independently configured defaults");
-    config.borderAppearance = snow_shot::storage::PinnedBorderAppearance{
-        source.size(), QRectF(source.rect()), 8.0, true, std::nullopt};
+    config.borderAppearance =
+        snow_shot::ImageFrame{source.size(), QRectF(source.rect()), 8.0, true, std::nullopt};
     require(settings.setShowBorderByDefault(true), "enable border default for baked exception");
     Access::prepareReplacement(window, config);
     require(!window.automationState().value(QStringLiteral("show_border")).toBool() &&

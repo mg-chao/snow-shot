@@ -11,7 +11,7 @@
 #include <QImage>
 #include <QMap>
 #include <QRect>
-#include "snow_shot/image/screenshotregiongeometry.h"
+#include "snow_shot/image/imageframe.h"
 #include <QRectF>
 #include <QSize>
 #include <QString>
@@ -19,21 +19,6 @@
 #include <optional>
 
 namespace snow_shot::storage {
-
-// Outline in a reference screenshot raster of sourceSize pixels. The displayed
-// image may have a higher backing resolution (for example, a Retina capture).
-// Effects are baked into the source image. Retain the outline for window decoration
-// and the source's transparency policy independently of subsequent canvas edits.
-struct PinnedBorderAppearance final {
-    QSize sourceSize;
-    QRectF contentRect;
-    qreal cornerRadius = 0.0;
-    bool hasShadow = false;
-    std::optional<ScreenshotRegionGeometry> region;
-    bool hasBorder = false;
-
-    friend bool operator==(const PinnedBorderAppearance&, const PinnedBorderAppearance&) = default;
-};
 
 struct PinnedWindowGroup final {
     QString id;
@@ -130,7 +115,7 @@ struct PinnedWindowRecord final {
     bool showBorder = true;
     bool showShadow = false;
     std::optional<PinnedTransparentLayerMode> transparentLayerMode;
-    std::optional<PinnedBorderAppearance> borderAppearance;
+    std::optional<ImageFrame> borderAppearance;
     std::optional<bool> checkerboardEnabled;
     QRect preThumbnailNativeGeometry;
     QByteArray canvasSession;

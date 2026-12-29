@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_DIRECTCAPTUREWORKFLOW_H
 
 #include "snow_shot/capturefailure.h"
+#include "snow_shot/image/imageframe.h"
 #include "snow_shot/presentation/directcapturebudget.h"
 #include "snow_shot/presentation/screenshotcursorpatch.h"
 #include "snow_shot/presentation/screenshotresultcompositor.h"
@@ -129,6 +130,8 @@ struct DirectCaptureFrame {
 
     // The source can differ from the raster after compaction or effects.
     QRect selectionBounds{};
+    std::optional<snow_shot::ImageFrame> selectionFrame{};
+    qreal selectionRenderScale = 1.0;
 
     [[nodiscard]] QRect desktopBounds() const {
         QRect bounds;

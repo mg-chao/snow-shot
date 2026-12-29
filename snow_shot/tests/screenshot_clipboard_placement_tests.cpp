@@ -228,14 +228,44 @@ void payloadUsesRequestedEncoding() {
 ScreenshotClipboardAppearance appearanceFixture() {
     ScreenshotClipboardAppearance value;
     value.rasterSize = QSize(640, 400);
-    value.borderAppearance = snow_shot::storage::PinnedBorderAppearance{
-        QSize(320, 200), QRectF(8, 8, 304, 184), 12, true, {}};
+    value.borderAppearance =
+        snow_shot::ImageFrame{QSize(320, 200), QRectF(8, 8, 304, 184), 12, true, {}};
     value.showBorder = false;
     value.showShadow = true;
     return value;
 }
+void appearanceUsesIndependentRasterLimits() {
+    auto value = appearanceFixture();
+    value.rasterSize = QSize(5000, 3500);
+    value.borderAppearance =
+        snow_shot::ImageFrame{QSize(10000, 7000), QRectF(16, 16, 9968, 6968), 24, true, {}};
+    const auto decoded =
+        decodeScreenshotClipboardAppearance(encodeScreenshotClipboardAppearance(value));
+    require(decoded && decoded->rasterSize == value.rasterSize &&
+                decoded->borderAppearance == value.borderAppearance,
+            "a downscaled clipboard image keeps its full-resolution outline");
+    value.rasterSize = QSize(8000, 8000);
+    value.borderAppearance->sourceSize = QSize(10000, 10000);
+    require(value.isValid(), "both raster limits are inclusive");
+    value.rasterSize.setHeight(8001);
+    require(!value.isValid(), "a larger reference grid must not relax the clipboard pixel limit");
+    value.rasterSize.setHeight(8000);
+    value.borderAppearance->sourceSize.setHeight(10001);
+    require(!value.isValid(), "reject a reference grid beyond the selection render limit");
+    value.borderAppearance = snow_shot::ImageFrame::empty(QSize(10000, 10000));
+    require(value.isValid(), "empty outlines use the same reference grid limit");
+    value.borderAppearance->sourceSize.setHeight(10001);
+    require(!value.isValid(), "reject oversized empty reference grids");
+}
+
 void appearanceCodecAndContent() {
     auto value = appearanceFixture();
+    auto empty = value;
+    empty.borderAppearance = snow_shot::ImageFrame::empty(value.rasterSize);
+    const auto decodedEmpty =
+        decodeScreenshotClipboardAppearance(encodeScreenshotClipboardAppearance(empty));
+    require(decodedEmpty && decodedEmpty->borderAppearance == empty.borderAppearance,
+            "a shadow-only frame survives clipboard transport");
     const auto bytes = encodeScreenshotClipboardAppearance(value);
     auto decoded = decodeScreenshotClipboardAppearance(bytes);
     require(decoded && decoded->borderAppearance == value.borderAppearance &&
@@ -871,6 +901,7 @@ int main(int argc, char** argv) {
             codecAndRecovery();
             payloadUsesRequestedEncoding();
             contentAndPayload();
+            appearanceUsesIndependentRasterLimits();
             appearanceCodecAndContent();
             generalUrlsPreserveQtPublication();
             publishRichText(false);

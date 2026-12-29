@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/screenshotclipboardplacement.h"
+#include "snow_shot/image/imageimportlimits.h"
 #include "../pinned/pinnedplacementgeometry.h"
 
 #include <QDir>
@@ -23,7 +24,6 @@
 namespace {
 constexpr quint32 kMagic = 0x53534350;
 constexpr qsizetype kHeaderSize = 12;
-constexpr qint64 kMaximumPixels = 64LL * 1000 * 1000;
 bool validRect(const QRect& rect) {
     return rect.width() > 0 && rect.height() > 0 &&
            qint64(rect.x()) + rect.width() <= std::numeric_limits<int>::max() &&
@@ -31,7 +31,7 @@ bool validRect(const QRect& rect) {
 }
 bool validSize(QSize size) {
     return size.width() > 0 && size.height() > 0 &&
-           qint64(size.width()) * size.height() <= kMaximumPixels;
+           qint64(size.width()) * size.height() <= snow_shot::image::maximumClipboardImagePixels;
 }
 bool validString(const QString& text) {
     return text.size() <= 512 && !text.contains(QChar::Null);

@@ -51,18 +51,23 @@ ImageImportSource readImageImportPinnedRecord(
     auto rendered = renderScreenshotPinnedImageRecord(std::move(*record), preparation, cancelled,
                                                       reserve, mode);
     result.image = std::move(rendered.image);
+    result.appearance = std::move(rendered.appearance);
     result.error = std::move(rendered.error);
     return result;
 }
 
-QImage readImageImportClipboard(ScreenshotClipboardContentSnapshot snapshot,
-                                ScreenshotClipboardContentReader::CancellationCheck cancelled,
-                                ScreenshotClipboardContentReader::AllocationCheck allocate) {
+ImageImportSource
+readImageImportClipboard(ScreenshotClipboardContentSnapshot snapshot,
+                         ScreenshotClipboardContentReader::CancellationCheck cancelled,
+                         ScreenshotClipboardContentReader::AllocationCheck allocate) {
     auto content = ScreenshotClipboardContentReader::decode(
         std::move(snapshot), std::move(cancelled), std::move(allocate));
-    // Retain only native pixels. Formatted documents and other clipboard payloads are unnecessary
-    // once the editor has accepted the decoded source.
-    return content ? std::move(content->image) : QImage();
+    ImageImportSource result;
+    if (content) {
+        result.image = std::move(content->image);
+        result.appearance = std::move(content->appearance);
+    }
+    return result;
 }
 
 } // namespace snow_shot::presentation

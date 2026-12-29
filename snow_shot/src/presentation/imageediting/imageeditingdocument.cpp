@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingdocument.h"
+#include "imagecroppixels_p.h"
+#include "snow_shot/image/imagecontentgeometry.h"
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
+#include "snow_shot/presentation/screenshotselectionpin.h"
 #include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include <snow/memory/pixel_buffer.h>
 #include <QtConcurrentRun>
 #include <QPointer>
-#include <QScopeGuard>
-#include <QSemaphore>
-#include <QThread>
-#include <QThreadPool>
 #include <QSet>
-#include <atomic>
+#include <cmath>
 #include <cstring>
 #include <algorithm>
 #include <iterator>
 #include <limits>
+#include <new>
 #include <utility>
 
 namespace snow_shot::presentation {
@@ -99,122 +99,33 @@ bool reorientSamplingSources(QList<SnowCanvasBaseImageSource>& sources, SnowCanv
     return true;
 }
 
-// Copy disjoint output rows. Never queue work behind a caller that may itself
-// be a pool worker. Only the caller polls cancellation and all writers finish
-// before the result (or its budget reservation) can be released.
-template <typename Copy>
-bool copyStripRows(QImage& result, const std::function<bool()>& cancelled, Copy copy) {
-    const int height = result.height();
-    const auto stride = result.bytesPerLine();
-    auto* pixels = result.bits();
-    if (!pixels)
-        return false;
-    constexpr qsizetype chunkBytes = 1024 * 1024;
-    const int rows = static_cast<int>(std::clamp<qsizetype>(chunkBytes / stride, 1, 64));
-    const int chunks = 1 + (height - 1) / rows;
-    const int workers = result.sizeInBytes() < 2 * chunkBytes
-                            ? 1
-                            : std::clamp(QThread::idealThreadCount() / 2, 1, std::min(8, chunks));
-    std::atomic<int> next = 0;
-    const auto consume = [&](bool caller) {
-        for (;;) {
-            if (caller && cancelled && cancelled()) {
-                next.store(chunks, std::memory_order_relaxed);
-                return false;
-            }
-            const int chunk = next.fetch_add(1, std::memory_order_relaxed);
-            if (chunk >= chunks)
-                return true;
-            const int first = chunk * rows;
-            copy(pixels + first * stride, stride, first, first + std::min(rows, height - first));
-        }
-    };
-    QSemaphore finished;
-    int pending = 0;
-    const auto join = qScopeGuard([&] { finished.acquire(pending); });
-    for (int i = 1; i < workers; ++i) {
-        if (!QThreadPool::globalInstance()->tryStart([&] {
-                consume(false);
-                finished.release();
-            }))
-            break;
-        ++pending;
-    }
-    return consume(true);
-}
-
-// Opaque byte channels map exactly to premultiplied ARGB32. Keep palette,
-// higher precision and other layout conversions in snowCanvasConvertImage.
-using ConvertSpan = void (*)(QRgb*, const uchar*, int);
-ConvertSpan directCropConversion(const ImageStripPlan& plan) {
-    if (plan.resultFormat != QImage::Format_ARGB32_Premultiplied)
-        return nullptr;
-    switch (plan.sourceFormat) {
-    case QImage::Format_RGB888:
-        return [](QRgb* out, const uchar* in, int count) {
-            for (int i = 0; i < count; ++i, in += 3)
-                out[i] = qRgb(in[0], in[1], in[2]);
-        };
-    case QImage::Format_BGR888:
-        return [](QRgb* out, const uchar* in, int count) {
-            for (int i = 0; i < count; ++i, in += 3)
-                out[i] = qRgb(in[2], in[1], in[0]);
-        };
-    case QImage::Format_Grayscale8:
-        return [](QRgb* out, const uchar* in, int count) {
-            for (int i = 0; i < count; ++i)
-                out[i] = qRgb(in[i], in[i], in[i]);
-        };
-    default:
-        return nullptr;
-    }
-}
-
 QImage copyRetainedPixels(const QImage& image, const ImageStripPlan& plan, QSize size,
                           const std::function<bool()>& cancelled) {
-    const auto convert = directCropConversion(plan);
-    // Let Qt propagate the converted format's metadata on a single pixel.
-    const auto model = convert ? image.copy(0, 0, 1, 1).convertToFormat(plan.resultFormat) : image;
-    QImage result = snowCanvasAllocateImageLike(model, size);
+    const crop::PixelSource from{image, plan.resultFormat};
+    auto result = from.allocate(size);
     if (result.isNull())
         return {};
     const auto& strip = plan.strip;
-    const bool rows = strip.rows();
     const int start = strip.start;
-    const int length = strip.length();
-    const qsizetype pixelBytes = image.depth() / 8;
+    const int end = start + strip.length();
     const qsizetype outputBytes = result.depth() / 8;
-    const auto sourceStride = image.bytesPerLine();
-    const auto* source = image.constBits();
-    const auto copySpan = [&](uchar* out, const uchar* in, int count) {
-        if (convert)
-            convert(reinterpret_cast<QRgb*>(out), in, count);
-        else
-            std::memcpy(out, in, static_cast<std::size_t>(count * pixelBytes));
-    };
     const auto copy = [&](uchar* destination, qsizetype stride, int first, int last) {
-        // With tightly packed rows each side of the cut is a contiguous block.
-        if (rows && !convert && sourceStride == stride && stride == size.width() * pixelBytes) {
+        if (strip.rows()) {
             const int split = std::clamp(start, first, last);
-            if (split > first)
-                std::memcpy(destination, source + first * stride,
-                            static_cast<std::size_t>((split - first) * stride));
-            if (last > split)
-                std::memcpy(destination + (split - first) * stride,
-                            source + (split + length) * stride,
-                            static_cast<std::size_t>((last - split) * stride));
+            from.copyRect(destination, stride, {0, first, size.width(), split - first});
+            from.copyRect(destination + (split - first) * stride, stride,
+                          {0, split + strip.length(), size.width(), last - split});
             return;
         }
         for (int y = first; y < last; ++y) {
-            const auto* line = source + (rows && y >= start ? y + length : y) * sourceStride;
-            copySpan(destination, line, rows ? size.width() : start);
-            if (!rows)
-                copySpan(destination + start * outputBytes, line + (start + length) * pixelBytes,
-                         size.width() - start);
+            const auto* line = from.data + y * from.stride;
+            from.copySpan(destination, line, start);
+            from.copySpan(destination + start * outputBytes, line + end * from.bytes,
+                          size.width() - start);
             destination += stride;
         }
     };
-    if (!copyStripRows(result, cancelled, copy))
+    if (!crop::copyRows(result, cancelled, copy))
         return {};
     return result;
 }
@@ -230,18 +141,14 @@ QImage removeStrip(const QImage& image, const ImageStripPlan& plan, const ImageC
             if (result.isNull())
                 return {};
             if (result.format() != format) {
-                if (!plan.needsConversion()) {
-                    if (!result.reinterpretAsFormat(format))
-                        return {};
-                } else {
-                    result = snowCanvasConvertImage(result, format);
-                    if (result.isNull())
-                        return {};
-                }
+                result = snowCanvasConvertImage(result, format);
+                if (result.isNull())
+                    return {};
             }
+            ImageCropRenderer renderer(history);
             for (const auto& edge : plan.edges) {
                 const auto origin = edge.reverse ? QPoint{} : -plan.suffixOffset();
-                if (!paintCropEdge(result, origin, edge, history, cancelled))
+                if (!renderer.paintEdge(result, origin, edge, cancelled))
                     return {};
             }
             return result;
@@ -318,7 +225,7 @@ QImage insertStrip(const QImage& image, const ImageEditingDocument::StripDelta& 
                     }
                 }
             };
-            if (!copyStripRows(result, cancelled, copy))
+            if (!crop::copyRows(result, cancelled, copy))
                 return {};
             return result;
         });
@@ -337,7 +244,50 @@ ImageEditingDocument::ImageEditingDocument(QObject* parent)
     });
 }
 
-bool ImageEditingDocument::load(const ImageEditingSource& source) {
+ImageEditingDocument::Load
+ImageEditingDocument::prepareLoad(ImageEditingSource source,
+                                  const std::function<bool()>& cancelled) {
+    Load load;
+    load.m_source = std::move(source);
+    auto& input = load.m_source;
+    if (!input.error.isEmpty() || !input.borderAppearance || input.image.isNull() ||
+        !input.canvasRect.isValid() || input.resultStyle)
+        return load;
+    if (cancelled && cancelled()) {
+        input.error = ImageEditingError::LoadFailed;
+        return load;
+    }
+    try {
+        auto& region = input.borderAppearance->region;
+        if (region && !region->hasStorageLease()) {
+            auto lease = reserveImageStitchingImport(region->operandBytesEstimate());
+            if (!lease) {
+                input.error = ImageEditingError::ImageTooLarge;
+                return load;
+            }
+            region->retainStorage(std::move(lease));
+        }
+        auto geometry = ImageContentGeometry::forRaster(input.borderAppearance, input.image.size());
+        if (region)
+            region->clearDerivedCache();
+        auto history = ImageCropHistory::prepare(std::move(geometry), cancelled);
+        if (history)
+            load.m_cropHistory = std::move(*history);
+        else
+            input.error = cancelled && cancelled() ? ImageEditingError::LoadFailed
+                                                   : ImageEditingError::ImageTooLarge;
+    } catch (const std::bad_alloc&) {
+        input.error = ImageEditingError::ImageTooLarge;
+    }
+    return load;
+}
+
+bool ImageEditingDocument::load(ImageEditingSource source) {
+    return applyLoad(prepareLoad(std::move(source)));
+}
+
+bool ImageEditingDocument::applyLoad(const Load& load) {
+    const auto& source = load.m_source;
     if (m_publishingImageEdit || !source.error.isEmpty() || source.image.isNull() ||
         !source.canvasRect.isValid() || source.resultStyle)
         return false;
@@ -366,6 +316,8 @@ bool ImageEditingDocument::load(const ImageEditingSource& source) {
     m_serial = 0;
     ++m_baseGeneration;
     m_original = {m_image.cacheKey(), {}};
+    m_originalAppearance = source.borderAppearance;
+    m_originalCropHistory = load.m_cropHistory;
     m_rasterReferences.clear();
     m_exportCache = {};
     m_baseSources = sourcesForImage(m_samplingSources, m_image, bounds());
@@ -427,7 +379,7 @@ ImageEditingDocument::Edit ImageEditingDocument::editRequest(Action action, Delt
 
 ImageCropHistory ImageEditingDocument::cropHistory() const {
     const auto entry = m_imageEdits.constFind(baseState());
-    return entry == m_imageEdits.cend() ? ImageCropHistory{} : entry->cropHistory;
+    return entry == m_imageEdits.cend() ? m_originalCropHistory : entry->cropHistory;
 }
 
 ImageEditingDocument::Edit ImageEditingDocument::stripRequest(ImageEditingStrip strip,
@@ -492,7 +444,12 @@ qint64 ImageEditingDocument::Edit::workingBytes() const {
                 add(snowCanvasImageStorageBytes(plan.sourceSize, plan.sourceFormat));
         } else {
             add(snowCanvasImageStorageBytes(plan.resultSize, plan.resultFormat));
-            if (plan.needsConversion() && !directCropConversion(plan))
+            qint64 mask = 0;
+            for (const auto& edge : plan.edges)
+                mask = std::max(mask, cropHistory.coverageBytes(edge));
+            add(mask);
+            if (plan.needsConversion() &&
+                !crop::directConversion(plan.sourceFormat, plan.resultFormat))
                 add(snowCanvasImageStorageBytes(plan.resultSize, plan.sourceFormat));
             if (action == Action::Commit && !plan.strip.expands() &&
                 plan.insertBounds != sourceImage.rect())
@@ -739,7 +696,10 @@ ScreenshotExportSource ImageEditingDocument::exportSource(ImageEditingError* err
         return {};
     if (!m_runtime.hasDocumentContent()) {
         m_exportCache = {};
-        return ScreenshotExportSource::fromImage(m_image);
+        auto appearance = isOriginalRaster()
+                              ? screenshotRasterAppearance(m_image.size(), m_originalAppearance)
+                              : std::nullopt;
+        return ScreenshotExportSource::fromImage(m_image, {}, std::move(appearance));
     }
     const auto content = checkpoint();
     const auto smartEraseKey = m_runtime.smartEraseSnapshot().cacheKey();
@@ -766,6 +726,8 @@ ScreenshotExportSource ImageEditingDocument::exportSource(ImageEditingError* err
 ImageEditingSource ImageEditingDocument::snapshot() const {
     ImageEditingSource result;
     result.image = m_image;
+    if (isOriginalRaster())
+        result.borderAppearance = m_originalAppearance;
     result.originalFileName = m_originalFileName;
     result.canvasRect = bounds();
     auto snapshot = m_runtime.captureRenderSnapshot();

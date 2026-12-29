@@ -960,10 +960,12 @@ struct ImageStitchingWindow::Impl {
                     if (!cancelled())
                         image = snowCanvasCopyImage(request.split->image, region);
                 } else if (request.clipboard) {
-                    image = readImageImportClipboard(
-                        *request.clipboard, cancelled, [decoded, &error](qint64 bytes) {
-                            return decoded->reservation->resize(bytes, &error);
-                        });
+                    image = readImageImportClipboard(*request.clipboard, cancelled,
+                                                     [decoded, &error](qint64 bytes) {
+                                                         return decoded->reservation->resize(
+                                                             bytes, &error);
+                                                     })
+                                .image;
                 } else if (request.record) {
                     const QSize size =
                         request.record->result ? request.record->result->imageSize : QSize();

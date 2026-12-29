@@ -1,7 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTCLIPBOARDAPPEARANCE_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTCLIPBOARDAPPEARANCE_H
 
-#include "snow_shot/storage/pinnedwindowtypes.h"
+#include "snow_shot/image/imageframe.h"
 
 class QClipboard;
 class QMimeData;
@@ -10,7 +10,7 @@ class QMimeData;
 // presentation and editing outline, independently of whether desktop placement is available.
 struct ScreenshotClipboardAppearance final {
     QSize rasterSize;
-    std::optional<snow_shot::storage::PinnedBorderAppearance> borderAppearance;
+    std::optional<snow_shot::ImageFrame> borderAppearance;
     bool checkerboardEnabled = false;
     std::optional<bool> showBorder;
     std::optional<bool> showShadow;

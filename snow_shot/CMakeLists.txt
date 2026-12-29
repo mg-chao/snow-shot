@@ -2007,6 +2007,9 @@ set(PROJECT_HEADERS
     include/snow_shot/presentation/screenshotselectiongeometry.h
     include/snow_shot/presentation/screenshotselectionlimits.h
     include/snow_shot/image/screenshotregiongeometry.h
+    include/snow_shot/image/imageframe.h
+    include/snow_shot/image/screenshotselectionrasterplan.h
+    include/snow_shot/image/imagecontentgeometry.h
     include/snow_shot/image/screenshotregionpoints.h
     include/snow_shot/presentation/screenshotregionpreferences.h
     include/snow_shot/presentation/screenshotregiontypecontrol.h
@@ -2140,6 +2143,9 @@ set(SNOW_SHOT_PALETTE_EDITOR_SOURCES
 set(SNOW_SHOT_IMAGE_EDITING_SOURCES
     include/snow_shot/presentation/imagecropedges.h
     src/presentation/imageediting/imagecropedges.cpp
+    src/presentation/imageediting/imagecropcoverage.cpp
+    src/presentation/imageediting/imagecropcoverage_p.h
+    src/presentation/imageediting/imagecroppixels_p.h
     include/snow_shot/presentation/imagecroppreview.h
     src/presentation/imageediting/imagecroppreview.cpp
     include/snow_shot/presentation/imageeditingdocument.h
@@ -15061,12 +15067,16 @@ if(SNOW_APPS_BUILD_BENCHMARKS AND TARGET snow-shot-pinned-window-tests)
     list(REMOVE_DUPLICATES _image_editing_benchmark_sources)
     add_executable(snow-shot-image-editing-benchmark tests/imageediting_performance_benchmark.cpp
         ${_image_editing_benchmark_sources})
+    set_property(SOURCE tests/imageediting_performance_benchmark.cpp APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${SNOW_DRAW_QT_SOURCE_DIR}/src/rendering"
+                            "${SNOW_DRAW_ENGINE_DIR}/crates/snow-draw-engine-c/include")
     foreach(_property IN ITEMS INCLUDE_DIRECTORIES LINK_LIBRARIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
         get_target_property(_values snow-shot-pinned-window-tests ${_property})
         if(_values)
             set_property(TARGET snow-shot-image-editing-benchmark PROPERTY ${_property} "${_values}")
         endif()
     endforeach()
+    target_compile_definitions(snow-shot-image-editing-benchmark PRIVATE SNOW_SHOT_CROP_BENCHMARK)
     snow_shot_import_offscreen_platform(snow-shot-image-editing-benchmark)
     snow_shot_offscreen_qpa_environment(_image_editing_environment)
     add_test(NAME snow-shot-image-editing-benchmark

@@ -156,6 +156,7 @@ snow_shot::storage::CaptureHistoryDraft storageDraft(const ScreenshotHistoryEntr
              display.nativeDisplayId, display.cursorPatch, display.cursorPixelRect});
     }
     draft.resultImage = entry.resultImage;
+    draft.resultLayout = entry.resultLayout;
     draft.preparedResultImage = entry.preparedResultImage;
     const snow_shot::storage::ScreenshotSettings settings;
     draft.pngCompressionLevel =
@@ -186,7 +187,8 @@ placeholderRecord(const snow_shot::storage::CaptureHistoryDraft& draft) {
         const QSize resultSize = draft.preparedResultImage.has_value()
                                      ? draft.preparedResultImage->pixelSize()
                                      : draft.resultImage->size();
-        record.result = snow_shot::storage::CaptureHistoryResultRecord{resultSize, 0};
+        record.result =
+            snow_shot::storage::CaptureHistoryResultRecord{resultSize, 0, draft.resultLayout};
     }
     for (const snow_shot::storage::CaptureHistoryDisplayDraft& display : draft.displays) {
         record.displays.push_back(
@@ -218,6 +220,8 @@ presentationEntry(const snow_shot::storage::CaptureHistoryRecord& record,
     entry.source = record.source;
     entry.scrolling = record.scrolling;
     entry.desktopGeometry = record.desktopGeometry;
+    if (record.result)
+        entry.resultLayout = record.result->layout;
     entry.persistent = true;
     entry.cursorVisible = record.cursorVisible;
     entry.cursorAvailable = record.cursorAvailable;
@@ -464,6 +468,9 @@ ScreenshotHistoryService::snapshotCurrent(bool persistent,
         entry.selection.selection = *scrollingViewport;
     } else {
         entry.selection = m_context.selection.params(bounds);
+        entry.resultLayout = {
+            screenshotSelectionRenderSpec(m_context.displays, entry.selection.selection).scale,
+            m_context.selection.exportLayoutCompaction()};
     }
     if (mode == CaptureHistoryMode::ResultsOnly) {
         if (!entry.desktopGeometry || entry.selection.selection.isEmpty())

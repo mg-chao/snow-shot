@@ -160,15 +160,16 @@ void renderDirectSelection(DirectCaptureFrame& frame, const ScreenshotSelectionP
     const auto style = params.resultStyle();
     const auto releaseCaches = qScopeGuard([&] { resetScreenshotSelectionRenderCaches(style); });
     const auto plan = screenshotSelectionExportPlan(style, spec, params.layoutCompaction);
-    if (!validScreenshotSelectionExportSize(style, spec, plan))
+    if (!plan.isValid())
         return;
     const auto sources = screenshotDisplayExportSources(displays, selection, spec.pixelSize);
     // Only a layout with moving tiles needs a canvas. Never load the previous annotations.
     std::optional<SnowCanvasRuntime> canvas;
-    if (plan && plan->changed)
+    if (plan.layout && plan.layout->changed)
         canvas.emplace();
-    frame.image = renderScreenshotSelection(canvas ? &*canvas : nullptr, selection, spec.pixelSize,
-                                            spec.scale, style, sources, plan.get());
+    frame.image = renderScreenshotSelection(canvas ? &*canvas : nullptr, selection, plan, sources);
+    frame.selectionFrame = plan.frame();
+    frame.selectionRenderScale = spec.scale;
     frame.selectionBounds = params.selection;
     frame.physicalBounds = QRect(params.selection.topLeft(), frame.image.size());
     if (points)
@@ -190,8 +191,7 @@ ScreenshotExportSource directExportSource(const DirectCaptureRequest& request,
                                                                pin.initialWindowSize, pin.screen);
         return ScreenshotExportSource::fromImage(
             frame.image, std::move(placement),
-            screenshotSelectionClipboardAppearance(selection.size(), style,
-                                                   params.layoutCompaction));
+            screenshotRasterAppearance(frame.image.size(), frame.selectionFrame));
     }
     if (!request.cursorVisible || !frame.cursor.fits(frame.image))
         return ScreenshotExportSource::fromImage(frame.image);

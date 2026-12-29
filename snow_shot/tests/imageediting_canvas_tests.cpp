@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingcanvas.h"
+#include "snow_shot/image/imagecontentgeometry.h"
 #include "snow_shot/presentation/crosshaircursor.h"
 #include "canvas_text_editing_preferences_test_support.h"
 #include "physical_key_test_support.h"
@@ -883,7 +884,9 @@ void stripMotionRepaintsOnlyChangedPixels() {
 
 void alignedCropPreviewMatchesClippedSource() {
     for (const auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
-        for (const auto format : {QImage::Format_RGB32, QImage::Format_ARGB32_Premultiplied}) {
+        for (const auto format :
+             {QImage::Format_RGB32, QImage::Format_ARGB32_Premultiplied, QImage::Format_RGB888,
+              QImage::Format_BGR888, QImage::Format_Grayscale8, QImage::Format_Grayscale16}) {
             QImage source(142, 153, format);
             for (int y = 0; y < source.height(); ++y)
                 for (int x = 0; x < source.width(); ++x)
@@ -896,11 +899,21 @@ void alignedCropPreviewMatchesClippedSource() {
                 {ImageCropEffect::Style::TornPaper, 19, QColor(71, 104, 206, 123)},
                 291};
             const auto plan = ImageStripPlan::make(strip, source);
+            ImageCropHistory history;
+            if (format == QImage::Format_ARGB32_Premultiplied) {
+                QPainterPath path;
+                path.addRoundedRect(QRectF(20, 21, 90, 105), 35, 35);
+                history = ImageCropHistory::prepare({path, {}}).value();
+                require(!preview.update(source, strip, {}).isEmpty(), "prepare unframed preview");
+            }
             auto whole = source.convertToFormat(plan.resultFormat);
             for (const auto& edge : plan.edges)
-                require(paintCropEdge(whole, {}, edge, {}),
+                require(ImageCropRenderer(history).paintEdge(whole, {}, edge),
                         "paint whole source for aligned preview");
-            require(!preview.update(source, strip, {}).isEmpty(), "prepare aligned preview");
+            require(!preview.update(source, strip, history).isEmpty(),
+                    "changing only the outline invalidates the preview");
+            require(preview.update(source, strip, history).isEmpty(),
+                    "an unchanged outline shares its preview bands");
             // The native reference image can have disjoint damage. A filter
             // scratch surface also translates and clips the painter to its tile.
             for (const QPoint origin : {QPoint(), QPoint(12, 15)}) {
@@ -925,6 +938,24 @@ void alignedCropPreviewMatchesClippedSource() {
                     require(actual == expected,
                             "aligned replay draws only exposed source and edge pixels");
                 }
+            }
+            // Repeated moves refill the same allocation. Narrowing the cut
+            // merges both edges, then separates them again on the next move.
+            for (const int length : {27, 25, 1, 25}) {
+                auto moved = strip;
+                moved.offset = -length;
+                require(!preview.update(source, moved, history).isEmpty(), "move preview edge");
+                auto reference = source.convertToFormat(plan.resultFormat);
+                for (const auto& edge : ImageStripPlan::make(moved, source).edges)
+                    require(ImageCropRenderer(history).paintEdge(reference, {}, edge),
+                            "rebuild the moving edge independently");
+                QImage actual(source.size(), QImage::Format_ARGB32_Premultiplied);
+                actual.fill(Qt::transparent);
+                QPainter painter(&actual);
+                preview.draw(painter, {}, actual.rect());
+                painter.end();
+                require(actual == reference.convertToFormat(actual.format()),
+                        "moving and merged tiles discard all previous pixels");
             }
         }
     }
@@ -1085,7 +1116,7 @@ void cropPreviewUsesContinuousSampling() {
             auto base = fixture.document.image();
             const auto plan = ImageStripPlan::make({axis, 55, -length, effect}, base);
             for (const auto& edge : plan.edges)
-                require(paintCropEdge(base, {}, edge, {}), "paint reference band");
+                require(ImageCropRenderer().paintEdge(base, {}, edge), "paint reference band");
             for (const double zoom : {0.375, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0}) {
                 const QTransform scale(zoom, 0, 0, zoom, 0.25, 0.75);
                 QImage actual(scale.mapRect(base.rect()).size(),

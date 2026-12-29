@@ -24,7 +24,10 @@ struct ScreenshotExportServiceContext {
 class ScreenshotExportService final : public ScreenshotSelectionImageComposerPort {
   public:
     using PinnedSelectionRender = std::function<ScreenshotPinnedSelectionResultHandle()>;
-    using SelectionImageLoader = std::function<bool(QObject*, ImageCallback)>;
+    struct FrozenSelection {
+        std::function<bool(QObject*, ImageCallback)> load;
+        snow_shot::ImageFrame frame;
+    };
 
     explicit ScreenshotExportService(ScreenshotExportServiceContext context);
     ~ScreenshotExportService() override;
@@ -43,10 +46,10 @@ class ScreenshotExportService final : public ScreenshotSelectionImageComposerPor
                                                      ImageCallback callback,
                                                      ScreenshotLayoutCompaction compaction = {});
     // Owns the current selection pixels and drawing state. Schedules its render once.
-    [[nodiscard]] SelectionImageLoader freezeSelectionResult(const QRect& selection,
-                                                             const ScreenshotResultStyle& style,
-                                                             ScreenshotLayoutCompaction compaction,
-                                                             qreal scale = 1.0);
+    [[nodiscard]] FrozenSelection freezeSelectionResult(const QRect& selection,
+                                                        const ScreenshotResultStyle& style,
+                                                        ScreenshotLayoutCompaction compaction,
+                                                        qreal scale = 1.0);
     [[nodiscard]] std::optional<ScreenshotPinnedSelectionRequest>
     preparePinnedSelection(const QRect& selection, const ScreenshotResultStyle& style,
                            ScreenshotLayoutCompaction compaction = {}) const override;
@@ -56,7 +59,7 @@ class ScreenshotExportService final : public ScreenshotSelectionImageComposerPor
                                    const ScreenshotResultStyle& style) const;
     // Freeze render input while the capture is available. The callable schedules it once.
     [[nodiscard]] PinnedSelectionRender
-    freezePinnedSelection(const ScreenshotPinnedSelectionRequest& request) const;
+    freezePinnedSelection(ScreenshotPinnedSelectionRequest& request) const;
     [[nodiscard]] std::optional<ScreenshotClipboardPlacement>
     prepareClipboardPlacement(const QRect& selection, const ScreenshotResultStyle& style,
                               ScreenshotLayoutCompaction compaction = {}) const;

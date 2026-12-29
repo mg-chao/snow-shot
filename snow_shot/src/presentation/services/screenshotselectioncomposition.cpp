@@ -5,24 +5,11 @@
 
 #include <QColorSpace>
 
-std::shared_ptr<const ScreenshotLayoutCompactionPlan>
+ScreenshotSelectionRasterPlan
 screenshotSelectionExportPlan(const ScreenshotResultStyle& style,
                               const ScreenshotSelectionRenderSpec& spec,
                               ScreenshotLayoutCompaction compaction) {
-    return ScreenshotResultCompositor::layoutCompactionForContent(spec.pixelSize, style, compaction,
-                                                                  spec.scale);
-}
-
-bool validScreenshotSelectionExportSize(
-    const ScreenshotResultStyle& style, const ScreenshotSelectionRenderSpec& spec,
-    const std::shared_ptr<const ScreenshotLayoutCompactionPlan>& plan) {
-    if (!spec.isValid() || (plan && !plan->isValid()))
-        return false;
-    const auto size = plan ? plan->outputSize : spec.pixelSize;
-    const auto layout = ScreenshotResultCompositor::layoutForContent(
-        size, ScreenshotResultCompositor::scaledStyle(style, spec.scale));
-    return layout.isValid() && qint64(layout.outputRect.width()) * layout.outputRect.height() <=
-                                   screenshot_selection_background::kMaximumRasterPixels;
+    return ScreenshotSelectionRasterPlan::make(spec.pixelSize, spec.scale, style, compaction);
 }
 
 void resetScreenshotSelectionRenderCaches(const ScreenshotResultStyle& style) {
@@ -33,10 +20,11 @@ void resetScreenshotSelectionRenderCaches(const ScreenshotResultStyle& style) {
 }
 
 QImage renderScreenshotSelection(SnowCanvasRuntime* runtime, const QRect& selection,
-                                 const QSize& pixelSize, qreal scale,
-                                 const ScreenshotResultStyle& style,
-                                 const QList<CanvasExportSource>& sources,
-                                 const ScreenshotLayoutCompactionPlan* plan) {
+                                 const ScreenshotSelectionRasterPlan& raster,
+                                 const QList<CanvasExportSource>& sources) {
+    const auto& pixelSize = raster.pixelSize;
+    const auto& outputStyle = raster.outputStyle;
+    const auto* plan = raster.layout.get();
     if (selection.width() < 1 || selection.height() < 1) {
         qWarning(
             "Screenshot selection export failed: stage=selection_validation width=%d height=%d",
@@ -44,11 +32,7 @@ QImage renderScreenshotSelection(SnowCanvasRuntime* runtime, const QRect& select
         return {};
     }
 
-    auto outputStyle = ScreenshotResultCompositor::scaledStyle(style, scale);
-    if (plan && plan->changed)
-        outputStyle = compactedScreenshotResultStyle(outputStyle, *plan);
-
-    if (runtime && style.region && runtime->hasDocumentContent())
+    if (runtime && outputStyle.region && runtime->hasDocumentContent())
         return renderAnnotatedScreenshotSelection(*runtime, selection, pixelSize, sources,
                                                   outputStyle, plan);
     QImage content;

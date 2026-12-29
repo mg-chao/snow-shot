@@ -192,6 +192,14 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
     const auto plan = screenshotPinnedViewportRenderPlan(result);
     if (!plan)
         return prepared;
+    if (record.borderAppearance) {
+        ScreenshotClipboardAppearance frame;
+        frame.rasterSize = plan->outputSize();
+        frame.borderAppearance = screenshot_pinned_export::borderForViewport(
+            record.borderAppearance, orientation, geometry.canvas, plan->renderCanvasRect,
+            frame.rasterSize);
+        result.clipboardAppearance = std::move(frame);
+    }
     snapshot.outputSize = plan->outputSize();
     snapshot.renderingBytes = plan->workingBytes;
     qint64 renderingBytes = sourceBytes;
@@ -284,8 +292,10 @@ ScreenshotExportImageResult renderScreenshotPinnedImageRecord(
     if (!prepared.ready)
         return {{}, loadError()};
     auto image = renderScreenshotPinnedViewport(prepared.viewport, cancelled);
-    return image.isNull() ? ScreenshotExportImageResult{{}, loadError()}
-                          : ScreenshotExportImageResult{std::move(image), {}};
+    return image.isNull()
+               ? ScreenshotExportImageResult{{}, loadError()}
+               : ScreenshotExportImageResult{
+                     std::move(image), {}, std::move(prepared.viewport.clipboardAppearance)};
 }
 
 } // namespace snow_shot::presentation
