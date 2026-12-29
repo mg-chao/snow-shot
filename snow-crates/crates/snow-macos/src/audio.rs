@@ -276,12 +276,9 @@ impl SystemAudioStream {
             return Err(MacError::Canceled);
         }
         let deadline = crate::deadline::Deadline::new(timeout)?;
-        let display = crate::content::displays_cancelable(deadline.remaining()?, &cancellation)?
-            .into_iter()
-            .find(|d| d.primary)
-            .ok_or(MacError::TargetUnavailable)?;
-        let mut options =
-            crate::capture::CaptureConfig::new(crate::capture::Target::Display(display.id));
+        let mut options = crate::capture::CaptureConfig::new(crate::capture::Target::Display(
+            crate::display::main_display_id(),
+        ));
         options.output = Some(snow_media::geometry::PixelSize {
             width: 2,
             height: 2,

@@ -40,6 +40,10 @@ pub enum CaptureError {
 
     MonitorLost,
 
+    /// A display layout or its native pixels no longer match the request.
+    /// Obtain a fresh layout before submitting another snapshot.
+    DisplayChanged,
+
     NoPrimaryMonitor,
 
     AccessLost,
@@ -104,6 +108,7 @@ impl CaptureError {
             | Self::Timeout
             | Self::WorkerDead
             | Self::MonitorLost
+            | Self::DisplayChanged
             | Self::DisplayRefreshPending(_)
             | Self::ResolutionChanged(_, _) => CaptureErrorClass::Transient,
             #[cfg(windows)]
@@ -147,7 +152,11 @@ impl CaptureError {
     pub fn requires_worker_reset(&self) -> bool {
         matches!(
             self,
-            Self::MonitorLost | Self::AccessLost | Self::WorkerDead | Self::ResolutionChanged(_, _)
+            Self::MonitorLost
+                | Self::DisplayChanged
+                | Self::AccessLost
+                | Self::WorkerDead
+                | Self::ResolutionChanged(_, _)
         )
     }
 }
@@ -161,6 +170,7 @@ impl fmt::Display for CaptureError {
                 "requested monitor target is not available in this session/backend: {id}"
             ),
             Self::MonitorLost => write!(f, "requested monitor is no longer available"),
+            Self::DisplayChanged => write!(f, "the display configuration changed during capture"),
             Self::NoPrimaryMonitor => write!(f, "no primary monitor found"),
             Self::AccessLost => write!(f, "capture access lost"),
             Self::Timeout => write!(f, "failed to acquire desktop frame within timeout"),
@@ -262,6 +272,7 @@ mod tests {
             CaptureError::InvalidTarget("target".into()),
             CaptureError::PermissionDenied,
             CaptureError::MonitorLost,
+            CaptureError::DisplayChanged,
             CaptureError::NoPrimaryMonitor,
             CaptureError::BufferOverflow,
             CaptureError::InvalidConfig("config".into()),

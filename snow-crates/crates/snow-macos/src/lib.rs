@@ -11,6 +11,7 @@ pub mod capabilities;
 pub mod capture;
 pub mod compositor;
 pub mod desktop;
+pub mod display;
 pub mod microphone;
 pub mod run_loop;
 pub mod startup;

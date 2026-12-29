@@ -17,6 +17,7 @@ class ScreenshotOverlayInputHandler;
 class ScreenshotSelectionModel;
 class ScreenshotInteractionState;
 class ScreenshotIntelligentSelectionModel;
+enum class ScreenshotCaptureFailureReason;
 class SnowCanvasRuntime;
 class ScreenshotToolbarCommandSink;
 class ScreenshotToolbarWindow;
@@ -80,9 +81,10 @@ class ScreenshotControllerTestAccess {
     [[nodiscard]] static bool startsInMinimalMode(ScreenshotController& controller,
                                                   ScreenshotController::CaptureAction action,
                                                   ScreenshotController::CaptureOrigin origin);
-    static void changeDisplayDuringStartup(ScreenshotController& controller,
-                                           ScreenshotController::CaptureAction action,
-                                           ScreenshotController::CaptureOrigin origin);
+    static void failCaptureDuringStartup(ScreenshotController& controller,
+                                         ScreenshotController::CaptureAction action,
+                                         ScreenshotController::CaptureOrigin origin,
+                                         ScreenshotCaptureFailureReason reason);
     [[nodiscard]] static bool exportActive(const ScreenshotController& controller);
     [[nodiscard]] static bool openWithPending(const ScreenshotController& controller);
     [[nodiscard]] static bool imageEditingHandoffPending(const ScreenshotController& controller);

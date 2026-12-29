@@ -1,5 +1,9 @@
 use crate::{
-    MacError, MacResult, content::desktop_rect, deadline::Deadline, startup::StreamStatus,
+    MacError, MacResult,
+    content::{self, WindowScope},
+    deadline::Deadline,
+    display::desktop_rect,
+    startup::StreamStatus,
 };
 use block2::RcBlock;
 use crossbeam_channel::{Receiver, Sender};
@@ -53,6 +57,14 @@ pub struct CaptureConfig {
     pub timeout: Duration,
 }
 impl CaptureConfig {
+    fn window_scope(&self) -> WindowScope {
+        WindowScope::for_capture(
+            self.persistent_window,
+            &self.excluded_windows,
+            &self.excluded_processes,
+        )
+    }
+
     pub fn new(target: Target) -> Self {
         Self {
             target,
@@ -160,8 +172,14 @@ impl SnapshotFilter {
         display_filter(content, display_id, &[], &[]).map(Self)
     }
 
-    pub(crate) fn for_window(content: &SCShareableContent, window_id: u32) -> MacResult<Self> {
-        window_filter(content, window_id, false).map(Self)
+    /// The same independent-window filter describes backing geometry and
+    /// captures the first frame. Its immutable ownership can cross workers.
+    pub(crate) fn inspect_window(
+        content: &SCShareableContent,
+        id: u32,
+    ) -> MacResult<(content::WindowInfo, Self)> {
+        let (window, filter) = content::window_from(content, id)?;
+        Ok((window, Self(filter)))
     }
 
     pub(crate) fn capture(
@@ -235,8 +253,11 @@ fn display_filter(
 }
 
 pub(crate) fn prepare(options: &CaptureConfig) -> MacResult<Prepared> {
-    let content =
-        crate::content::shareable_content_cancelable(options.timeout, &options.cancellation)?;
+    let content = content::shareable_content(
+        Deadline::new(options.timeout)?,
+        &options.cancellation,
+        options.window_scope(),
+    )?;
     prepare_with(options, &content)
 }
 pub(crate) fn prepare_with(
@@ -279,10 +300,7 @@ fn window_filter(
             .iter()
             .find(|window| window.windowID() == id && (persistent || window.isOnScreen()))
             .ok_or(MacError::TargetUnavailable)?;
-        Ok(SCContentFilter::initWithDesktopIndependentWindow(
-            SCContentFilter::alloc(),
-            &window,
-        ))
+        Ok(content::independent_window_filter(&window))
     }
 }
 
@@ -386,14 +404,8 @@ fn prepare_configuration(
 
 pub fn screenshot(options: &CaptureConfig) -> MacResult<NativeFrame> {
     let deadline = Deadline::new(options.timeout)?;
-    let content = crate::content::shareable_content_cancelable_filtered(
-        deadline,
-        &options.cancellation,
-        crate::content::snapshot_uses_visible_windows(
-            &options.excluded_windows,
-            &options.excluded_processes,
-        ),
-    )?;
+    let content =
+        content::shareable_content(deadline, &options.cancellation, options.window_scope())?;
     screenshot_with(options, &content, deadline)
 }
 pub(crate) fn screenshot_with(
@@ -609,11 +621,8 @@ impl VideoStream {
     pub fn start(options: &CaptureConfig) -> MacResult<Self> {
         let deadline = Deadline::new(options.timeout)?;
         let startup = crate::startup::StartupTrace::new();
-        let content = crate::content::shareable_content_cancelable_filtered(
-            deadline,
-            &options.cancellation,
-            false,
-        )?;
+        let content =
+            content::shareable_content(deadline, &options.cancellation, options.window_scope())?;
         let stream = Self::begin(options, &content, deadline, startup)?;
         // Readiness uses the same bounded channels as steady-state capture.
         // Leave the observation for the caller of next_frame.
@@ -1054,7 +1063,7 @@ mod tests {
     #[test]
     #[ignore = "requires macOS screen capture permission and a live display"]
     fn native_stream_rate_updates_and_cancellation() {
-        let display = crate::content::displays(Duration::from_secs(5))
+        let display = crate::display::active_displays()
             .unwrap()
             .into_iter()
             .find(|display| display.primary)

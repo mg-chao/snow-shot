@@ -1,10 +1,25 @@
 //! Capture observations and output deadlines have independent ownership.
-use snow_core::recording_clock::RecordingClock;
+use snow_core::{cancellation::CancellationToken, recording_clock::RecordingClock};
 use std::time::{Duration, Instant};
 
 use crate::output_schedule::{OutputSchedule, OutputSlot};
 
 const FIRST_REVISION: u64 = 1;
+const INTERRUPTED_RETRY_INTERVAL: Duration = Duration::from_millis(20);
+
+pub(super) struct CaptureWait {
+    pub frame_timeout: Duration,
+    retry_at: Instant,
+}
+
+impl CaptureWait {
+    /// Count time already spent polling the source. Cancellation wakes the
+    /// worker immediately and prevents another attempt.
+    pub fn wait_to_retry(self, cancellation: &CancellationToken) -> bool {
+        let _ = cancellation.receiver().recv_deadline(self.retry_at);
+        !cancellation.is_canceled()
+    }
+}
 
 pub(super) struct ScheduledFrame<T> {
     pub frame: T,
@@ -40,8 +55,20 @@ impl<T: Clone> VideoSchedule<T> {
         )
     }
 
-    pub fn wait(&self, elapsed: Duration, limit: Duration) -> Duration {
-        self.output.wait(elapsed).min(limit)
+    pub fn capture_wait(
+        &self,
+        clock: &RecordingClock,
+        now: Instant,
+        limit: Duration,
+    ) -> CaptureWait {
+        // An overdue output slot requires a nonblocking frame poll. If the
+        // source is interrupted there is no image to submit, so that slot
+        // cannot determine when to retry the source.
+        let elapsed = clock.active_elapsed_duration(now);
+        CaptureWait {
+            frame_timeout: self.output.wait(elapsed).min(limit),
+            retry_at: now + limit.min(INTERRUPTED_RETRY_INTERVAL),
+        }
     }
 
     /// A newer picture can already be in the GPU queue when the initial
@@ -216,6 +243,8 @@ mod tests {
 
     #[test]
     fn static_capture_drives_every_output_deadline_without_twenty_millisecond_polling() {
+        let origin = Instant::now();
+        let clock = RecordingClock::new(origin);
         for fps in [30, 60, 120, 144, 240] {
             let (mut schedule, first) = VideoSchedule::start(fps, "desktop");
             let mut now = Duration::ZERO;
@@ -226,12 +255,51 @@ mod tests {
                     assert_eq!(frame.revision, 1);
                     output.push(frame.slot.pts);
                 }
-                let wait = schedule.wait(now, Duration::from_millis(20));
-                assert!(!wait.is_zero());
-                now += wait;
+                let wait = schedule.capture_wait(&clock, origin + now, Duration::from_millis(20));
+                assert!(!wait.frame_timeout.is_zero());
+                now += wait.frame_timeout;
             }
             assert_eq!(output, (0..u64::from(fps)).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn interrupted_polls_stay_paced_while_the_output_slot_is_overdue() {
+        let origin = Instant::now();
+        let clock = RecordingClock::new(origin);
+        let (mut schedule, _) = VideoSchedule::start(60, 1);
+        let mut now = origin + Duration::from_millis(100);
+        for (limit_ms, retry_ms) in [(1000, 20), (7, 7), (0, 0)] {
+            let limit = Duration::from_millis(limit_ms);
+            let poll = schedule.capture_wait(&clock, now, limit);
+            assert_eq!(poll.frame_timeout, Duration::ZERO);
+            schedule.clear();
+            assert_eq!(poll.retry_at, now + Duration::from_millis(retry_ms));
+            now = poll.retry_at;
+        }
+        // The first new image arrives between slots 7 and 8. No interrupted
+        // slot can replay the old image or take the new image early.
+        let elapsed = now - origin;
+        assert!(schedule.poll(elapsed, Some((elapsed, 2))).is_none());
+        let resumed = schedule.poll(Duration::from_millis(134), None).unwrap();
+        assert_eq!((resumed.frame, resumed.slot.pts), (2, 8));
+    }
+
+    #[test]
+    fn interrupted_retry_observes_cancellation_and_an_already_spent_budget() {
+        let now = Instant::now();
+        let clock = RecordingClock::new(now);
+        let (schedule, _) = VideoSchedule::start(60, 1);
+        let cancellation = CancellationToken::default();
+        let limit = Duration::from_millis(2);
+        let retry = schedule.capture_wait(&clock, now, limit);
+        assert!(retry.wait_to_retry(&cancellation));
+        assert!(Instant::now() >= now + limit);
+        let spent = schedule.capture_wait(&clock, now, limit);
+        assert!(spent.wait_to_retry(&cancellation));
+        let pending = schedule.capture_wait(&clock, Instant::now(), Duration::from_millis(20));
+        cancellation.cancel();
+        assert!(!pending.wait_to_retry(&cancellation));
     }
 
     #[test]

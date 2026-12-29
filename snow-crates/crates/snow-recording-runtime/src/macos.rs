@@ -394,11 +394,10 @@ impl NativeRecordingSession {
             self.capture.poll_exclusions().map_err(native_error)?;
             return Ok(false);
         }
-        let wait = self.video_schedule.wait(
-            self.clock.active_elapsed_duration(Instant::now()),
-            timeout.min(Duration::from_millis(100)),
-        );
-        let observation = match self.capture.next_event(wait) {
+        let wait = self
+            .video_schedule
+            .capture_wait(&self.clock, Instant::now(), timeout);
+        let observation = match self.capture.next_event(wait.frame_timeout) {
             Ok(DesktopEvent::Configuration { .. }) => {
                 self.clear_video();
                 if let Some(effects) = &mut self.effects {
@@ -420,6 +419,9 @@ impl NativeRecordingSession {
                 self.clear_video();
                 if !std::mem::replace(&mut self.interrupted, true) {
                     self.interruptions += 1;
+                }
+                if !wait.wait_to_retry(&self.capture.config().cancellation) {
+                    return Err(native_error(MacError::Canceled));
                 }
                 return Ok(false);
             }

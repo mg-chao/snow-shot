@@ -6,7 +6,14 @@
 namespace snow_shot {
 
 struct CaptureFailure {
-    enum class Kind { None, Other, FirstFrameTimeout, BlockingFirstFrameTimeout, OutputTooLarge };
+    enum class Kind {
+        None,
+        Other,
+        FirstFrameTimeout,
+        BlockingFirstFrameTimeout,
+        OutputTooLarge,
+        DisplayChange
+    };
 
     CaptureFailure() = default;
     CaptureFailure(QString detail, Kind kind = Kind::Other)

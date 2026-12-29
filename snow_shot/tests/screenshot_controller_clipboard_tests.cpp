@@ -26,6 +26,7 @@
 #include "snow_shot/presentation/pinnedgeometry.h"
 #include "snow_shot/presentation/pinnedwindowgroupmanager.h"
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
+#include "snow_shot/presentation/screenshotcaptureworkflow.h"
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
 #include "snow_shot/presentation/screenshotcontroller.h"
 #include "snow_shot/presentation/screenshotcopytracker.h"
@@ -687,6 +688,24 @@ void ocrGpuCrashWarning() {
     adqt::widgets::AdMessageService::destroyAll();
 }
 
+void shortcutReportsAcquisitionFailure() {
+    using Action = ScreenshotController::CaptureAction;
+    using Origin = ScreenshotController::CaptureOrigin;
+    using Type = adqt::widgets::AdMessage::Type;
+    using Access = ScreenshotControllerTestAccess;
+    adqt::widgets::AdMessageService::destroyAll();
+    const auto restore = qScopeGuard([] { adqt::widgets::AdMessageService::destroyAll(); });
+    ScreenshotController controller;
+    Access::failCaptureDuringStartup(controller, Action::None, Origin::GlobalShortcut,
+                                     ScreenshotCaptureFailureReason::Acquisition);
+    waitUntil([] { return !desktopMessages(Type::Error).isEmpty(); },
+              "a failed screenshot shortcut must show an error without an overlay");
+    require(Access::interaction(controller).inactive() &&
+                desktopMessages(Type::Error) ==
+                    QStringList{QStringLiteral("The screen could not be captured")},
+            "a failed shortcut reports one localized message after closing capture");
+}
+
 void ocrCopyReportsStartupFailure() {
     using Action = ScreenshotController::CaptureAction;
     using Origin = ScreenshotController::CaptureOrigin;
@@ -710,7 +729,8 @@ void ocrCopyReportsStartupFailure() {
         ScreenshotController controller;
         require(Access::startsInMinimalMode(controller, action, Origin::GlobalShortcut),
                 "the pending OCR command starts in minimal mode");
-        Access::changeDisplayDuringStartup(controller, action, Origin::GlobalShortcut);
+        Access::failCaptureDuringStartup(controller, action, Origin::GlobalShortcut,
+                                         ScreenshotCaptureFailureReason::DisplayChange);
         waitUntil([] { return !desktopMessages(Type::Error).isEmpty(); },
                   "report an OCR acquisition failure after closing capture");
         require(
@@ -723,7 +743,8 @@ void ocrCopyReportsStartupFailure() {
     require(settings.setAutoExecuteAfterTextRecognition(QStringLiteral("copy_text")),
             "keep interactive OCR open");
     ScreenshotController controller;
-    Access::changeDisplayDuringStartup(controller, Action::RecognizeText, Origin::GlobalShortcut);
+    Access::failCaptureDuringStartup(controller, Action::RecognizeText, Origin::GlobalShortcut,
+                                     ScreenshotCaptureFailureReason::DisplayChange);
     QCoreApplication::processEvents();
     require(desktopMessages(Type::Error).isEmpty(),
             "interactive recognition retains its existing capture feedback policy");
@@ -9174,6 +9195,7 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
                 "silent execution defaults to no scenarios or exclusions and minimal mode on");
         silentExecutionPolicy();
         silentOcrCapturePresentation();
+        shortcutReportsAcquisitionFailure();
         ocrCopyReportsStartupFailure();
         silentOcrPreservesOversizedSelection();
         if constexpr (snow_shot::app::edition::isMini) {

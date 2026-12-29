@@ -7,7 +7,6 @@ use crate::{
 };
 use snow_macos::{
     MacError,
-    content::{self, DisplayInfo},
     desktop::{
         DesktopConfig, DesktopEvent, DesktopSession, DesktopTarget, DisplayId as MacDisplayId,
         WindowId as MacWindowId,
@@ -18,7 +17,6 @@ use snow_media::{
     geometry::{DesktopRect, DesktopSpace, DesktopTransform},
 };
 use std::time::Duration;
-const TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) struct MacBackend;
 pub(crate) fn map_error(error: MacError) -> CaptureError {
     match error {
@@ -26,6 +24,7 @@ pub(crate) fn map_error(error: MacError) -> CaptureError {
             CaptureError::PermissionDenied
         }
         MacError::TargetUnavailable => CaptureError::MonitorLost,
+        MacError::DisplayChanged => CaptureError::DisplayChanged,
         MacError::Timeout | MacError::Inactive => CaptureError::Timeout,
         MacError::StartupTimeout => CaptureError::FirstFrameTimeout,
         MacError::Canceled => CaptureError::Canceled,
@@ -36,39 +35,19 @@ pub(crate) fn map_error(error: MacError) -> CaptureError {
         other => CaptureError::platform(anyhow::anyhow!(other)),
     }
 }
-fn display_id(display: &DisplayInfo) -> MonitorId {
-    MonitorId::from_parts(
-        0,
-        u64::from(display.id),
-        display.id as isize,
-        format!("display:{}", display.id),
-        display.primary,
-    )
-    .with_desktop_geometry(crate::monitor::MonitorDesktopGeometry {
-        x: display.bounds.x,
-        y: display.bounds.y,
-        width: display.bounds.width,
-        height: display.bounds.height,
-        pixel_width: display.pixels.width,
-        pixel_height: display.pixels.height,
-    })
-}
-fn displays() -> CaptureResult<Vec<DisplayInfo>> {
-    content::displays(TIMEOUT).map_err(map_error)
-}
 pub(crate) fn layout(selected: Option<&[MonitorId]>) -> CaptureResult<MonitorLayout> {
-    let displays = displays()?;
+    let displays = crate::native::enumerate_displays()?;
     let monitors: Vec<_> = displays
-        .iter()
+        .into_iter()
         .filter(|d| {
             selected.is_none_or(|ids| ids.iter().any(|id| id.raw_handle() == d.id as isize))
         })
         .map(|d| MonitorGeometry {
-            monitor: display_id(d),
             x: d.bounds.x.round() as i32,
             y: d.bounds.y.round() as i32,
             width: d.bounds.width.round() as u32,
             height: d.bounds.height.round() as u32,
+            monitor: MonitorId::from_display(d),
         })
         .collect();
     let left = monitors
@@ -101,13 +80,16 @@ pub(crate) fn layout(selected: Option<&[MonitorId]>) -> CaptureResult<MonitorLay
 }
 impl CaptureBackend for MacBackend {
     fn enumerate_monitors(&self) -> CaptureResult<Vec<MonitorId>> {
-        Ok(displays()?.iter().map(display_id).collect())
+        Ok(crate::native::enumerate_displays()?
+            .into_iter()
+            .map(MonitorId::from_display)
+            .collect())
     }
     fn primary_monitor(&self) -> CaptureResult<MonitorId> {
-        displays()?
-            .iter()
+        crate::native::enumerate_displays()?
+            .into_iter()
             .find(|d| d.primary)
-            .map(display_id)
+            .map(MonitorId::from_display)
             .ok_or(CaptureError::NoPrimaryMonitor)
     }
     fn monitor_layout(&self) -> CaptureResult<MonitorLayout> {
@@ -225,7 +207,11 @@ impl MacCapturer {
         }
         let config = native_config(&target, &options)?;
         let session = if options.workload == CaptureWorkload::Snapshot {
-            DesktopSession::new_for_snapshots(config)
+            let display = match &target {
+                CaptureTarget::Monitor(monitor) => monitor.macos_display(),
+                _ => None,
+            };
+            DesktopSession::new_for_snapshots(config, display)
         } else {
             DesktopSession::new(config)
         }
@@ -241,10 +227,14 @@ impl MacCapturer {
 }
 impl MonitorCapturer for MacCapturer {
     fn retained_target_info(&self) -> Option<CaptureTargetInfo> {
-        (self.options.workload == CaptureWorkload::Continuous
-            && (matches!(self.session.config().target, DesktopTarget::Region(_))
-                || self.session.config().persistent_window))
-            .then(|| transform_info(self.session.transform()))
+        let reusable = match self.options.workload {
+            CaptureWorkload::Snapshot => self.session.has_current_display_plan(),
+            CaptureWorkload::Continuous => {
+                matches!(self.session.config().target, DesktopTarget::Region(_))
+                    || self.session.config().persistent_window
+            }
+        };
+        reusable.then(|| transform_info(self.session.transform()))
     }
     fn set_cancellation(&mut self, token: snow_core::cancellation::CancellationToken) {
         self.session.set_cancellation(token);
@@ -273,9 +263,13 @@ impl MonitorCapturer for MacCapturer {
         CaptureBackendKind::ScreenCaptureKit
     }
     fn capture(&mut self, reuse: Option<Frame>) -> CaptureResult<Frame> {
-        self.capture_pending(reuse)?.into_frame()
+        self.capture_pending(reuse, None)?.into_frame()
     }
-    fn capture_pending(&mut self, reuse: Option<Frame>) -> CaptureResult<PendingFrame> {
+    fn capture_pending(
+        &mut self,
+        reuse: Option<Frame>,
+        desktop: Option<&snow_macos::desktop::DesktopSnapshotContext>,
+    ) -> CaptureResult<PendingFrame> {
         let (native, startup) = if self.options.workload == CaptureWorkload::Continuous {
             loop {
                 let (event, startup) = self
@@ -298,7 +292,7 @@ impl MonitorCapturer for MacCapturer {
                 }
             }
         } else {
-            (self.session.snapshot().map_err(map_error)?, None)
+            (self.session.snapshot(desktop).map_err(map_error)?, None)
         };
         let swap = self.options.output_pixel_format == CapturePixelFormat::Rgba8;
         let size = native.image.size();
@@ -419,6 +413,15 @@ fn copy_cpu_pixels(cpu: &snow_media::CpuFrame, frame: &mut Frame) -> CaptureResu
 #[cfg(test)]
 mod tuning_tests {
     use super::*;
+
+    #[test]
+    fn display_changes_require_a_new_layout_without_backend_fallback() {
+        let error = map_error(MacError::DisplayChanged);
+        assert!(matches!(error, CaptureError::DisplayChanged));
+        assert!(error.is_retryable());
+        assert!(error.requires_worker_reset());
+        assert!(!error.allows_backend_fallback());
+    }
 
     #[test]
     fn only_poll_timeouts_and_temporary_inactivity_are_retryable() {

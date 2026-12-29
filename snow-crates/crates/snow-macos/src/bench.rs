@@ -1,12 +1,11 @@
 //! Side-by-side timings for the capture hot-path choices.
 //! The example `capture_path_bench` prints one row per comparison.
 use crate::compositor::{Compositor, Layer};
-use crate::content::{self, fetch_shareable_content};
+use crate::content::{self, WindowScope, shareable_content};
 use snow_media::{
     PixelFormat,
     geometry::{PixelRect, PixelSize},
 };
-use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
@@ -230,56 +229,31 @@ fn cpu_rows() -> Result<Vec<Timing>, String> {
 fn enumeration_rows() -> Vec<Timing> {
     let token = crate::CancellationToken::default();
     let mut rows = Vec::new();
-    let full = match sample_fetch(false, false, &token, 1, 5) {
-        Ok(timing) => timing,
-        Err(error) => return vec![skipped("shareable content", &error.to_string())],
-    };
-    rows.push(row(
-        "shareable content, all windows",
-        full.median_ms,
-        full.p95_ms,
-        format!("{} displays, {} windows", full.displays, full.windows),
-    ));
-    match sample_fetch(false, true, &token, 1, 5) {
-        Ok(timing) => rows.push(row(
+    // A slow all-window request must not suppress measurements of the capture path.
+    for (scope, label) in [
+        (
+            WindowScope::OnScreen,
             "shareable content, on-screen windows only",
-            timing.median_ms,
-            timing.p95_ms,
-            format!(
-                "{} displays, {} windows; {}",
-                timing.displays,
-                timing.windows,
-                ratio(timing.median_ms, full.median_ms)
+        ),
+        (WindowScope::All, "shareable content, all windows"),
+    ] {
+        rows.push(match sample_fetch(scope, &token, 1, 5) {
+            Ok(timing) => row(
+                label,
+                timing.median_ms,
+                timing.p95_ms,
+                format!("{} displays, {} windows", timing.displays, timing.windows),
             ),
-        )),
-        Err(error) => rows.push(skipped("on-screen enumeration", &error.to_string())),
+            Err(error) => skipped(label, &error.to_string()),
+        });
     }
-    let serial = serial_display_wall(&token);
-    let parallel = parallel_display_wall(&token);
-    rows.push(row(
-        "4 serial display enumerations",
-        serial.0,
-        serial.0,
-        if serial.1 {
-            "distinct requests, no overlap".to_owned()
-        } else {
-            "a serial enumeration failed".to_owned()
+    let label = "Quartz desktop layout";
+    rows.push(
+        match try_time_ms(2, 32, || crate::display::active_displays().ok()) {
+            Some((median, p95)) => row(label, median, p95, "one enumeration per layout"),
+            None => skipped(label, "display enumeration failed"),
         },
-    ));
-    rows.push(row(
-        "4 parallel display enumerations, shared token",
-        parallel.0,
-        parallel.0,
-        if parallel.1 {
-            format!(
-                "wall versus serial {:.2} ms; {}",
-                serial.0,
-                ratio(parallel.0, serial.0)
-            )
-        } else {
-            "a parallel enumeration failed".to_owned()
-        },
-    ));
+    );
     rows
 }
 
@@ -291,29 +265,26 @@ struct FetchSample {
 }
 
 fn sample_fetch(
-    excluding_desktop: bool,
-    on_screen_only: bool,
+    scope: WindowScope,
     token: &crate::CancellationToken,
     warmup: usize,
     count: usize,
 ) -> Result<FetchSample, crate::MacError> {
     for _ in 0..warmup {
-        fetch_shareable_content(
+        shareable_content(
             crate::deadline::Deadline::new(Duration::from_secs(5))?,
             token,
-            excluding_desktop,
-            on_screen_only,
+            scope,
         )?;
     }
     let mut samples = Vec::with_capacity(count);
     let mut last = None;
     for _ in 0..count {
         let start = Instant::now();
-        last = Some(fetch_shareable_content(
+        last = Some(shareable_content(
             crate::deadline::Deadline::new(Duration::from_secs(5))?,
             token,
-            excluding_desktop,
-            on_screen_only,
+            scope,
         )?);
         samples.push(start.elapsed().as_secs_f64() * 1_000.0);
     }
@@ -327,37 +298,13 @@ fn sample_fetch(
     })
 }
 
-fn serial_display_wall(token: &crate::CancellationToken) -> (f64, bool) {
-    let start = Instant::now();
-    let mut ok = true;
-    for _ in 0..4 {
-        ok &= content::displays_cancelable(Duration::from_secs(5), token).is_ok();
-    }
-    (start.elapsed().as_secs_f64() * 1_000.0, ok)
-}
-
-fn parallel_display_wall(token: &crate::CancellationToken) -> (f64, bool) {
-    let start = Instant::now();
-    let mut handles = Vec::new();
-    for _ in 0..4 {
-        let shared = token.clone();
-        handles.push(thread::spawn(move || {
-            content::displays_cancelable(Duration::from_secs(5), &shared).is_ok()
-        }));
-    }
-    let ok = handles
-        .into_iter()
-        .all(|handle| handle.join().unwrap_or(false));
-    (start.elapsed().as_secs_f64() * 1_000.0, ok)
-}
-
 fn sample_window_list() -> Result<(f64, f64, usize), crate::MacError> {
-    content::windows(Duration::from_secs(5))?;
+    content::windows(Duration::from_secs(5), WindowScope::All)?;
     let mut samples = Vec::with_capacity(3);
     let mut count = 0;
     for _ in 0..3 {
         let start = Instant::now();
-        count = content::windows(Duration::from_secs(5))?.len();
+        count = content::windows(Duration::from_secs(5), WindowScope::All)?.len();
         samples.push(start.elapsed().as_secs_f64() * 1_000.0);
     }
     let (median, p95) = percentile(&mut samples);

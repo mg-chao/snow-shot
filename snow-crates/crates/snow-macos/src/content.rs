@@ -1,27 +1,19 @@
-use crate::{MacError, MacResult, deadline::Deadline, permission};
+use crate::{MacError, MacResult, deadline::Deadline, display::desktop_rect, permission};
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::{AnyThread, rc::Retained};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect,
 };
 use objc2_core_graphics::{
-    CGMainDisplayID, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo,
-    CGWindowListOption, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowNumber, kCGWindowOwnerPID,
+    CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
+    kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowNumber, kCGWindowOwnerPID,
 };
 use objc2_foundation::NSError;
 use objc2_screen_capture_kit::*;
-use snow_media::geometry::{DesktopRect, DesktopSpace, PixelSize};
+use snow_media::geometry::{DesktopRect, PixelSize};
 use std::ptr::NonNull;
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-#[derive(Clone, Debug)]
-pub struct DisplayInfo {
-    pub id: u32,
-    pub bounds: DesktopRect,
-    pub pixels: PixelSize,
-    pub primary: bool,
-}
 #[derive(Clone, Debug)]
 pub struct WindowInfo {
     pub id: u32,
@@ -32,27 +24,12 @@ pub struct WindowInfo {
     pub pixels: Option<PixelSize>,
 }
 
-pub(crate) fn desktop_rect(rect: CGRect) -> DesktopRect {
-    DesktopRect {
-        space: DesktopSpace::Points,
-        x: rect.origin.x,
-        y: rect.origin.y,
-        width: rect.size.width,
-        height: rect.size.height,
-    }
-}
-
 /// Immutable shareable-content snapshot that may move with a capture session.
 #[derive(Clone)]
 pub(crate) struct SharedSnapshot(Retained<SCShareableContent>);
 // SAFETY: SCShareableContent and its immutable snapshot objects are documented
 // for asynchronous enumeration and concurrent reads; no mutation is exposed.
 unsafe impl Send for SharedSnapshot {}
-impl SharedSnapshot {
-    pub(crate) fn new(content: Retained<SCShareableContent>) -> Self {
-        Self(content)
-    }
-}
 impl std::ops::Deref for SharedSnapshot {
     type Target = SCShareableContent;
     fn deref(&self) -> &SCShareableContent {
@@ -60,52 +37,54 @@ impl std::ops::Deref for SharedSnapshot {
     }
 }
 
-pub(crate) fn shareable_content(timeout: Duration) -> MacResult<Retained<SCShareableContent>> {
-    shareable_content_cancelable(timeout, &crate::CancellationToken::default())
+/// ScreenCaptureKit always returns windows alongside displays. Request the
+/// wider inventory only when a filter must resolve an offscreen target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowScope {
+    OnScreen,
+    All,
 }
-struct ContentFlight {
-    token: usize,
-    on_screen_windows_only: bool,
-    slot: Mutex<Option<MacResult<SharedSnapshot>>>,
-    done: Condvar,
-}
-impl ContentFlight {
-    fn matches(&self, token: usize, on_screen_windows_only: bool) -> bool {
-        self.token == token && self.on_screen_windows_only == on_screen_windows_only
+
+impl WindowScope {
+    pub(crate) fn for_capture(
+        persistent_window: bool,
+        excluded_windows: &[u32],
+        excluded_processes: &[i32],
+    ) -> Self {
+        if persistent_window || !excluded_windows.is_empty() || !excluded_processes.is_empty() {
+            Self::All
+        } else {
+            Self::OnScreen
+        }
     }
 }
-pub(crate) fn snapshot_uses_visible_windows(
-    excluded_windows: &[u32],
-    excluded_processes: &[i32],
-) -> bool {
-    excluded_windows.is_empty() && excluded_processes.is_empty()
-}
-pub(crate) fn shareable_content_cancelable(
-    timeout: Duration,
-    cancellation: &crate::CancellationToken,
-) -> MacResult<Retained<SCShareableContent>> {
-    shareable_content_cancelable_filtered(Deadline::new(timeout)?, cancellation, false)
-}
+
 /// A popup may have a WindowServer ID before ScreenCaptureKit enumerates it.
 /// Retry on a preparation worker; never acknowledge a silently omitted exclusion.
 pub(crate) fn shareable_content_with_required_windows(
-    timeout: Duration,
+    deadline: Deadline,
     cancellation: &crate::CancellationToken,
+    scope: WindowScope,
     required: &[u32],
 ) -> MacResult<SharedSnapshot> {
-    let deadline = Deadline::new(timeout)?;
+    if required.is_empty() {
+        return shareable_content(deadline, cancellation, scope);
+    }
     loop {
-        let snapshot = shareable_content_cancelable_filtered(deadline, cancellation, false)?;
+        let snapshot = shareable_content(deadline, cancellation, WindowScope::All)?;
         if has_required_windows(&snapshot, required) {
-            return Ok(SharedSnapshot::new(snapshot));
+            return Ok(snapshot);
         }
         if cancellation.is_canceled() {
             return Err(MacError::Canceled);
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(deadline.remaining()?.min(Duration::from_millis(25)));
     }
 }
 pub(crate) fn has_required_windows(content: &SCShareableContent, required: &[u32]) -> bool {
+    if required.is_empty() {
+        return true;
+    }
     crate::exclusion_update::contains_required_windows(
         required,
         unsafe { content.windows() }
@@ -113,105 +92,31 @@ pub(crate) fn has_required_windows(content: &SCShareableContent, required: &[u32
             .map(|window| unsafe { window.windowID() }),
     )
 }
-pub(crate) fn shareable_content_cancelable_filtered(
+/// One fresh lookup. Recording updates and exclusion retries require live
+/// window state. Only a desktop screenshot dispatch can share a result.
+pub(crate) fn shareable_content(
     deadline: Deadline,
     cancellation: &crate::CancellationToken,
-    on_screen_windows_only: bool,
-) -> MacResult<Retained<SCShareableContent>> {
+    scope: WindowScope,
+) -> MacResult<SharedSnapshot> {
     if cancellation.is_canceled() {
         return Err(MacError::Canceled);
     }
-    deadline.remaining()?;
-    // Parallel monitor workers share one token. One WindowServer snapshot
-    // serves every waiter; a different token never joins that request.
-    static FLIGHT: Mutex<Option<Arc<ContentFlight>>> = Mutex::new(None);
-    let token = cancellation.receiver() as *const _ as usize;
-    let existing = {
-        let guard = FLIGHT.lock().unwrap_or_else(|error| error.into_inner());
-        guard
-            .as_ref()
-            .filter(|flight| flight.matches(token, on_screen_windows_only))
-            .cloned()
-    };
-    if let Some(flight) = existing {
-        return wait_for_content(&flight, deadline, cancellation);
-    }
-    let flight = Arc::new(ContentFlight {
-        token,
-        on_screen_windows_only,
-        slot: Mutex::new(None),
-        done: Condvar::new(),
-    });
-    {
-        let mut guard = FLIGHT.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(current) = guard
-            .as_ref()
-            .filter(|current| current.matches(token, on_screen_windows_only))
-        {
-            let current = current.clone();
-            drop(guard);
-            return wait_for_content(&current, deadline, cancellation);
-        }
-        *guard = Some(flight.clone());
-    }
-    let result = fetch_shareable_content(deadline, cancellation, false, on_screen_windows_only);
-    {
-        let mut slot = flight
-            .slot
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        *slot = Some(result.clone().map(SharedSnapshot::new));
-        flight.done.notify_all();
-    }
-    {
-        let mut guard = FLIGHT.lock().unwrap_or_else(|error| error.into_inner());
-        if guard
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, &flight))
-        {
-            *guard = None;
-        }
-    }
-    result
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    request_content(deadline, scope, move |result| {
+        let _ = tx.try_send(result);
+    })?;
+    cancellation.wait_for(&rx, deadline.remaining()?)?
 }
 
-fn wait_for_content(
-    flight: &ContentFlight,
+/// The completion runs on ScreenCaptureKit's queue and may outlive the caller.
+pub(crate) fn request_content(
     deadline: Deadline,
-    cancellation: &crate::CancellationToken,
-) -> MacResult<Retained<SCShareableContent>> {
-    let mut slot = flight
-        .slot
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    loop {
-        if cancellation.is_canceled() {
-            return Err(MacError::Canceled);
-        }
-        let remaining = deadline.remaining()?;
-        if let Some(result) = slot.as_ref() {
-            return result.clone().map(|content| content.0.clone());
-        }
-        let (guard, _) = flight
-            .done
-            .wait_timeout(slot, remaining.min(Duration::from_millis(50)))
-            .unwrap_or_else(|error| error.into_inner());
-        slot = guard;
-    }
-}
-
-pub(crate) fn fetch_shareable_content(
-    deadline: Deadline,
-    cancellation: &crate::CancellationToken,
-    excluding_desktop_windows: bool,
-    on_screen_windows_only: bool,
-) -> MacResult<Retained<SCShareableContent>> {
-    if cancellation.is_canceled() {
-        return Err(MacError::Canceled);
-    }
+    scope: WindowScope,
+    complete: impl Fn(MacResult<SharedSnapshot>) + Send + Sync + 'static,
+) -> MacResult<()> {
     deadline.remaining()?;
     permission::check_access()?;
-    let (tx, rx) = crossbeam_channel::bounded(1);
     let completion = RcBlock::new(
         move |content: *mut SCShareableContent, error: *mut NSError| {
             let result = unsafe {
@@ -223,66 +128,27 @@ pub(crate) fn fetch_shareable_content(
                         .ok_or(MacError::TargetUnavailable)
                 }
             };
-            let _ = tx.try_send(result);
+            complete(result);
         },
     );
     deadline.remaining()?;
     unsafe {
         SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
-            excluding_desktop_windows,
-            on_screen_windows_only,
+            false,
+            scope == WindowScope::OnScreen,
             &completion,
         );
     }
-    cancellation
-        .wait_for(&rx, deadline.remaining()?)?
-        .map(|value| value.0)
+    Ok(())
 }
 
-pub fn displays(timeout: Duration) -> MacResult<Vec<DisplayInfo>> {
-    displays_cancelable(timeout, &crate::CancellationToken::default())
+pub(crate) fn independent_window_filter(window: &SCWindow) -> Retained<SCContentFilter> {
+    unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), window) }
 }
 
-/// The current primary Quartz display ID, without ScreenCaptureKit discovery.
-pub fn main_display_id() -> u32 {
-    CGMainDisplayID()
-}
-
-pub(crate) fn displays_cancelable(
-    timeout: Duration,
-    cancellation: &crate::CancellationToken,
-) -> MacResult<Vec<DisplayInfo>> {
-    let content = shareable_content_cancelable(timeout, cancellation)?;
-    displays_from(&content)
-}
-pub(crate) fn displays_from(content: &SCShareableContent) -> MacResult<Vec<DisplayInfo>> {
-    let primary = main_display_id();
-    unsafe {
-        content
-            .displays()
-            .iter()
-            .map(|display| {
-                let filter = SCContentFilter::initWithDisplay_excludingWindows(
-                    objc2::AnyThread::alloc(),
-                    &display,
-                    &objc2_foundation::NSArray::new(),
-                );
-                let bounds = desktop_rect(display.frame());
-                let pixels = bounds
-                    .pixels_at_scale(f64::from(filter.pointPixelScale()))
-                    .map_err(|e| MacError::InvalidConfig(e.to_string()))?;
-                Ok(DisplayInfo {
-                    id: display.displayID(),
-                    bounds,
-                    pixels,
-                    primary: display.displayID() == primary,
-                })
-            })
-            .collect()
-    }
-}
-fn window_info(window: &SCWindow) -> WindowInfo {
-    unsafe {
+fn inspect_window(window: &SCWindow) -> (WindowInfo, Retained<SCContentFilter>) {
+    let filter = independent_window_filter(window);
+    let info = unsafe {
         WindowInfo {
             id: window.windowID(),
             process_id: window.owningApplication().map_or(0, |app| app.processID()),
@@ -291,43 +157,43 @@ fn window_info(window: &SCWindow) -> WindowInfo {
                 .map_or_else(String::new, |title| title.to_string()),
             bounds: desktop_rect(window.frame()),
             on_screen: window.isOnScreen(),
-            pixels: {
-                let filter = SCContentFilter::initWithDesktopIndependentWindow(
-                    objc2::AnyThread::alloc(),
-                    window,
-                );
-                desktop_rect(filter.contentRect())
-                    .pixels_at_scale(f64::from(filter.pointPixelScale()))
-                    .ok()
-            },
+            pixels: desktop_rect(filter.contentRect())
+                .pixels_at_scale(f64::from(filter.pointPixelScale()))
+                .ok(),
         }
-    }
+    };
+    (info, filter)
 }
-pub fn windows(timeout: Duration) -> MacResult<Vec<WindowInfo>> {
-    let content = shareable_content(timeout)?;
+
+pub fn windows(timeout: Duration, scope: WindowScope) -> MacResult<Vec<WindowInfo>> {
+    let content = shareable_content(
+        Deadline::new(timeout)?,
+        &crate::CancellationToken::default(),
+        scope,
+    )?;
     Ok(unsafe { content.windows() }
         .iter()
-        .map(|window| window_info(&window))
+        .map(|window| inspect_window(&window).0)
         .collect())
 }
 /// Inspect only the requested window. The geometry polling hot path must not
 /// allocate a content filter for every other window in the desktop session.
 pub fn window(id: u32, timeout: Duration) -> MacResult<WindowInfo> {
-    window_cancelable(id, timeout, &crate::CancellationToken::default())
+    let content = shareable_content(
+        Deadline::new(timeout)?,
+        &crate::CancellationToken::default(),
+        WindowScope::All,
+    )?;
+    window_from(&content, id).map(|(info, _)| info)
 }
-pub(crate) fn window_cancelable(
+pub(crate) fn window_from(
+    content: &SCShareableContent,
     id: u32,
-    timeout: Duration,
-    cancellation: &crate::CancellationToken,
-) -> MacResult<WindowInfo> {
-    let content = shareable_content_cancelable(timeout, cancellation)?;
-    window_from(&content, id)
-}
-pub(crate) fn window_from(content: &SCShareableContent, id: u32) -> MacResult<WindowInfo> {
+) -> MacResult<(WindowInfo, Retained<SCContentFilter>)> {
     unsafe { content.windows() }
         .iter()
         .find(|window| unsafe { window.windowID() == id })
-        .map(|window| window_info(&window))
+        .map(|window| inspect_window(&window))
         .ok_or(MacError::TargetUnavailable)
 }
 
@@ -402,23 +268,17 @@ mod tests {
     use objc2_core_graphics::CGRectCreateDictionaryRepresentation;
 
     #[test]
-    fn content_flights_do_not_mix_window_visibility_modes() {
-        let flight = ContentFlight {
-            token: 42,
-            on_screen_windows_only: true,
-            slot: Mutex::new(None),
-            done: Condvar::new(),
-        };
-        assert!(flight.matches(42, true));
-        assert!(!flight.matches(42, false));
-        assert!(!flight.matches(43, true));
-    }
-
-    #[test]
-    fn one_shot_queries_keep_offscreen_exclusions_available() {
-        assert!(snapshot_uses_visible_windows(&[], &[]));
-        assert!(!snapshot_uses_visible_windows(&[42], &[]));
-        assert!(!snapshot_uses_visible_windows(&[], &[7]));
+    fn only_persistent_windows_and_exclusions_need_offscreen_capture_sources() {
+        assert_eq!(
+            WindowScope::for_capture(false, &[], &[]),
+            WindowScope::OnScreen
+        );
+        assert_eq!(WindowScope::for_capture(true, &[], &[]), WindowScope::All);
+        assert_eq!(
+            WindowScope::for_capture(false, &[42], &[]),
+            WindowScope::All
+        );
+        assert_eq!(WindowScope::for_capture(false, &[], &[7]), WindowScope::All);
     }
 
     fn description(id: u32, on_screen: bool, x: f64) -> CFRetained<CFArray> {

@@ -103,7 +103,7 @@ fn capture_display_id(
     preferred: ScreenshotBackendPreference,
     snapshot: TargetSnapshot,
 ) -> Result<SnapshotFrame, CaptureFailure> {
-    let primary = snow_macos::content::main_display_id() == display_id;
+    let primary = snow_macos::display::main_display_id() == display_id;
     let id = MonitorId::from_parts(
         0,
         u64::from(display_id),
@@ -289,16 +289,7 @@ pub unsafe extern "C" fn snow_capture_target_screenshot(
                 with_capture_autoreleasepool(|| capture_target(capture, target, format, preferred))
             })
         });
-    match result {
-        Ok(result) => {
-            clear_last_error();
-            Box::into_raw(Box::new(result))
-        }
-        Err(error) => {
-            set_capture_failure(error);
-            ptr::null_mut()
-        }
-    }
+    publish_screenshot(result)
 }
 
 #[cfg(test)]

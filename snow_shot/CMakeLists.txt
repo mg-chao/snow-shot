@@ -11766,6 +11766,19 @@ if(SNOW_SHOT_BUILD_BENCHMARKS AND (WIN32 OR APPLE))
     unset(_snow_recording_benchmark_environment)
 endif()
 
+# Build only. Running the benchmark needs an authorized desktop session.
+if(APPLE AND SNOW_SHOT_BUILD_BENCHMARKS)
+    add_custom_target(snow-shot-desktop-session-performance-benchmark
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "CARGO_TARGET_DIR=${SNOW_RUST_CARGO_TARGET_DIR}"
+            "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+            "${CARGO_EXECUTABLE}" build --locked --release
+            --target ${SNOW_SHOT_RUST_TARGET}
+            --package snow-capture-c --example desktop_session_benchmark
+        WORKING_DIRECTORY "${SNOW_SHOT_CAPTURE_CRATES_DIR}"
+        USES_TERMINAL VERBATIM)
+endif()
+
 # The same fixed-frame encoder experiment validates VideoToolbox on macOS.
 if(APPLE AND SNOW_SHOT_BUILD_BENCHMARKS)
     add_custom_target(snow-shot-recording-encoder-performance-benchmark

@@ -27,11 +27,15 @@ use crate::window::{WindowId, WindowKey};
 use snow_core::timestamp::TickFormat;
 use snow_cursor::{CursorSnapshot, CursorTargetInfo};
 
+#[cfg(target_os = "macos")]
+pub use snow_macos::desktop::DesktopSnapshotContext;
+
 /// Resources shared by monitor workers for a single desktop dispatch.
 /// Keep the context alive through frame delivery, then release it on the workers.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 #[derive(Debug, Default)]
 pub struct DesktopSnapshotContext {
+    #[cfg(windows)]
     pub(crate) devices: crate::platform::windows::d3d11::DesktopSnapshotDevices,
 }
 
@@ -1048,8 +1052,8 @@ impl CaptureSession {
         #[cfg(windows)]
         self.config.acquisition.check()?;
         if let Some(native) = &mut self.native {
-            // The session already resolved the stream's initial transform. A subsequent
-            // topology change is delivered as a configuration event by the native producer.
+            // A native session can validate its existing plan more cheaply than
+            // inspecting the same target again for every monitor worker.
             let info = match native.retained_target_info() {
                 Some(info) => info,
                 None => inspect_target_from_backend(&self.backend, &self.target)?,
@@ -1162,14 +1166,8 @@ impl CaptureSession {
         include_cursor: bool,
         cancellation: snow_core::cancellation::CancellationToken,
     ) -> CaptureResult<Frame> {
-        self.capture_snapshot_impl(
-            include_cursor,
-            cancellation,
-            None,
-            #[cfg(windows)]
-            None,
-        )
-        .map(|(frame, _)| frame)
+        self.capture_snapshot_impl(include_cursor, cancellation, None, None)
+            .map(|(frame, _)| frame)
     }
 
     /// Acquire pixels while a shared Magnifier query runs, waiting only before
@@ -1180,14 +1178,8 @@ impl CaptureSession {
         cancellation: snow_core::cancellation::CancellationToken,
         snapshot: crate::color_effect::PendingScreenColorTransform,
     ) -> CaptureResult<Frame> {
-        self.capture_snapshot_impl(
-            include_cursor,
-            cancellation,
-            Some(snapshot),
-            #[cfg(windows)]
-            None,
-        )
-        .map(|(frame, _)| frame)
+        self.capture_snapshot_impl(include_cursor, cancellation, Some(snapshot), None)
+            .map(|(frame, _)| frame)
     }
 
     /// Capture a snapshot against a deadline started by the target's request owner.
@@ -1218,20 +1210,28 @@ impl CaptureSession {
 
     /// A desktop dispatch can share passive resources across sibling outputs.
     /// The target deadline remains valid across dispatches and layout retries.
-    #[cfg(windows)]
     pub fn capture_snapshot_with_context(
         &mut self,
         include_cursor: bool,
         cancellation: snow_core::cancellation::CancellationToken,
         correction: Option<crate::color_effect::PendingScreenColorTransform>,
-        deadline: FirstFrameDeadline,
+        #[cfg(windows)] deadline: FirstFrameDeadline,
         desktop: Option<&Arc<DesktopSnapshotContext>>,
     ) -> CaptureResult<(Frame, SnapshotCleanup)> {
+        #[cfg(windows)]
         let acquisition = match desktop {
             Some(context) => Acquisition::desktop_snapshot(deadline, context),
             None => Acquisition::one_shot(deadline),
         };
-        self.capture_snapshot_impl(include_cursor, cancellation, correction, Some(acquisition))
+        self.capture_snapshot_impl(
+            include_cursor,
+            cancellation,
+            correction,
+            #[cfg(windows)]
+            Some(acquisition),
+            #[cfg(not(windows))]
+            desktop.map(Arc::as_ref),
+        )
     }
 
     fn capture_snapshot_impl(
@@ -1240,6 +1240,7 @@ impl CaptureSession {
         cancellation: snow_core::cancellation::CancellationToken,
         snapshot: Option<crate::color_effect::PendingScreenColorTransform>,
         #[cfg(windows)] acquisition: Option<Acquisition>,
+        #[cfg(not(windows))] desktop: Option<&DesktopSnapshotContext>,
     ) -> CaptureResult<(Frame, SnapshotCleanup)> {
         if cancellation.is_canceled() {
             self.release_idle_resources();
@@ -1250,6 +1251,11 @@ impl CaptureSession {
             native.set_cancellation(cancellation.clone());
         }
         let capture = |session: &mut Self| {
+            #[cfg(not(windows))]
+            if let Some(native) = &mut session.native {
+                native.set_cursor_visible(include_cursor)?;
+                return session.capture_native(None, desktop)?.into_frame();
+            }
             if include_cursor {
                 session.capture_with_cursor(None).map(|(frame, _)| frame)
             } else {
@@ -1358,7 +1364,7 @@ impl CaptureSession {
         #[cfg(target_os = "macos")]
         if let Some(native) = &mut self.native {
             native.set_cursor_visible(include_cursor)?;
-            return self.capture_native(reuse).map(|frame| (frame, None));
+            return self.capture_native(reuse, None).map(|frame| (frame, None));
         }
         let (frame, cursor) = if include_cursor {
             self.capture_with_cursor(reuse)?
@@ -1733,7 +1739,11 @@ impl CaptureSession {
         self.config.acquisition = acquisition;
     }
 
-    fn capture_native(&mut self, reuse: Option<Frame>) -> CaptureResult<PendingFrame> {
+    fn capture_native(
+        &mut self,
+        reuse: Option<Frame>,
+        desktop: Option<&DesktopSnapshotContext>,
+    ) -> CaptureResult<PendingFrame> {
         if self.config.pending_screen_color_transform.is_some()
             || !matches!(
                 self.config.windows.color_correction,
@@ -1746,7 +1756,7 @@ impl CaptureSession {
             ));
         }
         let native = self.native.as_deref_mut().expect("native capture target");
-        let mut pending = native.capture_pending(reuse)?;
+        let mut pending = native.capture_pending(reuse, desktop)?;
         self.sequence = self.sequence.wrapping_add(1);
         pending.frame.metadata.sequence = self.sequence;
         pending.frame.metadata.backend_kind = native.backend_kind();
@@ -1759,7 +1769,7 @@ impl CaptureSession {
             self.config.acquisition.check()?;
         }
         if self.native.is_some() {
-            return self.capture_native(reuse)?.into_frame();
+            return self.capture_native(reuse, None)?.into_frame();
         }
         let pending = self.config.pending_screen_color_transform.is_some();
         let transform = if pending {

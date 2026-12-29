@@ -24,6 +24,8 @@ enum class ScreenshotCaptureFocusDisposition { RestorePrevious, KeepCurrent };
 
 enum class ScreenshotCaptureEndReason { Cancel, Export, Restart, Shutdown };
 
+enum class ScreenshotCaptureFailureReason { Acquisition, DisplayChange };
+
 struct ScreenshotCapturePresentationCallbacks {
     std::function<void()> updateOverlayState;
     std::function<void()> updateColorPicker;
@@ -64,7 +66,8 @@ struct ScreenshotCaptureWorkflowContext {
         [](ScreenshotCaptureFocusDisposition) {};
     // Runs after presentation teardown, unlike captureTerminated's model cleanup hook.
     std::function<void()> captureEnded = []() {};
-    std::function<void(const QString&)> captureFailed = [](const QString&) {};
+    std::function<void(ScreenshotCaptureFailureReason)> captureFailed =
+        [](ScreenshotCaptureFailureReason) {};
 };
 
 class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink {
@@ -104,8 +107,9 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
     void handleDisplayRecovery();
 
   private:
+    friend class ScreenshotControllerTestAccess;
     void failCaptureForDisplayChange();
-    void failCapture(const QString& message);
+    void failCapture(ScreenshotCaptureFailureReason reason);
     void endCapture(ScreenshotCaptureEndReason reason, ScreenshotCaptureFocusDisposition focus,
                     std::optional<quint64> deferredGeneration = std::nullopt);
     void clearCapturePresentationReadiness();
