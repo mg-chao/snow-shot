@@ -1152,13 +1152,14 @@ void displayedTextDragBindings() {
         require(Access::visibleCrop(window).topLeft() != cropped.topLeft(),
                 "the configured pan gesture can reposition a crop over displayed text");
         session->deactivate();
-        require(Access::hiddenSelection(window) && !content->boxSelectionEnabled() &&
-                    settings.setTextSelectionOnRecognitionResults(
-                        QStringLiteral("only_when_displayed")) &&
-                    !Access::hiddenSelection(window) &&
-                    settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")) &&
-                    Access::hiddenSelection(window),
-                "hidden text selection follows its own policy while rectangles are disabled");
+        auto* quick = pinnedQuickTextSelectionAction(window);
+        require(Access::hiddenSelection(window) && !content->boxSelectionEnabled(),
+                "quick selection works while rectangles are disabled");
+        quick->trigger();
+        require(!Access::hiddenSelection(window), "the pin can disable quick selection");
+        quick->trigger();
+        require(Access::hiddenSelection(window) && !content->boxSelectionEnabled(),
+                "re-enabling quick selection leaves rectangles disabled");
         require(store.setValues({{move, encode(definition(Action::Move).factory)},
                                  {crop, encode(definition(Action::Crop).factory)}}) &&
                     settings.setRectangularTextSelectionWhenDisplayed(true),

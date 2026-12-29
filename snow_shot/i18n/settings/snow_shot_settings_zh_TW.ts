@@ -1949,10 +1949,6 @@
             <translation>啟用非移動工具時，允許從選取範圍邊緣調整大小</translation>
         </message>
         <message>
-            <source>Always</source>
-            <translation>一律</translation>
-        </message>
-        <message>
             <source>Always hide</source>
             <translation>一律隱藏</translation>
         </message>
@@ -1983,10 +1979,6 @@
         <message>
             <source>Animated images</source>
             <translation>動態影像</translation>
-        </message>
-        <message>
-            <source>Annotate selected canvas text when text selection is set to always</source>
-            <translation>當文字選取設為「一律」時，為畫布上選取的文字加入標註</translation>
         </message>
         <message>
             <source>Annotation</source>
@@ -2585,10 +2577,6 @@
             <translation>選擇以滑鼠中鍵按一下系統匣圖示時執行的操作</translation>
         </message>
         <message>
-            <source>Choose when recognized text can be selected on pinned screenshots</source>
-            <translation>選擇何時可以在固定到螢幕的截圖上選取辨識出的文字</translation>
-        </message>
-        <message>
             <source>Choose when to play the shutter sound</source>
             <translation>選擇在哪些截圖情境播放快門聲</translation>
         </message>
@@ -3167,6 +3155,10 @@
         <message>
             <source>Drag screenshot tools to reorder them or stack them in the same toolbar position</source>
             <translation>拖動截圖工具可重新排序，或將它們堆疊到同一工具列位置</translation>
+        </message>
+        <message>
+            <source>Drag to select text directly in a pinned window even when recognition results are hidden.</source>
+            <translation>即使辨識結果已隱藏，也可以直接在固定到螢幕的視窗中拖曳滑鼠選取文字</translation>
         </message>
         <message>
             <source>Drag tools to reorder, group, or hide them on the floating toolbar</source>
@@ -4145,10 +4137,6 @@
             <translation>關閉</translation>
         </message>
         <message>
-            <source>Only when displayed</source>
-            <translation>僅在顯示時</translation>
-        </message>
-        <message>
             <source>Opacity</source>
             <translation>不透明度</translation>
         </message>
@@ -4499,6 +4487,10 @@
         <message>
             <source>Quick selection modification</source>
             <translation>快速修改選取範圍</translation>
+        </message>
+        <message>
+            <source>Quick text selection</source>
+            <translation>快速選取文字</translation>
         </message>
         <message>
             <source>Rapidly drag a pinned window back and forth to show hidden pinned windows in the current group, or hide the other pinned windows when none are hidden</source>
@@ -5365,6 +5357,10 @@
             <translation>顯示固定到螢幕視窗右上角的標註和關閉按鈕</translation>
         </message>
         <message>
+            <source>Show the annotation toolbar when you select text with recognition results hidden</source>
+            <translation>辨識結果隱藏時，選取文字後顯示標註工具列</translation>
+        </message>
+        <message>
             <source>Show the application icon and menu in the system tray</source>
             <translation>在系統匣中顯示應用程式圖示與選單</translation>
         </message>
@@ -5683,10 +5679,6 @@
         <message>
             <source>Text recognition output settings</source>
             <translation>文字辨識輸出設定</translation>
-        </message>
-        <message>
-            <source>Text selection on recognition results</source>
-            <translation>辨識結果文字選取</translation>
         </message>
         <message>
             <source>Text style</source>

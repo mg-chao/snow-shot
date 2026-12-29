@@ -170,14 +170,11 @@ void ScreenshotPinnedWindow::synchronizeQuickTextAnnotationToolbar() {
     if (m_synchronizingQuickTextAnnotation)
         return;
     QScopedValueRollback<bool> synchronizing(m_synchronizingQuickTextAnnotation, true);
-    const bool enabled =
-        isVisible() && !isClosing() && !m_destroying && !isLiveWindow() && !animatedImage() &&
-        m_hiddenTextSelection && !m_ocrMode && m_recognitionContent &&
-        m_recognitionContent->isVisible() && m_canvas &&
-        (!m_editController || !m_editController->editMode()) &&
-        snow_shot::storage::PinToScreenSettings().quickAnnotationForSelectedText() &&
-        snow_shot::storage::PinToScreenSettings().textSelectionOnRecognitionResults() ==
-            QStringLiteral("always");
+    const bool enabled = isVisible() && !isClosing() && !m_destroying && !isLiveWindow() &&
+                         !animatedImage() && m_hiddenTextSelection && !m_ocrMode &&
+                         m_recognitionContent && m_recognitionContent->isVisible() && m_canvas &&
+                         (!m_editController || !m_editController->editMode()) &&
+                         snow_shot::storage::PinToScreenSettings().quickAnnotationForSelectedText();
     constexpr auto snapshotMode =
         ScreenshotRecognitionWindow::TextSelectionSnapshotMode::CompletedOnly;
     auto selection = enabled ? m_recognitionContent->textSelectionSnapshot(snapshotMode)

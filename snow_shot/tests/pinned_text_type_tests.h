@@ -201,23 +201,34 @@ void pinnedTextTypeMenuActivatesSelectedResults() {
     auto* type = pinnedTextTypeAction(window, "screenshotPinnedTextTypeAction");
     auto* original = pinnedTextTypeAction(window, "screenshotPinnedRecognitionResultsAction");
     auto* translation = pinnedTextTypeAction(window, "screenshotPinnedTranslationResultsAction");
+    auto* quick = pinnedQuickTextSelectionAction(window);
+    const auto actions = type->menu()->actions();
     auto* menu = Access::contextMenu(window);
     require(menu->actions().indexOf(type) == menu->actions().indexOf(display) + 1 &&
                 display->text().section(QLatin1Char('\t'), 0, 0) == QStringLiteral("Show text") &&
-                type->text() == QStringLiteral("Text type: Recognition results") &&
+                type->text() == QStringLiteral("Text settings: Recognition results") &&
                 menu->actionIcon(type) ==
                     snow_shot::presentation::icons::custom::outlined::TextType() &&
                 original->text() == QStringLiteral("Recognition results") &&
                 translation->text() == QStringLiteral("Translation results") &&
-                type->menu()->actions() == QList<QAction*>{original, translation} &&
+                actions.size() == 4 && actions[0] == original && actions[1] == translation &&
+                actions[2]->isSeparator() && actions[3] == quick &&
+                quick->text() == QStringLiteral("Quick text selection") &&
+                quick->actionGroup() == nullptr &&
                 original->actionGroup() == translation->actionGroup() &&
                 original->actionGroup()->isExclusive() && original->isChecked() &&
                 !translation->isChecked() && !display->isChecked(),
-            "text type follows the display item and defaults exclusively to recognition");
+            "text settings end with an independent quick selection checkbox after a separator");
+    const bool defaultSelection = quick->isChecked();
+    quick->trigger();
+    require(quick->isChecked() != defaultSelection && original->isChecked() && !session->active() &&
+                recognition.requests == 0,
+            "quick selection leaves the selected type and visibility unchanged");
     translation->trigger();
     require(session->active() && display->isChecked() && translation->isChecked() &&
-                !original->isChecked() && recognition.requests == 0 &&
-                type->text() == QStringLiteral("Text type: Translation results") &&
+                !original->isChecked() && quick->isChecked() != defaultSelection &&
+                recognition.requests == 0 &&
+                type->text() == QStringLiteral("Text settings: Translation results") &&
                 window.persistenceSnapshot().textType == PinnedTextType::TranslationResults,
             "choosing translation while hidden immediately activates text display");
     require(session->originalImageTranslationActive() &&
@@ -268,7 +279,7 @@ void pinnedTextTypeMenuActivatesSelectedResults() {
     original->trigger();
     require(session->active() && !session->translating() && display->isChecked() &&
                 original->isChecked() &&
-                type->text() == QStringLiteral("Text type: Recognition results") &&
+                type->text() == QStringLiteral("Text settings: Recognition results") &&
                 session->recognitionClipboardMimeData()->text() == QStringLiteral("Saved OCR"),
             "choosing recognition while hidden immediately displays source OCR");
     display->trigger();
@@ -291,6 +302,7 @@ void pinnedTextTypeMenuActivatesSelectedResults() {
 
     config.restorePersistentState = true;
     config.persistedTextType = record.textType;
+    config.persistedQuickTextSelection = record.quickTextSelection;
     config.persistedRecognitionResults = record.recognitionResults;
     config.recognitionResults = {};
     ScreenshotPinnedWindow restored;
@@ -298,8 +310,9 @@ void pinnedTextTypeMenuActivatesSelectedResults() {
     auto* restoredTranslation =
         pinnedTextTypeAction(restored, "screenshotPinnedTranslationResultsAction");
     require(restoredTranslation->isChecked() && !restoredSession->active() &&
+                pinnedQuickTextSelectionAction(restored)->isChecked() != defaultSelection &&
                 pinnedTextTypeAction(restored, "screenshotPinnedTextTypeAction")->text() ==
-                    QStringLiteral("Text type: Translation results"),
+                    QStringLiteral("Text settings: Translation results"),
             "restoring hidden results preserves the selected type without activating it");
     restoredTranslation->trigger();
     require(restoredSession->originalImageTranslationActive() &&
@@ -318,9 +331,10 @@ void pinnedTextTypeMenuActivatesSelectedResults() {
         QString translate(const char* context, const char* source, const char*,
                           int) const override {
             if (QByteArray(context) == "ScreenshotPinnedWindow" &&
-                (QByteArray(source) == "Text type: %1" || QByteArray(source) == "Show text" ||
+                (QByteArray(source) == "Text settings: %1" || QByteArray(source) == "Show text" ||
                  QByteArray(source) == "Recognition results" ||
-                 QByteArray(source) == "Translation results"))
+                 QByteArray(source) == "Translation results" ||
+                 QByteArray(source) == "Quick text selection"))
                 return QStringLiteral("Translated ") + QString::fromUtf8(source);
             return {};
         }
@@ -331,13 +345,15 @@ void pinnedTextTypeMenuActivatesSelectedResults() {
     QEvent languageChange(QEvent::LanguageChange);
     QCoreApplication::sendEvent(&window, &languageChange);
     require(type->text() ==
-                    QStringLiteral("Translated Text type: Translated Translation results") &&
+                    QStringLiteral("Translated Text settings: Translated Translation results") &&
                 display->text().section(QLatin1Char('\t'), 0, 0) ==
                     QStringLiteral("Translated Show text") &&
                 original->text() == QStringLiteral("Translated Recognition results") &&
                 translation->text() == QStringLiteral("Translated Translation results") &&
+                quick->text() == QStringLiteral("Translated Quick text selection") &&
+                quick->toolTip() == quick->text() && quick->isChecked() != defaultSelection &&
                 translation->toolTip() == translation->text(),
-            "existing text type menu labels and tooltips retranslate live");
+            "text settings labels and tooltips retranslate live without changing the checkbox");
 
     config.persistedTextType.reset();
     config.persistedTranslationVisible = true;

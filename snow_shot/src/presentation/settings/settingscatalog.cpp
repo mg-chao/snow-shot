@@ -2235,17 +2235,15 @@ SettingsItemDefinition pinAutomaticOcrItem() {
         SettingsSwitchBinding::PinAutomaticTextRecognition);
 }
 
-SettingsItemDefinition pinTextSelectionItem() {
-    return fixedSelectItem(
+SettingsItemDefinition pinQuickTextSelectionItem() {
+    return switchItem(
         QStringLiteral("pin-to-screen.text-selection-on-recognition-results"),
-        QT_TRANSLATE_NOOP("SettingsCatalog", "Text selection on recognition results"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Quick text selection"),
         QT_TRANSLATE_NOOP("SettingsCatalog",
-                          "Choose when recognized text can be selected on pinned screenshots"),
+                          "Drag to select text directly in a pinned window even when recognition "
+                          "results are hidden."),
         QStringLiteral("pin_to_screen/text_selection_on_recognition_results"),
-        SettingsSelectBinding::PinTextSelectionOnRecognitionResults,
-        {{QStringLiteral("only_when_displayed"),
-          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Only when displayed"))},
-         {QStringLiteral("always"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Always"))}});
+        SettingsSwitchBinding::PinQuickTextSelection);
 }
 
 SettingsItemDefinition pinDuplicateContentItem() {
@@ -2294,7 +2292,8 @@ SettingsItemDefinition pinQuickTextAnnotationItem() {
         QStringLiteral("pin-to-screen.quick-annotation-for-selected-text"),
         QT_TRANSLATE_NOOP("SettingsCatalog", "Quick annotation for selected text"),
         QT_TRANSLATE_NOOP("SettingsCatalog",
-                          "Annotate selected canvas text when text selection is set to always"),
+                          "Show the annotation toolbar when you select text with recognition "
+                          "results hidden"),
         QStringLiteral("pin_to_screen/quick_annotation_for_selected_text"),
         SettingsSwitchBinding::PinQuickAnnotationForSelectedText);
 }
@@ -4815,7 +4814,7 @@ constexpr TranslatableText catalogPageScreenshotsAliases[] = {
 constexpr CatalogItemFactory catalogPagePinnedWindowsSectionPinToScreenSettingsItems[] = {
     {pinZoomModeItem},
     {pinAutomaticOcrItem},
-    {pinTextSelectionItem},
+    {pinQuickTextSelectionItem},
     {pinRectangularTextSelectionItem},
     {pinQuickTextAnnotationItem},
     {pinAutoResizeItem},
@@ -6826,10 +6825,6 @@ QStringList SettingsCatalog::validationErrors() const {
                     case SettingsSelectBinding::RadialMenuButtonSize:
                         expectedKey = storage::radialMenuButtonSizeKey();
                         break;
-                    case SettingsSelectBinding::PinTextSelectionOnRecognitionResults:
-                        expectedKey =
-                            QStringLiteral("pin_to_screen/text_selection_on_recognition_results");
-                        break;
                     case SettingsSelectBinding::PinMouseWheelZoomMode:
                         expectedKey = QStringLiteral("pin_to_screen/mouse_wheel_zoom_mode");
                         break;
@@ -7041,6 +7036,10 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSwitchBinding::PinAutomaticTextRecognition:
                         expectedKey = QStringLiteral("pin_to_screen/automatic_text_recognition");
+                        break;
+                    case SettingsSwitchBinding::PinQuickTextSelection:
+                        expectedKey =
+                            QStringLiteral("pin_to_screen/text_selection_on_recognition_results");
                         break;
                     case SettingsSwitchBinding::PinRectangularTextSelectionWhenDisplayed:
                         expectedKey = QStringLiteral(

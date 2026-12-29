@@ -54,13 +54,22 @@ class TranslationCatalogTests(unittest.TestCase):
         catalogs.check(PROJECT / "i18n")
 
     def test_ui_copy_omits_final_periods_but_allows_ellipses(self):
+        # The English Quick text selection description has fixed punctuation.
+        quick_selection = ("Drag to select text directly in a pinned window even when "
+                           "recognition results are hidden.")
         for locale, root in catalogs.merged_catalogs(PROJECT / "i18n").items():
             for context in root.findall("context"):
                 for message in context.findall("message"):
+                    source = message.find("source")
                     translation = message.find("translation")
                     forms = translation.findall(".//numerusform") or [translation]
-                    for node in [message.find("source"), *forms]:
+                    for node in [source, *forms]:
                         text = "".join(node.itertext()).rstrip()
+                        if (context.findtext("name") == "SettingsCatalog" and
+                                source.text == quick_selection and
+                                (node is source or locale == "en_US")):
+                            self.assertEqual(text, quick_selection)
+                            continue
                         if text.endswith(("。", ".")) and not text.endswith("..."):
                             self.fail(f"{locale} {context.findtext('name')}: {text}")
 

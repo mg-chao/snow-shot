@@ -845,8 +845,8 @@ class PinToScreenSettings final {
     bool setMouseWheelZoomStep(int value) const;
     [[nodiscard]] QString duplicateContentAction() const;
     bool setDuplicateContentAction(const QString& value) const;
-    [[nodiscard]] QString textSelectionOnRecognitionResults() const;
-    [[nodiscard]] bool setTextSelectionOnRecognitionResults(const QString& mode) const;
+    [[nodiscard]] bool quickTextSelection() const;
+    [[nodiscard]] bool setQuickTextSelection(bool enabled) const;
     [[nodiscard]] bool rectangularTextSelectionWhenDisplayed() const;
     bool setRectangularTextSelectionWhenDisplayed(bool enabled) const;
     [[nodiscard]] bool rectangularTextSelectionPromptShown() const;

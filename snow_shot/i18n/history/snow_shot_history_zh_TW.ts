@@ -2357,6 +2357,10 @@ Files:
             <translation>處理影像</translation>
         </message>
         <message>
+            <source>Quick text selection</source>
+            <translation>快速選取文字</translation>
+        </message>
+        <message>
             <source>Recognition results</source>
             <translation>辨識結果</translation>
         </message>
@@ -2435,8 +2439,8 @@ Files:
             <translation>支援的檔案 (%1)</translation>
         </message>
         <message>
-            <source>Text type: %1</source>
-            <translation>文字類型：%1</translation>
+            <source>Text settings: %1</source>
+            <translation>文字設定：%1</translation>
         </message>
         <message>
             <source>The animation could not be played</source>

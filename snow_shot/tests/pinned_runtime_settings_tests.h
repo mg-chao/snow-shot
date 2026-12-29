@@ -85,6 +85,7 @@ void exerciseRestorationPaths(const QString& mode, bool verifyZoom) {
               "the new pin must persist before switching groups");
     const QString id = repository.summaries().front().id;
     int expectedRequests = 0;
+    bool expectedQuickSelection = settings.quickTextSelection();
     const auto verify = [&](const char* message) {
         waitUntil(
             [&] {
@@ -98,6 +99,8 @@ void exerciseRestorationPaths(const QString& mode, bool verifyZoom) {
         if (verifyZoom) {
             verifyWheelAnchor(*window, settings.mouseWheelZoomMode());
         } else {
+            require(pinnedQuickTextSelectionAction(*window)->isChecked() == expectedQuickSelection,
+                    "the pin retains its own quick text selection setting across restoration");
             if (settings.automaticTextRecognition()) {
                 ++expectedRequests;
                 waitUntil([&] { return recognition.requests == expectedRequests; },
@@ -129,6 +132,12 @@ void exerciseRestorationPaths(const QString& mode, bool verifyZoom) {
     verify("the new pin must finish presentation");
 
     QPointer<ScreenshotPinnedWindow> original(groups.liveWindow(id));
+    if (!verifyZoom) {
+        pinnedQuickTextSelectionAction(*original)->trigger();
+        expectedQuickSelection = !expectedQuickSelection;
+        require(settings.quickTextSelection() != expectedQuickSelection,
+                "the pin overrides the default before switching groups");
+    }
     require(groups.setActiveGroup(*otherGroup), "switch away from the pinned group");
     require(processUntilDeleted(original, 2000), "group switching must retire the original pin");
     require(groups.setActiveGroup(QStringLiteral("default")), "return to the pinned group");
@@ -157,6 +166,12 @@ void exerciseRestorationPaths(const QString& mode, bool verifyZoom) {
     require(services.restoreRecords({id}), "restore a pin through batch window management");
     verify("batch window management must finish restoring the pin");
 
+    if (!verifyZoom) {
+        pinnedQuickTextSelectionAction(*groups.liveWindow(id))->trigger();
+        expectedQuickSelection = !expectedQuickSelection;
+        require(settings.setQuickTextSelection(!expectedQuickSelection),
+                "change the default again before startup restoration");
+    }
     retire(false);
     require(settings.setMouseWheelZoomMode(mode == QStringLiteral("top_left")
                                                ? QStringLiteral("bottom_right")

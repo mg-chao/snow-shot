@@ -507,8 +507,6 @@ constexpr SchemaString kSchemaStrings112[] = {
     u"none",  u"reset_zoom", u"thumbnail_mode", u"hide_to_top", u"show_text_recognition_results",
     u"close", u"destroy"};
 constexpr SchemaAllowedValues kSchemaAllowed44 = {kSchemaStrings112, std::size(kSchemaStrings112)};
-constexpr SchemaString kSchemaStrings113[] = {u"only_when_displayed", u"always"};
-constexpr SchemaAllowedValues kSchemaAllowed45 = {kSchemaStrings113, std::size(kSchemaStrings113)};
 constexpr SchemaString kSchemaStrings114[] = {u"none", u"shake_window",
                                               u"restore_last_closed_window", u"repeat_action"};
 constexpr SchemaAllowedValues kSchemaAllowed46 = {kSchemaStrings114, std::size(kSchemaStrings114)};
@@ -1526,8 +1524,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Boolean},
     {u"pin_to_screen/automatic_text_recognition", booleanDefault(!app::edition::isMini),
      ConfigurationValueKind::Boolean},
-    {u"pin_to_screen/text_selection_on_recognition_results", stringDefault(u"always"),
-     ConfigurationValueKind::String, nullptr, &kSchemaAllowed45},
+    {u"pin_to_screen/text_selection_on_recognition_results", booleanDefault(true),
+     ConfigurationValueKind::Boolean},
     {u"pin_to_screen/rectangular_text_selection_when_displayed", booleanDefault(true),
      ConfigurationValueKind::Boolean},
     {u"pin_to_screen/rectangular_text_selection_prompt_shown", booleanDefault(false),
@@ -2404,6 +2402,12 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
         return {};
     }
     // Archives and synced values also pass through normalization, without a file migration.
+    if (key == u"pin_to_screen/text_selection_on_recognition_results" && value.isString()) {
+        const auto mode = value.toString().trimmed();
+        if (mode == u"always" || mode == u"only_when_displayed")
+            return {mode == u"always", true, true};
+        return {};
+    }
     if (key == u"screenshot/capture_cursor" && value.isBool()) {
         return {value.toBool() ? QJsonArray{QStringLiteral("normal_screenshot")} : QJsonArray{},
                 true, true};

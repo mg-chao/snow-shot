@@ -1119,10 +1119,6 @@ ScreenshotPinnedWindow::ScreenshotPinnedWindow(QWidget* parent)
                     if (key == QStringLiteral("pin_to_screen/image_scaling_effect"))
                         updateImageUpscalingMode();
                     if (key ==
-                        QStringLiteral("pin_to_screen/text_selection_on_recognition_results")) {
-                        synchronizeHiddenTextSelection();
-                    }
-                    if (key ==
                         QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"))
                         synchronizeRectangularTextSelection();
                     if (m_selectionPrompt && snow_shot::mouse::isKey(key))
@@ -2070,6 +2066,7 @@ ScreenshotPinnedWindow::capturePersistenceRecord() const {
             ? serializeRecognitionResults(m_recognitionSession->recognitionResultsSnapshot())
             : serializeRecognitionResults(m_recognitionResults);
     record.textType = m_textType;
+    record.quickTextSelection = m_quickTextSelection;
     record.recognitionVisible =
         m_initialTextDisplay ||
         (m_ocrMode && m_recognitionSession != nullptr &&
@@ -2544,7 +2541,7 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
     m_ocrReady = false;
     m_ocrMode = false;
     m_hiddenTextSelection = false;
-    initializeTextType(config);
+    initializeTextSettings(config);
     m_formattedTextDocument = config.formattedTextDocument;
     m_formattedPlainText = config.formattedPlainText;
     m_formattedTextDevicePixelRatio =
@@ -3823,8 +3820,9 @@ void ScreenshotPinnedWindow::resetContextMenuActions() {
     m_groupMenuAction = nullptr;
     m_batchActionsMenu = nullptr;
     m_ocrAction = nullptr;
-    m_textTypeAction = nullptr;
+    m_textSettingsAction = nullptr;
     m_textTypeActions = nullptr;
+    m_quickTextSelectionAction = nullptr;
     m_applyCropAction = nullptr;
     m_cancelCropAction = nullptr;
     m_drawingAction = nullptr;
@@ -3914,8 +3912,8 @@ void ScreenshotPinnedWindow::createContextMenu() {
                 deactivateRecognition();
             }
         });
-        m_textTypeAction = m_contextMenu->addLazySubMenu(
-            tr("Text type: %1").arg(tr("Recognition results")),
+        m_textSettingsAction = m_contextMenu->addLazySubMenu(
+            tr("Text settings: %1").arg(tr("Recognition results")),
             [this](auto* menu) {
                 menu->setObjectName(QStringLiteral("screenshotPinnedTextTypeMenu"));
                 m_textTypeActions = new QActionGroup(menu);
@@ -3936,10 +3934,22 @@ void ScreenshotPinnedWindow::createContextMenu() {
                 addType(QT_TRANSLATE_NOOP("ScreenshotPinnedWindow", "Translation results"),
                         QStringLiteral("screenshotPinnedTranslationResultsAction"),
                         snow_shot::storage::PinnedTextType::TranslationResults);
+                menu->addSeparator();
+                m_quickTextSelectionAction = menu->addItem(tr("Quick text selection"));
+                setActionTranslationSource(m_quickTextSelectionAction, "Quick text selection");
+                m_quickTextSelectionAction->setObjectName(
+                    QStringLiteral("screenshotPinnedQuickTextSelectionAction"));
+                m_quickTextSelectionAction->setCheckable(true);
+                connect(m_quickTextSelectionAction, &QAction::triggered, this,
+                        [this](bool enabled) {
+                            m_quickTextSelection = enabled;
+                            synchronizeHiddenTextSelection();
+                            schedulePersistence();
+                        });
                 refreshContextMenu();
             },
             custom_outlined_icons::TextType());
-        m_textTypeAction->setObjectName(QStringLiteral("screenshotPinnedTextTypeAction"));
+        m_textSettingsAction->setObjectName(QStringLiteral("screenshotPinnedTextTypeAction"));
     }
 
     m_contextMenu->addSeparator();
@@ -4481,13 +4491,16 @@ void ScreenshotPinnedWindow::refreshContextMenu() {
         m_ocrAction->setEnabled(textAvailable);
         const QSignalBlocker blocker(m_ocrAction);
         m_ocrAction->setChecked(activeText);
-        if (m_textTypeAction != nullptr) {
-            m_textTypeAction->setText(
-                tr("Text type: %1")
+        if (m_textSettingsAction != nullptr) {
+            m_textSettingsAction->setText(
+                tr("Text settings: %1")
                     .arg(m_textType == snow_shot::storage::PinnedTextType::TranslationResults
                              ? tr("Translation results")
                              : tr("Recognition results")));
-            m_textTypeAction->setEnabled(textAvailable);
+            m_textSettingsAction->setEnabled(textAvailable);
+        }
+        if (m_quickTextSelectionAction != nullptr) {
+            m_quickTextSelectionAction->setChecked(m_quickTextSelection);
         }
         if (m_textTypeActions != nullptr) {
             for (auto* action : m_textTypeActions->actions()) {
@@ -5783,8 +5796,11 @@ bool ScreenshotPinnedWindow::activateRecognitionMode(int mode,
     return true;
 }
 
-void ScreenshotPinnedWindow::initializeTextType(const Config& config) {
+void ScreenshotPinnedWindow::initializeTextSettings(const Config& config) {
     using snow_shot::storage::PinnedTextType;
+    m_quickTextSelection = config.restorePersistentState && config.persistedQuickTextSelection
+                               ? *config.persistedQuickTextSelection
+                               : snow_shot::storage::PinToScreenSettings().quickTextSelection();
     m_initialTextDisplay.reset();
     if (config.restorePersistentState ? config.persistedRecognitionVisible
                                       : config.recognitionVisible)
@@ -6691,12 +6707,10 @@ void ScreenshotPinnedWindow::synchronizeHiddenTextSelection() {
         synchronizeQuickTextAnnotationToolbar();
         return;
     }
-    const bool enabled =
-        !isClosing() && m_recognitionTargetReady && !m_thumbnailMode &&
-        m_recognitionSession != nullptr && !m_recognitionSession->active() &&
-        (m_editController == nullptr || !m_editController->editMode()) &&
-        snow_shot::storage::PinToScreenSettings().textSelectionOnRecognitionResults() ==
-            QStringLiteral("always");
+    const bool enabled = !isClosing() && m_recognitionTargetReady && !m_thumbnailMode &&
+                         m_recognitionSession != nullptr && !m_recognitionSession->active() &&
+                         (m_editController == nullptr || !m_editController->editMode()) &&
+                         m_quickTextSelection;
     const bool formatted = enabled && m_formattedTextAvailable && m_formattedTextDocument &&
                            !m_formattedTextDocument->isEmpty();
     const auto text =

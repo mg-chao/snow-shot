@@ -26,9 +26,9 @@ class ScreenshotPinnedWindowTestAccess {
         config.restorePersistentState = true;
         config.persistedTextType = snow_shot::storage::PinnedTextType::TranslationResults;
         config.persistedTranslationVisible = true;
-        window.initializeTextType(config);
+        window.initializeTextSettings(config);
         window.createContextMenu();
-        QMetaObject::invokeMethod(window.m_textTypeAction->menu(), "aboutToShow",
+        QMetaObject::invokeMethod(window.m_textSettingsAction->menu(), "aboutToShow",
                                   Qt::DirectConnection);
         window.refreshContextMenu();
         window.setTextType(snow_shot::storage::PinnedTextType::TranslationResults);
