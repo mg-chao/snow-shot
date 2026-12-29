@@ -134,11 +134,6 @@ class SharedWindowCapture final {
 
   private:
     void fail(CaptureFailure failure = CaptureFailure(QString{})) {
-        if (!failure.silent() && !failure.detail.isEmpty()) {
-            // The source supplies a localized message when it delivers the failure.
-            qWarning("Live window capture failed: %s", qUtf8Printable(failure.detail));
-            failure.detail.clear();
-        }
         {
             std::lock_guard lock(m_mutex);
             m_error = std::move(failure);
@@ -277,6 +272,18 @@ class SharedWindowMonitor final : public QObject,
     const live_window_detail::NativeState& state() const {
         return m_state;
     }
+    // All pins of this target share the monitor, even across stream recreation.
+    void captureFailed(const CaptureFailure& failure) {
+        // A silent timeout carries no new diagnostic and is not a recovery.
+        if (failure.silent() || failure.detail.isEmpty() ||
+            (failure.kind == m_lastFailure.kind && failure.detail == m_lastFailure.detail))
+            return;
+        m_lastFailure = failure;
+        qWarning("Live window capture failed: %s", qUtf8Printable(failure.detail));
+    }
+    void captureSucceeded() {
+        m_lastFailure = {};
+    }
     void refresh() {
         const auto keepAlive = shared_from_this();
         if (m_state.state == LiveWindowState::Closed)
@@ -297,6 +304,7 @@ class SharedWindowMonitor final : public QObject,
   private:
     std::unique_ptr<live_window_detail::NativeWindowMonitor> m_native;
     live_window_detail::NativeState m_state;
+    CaptureFailure m_lastFailure;
     QTimer m_timer;
 };
 
@@ -329,9 +337,10 @@ std::shared_ptr<SharedWindowMonitor> sharedMonitor(const LiveWindowTarget& targe
 // without retaining or joining the shell.
 class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureWorker> {
   public:
+    enum class FailureSource { Stream, Presentation };
+    using FailureHandler = std::function<void(CaptureFailure, FailureSource)>;
     LiveCaptureWorker(LiveWindowTarget target, QRect selection, QRectF fixedCrop, QObject* receiver,
-                      std::function<void(CapturedWindowFrame)> deliver,
-                      std::function<void(const CaptureFailure&)> fail)
+                      std::function<void(CapturedWindowFrame)> deliver, FailureHandler fail)
         : m_target(std::move(target)), m_selection(selection), m_fixedCrop(fixedCrop),
           m_receiver(receiver), m_deliver(std::move(deliver)), m_fail(std::move(fail)) {}
     void start() {
@@ -376,14 +385,15 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
     }
 
   private:
-    void postFailure(const CaptureFailure& error) {
+    void postFailure(const CaptureFailure& error,
+                     FailureSource source = FailureSource::Presentation) {
         std::lock_guard lock(m_dispatchMutex);
         if (m_receiver) {
             QMetaObject::invokeMethod(
                 m_receiver,
-                [self = shared_from_this(), fail = m_fail, error] {
+                [self = shared_from_this(), fail = m_fail, error, source] {
                     if (!self->m_stopped)
-                        fail(error);
+                        fail(error, source);
                 },
                 Qt::QueuedConnection);
         }
@@ -448,11 +458,12 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
                     m_captureRequested = false;
                     m_continuous = false;
                 }
-                if (!error.failed())
-                    error = liveText(QT_TRANSLATE_NOOP(
+                if (error.failed())
+                    postFailure(error, FailureSource::Stream);
+                else
+                    postFailure(liveText(QT_TRANSLATE_NOOP(
                         "LiveWindowSource",
-                        "The window content is temporarily unavailable. Retrying…"));
-                postFailure(error);
+                        "The window content is temporarily unavailable. Retrying…")));
                 continue;
             }
             if (frame.pixelSize().isEmpty() || (frame.duplicate && !requested && !crop.isEmpty()))
@@ -544,7 +555,7 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
     QObject* m_receiver;
     snow_shot::runtime::RuntimeActivityLease m_retirementActivity;
     std::function<void(CapturedWindowFrame)> m_deliver;
-    std::function<void(const CaptureFailure&)> m_fail;
+    FailureHandler m_fail;
     std::atomic<bool> m_stopped{false};
     std::mutex m_workMutex;
     std::condition_variable m_workChanged;
@@ -860,7 +871,9 @@ class CapturedLiveWindowSource final
         m_worker = std::make_shared<LiveCaptureWorker>(
             m_target, m_selection, m_native && !m_native->consumesFrames() ? m_crop : QRectF(),
             this, [this](CapturedWindowFrame frame) { acceptFrame(std::move(frame)); },
-            [this](const CaptureFailure& failure) { failCapture(failure); });
+            [this](CaptureFailure failure, LiveCaptureWorker::FailureSource source) {
+                failCapture(std::move(failure), source);
+            });
         m_worker->start();
     }
     quint64 requestCapture() {
@@ -896,6 +909,7 @@ class CapturedLiveWindowSource final
                 return;
             }
         }
+        m_monitor->captureSucceeded();
         m_nativeFrame = std::move(frame.native);
         m_nativeFrameBounds = frame.desktopBounds;
         if (!m_initialized) {
@@ -966,11 +980,18 @@ class CapturedLiveWindowSource final
         if (!m_retryNative)
             m_retryAttempt = 0;
     }
-    void failCapture(const CaptureFailure& error) {
+    void failCapture(CaptureFailure error, LiveCaptureWorker::FailureSource source =
+                                               LiveCaptureWorker::FailureSource::Presentation) {
         const auto keepAlive = shared_from_this();
         if (m_stopped)
             return;
         const auto monitor = m_monitor;
+        if (source == LiveCaptureWorker::FailureSource::Stream) {
+            monitor->captureFailed(error);
+            // The source supplies localized text for native failures.
+            if (!error.silent())
+                error.detail.clear();
+        }
         monitor->refresh();
         if (m_stopped)
             return;

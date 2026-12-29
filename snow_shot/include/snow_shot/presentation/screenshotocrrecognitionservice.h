@@ -172,7 +172,7 @@ class ScreenshotOcrRecognitionService final : public ScreenshotOcrRecognitionPor
         // Bound on waiting for in-flight local rendering at shutdown before
         // the render pool is abandoned.
         int shutdownTimeoutMilliseconds = 5000;
-        // Injectable timing scale for deterministic lifecycle tests.
+        // Scales scheduled retry delays independently of the one-minute crash history.
         int retryTimeUnitMilliseconds = 1000;
         // Optional worker-side barrier for deterministic rendering/lifecycle tests.
         std::function<void()> beforeLocalRender;

@@ -5,6 +5,7 @@
 #include <QString>
 
 #include <memory>
+#include <optional>
 #include <functional>
 
 enum class ScreenshotOcrModelType {
@@ -30,12 +31,37 @@ enum class ScreenshotOcrAssetPhase {
     Failed,
 };
 
+struct ScreenshotOcrAssetFailure {
+    enum class Cause {
+        Manifest,
+        StoreRuntime,
+        BundledRuntime,
+        IncompatibleModel,
+        MissingCacheRoot,
+        InvalidProxy,
+        LocalMiss,
+        Interrupted,
+        CacheAccess,
+        Acquisition,
+    };
+
+    Cause cause;
+    QString detail;
+
+    [[nodiscard]] bool retryAutomatically() const {
+        return cause == Cause::CacheAccess || cause == Cause::Acquisition;
+    }
+
+    friend bool operator==(const ScreenshotOcrAssetFailure&,
+                           const ScreenshotOcrAssetFailure&) = default;
+};
+
 struct ScreenshotOcrAssetStatus {
     ScreenshotOcrAssetPhase phase = ScreenshotOcrAssetPhase::Unchecked;
     QString component = {};
     qint64 receivedBytes = 0;
     qint64 totalBytes = 0;
-    QString error = {};
+    std::optional<ScreenshotOcrAssetFailure> failure = {};
 };
 
 struct ScreenshotOcrResolvedAssets {
@@ -90,13 +116,14 @@ class ScreenshotOcrAssets final : public QObject {
   signals:
     void statusChanged(const ScreenshotOcrAssetStatus& status);
     void ready(const ScreenshotOcrResolvedAssets& assets);
-    void failed(const QString& error);
+    void failed(const ScreenshotOcrAssetFailure& failure);
 
   private:
     class Impl;
     std::unique_ptr<Impl> m_impl;
 };
 
+Q_DECLARE_METATYPE(ScreenshotOcrAssetFailure)
 Q_DECLARE_METATYPE(ScreenshotOcrAssetStatus)
 Q_DECLARE_METATYPE(ScreenshotOcrResolvedAssets)
 

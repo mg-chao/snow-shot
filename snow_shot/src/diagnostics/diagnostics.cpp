@@ -3,6 +3,9 @@
 #include "snow_shot/diagnostics/diagnostics.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include "diagnosticsbridge.h"
+#include "diagnosticqueue.h"
+#include "diagnosticrecord.h"
+#include "diagnosticstorage.h"
 #include "snow_shot/platform/minizippath.h"
 
 #include <QCoreApplication>
@@ -14,9 +17,9 @@
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QSysInfo>
-#include <QThread>
 #include <QTimeZone>
 #include <QUuid>
 #include <QScopeGuard>
@@ -32,9 +35,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
-#include <deque>
 #include <limits>
-#include <map>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -49,44 +50,22 @@
 
 namespace snow_shot::diagnostics {
 namespace {
-constexpr qsizetype kRecordLimit = 16 * 1024;
+using detail::Artifact;
+using detail::CrashReportScan;
+using detail::kRecordLimit;
+using detail::linked;
+using detail::prepareDirectory;
+using detail::safePath;
+using detail::SteadyClock;
+using detail::StorageUsage;
+using detail::TaskOrigin;
+using Task = detail::DiagnosticTask;
 std::mutex handlerMutex;
 DiagnosticsService* installedService = nullptr;
 QtMessageHandler previousHandler = nullptr;
 bool consoleOutput = true;
 thread_local bool insideHandler = false;
 thread_local bool insideRecord = false;
-
-bool linked(const QString& path) {
-    const QFileInfo info(path);
-#ifdef Q_OS_WIN
-    const DWORD attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(path.utf16()));
-    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        return true;
-    }
-#endif
-    return info.isSymLink();
-}
-
-bool safePath(const QString& path) {
-    QString current = QFileInfo(path).absoluteFilePath();
-    for (;;) {
-        if (linked(current)) {
-            return false;
-        }
-        const QString parent = QFileInfo(current).absolutePath();
-        if (parent == current) {
-            return true;
-        }
-        current = parent;
-    }
-}
-
-bool prepareDirectory(const QString& path) {
-    return !path.isEmpty() && QDir::isAbsolutePath(path) && safePath(path) && QDir().mkpath(path) &&
-           safePath(path);
-}
-
 QDateTime recordTime(const QJsonObject& record) {
     if (const qint64 seconds = record.value(QStringLiteral("time_unix")).toInteger();
         seconds > 0 && seconds <= std::numeric_limits<qint64>::max() / 1000 &&
@@ -209,13 +188,14 @@ void findRecoveryEvidence(const QDir& root, QHash<QString, RecoveryEvidence>& se
         QStringLiteral("^snow-shot-([a-f0-9]{32})-([0-9]{6,})\\.log$"));
     static const QRegularExpression emergencyName(
         QStringLiteral("^emergency-([a-f0-9]{32})\\.log$"));
-    for (const auto& day : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+    for (const auto& day : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden)) {
         if (QDate::fromString(day.fileName(), Qt::ISODate).toString(Qt::ISODate) !=
                 day.fileName() ||
             linked(day.absoluteFilePath()))
             continue;
         for (const auto& file :
-             QDir(day.absoluteFilePath()).entryInfoList({QStringLiteral("*.log")}, QDir::Files)) {
+             QDir(day.absoluteFilePath())
+                 .entryInfoList({QStringLiteral("*.log")}, QDir::Files | QDir::Hidden)) {
             const auto segment = segmentName.match(file.fileName());
             if (segment.hasMatch()) {
                 const auto entry = sessions.find(segment.captured(1));
@@ -241,22 +221,6 @@ void findRecoveryEvidence(const QDir& root, QHash<QString, RecoveryEvidence>& se
             }
         }
     }
-}
-
-QString severity(QtMsgType type) {
-    switch (type) {
-    case QtDebugMsg:
-        return QStringLiteral("DEBUG");
-    case QtInfoMsg:
-        return QStringLiteral("INFO");
-    case QtWarningMsg:
-        return QStringLiteral("WARN");
-    case QtCriticalMsg:
-        return QStringLiteral("ERROR");
-    case QtFatalMsg:
-        return QStringLiteral("FATAL");
-    }
-    return QStringLiteral("INFO");
 }
 
 [[noreturn]] void qtFatal(const char* event, const QMessageLogContext& context) noexcept {
@@ -315,13 +279,16 @@ void messageHandler(QtMsgType type, const QMessageLogContext& context, const QSt
         snow_diag_emergency(failure, sizeof(failure) - 1);
         return;
     }
-    insideHandler = true;
+    if (insideRecord)
+        return;
+    const QScopedValueRollback guard(insideHandler, true);
     try {
         std::lock_guard<std::mutex> lock(handlerMutex);
-        if (installedService != nullptr) {
+        if (installedService &&
             installedService->record(type, QString::fromUtf8(context.category),
-                                     QStringLiteral("qt.message"), message, {}, context);
-        }
+                                     QStringLiteral("qt.message"), message, {},
+                                     context) == DiagnosticsService::ConsoleAction::Suppress)
+            return;
         if (consoleOutput) {
             if (previousHandler != nullptr) {
                 previousHandler(type, context, message);
@@ -336,124 +303,15 @@ void messageHandler(QtMsgType type, const QMessageLogContext& context, const QSt
         }
     } catch (...) {
     }
-    insideHandler = false;
 }
 
-struct Artifact {
-    QString path;
-    QDate date;
-    qint64 bytes = 0;
-    bool snapshot = false;
-    bool text = false;
-    bool protectedFile = false;
-    QString reportId;
-    std::shared_ptr<CrashCollector> collector;
-    bool liveSession = false;
-    QJsonObject reportContext = {};
-    QDateTime reportCreated = {};
-    QDateTime modified = {};
-
-    QJsonObject dumpSummary() const {
-        QJsonObject context = reportContext;
-        context.insert(QStringLiteral("dump_id"), reportId);
-        context.insert(QStringLiteral("created"),
-                       reportCreated.toUTC().toString(Qt::ISODateWithMs));
-        context.insert(QStringLiteral("exception_status"),
-                       context.contains(QStringLiteral("exception_code"))
-                           ? QStringLiteral("available")
-                           : QStringLiteral("unavailable"));
-        return context;
-    }
-#ifdef Q_OS_WIN
-    enum class Evidence { None, Checkpoint, ExitRecord };
-    Evidence evidence = Evidence::None;
-    QString sessionId = {};
-#endif
-};
-
-#ifdef Q_OS_WIN
-void extendCheckpointRetention(QVector<Artifact>& files) {
-    using Age = std::pair<QDate, QDateTime>;
-    QHash<QString, Age> sessionAges;
-    QHash<QString, Age> exitAges;
-    Age newestExit;
-    for (const auto& file : std::as_const(files)) {
-        if (file.sessionId.isEmpty() || file.evidence == Artifact::Evidence::Checkpoint)
-            continue;
-        const Age age{file.date, file.modified};
-        const bool isExit = file.evidence == Artifact::Evidence::ExitRecord;
-        auto& latest = (isExit ? exitAges : sessionAges)[file.sessionId];
-        latest = std::max(latest, age);
-        if (isExit)
-            newestExit = std::max(newestExit, age);
-    }
-
-    for (auto& file : files) {
-        if (file.evidence != Artifact::Evidence::Checkpoint)
-            continue;
-        auto age = std::max(Age{file.date, file.modified}, sessionAges.value(file.sessionId));
-        // The handler writes the exit record under the original run ID after the process
-        // ends, even when a storage move has since changed the logging session ID.
-        if (age < newestExit && safePath(file.path)) {
-            const auto checkpoint = readSessionCheckpoint(file.path);
-            const auto run = checkpoint.value(QStringLiteral("run_id")).toString();
-            age = std::max(age, exitAges.value(run));
-        }
-        file.date = age.first;
-        file.modified = age.second;
-    }
-}
-#endif
-
-struct CrashReportScan {
-    void add(CrashReportListing::Status status) {
-        switch (status) {
-        case CrashReportListing::Status::Complete:
-            ++complete;
-            break;
-        case CrashReportListing::Status::Partial:
-            ++partial;
-            break;
-        case CrashReportListing::Status::Failed:
-            ++failed;
-            break;
-        }
-    }
-
-    QJsonObject summary() const {
-        const auto status = partial || (complete && failed) ? QStringLiteral("partial")
-                            : failed                        ? QStringLiteral("read_failed")
-                            : complete                      ? QStringLiteral("complete")
-                                                            : QStringLiteral("no_database");
-        return {{QStringLiteral("status"), status},
-                {QStringLiteral("databases_read"), complete},
-                {QStringLiteral("databases_partially_read"), partial},
-                {QStringLiteral("databases_failed"), failed}};
-    }
-
-    int complete = 0;
-    int partial = 0;
-    int failed = 0;
-};
-
-qint64 treeBytes(const QString& path) {
-    if (linked(path)) {
-        return 0;
-    }
-    qint64 bytes = 0;
-    for (const QFileInfo& entry :
-         QDir(path).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden)) {
-        if (!linked(entry.absoluteFilePath())) {
-            bytes += entry.isDir() ? treeBytes(entry.absoluteFilePath()) : entry.size();
-        }
-    }
-    return bytes;
-}
 } // namespace
 
 struct DiagnosticsStartup::Data {
     DiagnosticsOptions options;
     DiagnosticsStatus state;
+    QDateTime lastWallTime;
+    SteadyClock::time_point lastClockSample;
     QStringList roots;
     QStringList crashDatabases;
     QString captureDatabase;
@@ -461,6 +319,13 @@ struct DiagnosticsStartup::Data {
     QString collectorError;
     QString emergencyPath;
     QString markerPath;
+
+    QDateTime currentTime() const {
+        // A clock that logs must not enqueue another record on every writer wake-up.
+        const QScopedValueRollback guard(insideRecord, true);
+        return options.clock();
+    }
+
 #ifdef Q_OS_WIN
     QString checkpointPath;
     QJsonObject checkpoint;
@@ -475,7 +340,7 @@ struct DiagnosticsStartup::Data {
             return;
         checkpoint.insert(QStringLiteral("shutdown_completed"), true);
         checkpoint.insert(QStringLiteral("session_ended"),
-                          options.clock().toUTC().toString(Qt::ISODateWithMs));
+                          currentTime().toUTC().toString(Qt::ISODateWithMs));
         persistCheckpoint();
     }
 #endif
@@ -507,18 +372,8 @@ struct DiagnosticsStartup::Data {
 struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
     explicit Impl(DiagnosticsService& service, Data setup = {})
         : Data(std::move(setup)), owner(service) {}
-    struct Task {
-        Task() = default;
-        Task(QByteArray value, QDate day, QtMsgType severity, std::function<void()> work,
-             bool restartsQuiet = false)
-            : record(std::move(value)), date(day), level(severity), command(std::move(work)),
-              activity(runtime::RuntimeActivityTracker::shared().acquire(restartsQuiet)) {}
-        QByteArray record;
-        QDate date;
-        QtMsgType level = QtInfoMsg;
-        std::function<void()> command;
-        runtime::RuntimeActivityLease activity;
-    };
+    // Only records originating from this session's own worker are terminal.
+    static inline thread_local Impl* currentWriter = nullptr;
     struct ExportRequest {
         explicit ExportRequest(std::optional<QDate> day) : date(day) {}
         std::optional<QDate> date;
@@ -532,14 +387,17 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
     };
     DiagnosticsService& owner;
     mutable std::mutex stateMutex;
-    QString protectedSnapshot;
-    QString pendingSnapshot;
+    // A temporary segment error must not overwrite an outstanding collector or storage error.
+    QString segmentError;
     std::unique_ptr<QLockFile> outputLock;
     std::unique_ptr<QLockFile> snapshotLock;
-    QHash<QString, std::shared_ptr<CrashCollector>> archiveCollectors;
     QSet<QString> reportedCrashes;
-    std::map<QString, std::unique_ptr<QLockFile>> recoverySourceLocks;
     QFile output;
+    detail::DiagnosticsStorage storage{
+        options,
+        {state.directory, state.sessionId, roots, crashDatabases, captureDatabase},
+        collector,
+        output};
     QDate outputDate;
     quint64 part = 0;
     std::mutex mutex;
@@ -547,27 +405,23 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
     std::shared_ptr<ExportRequest> collectingEvents;
 #endif
     std::condition_variable wake;
-    std::deque<Task> tasks;
-    qsizetype queuedBytes = 0;
-    qsizetype queuedRecords = 0;
-    quint64 sequence = 0;
-    quint64 dropped = 0;
-    quint64 reportedDrops = 0;
+    detail::DiagnosticQueue queue{options.queueBytes, options.queueRecords};
+    detail::MessageBursts messageBursts;
+    detail::DiagnosticRecordEncoder encoder{state.sessionId};
+    quint64 pendingDrops = 0;
     bool stopping = false;
     bool running = false;
-    bool budgetBlocked = false;
+    bool deferDropReport = false;
+    bool cleanupFailed = false;
+    SteadyClock::time_point retryReservationAt{};
+    qint64 segmentSize = 0;
     bool ownsHandler = false;
-    bool rotated = false;
     bool maintenancePending = false;
-    bool maintenanceRunning = false;
     bool writeFailed = false;
-    std::chrono::steady_clock::time_point lastFlush;
-    std::chrono::steady_clock::time_point lastWake;
-    QDateTime lastWallTime;
+    SteadyClock::time_point lastFlush;
     std::thread worker;
-    std::chrono::steady_clock::time_point lastMaintenance;
-    QDate maintenanceDate;
-    QMap<QDate, qint64> dailyBytes;
+    SteadyClock::time_point nextMaintenance;
+    StorageUsage usage;
 
     void notify() {
         emit owner.statusChanged();
@@ -581,35 +435,6 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
         }
         if (changed)
             notify();
-    }
-    bool remove(const QString& path) {
-        return safePath(path) &&
-               (!QFileInfo::exists(path) ||
-                (options.removeFile ? options.removeFile(path) : QFile::remove(path)));
-    }
-    bool active(const QString& root, const QString& session) const {
-        if (root == state.directory && session == state.sessionId) {
-            return true;
-        }
-        const auto path = QDir(root).filePath(QStringLiteral("session-%1.lock").arg(session));
-#ifdef Q_OS_WIN
-        if (GetFileAttributesW(reinterpret_cast<LPCWSTR>(path.utf16())) ==
-            INVALID_FILE_ATTRIBUTES) {
-            const auto error = GetLastError();
-            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
-                return false;
-        }
-#endif
-        QLockFile lock(path);
-        lock.setStaleLockTime(0);
-        return !lock.tryLock(0);
-    }
-    bool fileActive(const QString& path) const {
-        if (recoverySourceLocks.contains(path))
-            return true;
-        QLockFile lock(path + QStringLiteral(".lock"));
-        lock.setStaleLockTime(0);
-        return !lock.tryLock(0);
     }
     void recoverSessions() {
         static const QRegularExpression name(QStringLiteral("^session-([a-f0-9]{32})\\.open$"));
@@ -626,8 +451,8 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                 continue;
             QHash<QString, RecoveryEvidence> evidence;
             const auto first = pending.size();
-            for (const auto& file :
-                 QDir(root).entryInfoList({QStringLiteral("session-*.open")}, QDir::Files)) {
+            for (const auto& file : QDir(root).entryInfoList({QStringLiteral("session-*.open")},
+                                                             QDir::Files | QDir::Hidden)) {
                 const auto match = name.match(file.fileName());
                 if (!match.hasMatch() || !safePath(file.absoluteFilePath()))
                     continue;
@@ -678,7 +503,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                         auto lock = std::make_unique<QLockFile>(path + QStringLiteral(".lock"));
                         lock->setStaleLockTime(0);
                         static_cast<void>(lock->tryLock(0));
-                        recoverySourceLocks.emplace(path, std::move(lock));
+                        storage.recoverySourceLocks.emplace(path, std::move(lock));
                     }
                     recovery.protectedSources = std::move(sources);
                 }
@@ -687,510 +512,272 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
         // Opening or rotating an output segment may prune evidence for any stale session.
         // Checkpoint all tails before the first write and retire each marker only after a flush.
         for (const auto& recovery : pending) {
-            const auto now = options.clock();
+            const auto now = currentTime();
             const auto record = [&] {
                 std::lock_guard lock(mutex);
                 const bool completed =
                     recovery.fields.value(QStringLiteral("shutdown_completed")).toBool();
-                return encode(completed ? QtInfoMsg : QtWarningMsg,
-                              QStringLiteral("snow_shot.diagnostics"),
-                              completed ? QStringLiteral("session.completed_shutdown")
-                                        : QStringLiteral("session.unexpected_termination"),
-                              {}, recovery.fields, {}, now);
+                return encoder.encode(completed ? QtInfoMsg : QtWarningMsg,
+                                      QStringLiteral("snow_shot.diagnostics"),
+                                      completed ? QStringLiteral("session.completed_shutdown")
+                                                : QStringLiteral("session.unexpected_termination"),
+                                      {}, recovery.fields, {}, now);
             }();
-            if (write({record, now.date(), QtWarningMsg, {}}) && output.flush() &&
-                remove(recovery.marker)) {
+            if (write({record, now.date(), QtWarningMsg, TaskOrigin::Application}) &&
+                flushOutput() && storage.remove(recovery.marker)) {
                 for (const auto& path : recovery.protectedSources)
-                    recoverySourceLocks.erase(path);
+                    storage.recoverySourceLocks.erase(path);
             }
         }
     }
-    QByteArray encode(QtMsgType level, const QString& category, const QString& event,
-                      const QString& message, const QJsonObject& fields,
-                      const QMessageLogContext& context, const QDateTime& now) {
-        QJsonObject record{
-            {QStringLiteral("time"), now.toString(Qt::ISODateWithMs)},
-            {QStringLiteral("level"), severity(level)},
-            {QStringLiteral("category"), category.left(128)},
-            {QStringLiteral("event"), event.left(128)},
-            {QStringLiteral("pid"), QCoreApplication::applicationPid()},
-            {QStringLiteral("tid"),
-             QString::number(reinterpret_cast<quintptr>(QThread::currentThreadId()))},
-            {QStringLiteral("session"), state.sessionId},
-            {QStringLiteral("sequence"), static_cast<qint64>(++sequence)},
-            {QStringLiteral("message"), DiagnosticsService::sanitize(message.left(8192))}};
-        QJsonObject safeFields;
-        // Callers supply metadata only; deny content-bearing keys as a second boundary.
-        static const QSet<QString> allowed{QStringLiteral("restore_presentation"),
-                                           QStringLiteral("backend_preference"),
-                                           QStringLiteral("format"),
-                                           QStringLiteral("codec"),
-                                           QStringLiteral("hardware"),
-                                           QStringLiteral("fps"),
-                                           QStringLiteral("quality"),
-                                           QStringLiteral("encoding_preset"),
-                                           QStringLiteral("post_processing"),
-                                           QStringLiteral("first_frame"),
-                                           QStringLiteral("end_frame"),
-                                           QStringLiteral("start_us"),
-                                           QStringLiteral("end_us"),
-                                           QStringLiteral("speed_percent"),
-                                           QStringLiteral("export_attempt"),
-                                           QStringLiteral("cache_hit"),
-                                           QStringLiteral("action"),
-                                           QStringLiteral("detached"),
-                                           QStringLiteral("foreground_is_self"),
-                                           QStringLiteral("frames_received"),
-                                           QStringLiteral("frames_accepted"),
-                                           QStringLiteral("receive_timeouts"),
-                                           QStringLiteral("duplicate_frames"),
-                                           QStringLiteral("invalid_frames"),
-                                           QStringLiteral("mailbox_replaced"),
-                                           QStringLiteral("pool_unavailable"),
-                                           QStringLiteral("dropped_events"),
-                                           QStringLiteral("pixel_format"),
-                                           QStringLiteral("stride_bytes"),
-                                           QStringLiteral("duplicate"),
-                                           QStringLiteral("expected_width"),
-                                           QStringLiteral("expected_height"),
-                                           QStringLiteral("changed"),
-                                           QStringLiteral("fatal"),
-                                           QStringLiteral("selection"),
-                                           QStringLiteral("physical_selection"),
-                                           QStringLiteral("overlay_rect"),
-                                           QStringLiteral("thumbnail_visible"),
-                                           QStringLiteral("restore_colors"),
-                                           QStringLiteral("mode"),
-                                           QStringLiteral("dpr"),
-                                           QStringLiteral("display_index"),
-                                           QStringLiteral("target_is_self"),
-                                           QStringLiteral("capture_is_self"),
-                                           QStringLiteral("target_found"),
-                                           QStringLiteral("inactive_scroll_enabled"),
-                                           QStringLiteral("preview_received"),
-                                           QStringLiteral("reason"),
-                                           QStringLiteral("operation"),
-                                           QStringLiteral("stage"),
-                                           QStringLiteral("queue_ms"),
-                                           QStringLiteral("worker_ms"),
-                                           QStringLiteral("initialization_ms"),
-                                           QStringLiteral("inference_ms"),
-                                           QStringLiteral("render_ms"),
-                                           QStringLiteral("x"),
-                                           QStringLiteral("y"),
-                                           QStringLiteral("scale"),
-                                           QStringLiteral("refresh_rate"),
-                                           QStringLiteral("width"),
-                                           QStringLiteral("height"),
-                                           QStringLiteral("priority"),
-                                           QStringLiteral("pending_count"),
-                                           QStringLiteral("running_count"),
-                                           QStringLiteral("slot_count"),
-                                           QStringLiteral("shared_memory_bytes"),
-                                           QStringLiteral("request_kind"),
-                                           QStringLiteral("duration_ms"),
-                                           QStringLiteral("attempt_group_id"),
-                                           QStringLiteral("attempt"),
-                                           QStringLiteral("source_index"),
-                                           QStringLiteral("hresult"),
-                                           QStringLiteral("code"),
-                                           QStringLiteral("status"),
-                                           QStringLiteral("backend"),
-                                           QStringLiteral("preferred_backend"),
-                                           QStringLiteral("display_backends"),
-                                           QStringLiteral("version"),
-                                           QStringLiteral("revision"),
-                                           QStringLiteral("build"),
-                                           QStringLiteral("qt"),
-                                           QStringLiteral("os"),
-                                           QStringLiteral("arch"),
-                                           QStringLiteral("count"),
-                                           QStringLiteral("child_pid"),
-                                           QStringLiteral("program"),
-                                           QStringLiteral("working_directory"),
-                                           QStringLiteral("program_exists"),
-                                           QStringLiteral("working_directory_exists"),
-                                           QStringLiteral("exit_code"),
-                                           QStringLiteral("exit_code_hex"),
-                                           QStringLiteral("shutdown_completed"),
-                                           QStringLiteral("exit_signal"),
-                                           QStringLiteral("native_exit_reason"),
-                                           QStringLiteral("outcome"),
-                                           QStringLiteral("dump_id"),
-                                           QStringLiteral("dump_file"),
-                                           QStringLiteral("created"),
-                                           QStringLiteral("previous_session"),
-                                           QStringLiteral("previous_started"),
-                                           QStringLiteral("previous_pid"),
-                                           QStringLiteral("last_event"),
-                                           QStringLiteral("last_event_time"),
-                                           QStringLiteral("last_fatal_event"),
-                                           QStringLiteral("last_fatal_time"),
-                                           QStringLiteral("crash_capture_available"),
-                                           QStringLiteral("process_id"),
-                                           QStringLiteral("process_role"),
-                                           QStringLiteral("crash_session"),
-                                           QStringLiteral("thread_id"),
-                                           QStringLiteral("exception_status"),
-                                           QStringLiteral("exception_code"),
-                                           QStringLiteral("exception_address")};
-        const bool captureTimeout =
-            category == u"snow_shot.capture" && event == u"capture.first_frame_timeout";
-        for (auto it = fields.begin(); it != fields.end(); ++it) {
-            const bool timeoutField =
-                captureTimeout && (it.key() == u"target" || it.key() == u"elapsed_ms" ||
-                                   it.key() == u"budget_ms" || it.key() == u"blocking_call");
-            if ((allowed.contains(it.key()) || timeoutField) && !it.value().isObject() &&
-                !it.value().isArray()) {
-                safeFields.insert(it.key(), it.value().isString()
-                                                ? QJsonValue(DiagnosticsService::sanitize(
-                                                      it.value().toString().left(512)))
-                                                : it.value());
-            }
-        }
-        record.insert(QStringLiteral("fields"), safeFields);
-        if (context.file != nullptr) {
-            QString source = QString::fromUtf8(context.file).replace(u'\\', u'/');
-            const qsizetype project = source.indexOf(QStringLiteral("snow_shot/"));
-            source = project >= 0 ? source.mid(project) : QFileInfo(source).fileName();
-            record.insert(QStringLiteral("source"), source.left(512));
-            record.insert(QStringLiteral("line"), context.line);
-        }
-        QByteArray bytes = QJsonDocument(record).toJson(QJsonDocument::Compact);
-        if (bytes.size() >= kRecordLimit) {
-            record.insert(QStringLiteral("message"), QStringLiteral("[record truncated]"));
-            record.insert(QStringLiteral("fields"), QJsonObject{});
-            record.insert(QStringLiteral("truncated"), true);
-            bytes = QJsonDocument(record).toJson(QJsonDocument::Compact);
-        }
-        return bytes + '\n';
+    // Called with the queue mutex held. Reports are never counted as lost evidence.
+    void accountDrops(quint64 count) {
+        if (!count)
+            return;
+        pendingDrops += count;
+        std::lock_guard lock(stateMutex);
+        state.droppedRecords += count;
     }
+
+    ConsoleAction enqueue(QtMsgType level, const QString& category, const QString& event,
+                          const QString& message, const QJsonObject& fields,
+                          const QMessageLogContext& context, TaskOrigin origin) {
+        const QScopedValueRollback guard(insideRecord, true);
+        const auto stream = detail::messageStream(event, level);
+        const auto console =
+            options.mirrorToConsole ? ConsoleAction::Forward : ConsoleAction::Suppress;
+        {
+            std::lock_guard lock(mutex);
+            if (!running || stopping)
+                return ConsoleAction::Forward;
+            if (level == QtDebugMsg && (!stream || !options.mirrorToConsole))
+                return console;
+            if (stream && messageBursts.rejectIfSaturated(*stream, SteadyClock::now()))
+                return ConsoleAction::Suppress;
+        }
+
+        auto payload = detail::DiagnosticRecordEncoder::payload(level, category, event, message,
+                                                                fields, context);
+        const auto now = currentTime();
+        std::unique_lock lock(mutex);
+        if (stopping || !running)
+            return ConsoleAction::Forward;
+        detail::MessageBursts::Admission admission;
+        if (stream) {
+            auto decision = messageBursts.observe(*stream, payload, now.date(), SteadyClock::now());
+            if (!decision)
+                return ConsoleAction::Suppress;
+            admission = std::move(*decision);
+            if (admission.repeats > 0)
+                payload.insert(QStringLiteral("suppressed_repeats"), admission.repeats);
+        }
+        if (level == QtDebugMsg)
+            return console;
+        auto bytes = encoder.encode(std::move(payload), now);
+        snow_diag_breadcrumb(bytes.constData(), static_cast<size_t>(bytes.size()));
+        accountDrops(
+            queue.admit({std::move(bytes), now.date(), level, origin, std::move(admission)}));
+        lock.unlock();
+        wake.notify_one();
+        return console;
+    }
+
     void internal(QtMsgType level, const QString& event, const QJsonObject& fields = {}) {
-        owner.record(level, QStringLiteral("snow_shot.diagnostics"), event, {}, fields);
+        // Explicit discoveries, such as a new crash report, are independent of
+        // callbacks from the current write. Their own callbacks remain disabled.
+        enqueue(level, QStringLiteral("snow_shot.diagnostics"), event, {}, fields, {},
+                TaskOrigin::Writer);
     }
+
+    // Construct under the queue lock so sequence numbers and counts reflect
+    // everything admitted before this report.
+    Task writerReport(TaskOrigin origin) {
+        const QScopedValueRollback guard(insideRecord, true);
+        const auto now = currentTime();
+        const auto level = origin == TaskOrigin::Shutdown ? QtInfoMsg : QtWarningMsg;
+        QJsonObject record;
+        if (origin == TaskOrigin::Shutdown) {
+            record = detail::DiagnosticRecordEncoder::payload(
+                level, QStringLiteral("snow_shot.app"), QStringLiteral("session.clean_shutdown"),
+                {}, {}, {});
+            if (messageBursts.totalSuppressed() > 0)
+                record.insert(QStringLiteral("suppressed_repeats_total"),
+                              messageBursts.totalSuppressed());
+            if (messageBursts.totalRateLimited() > 0)
+                record.insert(QStringLiteral("suppressed_by_rate_limit_total"),
+                              messageBursts.totalRateLimited());
+            if (pendingDrops)
+                record.insert(QStringLiteral("unreported_drops"),
+                              static_cast<qint64>(pendingDrops));
+        } else {
+            record = detail::DiagnosticRecordEncoder::payload(
+                level, QStringLiteral("snow_shot.diagnostics"),
+                QStringLiteral("logger.records_dropped"), {},
+                {{QStringLiteral("count"), static_cast<qint64>(pendingDrops)}}, {});
+        }
+        auto bytes = encoder.encode(std::move(record), now);
+        snow_diag_breadcrumb(bytes.constData(), static_cast<size_t>(bytes.size()));
+        return {std::move(bytes), now.date(), level, origin};
+    }
+
+    void writeFailure() {
+        writeFailed = true;
+        {
+            std::lock_guard lock(stateMutex);
+            state.loggingAvailable = false;
+        }
+        fail(QString::fromUtf8(QT_TRANSLATE_NOOP(
+            "DiagnosticsService", "Writing the log file failed. Check available disk space")));
+    }
+
+    bool flushOutput() {
+        if (!output.isOpen())
+            return true;
+        lastFlush = SteadyClock::now();
+        if (output.flush())
+            return true;
+        writeFailure();
+        return false;
+    }
+
+    void segmentUnavailable(QString error) {
+        {
+            std::lock_guard lock(stateMutex);
+            state.loggingAvailable = false;
+            state.currentFile.clear();
+            if (segmentError == error)
+                return;
+            segmentError = std::move(error);
+        }
+        notify();
+    }
+
+    bool openSegment(QDate date) {
+        const QString directory = QDir(state.directory).filePath(date.toString(Qt::ISODate));
+        if (!prepareDirectory(directory)) {
+            segmentUnavailable(QString::fromUtf8(
+                QT_TRANSLATE_NOOP("DiagnosticsService", "The log directory is not writable")));
+            return false;
+        }
+        output.setFileName(QDir(directory).filePath(
+            QStringLiteral("snow-shot-%1-%2.log").arg(state.sessionId).arg(++part, 6, 10, u'0')));
+        auto fileLock = std::make_unique<QLockFile>(output.fileName() + QStringLiteral(".lock"));
+        fileLock->setStaleLockTime(0);
+        if (!safePath(output.fileName()) || !fileLock->tryLock(0) ||
+            !output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+            segmentUnavailable(QString::fromUtf8(
+                QT_TRANSLATE_NOOP("DiagnosticsService", "The log file could not be opened")));
+            return false;
+        }
+        outputLock = std::move(fileLock);
+        outputDate = date;
+        segmentSize = 0;
+        std::lock_guard lock(stateMutex);
+        segmentError.clear();
+        state.currentFile = output.fileName();
+        state.loggingAvailable = true;
+        return true;
+    }
+
     bool write(const Task& task) {
-        if (task.record.isEmpty())
+        const auto bytes = task.record.size();
+        const bool rotate = !output.isOpen() || outputDate != task.date ||
+                            bytes > options.segmentBytes - segmentSize;
+        const bool fits = usage.fits(options, bytes, task.date);
+        if (!fits && SteadyClock::now() < retryReservationAt)
             return false;
-        if (budgetBlocked) {
-            std::lock_guard<std::mutex> lock(mutex);
-            ++dropped;
-            std::lock_guard<std::mutex> stateLock(stateMutex);
-            state.droppedRecords = dropped;
-            return false;
-        }
-        if (owner.status().bytes + task.record.size() > options.totalBytes ||
-            dailyBytes.value(task.date) + task.record.size() > options.dailyBytes) {
-            maintenance(task.record.size(), task.date);
-            if (budgetBlocked)
-                return false;
-        }
-        if (!output.isOpen() || outputDate != task.date ||
-            output.size() + task.record.size() > options.segmentBytes) {
+
+        // The dates on the queued records own ordinary segment rotation. Wall
+        // time may already be tomorrow while draining yesterday's records.
+        if (rotate) {
+            const bool flushed = flushOutput();
             output.close();
             outputLock.reset();
-            if (!maintenanceRunning)
-                maintenance(task.record.size());
-            if (budgetBlocked)
+            if (!flushed)
                 return false;
-            const QString directory =
-                QDir(state.directory).filePath(task.date.toString(Qt::ISODate));
-            if (!prepareDirectory(directory)) {
-                fail(QString::fromUtf8(
-                    QT_TRANSLATE_NOOP("DiagnosticsService", "The log directory is not writable")));
-                return false;
-            }
-            output.setFileName(QDir(directory).filePath(QStringLiteral("snow-shot-%1-%2.log")
-                                                            .arg(state.sessionId)
-                                                            .arg(++part, 6, 10, u'0')));
-            outputLock = std::make_unique<QLockFile>(output.fileName() + QStringLiteral(".lock"));
-            outputLock->setStaleLockTime(0);
-            if (!safePath(output.fileName()) || !outputLock->tryLock(0) ||
-                !output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-                fail(QString::fromUtf8(
-                    QT_TRANSLATE_NOOP("DiagnosticsService", "The log file could not be opened")));
-                std::lock_guard<std::mutex> lock(stateMutex);
-                state.loggingAvailable = false;
-                return false;
-            }
-            outputDate = task.date;
-            {
-                std::lock_guard<std::mutex> lock(stateMutex);
-                state.currentFile = output.fileName();
-                state.loggingAvailable = true;
-            }
-            rotated = true;
         }
+        if ((rotate || !fits) && !maintenance(bytes, task.date, task.origin)) {
+            // Back off expensive scans, never reject a smaller record that fits.
+            retryReservationAt = SteadyClock::now() + std::chrono::seconds(1);
+            return false;
+        }
+        if (rotate && !openSegment(task.date))
+            return false;
         const bool success = options.appendFile ? options.appendFile(output.fileName(), task.record)
                                                 : output.write(task.record) == task.record.size();
         if (!success) {
-            writeFailed = true;
             snow_diag_emergency(task.record.constData(), static_cast<size_t>(task.record.size()));
-            fail(QString::fromUtf8(QT_TRANSLATE_NOOP(
-                "DiagnosticsService", "Writing the log file failed. Check available disk space")));
-            std::lock_guard<std::mutex> lock(stateMutex);
-            state.loggingAvailable = false;
+            writeFailure();
         } else {
-            std::lock_guard<std::mutex> lock(stateMutex);
-            state.bytes += task.record.size();
+            // QFile::size() can flush buffered writes. The optional test sink
+            // can change the file size independently of the submitted bytes.
+            segmentSize = options.appendFile ? output.size() : segmentSize + bytes;
+            usage.total += bytes;
+            usage.daily[task.date] += bytes;
+            std::lock_guard lock(stateMutex);
+            state.bytes = usage.total;
             state.loggingAvailable = true;
-            dailyBytes[task.date] += task.record.size();
         }
-        if (rotated) {
+        if (rotate) {
             notify();
         }
         return success;
     }
 
     QVector<Artifact> artifacts(CrashReportScan* scan = nullptr) {
-        QVector<Artifact> result;
-        static const QRegularExpression logName(
-            QStringLiteral("^snow-shot-([a-f0-9]{32})-[0-9]{6,}\\.log$"));
-        static const QRegularExpression emergencyName(
-            QStringLiteral("^emergency-([a-f0-9]{32})\\.log$"));
-        for (const QString& root : roots) {
-            if (!safePath(root) || !QFileInfo(root).isDir()) {
+        auto files = storage.artifacts(scan);
+        for (const auto& file : std::as_const(files)) {
+            if (!file.collector || reportedCrashes.contains(file.reportId))
                 continue;
-            }
-            for (const QFileInfo& day :
-                 QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-                const QDate date = QDate::fromString(day.fileName(), Qt::ISODate);
-                if (!date.isValid() || date.toString(Qt::ISODate) != day.fileName() ||
-                    linked(day.absoluteFilePath())) {
-                    continue;
-                }
-                for (const QFileInfo& file :
-                     QDir(day.absoluteFilePath()).entryInfoList(QDir::Files)) {
-                    const auto match = logName.match(file.fileName());
-                    const auto emergency = emergencyName.match(file.fileName());
-                    if ((match.hasMatch() || emergency.hasMatch()) &&
-                        !linked(file.absoluteFilePath())) {
-                        const auto path = file.absoluteFilePath();
-                        // Windows directory entries may have stale sizes while a log is open.
-                        const auto size = output.isOpen() && path == output.fileName()
-                                              ? output.size()
-                                              : QFileInfo(path).size();
-                        result.push_back({path,
-                                          date,
-                                          size,
-                                          false,
-                                          true,
-                                          fileActive(file.absoluteFilePath()),
-                                          {},
-                                          {}});
-                        result.back().liveSession = result.back().protectedFile;
-                        result.back().modified = file.lastModified();
-#ifdef Q_OS_WIN
-                        result.back().sessionId =
-                            match.hasMatch() ? match.captured(1) : emergency.captured(1);
-#endif
-                    }
-                }
-            }
-            const QStringList rootPatterns{
-                QStringLiteral("emergency-*.log"),
-#ifdef Q_OS_WIN
-                QStringLiteral("session-*.state"),
-#endif
-            };
-#ifdef Q_OS_WIN
-            static const QRegularExpression checkpointName(
-                QStringLiteral(R"(^session-([0-9a-f]{32})\.state$)"));
-#endif
-            for (const QFileInfo& file : QDir(root).entryInfoList(rootPatterns, QDir::Files)) {
-                const auto match = emergencyName.match(file.fileName());
-                if (match.hasMatch() && !linked(file.absoluteFilePath())) {
-                    result.push_back({file.absoluteFilePath(),
-                                      file.lastModified().date(),
-                                      QFileInfo(file.absoluteFilePath()).size(),
-                                      false,
-                                      true,
-                                      active(root, match.captured(1)),
-                                      {},
-                                      {}});
-                    result.back().liveSession = result.back().protectedFile;
-                    result.back().modified = file.lastModified();
-#ifdef Q_OS_WIN
-                    result.back().sessionId = match.captured(1);
-#endif
-                    continue;
-                }
-#ifdef Q_OS_WIN
-                const auto checkpointMatch = checkpointName.match(file.fileName());
-                if (!checkpointMatch.hasMatch() || linked(file.absoluteFilePath()))
-                    continue;
-                Artifact entry{file.absoluteFilePath(),
-                               file.lastModified().date(),
-                               file.size(),
-                               false,
-                               false,
-                               false,
-                               {},
-                               {}};
-                entry.evidence = Artifact::Evidence::Checkpoint;
-                entry.sessionId = checkpointMatch.captured(1);
-                entry.modified = file.lastModified();
-                // Maintenance only needs to check a session lock when it evicts the checkpoint.
-                if (scan)
-                    entry.liveSession = active(root, entry.sessionId);
-                result.append(entry);
-#endif
-            }
-            const QString exports = QDir(root).filePath(QStringLiteral("exports"));
-            QString publishedSnapshot;
-            const QString publicationPath =
-                QDir(root).filePath(QStringLiteral("clipboard-snapshot.json"));
-            if (safePath(publicationPath)) {
-                QFile publication(publicationPath);
-                if (publication.open(QIODevice::ReadOnly)) {
-                    publishedSnapshot = QJsonDocument::fromJson(publication.read(4096))
-                                            .object()
-                                            .value(QStringLiteral("path"))
-                                            .toString();
-                }
-            }
-            if (safePath(exports)) {
-                for (const QFileInfo& folder :
-                     QDir(exports).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-                    const QString name = folder.fileName();
-                    const QDate date = QDate::fromString(name.left(10), Qt::ISODate);
-                    static const QRegularExpression exportName(
-                        QStringLiteral("^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-f0-9]{32}$"));
-                    if (!date.isValid() || !exportName.match(name).hasMatch() ||
-                        !safePath(folder.absoluteFilePath())) {
-                        continue;
-                    }
-                    const QStringList names{
-                        QStringLiteral("snow-shot-%1.log").arg(date.toString(Qt::ISODate)),
-                        QStringLiteral("snow-shot-logs-*.zip")};
-                    for (const QFileInfo& snapshot :
-                         QDir(folder.absoluteFilePath()).entryInfoList(names, QDir::Files)) {
-                        const QString file = snapshot.absoluteFilePath();
-                        if (!safePath(file))
-                            continue;
-                        result.push_back(
-                            {file,
-                             date,
-                             QFileInfo(file).size(),
-                             true,
-                             false,
-                             file == protectedSnapshot || file == pendingSnapshot ||
-                                 QDir(root).relativeFilePath(file) == publishedSnapshot ||
-                                 fileActive(file),
-                             {},
-                             {}});
-                        result.back().modified = snapshot.lastModified();
-                    }
-                }
-            }
+            reportedCrashes.insert(file.reportId);
+            auto context = file.dumpSummary();
+            context.insert(QStringLiteral("dump_file"), QFileInfo(file.path).fileName());
+            internal(QtCriticalMsg, QStringLiteral("crash.report_available"), context);
         }
-        for (const QString& database : crashDatabases) {
-#ifdef Q_OS_WIN
-            static const QRegularExpression exitName(
-                QStringLiteral(R"(^exit-([0-9a-f]{32})\.record$)"));
-            if (safePath(database)) {
-                for (const auto& file :
-                     QDir(database).entryInfoList({QStringLiteral("exit-*.record")}, QDir::Files)) {
-                    const auto match = exitName.match(file.fileName());
-                    if (!match.hasMatch() || linked(file.absoluteFilePath()))
-                        continue;
-                    Artifact entry{file.absoluteFilePath(),
-                                   file.lastModified().date(),
-                                   file.size(),
-                                   false,
-                                   false,
-                                   false,
-                                   {},
-                                   {}};
-                    entry.evidence = Artifact::Evidence::ExitRecord;
-                    entry.sessionId = match.captured(1);
-                    entry.modified = file.lastModified();
-                    result.append(entry);
-                }
-            }
-#endif
-            auto reportCollector = collector;
-            if (!reportCollector || database != captureDatabase) {
-                const bool safeDatabase = safePath(database);
-                const QFileInfo info(database);
-                if (!safeDatabase || !info.isDir()) {
-                    archiveCollectors.remove(database);
-                    // Fallback roots normally have no database. A configured database or an
-                    // existing, unusable entry is evidence of an incomplete scan.
-                    if (scan && (!safeDatabase || info.exists() ||
-                                 database == options.crashCaptureDirectory)) {
-                        scan->add(CrashReportListing::Status::Failed);
-                    }
-                    continue;
-                }
-                reportCollector = archiveCollectors.value(database);
-                if (!reportCollector) {
-                    reportCollector = makeCrashCollector();
-                    QString error;
-                    if (!reportCollector->initialize(database, {}, {}, &error)) {
-                        if (scan)
-                            scan->add(CrashReportListing::Status::Failed);
-                        continue;
-                    }
-                    archiveCollectors.insert(database, reportCollector);
-                }
-            }
-            if (reportCollector) {
-                auto listing = reportCollector->listReports();
-                for (const CrashReport& report : listing.reports) {
-                    if (safePath(report.path)) {
-                        result.push_back({report.path, report.created.toLocalTime().date(),
-                                          report.bytes, false, false, false, report.id,
-                                          reportCollector});
-                        result.back().reportContext = report.context;
-                        result.back().reportCreated = report.created;
-                        result.back().modified = QFileInfo(report.path).lastModified();
-#ifdef Q_OS_WIN
-                        result.back().sessionId =
-                            report.context.value(QStringLiteral("crash_session")).toString();
-#endif
-                        if (!reportedCrashes.contains(report.id)) {
-                            reportedCrashes.insert(report.id);
-                            auto context = result.back().dumpSummary();
-                            context.insert(QStringLiteral("dump_file"),
-                                           QFileInfo(report.path).fileName());
-                            internal(QtCriticalMsg, QStringLiteral("crash.report_available"),
-                                     context);
-                        }
-                    } else if (listing.status == CrashReportListing::Status::Complete) {
-                        listing.status = CrashReportListing::Status::Partial;
-                    }
-                }
-                if (scan)
-                    scan->add(listing.status);
-            }
-        }
-        return result;
+        return files;
     }
 
-    void maintenance(qint64 reservation = 0, QDate reservationDate = {}) {
-        if (maintenanceRunning)
-            return;
-        maintenanceRunning = true;
-        struct Reset {
-            bool& flag;
-            ~Reset() {
-                flag = false;
-            }
-        } reset{maintenanceRunning};
-        if (output.isOpen())
-            output.flush();
-        if (output.isOpen() && outputDate != options.clock().date()) {
-            output.close();
-            outputLock.reset();
+    void updateUsage(StorageUsage measured, QDate today) {
+        usage = std::move(measured);
+        const bool exhausted =
+            usage.total >= options.totalBytes || usage.daily.value(today) >= options.dailyBytes;
+        const auto limitError = QString::fromUtf8(QT_TRANSLATE_NOOP(
+            "DiagnosticsService", "The diagnostics storage limit has been reached"));
+        const auto cleanupError = QString::fromUtf8(QT_TRANSLATE_NOOP(
+            "DiagnosticsService", "Some expired diagnostics could not be removed"));
+        std::lock_guard lock(stateMutex);
+        state.bytes = usage.total;
+        if (exhausted)
+            state.lastError = limitError;
+        else if (cleanupFailed)
+            state.lastError = cleanupError;
+        else if (state.lastError == limitError || state.lastError == cleanupError)
+            state.lastError = collectorError;
+    }
+
+    // A reservation answers only this request. Discretionary exports also need
+    // healthy cleanup. The writer can still append smaller records that fit.
+    bool maintenance(qint64 reservation = 0, QDate reservationDate = {},
+                     TaskOrigin origin = TaskOrigin::Application) {
+        const auto today = currentTime().date();
+        const bool exporting = reservation > 0 && !reservationDate.isValid();
+        if (!flushOutput()) {
+            nextMaintenance = SteadyClock::now() + std::chrono::seconds(1);
+            return false;
         }
-        rotateEmergency(options.clock().date());
+        rotateEmergency(today);
         QLockFile maintenanceLock(
             QDir(state.directory).filePath(QStringLiteral("maintenance.lock")));
         maintenanceLock.setStaleLockTime(0);
         if (!maintenanceLock.tryLock(0)) {
-            return;
+            nextMaintenance = SteadyClock::now() + std::chrono::seconds(1);
+            if (reservation > 0) {
+                updateUsage(storage.measure(), today);
+                notify();
+            }
+            return (!exporting || !cleanupFailed) &&
+                   usage.fits(options, reservation, reservationDate);
         }
-        const QDate today = options.clock().date();
         if (collector && !pipe.isEmpty()) {
             const bool available = collector->healthy();
             bool lostCapture = false;
@@ -1207,129 +794,23 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                 internal(QtWarningMsg, QStringLiteral("crash.capture_unavailable"),
                          {{QStringLiteral("stage"), QStringLiteral("running")}});
         }
-        auto files = artifacts();
-#ifdef Q_OS_WIN
-        extendCheckpointRetention(files);
-#endif
-        qint64 total = 0;
-        for (const auto& file : files) {
-            if (!file.collector
-#ifdef Q_OS_WIN
-                && file.evidence != Artifact::Evidence::ExitRecord
-#endif
-            )
-                total += file.bytes;
-        }
-        for (const QString& database : crashDatabases) {
-            if (safePath(database)) {
-                total += treeBytes(database);
-            }
-        }
-        std::sort(files.begin(), files.end(), [](const Artifact& a, const Artifact& b) {
-            if (a.snapshot != b.snapshot)
-                return a.snapshot;
-            if (a.date != b.date)
-                return a.date < b.date;
-            if (a.modified != b.modified)
-                return a.modified < b.modified;
-#ifdef Q_OS_WIN
-            // Evict evidence before its checkpoint when both have the same retention age.
-            return a.evidence != Artifact::Evidence::Checkpoint &&
-                   b.evidence == Artifact::Evidence::Checkpoint;
-#else
-            return false;
-#endif
-        });
-        QMap<QDate, qint64> daily;
-        for (const auto& file : files) {
-            if (file.text)
-                daily[file.date] += file.bytes;
-        }
-        quint64 removedCount = 0;
-        bool deletionFailed = false;
-        // Age precedes budget eviction, even when an unexpired snapshot is obsolete.
-        std::stable_partition(files.begin(), files.end(), [today](const Artifact& file) {
-            return file.date < today.addDays(-6);
-        });
-        for (const auto& file : files) {
-            const bool expired = file.date < today.addDays(-6);
-            if (file.liveSession || (file.protectedFile && !expired) ||
-                (output.isOpen() && file.path == output.fileName()) || file.path == emergencyPath) {
-                continue;
-            }
-            if (!expired && total + reservation <= options.totalBytes &&
-                (!file.text ||
-                 daily[file.date] + (file.date == reservationDate ? reservation : 0) <=
-                     options.dailyBytes)) {
-                continue;
-            }
-#ifdef Q_OS_WIN
-            if (file.evidence == Artifact::Evidence::Checkpoint &&
-                active(QFileInfo(file.path).absolutePath(), file.sessionId))
-                continue;
-#endif
-            const bool removed =
-                file.collector ? file.collector->removeReport(file.reportId) : remove(file.path);
-            if (removed) {
-                total -= file.bytes;
-                if (file.text)
-                    daily[file.date] -= file.bytes;
-                ++removedCount;
-                if (file.collector) {
-                    internal(QtWarningMsg, QStringLiteral("retention.dump_removed"),
-                             {{QStringLiteral("dump_id"), file.reportId},
-                              {QStringLiteral("outcome"),
-                               expired ? QStringLiteral("expired") : QStringLiteral("budget")}});
-                }
-                const QString parent = QFileInfo(file.path).absolutePath();
-                if (!file.collector && safePath(parent))
-                    QDir().rmdir(parent);
-            } else {
-                deletionFailed = true;
-                fail(QString::fromUtf8(QT_TRANSLATE_NOOP(
-                    "DiagnosticsService", "Some expired diagnostics could not be removed")));
-            }
-        }
-        // Recount database metadata as well as dumps after Crashpad has completed deletion.
-        total = 0;
-        for (const auto& file : files) {
-            if (!file.collector && safePath(file.path)
-#ifdef Q_OS_WIN
-                && file.evidence != Artifact::Evidence::ExitRecord
-#endif
-            )
-                total += QFileInfo(file.path).size();
-        }
-        for (const QString& database : crashDatabases) {
-            if (safePath(database))
-                total += treeBytes(database);
-        }
-        dailyBytes = daily;
-        budgetBlocked = total + reservation > options.totalBytes || deletionFailed ||
-                        (reservationDate.isValid() &&
-                         daily.value(reservationDate) + reservation > options.dailyBytes) ||
-                        daily.value(today) > options.dailyBytes;
-        if (budgetBlocked) {
-            fail(QString::fromUtf8(QT_TRANSLATE_NOOP(
-                "DiagnosticsService", "The diagnostics storage limit has been reached")));
-        }
-        {
-            std::lock_guard<std::mutex> lock(stateMutex);
-            state.bytes = std::max<qint64>(total, 0);
-            if (!budgetBlocked &&
-                (state.lastError ==
-                     QStringLiteral("The diagnostics storage limit has been reached") ||
-                 state.lastError ==
-                     QStringLiteral("Some expired diagnostics could not be removed")))
-                state.lastError = collectorError;
-        }
-        lastMaintenance = std::chrono::steady_clock::now();
-        maintenanceDate = today;
-        if (removedCount > 0 && !budgetBlocked) {
+        auto result =
+            storage.prune(artifacts(), today, emergencyPath, reservation, reservationDate);
+        cleanupFailed = result.deletionFailed;
+        updateUsage(std::move(result.usage), today);
+        retryReservationAt = {};
+        deferDropReport = false;
+        nextMaintenance = SteadyClock::now() + std::chrono::minutes(15);
+        for (const auto& dump : std::as_const(result.dumps))
+            internal(QtWarningMsg, QStringLiteral("retention.dump_removed"),
+                     {{QStringLiteral("dump_id"), dump.id},
+                      {QStringLiteral("outcome"),
+                       dump.expired ? QStringLiteral("expired") : QStringLiteral("budget")}});
+        if (result.removed && origin == TaskOrigin::Application)
             internal(QtInfoMsg, QStringLiteral("retention.removed"),
-                     {{QStringLiteral("count"), static_cast<qint64>(removedCount)}});
-        }
+                     {{QStringLiteral("count"), static_cast<qint64>(result.removed)}});
         notify();
+        return (!exporting || !cleanupFailed) && usage.fits(options, reservation, reservationDate);
     }
 
 #ifdef Q_OS_WIN
@@ -1428,9 +909,20 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
     }
 #endif
 
+    void snapshotSaved(const QString& path, qint64 bytes) {
+        storage.pendingSnapshot = path;
+        // The next inventory may be delayed by a concurrent maintenance pass.
+        {
+            std::lock_guard lock(stateMutex);
+            usage.total += bytes;
+            state.bytes = usage.total;
+        }
+        maintenance();
+    }
+
     LogExportResult exportNow(const ExportRequest& request) {
         const auto& date = *request.date;
-        if (writeFailed || (output.isOpen() && !output.flush())) {
+        if (writeFailed || !flushOutput()) {
             return {false,
                     {},
                     QString::fromUtf8(QT_TRANSLATE_NOOP(
@@ -1483,13 +975,13 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                     continue;
                 const auto context = report.dumpSummary();
                 std::lock_guard<std::mutex> lock(mutex);
-                combined += encode(QtCriticalMsg, QStringLiteral("snow_shot.diagnostics"),
-                                   QStringLiteral("crash.summary"), {}, context, {},
-                                   report.reportCreated.toLocalTime());
+                combined += encoder.encode(QtCriticalMsg, QStringLiteral("snow_shot.diagnostics"),
+                                           QStringLiteral("crash.summary"), {}, context, {},
+                                           report.reportCreated.toLocalTime());
             }
         }
 #ifdef Q_OS_WIN
-        const auto generated = options.clock();
+        const auto generated = currentTime();
         const auto summary = windowsSummary(files, reportScan, request);
         const auto appendSummary = [&](const QString& event, const QJsonObject& fields) {
             // The envelope identifies the export. Fields carry the original evidence timestamps
@@ -1520,14 +1012,13 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
         }
         if (combined.isEmpty()) {
             std::lock_guard<std::mutex> lock(mutex);
-            combined = encode(QtInfoMsg, QStringLiteral("snow_shot.diagnostics"),
-                              QStringLiteral("export.day_status"), {}, {}, {},
-                              QDateTime(date, QTime(0, 0), options.clock().timeZone()));
+            combined = encoder.encode(QtInfoMsg, QStringLiteral("snow_shot.diagnostics"),
+                                      QStringLiteral("export.day_status"), {}, {}, {},
+                                      QDateTime(date, QTime(0, 0), currentTime().timeZone()));
         }
-        pendingSnapshot.clear();
+        storage.pendingSnapshot.clear();
         snapshotLock.reset();
-        maintenance(combined.size());
-        if (budgetBlocked) {
+        if (!maintenance(combined.size())) {
             return {false,
                     {},
                     QString::fromUtf8(QT_TRANSLATE_NOOP(
@@ -1561,8 +1052,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                     QString::fromUtf8(QT_TRANSLATE_NOOP("DiagnosticsService",
                                                         "The log snapshot could not be saved"))};
         }
-        pendingSnapshot = path;
-        maintenance();
+        snapshotSaved(path, combined.size());
         return {true, path, {}};
     }
 
@@ -1572,7 +1062,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
         };
         const char* saveError =
             QT_TRANSLATE_NOOP("DiagnosticsService", "The log archive could not be saved");
-        if (output.isOpen() && !output.flush())
+        if (!flushOutput())
             return failure(saveError);
 
         // Snapshot the inventory and sizes once. Other sessions and the emergency
@@ -1581,9 +1071,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
         auto files = artifacts(&reportScan);
         std::sort(files.begin(), files.end(),
                   [](const Artifact& a, const Artifact& b) { return a.path < b.path; });
-        const QDateTime now = options.clock();
-        if (output.isOpen() && !output.flush())
-            return failure(saveError);
+        const QDateTime now = currentTime();
         for (auto& entry : files)
             if (entry.text || entry.collector)
                 entry.bytes = QFileInfo(entry.path).size();
@@ -1702,18 +1190,17 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
         mz_zip_writer_delete(&writer);
         // Reserve budget after capturing every source, so retention cannot remove
         // evidence before it is safely contained in the archive.
-        pendingSnapshot.clear();
+        storage.pendingSnapshot.clear();
         snapshotLock.reset();
-        maintenance(QFileInfo(temporary).size());
-        if (budgetBlocked)
+        const auto archiveBytes = QFileInfo(temporary).size();
+        if (!maintenance(archiveBytes))
             return failure(QT_TRANSLATE_NOOP("DiagnosticsService",
                                              "There is not enough space for a log archive"));
         if (!QFile::rename(temporary, path))
             return failure(saveError);
-        pendingSnapshot = path;
         snapshotLock = std::move(archiveLock);
         saved = true;
-        maintenance();
+        snapshotSaved(path, archiveBytes);
         return {true, path, {}};
     }
 
@@ -1735,7 +1222,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
     // Called with the queue mutex held. Only the writer accesses log and retention state.
     void queueExport(const std::shared_ptr<ExportRequest>& request) {
         try {
-            tasks.emplace_back(QByteArray{}, QDate{}, QtInfoMsg, [this, request] {
+            queue.post([this, request] {
                 LogExportResult result;
                 try {
                     result = request->date ? exportNow(*request) : exportArchive(*request);
@@ -1763,7 +1250,84 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
 #endif
     }
 
+    struct Work {
+        Task task;
+        SteadyClock::duration waited;
+        quint64 reportedDrops = 0;
+    };
+
+    Work nextWork() {
+        std::unique_lock lock(mutex);
+        const auto summaryReady = [this] {
+            return pendingDrops > 0 && queue.recordsDrained() && !deferDropReport;
+        };
+        const auto beforeWait = SteadyClock::now();
+        wake.wait_for(lock, std::chrono::seconds(1),
+                      [&] { return stopping || !queue.empty() || summaryReady(); });
+        const auto waited = SteadyClock::now() - beforeWait;
+        // A direct report cannot displace a record or feed its own counter.
+        if (summaryReady())
+            return {writerReport(TaskOrigin::DropSummary), waited, pendingDrops};
+        if (!queue.empty())
+            return {queue.take(), waited};
+        if (stopping)
+            return {writerReport(TaskOrigin::Shutdown), waited};
+        return {Task{}, waited};
+    }
+
+    void process(const Work& work) {
+        const auto& task = work.task;
+        if (task.command)
+            task.command();
+        bool written = !task.record.isEmpty() && write(task);
+        if (task.level == QtWarningMsg || task.level == QtCriticalMsg ||
+            SteadyClock::now() - lastFlush >= std::chrono::seconds(1)) {
+            if (!flushOutput())
+                written = false;
+        }
+        if (task.record.isEmpty() || task.origin == TaskOrigin::Shutdown)
+            return;
+
+        // Retry reporting after a successful append or a maintenance pass.
+        // Acknowledge only the snapshot that was flushed. Producers may have
+        // added more drops while the writer was outside the queue mutex.
+        deferDropReport = !written;
+        if (work.reportedDrops) {
+            if (written) {
+                std::lock_guard lock(mutex);
+                pendingDrops -= work.reportedDrops;
+            }
+        } else if (!written) {
+            std::lock_guard lock(mutex);
+            task.admission.cancel();
+            accountDrops(1);
+        }
+    }
+
+    void checkClock(SteadyClock::duration waited, TaskOrigin origin) {
+        const auto wallNow = currentTime();
+        const auto sampledAt = SteadyClock::now();
+        // Wall-clock transitions belong to the session, independently of the
+        // queued record's date, segment rotation and maintenance lock.
+        const auto previousDate = lastWallTime.date();
+        const auto currentDate = wallNow.date();
+        const bool newDate =
+            previousDate.isValid() && currentDate.isValid() && previousDate != currentDate;
+        const bool timeJump =
+            detail::clockDiscontinuity(lastWallTime, wallNow, sampledAt - lastClockSample, waited);
+        lastClockSample = sampledAt;
+        lastWallTime = wallNow;
+        if (newDate) {
+            internal(QtInfoMsg, QStringLiteral("session.date_changed"),
+                     {{QStringLiteral("previous_date"), previousDate.toString(Qt::ISODate)},
+                      {QStringLiteral("current_date"), currentDate.toString(Qt::ISODate)}});
+        }
+        if (timeJump || newDate || sampledAt >= nextMaintenance)
+            maintenance(0, {}, origin);
+    }
+
     void loop() {
+        const QScopedValueRollback writer(currentWriter, this);
         try {
             {
                 const auto activity = runtime::RuntimeActivityTracker::shared().acquire(false);
@@ -1773,76 +1337,21 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                 recoverSessions();
             }
             for (;;) {
-                Task task;
-                quint64 dropCount = 0;
-                {
-                    std::unique_lock<std::mutex> lock(mutex);
-                    wake.wait_for(lock, std::chrono::seconds(1),
-                                  [this] { return stopping || !tasks.empty(); });
-                    if (tasks.empty() && stopping)
-                        break;
-                    if (!tasks.empty()) {
-                        task = std::move(tasks.front());
-                        tasks.pop_front();
-                        if (!task.record.isEmpty()) {
-                            queuedBytes -= task.record.size();
-                            --queuedRecords;
-                        }
-                    }
-                    if (!budgetBlocked) {
-                        dropCount = dropped - reportedDrops;
-                        reportedDrops = dropped;
-                    }
-                }
-                // The resident writer sleeps without a reservation. Its periodic flush and
-                // retention work blocks admission without extending the user's quiet period.
-                const auto maintenanceActivity =
-                    runtime::RuntimeActivityTracker::shared().acquire(false);
+                auto work = nextWork();
+                // Tasks own a lease from admission through processing. Idle
+                // maintenance needs one only for the time the writer is awake.
+                if (!work.task.activity)
+                    work.task.activity = runtime::RuntimeActivityTracker::shared().acquire(false);
+                const auto origin = work.task.origin;
+                const QScopedValueRollback guard(insideRecord, origin != TaskOrigin::Application);
                 platform::applyApplicationQoSToCurrentThread();
-                if (task.command)
-                    task.command();
-                else
-                    write(task);
-                if (dropCount > 0) {
-                    internal(QtWarningMsg, QStringLiteral("logger.records_dropped"),
-                             {{QStringLiteral("count"), static_cast<qint64>(dropCount)}});
-                }
-                const auto steadyNow = std::chrono::steady_clock::now();
-                if (output.isOpen() && (task.level == QtWarningMsg || task.level == QtCriticalMsg ||
-                                        steadyNow - lastFlush >= std::chrono::seconds(1))) {
-                    if (!output.flush()) {
-                        writeFailed = true;
-                        fail(QString::fromUtf8(QT_TRANSLATE_NOOP(
-                            "DiagnosticsService",
-                            "Writing the log file failed. Check available disk space")));
-                    }
-                    lastFlush = steadyNow;
-                }
-                const auto wallNow = options.clock();
-                const bool timeJump =
-                    lastWallTime.isValid() &&
-                    (steadyNow - lastWake > std::chrono::seconds(5) ||
-                     std::abs(
-                         lastWallTime.msecsTo(wallNow) -
-                         std::chrono::duration_cast<std::chrono::milliseconds>(steadyNow - lastWake)
-                             .count()) > 5000);
-                lastWake = steadyNow;
-                lastWallTime = wallNow;
-                const bool newDate = options.clock().date() != maintenanceDate;
-                if (newDate && maintenanceDate.isValid()) {
-                    internal(QtInfoMsg, QStringLiteral("session.date_changed"));
-                }
-                if (rotated || timeJump || newDate ||
-                    std::chrono::steady_clock::now() - lastMaintenance >=
-                        std::chrono::minutes(15) ||
-                    (output.isOpen() && output.size() >= options.segmentBytes)) {
-                    rotated = false;
-                    maintenance();
-                }
+                process(work);
+                if (origin == TaskOrigin::Shutdown)
+                    break;
+                checkClock(work.waited, origin);
             }
             const auto shutdownActivity = runtime::RuntimeActivityTracker::shared().acquire(false);
-            if (output.isOpen() && !output.flush())
-                writeFailed = true;
+            flushOutput();
             output.close();
             outputLock.reset();
         } catch (...) {
@@ -1850,7 +1359,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                 "DiagnosticsService", "The diagnostics writer stopped unexpectedly")));
             std::lock_guard<std::mutex> lock(mutex);
             stop();
-            tasks.clear();
+            queue.clear();
         }
     }
 };
@@ -1881,6 +1390,7 @@ DiagnosticsStartup::DiagnosticsStartup(DiagnosticsOptions options)
     impl.options = std::move(options);
     impl.options.segmentBytes = std::max<qint64>(kRecordLimit, impl.options.segmentBytes);
     impl.options.dailyBytes = std::max(impl.options.segmentBytes, impl.options.dailyBytes);
+    impl.options.totalBytes = std::max<qint64>(0, impl.options.totalBytes);
     impl.options.queueBytes = std::max<qsizetype>(kRecordLimit, impl.options.queueBytes);
     impl.options.queueRecords = std::max<qsizetype>(1, impl.options.queueRecords);
     impl.state.sessionId = QUuid::createUuid().toString(QUuid::Id128);
@@ -1924,7 +1434,9 @@ DiagnosticsStartup::DiagnosticsStartup(DiagnosticsOptions options)
     }
     impl.markerPath = QDir(impl.state.directory)
                           .filePath(QStringLiteral("session-%1.open").arg(impl.state.sessionId));
-    const QDateTime started = impl.options.clock();
+    const QDateTime started = impl.currentTime();
+    impl.lastWallTime = started;
+    impl.lastClockSample = SteadyClock::now();
     QFile marker(impl.markerPath);
     if (marker.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         marker.write(started.toString(Qt::ISODateWithMs).toUtf8() + '\n' +
@@ -1935,7 +1447,7 @@ DiagnosticsStartup::DiagnosticsStartup(DiagnosticsOptions options)
         snow_diag_prepare(impl.state.sessionId.toUtf8().constData(),
                           impl.options.version.toUtf8().constData(),
                           impl.options.revision.toUtf8().constData());
-    impl.rotateEmergency(impl.options.clock().date());
+    impl.rotateEmergency(started.date());
     const QString registered =
         impl.options.crashCollector ? QString() : QString::fromUtf8(snow_diag_database());
     if (!registered.isEmpty()) {
@@ -2094,7 +1606,6 @@ void DiagnosticsService::shutdown() {
     auto& impl = *session;
     if (!impl.running)
         return;
-    record(QtInfoMsg, QStringLiteral("snow_shot.app"), QStringLiteral("session.clean_shutdown"));
     if (impl.ownsHandler) {
         std::lock_guard<std::mutex> lock(handlerMutex);
         if (installedService == this) {
@@ -2113,8 +1624,8 @@ void DiagnosticsService::shutdown() {
 #ifdef Q_OS_WIN
     impl.completeCheckpoint();
 #endif
-    impl.recoverySourceLocks.clear();
-    impl.remove(impl.markerPath);
+    impl.storage.recoverySourceLocks.clear();
+    impl.storage.remove(impl.markerPath);
     {
         std::lock_guard<std::mutex> lock(impl.mutex);
         impl.running = false;
@@ -2129,7 +1640,10 @@ void DiagnosticsService::shutdown() {
 DiagnosticsStatus DiagnosticsService::status() const {
     const auto session = sessionSnapshot();
     std::lock_guard<std::mutex> lock(session->stateMutex);
-    return session->state;
+    auto status = session->state;
+    if (!session->segmentError.isEmpty())
+        status.lastError = session->segmentError;
+    return status;
 }
 QStringList DiagnosticsService::directories() const {
     return sessionSnapshot()->roots;
@@ -2157,61 +1671,23 @@ QString DiagnosticsService::crashCaptureDirectory() const {
     return sessionSnapshot()->captureDatabase;
 }
 
-void DiagnosticsService::record(QtMsgType level, const QString& category, const QString& event,
-                                const QString& message, const QJsonObject& fields,
-                                const QMessageLogContext& context) noexcept {
+DiagnosticsService::ConsoleAction
+DiagnosticsService::record(QtMsgType level, const QString& category, const QString& event,
+                           const QString& message, const QJsonObject& fields,
+                           const QMessageLogContext& context) noexcept {
+    if (level == QtFatalMsg)
+        qtFatal("logger.fatal", context);
+    if (insideRecord)
+        return ConsoleAction::Suppress;
     try {
-        if (level == QtFatalMsg)
-            qtFatal("logger.fatal", context);
-        if (insideRecord)
-            return;
-        insideRecord = true;
-        struct Reset {
-            ~Reset() {
-                insideRecord = false;
-            }
-        } reset;
         const auto session = sessionSnapshot();
-        auto& impl = *session;
-        std::unique_lock<std::mutex> lock(impl.mutex);
-        if (!impl.running || impl.stopping || level == QtDebugMsg)
-            return;
-        const QDateTime now = impl.options.clock();
-        QByteArray bytes = impl.encode(level, category, event, message, fields, context, now);
-        snow_diag_breadcrumb(bytes.constData(), static_cast<size_t>(bytes.size()));
-        const auto full = [&] {
-            return impl.queuedBytes + bytes.size() > impl.options.queueBytes ||
-                   impl.queuedRecords >= impl.options.queueRecords;
-        };
-        while (full() && level != QtInfoMsg) {
-            const auto expendable =
-                std::find_if(impl.tasks.begin(), impl.tasks.end(), [](const Impl::Task& task) {
-                    return !task.record.isEmpty() && task.level == QtInfoMsg;
-                });
-            if (expendable != impl.tasks.end()) {
-                impl.queuedBytes -= expendable->record.size();
-                --impl.queuedRecords;
-                impl.tasks.erase(expendable);
-                ++impl.dropped;
-            } else
-                break;
-        }
-        if (full()) {
-            ++impl.dropped;
-        } else {
-            impl.queuedBytes += bytes.size();
-            ++impl.queuedRecords;
-            impl.tasks.push_back({std::move(bytes), now.date(), level, {}});
-        }
-        {
-            std::lock_guard<std::mutex> stateLock(impl.stateMutex);
-            impl.state.droppedRecords = impl.dropped;
-        }
-        lock.unlock();
-        impl.wake.notify_one();
+        const auto origin =
+            session.get() == Impl::currentWriter ? TaskOrigin::Writer : TaskOrigin::Application;
+        return session->enqueue(level, category, event, message, fields, context, origin);
     } catch (...) {
         constexpr char failure[] = "{\"level\":\"ERROR\",\"event\":\"logger.failure\"}\n";
         snow_diag_emergency(failure, sizeof(failure) - 1);
+        return ConsoleAction::Suppress;
     }
 }
 
@@ -2221,15 +1697,13 @@ bool DiagnosticsService::flush(std::chrono::milliseconds timeout) {
     auto future = promise->get_future();
     {
         std::lock_guard<std::mutex> lock(session->mutex);
-        if (!session->running || session->stopping || session->tasks.size() >= 4160)
+        if (!session->running || session->stopping || !session->queue.canPostBarrier())
             return false;
-        session->tasks.push_back({{}, {}, QtInfoMsg, [session, promise] {
-                                      const bool flushed =
-                                          session->output.isOpen() && session->output.flush();
-                                      std::lock_guard<std::mutex> stateLock(session->stateMutex);
-                                      promise->set_value(flushed && !session->writeFailed &&
-                                                         session->state.loggingAvailable);
-                                  }});
+        session->queue.post([session, promise] {
+            const bool flushed = session->flushOutput();
+            std::lock_guard<std::mutex> stateLock(session->stateMutex);
+            promise->set_value(flushed && !session->writeFailed && session->state.loggingAvailable);
+        });
     }
     session->wake.notify_one();
     if (future.wait_for(timeout) != std::future_status::ready)
@@ -2247,13 +1721,13 @@ void DiagnosticsService::requestMaintenance() {
     if (!session->running || session->stopping || session->maintenancePending)
         return;
     session->maintenancePending = true;
-    session->tasks.push_back({{}, {}, QtInfoMsg, [session] {
-                                  {
-                                      std::lock_guard<std::mutex> lock(session->mutex);
-                                      session->maintenancePending = false;
-                                  }
-                                  session->maintenance();
-                              }});
+    session->queue.post([session] {
+        {
+            std::lock_guard<std::mutex> lock(session->mutex);
+            session->maintenancePending = false;
+        }
+        session->maintenance();
+    });
     session->wake.notify_one();
 }
 
@@ -2275,7 +1749,7 @@ std::shared_future<LogExportResult> DiagnosticsService::startExport(std::optiona
 #ifdef Q_OS_WIN
     const auto applicationDirectory = QCoreApplication::applicationDirPath();
     try {
-        const auto now = session->options.clock();
+        const auto now = session->currentTime();
         request->from = date.value_or(now.date().addDays(-6)).startOfDay(now.timeZone());
         request->until = date ? date->addDays(1).startOfDay(now.timeZone()) : now.addMSecs(1);
     } catch (...) {
@@ -2339,15 +1813,15 @@ void DiagnosticsService::discardSnapshot(const QString& path) {
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->running || session->stopping)
         return;
-    session->tasks.push_back({{}, {}, QtInfoMsg, [session, path] {
-                                  if (session->pendingSnapshot != path)
-                                      return;
-                                  session->pendingSnapshot.clear();
-                                  session->snapshotLock.reset();
-                                  if (session->remove(path))
-                                      QDir().rmdir(QFileInfo(path).absolutePath());
-                                  session->maintenance();
-                              }});
+    session->queue.post([session, path] {
+        if (session->storage.pendingSnapshot != path)
+            return;
+        session->storage.pendingSnapshot.clear();
+        session->snapshotLock.reset();
+        if (session->storage.remove(path))
+            QDir().rmdir(QFileInfo(path).absolutePath());
+        session->maintenance();
+    });
     session->wake.notify_one();
 }
 
@@ -2356,46 +1830,24 @@ void DiagnosticsService::protectSnapshot(const QString& path) {
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->running || session->stopping)
         return;
-    session->tasks.push_back(
-        {{}, {}, QtInfoMsg, [session, path] {
-             session->protectedSnapshot = path;
-             session->pendingSnapshot.clear();
-             QSaveFile publication(QDir(session->state.directory)
-                                       .filePath(QStringLiteral("clipboard-snapshot.json")));
-             const QByteArray data =
-                 QJsonDocument(QJsonObject{{QStringLiteral("path"),
-                                            QDir(session->state.directory).relativeFilePath(path)}})
-                     .toJson(QJsonDocument::Compact);
-             if (!publication.open(QIODevice::WriteOnly) ||
-                 publication.write(data) != data.size() || !publication.commit()) {
-                 session->fail(QString::fromUtf8(QT_TRANSLATE_NOOP(
-                     "DiagnosticsService", "The log snapshot could not be saved")));
-             }
-             session->snapshotLock.reset();
-             session->maintenance();
-         }});
+    session->queue.post([session, path] {
+        session->storage.protectedSnapshot = path;
+        session->storage.pendingSnapshot.clear();
+        QSaveFile publication(
+            QDir(session->state.directory).filePath(QStringLiteral("clipboard-snapshot.json")));
+        const QByteArray data =
+            QJsonDocument(QJsonObject{{QStringLiteral("path"),
+                                       QDir(session->state.directory).relativeFilePath(path)}})
+                .toJson(QJsonDocument::Compact);
+        if (!publication.open(QIODevice::WriteOnly) || publication.write(data) != data.size() ||
+            !publication.commit()) {
+            session->fail(QString::fromUtf8(
+                QT_TRANSLATE_NOOP("DiagnosticsService", "The log snapshot could not be saved")));
+        }
+        session->snapshotLock.reset();
+        session->maintenance();
+    });
     session->wake.notify_one();
-}
-
-QString DiagnosticsService::sanitize(QString text) {
-    static const QRegularExpression secret(QStringLiteral(
-        "(?i)\\bauthorization\\s*[:=]\\s*(?:(?:bearer|basic)\\s+)?[^\\s,;\"']+|bearer\\s+[^\\s\"']+"
-        "|\\b(?:api[_-]?key|token|password|secret)\\b\\s*[:=]\\s*[^\\s,;\"']+"));
-    text.replace(secret, QStringLiteral("[redacted]"));
-    static const QRegularExpression quotedSecret(QStringLiteral(
-        R"((?i)\b(?:authorization|api[_-]?key|(?:access[_-]?|refresh[_-]?)?token|password|(?:client[_-]?)?secret)\b["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+))"));
-    text.replace(quotedSecret, QStringLiteral("[redacted]"));
-    static const QRegularExpression urlCredentials(
-        QStringLiteral(R"((https?://)[^\s/@]+:[^\s/@]+@)"));
-    text.replace(urlCredentials, QStringLiteral("\\1[redacted]@"));
-    static const QRegularExpression urlQuery(QStringLiteral("(https?://[^\\s?]+)\\?[^\\s]+"));
-    text.replace(urlQuery, QStringLiteral("\\1?[redacted]"));
-    const QString home = QDir::homePath();
-    if (!home.isEmpty()) {
-        text.replace(home, QStringLiteral("<home>"), Qt::CaseInsensitive);
-        text.replace(QDir::toNativeSeparators(home), QStringLiteral("<home>"), Qt::CaseInsensitive);
-    }
-    return text;
 }
 
 void logEvent(const QString& category, const QString& event, const QJsonObject& fields,

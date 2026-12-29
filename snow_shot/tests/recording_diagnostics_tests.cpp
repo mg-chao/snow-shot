@@ -43,8 +43,9 @@ void ffmpegErrorsAndRecordingMetadataReachExportedLogs() {
     installFfmpegDiagnostics();
     installFfmpegDiagnostics();
     std::thread worker([] {
-        av_log(nullptr, AV_LOG_ERROR, "pts %d < dts %d in stream %d; token=private-value\n", 6144,
-               7000, 0);
+        for (int i = 0; i < 32; ++i)
+            av_log(nullptr, AV_LOG_ERROR, "pts %d < dts %d in stream %d; token=private-value\n",
+                   6144, 7000, 0);
         av_log(nullptr, AV_LOG_ERROR, "%s\n", std::string(20000, 'x').c_str());
         av_log(nullptr, AV_LOG_INFO, "ordinary codec progress\n");
     });
@@ -126,7 +127,7 @@ void ffmpegErrorsAndRecordingMetadataReachExportedLogs() {
             foundRecording = true;
         }
     }
-    require(nativeErrors == 2 && foundRecording && foundMicrophone,
+    require(nativeErrors == 3 && foundRecording && foundMicrophone,
             "export contains native and application evidence");
     require(!bytes.contains("ordinary codec progress"), "progress does not flood file logs");
     require(!bytes.contains("error after forwarding stops"),

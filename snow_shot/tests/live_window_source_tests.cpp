@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/livewindowsource.h"
 #include "../src/presentation/pinned/livewindownative_p.h"
 #include "snow_capture.h"
+#include "warning_counter.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -380,9 +381,9 @@ void thumbnailsCaptureOnlyOnDemand() {
             notifyNativeState();
             require(source->usesNativePresentation() && createdStreams == initialStreams,
                     "Restoring source visibility resumes DWM without WGC.");
-            captureFails = true;
-            for (auto status :
-                 {SNOW_CAPTURE_ERROR_OTHER, SNOW_CAPTURE_ERROR_BLOCKING_FIRST_FRAME_TIMEOUT}) {
+            snow_shot::test::WarningCounter warnings(QStringLiteral("Live window capture failed:"));
+            const auto failSnapshot = [&](SnowCaptureErrorStatus status) {
+                captureFails = true;
                 captureErrorStatus = status;
                 int failures = 0;
                 source->requestFrame(
@@ -395,9 +396,19 @@ void thumbnailsCaptureOnlyOnDemand() {
                             source->state() == LiveWindowState::Live &&
                             source->usesNativePresentation(),
                         "An unsuccessful action releases capture while retaining its thumbnail.");
-            }
-            captureFails = false;
-            captureErrorStatus = SNOW_CAPTURE_ERROR_OTHER;
+                captureFails = false;
+            };
+            failSnapshot(SNOW_CAPTURE_ERROR_OTHER);
+            failSnapshot(SNOW_CAPTURE_ERROR_OTHER);
+            require(warnings.count() == 1, "Recreating a failed stream does not repeat a warning.");
+            failSnapshot(SNOW_CAPTURE_ERROR_FIRST_FRAME_TIMEOUT);
+            failSnapshot(SNOW_CAPTURE_ERROR_BLOCKING_FIRST_FRAME_TIMEOUT);
+            failSnapshot(SNOW_CAPTURE_ERROR_FIRST_FRAME_TIMEOUT);
+            require(warnings.count() == 2,
+                    "Only changed errors are logged across silent blocking timeouts.");
+            failSnapshot(SNOW_CAPTURE_ERROR_OTHER);
+            require(warnings.count() == 3,
+                    "The original failure is reported after a changed cause.");
             QImage image;
             source->requestFrame([&](const QImage& frame, const auto&) { image = frame; });
             require(
@@ -405,6 +416,8 @@ void thumbnailsCaptureOnlyOnDemand() {
                     image.size() == selection.size() && image.pixelColor(0, 0).alpha() == 255 &&
                     image.pixelColor(10, 0).alpha() == 0 && displayedFrames == 0,
                 "A new snapshot uses the original local crop after the source moves and shrinks.");
+            failSnapshot(SNOW_CAPTURE_ERROR_OTHER);
+            require(warnings.count() == 4, "A delivered frame re-arms capture diagnostics.");
             nativePresentationFails = true;
             sourceX = 100;
             sourceWidth = 100;

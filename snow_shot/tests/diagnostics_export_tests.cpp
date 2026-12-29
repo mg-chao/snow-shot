@@ -350,6 +350,99 @@ void concurrentRequestsAndFailedArchives() {
     require(!files.hasNext(), "failed export leaves no final or partial ZIP");
 }
 
+void exportsWhileMaintenanceLocked() {
+    QTemporaryDir root(temporaryTemplate());
+    auto options = optionsFor(root.path());
+    options.totalBytes = 32768;
+    options.clock = [] { return QDateTime(QDate(2026, 12, 26), QTime(12, 0)); };
+#ifdef Q_OS_WIN
+    options.windowsEventReader = [](const QDateTime&, const QDateTime&,
+                                    const WindowsEventVisitor&) { return quint32{0}; };
+#endif
+    DiagnosticsService service;
+    require(service.initialize(options), "initialize export budget fixture");
+    QLockFile lock(root.filePath(QStringLiteral("maintenance.lock")));
+    require(lock.tryLock(0), "hold maintenance lock while exporting");
+    const auto before = service.status().bytes;
+    const auto archive = service.exportLogs().get();
+    require(archive.success && service.status().bytes == before + QFileInfo(archive.path).size(),
+            "account for a ZIP even when cleanup cannot refresh the inventory");
+    const auto afterArchive = service.status().bytes;
+    const auto date = options.clock().date();
+    const auto snapshot = service.exportDay(date).get();
+    require(snapshot.success &&
+                service.status().bytes >= afterArchive + QFileInfo(snapshot.path).size(),
+            "account for the day snapshot during contention");
+    for (int i = 0; i < 3; ++i)
+        service.record(QtInfoMsg, QStringLiteral("test"), QStringLiteral("large"),
+                       QString(6000, u'x'));
+    require(service.flush() && !service.exportDay(date).get().success &&
+                service.status().bytes <= options.totalBytes,
+            "an export requiring reclaimed space cannot bypass the limit");
+}
+
+void rejectedExportPreservesLogging(bool contend) {
+    QTemporaryDir root(temporaryTemplate());
+    auto options = optionsFor(root.path());
+    options.totalBytes = 32768;
+    options.clock = [] { return QDateTime(QDate(2026, 12, 26), QTime(12, 0)); };
+#ifdef Q_OS_WIN
+    options.windowsEventReader = [](const QDateTime&, const QDateTime&,
+                                    const WindowsEventVisitor&) { return quint32{0}; };
+#endif
+    DiagnosticsService service;
+    require(service.initialize(options), "initialize the export reservation fixture");
+    QLockFile lock(root.filePath(QStringLiteral("maintenance.lock")));
+    if (contend)
+        require(lock.tryLock(0), "block reclamation during the failed reservation");
+    for (int i = 0; i < 3; ++i)
+        service.record(QtInfoMsg, QStringLiteral("test"), QStringLiteral("large"),
+                       QString(6000, u'x'));
+    const auto history = root.filePath(
+        QStringLiteral("2026-12-25/snow-shot-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-000001.log"));
+    put(history, QByteArray(2048, 'h'));
+    require(service.flush() && !service.exportDay(options.clock().date()).get().success,
+            "the current segment cannot be copied within the remaining budget");
+    const auto status = service.status();
+    require(QFileInfo::exists(history), "an impossible export must not evict unrelated evidence");
+    require(status.bytes + 1024 < options.totalBytes && status.lastError.isEmpty(),
+            "a refused copy leaves a healthy log with room for smaller records");
+    service.record(QtCriticalMsg, QStringLiteral("test"), QStringLiteral("small.critical"));
+    require(service.flush() && service.status().droppedRecords == 0 &&
+                read(status.currentFile).contains("small.critical"),
+            "a failed export does not suppress subsequent diagnostics");
+    service.shutdown();
+    require(read(status.currentFile).contains("session.clean_shutdown"),
+            "the shutdown marker fits after a failed reservation");
+}
+
+void lockedExportsIncludeExistingAndNewFiles() {
+    QTemporaryDir root(temporaryTemplate());
+    auto options = optionsFor(root.path());
+    options.totalBytes = 32768;
+    options.clock = [] { return QDateTime(QDate(2026, 12, 26), QTime(12, 0)); };
+#ifdef Q_OS_WIN
+    options.windowsEventReader = [](const QDateTime&, const QDateTime&,
+                                    const WindowsEventVisitor&) { return quint32{0}; };
+#endif
+    QLockFile lock(root.filePath(QStringLiteral("maintenance.lock")));
+    require(lock.tryLock(0), "prevent pruning from the start of the export session");
+    const auto old = root.filePath(
+        QStringLiteral("2026-12-26/snow-shot-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-000001.log"));
+    const auto row = QJsonDocument(QJsonObject{{QStringLiteral("message"), QString(6000, u'x')}})
+                         .toJson(QJsonDocument::Compact);
+    put(old, (row + '\n').repeated(3));
+    DiagnosticsService service;
+    require(service.initialize(options) && service.flush(), "start a locked export fixture");
+    require(!service.exportDay(options.clock().date()).get().success && QFileInfo::exists(old),
+            "a day snapshot cannot reserve space already occupied at startup");
+    put(root.filePath(
+            QStringLiteral("2026-12-26/snow-shot-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-000001.log")),
+        QByteArray(15000, 'y'));
+    require(!service.exportLogs().get().success && service.status().bytes >= 33000,
+            "the archive reservation refreshes usage even when another writer holds retention");
+}
+
 void exportsDoNotFollowLinks() {
     QTemporaryDir root(temporaryTemplate());
     QTemporaryDir external(temporaryTemplate());
@@ -914,6 +1007,10 @@ int main(int argc, char** argv) {
         captureFollowsWritableLogDirectory();
         archiveIncludesRetainedEvidenceAndSurvivesPublication();
         concurrentRequestsAndFailedArchives();
+        exportsWhileMaintenanceLocked();
+        rejectedExportPreservesLogging(false);
+        rejectedExportPreservesLogging(true);
+        lockedExportsIncludeExistingAndNewFiles();
         crashOnlyExport();
         archiveSnapshotsAnActivelyGrowingLog();
         exportsDoNotFollowLinks();

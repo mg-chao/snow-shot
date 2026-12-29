@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <deque>
 #include <optional>
@@ -37,6 +38,33 @@
 
 namespace {
 using namespace snow_shot::ocr::protocol;
+
+QString assetFailureCode(ScreenshotOcrAssetFailure::Cause cause) {
+    using Cause = ScreenshotOcrAssetFailure::Cause;
+    switch (cause) {
+    case Cause::Manifest:
+        return QStringLiteral("manifest_invalid");
+    case Cause::StoreRuntime:
+        return QStringLiteral("store_runtime_invalid");
+    case Cause::BundledRuntime:
+        return QStringLiteral("bundled_runtime_invalid");
+    case Cause::IncompatibleModel:
+        return QStringLiteral("ocr_model_requires_new_runtime");
+    case Cause::MissingCacheRoot:
+        return QStringLiteral("missing_cache_root");
+    case Cause::InvalidProxy:
+        return QStringLiteral("invalid_proxy");
+    case Cause::LocalMiss:
+        return QStringLiteral("local_miss");
+    case Cause::Interrupted:
+        return QStringLiteral("interrupted");
+    case Cause::CacheAccess:
+        return QStringLiteral("cache_access");
+    case Cause::Acquisition:
+        return QStringLiteral("acquisition");
+    }
+    Q_UNREACHABLE();
+}
 
 void renderFilteredImage(QImage source, const QRectF& canvasRect,
                          const std::shared_ptr<ScreenshotOcrPresentation>& presentation,
@@ -131,19 +159,29 @@ class ScreenshotOcrRecognitionService::Impl final {
                         return;
                     }
                     m_assets = assets;
+                    m_lastAssetFailure.reset();
                     m_assetRetryCount = 0;
                     scheduleReconcile();
                 });
             connect(m_assetManager.get(), &ScreenshotOcrAssets::failed, owner,
-                    [this](const QString& error) {
+                    [this](const ScreenshotOcrAssetFailure& failure) {
                         m_assetPreparing = false;
                         if (std::exchange(m_assetProbeOnly, false)) {
                             scheduleReconcile();
                             return;
                         }
-                        qWarning().noquote() << "OCR asset preparation failed:" << error;
-                        failPendingForAssetError();
-                        scheduleAssetRetry();
+                        if (m_lastAssetFailure != failure) {
+                            m_lastAssetFailure = failure;
+                            auto reason = assetFailureCode(failure.cause);
+                            if (!failure.detail.isEmpty())
+                                reason += u' ' + failure.detail;
+                            qWarning().noquote()
+                                << "OCR asset preparation failed:" << reason
+                                << "model:" << screenshotOcrModelTypeValue(m_modelType);
+                        }
+                        if (failure.retryAutomatically())
+                            scheduleAssetRetry();
+                        failPendingForAssetError(failure.cause);
                     });
         }
         if (!options.processPath.isEmpty() && !options.paragraphModelPath.isEmpty()) {
@@ -170,12 +208,12 @@ class ScreenshotOcrRecognitionService::Impl final {
                         scheduleReconcile();
                     });
             connect(m_paragraphAssetManager.get(), &ScreenshotOcrAssets::failed, owner,
-                    [this](const QString& error) {
+                    [this](const ScreenshotOcrAssetFailure& failure) {
                         m_paragraphPreparing = false;
                         const auto pending = m_pending;
                         for (const auto& job : pending)
                             if (job->paragraph)
-                                failJob(job, error);
+                                failJob(job, assetFailureText(failure.cause));
                     });
         }
     }
@@ -392,6 +430,11 @@ class ScreenshotOcrRecognitionService::Impl final {
             m_assetManager->setProxyUrl(proxyUrl);
         if (m_deferredAssetManager != nullptr)
             m_deferredAssetManager->setProxyUrl(proxyUrl);
+        if (m_lastAssetFailure &&
+            m_lastAssetFailure->cause == ScreenshotOcrAssetFailure::Cause::InvalidProxy) {
+            m_lastAssetFailure.reset();
+            scheduleReconcile();
+        }
     }
 
     void setRuntimeConfiguration(ScreenshotOcrRuntimeConfiguration configuration,
@@ -429,6 +472,8 @@ class ScreenshotOcrRecognitionService::Impl final {
         if (m_configuration.modelHotStart &&
             (!configuration.modelHotStart || !configuration.residentProcess))
             m_invalidateWarmSession = true;
+        if (modelChanged || (!m_configuration.residentProcess && configuration.residentProcess))
+            m_lastAssetFailure.reset();
         m_configuration = configuration;
         if (accelerationChanged && processReady())
             configureAcceleration();
@@ -501,7 +546,7 @@ class ScreenshotOcrRecognitionService::Impl final {
                         applyRuntimeConfiguration(configuration, &assets);
                     });
             connect(m_deferredAssetManager.get(), &ScreenshotOcrAssets::failed, m_owner,
-                    [this](const QString&) { m_deferredDownloadStarted = false; });
+                    [this] { m_deferredDownloadStarted = false; });
         }
         m_deferredAssetManager->setModelType(modelType);
         if (probeCache)
@@ -771,11 +816,15 @@ class ScreenshotOcrRecognitionService::Impl final {
             });
     }
     void scheduleAssetRetry() {
-        const int seconds = m_assetRetryCount == 0 ? 5 : m_assetRetryCount == 1 ? 15 : 60;
-        ++m_assetRetryCount;
-        scheduleRetry(seconds);
+        static constexpr int delays[] = {5, 15, 60};
+        scheduleRetry(delays[m_assetRetryCount]);
+        if (m_assetRetryCount + 1 < std::size(delays))
+            ++m_assetRetryCount;
     }
     void prepareAssets(bool hasRecognitionDemand) {
+        if (!hasRecognitionDemand && m_lastAssetFailure &&
+            !m_lastAssetFailure->retryAutomatically())
+            return;
         if (m_assetManager == nullptr) {
             failPendingForAssetError();
             if (!m_retryPending)
@@ -1474,7 +1523,10 @@ class ScreenshotOcrRecognitionService::Impl final {
         m_pending.clear();
         resetProcess(ScreenshotOcrTransport::StopReason::Failure);
         const qint64 now = m_queueClock.elapsed();
-        while (!m_crashes.empty() && now - m_crashes.front() >= 60LL * m_retryTimeUnit)
+        // The retry delay can be shortened in tests. Process startup and the
+        // crash history window still run on the same real monotonic clock.
+        constexpr qint64 crashWindowMilliseconds = 60'000;
+        while (!m_crashes.empty() && now - m_crashes.front() >= crashWindowMilliseconds)
             m_crashes.pop_front();
         m_crashes.push_back(now);
         if (m_configuration.residentProcess) {
@@ -1497,23 +1549,27 @@ class ScreenshotOcrRecognitionService::Impl final {
         }
     }
 
-    void failPendingForAssetError() {
-        const QString message =
-            m_assetStatus.error == QStringLiteral("store_runtime_invalid")
-                ? QCoreApplication::translate(
-                      "ScreenshotOcrController",
-                      "The packaged text recognition runtime is missing or damaged. Repair or "
-                      "reinstall Snow Shot from Microsoft Store")
-            : m_assetStatus.error == QStringLiteral("bundled_runtime_invalid")
-                ? QCoreApplication::translate(
-                      "ScreenshotOcrController",
-                      "The bundled text recognition runtime is damaged or incompatible. Reinstall "
-                      "Snow Shot for this Mac")
-            : m_assetStatus.error == QStringLiteral("ocr_model_requires_new_runtime")
-                ? QCoreApplication::translate("ScreenshotOcrController",
-                                              "Update Snow Shot to use this text recognition model")
-                : QCoreApplication::translate("ScreenshotOcrController",
-                                              "Text recognition components could not be prepared");
+    static QString assetFailureText(std::optional<ScreenshotOcrAssetFailure::Cause> cause) {
+        using Cause = ScreenshotOcrAssetFailure::Cause;
+        if (cause == Cause::StoreRuntime)
+            return QCoreApplication::translate(
+                "ScreenshotOcrController",
+                "The packaged text recognition runtime is missing or damaged. Repair or "
+                "reinstall Snow Shot from Microsoft Store");
+        if (cause == Cause::BundledRuntime)
+            return QCoreApplication::translate(
+                "ScreenshotOcrController",
+                "The bundled text recognition runtime is damaged or incompatible. Reinstall "
+                "Snow Shot for this Mac");
+        if (cause == Cause::IncompatibleModel)
+            return QCoreApplication::translate(
+                "ScreenshotOcrController", "Update Snow Shot to use this text recognition model");
+        return QCoreApplication::translate("ScreenshotOcrController",
+                                           "Text recognition components could not be prepared");
+    }
+
+    void failPendingForAssetError(std::optional<ScreenshotOcrAssetFailure::Cause> cause = {}) {
+        const auto message = assetFailureText(cause);
         const auto failed = m_pending;
         for (const auto& job : failed)
             if (!job->paragraph)
@@ -1617,7 +1673,8 @@ class ScreenshotOcrRecognitionService::Impl final {
     bool m_residentSuspended = false, m_retryPending = false, m_assetPreparing = false;
     bool m_assetProbeOnly = false, m_assetProbeAttempted = false;
     bool m_reconcileScheduled = false, m_delivering = false;
-    int m_assetRetryCount = 0;
+    std::optional<ScreenshotOcrAssetFailure> m_lastAssetFailure;
+    std::size_t m_assetRetryCount = 0;
     std::deque<qint64> m_crashes;
     std::shared_ptr<Job> m_transferring, m_staged;
     std::deque<std::shared_ptr<Job>> m_deliveryQueue;

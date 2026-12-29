@@ -4,6 +4,7 @@
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include "snowimageqtcodec.h"
 #include "pinned_animation_fixtures.h"
+#include "warning_counter.h"
 
 #include <QCoreApplication>
 #include <QBuffer>
@@ -1730,6 +1731,24 @@ void unwrittenFilePinsPreserveOriginalBytes() {
                 source->firstFrame.pixelColor(8, 8) == Qt::red,
             "the single-frame APNG fixture composes its playback frame");
     unwrittenFilePinsPreserveOriginalBytes(QStringLiteral("poster.png"), apng, source->firstFrame);
+}
+
+void indexFailureWarnsOnceUntilSaved() {
+    QTemporaryDir root;
+    require(root.isValid(), "create pin retry fixture");
+    snow_shot::test::WarningCounter warnings(
+        QStringLiteral("Pinned-window index could not be saved"));
+    storage::PinnedWindowRepository repository(root.path(), true, 1);
+    const auto index = root.filePath(QStringLiteral("pinned_windows_v2/index.json"));
+    for (int episode = 1; episode <= 2; ++episode) {
+        require(QDir().mkpath(index), "obstruct the pin manifest");
+        (void)repository.allocateHideToTopAccent();
+        require(!repository.flush().success && !repository.flush().success &&
+                    warnings.count() == episode,
+                "repeated save attempts report one failure");
+        require(QDir().rmdir(index) && repository.flush().success && QFile::remove(index),
+                "a successful retry re-arms the next index warning");
+    }
 }
 
 void failedWritesBoundThePendingPayloadBacklog() {
@@ -4176,6 +4195,7 @@ int main(int argc, char* argv[]) {
     committedPayloadsAreServedFromDisk();
     unwrittenPreparedPinsReleaseDecodedPixels();
     unwrittenFilePinsPreserveOriginalBytes();
+    indexFailureWarnsOnceUntilSaved();
     failedWritesBoundThePendingPayloadBacklog();
     manifestFailuresReleaseWrittenPayloadsAndRetryMetadata();
     partialPayloadFailuresDemoteOnlyCompleteRevisions();
