@@ -552,6 +552,21 @@ void recognitionIconsComeFromAntDesign() {
     }
 }
 
+void openInAnotherAppUsesAntDesignGrid() {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    const QSize size(24, 24);
+    const QImage grid = render(adqt::icons::antd::outlined::Appstore(), size).toImage();
+    const QImage open = render(icons::OpenInAnotherApp(), size).toImage();
+    const QRect left(0, 0, 12, 24);
+    const QRect bottomRight(12, 12, 12, 12);
+    require(open.copy(left) == grid.copy(left) && open.copy(bottomRight) == grid.copy(bottomRight),
+            "Open in another app keeps the three Ant Design app squares at toolbar size");
+    require(qAlpha(open.pixel(16, 7)) > 128 && qAlpha(open.pixel(16, 4)) > 128 &&
+                qAlpha(open.pixel(19, 7)) > 128 && qAlpha(open.pixel(13, 7)) == 0 &&
+                qAlpha(open.pixel(16, 10)) == 0,
+            "an outward arrow replaces the upper-right square");
+}
+
 void serialNumberIsBalancedInsideItsRing() {
     namespace icons = snow_shot::presentation::icons::custom::outlined;
     const QImage serial = render(icons::ToolSerialNumber(), QSize(16, 16)).toImage();
@@ -1683,6 +1698,7 @@ int main(int argc, char** argv) {
         projectIconColorsAndModelsArePreserved();
         miniLogoPreservesTheWordmarkAndAddsRoundedVectorLettering();
         recognitionIconsComeFromAntDesign();
+        openInAnotherAppUsesAntDesignGrid();
         serialNumberIsBalancedInsideItsRing();
         watermarkPreservesItsOriginalStripeLayout();
         recordingOptionsShareTheToolbarIconScale();
