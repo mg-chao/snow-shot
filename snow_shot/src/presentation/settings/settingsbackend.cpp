@@ -2815,7 +2815,10 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
 #endif
     auto& resetConfiguration = storage::ApplicationStorage::instance().configuration();
     const auto resetValues = [&resetConfiguration](const QMap<QString, QJsonValue>& values) {
-        return resetConfiguration.setValues(values, storage::ConfigurationWriteOrigin::Reset);
+        SettingsResetResult result(false);
+        result.defaultAccepted = resetConfiguration.setValues(
+            values, storage::ConfigurationWriteOrigin::Reset, &result.displacedConfigurationKeys);
+        return result;
     };
     const auto resetKeys = [&resetConfiguration,
                             &resetValues](std::initializer_list<const char*> keys,
@@ -2844,28 +2847,13 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         }
         return resetValues(defaults);
     }
+    case SettingsSectionReset::ScreenshotShortcuts:
+        return resetKeys({"screenshot/delay_seconds"}, sectionDefaults(reset));
+    case SettingsSectionReset::OtherShortcuts:
+    case SettingsSectionReset::GlobalPinToScreenShortcuts:
     case SettingsSectionReset::GlobalMouseScreenshot:
     case SettingsSectionReset::GlobalMouseScreenRecording:
-    case SettingsSectionReset::GlobalMouseOther: {
-        const auto defaults = sectionDefaults(reset);
-        // Explain conflicts before writing. The store rechecks under its mutation lock.
-        if (const auto conflict =
-                storage::globalMouseConflict(resetConfiguration.snapshot(), defaults)) {
-            const auto& registry = builtInSettingsRegistry();
-            const auto* target = registry.fieldForConfigurationKey(conflict->key);
-            const auto* owner = registry.fieldForConfigurationKey(conflict->ownerKey);
-            if (!target || !owner)
-                return false;
-            return SettingsResetResult::blocked(
-                QCoreApplication::translate(
-                    "SettingsBackend",
-                    "Reset canceled. Change or clear the mouse gesture for \"%1\" to restore the "
-                    "default for \"%2\"")
-                    .arg(owner->definition->title.translated(),
-                         target->definition->title.translated()));
-        }
-        return resetValues(defaults);
-    }
+    case SettingsSectionReset::GlobalMouseOther:
     case SettingsSectionReset::ScreenshotOutput:
     case SettingsSectionReset::Translation:
     case SettingsSectionReset::Tray:
@@ -2922,34 +2910,6 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         }
         return resetValues(defaults);
     }
-    case SettingsSectionReset::ScreenshotShortcuts:
-        return resetKeys(
-            {"global_shortcuts/screenshot", "global_shortcuts/screenshot_delay",
-             "global_shortcuts/screenshot_fixed", "global_shortcuts/screenshot_ocr",
-             "global_shortcuts/screenshot_ocr_copy", "global_shortcuts/screenshot_translation",
-             "global_shortcuts/screenshot_scrolling", "global_shortcuts/screenshot_copy",
-             "global_shortcuts/screenshot_save", "global_shortcuts/screenshot_quick_save",
-             "global_shortcuts/screenshot_pin_window_to_screen",
-             "global_shortcuts/screenshot_full_screen",
-             "global_shortcuts/screenshot_focused_window",
-             "global_shortcuts/screenshot_repeat_last_capture",
-             "global_shortcuts/open_capture_history", "screenshot/delay_seconds"});
-    case SettingsSectionReset::OtherShortcuts:
-        return resetKeys(
-            {"global_shortcuts/radial_menu", "global_shortcuts/global_canvas",
-             "global_shortcuts/stitch_selected_images", "global_shortcuts/split_selected_images",
-             "global_shortcuts/edit_selected_images", "global_shortcuts/compress_selected_images",
-             "global_shortcuts/translate_selected_text",
-             "global_shortcuts/toggle_window_under_cursor_always_on_top",
-             "global_shortcuts/toggle_global_hotkeys", "global_shortcuts/toggle_global_mouse",
-             "global_shortcuts/toggle_disable_on_focused_fullscreen_window"});
-    case SettingsSectionReset::GlobalPinToScreenShortcuts:
-        return resetKeys({"global_shortcuts/pin_clipboard_content",
-                          "global_shortcuts/restore_last_closed_windows",
-                          "global_shortcuts/hide_show_all_windows",
-                          "global_shortcuts/pin_selected_files",
-                          "global_shortcuts/switch_window_group",
-                          "global_shortcuts/open_pin_to_screen_management"});
     case SettingsSectionReset::GeneralSettings:
         return resetKeys({"interface/theme_mode", "interface/theme_primary_color",
                           "interface/app_font", "interface/app_font_size"});
@@ -3475,7 +3435,7 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         if (priorityApplied && changePowerQoS)
             runtimeAccepted = platform::windows::applyProcessPowerQoS(defaultPowerQoS.toString());
 #endif
-        const bool accepted = runtimeAccepted && resetValues(defaults);
+        const bool accepted = runtimeAccepted && resetValues(defaults).success();
         if (accepted) {
             emit synchronized();
         } else {
@@ -3490,7 +3450,7 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
 #endif
     }
     case SettingsSectionReset::TextRecognition: {
-        const bool accepted = resetValues({
+        const auto result = resetValues({
             {QStringLiteral("text_recognition/resident_process"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("text_recognition/resident_process"))},
@@ -3503,10 +3463,10 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("text_recognition/text_detection_processing"))},
         });
-        if (accepted) {
+        if (result.success()) {
             emit synchronized();
         }
-        return accepted;
+        return result;
     }
     case SettingsSectionReset::None:
         return true;

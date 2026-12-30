@@ -1777,10 +1777,6 @@
             <translation>此裝置不支援語言 %1</translation>
         </message>
         <message>
-            <source>Reset canceled. Change or clear the mouse gesture for "%1" to restore the default for "%2"</source>
-            <translation>已取消重設。請先變更或清除「%1」的滑鼠手勢，再還原「%2」的預設手勢</translation>
-        </message>
-        <message>
             <source>The clipboard is unavailable</source>
             <translation>剪貼簿無法使用</translation>
         </message>
