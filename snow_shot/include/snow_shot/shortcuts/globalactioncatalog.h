@@ -27,7 +27,7 @@ enum class GlobalShortcutAction {
     PinSelectedFiles,
     RestoreLastClosedWindows,
     ToggleGlobalShortcuts,
-    ToggleDisableOnFocusedFullscreenWindow,
+    ToggleFocusedWindowRules,
     OpenPinToScreenManagement,
     GlobalCanvas,
     SwitchWindowGroup,
@@ -109,7 +109,7 @@ inline constexpr auto globalActionTraitsCatalog = [] {
                            "global_shortcuts/restore_last_closed_windows", F::PinToScreen, P::None},
         GlobalActionTraits{
             A::ToggleGlobalShortcuts, "global_shortcuts/toggle_global_hotkeys", {}, P::None},
-        GlobalActionTraits{A::ToggleDisableOnFocusedFullscreenWindow,
+        GlobalActionTraits{A::ToggleFocusedWindowRules,
                            "global_shortcuts/toggle_disable_on_focused_fullscreen_window",
                            {},
                            P::None},

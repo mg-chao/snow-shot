@@ -27,6 +27,10 @@
 
 #include <optional>
 
+namespace snow_shot::presentation {
+enum class GlobalShortcutAction;
+}
+
 namespace snow_shot::storage {
 class ConfigurationStore;
 enum class ConfigurationWriteOrigin;
@@ -150,100 +154,22 @@ class InterfaceSettings final {
     bool setPinnedWindowManagementViewMode(HistoryViewMode mode) const;
 };
 
-class ShortcutSettings final {
-  public:
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshot() const;
-    bool setScreenshot(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotDelay() const;
-    bool setScreenshotDelay(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotPinToScreen() const;
-    bool setScreenshotPinToScreen(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotOcr() const;
-    bool setScreenshotOcr(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotOcrCopy() const;
-    bool setScreenshotOcrCopy(const shortcuts::ShortcutBindingList& bindings) const;
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotTranslation() const;
-    bool setScreenshotTranslation(const shortcuts::ShortcutBindingList& bindings) const;
-#endif
-
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotScrolling() const;
-    bool setScreenshotScrolling(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotCopy() const;
-    bool setScreenshotCopy(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotSave() const;
-    bool setScreenshotSave(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotQuickSave() const;
-    bool setScreenshotQuickSave(const shortcuts::ShortcutBindingList& bindings) const;
-    shortcuts::ShortcutBindingList screenshotPinWindowToScreen() const;
-    bool setScreenshotPinWindowToScreen(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotFullScreen() const;
-    bool setScreenshotFullScreen(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotFocusedWindow() const;
-    bool setScreenshotFocusedWindow(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenshotRepeatLastCapture() const;
-    bool setScreenshotRepeatLastCapture(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenRecord() const;
-    bool setScreenRecord(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList screenRecordCopy() const;
-    bool setScreenRecordCopy(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList openScreenRecordingFolder() const;
-    bool setOpenScreenRecordingFolder(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList openCaptureHistory() const;
-    bool setOpenCaptureHistory(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList switchWindowGroup() const;
-    bool setSwitchWindowGroup(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList radialMenu() const;
-    bool setRadialMenu(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList globalCanvas() const;
-    bool setGlobalCanvas(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList stitchSelectedImages() const;
-    bool setStitchSelectedImages(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList splitSelectedImages() const;
-    bool setSplitSelectedImages(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList editSelectedImages() const;
-    bool setEditSelectedImages(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList compressSelectedImages() const;
-    bool setCompressSelectedImages(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList openPinToScreenManagement() const;
-    bool setOpenPinToScreenManagement(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList openSettings() const;
-    bool setOpenSettings(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList pinClipboardContent() const;
-    bool setPinClipboardContent(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList pinSelectedFiles() const;
-    bool setPinSelectedFiles(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList restoreLastClosedWindows() const;
-    bool setRestoreLastClosedWindows(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList hideShowAllWindows() const;
-    bool setHideShowAllWindows(const shortcuts::ShortcutBindingList& bindings) const;
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    [[nodiscard]] shortcuts::ShortcutBindingList translateSelectedText() const;
-    bool setTranslateSelectedText(const shortcuts::ShortcutBindingList& bindings) const;
-#endif
-
-    [[nodiscard]] shortcuts::ShortcutBindingList toggleWindowUnderCursorAlwaysOnTop() const;
-    bool
-    setToggleWindowUnderCursorAlwaysOnTop(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList toggleGlobalShortcuts() const;
-    bool setToggleGlobalShortcuts(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList toggleGlobalMouse() const;
-    bool setToggleGlobalMouse(const shortcuts::ShortcutBindingList& bindings) const;
-    [[nodiscard]] shortcuts::ShortcutBindingList toggleDisableOnFocusedFullscreenWindow() const;
-    bool
-    setToggleDisableOnFocusedFullscreenWindow(const shortcuts::ShortcutBindingList& bindings) const;
-};
-
 class GlobalShortcutSettings final {
   public:
+    [[nodiscard]] shortcuts::ShortcutBindingList
+    bindings(presentation::GlobalShortcutAction action) const;
+    bool setBindings(presentation::GlobalShortcutAction action,
+                     const shortcuts::ShortcutBindingList& bindings) const;
     [[nodiscard]] bool infoAlertDismissed() const;
     bool dismissInfoAlert() const;
-    [[nodiscard]] bool disableOnFocusedFullscreenWindow() const;
-    bool setDisableOnFocusedFullscreenWindow(bool disabled) const;
+    [[nodiscard]] bool focusedWindowRulesEnabled() const;
+    bool setFocusedWindowRulesEnabled(bool enabled) const;
     [[nodiscard]] QString fullscreenWindowFilter() const;
     bool setFullscreenWindowFilter(const QString& filter) const;
-    [[nodiscard]] QStringList fullscreenDisableScope() const;
-    bool setFullscreenDisableScope(const QStringList& scope) const;
+    [[nodiscard]] QStringList specificApps() const;
+    bool setSpecificApps(const QStringList& paths) const;
+    [[nodiscard]] QStringList windowDisableScope() const;
+    bool setWindowDisableScope(const QStringList& scope) const;
 };
 
 class SilentExecutionSettings final {

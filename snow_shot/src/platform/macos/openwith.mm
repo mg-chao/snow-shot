@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "openwith_p.h"
+#include "applicationpanel_p.h"
 
 #include <QCoreApplication>
 #include <QPromise>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include <memory>
 
@@ -45,14 +45,7 @@ QFuture<OpenWithResult> showOpenWith(const QString& path) {
         path,
         ^(NSString* message, detail::PanelCompletion complete) {
           [NSApp activate];
-          NSOpenPanel* panel = NSOpenPanel.openPanel;
-          panel.message = message;
-          panel.allowedContentTypes = @[ UTTypeApplicationBundle ];
-          panel.canChooseDirectories = NO;
-          panel.allowsMultipleSelection = NO;
-          panel.directoryURL = [NSFileManager.defaultManager URLsForDirectory:NSApplicationDirectory
-                                                                    inDomains:NSLocalDomainMask]
-                                   .firstObject;
+          NSOpenPanel* panel = detail::applicationPanel(message);
           [panel beginWithCompletionHandler:^(NSModalResponse response) {
             complete(response, panel.URL);
           }];

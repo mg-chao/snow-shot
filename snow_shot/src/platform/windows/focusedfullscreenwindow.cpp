@@ -1,26 +1,24 @@
-#include "snow_shot/platform/windows/focusedfullscreenwindow.h"
-
-#if defined(Q_OS_WIN) || defined(_WIN32)
+#include "snow_shot/platform/focusedfullscreenwindow.h"
+#include "snow_shot/platform/gamewindowclassification.h"
+#include "../focusedwindowrules_p.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <dwmapi.h>
 #include <qt_windows.h>
+#include <dwmapi.h>
 #include <QtGui/qscreen_platform.h>
 #include "focusedfullscreenwindow_p.h"
-#endif
 
 #include <cstdlib>
+#include <optional>
 #include <QScreen>
 #include <QScopeGuard>
 #include <QUuid>
+#include <utility>
 #include <vector>
-#include "snow_shot/platform/focusedfullscreenwindow.h"
-#include "snow_shot/platform/gamewindowclassification.h"
 
 namespace snow_shot::platform::windows {
 namespace {
-#if defined(Q_OS_WIN) || defined(_WIN32)
 bool coordinatesMatch(LONG lhs, LONG rhs) {
     constexpr LONG tolerance = 2;
     return std::abs(static_cast<long long>(lhs) - rhs) <= tolerance;
@@ -77,25 +75,57 @@ QStringList registeredGamePaths(const QString& parentKey) {
     return paths;
 }
 
-bool isGameWindow(HWND window, DWORD processId) {
-    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
-    if (process == nullptr)
-        return false;
-    const auto closeProcess = qScopeGuard([process] { CloseHandle(process); });
-    std::vector<wchar_t> path(32768);
-    DWORD pathSize = static_cast<DWORD>(path.size());
-    if (!QueryFullProcessImageNameW(process, 0, path.data(), &pathSize))
-        return false;
-    wchar_t windowClass[256]{};
-    const int classSize = GetClassNameW(window, windowClass, 256);
-    return isWindowsGameWindow(QString::fromWCharArray(path.data(), pathSize),
-                               QString::fromWCharArray(windowClass, classSize),
-                               registeredGamePaths);
-}
-#endif
+// Keep the process handle only for this inspection. A listed app needs the path
+// but never incurs a game metadata query, even under the game fullscreen filter.
+class ForegroundProcess {
+  public:
+    explicit ForegroundProcess(DWORD id) : m_id(id) {}
+    ForegroundProcess(const ForegroundProcess&) = delete;
+    ForegroundProcess& operator=(const ForegroundProcess&) = delete;
+    ~ForegroundProcess() {
+        if (m_process)
+            CloseHandle(m_process);
+    }
+
+    const QString& path() {
+        if (m_path)
+            return *m_path;
+        m_path.emplace();
+        m_process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, m_id);
+        if (m_process) {
+            QString buffer(32768, Qt::Uninitialized);
+            DWORD size = static_cast<DWORD>(buffer.size());
+            if (QueryFullProcessImageNameW(m_process, 0, reinterpret_cast<wchar_t*>(buffer.data()),
+                                           &size)) {
+                buffer.truncate(size);
+                *m_path = std::move(buffer);
+            }
+        }
+        return *m_path;
+    }
+
+    bool isGame(HWND window, WindowsGameMetadataCache& cache) {
+        if (path().isEmpty())
+            return false;
+        FILETIME creation{}, exit{}, kernel{}, user{};
+        quint64 created = 0;
+        if (GetProcessTimes(m_process, &creation, &exit, &kernel, &user))
+            created =
+                (static_cast<quint64>(creation.dwHighDateTime) << 32) | creation.dwLowDateTime;
+        wchar_t windowClass[256]{};
+        const int classSize = GetClassNameW(window, windowClass, 256);
+        return cache.matches({static_cast<quint32>(m_id), created, *m_path,
+                              QString::fromWCharArray(windowClass, classSize)},
+                             registeredGamePaths);
+    }
+
+  private:
+    DWORD m_id;
+    HANDLE m_process = nullptr;
+    std::optional<QString> m_path;
+};
 } // namespace
 
-#if defined(Q_OS_WIN) || defined(_WIN32)
 bool detail::matchesFullscreenWindow(LONG_PTR style, const RECT& monitorBounds, bool gamesOnly,
                                      const FullscreenWindowQueries& queries) {
     constexpr LONG_PTR maximizedWindowWithBorder = WS_MAXIMIZE | WS_BORDER;
@@ -114,31 +144,17 @@ bool detail::matchesFullscreenWindow(LONG_PTR style, const RECT& monitorBounds, 
     QUERY_USER_NOTIFICATION_STATE state{};
     return queries.notificationState(&state) == S_OK && state == QUNS_RUNNING_D3D_FULL_SCREEN;
 }
-#endif
 
-bool focusedFullscreenWindowMatches(const QScreen* screen, bool gamesOnly = false) {
-#if defined(Q_OS_WIN) || defined(_WIN32)
-    const HWND foreground = GetForegroundWindow();
-    if (foreground == nullptr || IsWindow(foreground) == 0 || IsWindowVisible(foreground) == 0) {
-        return false;
-    }
-    const HWND root = GetAncestor(foreground, GA_ROOT);
-    const HWND window = root != nullptr ? root : foreground;
-    if (IsIconic(window) != 0 || window == GetDesktopWindow() || window == GetShellWindow()) {
-        return false;
-    }
-
-    DWORD processId = 0;
-    if (GetWindowThreadProcessId(window, &processId) == 0 ||
-        !isExternalFocusedWindowProcess(processId)) {
-        return false;
-    }
-
+namespace {
+bool matchesVisibleWindow(HWND window, const QScreen* screen, FullscreenWindowFilter required,
+                          const auto& isGame) {
     DWORD cloaked = 0;
     if (FAILED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) ||
         cloaked != 0) {
         return false;
     }
+    if (required == FullscreenWindowFilter::None)
+        return true;
 
     const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
     if (monitor == nullptr) {
@@ -162,39 +178,56 @@ bool focusedFullscreenWindowMatches(const QScreen* screen, bool gamesOnly = fals
                 return SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds,
                                                        sizeof(bounds)));
             },
-        .isKnownGame = [window, processId] { return isGameWindow(window, processId); },
+        .isKnownGame = isGame,
         .notificationState = SHQueryUserNotificationState,
     };
-    if (!detail::matchesFullscreenWindow(GetWindowLongPtrW(window, GWL_STYLE),
-                                         monitorInfo.rcMonitor, gamesOnly, queries)) {
-        return false;
-    }
-    DWORD finalProcessId = 0;
-    return GetForegroundWindow() == foreground &&
-           GetWindowThreadProcessId(window, &finalProcessId) != 0 && finalProcessId == processId;
-#else
-    Q_UNUSED(screen);
-    Q_UNUSED(gamesOnly);
-    return false;
-#endif
+    return detail::matchesFullscreenWindow(
+        GetWindowLongPtrW(window, GWL_STYLE), monitorInfo.rcMonitor,
+        required == FullscreenWindowFilter::GameWindows, queries);
 }
 
-bool focusedFullscreenWindowExists() {
-    return focusedFullscreenWindowMatches(nullptr);
-}
+WindowMatch matchesForeground(const FocusedWindowRules& rules, const QScreen* screen,
+                              WindowsGameMetadataCache& cache) {
+    const HWND foreground = GetForegroundWindow();
+    const auto missing = [foreground] {
+        return GetForegroundWindow() == foreground ? WindowMatch::Unmatched : WindowMatch::Stale;
+    };
+    if (!foreground || !IsWindow(foreground) || !IsWindowVisible(foreground))
+        return missing();
+    const HWND root = GetAncestor(foreground, GA_ROOT);
+    const HWND window = root ? root : foreground;
+    if (IsIconic(window) || window == GetDesktopWindow() || window == GetShellWindow())
+        return missing();
+    DWORD processId = 0;
+    if (!GetWindowThreadProcessId(window, &processId))
+        return missing();
 
+    ForegroundProcess process(processId);
+    return platform::detail::matchesFocusedWindowRules(
+        processId, rules, [&]() -> const QString& { return process.path(); },
+        [&](FullscreenWindowFilter required) {
+            return matchesVisibleWindow(window, screen, required,
+                                        [&] { return process.isGame(window, cache); });
+        },
+        [=] {
+            DWORD finalProcessId = 0;
+            return GetForegroundWindow() == foreground &&
+                   GetWindowThreadProcessId(window, &finalProcessId) != 0 &&
+                   finalProcessId == processId;
+        });
+}
+} // namespace
 } // namespace snow_shot::platform::windows
 
-#if defined(Q_OS_WIN) || defined(_WIN32)
 namespace snow_shot::platform {
+FocusedWindowMatcher createFocusedWindowMatcher() {
+    return [cache = WindowsGameMetadataCache{}](const FocusedWindowRules& rules) mutable {
+        return windows::matchesForeground(rules, nullptr, cache);
+    };
+}
 bool focusedFullscreenWindowOnScreen(QScreen* screen) {
-    return screen && windows::focusedFullscreenWindowMatches(screen);
-}
-bool focusedFullscreenWindowExists() {
-    return windows::focusedFullscreenWindowExists();
-}
-bool focusedFullscreenGameWindowExists() {
-    return windows::focusedFullscreenWindowMatches(nullptr, true);
+    WindowsGameMetadataCache cache;
+    return screen && windows::matchesForeground({FullscreenWindowFilter::AllWindows, {}}, screen,
+                                                cache) == WindowMatch::Matched;
 }
 } // namespace snow_shot::platform
-#endif

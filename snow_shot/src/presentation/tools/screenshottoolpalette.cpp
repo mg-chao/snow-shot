@@ -35,6 +35,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/shortcuts/globalactioncatalog.h"
 
 #include "antd_icons.h"
 #include "widgets/button.h"
@@ -944,7 +945,8 @@ QString ScreenshotToolPalette::ShortcutTooltips::shortcutText(const Binding& bin
         return presentation::formatShortcutListDisplayText(
             storage::ScreenRecordingShortcutSettings().shortcuts(actionId));
     case ShortcutScope::GlobalCanvas:
-        return shortcuts::formatShortcutListDisplayText(storage::ShortcutSettings().globalCanvas());
+        return shortcuts::formatShortcutListDisplayText(storage::GlobalShortcutSettings().bindings(
+            presentation::GlobalShortcutAction::GlobalCanvas));
     case ShortcutScope::Escape:
         return presentation::formatShortcutListDisplayText({QStringLiteral("Esc")});
     }

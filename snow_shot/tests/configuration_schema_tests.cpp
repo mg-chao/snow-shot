@@ -546,6 +546,12 @@ void cloudSyncConfiguration() {
                     .valid &&
                 !unique.contains(cropKey),
             "crop preferences are stored as a local object in both editions");
+    const auto appsKey = QStringLiteral("global_shortcuts/specific_apps");
+    require(ConfigurationSchema::defaultValue(appsKey) == QJsonArray{} &&
+                !unique.contains(appsKey) && !cloudSettingSupported(appsKey) &&
+                cloudSettingValue(appsKey, QJsonArray{}).isUndefined() &&
+                cloudSettingLocalValue(appsKey, QJsonArray{}, QJsonArray{}).isUndefined(),
+            "specific app paths are never uploaded or overwritten by sync");
     const auto shutterOnExportKey = QStringLiteral("screenshot/play_shutter_sound_on_export");
     const auto ignoredPinExportKey =
         QStringLiteral("pin_to_screen/ignore_image_processing_on_export");
@@ -675,6 +681,12 @@ void cloudSyncConfiguration() {
     if constexpr (snow_shot::app::edition::isMini) {
         require(!cloudSettingSupported(themeKey), "Mini has no settings sync");
     } else {
+        const auto filter = QStringLiteral("global_shortcuts/fullscreen_window_filter");
+        const auto none = QStringLiteral("none");
+        require(cloudSettingValue(filter, none) == none &&
+                    cloudSettingLocalValue(filter, none, QStringLiteral("game_windows")) == none &&
+                    cloudSettingLocalValue(filter, QStringLiteral("unknown"), none).isUndefined(),
+                "the None filter can sync while unknown filters leave the local choice intact");
         require(cloudSettingValue(gridGuideKey, QStringLiteral("#12345678")) ==
                     QStringLiteral("#12345678"),
                 "cloud sync must preserve the selection grid RGBA");
@@ -734,6 +746,14 @@ void cloudSyncConfiguration() {
     ConfigurationStore store(path, true, true);
     QList<ConfigurationWriteOrigin> origins;
     QList<QMap<QString, QJsonValue>> operations;
+    QList<QStringList> applied;
+    QList<QStringList> reapplied;
+    const auto runtime =
+        QObject::connect(&store, &ConfigurationStore::valuesApplied, &store,
+                         [&](const QStringList& changes, const QStringList& retries) {
+                             applied.append(changes);
+                             reapplied.append(retries);
+                         });
     QObject::connect(&store, &ConfigurationStore::valuesCommitted, &store,
                      [&origins, &operations](auto origin, const auto&, const auto& values) {
                          origins.append(origin);
@@ -743,12 +763,15 @@ void cloudSyncConfiguration() {
     const auto revision = store.revision();
     require(store.setValue(themeKey, unchanged, ConfigurationWriteOrigin::Reset) &&
                 origins == QList{ConfigurationWriteOrigin::Reset} &&
-                operations.front().value(themeKey) == unchanged && store.revision() == revision,
+                operations.front().value(themeKey) == unchanged && store.revision() == revision &&
+                applied.isEmpty(),
             "same-value resets still record the explicit reset operation");
 
     const QJsonObject syncState{{QStringLiteral("pending"), true}};
     require(store.setCloudSyncState(syncState, {{themeKey, QStringLiteral("dark")}}) &&
-                origins.back() == ConfigurationWriteOrigin::Remote && store.flushNow().success,
+                origins.back() == ConfigurationWriteOrigin::Remote && store.flushNow().success &&
+                applied.size() == 1 && applied.first() == QStringList{themeKey} &&
+                reapplied.first().isEmpty(),
             "remote settings and their sync state share a durable transaction");
     const ConfigurationStore reloaded(path, true, false);
     require(reloaded.cloudSyncState() == syncState &&
@@ -765,6 +788,14 @@ void cloudSyncConfiguration() {
                 operations.front().size() == 1 && operations.front().contains(fontKey) &&
                 operations.back().contains(themeKey) && store.cloudSyncState() == syncState,
             "import reports a supplied preference separately from omitted replacement defaults");
+    require(applied.size() == 2 && !applied.last().contains(fontKey) &&
+                applied.last().contains(themeKey) && reapplied.last().isEmpty(),
+            "runtime observers receive only effective changes from an import");
+    require(store.setValues({{fontKey, 16}, {themeKey, store.value(themeKey)}}) &&
+                applied.size() == 3 && applied.last() == QStringList{fontKey} &&
+                reapplied.last() == QStringList{themeKey},
+            "a mixed explicit edit distinguishes changed values from same-value retries");
+    QObject::disconnect(runtime);
 
     const QString syncColorKey = QStringLiteral("drawing/sync_tool_colors");
     const QString shapeKey = QStringLiteral("drawing/shape_style");

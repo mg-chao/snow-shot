@@ -2,6 +2,7 @@
 #include "snow_shot/globalmouseactivationkeys.h"
 #include "snow_shot/image/screenshotselectioneffect.h"
 #include "snow_shot/mouseoperations.h"
+#include "snow_shot/platform/applicationpath.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/shortcutmigration.h"
 #include "snow_shot/storage/exporttasks.h"
@@ -315,7 +316,7 @@ constexpr SchemaString kSchemaStrings20[] = {u"F1"};
 constexpr SchemaString kSchemaStrings21[] = {u"Ctrl+F1"};
 constexpr SchemaString kSchemaStrings22[] = {u"F3"};
 constexpr SchemaString kSchemaStrings23[] = {u"Ctrl+F3"};
-constexpr SchemaString kSchemaStrings24[] = {u"all_windows", u"game_windows"};
+constexpr SchemaString kFullscreenWindowFilters[] = {u"all_windows", u"game_windows", u"none"};
 constexpr SchemaString kScreenshotScenarios[] = {u"normal_screenshot", u"current_monitor",
                                                  u"focused_window", u"repeat_last_capture"};
 constexpr SchemaAllowedValues kScreenshotScenariosAllowed = {kScreenshotScenarios,
@@ -334,14 +335,15 @@ constexpr SchemaString kSilentActionValues[] = {u"copy_to_clipboard", u"pin_to_s
                                                 u"text_recognition_copy", u"quick_save"};
 constexpr SchemaAllowedValues kSilentActions = {kSilentActionValues,
                                                 std::size(kSilentActionValues)};
-constexpr SchemaString kDefaultFullscreenDisableScope[] = {u"global_shortcuts"};
-constexpr SchemaString kFullscreenDisableScopeValues[] = {u"global_shortcuts", u"global_mouse"};
-constexpr SchemaAllowedValues kFullscreenDisableScopeAllowed = {
-    kFullscreenDisableScopeValues, std::size(kFullscreenDisableScopeValues)};
+constexpr SchemaString kDefaultWindowDisableScope[] = {u"global_shortcuts"};
+constexpr SchemaString kWindowDisableScopeValues[] = {u"global_shortcuts", u"global_mouse"};
+constexpr SchemaAllowedValues kWindowDisableScopeAllowed = {kWindowDisableScopeValues,
+                                                            std::size(kWindowDisableScopeValues)};
 constexpr SchemaString kIgnoredPinExportProcessingValues[] = {u"opacity", u"scale", u"transform"};
 constexpr SchemaAllowedValues kIgnoredPinExportProcessingAllowed = {
     kIgnoredPinExportProcessingValues, std::size(kIgnoredPinExportProcessingValues)};
-constexpr SchemaAllowedValues kSchemaAllowed20 = {kSchemaStrings24, std::size(kSchemaStrings24)};
+constexpr SchemaAllowedValues kFullscreenWindowFiltersAllowed = {
+    kFullscreenWindowFilters, std::size(kFullscreenWindowFilters)};
 [[maybe_unused]] constexpr SchemaProperty kSchemaProperties0[] = {{u"activation_key", u"windows"},
                                                                   {u"mouse_button", u"left_drag"}};
 [[maybe_unused]] constexpr SchemaProperty kSchemaProperties1[] = {{u"activation_key", u"windows"},
@@ -974,9 +976,10 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"global_shortcuts/disable_on_focused_fullscreen_window", booleanDefault(false),
      ConfigurationValueKind::Boolean},
     {u"global_shortcuts/fullscreen_window_filter", stringDefault(u"game_windows"),
-     ConfigurationValueKind::String, nullptr, &kSchemaAllowed20},
-    {u"global_shortcuts/fullscreen_disable_scope", stringsDefault(kDefaultFullscreenDisableScope),
-     ConfigurationValueKind::StringList, nullptr, &kFullscreenDisableScopeAllowed},
+     ConfigurationValueKind::String, nullptr, &kFullscreenWindowFiltersAllowed},
+    {u"global_shortcuts/specific_apps", emptyArrayDefault(), ConfigurationValueKind::Structured},
+    {u"global_shortcuts/fullscreen_disable_scope", stringsDefault(kDefaultWindowDisableScope),
+     ConfigurationValueKind::StringList, nullptr, &kWindowDisableScopeAllowed},
 
     {u"silent_execution/applies_to", emptyArrayDefault(), ConfigurationValueKind::StringList,
      nullptr, &kSilentScenarios},
@@ -2017,6 +2020,24 @@ ConfigurationNormalization normalizeShortcuts(const QString& key, const QJsonVal
     return {shortcuts::shortcutBindingsToJson(bindings), valid, changed};
 }
 
+ConfigurationNormalization normalizeSpecificApps(const QJsonValue& value) {
+    if (!value.isArray())
+        return {};
+    QJsonArray paths;
+    QSet<QString> seen;
+    for (const auto& item : value.toArray()) {
+        const QString path = platform::normalizedApplicationPath(item.toString());
+        if (path.isEmpty())
+            return {};
+        const QString key = platform::applicationPathKey(path);
+        if (seen.contains(key))
+            continue;
+        seen.insert(key);
+        paths.append(path);
+    }
+    return {paths, true, paths != value.toArray()};
+}
+
 ConfigurationNormalization normalizeAllowedStringList(const ConfigurationSchemaEntry& schemaEntry,
                                                       const QJsonValue& value) {
     if (!value.isArray()) {
@@ -2544,6 +2565,8 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
     if (key == QStringLiteral("drawing/draw_templates")) {
         return normalizeDrawTemplates(value);
     }
+    if (key == u"global_shortcuts/specific_apps")
+        return normalizeSpecificApps(value);
     if (key == QStringLiteral("screenshot/save_path_shortcuts")) {
         if (!value.isArray()) {
             return {};

@@ -15,6 +15,7 @@
 #include <QPair>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QVector>
 #include <functional>
@@ -100,10 +101,14 @@ class ConfigurationStore final : public QObject {
 
   signals:
     void writesResumed();
-    // Accepted operations include an explicit write of the current value.
+    // Write intent, grouped by origin. Imports report supplied and defaulted
+    // preferences separately, even when applied in the same transaction.
     void valuesCommitted(snow_shot::storage::ConfigurationWriteOrigin origin,
                          const QMap<QString, QJsonValue>& previous,
                          const QMap<QString, QJsonValue>& values);
+    // Runtime consumers see one batch for the whole transaction. Reapplying
+    // an unchanged value explicitly can retry a failed runtime operation.
+    void valuesApplied(const QStringList& changedKeys, const QStringList& reappliedKeys);
     void valueChanged(const QString& key, const QJsonValue& value);
     void mutationRejected(const QString& key, const QString& error);
     void errorChanged(const QString& error);

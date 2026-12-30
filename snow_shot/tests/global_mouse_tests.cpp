@@ -1,5 +1,7 @@
 #include "snow_shot/presentation/globalmousemanager.h"
+#include "snow_shot/platform/applicationpath.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
+#include "snow_shot/presentation/focusedinputcontroller.h"
 #include "snow_shot/presentation/screenshotglobalmousedrag.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -8,7 +10,9 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QPointer>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <array>
 #include <atomic>
 #include <cstdlib>
@@ -271,6 +275,7 @@ class FakeBackend final : public GlobalMouseBackend {
         ++stops;
     }
     void configure(const GlobalMouseConfiguration& value) override {
+        ++configurations;
         configuration = value;
     }
     void cancel(quint64 id) override {
@@ -292,6 +297,7 @@ class FakeBackend final : public GlobalMouseBackend {
     Handler handler;
     FailureHandler failure;
     GlobalMouseConfiguration configuration;
+    int configurations = 0;
     quint64 cancelled = 0;
     int starts = 0;
     int stops = 0;
@@ -342,17 +348,36 @@ void fullscreenSuppressionRespectsInputScope() {
     {
         bool fullscreen = true;
         bool fullscreenGame = false;
+        QString focusedApp;
+        int samples = 0;
+        bool stale = false;
         auto shortcutBackend = std::make_unique<FakeShortcutBackend>();
         auto* shortcutInput = shortcutBackend.get();
-        GlobalShortcutManager shortcuts(
-            std::move(shortcutBackend), nullptr, [&fullscreen]() { return fullscreen; },
-            [&fullscreenGame]() { return fullscreenGame; });
+        QPointer<snow_shot::platform::FocusedWindowObserver> observer;
+        snow_shot::platform::FocusedWindowMonitor monitor([&] {
+            auto source = std::make_unique<snow_shot::platform::FocusedWindowObserver>();
+            observer = source.get();
+            return source;
+        });
+        FocusedInputController focus(
+            monitor, [&](const snow_shot::platform::FocusedWindowRules& rules) {
+                using snow_shot::platform::FullscreenWindowFilter;
+                using snow_shot::platform::WindowMatch;
+                ++samples;
+                if (stale)
+                    return WindowMatch::Stale;
+                const bool matched =
+                    rules.appPaths.contains(focusedApp) ||
+                    (fullscreen &&
+                     (rules.fullscreen == FullscreenWindowFilter::AllWindows ||
+                      (rules.fullscreen == FullscreenWindowFilter::GameWindows && fullscreenGame)));
+                return matched ? WindowMatch::Matched : WindowMatch::Unmatched;
+            });
+        GlobalShortcutManager shortcuts(std::move(shortcutBackend), &focus);
         auto mouseBackend = std::make_unique<FakeBackend>();
         auto* mouseInput = mouseBackend.get();
-        GlobalMouseManager mouse(std::move(mouseBackend));
-        QObject::connect(&shortcuts,
-                         &GlobalShortcutManager::focusedFullscreenMouseSuppressionChanged, &mouse,
-                         &GlobalMouseManager::setFocusedFullscreenSuppressionActive);
+        GlobalMouseManager mouse(std::move(mouseBackend), &focus);
+        focus.initialize();
         const snow_shot::shortcuts::ShortcutBinding screenshotKey{QStringLiteral("Ctrl+F9")};
         require(shortcuts.setShortcuts(GlobalShortcutAction::Screenshot, {screenshotKey}),
                 "configure a screenshot hotkey while fullscreen is focused");
@@ -389,7 +414,7 @@ void fullscreenSuppressionRespectsInputScope() {
                         "fullscreen suppression changes must persist");
                 for (const bool focusedFullscreen : {false, true}) {
                     fullscreen = focusedFullscreen;
-                    shortcuts.refreshFocusedFullscreenState();
+                    focus.refresh();
                     const bool expectedRegistered = enabled && !(suppressFullscreen && fullscreen);
                     const int registrationId = shortcutInput->registrations.key(screenshotKey);
                     require((registrationId != 0) == expectedRegistered,
@@ -417,10 +442,25 @@ void fullscreenSuppressionRespectsInputScope() {
         require(store.setValue(fullscreenKey, true), "enable automatic disabling");
         const auto shortcutsScope = QStringLiteral("global_shortcuts");
         const auto mouseScope = QStringLiteral("global_mouse");
+        auto* poll = monitor.findChild<QTimer*>(QStringLiteral("focusedWindowPoll"));
         for (const auto& scope :
              {QStringList{}, QStringList{shortcutsScope}, QStringList{mouseScope},
               QStringList{shortcutsScope, mouseScope}}) {
-            require(settings.setFullscreenDisableScope(scope), "change the scope in fullscreen");
+            require(settings.setWindowDisableScope(scope), "change the scope in fullscreen");
+            require(poll && poll->isActive() == !scope.isEmpty() &&
+                        observer.isNull() == scope.isEmpty(),
+                    "either selected input requires observation and an empty scope stops it");
+            if (observer) {
+                fullscreen = false;
+                observer->foregroundChanged();
+                QCoreApplication::processEvents();
+                requireMouseActivation(true);
+                require(shortcutInput->registrations.values().contains(screenshotKey),
+                        "leaving fullscreen restores both inputs");
+                fullscreen = true;
+                observer->foregroundChanged();
+                QCoreApplication::processEvents();
+            }
             require(shortcutInput->registrations.values().contains(screenshotKey) ==
                         !scope.contains(shortcutsScope),
                     "global shortcut registration follows the selected fullscreen scope");
@@ -434,11 +474,95 @@ void fullscreenSuppressionRespectsInputScope() {
         require(shortcutInput->registrations.values().contains(screenshotKey),
                 "the game filter restores shortcuts for a non-game window");
 
+#ifdef Q_OS_WIN
+        const QString editor = QStringLiteral("C:/Work/Editor.exe");
+#else
+        const QString editor = QStringLiteral("/Applications/Editor.app");
+#endif
+        focusedApp = snow_shot::platform::applicationPathKey(editor);
+        fullscreen = false;
+        require(settings.setFullscreenWindowFilter(QStringLiteral("none")) && !observer &&
+                    !poll->isActive(),
+                "no active rules release the observer and stop polling");
+        require(settings.setSpecificApps({editor}) && observer && poll->isActive(),
+                "adding an app activates monitoring without a fullscreen filter");
+        for (const auto& scope : {QStringList{mouseScope}, QStringList{shortcutsScope},
+                                  QStringList{shortcutsScope, mouseScope}}) {
+            require(settings.setWindowDisableScope(scope), "update the shared app scope");
+            requireMouseActivation(!scope.contains(mouseScope));
+            require(shortcutInput->registrations.values().contains(screenshotKey) ==
+                        !scope.contains(shortcutsScope),
+                    "a listed windowed app disables only the chosen inputs");
+        }
+        int begins = 0;
+        const auto connection = QObject::connect(&mouse, &GlobalMouseManager::dragEvent, &mouse,
+                                                 [&](const GlobalMouseDragEvent& event) {
+                                                     if (event.kind == EventKind::Begin)
+                                                         ++begins;
+                                                 });
+        for (const auto& scope :
+             {QStringList{mouseScope}, QStringList{shortcutsScope, mouseScope}}) {
+            require(settings.setWindowDisableScope(scope), "configure the mouse race scope");
+            focusedApp.clear();
+            observer->foregroundChanged();
+            QCoreApplication::processEvents();
+            requireMouseActivation(true);
+            if (!scope.contains(shortcutsScope)) {
+                const int before = samples;
+                shortcutInput->handler(shortcutInput->registrations.key(screenshotKey));
+                require(samples == before,
+                        "mouse-only rules do not inspect on keyboard activation");
+            }
+            // A worker may still be using a copy made before the focus notification.
+            const auto previous = mouseInput->configuration;
+            GlobalMouseGesture gesture;
+            focusedApp = snow_shot::platform::applicationPathKey(editor);
+            observer->foregroundChanged();
+            const auto denied = gesture.handle(press, previous);
+            require(!denied.consumed && !denied.event,
+                    "a pending focus check cannot swallow a new press");
+            QCoreApplication::processEvents();
+            require(!gesture.handle(press, previous).consumed && begins == 0,
+                    "old worker configurations stay gated while the application is listed");
+            focusedApp.clear();
+            focus.refresh();
+            const auto queued = gesture.handle(press, mouseInput->configuration);
+            require(queued.consumed && queued.event, "a confirmed non-match can begin a gesture");
+            mouseInput->cancelled = 0;
+            mouseInput->handler(*queued.event);
+            focusedApp = snow_shot::platform::applicationPathKey(editor);
+            QCoreApplication::processEvents();
+            require(!begins && mouseInput->cancelled == queued.event->id,
+                    "a queued begin checks for an unannounced focus change before delivery");
+            gesture.cancel(queued.event->id);
+            require(
+                gesture.handle({InputKind::Release, {10, 20}, Qt::LeftButton}, previous).consumed,
+                "declining a queued begin still drains its matching release");
+        }
+        focusedApp.clear();
+        focus.refresh();
+        stale = true;
+        focus.refresh();
+        requireMouseActivation(false);
+        stale = false;
+        focus.refresh();
+        requireMouseActivation(true);
+        QObject::disconnect(connection);
+        require(settings.setSpecificApps({}) && !observer && !poll->isActive() &&
+                    shortcutInput->registrations.values().contains(screenshotKey),
+                "removing the last matching app immediately restores shortcuts");
+        requireMouseActivation(true);
+        focusedApp.clear();
+        fullscreen = true;
+        require(settings.setFullscreenWindowFilter(QStringLiteral("game_windows")) && observer,
+                "restoring a fullscreen filter resumes observation");
+
         GlobalMouseGesture inProgress;
         require(inProgress.handle(press, mouseInput->configuration).event.has_value(),
                 "begin a gesture before entering a matching fullscreen window");
         fullscreenGame = true;
-        shortcuts.refreshFocusedFullscreenState();
+        observer->foregroundChanged();
+        QCoreApplication::processEvents();
         requireMouseActivation(false);
         const auto finished = inProgress.handle({InputKind::Release, {15, 25}, Qt::LeftButton},
                                                 mouseInput->configuration);
@@ -449,11 +573,24 @@ void fullscreenSuppressionRespectsInputScope() {
         requireMouseActivation(false);
         mouse.setGlobalMouseEnabled(false);
         fullscreenGame = false;
-        shortcuts.refreshFocusedFullscreenState();
+        observer->foregroundChanged();
+        QCoreApplication::processEvents();
         requireMouseActivation(false);
         mouse.beginButtonDrag(Action::ScreenshotCopy);
         require(mouseInput->buttonDrags == 2, "manual pause allows settings-button drags");
         mouse.setGlobalMouseEnabled(true);
+        requireMouseActivation(true);
+        fullscreenGame = true;
+        focus.refresh();
+        requireMouseActivation(false);
+        const int before = mouseInput->configurations;
+        const auto copyKey = QStringLiteral("global_mouse/screenshot_copy");
+        const auto copy = store.value(copyKey);
+        require(store.setCloudSyncState({}, {{fullscreenKey, false}, {copyKey, QJsonObject{}}}) &&
+                    mouseInput->configurations == before + 1,
+                "releasing suppression must apply the final mouse bindings in one update");
+        requireMouseActivation(false);
+        require(store.setValue(copyKey, copy), "restore the mouse binding");
         requireMouseActivation(true);
         mouse.setCaptureAvailable(false);
         GlobalMouseGesture gesture;

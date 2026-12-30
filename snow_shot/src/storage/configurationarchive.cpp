@@ -15,6 +15,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QJsonParseError>
+#include <QStringView>
 #include <QUuid>
 
 #include <mz.h>
@@ -32,10 +33,13 @@ constexpr int kConfigArchiveMaxEntries = 16;
 constexpr qint64 kConfigArchiveMaxManifestBytes = 64 * 1024;
 constexpr qint64 kConfigArchiveMaxConfigurationBytes = 8 * 1024 * 1024;
 
-const QStringList& configArchiveLocalDirectoryKeys() {
+constexpr QStringView kSpecificAppsKey = u"global_shortcuts/specific_apps";
+
+const QStringList& configArchiveLocalPathKeys() {
     static const QStringList keys{QStringLiteral("screenshot/image_save_directory"),
                                   QStringLiteral("screen_recording/video_save_directory"),
-                                  QStringLiteral("screenshot/last_manual_save_directory")};
+                                  QStringLiteral("screenshot/last_manual_save_directory"),
+                                  kSpecificAppsKey.toString()};
     return keys;
 }
 
@@ -125,7 +129,7 @@ QString ConfigurationArchive::write(const QString& archivePath,
         ConfigurationSchema::migrateLegacyValues(values);
     for (auto it = currentValues.cbegin(); it != currentValues.cend(); ++it) {
         if (it.key() == QLatin1String("storage/schema_version") ||
-            configArchiveLocalDirectoryKeys().contains(it.key())) {
+            configArchiveLocalPathKeys().contains(it.key())) {
             continue;
         }
         configuration.insert(it.key(), it.value());
@@ -337,7 +341,9 @@ ConfigurationArchiveReadResult ConfigurationArchive::read(const QString& archive
     }
     QMap<QString, QJsonValue> values;
     for (auto it = configuration.begin(); it != configuration.end(); ++it) {
-        values.insert(it.key(), it.value());
+        // Unlike legacy save directories, another device's app paths are never portable.
+        if (it.key() != kSpecificAppsKey)
+            values.insert(it.key(), it.value());
     }
     const auto menuScopeKey = QStringLiteral("system/context_menu_mode");
     const bool legacyMenuScope =
@@ -393,9 +399,8 @@ ConfigurationArchiveReadResult ConfigurationArchive::read(const QString& archive
     return result;
 }
 
-void ConfigurationArchiveReadResult::preserveOmittedDirectories(
-    const QMap<QString, QJsonValue>& current) {
-    for (const auto& key : configArchiveLocalDirectoryKeys()) {
+void ConfigurationArchiveReadResult::preserveLocalPaths(const QMap<QString, QJsonValue>& current) {
+    for (const auto& key : configArchiveLocalPathKeys()) {
         if (!values.contains(key) && current.contains(key)) {
             values.insert(key, current.value(key));
         }

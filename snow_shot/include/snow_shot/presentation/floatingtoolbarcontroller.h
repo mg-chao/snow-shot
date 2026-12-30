@@ -9,6 +9,10 @@
 class QScreen;
 class QWidget;
 
+namespace snow_shot::platform {
+class FocusedWindowMonitor;
+}
+
 namespace snow_shot::presentation {
 class ImageStitchingImportReservation;
 enum class FloatingToolbarImageAction { Stitch, Split, Edit };
@@ -17,7 +21,8 @@ class FloatingToolbarController final : public QObject {
     Q_OBJECT
   public:
     using FullscreenDetector = std::function<bool(QScreen*)>;
-    explicit FloatingToolbarController(QObject* parent = nullptr, FullscreenDetector detector = {});
+    explicit FloatingToolbarController(platform::FocusedWindowMonitor& monitor,
+                                       FullscreenDetector detector = {}, QObject* parent = nullptr);
     ~FloatingToolbarController() override;
     void refreshConfiguration();
     // Each producer owns a stable key. Restoring is deferred so capture-to-recording

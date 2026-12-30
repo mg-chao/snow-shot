@@ -11,6 +11,8 @@
 #include <optional>
 
 namespace snow_shot::presentation {
+class FocusedInputController;
+
 class GlobalShortcutBackend {
   public:
     using ActivationHandler = std::function<void(int)>;
@@ -26,13 +28,38 @@ class GlobalShortcutBackend {
     virtual void refreshAvailability() {}
     [[nodiscard]] virtual GlobalShortcutValidationResult
     validateShortcut(const snow_shot::shortcuts::ShortcutBinding& binding) const = 0;
-    [[nodiscard]] virtual GlobalShortcutBackendResult
-    registerShortcut(int registrationId, const snow_shot::shortcuts::ShortcutBinding& binding) = 0;
+    // A registration pass uses one snapshot of platform reservations. Creating
+    // a batch is free when reconciliation only releases or retains bindings.
+    class RegistrationBatch {
+      public:
+        explicit RegistrationBatch(GlobalShortcutBackend& backend) : m_backend(backend) {}
+        [[nodiscard]] GlobalShortcutBackendResult add(int registrationId,
+                                                      const shortcuts::ShortcutBinding& binding) {
+            if (!m_prepared) {
+                m_backend.prepareRegistrations();
+                m_prepared = true;
+            }
+            return m_backend.registerShortcut(registrationId, binding);
+        }
+
+      private:
+        GlobalShortcutBackend& m_backend;
+        bool m_prepared = false;
+    };
+
+    [[nodiscard]] RegistrationBatch registrationBatch() {
+        return RegistrationBatch(*this);
+    }
     virtual void unregisterShortcut(int registrationId) = 0;
     // ID zero queries Escape only, for mouse-invoked pickers.
     [[nodiscard]] virtual std::optional<GlobalShortcutInputState> inputState(int) const {
         return std::nullopt;
     }
+
+  private:
+    virtual void prepareRegistrations() {}
+    [[nodiscard]] virtual GlobalShortcutBackendResult
+    registerShortcut(int registrationId, const snow_shot::shortcuts::ShortcutBinding& binding) = 0;
 };
 
 class GlobalShortcutManager final : public QObject {
@@ -40,10 +67,9 @@ class GlobalShortcutManager final : public QObject {
 
   public:
     using RegistrationSuspensionHandle = quint64;
-    explicit GlobalShortcutManager(QObject* parent = nullptr);
-    GlobalShortcutManager(std::unique_ptr<GlobalShortcutBackend> backend, QObject* parent = nullptr,
-                          std::function<bool()> focusedFullscreenDetector = {},
-                          std::function<bool()> focusedFullscreenGameDetector = {});
+    explicit GlobalShortcutManager(std::unique_ptr<GlobalShortcutBackend> backend = {},
+                                   FocusedInputController* focus = nullptr,
+                                   QObject* parent = nullptr);
     ~GlobalShortcutManager() override;
 
     void initialize();
@@ -58,9 +84,7 @@ class GlobalShortcutManager final : public QObject {
     void resumeRegistrations(RegistrationSuspensionHandle handle);
     void setGlobalShortcutsEnabled(bool enabled);
     void setGlobalCanvasActive(bool active);
-    void refreshFocusedFullscreenState();
     [[nodiscard]] bool globalShortcutsEnabled() const;
-    [[nodiscard]] bool focusedFullscreenSuppressionActive() const;
     [[nodiscard]] std::optional<GlobalShortcutInputState> inputState(int registrationId) const;
 
   signals:
@@ -70,8 +94,6 @@ class GlobalShortcutManager final : public QObject {
     void stateChanged(snow_shot::presentation::GlobalShortcutAction action,
                       const snow_shot::presentation::GlobalShortcutRegistrationState& state);
     void globalShortcutsEnabledChanged(bool enabled);
-    void focusedFullscreenSuppressionChanged(bool active);
-    void focusedFullscreenMouseSuppressionChanged(bool active);
 
   private:
     class Impl;

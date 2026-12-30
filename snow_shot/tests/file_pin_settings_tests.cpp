@@ -51,7 +51,7 @@ class Backend final : public GlobalShortcutBackend {
 };
 void pinnedTextStyleSettings() {
     const storage::PinToScreenSettings stored;
-    GlobalShortcutManager manager(std::make_unique<Backend>(), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::make_unique<Backend>());
     settings::BuiltInSettingsBackend backend(manager);
     settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
     const auto* page =
@@ -138,7 +138,7 @@ void pinnedTextStyleSettings() {
 void windowButtonSettings() {
     const storage::PinToScreenSettings stored;
     const auto binding = settings::SettingsSwitchBinding::PinShowWindowButtons;
-    GlobalShortcutManager manager(std::make_unique<Backend>(), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::make_unique<Backend>());
     settings::BuiltInSettingsBackend backend(manager);
     settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
     const auto* field = settings::builtInSettingsRegistry().fieldForSwitch(binding);
@@ -173,7 +173,7 @@ void windowButtonSettings() {
 void exitAnnotationModeBeforeClosingSettings() {
     const storage::PinToScreenSettings stored;
     constexpr auto binding = settings::SettingsSwitchBinding::PinExitAnnotationModeBeforeClosing;
-    GlobalShortcutManager manager(std::make_unique<Backend>(), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::make_unique<Backend>());
     settings::BuiltInSettingsBackend backend(manager);
     settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
     const auto* field = settings::builtInSettingsRegistry().fieldForSwitch(binding);
@@ -231,7 +231,7 @@ void windowConfirmationSettings() {
     constexpr auto closeBinding = settings::SettingsSwitchBinding::PinConfirmBeforeClosingWindow;
     constexpr auto destroyBinding =
         settings::SettingsSwitchBinding::PinConfirmBeforeDestroyingWindow;
-    GlobalShortcutManager manager(std::make_unique<Backend>(), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::make_unique<Backend>());
     settings::BuiltInSettingsBackend backend(manager);
     settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
     const auto* closeField = settings::builtInSettingsRegistry().fieldForSwitch(closeBinding);
@@ -288,7 +288,7 @@ void windowConfirmationSettings() {
 void textSelectionSettings() {
     const storage::PinToScreenSettings stored;
     const auto binding = settings::SettingsSwitchBinding::PinQuickTextSelection;
-    GlobalShortcutManager manager(std::make_unique<Backend>(), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::make_unique<Backend>());
     settings::BuiltInSettingsBackend backend(manager);
     settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
     require(stored.quickTextSelection() && session.switchValue(binding),
@@ -392,7 +392,7 @@ void clipboardSourceIdentity() {
 void duplicateContentSettings() {
     const storage::PinToScreenSettings stored;
     const auto binding = settings::SettingsSelectBinding::PinDuplicateContentAction;
-    GlobalShortcutManager manager(std::make_unique<Backend>(), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::make_unique<Backend>());
     settings::BuiltInSettingsBackend backend(manager);
     settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
     require(stored.duplicateContentAction() == QStringLiteral("shake_window"),
@@ -429,7 +429,7 @@ void duplicateContentSettings() {
 
 void mouseWheelStepSettings() {
     const storage::PinToScreenSettings stored;
-    GlobalShortcutManager manager(std::make_unique<Backend>(), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::make_unique<Backend>());
     settings::BuiltInSettingsBackend backend(manager);
     const auto& registry = settings::builtInSettingsRegistry();
     settings::SettingsRuntimeSession session(registry, backend);
@@ -505,7 +505,7 @@ void mouseWheelStepSettings() {
 void shortcutSettings() {
     const auto action = GlobalShortcutAction::PinSelectedFiles;
     const QString id = QStringLiteral("quick.pin-selected-files");
-    const storage::ShortcutSettings stored;
+    const storage::GlobalShortcutSettings stored;
     const auto* item = settings::builtInSettingsRegistry().catalog().item(
         {QStringLiteral("global-hotkeys"), QStringLiteral("pin-to-screen"), id});
     require(item != nullptr, "file pin action must remain in global shortcut settings");
@@ -521,7 +521,7 @@ void shortcutSettings() {
                                "desktop to the screen"),
             "Windows file pin description must identify File Explorer");
 #endif
-    require(stored.pinSelectedFiles().isEmpty(), "selected files starts unassigned");
+    require(stored.bindings(action).isEmpty(), "selected files starts unassigned");
     const storage::TraySettings tray;
     const auto defaultMenu = tray.menuOptions();
     require(!defaultMenu.contains(id), "new action must remain optional in tray menu");
@@ -534,7 +534,7 @@ void shortcutSettings() {
     {
         auto native = std::make_unique<Backend>();
         auto* input = native.get();
-        GlobalShortcutManager manager(std::move(native), nullptr, [] { return false; });
+        GlobalShortcutManager manager(std::move(native));
         settings::BuiltInSettingsBackend backend(manager);
         settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
         manager.initialize();
@@ -543,7 +543,7 @@ void shortcutSettings() {
         require(session.state(id).visible,
                 "file pin action must be visible without optional features");
         require(session.applyShortcuts(action, keys), "new shortcut must be configurable");
-        require(stored.pinSelectedFiles() == keys &&
+        require(stored.bindings(action) == keys &&
                     manager.state(action).status == GlobalShortcutStatus::Registered,
                 "both shortcuts must persist and register");
         int activated = 0;
@@ -555,7 +555,7 @@ void shortcutSettings() {
                          });
         input->handler(input->registrations.key(keys.first()));
         require(activated == 1, "native activation must dispatch selected-file action");
-        const auto clipboardBindings = stored.pinClipboardContent();
+        const auto clipboardBindings = stored.bindings(GlobalShortcutAction::PinClipboardContent);
         require(!clipboardBindings.isEmpty(), "clipboard pinning must have a default shortcut");
         require(session.applyShortcuts(action, clipboardBindings), "conflicting binding is stored");
         require(manager.state(action).status == GlobalShortcutStatus::Failed &&
@@ -573,7 +573,7 @@ void shortcutSettings() {
         require(session.applyShortcuts(GlobalShortcutAction::SwitchWindowGroup,
                                        {QStringLiteral("Ctrl+Alt+F8")}),
                 "assign group switch shortcut");
-        require(stored.hideShowAllWindows().isEmpty() &&
+        require(stored.bindings(GlobalShortcutAction::HideShowAllWindows).isEmpty() &&
                     session.applyShortcuts(GlobalShortcutAction::HideShowAllWindows,
                                            {QStringLiteral("Ctrl+Alt+F9")}) &&
                     manager.state(GlobalShortcutAction::HideShowAllWindows).status ==
@@ -581,21 +581,21 @@ void shortcutSettings() {
                 "hide/show all windows starts unassigned and accepts a shortcut");
         require(backend.resetSection(settings::SettingsSectionReset::GlobalPinToScreenShortcuts),
                 "Pin to screen reset succeeds");
-        require(stored.pinSelectedFiles().isEmpty() &&
+        require(stored.bindings(action).isEmpty() &&
                     manager.state(action).status == GlobalShortcutStatus::Unset,
                 "Pin to screen reset must clear the new shortcut");
         require(manager.state(GlobalShortcutAction::SwitchWindowGroup).shortcuts.isEmpty(),
                 "pin section reset clears group switch shortcut");
         require(manager.state(managementAction).shortcuts.isEmpty(),
                 "Pin to screen reset must clear the management shortcut");
-        require(stored.hideShowAllWindows().isEmpty() &&
+        require(stored.bindings(GlobalShortcutAction::HideShowAllWindows).isEmpty() &&
                     manager.state(GlobalShortcutAction::HideShowAllWindows).status ==
                         GlobalShortcutStatus::Unset,
                 "Pin to screen reset must clear the hide/show all windows shortcut");
         require(session.applyShortcuts(action, keys), "prepare reload");
     }
     {
-        GlobalShortcutManager manager(std::make_unique<Backend>(), nullptr, [] { return false; });
+        GlobalShortcutManager manager(std::make_unique<Backend>());
         manager.initialize();
         require(manager.state(action).shortcuts == keys &&
                     manager.state(action).status == GlobalShortcutStatus::Registered,

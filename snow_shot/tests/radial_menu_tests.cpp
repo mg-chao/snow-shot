@@ -201,9 +201,7 @@ void captions() {
 void interactions() {
     using Action = GlobalShortcutAction;
     auto* keys = new Keys;
-    GlobalShortcutManager shortcuts(
-        std::unique_ptr<GlobalShortcutBackend>(keys), nullptr, [] { return false; },
-        [] { return false; });
+    GlobalShortcutManager shortcuts{std::unique_ptr<GlobalShortcutBackend>(keys)};
     shortcuts.initialize();
     require(shortcuts.state(Action::RadialMenu).shortcuts.isEmpty(),
             "radial shortcut starts unassigned");

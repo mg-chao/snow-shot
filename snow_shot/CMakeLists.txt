@@ -5,6 +5,7 @@ if(APPLE)
         src/presentation/recording/recordingregioninputrouter.cpp
         src/presentation/globalcanvas/globalcanvasplatform.cpp
         tests/global_canvas_tests.cpp
+        tests/focused_window_tests.cpp
         tests/pinned_window_stacking_tests.cpp
         tests/screen_recording_shortcut_tests.cpp PROPERTIES LANGUAGE OBJCXX)
 endif()
@@ -763,6 +764,7 @@ set(SNOW_SHOT_STORAGE_SOURCES
     include/snow_shot/storage/cloudsyncconfiguration.h
     include/snow_shot/storage/shortcutmigration.h
     include/snow_shot/storage/configurationstore.h
+    include/snow_shot/platform/applicationpath.h
     include/snow_shot/storage/configurationschema.h
     include/snow_shot/storage/exportfilename.h
     include/snow_shot/storage/timevariables.h
@@ -1046,7 +1048,7 @@ set(SNOW_SHOT_SETTINGS_SOURCES
     src/presentation/components/translationpagewidget.cpp
     include/snow_shot/presentation/components/aboutpagewidget.h
     include/snow_shot/platform/windows/autostartregistration.h
-    include/snow_shot/platform/windows/focusedfullscreenwindow.h
+    include/snow_shot/platform/applicationpicker.h
     include/snow_shot/platform/windows/printscreenshortcutrecorder.h
     include/snow_shot/shortcuts/shortcutrecorder.h
     include/snow_shot/presentation/components/pathinput.h
@@ -1072,6 +1074,7 @@ set(SNOW_SHOT_SETTINGS_SOURCES
     include/snow_shot/presentation/components/emptystateicon.h
     include/snow_shot/presentation/components/texttranslationsettingswidget.h
     include/snow_shot/presentation/components/customaimodelssettingswidget.h
+    include/snow_shot/presentation/components/specificappssettingswidget.h
     include/snow_shot/presentation/components/settingscustomwidget.h
     include/snow_shot/presentation/components/settingspagewidget.h
     include/snow_shot/presentation/shortcutdisplaytext.h
@@ -1117,6 +1120,7 @@ set(SNOW_SHOT_SETTINGS_SOURCES
     src/presentation/services/screenshotclipboarddibdecoder_avx2.cpp
     src/presentation/components/texttranslationsettingswidget.cpp
     src/presentation/components/customaimodelssettingswidget.cpp
+    src/presentation/components/specificappssettingswidget.cpp
     src/presentation/components/settingscustomwidget.cpp
     src/presentation/components/toollayouteditor_p.h
     src/presentation/components/toollayouteditor.cpp
@@ -1143,34 +1147,53 @@ set(SNOW_SHOT_SETTINGS_SOURCES
 )
 if(WIN32)
     list(APPEND SNOW_SHOT_SETTINGS_SOURCES
+        src/platform/windows/applicationpicker.cpp
         include/snow_shot/platform/windows/processpowerqos.h
         src/platform/windows/processpowerqos.cpp
         src/platform/windows/printscreenshortcutrecorder.cpp)
 endif()
-set(SNOW_SHOT_GLOBAL_SHORTCUT_SOURCES
+add_library(snow_shot_focused_input STATIC
     include/snow_shot/platform/gamewindowclassification.h
-    src/platform/gamewindowclassification.cpp
     include/snow_shot/platform/focusedfullscreenwindow.h
+    include/snow_shot/platform/focusedwindowobserver.h
+    include/snow_shot/platform/focusedwindowmonitor.h
+    include/snow_shot/presentation/focusedinputcontroller.h
+    src/platform/gamewindowclassification.cpp
+    src/platform/focusedfullscreenwindow.cpp
+    src/platform/focusedwindowrules_p.h
+    src/platform/focusedwindowmonitor.cpp
+    src/presentation/services/focusedinputcontroller.cpp)
+target_include_directories(snow_shot_focused_input PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(snow_shot_focused_input PUBLIC snow_shot_storage Qt6::Gui)
+
+add_library(snow_shot_global_shortcuts STATIC
     include/snow_shot/presentation/globalshortcutmanager.h
     include/snow_shot/presentation/globalshortcuttypes.h
     src/presentation/services/globalshortcutbackend_p.h
     src/presentation/services/globalshortcutbackend.cpp
-    src/presentation/services/globalshortcutmanager.cpp
-    src/platform/focusedfullscreenwindow.cpp
-)
+    src/presentation/services/globalshortcutmanager.cpp)
+target_include_directories(snow_shot_global_shortcuts PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(snow_shot_global_shortcuts PUBLIC snow_shot_focused_input)
 if(WIN32)
-    list(APPEND SNOW_SHOT_GLOBAL_SHORTCUT_SOURCES
+    target_sources(snow_shot_global_shortcuts PRIVATE
         include/snow_shot/platform/windows/windowalwaysontop.h
         src/platform/windows/windowalwaysontop.cpp
-        src/platform/windows/globalshortcutbackend.cpp
-        src/platform/windows/focusedfullscreenwindow.cpp)
+        src/platform/windows/globalshortcutbackend.cpp)
+    target_link_libraries(snow_shot_global_shortcuts PRIVATE Qt6::Widgets user32)
+    target_sources(snow_shot_focused_input PRIVATE
+        src/platform/windows/focusedfullscreenwindow.cpp
+        src/platform/windows/focusedwindowobserver.cpp)
+    target_link_libraries(snow_shot_focused_input PRIVATE dwmapi user32 advapi32 shell32)
 elseif(APPLE)
     enable_language(OBJCXX)
-    list(APPEND SNOW_SHOT_GLOBAL_SHORTCUT_SOURCES
-        src/platform/macos/globalshortcutbackend.cpp
-        src/platform/macos/focusedfullscreenwindow.mm)
+    target_sources(snow_shot_global_shortcuts PRIVATE src/platform/macos/globalshortcutbackend.cpp)
+    target_link_libraries(snow_shot_global_shortcuts PRIVATE "${SNOW_SHOT_CARBON_FRAMEWORK}")
+    target_sources(snow_shot_focused_input PRIVATE
+        src/platform/macos/focusedfullscreenwindow.mm
+        src/platform/macos/focusedwindowobserver.mm)
+    target_link_libraries(snow_shot_focused_input PRIVATE "-framework AppKit" "-framework CoreGraphics")
 endif()
-list(APPEND SNOW_SHOT_SETTINGS_SOURCES ${SNOW_SHOT_GLOBAL_SHORTCUT_SOURCES})
+
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/presentation/components/screenshothistorypagewidget.cpp"
      _snow_shot_history_source)
 string(FIND "${_snow_shot_history_source}" "QThreadPool::globalInstance()"
@@ -1198,6 +1221,7 @@ if(WIN32)
 elseif(APPLE)
     target_sources(snow_shot_file_manager PRIVATE
         src/platform/macos/filemanagerbackend.mm src/platform/macos/openwith.mm
+        src/platform/macos/applicationpanel_p.h
         src/platform/macos/openwith_p.h)
     set_source_files_properties(src/platform/macos/openwith.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(snow_shot_file_manager PRIVATE "-framework AppKit" "-framework UniformTypeIdentifiers")
@@ -1368,7 +1392,10 @@ add_library(snow_shot_settings STATIC ${SNOW_SHOT_SETTINGS_SOURCES}
     src/presentation/services/permissionguidecontroller.cpp
     src/presentation/components/permissionguidewidget.cpp)
 if(APPLE)
-    target_sources(snow_shot_settings PRIVATE src/platform/macos/permissionguideplatform.mm)
+    target_sources(snow_shot_settings PRIVATE src/platform/macos/permissionguideplatform.mm
+        src/platform/macos/applicationpicker.mm)
+    set_source_files_properties(src/platform/macos/applicationpicker.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(snow_shot_settings PRIVATE "-framework AppKit" "-framework UniformTypeIdentifiers")
 endif()
 target_sources(snow_shot_settings PRIVATE
     include/snow_shot/presentation/components/clouduploadsettingswidget.h
@@ -1390,7 +1417,7 @@ add_library(snow_shot_global_mouse STATIC
     src/platform/globalmousebackend.cpp
 )
 target_include_directories(snow_shot_global_mouse PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(snow_shot_global_mouse PUBLIC snow_shot_storage Qt6::Gui)
+target_link_libraries(snow_shot_global_mouse PUBLIC snow_shot_focused_input)
 if(WIN32)
     target_sources(snow_shot_global_mouse PRIVATE
         src/platform/windows/globalmousebackend.cpp
@@ -1418,12 +1445,11 @@ if(APPLE)
         "${SNOW_SHOT_APPKIT_FRAMEWORK}"
         "${SNOW_SHOT_CORE_GRAPHICS_FRAMEWORK}")
 endif()
-target_link_libraries(snow_shot_settings PRIVATE snow_shot_global_mouse)
+target_link_libraries(snow_shot_settings PRIVATE snow_shot_global_shortcuts snow_shot_global_mouse)
 snow_enable_unity_build(snow_shot_settings)
 set_source_files_properties(
     src/presentation/styles/thememanager.cpp
     src/presentation/components/shortcutkeyrow.cpp
-    src/platform/macos/globalshortcutbackend.cpp
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 target_include_directories(snow_shot_settings
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -1934,7 +1960,6 @@ set(PROJECT_HEADERS
     include/snow_shot/app/applicationrestart.h
     include/snow_shot/app/singleinstancecoordinator.h
     include/snow_shot/platform/windows/autostartregistration.h
-    include/snow_shot/platform/windows/focusedfullscreenwindow.h
     include/snow_shot/platform/windows/monitorgeometry.h
     include/snow_shot/platform/windows/windowchrome.h
     include/snow_shot/platform/windowcaptureexclusion.h
@@ -2662,11 +2687,16 @@ if(SNOW_SHOT_BUILD_TESTS)
         else()
             set(_snow_shot_shortcut_platform_label windows)
         endif()
+        add_executable(snow-shot-focused-window-tests tests/focused_window_tests.cpp)
+        target_link_libraries(snow-shot-focused-window-tests PRIVATE snow_shot_focused_input)
+        add_test(NAME snow-shot-focused-window-tests COMMAND snow-shot-focused-window-tests)
+        set_tests_properties(snow-shot-focused-window-tests PROPERTIES
+            LABELS "unit;${_snow_shot_shortcut_platform_label}" TIMEOUT 60)
+
         add_executable(snow-shot-global-shortcut-manager-tests
-            tests/global_shortcut_manager_tests.cpp
-            ${SNOW_SHOT_GLOBAL_SHORTCUT_SOURCES})
+            tests/global_shortcut_manager_tests.cpp)
         target_link_libraries(snow-shot-global-shortcut-manager-tests PRIVATE
-            snow_shot_global_mouse Qt6::Widgets)
+            snow_shot_global_shortcuts Qt6::Widgets)
         add_test(NAME snow-shot-global-shortcut-manager-tests
             COMMAND snow-shot-global-shortcut-manager-tests)
 
@@ -2701,9 +2731,9 @@ if(SNOW_SHOT_BUILD_TESTS)
     set_tests_properties(snow-shot-game-window-classification-tests PROPERTIES LABELS unit)
 
     add_executable(snow-shot-global-mouse-tests tests/global_mouse_tests.cpp
-        ${SNOW_SHOT_GLOBAL_SHORTCUT_SOURCES}
         src/presentation/capture/screenshotglobalmousedrag.cpp)
-    target_link_libraries(snow-shot-global-mouse-tests PRIVATE snow_shot_global_mouse Qt6::Widgets)
+    target_link_libraries(snow-shot-global-mouse-tests PRIVATE
+        snow_shot_global_shortcuts snow_shot_global_mouse Qt6::Widgets)
     if(APPLE)
         target_link_libraries(snow-shot-global-mouse-tests PRIVATE
             "${SNOW_SHOT_CARBON_FRAMEWORK}"
@@ -4403,9 +4433,9 @@ if(SNOW_SHOT_BUILD_TESTS)
     endif()
 
     add_executable(snow-shot-radial-menu-tests tests/radial_menu_tests.cpp ${SNOW_RADIAL_MENU_SOURCES}
-        ${SNOW_RADIAL_MENU_RENDER_SOURCES} ${SNOW_RADIAL_MENU_TEST_THEME_SOURCES}
-        ${SNOW_SHOT_GLOBAL_SHORTCUT_SOURCES})
-    target_link_libraries(snow-shot-radial-menu-tests PRIVATE snow_shot_settings_catalog snow_shot_global_mouse ant_design_qt)
+        ${SNOW_RADIAL_MENU_RENDER_SOURCES} ${SNOW_RADIAL_MENU_TEST_THEME_SOURCES})
+    target_link_libraries(snow-shot-radial-menu-tests PRIVATE
+        snow_shot_settings_catalog snow_shot_global_shortcuts snow_shot_global_mouse ant_design_qt)
     snow_shot_link_macos_window_platform(snow-shot-radial-menu-tests)
     if(WIN32)
         target_sources(snow-shot-radial-menu-tests PRIVATE
@@ -4434,7 +4464,6 @@ if(SNOW_SHOT_BUILD_TESTS)
 
     add_executable(snow-shot-window-group-switcher-tests
         tests/window_group_switcher_tests.cpp
-        ${SNOW_SHOT_GLOBAL_SHORTCUT_SOURCES}
         include/snow_shot/presentation/styles/thememanager.h
         src/presentation/styles/thememanager.cpp
         src/presentation/styles/themecolorscheme.cpp
@@ -4449,7 +4478,8 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/services/languagemanager.cpp)
     target_include_directories(snow-shot-window-group-switcher-tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include" "${SNOW_DRAW_QT_SOURCE_DIR}/include")
-    target_link_libraries(snow-shot-window-group-switcher-tests PRIVATE snow_shot_global_mouse ant_design_qt Qt6::Widgets)
+    target_link_libraries(snow-shot-window-group-switcher-tests PRIVATE
+        snow_shot_global_shortcuts ant_design_qt Qt6::Widgets)
     if(APPLE)
         set_source_files_properties(tests/window_group_switcher_tests.cpp PROPERTIES LANGUAGE OBJCXX)
         target_link_libraries(snow-shot-window-group-switcher-tests PRIVATE

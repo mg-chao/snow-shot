@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/windowgroupswitchercontroller.h"
 #include "snow_shot/presentation/windowgroupswitcherpopup.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
+#include "snow_shot/presentation/focusedinputcontroller.h"
 #include "snow_shot/presentation/languagemanager.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/storage/applicationstorage.h"
@@ -79,8 +80,13 @@ struct Fixture {
     PinnedWindowGroupManager groups{&repository};
     Input* input = new Input;
     bool focusedFullscreen = false;
-    GlobalShortcutManager shortcuts{std::unique_ptr<GlobalShortcutBackend>(input), nullptr,
-                                    [this] { return focusedFullscreen; }};
+    snow_shot::platform::FocusedWindowMonitor monitor{nullptr};
+    FocusedInputController focus{monitor, [this](const auto&) {
+                                     using snow_shot::platform::WindowMatch;
+                                     return focusedFullscreen ? WindowMatch::Matched
+                                                              : WindowMatch::Unmatched;
+                                 }};
+    GlobalShortcutManager shortcuts{std::unique_ptr<GlobalShortcutBackend>(input), &focus};
     WindowGroupSwitcherController picker{shortcuts, groups};
     QString alpha;
     QString beta;
@@ -95,6 +101,7 @@ struct Fixture {
             beta = groups.createGroup(QStringLiteral("Beta")).value();
             alpha = groups.createGroup(QStringLiteral("Alpha")).value();
         }
+        focus.initialize();
         shortcuts.initialize();
         require(shortcuts.setShortcuts(GlobalShortcutAction::SwitchWindowGroup,
                                        {QStringLiteral("Ctrl+Alt+F8"), QStringLiteral("Shift+F9")}),
@@ -218,11 +225,11 @@ void invalidation() {
         require(store.setValue(key, true), "enable fullscreen shortcut suppression");
         f.press(f.first);
         f.focusedFullscreen = true;
-        f.shortcuts.refreshFocusedFullscreenState();
+        f.focus.refresh();
         require(!f.picker.isVisible() && !f.picker.isTrackingInput() && f.commits == 0,
                 "fullscreen registration release cancels the held shortcut without committing");
         f.focusedFullscreen = false;
-        f.shortcuts.refreshFocusedFullscreenState();
+        f.focus.refresh();
         const int restoredId = f.input->id(QStringLiteral("Ctrl+Alt+F8"));
         require(restoredId != 0 && restoredId != f.first && f.commits == 0,
                 "restored fullscreen bindings do not revive the previous picker session");

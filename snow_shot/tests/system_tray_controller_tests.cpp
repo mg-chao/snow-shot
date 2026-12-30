@@ -397,28 +397,28 @@ void verifyFullscreenSuppressionBadge(snow_shot::presentation::SystemTrayControl
     const auto artwork = [&]() { return trayIcon->icon().pixmap(QSize(32, 32), 1.0).toImage(); };
     const auto verify = [&]() {
         const QImage original = artwork();
-        controller.setQuickActionChecked(Action::ToggleDisableOnFocusedFullscreenWindow, true);
+        controller.setQuickActionChecked(Action::ToggleFocusedWindowRules, true);
         require(artwork() == original,
                 "enabling the fullscreen setting alone must not add a badge");
         controller.setQuickActionChecked(Action::ToggleGlobalShortcuts, true);
         const QImage disabled = artwork();
         require(disabled != original, "manual disablement must provide the reference badge");
         controller.setQuickActionChecked(Action::ToggleGlobalShortcuts, false);
-        controller.setFocusedFullscreenSuppressionActive(true);
+        controller.setFocusedWindowSuppressionActive(true);
         require(
             artwork() == disabled && !manualToggle->isChecked(),
             "fullscreen suppression uses the disabled badge without checking the manual toggle");
         controller.show();
         require(artwork() == disabled, "tray refresh must retain the fullscreen suppression badge");
         controller.setQuickActionChecked(Action::ToggleGlobalShortcuts, true);
-        controller.setFocusedFullscreenSuppressionActive(false);
+        controller.setFocusedWindowSuppressionActive(false);
         require(artwork() == disabled && manualToggle->isChecked(),
                 "leaving fullscreen must preserve the badge when shortcuts are manually disabled");
-        controller.setFocusedFullscreenSuppressionActive(true);
+        controller.setFocusedWindowSuppressionActive(true);
         controller.setQuickActionChecked(Action::ToggleGlobalShortcuts, false);
         require(artwork() == disabled && !manualToggle->isChecked(),
                 "re-enabling manual shortcuts must retain the badge while fullscreen is focused");
-        controller.setFocusedFullscreenSuppressionActive(false);
+        controller.setFocusedWindowSuppressionActive(false);
         require(artwork() == original, "clearing both disablement reasons restores tray artwork");
     };
     for (const auto& selection : {QStringLiteral("default"), QStringLiteral("light"),
@@ -875,11 +875,11 @@ void verifySystemIconColor(const QTemporaryDir& directory) {
         }
     };
     requireTemplateBadge();
-    controller.setFocusedFullscreenSuppressionActive(true);
+    controller.setFocusedWindowSuppressionActive(true);
     controller.setQuickActionChecked(GlobalShortcutAction::ToggleGlobalShortcuts, false);
     controller.show();
     requireTemplateBadge();
-    controller.setFocusedFullscreenSuppressionActive(false);
+    controller.setFocusedWindowSuppressionActive(false);
 #else
     controller.setQuickActionChecked(GlobalShortcutAction::ToggleGlobalShortcuts, false);
 #endif
@@ -2044,18 +2044,16 @@ int main(int argc, char* argv[]) {
                 !fullscreenToggleMenuAction->isChecked(),
             "the fullscreen suppression tray entry should be a checkable view of the setting");
     controller.setQuickActionChecked(
-        snow_shot::presentation::GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow,
-        true);
+        snow_shot::presentation::GlobalShortcutAction::ToggleFocusedWindowRules, true);
     require(fullscreenToggleMenuAction->isChecked() && quickActions.size() == 3,
             "the store-driven check sync must mirror suppression without redispatching");
     fullscreenToggleMenuAction->trigger();
-    require(quickActions.size() == 4 && quickActions.last() ==
-                                            snow_shot::presentation::GlobalShortcutAction::
-                                                ToggleDisableOnFocusedFullscreenWindow,
+    require(quickActions.size() == 4 &&
+                quickActions.last() ==
+                    snow_shot::presentation::GlobalShortcutAction::ToggleFocusedWindowRules,
             "clicking the fullscreen suppression entry should dispatch its quick action");
     controller.setQuickActionChecked(
-        snow_shot::presentation::GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow,
-        false);
+        snow_shot::presentation::GlobalShortcutAction::ToggleFocusedWindowRules, false);
     require(!fullscreenToggleMenuAction->isChecked(),
             "clearing fullscreen suppression should uncheck the tray entry");
     controller.setMenuOptions(defaultMenuOptions);

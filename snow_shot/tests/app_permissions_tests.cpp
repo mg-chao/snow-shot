@@ -346,7 +346,7 @@ void routingPolicy() {
           A::EditSelectedImages, A::CompressSelectedImages, A::OpenSettings, A::PinClipboardContent,
           A::PinSelectedFiles, A::HideShowAllWindows, A::RestoreLastClosedWindows,
           A::SwitchWindowGroup, A::ToggleGlobalShortcuts, A::ToggleGlobalMouse,
-          A::ToggleDisableOnFocusedFullscreenWindow, A::ToggleWindowUnderCursorAlwaysOnTop})
+          A::ToggleFocusedWindowRules, A::ToggleWindowUnderCursorAlwaysOnTop})
         require(requiredPermissions(action, true).isEmpty(),
                 "permission-free actions must remain usable");
     using M = settings::SettingsGlobalMouseAction;

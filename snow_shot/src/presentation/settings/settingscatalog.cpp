@@ -1444,19 +1444,20 @@ SettingsItemDefinition toggleGlobalMouseItem() {
         {QT_TRANSLATE_NOOP("SettingsCatalog", "Disable global mouse"), true});
 }
 
-SettingsItemDefinition toggleDisableOnFocusedFullscreenWindowItem() {
+SettingsItemDefinition toggleFocusedWindowRulesItem() {
     return quickActionItem(
         QStringLiteral("quick.toggle-disable-on-focused-fullscreen-window"),
-        QT_TRANSLATE_NOOP("SettingsCatalog", "Toggle automatic disabling in fullscreen windows"),
-        QT_TRANSLATE_NOOP(
-            "SettingsCatalog",
-            "Toggle automatic disabling of the selected inputs in fullscreen windows. This "
-            "shortcut stays active while automatic disabling is enabled"),
+        QT_TRANSLATE_NOOP("SettingsCatalog",
+                          "Toggle automatic disabling based on the focused window"),
+        QT_TRANSLATE_NOOP("SettingsCatalog",
+                          "Turn the fullscreen and specific app rules on or off. This "
+                          "shortcut stays active while automatic disabling is enabled"),
         {settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Fullscreen suppression"))},
-        GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow,
+        GlobalShortcutAction::ToggleFocusedWindowRules,
         []() { return custom_outlined_icons::ScreenshotFullScreen(); },
         SettingsShortcutAdjustment::None,
-        {QT_TRANSLATE_NOOP("SettingsCatalog", "Automatic disabling in fullscreen windows"), true});
+        {QT_TRANSLATE_NOOP("SettingsCatalog", "Automatic disabling based on the focused window"),
+         true});
 }
 
 SettingsItemDefinition pinClipboardContentItem() {
@@ -2714,30 +2715,43 @@ SettingsItemDefinition screenRecordingDeleteFilesOnRecordingCloseItem() {
         SettingsSwitchBinding::ScreenRecordingDeleteFilesOnRecordingClose);
 }
 
-SettingsItemDefinition fullscreenShortcutSuppressionItem() {
+SettingsItemDefinition focusedWindowSuppressionItem() {
     return switchItem(
         QStringLiteral("global-hotkeys.disable-on-focused-fullscreen-window"),
-        QT_TRANSLATE_NOOP("SettingsCatalog",
-                          "Automatically disable when a focused fullscreen window exists"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Automatically disable based on the focused window"),
         QT_TRANSLATE_NOOP(
             "SettingsCatalog",
-            "Pause the selected inputs while a matching focused window occupies an entire monitor"),
+            "Pause the selected inputs when the focused window matches either rule below"),
         QStringLiteral("global_shortcuts/disable_on_focused_fullscreen_window"),
-        SettingsSwitchBinding::DisableShortcutsOnFocusedFullscreen);
+        SettingsSwitchBinding::FocusedWindowRulesEnabled);
 }
 
 SettingsItemDefinition fullscreenWindowFilterItem() {
     return fixedSelectItem(
         QStringLiteral("global-hotkeys.window-filter-type"),
-        QT_TRANSLATE_NOOP("SettingsCatalog", "Window filter type"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Fullscreen window filter type"),
         QT_TRANSLATE_NOOP("SettingsCatalog",
-                          "Choose which fullscreen windows trigger automatic disabling"),
+                          "Choose which types of fullscreen windows trigger automatic disabling"),
         QStringLiteral("global_shortcuts/fullscreen_window_filter"),
         SettingsSelectBinding::FullscreenWindowFilter,
         {{QStringLiteral("all_windows"),
           settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "All windows"))},
          {QStringLiteral("game_windows"),
-          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Game windows"))}});
+          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Game windows"))},
+         {QStringLiteral("none"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "None"))}});
+}
+
+SettingsItemDefinition specificAppsItem() {
+    return {
+        QStringLiteral("global-hotkeys.specific-apps"),
+        settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Specific apps")),
+        settingsText(QT_TRANSLATE_NOOP(
+            "SettingsCatalog",
+            "Pause the selected inputs when a window of any selected app gains focus")),
+        {},
+        QStringLiteral("global_shortcuts/specific_apps"),
+        SettingsCustomDefinition{SettingsCustomRenderer::SpecificApps},
+    };
 }
 
 SettingsItemDefinition silentExecutionScenariosItem() {
@@ -2795,9 +2809,9 @@ SettingsItemDefinition silentExecutionExclusionsItem() {
             std::move(options)};
 }
 
-SettingsItemDefinition fullscreenDisableScopeItem() {
+SettingsItemDefinition windowDisableScopeItem() {
     SettingsMultiSelectDefinition payload;
-    payload.binding = SettingsMultiSelectBinding::FullscreenDisableScope;
+    payload.binding = SettingsMultiSelectBinding::WindowDisableScope;
     payload.options = {
         {QStringLiteral("global_shortcuts"),
          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Global shortcuts"))},
@@ -4408,7 +4422,7 @@ constexpr CatalogItemFactory catalogPageGlobalHotkeysSectionOtherItems[] = {
 #endif
     {toggleGlobalShortcutsItem},
     {toggleGlobalMouseItem},
-    {toggleDisableOnFocusedFullscreenWindowItem},
+    {toggleFocusedWindowRulesItem},
 };
 
 constexpr CatalogItemFactory silentExecutionItems[] = {
@@ -4418,9 +4432,10 @@ constexpr CatalogItemFactory silentExecutionItems[] = {
 };
 
 constexpr CatalogItemFactory catalogPageGlobalHotkeysSectionGlobalHotkeysItems[] = {
-    {fullscreenShortcutSuppressionItem},
+    {focusedWindowSuppressionItem},
     {fullscreenWindowFilterItem},
-    {fullscreenDisableScopeItem},
+    {specificAppsItem},
+    {windowDisableScopeItem},
 };
 
 constexpr CatalogSectionRecord catalogPageGlobalHotkeysSections[] = {
@@ -4483,7 +4498,7 @@ constexpr CatalogSectionRecord catalogPageGlobalHotkeysSections[] = {
         .id = u"global-hotkeys",
         .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Automatic disabling")),
         .description =
-            settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Fullscreen input settings")),
+            settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Focused window settings")),
         .reset = SettingsSectionReset::GlobalShortcuts,
         .items = catalogPageGlobalHotkeysSectionGlobalHotkeysItems,
         .factory = nullptr,
@@ -6530,8 +6545,9 @@ TrayCommandManifest buildBuiltInTrayCommandManifest() {
               true),
           quick(
               QStringLiteral("quick.toggle-disable-on-focused-fullscreen-window"),
-              QT_TRANSLATE_NOOP("SettingsCatalog", "Automatic disabling in fullscreen windows"),
-              GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow,
+              QT_TRANSLATE_NOOP("SettingsCatalog",
+                                "Automatic disabling based on the focused window"),
+              GlobalShortcutAction::ToggleFocusedWindowRules,
               []() { return custom_outlined_icons::ScreenshotFullScreen(); },
               SettingsShortcutAdjustment::None, true)}},
         {QStringLiteral("system"),
@@ -7155,7 +7171,7 @@ QStringList SettingsCatalog::validationErrors() const {
                         expectedKey =
                             QStringLiteral("screen_recording/delete_files_on_recording_close");
                         break;
-                    case SettingsSwitchBinding::DisableShortcutsOnFocusedFullscreen:
+                    case SettingsSwitchBinding::FocusedWindowRulesEnabled:
                         expectedKey =
                             QStringLiteral("global_shortcuts/disable_on_focused_fullscreen_window");
                         break;
@@ -7233,7 +7249,7 @@ QStringList SettingsCatalog::validationErrors() const {
                     case SettingsMultiSelectBinding::ContextMenuOptions:
                         expectedKey = QStringLiteral("system/context_menu_options");
                         break;
-                    case SettingsMultiSelectBinding::FullscreenDisableScope:
+                    case SettingsMultiSelectBinding::WindowDisableScope:
                         expectedKey = QStringLiteral("global_shortcuts/fullscreen_disable_scope");
                         break;
                     case SettingsMultiSelectBinding::PinIgnoredExportImageProcessing:
@@ -7679,6 +7695,10 @@ QStringList SettingsCatalog::validationErrors() const {
                     storage::ConfigurationValueKind expectedKind =
                         storage::ConfigurationValueKind::Structured;
                     switch (custom->renderer) {
+                    case SettingsCustomRenderer::SpecificApps:
+                        rendererSupported = true;
+                        expectedKey = QStringLiteral("global_shortcuts/specific_apps");
+                        break;
                     case SettingsCustomRenderer::CloudUploadConfigurations:
                         rendererSupported = true;
                         expectedKey = QStringLiteral("cloud_upload/configuration");

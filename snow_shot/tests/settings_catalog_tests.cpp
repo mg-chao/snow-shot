@@ -2757,7 +2757,7 @@ void globalShortcutActionsHaveStableContracts() {
          settings::SettingsCommandKind::ExecuteQuickAction},
         {Action::ToggleGlobalMouse, "other", "quick.toggle-global-mouse",
          "global_shortcuts/toggle_global_mouse", settings::SettingsCommandKind::ExecuteQuickAction},
-        {Action::ToggleDisableOnFocusedFullscreenWindow, "other",
+        {Action::ToggleFocusedWindowRules, "other",
          "quick.toggle-disable-on-focused-fullscreen-window",
          "global_shortcuts/toggle_disable_on_focused_fullscreen_window",
          settings::SettingsCommandKind::ExecuteQuickAction},
@@ -4116,17 +4116,19 @@ void fullscreenWindowFilterHasStableContract() {
     const settings::SettingsSearchIndex search(registry);
     require(registry.validationErrors().isEmpty(),
             "fullscreen filter conforms to the settings registry");
-    const auto* fullscreen = registry.fieldForSwitch(
-        settings::SettingsSwitchBinding::DisableShortcutsOnFocusedFullscreen);
+    const auto* fullscreen =
+        registry.fieldForSwitch(settings::SettingsSwitchBinding::FocusedWindowRulesEnabled);
     const auto* filter =
         registry.fieldForSelect(settings::SettingsSelectBinding::FullscreenWindowFilter);
+    const auto* apps = registry.fieldForCustom(settings::SettingsCustomRenderer::SpecificApps);
     const auto* scope =
-        registry.fieldForMultiSelect(settings::SettingsMultiSelectBinding::FullscreenDisableScope);
+        registry.fieldForMultiSelect(settings::SettingsMultiSelectBinding::WindowDisableScope);
     const auto* automatic =
         catalog.section(QStringLiteral("global-hotkeys"), QStringLiteral("global-hotkeys"));
-    require(fullscreen && filter && scope && automatic && automatic->items.size() == 3 &&
+    require(fullscreen && filter && apps && scope && automatic && automatic->items.size() == 4 &&
                 automatic->items.at(0).id == fullscreen->id &&
-                automatic->items.at(1).id == filter->id && automatic->items.at(2).id == scope->id &&
+                automatic->items.at(1).id == filter->id && automatic->items.at(2).id == apps->id &&
+                automatic->items.at(3).id == scope->id &&
                 filter->reset == settings::SettingsSectionReset::GlobalShortcuts &&
                 filter->configurationKey ==
                     QStringLiteral("global_shortcuts/fullscreen_window_filter") &&
@@ -4135,12 +4137,18 @@ void fullscreenWindowFilterHasStableContract() {
             "scope");
     const auto& filterSelect =
         std::get<settings::SettingsSelectDefinition>(filter->definition->payload);
-    require(filterSelect.options.size() == 2 &&
+    require(filterSelect.options.size() == 3 &&
                 filterSelect.options.at(0).value == QStringLiteral("all_windows") &&
                 filterSelect.options.at(0).label.translated() == QStringLiteral("All windows") &&
                 filterSelect.options.at(1).value == QStringLiteral("game_windows") &&
-                filterSelect.options.at(1).label.translated() == QStringLiteral("Game windows"),
-            "the fullscreen filter exposes exactly the requested two options");
+                filterSelect.options.at(1).label.translated() == QStringLiteral("Game windows") &&
+                filterSelect.options.at(2).value == QStringLiteral("none") &&
+                filterSelect.options.at(2).label.translated() == QStringLiteral("None"),
+            "the fullscreen filter supports disabling just the fullscreen rule");
+    require(apps->reset == settings::SettingsSectionReset::GlobalShortcuts &&
+                apps->configurationKey == QStringLiteral("global_shortcuts/specific_apps") &&
+                apps->defaultValue == QJsonValue(QJsonArray{}),
+            "the specific apps list starts empty and resets with the other rules");
     const auto& scopeSelect =
         std::get<settings::SettingsMultiSelectDefinition>(scope->definition->payload);
     require(scope->reset == settings::SettingsSectionReset::GlobalShortcuts &&
@@ -4152,9 +4160,11 @@ void fullscreenWindowFilterHasStableContract() {
                 scopeSelect.options.at(1).value == QStringLiteral("global_mouse") &&
                 scopeSelect.options.at(1).label.translated() == QStringLiteral("Global mouse"),
             "disable scope offers both inputs and defaults to shortcuts only");
-    const auto filterHits = search.search(QStringLiteral("Window filter type"));
-    require(!filterHits.isEmpty() && filterHits.first().location.itemId == filter->id,
-            "search locates the fullscreen window filter");
+    for (const auto* field : {fullscreen, filter, apps}) {
+        const auto hits = search.search(field->definition->title.translated());
+        require(!hits.isEmpty() && hits.first().location.itemId == field->id,
+                "search locates each focused window rule by its title");
+    }
 }
 
 void featureNavigationAndSearchAreConsistent() {
@@ -4209,8 +4219,8 @@ void featureNavigationAndSearchAreConsistent() {
                     hits.first().location.sectionId == field->sectionId,
                 "search locates backup and restore in data storage");
     }
-    const auto* fullscreen = registry.fieldForSwitch(
-        settings::SettingsSwitchBinding::DisableShortcutsOnFocusedFullscreen);
+    const auto* fullscreen =
+        registry.fieldForSwitch(settings::SettingsSwitchBinding::FocusedWindowRulesEnabled);
     require(fullscreen != nullptr && fullscreen->pageId == QStringLiteral("global-hotkeys") &&
                 fullscreen->sectionId == QStringLiteral("global-hotkeys") &&
                 fullscreen->reset == settings::SettingsSectionReset::GlobalShortcuts &&
@@ -4219,8 +4229,8 @@ void featureNavigationAndSearchAreConsistent() {
                 catalog.section(QStringLiteral("shortcuts-mouse"),
                                 QStringLiteral("global-hotkeys")) == nullptr,
             "full-screen suppression moves to Global Hotkeys with its original setting and reset");
-    const auto fullscreenHits = search.search(
-        QStringLiteral("Automatically disable when a focused fullscreen window exists"));
+    const auto fullscreenHits =
+        search.search(QStringLiteral("Automatically disable based on the focused window"));
     require(!fullscreenHits.isEmpty() && fullscreenHits.first().location.itemId == fullscreen->id &&
                 fullscreenHits.first().location.pageId == QStringLiteral("global-hotkeys"),
             "search navigates to the relocated full-screen control");

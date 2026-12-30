@@ -17,9 +17,9 @@ struct ConfigurationArchiveReadResult {
     QString error;
     QStringList redactedCredentialIds;
     QSet<QString> explicitlyImported;
-    // Restores local save directories absent from the archive. Explicit values in
-    // older archives take precedence over the receiving configuration.
-    void preserveOmittedDirectories(const QMap<QString, QJsonValue>& current);
+    // Restore this device's app list and any save directories omitted by the archive.
+    // Explicit directories in older archives take precedence.
+    void preserveLocalPaths(const QMap<QString, QJsonValue>& current);
     void preserveOmittedCredentials(const QMap<QString, QJsonValue>& current);
 
     [[nodiscard]] bool isValid() const {
@@ -28,13 +28,13 @@ struct ConfigurationArchiveReadResult {
 };
 
 // Creates and validates zip archives that carry a configuration snapshot without
-// local image/video save directories or manual-save directory history.
+// local application paths, image/video save directories or manual-save directory history.
 // An archive holds a manifest describing the format plus a flat
 // "group/key" -> value document.  Applying imported values is left to
 // ConfigurationStore, so reading an archive never mutates live configuration.
 class ConfigurationArchive final {
   public:
-    // Writes `values` (excluding local save directories and the store-managed
+    // Writes `values` (excluding device-local paths and the store-managed
     // schema version) together with a manifest stamped with `schemaVersion`.
     // Returns an empty string on success and a translated error otherwise.
     [[nodiscard]] static QString write(const QString& archivePath,

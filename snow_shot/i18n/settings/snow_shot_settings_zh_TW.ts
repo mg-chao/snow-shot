@@ -2176,8 +2176,8 @@
             <translation>自動停用</translation>
         </message>
         <message>
-            <source>Automatic disabling in fullscreen windows</source>
-            <translation>全螢幕視窗自動停用</translation>
+            <source>Automatic disabling based on the focused window</source>
+            <translation>根據焦點視窗自動停用</translation>
         </message>
         <message>
             <source>Automatic text recognition</source>
@@ -2188,8 +2188,8 @@
             <translation>根據選單列背景自動調整圖示顏色。使用影像的透明度決定形狀，忽略其原始顏色</translation>
         </message>
         <message>
-            <source>Automatically disable when a focused fullscreen window exists</source>
-            <translation>焦點視窗全螢幕時自動停用</translation>
+            <source>Automatically disable based on the focused window</source>
+            <translation>根據焦點視窗自動停用</translation>
         </message>
         <message>
             <source>Automatically downscale exported screenshots based on the display scale factor. Enabling this option will blur the image, so use it with caution</source>
@@ -2620,16 +2620,16 @@
             <translation>選擇哪些檔案類型要顯示 Snow Shot 動作</translation>
         </message>
         <message>
-            <source>Choose which fullscreen windows trigger automatic disabling</source>
-            <translation>選擇哪些全螢幕視窗會觸發自動停用</translation>
-        </message>
-        <message>
             <source>Choose which inputs to disable</source>
             <translation>選擇要停用的輸入功能</translation>
         </message>
         <message>
             <source>Choose which tasks run after a successful image export</source>
             <translation>選擇影像匯出成功後執行的工作</translation>
+        </message>
+        <message>
+            <source>Choose which types of fullscreen windows trigger automatic disabling</source>
+            <translation>選擇哪些類型的全螢幕視窗會觸發自動停用</translation>
         </message>
         <message>
             <source>Clear</source>
@@ -3400,6 +3400,10 @@
             <translation>焦點視窗</translation>
         </message>
         <message>
+            <source>Focused window settings</source>
+            <translation>焦點視窗設定</translation>
+        </message>
+        <message>
             <source>Follow guide visibility</source>
             <translation>跟隨輔助線顯示狀態</translation>
         </message>
@@ -3432,12 +3436,12 @@
             <translation>全螢幕畫布（開啟/關閉滑鼠穿透）</translation>
         </message>
         <message>
-            <source>Fullscreen input settings</source>
-            <translation>全螢幕輸入設定</translation>
-        </message>
-        <message>
             <source>Fullscreen suppression</source>
             <translation>全螢幕抑制</translation>
+        </message>
+        <message>
+            <source>Fullscreen window filter type</source>
+            <translation>全螢幕視窗篩選類型</translation>
         </message>
         <message>
             <source>Function settings</source>
@@ -4276,8 +4280,12 @@
             <translation>暫停或恢復全域滑鼠</translation>
         </message>
         <message>
-            <source>Pause the selected inputs while a matching focused window occupies an entire monitor</source>
-            <translation>當前景視窗符合篩選條件且佔滿整個顯示器時，暫停所選的輸入功能</translation>
+            <source>Pause the selected inputs when a window of any selected app gains focus</source>
+            <translation>所選任一應用程式的視窗取得焦點時，暫停所選的輸入功能</translation>
+        </message>
+        <message>
+            <source>Pause the selected inputs when the focused window matches either rule below</source>
+            <translation>焦點視窗符合下列任一規則時，暫停所選的輸入功能</translation>
         </message>
         <message>
             <source>Performance</source>
@@ -5528,6 +5536,10 @@
             <translation>來源語言</translation>
         </message>
         <message>
+            <source>Specific apps</source>
+            <translation>特定應用程式</translation>
+        </message>
+        <message>
             <source>Speech bubble</source>
             <translation>對話氣泡</translation>
         </message>
@@ -5756,12 +5768,8 @@
             <translation>切換滑鼠指標所在視窗的置頂狀態</translation>
         </message>
         <message>
-            <source>Toggle automatic disabling in fullscreen windows</source>
-            <translation>切換全螢幕自動停用</translation>
-        </message>
-        <message>
-            <source>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</source>
-            <translation>切換全螢幕時自動停用所選輸入功能。啟用自動停用後，此快速鍵仍然有效</translation>
+            <source>Toggle automatic disabling based on the focused window</source>
+            <translation>切換根據焦點視窗自動停用的開關</translation>
         </message>
         <message>
             <source>Toggle cursor visibility</source>
@@ -5918,6 +5926,10 @@
         <message>
             <source>Turn every global shortcut off or back on; this shortcut stays active while global shortcuts are disabled</source>
             <translation>關閉或重新開啟所有全域快速鍵；即使全域快速鍵已停用，此快速鍵仍然有效</translation>
+        </message>
+        <message>
+            <source>Turn the fullscreen and specific app rules on or off. This shortcut stays active while automatic disabling is enabled</source>
+            <translation>啟用或停用全螢幕視窗和特定應用程式規則。開啟自動停用時，此快速鍵仍可使用</translation>
         </message>
         <message>
             <source>UIA</source>
@@ -6102,10 +6114,6 @@
         <message>
             <source>Window element API</source>
             <translation>視窗元素 API</translation>
-        </message>
-        <message>
-            <source>Window filter type</source>
-            <translation>視窗篩選類型</translation>
         </message>
         <message>
             <source>Window grouping</source>
@@ -6411,6 +6419,68 @@ Unavailable: %2</source>
         <message>
             <source>This shortcut is temporarily disabled and released for use by other applications. It will be restored when global shortcuts are enabled and the focused window allows them</source>
             <translation>此快速鍵已暫時停用並取消註冊，其他應用程式可以使用此按鍵組合。啟用全域快速鍵且目前焦點視窗允許使用時，將恢復此快速鍵</translation>
+        </message>
+    </context>
+    <context>
+        <name>SpecificAppsSettings</name>
+        <message>
+            <source>Add app</source>
+            <translation>新增應用程式</translation>
+        </message>
+        <message>
+            <source>Applications (*.exe)</source>
+            <translation>應用程式 (*.exe)</translation>
+        </message>
+    </context>
+    <context>
+        <name>SpecificAppsSettingsWidget</name>
+        <message>
+            <source>Add app</source>
+            <translation>新增應用程式</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Could not save the app list. Try again</source>
+            <translation>無法儲存應用程式清單，請再試一次</translation>
+        </message>
+        <message>
+            <source>Manage apps (%1)</source>
+            <translation>管理應用程式 (%1)</translation>
+        </message>
+        <message>
+            <source>No apps added</source>
+            <translation>尚未新增應用程式</translation>
+        </message>
+        <message>
+            <source>Remove</source>
+            <translation>移除</translation>
+        </message>
+        <message>
+            <source>Remove %1</source>
+            <translation>移除 %1</translation>
+        </message>
+        <message>
+            <source>Save</source>
+            <translation>儲存</translation>
+        </message>
+        <message>
+            <source>Select a local application bundle (.app)</source>
+            <translation>請選擇本機的應用程式套件 (.app)</translation>
+        </message>
+        <message>
+            <source>Select a local executable file (.exe)</source>
+            <translation>請選擇本機的執行檔 (.exe)</translation>
+        </message>
+        <message>
+            <source>The app list changed. Reopen the dialog to review it</source>
+            <translation>應用程式清單已變更，請重新開啟對話方塊查看</translation>
+        </message>
+        <message>
+            <source>This app is already in the list</source>
+            <translation>此應用程式已在清單中</translation>
         </message>
     </context>
     <context>

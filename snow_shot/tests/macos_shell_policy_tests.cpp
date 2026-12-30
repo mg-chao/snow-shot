@@ -56,7 +56,7 @@ void shortcutFamiliesAreComplete() {
         {GlobalShortcutAction::ToggleWindowUnderCursorAlwaysOnTop, std::nullopt},
         {GlobalShortcutAction::ToggleGlobalShortcuts, std::nullopt},
         {GlobalShortcutAction::ToggleGlobalMouse, std::nullopt},
-        {GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow, std::nullopt},
+        {GlobalShortcutAction::ToggleFocusedWindowRules, std::nullopt},
     };
     require(expected.size() == snow_shot::presentation::globalActionTraitsCatalog.size(),
             "every stable shortcut has an explicit family contract");

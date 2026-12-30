@@ -1,5 +1,6 @@
 #include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/presentation/globalmousetypes.h"
+#include "snow_shot/platform/applicationpath.h"
 #include "snow_shot/app/distribution.h"
 #include "snow_shot/app/edition.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
@@ -119,7 +120,7 @@ void fullscreenWindowFilterPersistsAndDefaultsToGames() {
         require(store.setValue(key, QStringLiteral("all_windows")) &&
                     !store.setValue(key, QStringLiteral("unknown")) && !store.setValue(key, true) &&
                     store.value(key) == QJsonValue(QStringLiteral("all_windows")),
-                "only the two stable filter identifiers can be persisted");
+                "invalid filter identifiers leave the previous choice intact");
         require(store.setValue(scopeKey, mouseScope) && !store.setValue(scopeKey, true) &&
                     store.value(scopeKey) == mouseScope,
                 "the fullscreen scope is stored as a list independently of the filter");
@@ -146,6 +147,59 @@ void fullscreenWindowFilterPersistsAndDefaultsToGames() {
     require(imported.applySnapshot({{key, QStringLiteral("unsupported")}}) &&
                 imported.value(key) == QJsonValue(QStringLiteral("game_windows")),
             "invalid imported filters recover to game windows");
+}
+
+void specificAppsPersistAsLocalInstallationPaths() {
+    using snow_shot::platform::applicationPathKey;
+    const auto apps = QStringLiteral("global_shortcuts/specific_apps");
+    const auto filter = QStringLiteral("global_shortcuts/fullscreen_window_filter");
+    const auto none = QStringLiteral("none");
+#ifdef Q_OS_WIN
+    const auto first = QStringLiteral("C:/Program Files/Editor.exe");
+    const auto alias = QStringLiteral("\\\\?\\c:\\program files\\temp\\..\\EDITOR.EXE");
+    const auto second = QStringLiteral("D:/Tools/Editor.exe");
+    const auto invalid = QStringList{QStringLiteral("Editor.exe"), QStringLiteral("C:Editor.exe"),
+                                     QStringLiteral("//server/share/Editor.exe"),
+                                     QStringLiteral("C:/Tools/Editor.exe:stream.exe"),
+                                     QStringLiteral("C:/Tools/Editor.app")};
+#else
+    const auto first = QStringLiteral("/Applications/Editor.app");
+    const auto alias = QStringLiteral("/Applications/Tools/../Editor.app/");
+    const auto second = QStringLiteral("/Users/test/Applications/Editor.app");
+    const auto invalid =
+        QStringList{QStringLiteral("Editor.app"), QStringLiteral("/Applications/Editor.exe"),
+                    QStringLiteral("/Applications/Editor.app/Contents/MacOS/Editor")};
+    require(applicationPathKey(first) != applicationPathKey(first.toLower()),
+            "distinct bundle paths keep their case on macOS");
+#endif
+    require(!applicationPathKey(first).isEmpty() &&
+                applicationPathKey(first) == applicationPathKey(alias) &&
+                applicationPathKey(first) != applicationPathKey(second) &&
+                applicationPathKey(first + QChar(QChar::Null) + first).isEmpty(),
+            "app identities distinguish installations and normalize equivalent local paths");
+    QTemporaryDir temporary;
+    require(temporary.isValid(), "specific apps require isolated storage");
+    const QString path = temporary.filePath(QStringLiteral("apps.json"));
+    const QJsonArray expected{first, second};
+    {
+        storage::ConfigurationStore store(path, true, true, 60000);
+        require(store.value(apps) == QJsonArray{} &&
+                    store.setValues({{filter, none}, {apps, QJsonArray{first, alias, second}}}) &&
+                    store.value(apps) == expected,
+                "specific apps default to empty and keep the first spelling of each installation");
+        require(!store.setValue(apps, first) && !store.setValue(apps, QJsonArray{first, 3}),
+                "app lists require an array of paths");
+        for (const auto& item : invalid)
+            require(!store.setValue(apps, QJsonArray{first, item}) && store.value(apps) == expected,
+                    "invalid selections cannot erase or partially replace saved apps");
+        require(store.flushNow().success, "persist local app selections and the None filter");
+    }
+    storage::ConfigurationStore reloaded(path, true, true, 60000);
+    require(reloaded.value(apps) == expected && reloaded.value(filter) == none,
+            "temporarily missing installations and the None filter survive restart");
+    require(reloaded.setValue(apps, QJsonArray{}) && reloaded.value(filter) == none &&
+                reloaded.value(apps) == QJsonArray{},
+            "removing all apps preserves the selected fullscreen filter");
 }
 
 void ocrHardwareAccelerationPersistsAndDefaultsOff() {
@@ -3625,9 +3679,9 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
             tray.setLeftClickAction(QStringLiteral("show_main_window")) &&
             tray.leftClickAction() == QStringLiteral("show_main_window") &&
             !tray.setLeftClickAction(QStringLiteral("unsupported")) &&
-            !globalShortcuts.disableOnFocusedFullscreenWindow() &&
-            globalShortcuts.setDisableOnFocusedFullscreenWindow(true) &&
-            globalShortcuts.disableOnFocusedFullscreenWindow() && tray.menuOptions().size() == 12 &&
+            !globalShortcuts.focusedWindowRulesEnabled() &&
+            globalShortcuts.setFocusedWindowRulesEnabled(true) &&
+            globalShortcuts.focusedWindowRulesEnabled() && tray.menuOptions().size() == 12 &&
             tray.menuOptions().contains(QStringLiteral("tray.show-main-window")) &&
             tray.menuOptions().contains(QStringLiteral("tray.window-grouping")) &&
             tray.setMenuOptions({QStringLiteral("tray.exit"), QStringLiteral("quick.screenshot"),
@@ -5510,6 +5564,7 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--fullscreen-filter-only"))) {
         fullscreenWindowFilterPersistsAndDefaultsToGames();
+        specificAppsPersistAsLocalInstallationPaths();
         return 0;
     }
     QCoreApplication::setOrganizationName(QStringLiteral("SnowShotTests"));
@@ -5620,6 +5675,7 @@ int main(int argc, char** argv) {
     settingsSchemaDefaultsAndValidationAreComplete();
     pinnedDestroyShortcutMigratesPreviousDefault();
     fullscreenWindowFilterPersistsAndDefaultsToGames();
+    specificAppsPersistAsLocalInstallationPaths();
     obsoleteClickThroughShortcutIsIgnored();
     shortcutSchemaMigrationAndPhysicalMetadataRoundTrip();
     localShortcutDefaultsPreserveConfiguredBindings();

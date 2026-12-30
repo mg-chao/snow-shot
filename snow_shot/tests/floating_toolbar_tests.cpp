@@ -1,3 +1,4 @@
+#include "snow_shot/platform/focusedwindowmonitor.h"
 #include "snow_shot/presentation/floatingtoolbarcontroller.h"
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/presentation/floatingtoolbarplacement.h"
@@ -248,7 +249,8 @@ void verifyHoverMovementWithoutEnter() {
     stored.setOpacity(50);
     for (const bool overHandle : {false, true}) {
         stored.setEnabled(false);
-        FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+        snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+        FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
         stored.setEnabled(true);
         pump();
         auto* icon = window("floatingToolbarIconWindow");
@@ -288,7 +290,8 @@ void verifyOpacity() {
     stored.setHideInFullscreen(false);
     stored.setToolbarMode(true);
     stored.setOpacity(50);
-    FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+    snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+    FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
     stored.setEnabled(true);
     pump();
     auto* toolbar = window("floatingToolbarWindow");
@@ -453,7 +456,8 @@ void verifyPlacement() {
 void verifyContentDrops(const QString& visualDirectory = {}) {
     const storage::FloatingToolbarSettings stored;
     stored.setHideInFullscreen(false);
-    FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+    snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+    FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
     stored.setEnabled(true);
     ScreenshotClipboardContentSnapshot captured;
     QStringList capturedPaths;
@@ -613,7 +617,8 @@ void verifyContentDrops(const QString& visualDirectory = {}) {
 
 void verifyImageDrops() {
     const storage::FloatingToolbarSettings stored;
-    FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+    snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+    FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
     stored.setEnabled(true);
     using Action = FloatingToolbarImageAction;
     int pinCount = 0;
@@ -760,7 +765,8 @@ void verifyCustomizedActions() {
     const bool wasTranslationEnabled = extended.translationPageEnabled();
     require(extended.setTranslationPageEnabled(false), "start with selected text disabled");
 #endif
-    FloatingToolbarController controller;
+    snow_shot::platform::FocusedWindowMonitor focusMonitor;
+    FloatingToolbarController controller(focusMonitor);
     QString selected;
     QObject::connect(&controller, &FloatingToolbarController::actionRequested, &controller,
                      [&](const QString& id) { selected = id; });
@@ -806,23 +812,26 @@ void verifyCustomizedActions() {
         require(repeats, "each selected tool becomes the repeated main action");
         if (id == u"screenshot") {
             auto* trigger = popovers.front()->sourceWidget();
-            const storage::ShortcutSettings keys;
-            const auto original = keys.screenshot();
+            const storage::GlobalShortcutSettings keys;
+            const auto original = keys.bindings(GlobalShortcutAction::Screenshot);
             const auto shortcut = [trigger] {
                 return adqt::widgets::AdTooltip::widgetContent(trigger).shortcut;
             };
             require(trigger &&
                         shortcut() == snow_shot::shortcuts::formatShortcutListDisplayText(original),
                     "the floating action shows its configured global binding");
-            require(keys.setScreenshot({QStringLiteral("Ctrl+Alt+F10")}) && !shortcut().isEmpty() &&
-                        shortcut() ==
-                            snow_shot::shortcuts::formatShortcutListDisplayText(keys.screenshot()),
+            require(keys.setBindings(GlobalShortcutAction::Screenshot,
+                                     {QStringLiteral("Ctrl+Alt+F10")}) &&
+                        !shortcut().isEmpty() &&
+                        shortcut() == snow_shot::shortcuts::formatShortcutListDisplayText(
+                                          keys.bindings(GlobalShortcutAction::Screenshot)),
                     "a visible floating toolbar follows rebinding");
-            require(keys.setScreenshot({}) && shortcut().isEmpty() &&
-                        snow_shot::tests::showsToolbarTooltip(trigger) &&
+            require(keys.setBindings(GlobalShortcutAction::Screenshot, {}) &&
+                        shortcut().isEmpty() && snow_shot::tests::showsToolbarTooltip(trigger) &&
                         trigger->toolTip() == trigger->accessibleName(),
                     "removing the global shortcut keeps the toolbar style without a badge");
-            require(keys.setScreenshot(original), "restore the screenshot shortcut");
+            require(keys.setBindings(GlobalShortcutAction::Screenshot, original),
+                    "restore the screenshot shortcut");
         }
     }
     const auto snapshot = storage::ApplicationStorage::instance().configuration().snapshot();
@@ -857,7 +866,8 @@ void verifyOptionalActions() {
             toolbar_layout::moveItemToPosition(layout, kind, QString::fromLatin1(action.id), 0);
     require(storage::ScreenshotToolbarSettings().setLayout(kind, layout),
             "expose optional actions as individual buttons");
-    FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+    snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+    FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
     QStringList requested;
     QObject::connect(&controller, &FloatingToolbarController::actionRequested, &controller,
                      [&](const QString& id) { requested.append(id); });
@@ -978,7 +988,8 @@ void nativeProbe() {
     stored.setPlacement({{QStringLiteral("screen"), screen->name()},
                          {QStringLiteral("x"), 0.75},
                          {QStringLiteral("y"), 0.75}});
-    FloatingToolbarController controller;
+    snow_shot::platform::FocusedWindowMonitor focusMonitor;
+    FloatingToolbarController controller(focusMonitor);
     stored.setEnabled(true);
     pump();
     auto* iconWindow = window("floatingToolbarIconWindow");
@@ -1021,7 +1032,9 @@ void nativeProbe() {
                 qAbs(frame.bottom - monitor.rcMonitor.bottom) <= 1,
             "own native fullscreen fixture fills the entire monitor");
 #endif
-    require(!snow_shot::platform::focusedFullscreenWindowExists(),
+    require(snow_shot::platform::createFocusedWindowMatcher()(
+                {snow_shot::platform::FullscreenWindowFilter::AllWindows, {}}) ==
+                snow_shot::platform::WindowMatch::Unmatched,
             "native detector ignores own focused fullscreen windows");
     for (auto* other : QGuiApplication::screens())
         require(!snow_shot::platform::focusedFullscreenWindowOnScreen(other),
@@ -1058,7 +1071,8 @@ void verifyMenuLifecycle() {
     adqt::widgets::AdTooltip::installApplicationTooltips();
     const storage::FloatingToolbarSettings stored;
     stored.setHideInFullscreen(false);
-    FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+    snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+    FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
     stored.setEnabled(true);
     pump();
     auto* icon = window("floatingToolbarIconWindow")
@@ -1140,7 +1154,8 @@ void verifyHoverPlacement() {
         configuration.setValue(QStringLiteral("screenshot_ui/toolbar_size"), size);
         for (const double x : {0.7, 0.3, 1.0, 0.0}) {
             for (const double y : {0.5, 0.0, 1.0, 0.01, 0.99}) {
-                FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+                snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+                FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
                 // Settle the configured scale before restoring saved placement fractions.
                 pump();
                 stored.setPlacement({{QStringLiteral("x"), x}, {QStringLiteral("y"), y}});
@@ -1242,7 +1257,8 @@ void verifyFeedbackOwnership() {
     for (const bool toolbarMode : {false, true}) {
         stored.setToolbarMode(toolbarMode);
         stored.setEnabled(true);
-        FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+        snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+        FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
         pump();
         auto* surface = window(toolbarMode ? "floatingToolbarWindow" : "floatingToolbarIconWindow");
         require(surface && surface->isVisible(), "startup fixture shows the floating surface");
@@ -1300,7 +1316,8 @@ void verifyToolbarIconSizing() {
     auto& configuration = storage::ApplicationStorage::instance().configuration();
     for (const bool startInToolbarMode : {false, true}) {
         stored.setToolbarMode(startInToolbarMode);
-        FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+        snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+        FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
         stored.setEnabled(true);
         pump();
         for (const auto& size :
@@ -1354,7 +1371,8 @@ void verifyToolbarEdgePlacement() {
         configuration.setValue(QStringLiteral("screenshot_ui/toolbar_size"), size);
         stored.setToolbarMode(false);
         stored.setPlacement({{QStringLiteral("x"), 0.5}, {QStringLiteral("y"), 0.5}});
-        FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+        snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+        FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
         stored.setEnabled(true);
         pump();
         stored.setToolbarMode(true);
@@ -1412,7 +1430,8 @@ void verifyToolbarEdgePlacement() {
 void verifyIconActivation() {
     const storage::FloatingToolbarSettings stored;
     stored.setHideInFullscreen(false);
-    FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+    snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+    FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
     stored.setEnabled(true);
     QStringList actions;
     QObject::connect(&controller, &FloatingToolbarController::actionRequested, &controller,
@@ -1489,9 +1508,11 @@ void verifyIconActivation() {
         QApplication::installTranslator(&translator);
         pump();
         const auto content = adqt::widgets::AdTooltip::widgetContent(icon);
-        const QString shortcut = toolbarMode ? snow_shot::shortcuts::formatShortcutListDisplayText(
-                                                   storage::ShortcutSettings().screenshot())
-                                             : QString();
+        const QString shortcut =
+            toolbarMode
+                ? snow_shot::shortcuts::formatShortcutListDisplayText(
+                      storage::GlobalShortcutSettings().bindings(GlobalShortcutAction::Screenshot))
+                : QString();
         require(icon->accessibleName() == (opensToolbar
                                                ? QStringLiteral("Translated show toolbar")
                                                : QStringLiteral("Translated screenshot")) &&
@@ -1532,7 +1553,8 @@ void verifyWindows(const QString& visualDirectory) {
     bool fullscreen = false;
     int polls = 0;
     const storage::FloatingToolbarSettings stored;
-    FloatingToolbarController controller(nullptr, [&](QScreen*) {
+    snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+    FloatingToolbarController controller(focusMonitor, [&](QScreen*) {
         ++polls;
         return fullscreen;
     });
@@ -1622,10 +1644,12 @@ void verifyWindows(const QString& visualDirectory) {
     pump();
     require(iconWindow->isVisible(), "last completion restores icon");
     fullscreen = true;
-    timer(controller, "floatingToolbarFullscreenTimer");
+    focusMonitor.pollRequested();
+    pump();
     require(!iconWindow->isVisible(), "fullscreen on target monitor hides icon");
     fullscreen = false;
-    timer(controller, "floatingToolbarFullscreenTimer");
+    focusMonitor.pollRequested();
+    pump();
     require(iconWindow->isVisible(), "leaving fullscreen restores icon");
     stored.setHideDuringCapture(false);
     pump();
@@ -1809,7 +1833,7 @@ void verifyWindows(const QString& visualDirectory) {
     require(!stored.enabled() && !window("floatingToolbarIconWindow") &&
                 !window("floatingToolbarWindow"),
             "Close persists off and releases desktop surfaces");
-    auto* poll = controller.findChild<QTimer*>(QStringLiteral("floatingToolbarFullscreenTimer"));
+    auto* poll = focusMonitor.findChild<QTimer*>(QStringLiteral("focusedWindowPoll"));
     require(poll && !poll->isActive(), "disabled fullscreen polling stops");
     const auto placement = stored.placement();
     stored.setEnabled(true);
@@ -1833,7 +1857,8 @@ void verifyMemoryIdleSafety() {
     const storage::FloatingToolbarSettings stored;
     stored.setToolbarMode(true);
     stored.setHideInFullscreen(false);
-    FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+    snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+    FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
     stored.setEnabled(true);
     pump();
     auto* toolbar = window("floatingToolbarWindow");
@@ -1888,7 +1913,8 @@ void benchmark() {
     const storage::FloatingToolbarSettings stored;
     stored.setToolbarMode(false);
     stored.setHideInFullscreen(false);
-    FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+    snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+    FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
     QElapsedTimer clock;
     clock.start();
     stored.setEnabled(true);
@@ -1951,8 +1977,7 @@ void benchmark() {
     stored.setEnabled(false);
     pump();
     require(!window("floatingToolbarIconWindow") && !window("floatingToolbarWindow") &&
-                !controller.findChild<QTimer*>(QStringLiteral("floatingToolbarFullscreenTimer"))
-                     ->isActive(),
+                !focusMonitor.findChild<QTimer*>(QStringLiteral("focusedWindowPoll"))->isActive(),
             "disabled benchmark state retains no native surfaces or polling");
 }
 } // namespace

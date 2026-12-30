@@ -166,6 +166,50 @@ void exportsOmitLocalDirectories(const QTemporaryDir& temporary) {
     }
 }
 
+void specificAppsStayOnThisDevice(const QTemporaryDir& temporary) {
+    const QString apps = QStringLiteral("global_shortcuts/specific_apps");
+    const QString filter = QStringLiteral("global_shortcuts/fullscreen_window_filter");
+    const QString none = QStringLiteral("none");
+#ifdef Q_OS_WIN
+    const QJsonArray local{QStringLiteral("C:/Tools/Editor.exe")};
+    const QJsonArray foreign{QStringLiteral("D:/Tools/Editor.exe")};
+#else
+    const QJsonArray local{QStringLiteral("/Applications/Editor.app")};
+    const QJsonArray foreign{QStringLiteral("/Users/test/Applications/Editor.app")};
+#endif
+    const int schema = storage::ConfigurationSchema::currentVersion();
+    const auto archive = temporary.filePath(QStringLiteral("specific-apps.zip"));
+    for (const bool redact : {false, true}) {
+        require(storage::ConfigurationArchive::write(archive, {{apps, local}, {filter, none}},
+                                                     schema, redact)
+                    .isEmpty(),
+                "export automatic disabling settings");
+        const auto json = readZipConfiguration(archive);
+        require(!json.contains(apps) && json.value(filter) == none,
+                "both UI and automation exports retain None and omit app paths");
+    }
+
+    storage::ConfigurationStore store(temporary.filePath(QStringLiteral("specific-apps.json")),
+                                      true, true, 60000);
+    require(store.setValue(apps, local), "save apps on the receiving device");
+    for (const bool includePaths : {false, true}) {
+        if (includePaths) {
+            writeZip(archive, {{QStringLiteral("manifest.json"), manifestBytes(schema)},
+                               {QStringLiteral("config.json"),
+                                configurationBytes({{apps, foreign}, {filter, none}})}});
+        }
+        auto imported = storage::ConfigurationArchive::read(archive);
+        require(imported.isValid() && !imported.values.contains(apps) &&
+                    !imported.explicitlyImported.contains(apps),
+                "archives cannot supply app paths even when a list was explicitly inserted");
+        imported.preserveLocalPaths(store.snapshot());
+        require(store.applySnapshot(imported.values, imported.schemaVersion,
+                                    &imported.explicitlyImported) &&
+                    store.value(apps) == local && store.value(filter) == none,
+                "imports preserve the receiving device's app list and apply the portable filter");
+    }
+}
+
 void importsPreserveOmittedDirectories(const QTemporaryDir& temporary) {
     const QString imageKey = QStringLiteral("screenshot/image_save_directory");
     const QString videoKey = QStringLiteral("screen_recording/video_save_directory");
@@ -188,7 +232,7 @@ void importsPreserveOmittedDirectories(const QTemporaryDir& temporary) {
             "an archive omitting local directories must be writable");
     auto imported = storage::ConfigurationArchive::read(path);
     require(imported.isValid(), "the directory import fixture must be readable");
-    imported.preserveOmittedDirectories(store.snapshot());
+    imported.preserveLocalPaths(store.snapshot());
     require(store.applySnapshot(imported.values, imported.schemaVersion) &&
                 store.flushNow().success,
             "an archive preserving directories must apply and persist successfully");
@@ -215,7 +259,7 @@ void importsPreserveOmittedDirectories(const QTemporaryDir& temporary) {
                               {QStringLiteral("config.json"), configurationBytes(configuration)}});
         auto legacy = storage::ConfigurationArchive::read(legacyPath);
         require(legacy.isValid(), "older archives with explicit directories must remain readable");
-        legacy.preserveOmittedDirectories(store.snapshot());
+        legacy.preserveLocalPaths(store.snapshot());
         require(store.applySnapshot(legacy.values, legacy.schemaVersion) &&
                     store.flushNow().success,
                 "older archives with explicit directories must apply and persist");
@@ -940,6 +984,7 @@ int main(int argc, char** argv) {
     smartSelectionArchivesMigrateAndRoundTrip(temporary);
     roundTripPreservesValuesAndSchemaVersion(temporary);
     exportsOmitLocalDirectories(temporary);
+    specificAppsStayOnThisDevice(temporary);
     importsPreserveOmittedDirectories(temporary);
     autoSaveAfterExecutionArchivesMigrateAndRoundTrip(temporary);
     pinnedOcrShortcutArchiveMigrates(temporary);

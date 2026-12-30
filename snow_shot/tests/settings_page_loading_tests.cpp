@@ -1,10 +1,14 @@
 #include "../src/presentation/radialmenu/radialmenurenderer.h"
 #include "physical_key_test_support.h"
+#include "settings_shortcut_backend.h"
+#include "snow_shot/platform/applicationpicker.h"
 #include "snow_shot/presentation/components/settingspagewidget.h"
+#include "snow_shot/presentation/components/specificappssettingswidget.h"
 #include "snow_shot/presentation/components/formfields.h"
 #include "snow_shot/presentation/components/pathinput.h"
 #include "snow_shot/presentation/components/toolbareditorsettingswidget.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
+#include "snow_shot/presentation/focusedinputcontroller.h"
 #include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
 #include "snow_shot/presentation/languagemanager.h"
 #include "snow_shot/presentation/settings/settingsbackend.h"
@@ -39,7 +43,9 @@
 #include <QDropEvent>
 #include <QEvent>
 #include <QFontDatabase>
+#include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QKeyEvent>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -1605,8 +1611,234 @@ void reorganizedSettingsPreserveIndependentState(const settings::SettingsRegistr
             "restore language and appearance for subsequent checks");
 }
 
+#ifdef Q_OS_WIN
+void windowsAppPickerSelectsOneExecutable(const QString& path) {
+    const bool previous = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    QWidget owner;
+    owner.show();
+    for (const bool accept : {false, true}) {
+        QStringList results;
+        snow_shot::platform::chooseApplicationPath(
+            &owner, [&](const QString& selected) { results.append(selected); });
+        QPointer<QFileDialog> picker = owner.findChild<QFileDialog*>();
+        require(picker && picker->isVisible() && picker->fileMode() == QFileDialog::ExistingFile &&
+                    picker->selectedNameFilter().contains(QStringLiteral("*.exe")) &&
+                    results.isEmpty(),
+                "the application picker waits for one existing executable");
+        picker->selectFile(path);
+        if (accept)
+            require(QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection),
+                    "accept the selected executable");
+        else
+            picker->reject();
+        drainEvents();
+        require(!picker && results == QStringList{accept ? path : QString()},
+                "the picker completes once with the selected path or an empty cancellation");
+    }
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, previous);
+}
+#endif
+
+QString createTestApplication(const QTemporaryDir& directory, const QString& folder) {
+    const QString root = directory.filePath(folder);
+    require(QDir().mkpath(root), "create local app directory");
+#ifdef Q_OS_MACOS
+    const QString path = root + QStringLiteral("/Editor.app");
+    require(QDir().mkpath(path + QStringLiteral("/Contents/MacOS")), "create test bundle");
+    QFile plist(path + QStringLiteral("/Contents/Info.plist"));
+    require(plist.open(QIODevice::WriteOnly) &&
+                plist.write("<plist version=\"1.0\"><dict>"
+                            "<key>CFBundlePackageType</key><string>APPL</string>"
+                            "<key>CFBundleExecutable</key><string>Editor</string>"
+                            "</dict></plist>") > 0,
+            "write test bundle metadata");
+    plist.close();
+    QFile executable(path + QStringLiteral("/Contents/MacOS/Editor"));
+#else
+    const QString path = root + QStringLiteral("/Editor.exe");
+    QFile executable(path);
+#endif
+    require(executable.open(QIODevice::WriteOnly), "create local app fixture");
+#ifdef Q_OS_MACOS
+    require(executable.setPermissions(executable.permissions() | QFileDevice::ExeOwner),
+            "mark bundle executable");
+#endif
+    return path;
+}
+
+void specificAppsDialog(const settings::SettingsRegistry& registry,
+                        settings::SettingsRuntimeSession& session) {
+    using namespace adqt::widgets;
+    const auto* field = registry.fieldForCustom(settings::SettingsCustomRenderer::SpecificApps);
+    require(field && field->definition, "the app list is a registered setting");
+    QTemporaryDir directory;
+    require(directory.isValid(), "temporary apps directory");
+    const auto first = createTestApplication(directory, QString(80, u'A'));
+    const auto second = createTestApplication(directory, QStringLiteral("other"));
+#ifdef Q_OS_WIN
+    windowsAppPickerSelectsOneExecutable(second);
+#endif
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const snow_shot::storage::GlobalShortcutSettings preferences;
+    std::function<void(QString)> pickerResult;
+    QWidget owner;
+    auto* layout = new QVBoxLayout(&owner);
+    auto* row = new SpecificAppsSettingsWidget(
+        *field->definition, session, &owner,
+        [&pickerResult](QWidget*, std::function<void(QString)> completion) {
+            pickerResult = std::move(completion);
+        });
+    layout->addWidget(row);
+    owner.resize(760, 620);
+    owner.show();
+    drainEvents();
+    auto* manage = row->findChild<AdButton*>(QStringLiteral("specificAppsManage"));
+    require(manage && manage->isEnabled() && row->focusProxy() == manage &&
+                manage->text() == QStringLiteral("Manage apps (0)") && !row->findChild<AdModal*>(),
+            "the empty app list exposes a keyboard accessible button and defers its dialog");
+    const auto open = [&] {
+        QTest::keyClick(manage, Qt::Key_Space);
+        drainEvents();
+        auto* modal = row->findChild<AdModal*>(QStringLiteral("specificAppsDialog"));
+        require(modal && modal->isOpen() && modal->contentWidget() && modal->acceptButton() &&
+                    modal->rejectButton(),
+                "keyboard activation opens the app management dialog");
+        return modal;
+    };
+    auto* modal = open();
+    auto* body = modal->contentWidget();
+    auto* add = body->findChild<AdButton*>(QStringLiteral("specificAppsAdd"));
+    auto* alert = body->findChild<AdAlert*>();
+    auto* empty = body->findChild<QLabel*>(QStringLiteral("specificAppsEmpty"));
+    auto* scroll = body->findChild<AdScrollArea*>();
+    const auto removes = [&] {
+        return modal->contentWidget()->findChildren<AdButton*>(
+            QStringLiteral("specificAppsRemove"));
+    };
+    require(add && add->isVisible() && empty && empty->isVisible() && alert && scroll &&
+                scroll->isHidden() && removes().isEmpty(),
+            "Add app is visible before any apps have been selected");
+    require(body->findChildren<QLabel*>(Qt::FindDirectChildrenOnly) == QList<QLabel*>{empty},
+            "the empty app list shows only the empty state without a path matching hint");
+    const auto choose = [&](const QString& path) {
+        add->click();
+        require(!add->isEnabled() && pickerResult, "only one picker may be active");
+        pickerResult(path);
+        pickerResult = {};
+        drainEvents();
+        require(add->isEnabled(), "picker completion re-enables Add app");
+    };
+    choose({});
+    require(alert->isHidden() && removes().isEmpty(), "picker cancellation is a no-op");
+    choose(directory.filePath(QStringLiteral("invalid.txt")));
+    require(alert->isVisible() && removes().isEmpty(), "an invalid app never joins the draft");
+    choose(directory.filePath(QFileInfo(first).fileName()));
+    require(alert->isVisible() && removes().isEmpty(), "a missing installation cannot be added");
+    choose(first);
+    choose(first);
+    require(alert->isVisible() && alert->severity() == AdAlert::Severity::Info &&
+                removes().size() == 1,
+            "duplicate selections leave a single row");
+    choose(second);
+    require(alert->isHidden() && empty->isHidden() && scroll->isVisible() &&
+                removes().size() == 2 && scroll->verticalScrollBar()->maximum() == 0 &&
+                removes().first()->accessibleName().contains(QDir::toNativeSeparators(first)) &&
+                removes().last()->accessibleName().contains(QDir::toNativeSeparators(second)) &&
+                removes().first()->toolTip() == QDir::toNativeSeparators(first) &&
+                preferences.specificApps().isEmpty(),
+            "two installations with identical names have accessible full paths and remain drafts");
+
+    auto& language = snow_shot::presentation::LanguageManager::instance();
+    for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                               QStringLiteral("ru"), QStringLiteral("en_US")}) {
+        require(language.setLanguage(locale), "switch app dialog language");
+        drainEvents();
+        require(modal->windowTitle() == field->definition->title.translated() &&
+                    modal->acceptText() == SpecificAppsSettingsWidget::tr("Save") &&
+                    modal->rejectText() == SpecificAppsSettingsWidget::tr("Cancel") &&
+                    add->text() == SpecificAppsSettingsWidget::tr("Add app") &&
+                    removes().size() == 2 &&
+                    removes().first()->text() == SpecificAppsSettingsWidget::tr("Remove"),
+                "an open dialog retranslates without losing its draft");
+    }
+
+    store.suspendWrites(true);
+    modal->acceptButton()->click();
+    drainEvents();
+    require(modal->isOpen() && alert->isVisible() && removes().size() == 2 &&
+                preferences.specificApps().isEmpty(),
+            "a rejected save keeps the draft visible with a retryable error");
+    store.suspendWrites(false);
+    modal->acceptButton()->click();
+    drainEvents();
+    const QStringList saved{first, second};
+    require(preferences.specificApps() == saved &&
+                manage->text() == QStringLiteral("Manage apps (2)") && !row->findChild<AdModal*>(),
+            "retry saves both apps together and updates the count");
+    modal = open();
+    require(removes().size() == 2, "saved apps reappear on reopen");
+    add = modal->contentWidget()->findChild<AdButton*>(QStringLiteral("specificAppsAdd"));
+    scroll = modal->contentWidget()->findChild<AdScrollArea*>();
+    for (int index = 0; index < 5; ++index)
+        choose(createTestApplication(directory, QString::number(index)));
+    require(scroll->verticalScrollBar()->maximum() > 0 &&
+                scroll->horizontalScrollBar()->maximum() == 0 && add->isVisible() &&
+                modal->acceptButton()->isVisible(),
+            "long lists scroll vertically while Add app and Save remain available");
+    owner.resize(512, 316);
+    drainEvents();
+    const auto insideOwner = [&](const QWidget* widget) {
+        return owner.rect().contains(QRect(widget->mapTo(&owner, QPoint{}), widget->size()));
+    };
+    require(insideOwner(add) && insideOwner(modal->acceptButton()) &&
+                insideOwner(modal->rejectButton()) && scroll->verticalScrollBar()->maximum() > 0,
+            "the modal keeps both actions visible at the minimum settings window size");
+    owner.resize(760, 620);
+    drainEvents();
+    QTest::keyClick(add, Qt::Key_Escape);
+    drainEvents();
+    require(!row->findChild<AdModal*>() && preferences.specificApps() == saved,
+            "Escape discards additions");
+    modal = open();
+    QTest::keyClick(removes().first(), Qt::Key_Space);
+    drainEvents();
+    require(removes().size() == 1, "a keyboard user can remove one installation");
+    modal->rejectButton()->click();
+    drainEvents();
+    require(preferences.specificApps() == saved, "Cancel discards removals");
+    modal = open();
+    removes().first()->click();
+    drainEvents();
+    modal->acceptButton()->click();
+    drainEvents();
+    require(preferences.specificApps() == QStringList{second}, "Save removes only the chosen app");
+    modal = open();
+    removes().first()->click();
+    drainEvents();
+    require(preferences.setSpecificApps(saved),
+            "change stored apps before the queued session refresh");
+    modal->acceptButton()->click();
+    drainEvents();
+    require(modal->isOpen() && modal->contentWidget()->findChild<AdAlert*>()->isVisible() &&
+                preferences.specificApps() == saved,
+            "a stale draft cannot overwrite an external change");
+    modal->rejectButton()->click();
+    drainEvents();
+    require(session.submitDraft(field->id, QStringList{second}), "restore the saved app list");
+    modal = open();
+    modal->contentWidget()->findChild<AdButton*>(QStringLiteral("specificAppsAdd"))->click();
+    require(bool(pickerResult), "pending picker result");
+    modal->closeButton()->click();
+    drainEvents();
+    pickerResult(first);
+    require(preferences.specificApps() == QStringList{second},
+            "a picker response after closing the dialog cannot change saved apps");
+}
+
 void fullscreenDisablingSettings(const settings::SettingsRegistry& registry,
                                  settings::SettingsRuntimeSession& session) {
+    specificAppsDialog(registry, session);
     SettingsPageWidget shortcuts(registry, QStringLiteral("global-hotkeys"), session);
     shortcuts.resize(880, 760);
     shortcuts.show();
@@ -1623,6 +1855,14 @@ void fullscreenDisablingSettings(const settings::SettingsRegistry& registry,
                 session.selectValue(settings::SettingsSelectBinding::FullscreenWindowFilter) ==
                     QStringLiteral("game_windows"),
             "the game filter selector materializes and remains editable while suppression is off");
+    filter->setCurrentValue(QStringLiteral("none"));
+    auto* manage =
+        shortcuts.findChild<adqt::widgets::AdButton*>(QStringLiteral("specificAppsManage"));
+    require(manage && manage->isEnabled() && manage->text() == QStringLiteral("Manage apps (1)") &&
+                session.selectValue(settings::SettingsSelectBinding::FullscreenWindowFilter) ==
+                    QStringLiteral("none") &&
+                manage->mapTo(&shortcuts, QPoint()).y() > filter->mapTo(&shortcuts, QPoint()).y(),
+            "None disables only the fullscreen rule and leaves saved apps editable");
     using MultiSelectBinding = settings::SettingsMultiSelectBinding;
     auto* scope = shortcuts.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("settings-control-global-hotkeys-disable-scope"));
@@ -1630,21 +1870,20 @@ void fullscreenDisablingSettings(const settings::SettingsRegistry& registry,
     const QVariantList bothScopes{QStringLiteral("global_shortcuts"),
                                   QStringLiteral("global_mouse")};
     require(scope && scope->isEnabled() && scope->currentValues() == defaultScope &&
-                scope->mapTo(&shortcuts, QPoint()).y() > filter->mapTo(&shortcuts, QPoint()).y(),
-            "the scope appears below the window filter with shortcuts selected");
+                scope->mapTo(&shortcuts, QPoint()).y() > manage->mapTo(&shortcuts, QPoint()).y(),
+            "the shared scope appears below both rules with shortcuts selected");
     scope->setCurrentValues(bothScopes);
-    require(session.multiSelectValue(MultiSelectBinding::FullscreenDisableScope) == bothScopes,
+    require(session.multiSelectValue(MultiSelectBinding::WindowDisableScope) == bothScopes,
             "choosing both scopes in the control saves both selections");
     scope->setCurrentValues({});
-    require(
-        session.multiSelectValue(MultiSelectBinding::FullscreenDisableScope).isEmpty() &&
-            session.applyMultiSelectValue(MultiSelectBinding::FullscreenDisableScope, bothScopes),
-        "the user can clear the scope and then select both options again");
+    require(session.multiSelectValue(MultiSelectBinding::WindowDisableScope).isEmpty() &&
+                session.applyMultiSelectValue(MultiSelectBinding::WindowDisableScope, bothScopes),
+            "the user can clear the scope and then select both options again");
     const auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
     const auto screenshotShortcut =
         configuration.value(QStringLiteral("global_shortcuts/screenshot"));
-    require(session.applySwitchValue(
-                settings::SettingsSwitchBinding::DisableShortcutsOnFocusedFullscreen, true) &&
+    require(session.applySwitchValue(settings::SettingsSwitchBinding::FocusedWindowRulesEnabled,
+                                     true) &&
                 session.applySelectValue(settings::SettingsSelectBinding::FullscreenWindowFilter,
                                          QStringLiteral("all_windows")) &&
                 session.reset(settings::SettingsSectionReset::GlobalShortcuts) &&
@@ -1660,25 +1899,30 @@ void fullscreenDisablingSettings(const settings::SettingsRegistry& registry,
     drainEvents();
     require(filter->currentValue() == QStringLiteral("game_windows") && filter->isEnabled(),
             "reset refreshes the selected game filter while leaving it editable");
-    require(scope->currentValues() == defaultScope,
-            "reset restores only the global shortcuts scope");
+    require(scope->currentValues() == defaultScope &&
+                manage->text() == QStringLiteral("Manage apps (0)") &&
+                configuration.value(QStringLiteral("global_shortcuts/specific_apps")) ==
+                    QJsonValue(QJsonArray{}),
+            "reset restores the shortcut scope and clears the app list");
     auto& filterLanguage = snow_shot::presentation::LanguageManager::instance();
-    for (const QString& locale :
-         {QStringLiteral("en_US"), QStringLiteral("zh_CN"), QStringLiteral("zh_TW")}) {
+    for (const QString& locale : {QStringLiteral("en_US"), QStringLiteral("zh_CN"),
+                                  QStringLiteral("zh_TW"), QStringLiteral("ru")}) {
         require(filterLanguage.setLanguage(locale), "switch fullscreen filter settings language");
         drainEvents();
         const auto options = filter->options();
         const auto scopeOptions = scope->options();
-        const QString title = QCoreApplication::translate("SettingsCatalog", "Window filter type");
+        const QString title =
+            QCoreApplication::translate("SettingsCatalog", "Fullscreen window filter type");
         bool hasTitle = false;
         for (const auto* label : shortcuts.findChildren<QLabel*>())
             hasTitle = hasTitle || label->text() == title;
         require(
-            hasTitle && options.size() == 2 &&
+            hasTitle && options.size() == 3 &&
                 options.at(0).label ==
                     QCoreApplication::translate("SettingsCatalog", "All windows") &&
                 options.at(1).label ==
                     QCoreApplication::translate("SettingsCatalog", "Game windows") &&
+                options.at(2).label == QCoreApplication::translate("SettingsCatalog", "None") &&
                 filter->currentValue() == QStringLiteral("game_windows"),
             "language changes retranslate filter titles and options without changing its value");
         const QString scopeTitle = QCoreApplication::translate("SettingsCatalog", "Disable scope");
@@ -1875,26 +2119,51 @@ void unchangedPresentation(const settings::SettingsRegistry& registry,
     require(select->model() == model, "identical options must retain the selector model");
 }
 
-class SettingsTestShortcutBackend final : public snow_shot::presentation::GlobalShortcutBackend {
-  public:
-    void setActivationHandler(ActivationHandler) override {}
-    snow_shot::presentation::GlobalShortcutValidationResult
-    validateShortcut(const snow_shot::shortcuts::ShortcutBinding& binding) const override {
-        return {binding.portableText, true,
-                snow_shot::presentation::GlobalShortcutFailureReason::None, binding};
+void focusChangesRefreshOnlyShortcutStatus(const settings::SettingsRegistry& registry) {
+    using namespace snow_shot::presentation;
+    using snow_shot::platform::WindowMatch;
+    const snow_shot::storage::GlobalShortcutSettings prefs;
+    require(prefs.setFocusedWindowRulesEnabled(true), "enable status-only suppression fixture");
+    snow_shot::platform::FocusedWindowMonitor monitor(nullptr);
+    bool matched = false;
+    FocusedInputController focus(monitor, [&](const auto&) {
+        return matched ? WindowMatch::Matched : WindowMatch::Unmatched;
+    });
+    GlobalShortcutManager shortcuts(
+        std::make_unique<snow_shot::test::SettingsTestShortcutBackend>(), &focus);
+    focus.initialize();
+    shortcuts.initialize();
+    // The asynchronous login item query can otherwise finish during a transition
+    // and independently request a full session refresh.
+    snow_shot::platform::macos::LoginItemService loginItems(
+        {[] { return snow_shot::platform::macos::LoginItemSnapshot{}; }, {}, {}});
+    settings::BuiltInSettingsBackend backend(shortcuts, nullptr, nullptr, nullptr, &loginItems);
+    settings::SettingsRuntimeSession session(registry, backend);
+    drainEvents();
+    int fullRefreshes = 0;
+    int updates = 0;
+    QObject::connect(&session, &settings::SettingsRuntimeSession::refreshed,
+                     [&] { ++fullRefreshes; });
+    QObject::connect(&session, &settings::SettingsRuntimeSession::shortcutStateChanged,
+                     [&] { ++updates; });
+    for (const bool next : {true, false}) {
+        const int before = updates;
+        matched = next;
+        focus.refresh();
+        drainEvents();
+        require(focus.shortcutsSuppressed() == next && updates > before && fullRefreshes == 0,
+                "registration transitions update shortcut fields without refreshing all settings");
     }
-    snow_shot::presentation::GlobalShortcutBackendResult
-    registerShortcut(int, const snow_shot::shortcuts::ShortcutBinding&) override {
-        return {true, snow_shot::presentation::GlobalShortcutFailureReason::None, 0};
-    }
-    void unregisterShortcut(int) override {}
-};
+    require(prefs.setFocusedWindowRulesEnabled(false), "reset status-only suppression fixture");
+    drainEvents();
+    require(fullRefreshes == 1, "a real settings change still refreshes the session");
+}
 
 void pinWindowShortcutSettings(const settings::SettingsRegistry& registry) {
     using namespace snow_shot::presentation;
     constexpr auto action = GlobalShortcutAction::ScreenshotPinWindowToScreen;
-    GlobalShortcutManager shortcuts(std::make_unique<SettingsTestShortcutBackend>(), nullptr,
-                                    [] { return false; });
+    GlobalShortcutManager shortcuts(
+        std::make_unique<snow_shot::test::SettingsTestShortcutBackend>());
     settings::BuiltInSettingsBackend backend(shortcuts);
     settings::SettingsRuntimeSession session(registry, backend);
     SettingsPageWidget page(registry, QStringLiteral("global-hotkeys"), session);
@@ -1911,13 +2180,13 @@ void pinWindowShortcutSettings(const settings::SettingsRegistry& registry) {
             "the window pin shortcut must show Not set with a fresh configuration");
 
     const snow_shot::shortcuts::ShortcutBindingList bindings{QStringLiteral("Ctrl+Alt+F12")};
-    const snow_shot::storage::ShortcutSettings stored;
+    const snow_shot::storage::GlobalShortcutSettings stored;
     require(session.applyShortcuts(action, bindings) &&
-                stored.screenshotPinWindowToScreen() == bindings &&
+                stored.bindings(GlobalShortcutAction::ScreenshotPinWindowToScreen) == bindings &&
                 button->text() != QStringLiteral("Not set"),
             "the global window pin shortcut can be assigned, displayed, and persisted");
     require(session.reset(settings::SettingsSectionReset::ScreenshotShortcuts) &&
-                stored.screenshotPinWindowToScreen().isEmpty() &&
+                stored.bindings(GlobalShortcutAction::ScreenshotPinWindowToScreen).isEmpty() &&
                 button->text() == QStringLiteral("Not set"),
             "resetting Screenshot shortcuts restores the unset window pin shortcut");
 }
@@ -1925,8 +2194,8 @@ void pinWindowShortcutSettings(const settings::SettingsRegistry& registry) {
 void selectedImagesSettings(const settings::SettingsRegistry& registry) {
     using namespace snow_shot::presentation;
     constexpr auto action = GlobalShortcutAction::StitchSelectedImages;
-    GlobalShortcutManager shortcuts(std::make_unique<SettingsTestShortcutBackend>(), nullptr,
-                                    [] { return false; });
+    GlobalShortcutManager shortcuts(
+        std::make_unique<snow_shot::test::SettingsTestShortcutBackend>());
     settings::BuiltInSettingsBackend backend(shortcuts);
     settings::SettingsRuntimeSession session(registry, backend);
     SettingsPageWidget page(registry, QStringLiteral("global-hotkeys"), session);
@@ -1987,27 +2256,30 @@ void selectedImagesSettings(const settings::SettingsRegistry& registry) {
             "the mouse toggle row dispatches its action without an assigned key");
     const snow_shot::shortcuts::ShortcutBindingList bindings{QStringLiteral("Ctrl+Alt+F8"),
                                                              QStringLiteral("Ctrl+Alt+F9")};
-    const snow_shot::storage::ShortcutSettings stored;
-    const auto screenshot = stored.screenshot();
+    const snow_shot::storage::GlobalShortcutSettings stored;
+    const auto screenshot = stored.bindings(GlobalShortcutAction::Screenshot);
     const snow_shot::shortcuts::ShortcutBindingList splitBindings{QStringLiteral("Ctrl+Alt+F10"),
                                                                   QStringLiteral("Ctrl+Alt+F11")};
     const snow_shot::shortcuts::ShortcutBindingList editBindings{QStringLiteral("Ctrl+Alt+F12")};
     const snow_shot::shortcuts::ShortcutBindingList mouseBindings{QStringLiteral("Ctrl+Alt+F7")};
-    require(session.applyShortcuts(action, bindings) && stored.stitchSelectedImages() == bindings &&
+    require(session.applyShortcuts(action, bindings) &&
+                stored.bindings(GlobalShortcutAction::StitchSelectedImages) == bindings &&
                 session.applyShortcuts(GlobalShortcutAction::SplitSelectedImages, splitBindings) &&
-                stored.splitSelectedImages() == splitBindings &&
+                stored.bindings(GlobalShortcutAction::SplitSelectedImages) == splitBindings &&
                 session.applyShortcuts(GlobalShortcutAction::EditSelectedImages, editBindings) &&
-                stored.editSelectedImages() == editBindings &&
+                stored.bindings(GlobalShortcutAction::EditSelectedImages) == editBindings &&
                 session.applyShortcuts(GlobalShortcutAction::CompressSelectedImages,
                                        {QStringLiteral("Ctrl+Alt+F6")}) &&
-                !stored.compressSelectedImages().isEmpty() &&
+                !stored.bindings(GlobalShortcutAction::CompressSelectedImages).isEmpty() &&
                 session.applyShortcuts(GlobalShortcutAction::ToggleGlobalMouse, mouseBindings) &&
-                stored.toggleGlobalMouse() == mouseBindings &&
+                stored.bindings(GlobalShortcutAction::ToggleGlobalMouse) == mouseBindings &&
                 session.reset(settings::SettingsSectionReset::OtherShortcuts) &&
-                stored.editSelectedImages().isEmpty() &&
-                stored.compressSelectedImages().isEmpty() &&
-                stored.stitchSelectedImages().isEmpty() && stored.splitSelectedImages().isEmpty() &&
-                stored.toggleGlobalMouse().isEmpty() && stored.screenshot() == screenshot,
+                stored.bindings(GlobalShortcutAction::EditSelectedImages).isEmpty() &&
+                stored.bindings(GlobalShortcutAction::CompressSelectedImages).isEmpty() &&
+                stored.bindings(GlobalShortcutAction::StitchSelectedImages).isEmpty() &&
+                stored.bindings(GlobalShortcutAction::SplitSelectedImages).isEmpty() &&
+                stored.bindings(GlobalShortcutAction::ToggleGlobalMouse).isEmpty() &&
+                stored.bindings(GlobalShortcutAction::Screenshot) == screenshot,
             "Other reset clears its own keys and preserves screenshot keys");
     auto& languages = LanguageManager::instance();
     for (const auto* locale : {"zh_CN", "zh_TW"}) {
@@ -2128,8 +2400,8 @@ void skinControlsCommitAndRetranslate(const settings::SettingsRegistry& registry
 void globalShortcutInfoNavigates(const settings::SettingsRegistry& registry) {
     using namespace snow_shot::presentation;
     using adqt::widgets::AdAlert;
-    GlobalShortcutManager shortcuts(std::make_unique<SettingsTestShortcutBackend>(), nullptr,
-                                    [] { return false; });
+    GlobalShortcutManager shortcuts(
+        std::make_unique<snow_shot::test::SettingsTestShortcutBackend>());
     settings::BuiltInSettingsBackend backend(shortcuts);
     settings::SettingsRuntimeSession session(registry, backend);
     SettingsPageWidget page(registry, QStringLiteral("global-hotkeys"), session);
@@ -2213,8 +2485,9 @@ void globalShortcutInfoNavigates(const settings::SettingsRegistry& registry) {
     require(!linkPoint.isNull(), "the wrapped text must contain a clickable link");
     QTest::mouseClick(message, Qt::LeftButton, Qt::NoModifier, linkPoint);
     drainEvents();
-    require(navigations == 1 &&
-                snow_shot::storage::ShortcutSettings().screenshotPinWindowToScreen().isEmpty(),
+    require(navigations == 1 && snow_shot::storage::GlobalShortcutSettings()
+                                    .bindings(GlobalShortcutAction::ScreenshotPinWindowToScreen)
+                                    .isEmpty(),
             "following the link must discard the draft without a confirmation prompt");
     button->click();
     drainEvents();
@@ -3508,6 +3781,7 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--fullscreen-settings-only"))) {
         fullscreenDisablingSettings(registry, session);
+        focusChangesRefreshOnlyShortcutStatus(registry);
         storage.shutdown();
         return 0;
     }

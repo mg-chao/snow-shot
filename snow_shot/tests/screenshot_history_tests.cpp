@@ -6489,7 +6489,7 @@ void unrelatedGlobalShortcutsLeaveScreenshotToolsUntouched() {
           GlobalAction::OpenCaptureHistory, GlobalAction::OpenSettings,
           GlobalAction::PinClipboardContent, GlobalAction::TranslateSelectedText,
           GlobalAction::PinSelectedFiles, GlobalAction::RestoreLastClosedWindows,
-          GlobalAction::ToggleGlobalShortcuts, GlobalAction::ToggleDisableOnFocusedFullscreenWindow,
+          GlobalAction::ToggleGlobalShortcuts, GlobalAction::ToggleFocusedWindowRules,
           GlobalAction::OpenPinToScreenManagement, GlobalAction::GlobalCanvas,
           GlobalAction::SwitchWindowGroup})
         require(!shortcuts.handleGlobalScreenshotShortcut(action, true) && activations == 0 &&

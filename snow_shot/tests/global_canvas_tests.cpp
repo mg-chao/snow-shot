@@ -12,6 +12,7 @@
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/shortcuts/globalactioncatalog.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_draw_qt/snow_canvas_runtime.h"
 #include "widgets/button.h"
@@ -1742,10 +1743,12 @@ int main(int argc, char** argv) {
     const QString escapeHint = presentation::formatShortcutListDisplayText({QStringLiteral("Esc")});
     require(exit->toolTip() == QStringLiteral("Exit (%1)").arg(escapeHint),
             "exit tooltip displays the fixed Escape shortcut");
-    require(storage::ShortcutSettings().setGlobalCanvas({QStringLiteral("Ctrl+F8")}),
+    require(storage::GlobalShortcutSettings().setBindings(
+                presentation::GlobalShortcutAction::GlobalCanvas, {QStringLiteral("Ctrl+F8")}),
             "set shortcut");
     require(toggle->toolTip().contains(presentation::formatShortcutListDisplayText(
-                storage::ShortcutSettings().globalCanvas())),
+                storage::GlobalShortcutSettings().bindings(
+                    presentation::GlobalShortcutAction::GlobalCanvas))),
             "shortcut hint updates immediately");
     CanvasTranslator translator;
     app.installTranslator(&translator);

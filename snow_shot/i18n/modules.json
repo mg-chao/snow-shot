@@ -53,6 +53,8 @@
     "SettingsVariableHelp",
     "ShellContextMenuRegistration",
     "ShortcutKeyRow",
+    "SpecificAppsSettings",
+    "SpecificAppsSettingsWidget",
     "StorageDirectoryChange",
     "StorageStatusSettingsWidget",
     "TextTranslationSettingsWidget",

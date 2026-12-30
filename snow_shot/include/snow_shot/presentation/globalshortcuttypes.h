@@ -15,7 +15,7 @@
 namespace snow_shot::presentation {
 [[nodiscard]] constexpr bool controlsGlobalShortcutGates(GlobalShortcutAction action) {
     return action == GlobalShortcutAction::ToggleGlobalShortcuts ||
-           action == GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow;
+           action == GlobalShortcutAction::ToggleFocusedWindowRules;
 }
 
 enum class GlobalShortcutStatus {

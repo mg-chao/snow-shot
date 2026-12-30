@@ -199,7 +199,7 @@ enum class SettingsSwitchBinding {
     ScreenRecordingAutoExitAfterRecordingEnds,
     ScreenRecordingNotifyAfterExportCompletes,
     ScreenRecordingDeleteFilesOnRecordingClose,
-    DisableShortcutsOnFocusedFullscreen,
+    FocusedWindowRulesEnabled,
     ContextMenuMerge,
     McpEnabled,
     AutoStartAtBoot,
@@ -234,7 +234,7 @@ enum class SettingsMultiSelectBinding {
     DrawingQuickSelectionDisabledTools,
     TrayMenuOptions,
     ContextMenuOptions,
-    FullscreenDisableScope,
+    WindowDisableScope,
     ScreenshotShowCursor,
     ScreenshotShutterSoundNotification,
     SilentExecutionScenarios,
@@ -487,6 +487,7 @@ enum class SettingsCustomRenderer {
     RadialMenuEditor,
     TrayMenuOptions,
     CloudSettingsSync,
+    SpecificApps,
 };
 
 struct SettingsGlobalMouseActionDefinition {
