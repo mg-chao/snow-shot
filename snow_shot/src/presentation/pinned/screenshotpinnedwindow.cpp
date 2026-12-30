@@ -6760,9 +6760,11 @@ void ScreenshotPinnedWindow::synchronizeHiddenTextSelection() {
     m_hiddenTextSelectionSource = sourceIdentity;
     m_hiddenTextSelectionFormatted = formatted;
     m_hiddenTextSelectionSourceTransform = sourceTransform;
+    // The canvas gets focus before the text is ready. Show the layer first so it can
+    // inherit focus from the canvas without taking it from another control.
+    m_recognitionContent->show();
     if (reuse) {
         // Theme/visibility synchronization must preserve an in-progress selection gesture.
-        m_recognitionContent->show();
         updateRecognitionContentGeometry();
         synchronizeQuickTextAnnotationToolbar();
         return;
@@ -6773,14 +6775,13 @@ void ScreenshotPinnedWindow::synchronizeHiddenTextSelection() {
         // Document coordinates are logical text units; the raster's DPR converts them to
         // source pixels. Canvas scaling belongs only in the shared image mapping below.
         m_recognitionContent->showFormattedText(
-            m_formattedTextDocument, ScreenshotOcrTextLayer::RenderingMode::SelectionOnly, false,
-            sourceTransform);
+            m_formattedTextDocument, ScreenshotOcrTextLayer::RenderingMode::SelectionOnly,
+            focusWidget() == m_canvas, sourceTransform);
     } else {
         m_originalOcrPresentation = presentation;
         m_ocrReady = true;
         updateOcrPresentation();
     }
-    m_recognitionContent->show();
     updateRecognitionContentGeometry();
     updateBorderOutline();
     synchronizeQuickTextAnnotationToolbar();
@@ -6812,7 +6813,8 @@ void ScreenshotPinnedWindow::updateOcrPresentation() {
     m_displayOcrPresentation = std::move(presentation);
     if (m_hiddenTextSelection && m_recognitionContent != nullptr) {
         m_recognitionContent->setOcrPresentation(
-            m_displayOcrPresentation, ScreenshotOcrTextLayer::RenderingMode::SelectionOnly, false);
+            m_displayOcrPresentation, ScreenshotOcrTextLayer::RenderingMode::SelectionOnly,
+            focusWidget() == m_canvas);
     } else if (m_ocrMode) {
         if (m_recognitionContent != nullptr) {
             m_recognitionContent->setOcrCopyDefaultsEnabled(
