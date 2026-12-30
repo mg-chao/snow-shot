@@ -41,6 +41,7 @@ class ScreenshotFloatingToolPaletteWindow : public QWidget {
     ScreenshotToolPaletteHost* paletteHost() const;
     void setOwnerWindow(QWidget* owner);
     void setTransientOwnerWindow(QWidget* owner);
+    void setAlwaysOnTop(bool enabled);
     // Preserve the physical baseline when adopting a display reached by native
     // dragging; new capture-region placement normally establishes a new baseline.
     void setPlacementContext(QScreen* screen, const QRect& logicalBounds,
@@ -143,7 +144,7 @@ class ScreenshotFloatingToolPaletteWindow : public QWidget {
     enum class KeyboardFocusRelease { FocusOut, EditingFinished };
     bool registerKeyboardEditor(QWidget* scope, QWidget* editor);
     void queueKeyboardFocusRelease(QWidget* editor, KeyboardFocusRelease reason);
-    void setKeyboardFocusPolicy(bool enabled);
+    void syncWindowHints();
     QSize fixedWindowSizeHint() const;
     QPoint contentOffset() const;
     QPointF dragPositionForEvent(const QPoint& globalPosition) const;
@@ -180,7 +181,7 @@ class ScreenshotFloatingToolPaletteWindow : public QWidget {
     bool m_lastMainToolbarGlobalTopLeftValid = false;
     bool m_processingNativeDpiChange = false;
     bool m_keyboardFocusInteractionActive = false;
-    bool m_changingKeyboardFocusPolicy = false;
+    bool m_applyingWindowHints = false;
     bool m_geometryCommitActive = false;
     bool m_geometryUpdatePending = false;
     bool m_pendingPreserveContentPosition = false;

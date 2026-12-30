@@ -30,6 +30,7 @@
 #include "pinned_animation_fixtures.h"
 #include "bmp_import_fixtures.h"
 #include "image_form_scroll_test_support.h"
+#include "window_always_on_top_test_support.h"
 #include "physical_key_test_support.h"
 
 #include <QApplication>
@@ -959,10 +960,7 @@ void windowPinStartsEnabledAndPreservesEdits() {
     window.document()->append(image(), QStringLiteral("pin-test"));
     flushEvents();
     auto* surface = window.editor()->window();
-    auto* pin = surface->findChild<QToolButton*>(QStringLiteral("ad-modal-always-on-top"));
-    require(pin && pin->isVisible() && pin->isChecked() && window.modal()->windowAlwaysOnTop() &&
-                surface->windowFlags().testFlag(Qt::WindowStaysOnTopHint),
-            "stitching opens pinned with a checked title-bar pin button");
+    auto* pin = requireWindowPin(window.modal(), true, require);
     const auto pinPosition = pin->mapTo(surface, QPoint());
     require(pinPosition.y() < window.editor()->mapTo(surface, QPoint()).y(),
             "stitching pin is in the window header");
@@ -978,15 +976,18 @@ void windowPinStartsEnabledAndPreservesEdits() {
         pin->click();
         window.present();
         flushEvents();
-        require(pin->isChecked() == pinned && window.modal()->windowAlwaysOnTop() == pinned &&
-                    surface->windowFlags().testFlag(Qt::WindowStaysOnTopHint) == pinned,
-                "stitching pin toggles always-on-top and survives repeated presentation");
+        requireWindowPin(window.modal(), pinned, require);
         require(window.modal()->isOpen() && surface->isVisible() &&
                     window.editor()->window() == surface && surface->geometry() == geometry &&
                     window.document()->contentRevision() == revision,
                 "toggling stitching pin preserves the visible window, geometry, and edits");
     }
+    pin->click();
     window.shutdown();
+    ImageStitchingWindow reopened;
+    reopened.present();
+    requireWindowPin(reopened.modal(), false, require)->click();
+    reopened.shutdown();
 }
 
 void windowOpensCenteredOnCurrentScreen() {

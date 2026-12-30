@@ -65,6 +65,7 @@
 #include "snow_shot/presentation/screenshotocrrecognitionservice.h"
 #include "snow_shot/presentation/screenshotocrproxyconfiguration.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
+#include "snow_shot/presentation/windowalwaysontop.h"
 #include "snow_shot/presentation/screenrecordingfolder.h"
 #include "snow_shot/presentation/recordingmicrophones.h"
 #include "snow_shot/presentation/systemtraycontroller.h"
@@ -1948,17 +1949,16 @@ class ApplicationController::Impl {
                 radialMenu.get(), &presentation::RadialMenuController::showMainWindowRequested, &q,
                 [this] { static_cast<void>(actionGate.dispatch([this] { showMainWindow(); })); });
 #ifdef Q_OS_WIN
-            QObject::connect(radialMenu.get(),
-                             &presentation::RadialMenuController::toggleWindowAlwaysOnTopRequested,
-                             &q, [this](QPoint position, WId wheelWindow) {
-                                 runtime::RuntimeActivityTracker::shared().markActivity();
-                                 static_cast<void>(actionGate.dispatch([position, wheelWindow] {
-                                     static_cast<void>(
-                                         platform::windows::toggleWindowAtPointAlwaysOnTop(
-                                             position, wheelWindow,
-                                             &ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface));
-                                 }));
-                             });
+            QObject::connect(
+                radialMenu.get(),
+                &presentation::RadialMenuController::toggleWindowAlwaysOnTopRequested, &q,
+                [this](QPoint position, WId wheelWindow) {
+                    runtime::RuntimeActivityTracker::shared().markActivity();
+                    static_cast<void>(actionGate.dispatch([position, wheelWindow] {
+                        static_cast<void>(platform::windows::toggleWindowAtPointAlwaysOnTop(
+                            position, wheelWindow, &presentation::toggleLocalWindowAlwaysOnTop));
+                    }));
+                });
 #endif
         }
         return *radialMenu;
@@ -2188,7 +2188,7 @@ class ApplicationController::Impl {
         case presentation::GlobalShortcutAction::ToggleWindowUnderCursorAlwaysOnTop:
 #ifdef Q_OS_WIN
             static_cast<void>(platform::windows::toggleWindowUnderCursorAlwaysOnTop(
-                &ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface));
+                &presentation::toggleLocalWindowAlwaysOnTop));
 #endif
             break;
         case presentation::GlobalShortcutAction::PinSelectedFiles: {

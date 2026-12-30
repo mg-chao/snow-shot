@@ -12,6 +12,7 @@
 #include "snowimageqtcodec.h"
 #include "export_dialog_test_support.h"
 #include "image_form_scroll_test_support.h"
+#include "window_always_on_top_test_support.h"
 #include "physical_key_test_support.h"
 #include "theme/theme_manager.h"
 #include "widgets/button.h"
@@ -365,20 +366,25 @@ void runImageCompressionTests() {
         const QSize available = editor->screen()->availableGeometry().size() - QSize(40, 40);
         require(editor->window()->size() == QSize(1100, 660).boundedTo(available),
                 "image compression opens at the default size within the available screen");
+        auto* pin = requireWindowPin(modal, true, require);
 #ifdef Q_OS_MACOS
         auto* caption = editor->window()->findChild<WindowCaption*>();
-        require(caption && caption->pinButton()->isVisible() && caption->pinButton()->isChecked(),
-                "The compression window opens with its existing pin enabled");
-        require(caption->rect().contains(caption->pinButton()->geometry()),
+        require(caption && caption->pinButton() == pin && caption->rect().contains(pin->geometry()),
                 "The compression pin fits in the window caption");
-        for (bool pinned : {false, true}) {
-            caption->pinButton()->click();
-            const bool staysOnTop =
-                editor->window()->windowFlags().testFlag(Qt::WindowStaysOnTopHint);
-            require(modal->windowAlwaysOnTop() == pinned && staysOnTop == pinned,
-                    "The compression pin toggles stacking on its own window");
-        }
 #endif
+        pin->click();
+        requireWindowPin(modal, false, require);
+        {
+            ImageCompressionWindowCoordinator other;
+            other.presentSelectedFiles({}, {});
+            auto* next = child<AdModal>(&other, "imageCompressionWindow");
+            requireWindowPin(next, false, require)->click();
+            requireWindowPin(next, true, require);
+            requireWindowPin(modal, false, require);
+            other.shutdown();
+        }
+        pin->click();
+        requireWindowPin(modal, true, require);
         auto* format = child<AdSelect>(editor, "saveFormatSelect");
         require(format->currentValue() == QStringLiteral("png") && format->options().size() == 7,
                 "PDF defaults to PNG and the compression window offers seven raster formats");

@@ -29,6 +29,7 @@
 #include <QHideEvent>
 #include <QJsonValue>
 #include <QLineEdit>
+#include <QListView>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
@@ -240,6 +241,14 @@ void ScreenshotFloatingToolPaletteWindow::setTransientOwnerWindow(QWidget* owner
     }
     static_cast<void>(winId());
     applyTransientOwnerWindow(this, owner);
+}
+
+void ScreenshotFloatingToolPaletteWindow::setAlwaysOnTop(bool enabled) {
+    // Keep the default for the next native surface without hiding the current one.
+    auto flags = windowFlags();
+    flags.setFlag(Qt::WindowStaysOnTopHint, enabled);
+    overrideWindowFlags(flags);
+    syncWindowHints();
 }
 
 void ScreenshotFloatingToolPaletteWindow::applyTransientOwnerWindow(QWidget* window,
@@ -604,13 +613,13 @@ bool ScreenshotFloatingToolPaletteWindow::nativeEvent(const QByteArray& eventTyp
     adqt::widgets::detail::constrainTopLevelToolStackingToOwner(this, message);
 #if defined(Q_OS_WIN) || defined(_WIN32)
     const auto* msg = static_cast<MSG*>(message);
-    if (m_changingKeyboardFocusPolicy && msg != nullptr && msg->message == WM_STYLECHANGING &&
+    if (m_applyingWindowHints && msg != nullptr && msg->message == WM_STYLECHANGING &&
         msg->wParam == static_cast<WPARAM>(GWL_EXSTYLE)) {
         auto* style = reinterpret_cast<STYLESTRUCT*>(msg->lParam);
         // Qt 6.11's WindowCreationData::applyWindowFlags clears WS_EX_LAYERED
         // before initialize() restores it. That discards the displayed surface;
         // the next partial input repaint cannot restore the rest of the toolbar.
-        // A focus policy change must preserve the existing layered surface.
+        // Both pin and focus changes must preserve the existing layered surface.
         style->styleNew |= style->styleOld & WS_EX_LAYERED;
     }
 #endif
@@ -1276,11 +1285,26 @@ void ScreenshotFloatingToolPaletteWindow::registerMaterializedScope(QWidget* sco
         }
     }
     for (adqt::widgets::AdSelect* select : selects) {
-        if (select == nullptr || !select->searchEnabled() || select->lineEdit() == nullptr ||
+        if (select == nullptr || select->lineEdit() == nullptr ||
             select->property("snowShotFloatingFocusRegistered").toBool()) {
             continue;
         }
         select->setProperty("snowShotFloatingFocusRegistered", true);
+        if (!select->searchEnabled()) {
+            // A detached list opens without activating. Hand it the active editor's
+            // focus so FocusOut can restore the toolbar's non-activating policy.
+            connect(select, &adqt::widgets::AdSelect::popupVisibleChanged, this,
+                    [this, select](bool visible) {
+                        if (!visible || !m_keyboardFocusInteractionActive ||
+                            QGuiApplication::focusWindow() != windowHandle() ||
+                            select->window() != this || select->focusPolicy() == Qt::NoFocus)
+                            return;
+                        auto* view = select->view();
+                        if (view && view->window() != this)
+                            activateKeyboardWindow(view->window()->windowHandle());
+                    });
+            continue;
+        }
         connect(select, &adqt::widgets::AdSelect::popupOpening, this,
                 [this, select]() { beginKeyboardFocusInteraction(select->lineEdit()); });
         connect(select, &adqt::widgets::AdSelect::popupVisibleChanged, this,
@@ -1308,18 +1332,28 @@ void ScreenshotFloatingToolPaletteWindow::registerMaterializedScope(QWidget* sco
     prewarmScopeIcons(scope);
 }
 
-void ScreenshotFloatingToolPaletteWindow::setKeyboardFocusPolicy(bool enabled) {
-    const QScopedValueRollback<bool> changingPolicy(m_changingKeyboardFocusPolicy, true);
+void ScreenshotFloatingToolPaletteWindow::syncWindowHints() {
+    auto* handle = windowHandle();
+    if (!handle)
+        return;
+
+    // Qt reapplies all native flags at once. The widget owns the persistent
+    // hints, while an active editor temporarily overrides only focus acceptance.
+    const auto defaults = windowFlags();
+    const bool acceptsFocus =
+        m_keyboardFocusInteractionActive || !defaults.testFlag(Qt::WindowDoesNotAcceptFocus);
+    const auto current = handle->flags();
+    auto flags = current;
+    flags.setFlag(Qt::WindowStaysOnTopHint, defaults.testFlag(Qt::WindowStaysOnTopHint));
+    flags.setFlag(Qt::WindowDoesNotAcceptFocus, !acceptsFocus);
+    if (flags == current)
+        return;
+
+    const QScopedValueRollback applying(m_applyingWindowHints, true);
+    handle->setFlags(flags);
 #if defined(Q_OS_WIN) || defined(_WIN32)
-    const WId nativeId = winId();
-#endif
-    // Qt also checks this flag when restoring focus to an editor. Keep its
-    // activation policy in sync with the native window throughout editing.
-    if (QWindow* handle = windowHandle()) {
-        handle->setFlag(Qt::WindowDoesNotAcceptFocus, !enabled);
-    }
-#if defined(Q_OS_WIN) || defined(_WIN32)
-    static_cast<void>(native::setKeyboardFocusEnabled(nativeId, enabled));
+    if (internalWinId() && QGuiApplication::platformName() == QStringLiteral("windows"))
+        static_cast<void>(native::setKeyboardFocusEnabled(internalWinId(), acceptsFocus));
 #endif
 }
 
@@ -1333,7 +1367,10 @@ void ScreenshotFloatingToolPaletteWindow::beginKeyboardFocusInteraction(QWidget*
     ++m_keyboardFocusInteractionGeneration;
     m_keyboardFocusEditor = editor;
     m_keyboardFocusInteractionActive = true;
-    setKeyboardFocusPolicy(true);
+#if defined(Q_OS_WIN) || defined(_WIN32)
+    static_cast<void>(winId());
+#endif
+    syncWindowHints();
     activateKeyboardWindow(windowHandle());
     editor->setFocus(Qt::MouseFocusReason);
 }
@@ -1367,8 +1404,7 @@ void ScreenshotFloatingToolPaletteWindow::endKeyboardFocusInteraction(QWidget* e
 
     m_keyboardFocusInteractionActive = false;
     ++m_keyboardFocusInteractionGeneration;
-    const bool acceptsFocus = !windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus);
-    setKeyboardFocusPolicy(acceptsFocus);
+    syncWindowHints();
 
     // A popup or another window can take focus before the queued FocusOut runs.
     // Restore the owner only while the toolbar still owns activation.

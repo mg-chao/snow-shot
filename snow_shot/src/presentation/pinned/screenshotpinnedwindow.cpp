@@ -27,7 +27,6 @@
 #include "snow_shot/presentation/livewindowsource.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #ifdef Q_OS_WIN
-#include "../../platform/windows/localwindowsurfaceowner.h"
 #include <qt_windows.h>
 #endif
 #include "snow_shot/presentation/screenshotprintservice.h"
@@ -147,7 +146,6 @@
 #include <QPaintEvent>
 #include <QResizeEvent>
 #include <QRegion>
-#include <QSet>
 #include <QSignalBlocker>
 #include <QShowEvent>
 #include <QSizePolicy>
@@ -9853,39 +9851,6 @@ void ScreenshotPinnedWindow::toggleClickThrough() {
     static_cast<void>(setClickThroughMode(!m_clickThroughActive));
 }
 
-std::optional<bool> ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface(WId id) {
-    QWidget* widget = nullptr;
-    bool ownedNativeSurface = false;
-#ifdef Q_OS_WIN
-    if (const auto owner =
-            snow_shot::presentation::LocalWindowSurfaceOwnerBinding::ownerForSurface(id)) {
-        ownedNativeSurface = true;
-        widget = owner->data();
-        if (!widget)
-            return false;
-    }
-#endif
-    if (!ownedNativeSurface)
-        widget = QWidget::find(id);
-    if (widget == nullptr)
-        return std::nullopt;
-
-    // Auxiliary tools are separate native top-level windows with a transient
-    // owner, not QWidget children. Follow that chain before changing any HWND.
-    QSet<QWindow*> visited;
-    for (auto* surface = widget->window()->windowHandle();
-         surface != nullptr && !visited.contains(surface); surface = surface->transientParent()) {
-        visited.insert(surface);
-        if (auto* pin = qobject_cast<ScreenshotPinnedWindow*>(QWidget::find(surface->winId()))) {
-            if (pin->isClosing())
-                return false;
-            pin->toggleAlwaysOnTop();
-            return true;
-        }
-    }
-    return ownedNativeSurface ? std::optional<bool>(false) : std::nullopt;
-}
-
 void ScreenshotPinnedWindow::setAlwaysOnTop(bool enabled) {
     scheduleLivePresentation();
     if (enabled == m_alwaysOnTop) {
@@ -9911,8 +9876,11 @@ void ScreenshotPinnedWindow::setAlwaysOnTop(bool enabled) {
     schedulePersistence();
 }
 
-void ScreenshotPinnedWindow::toggleAlwaysOnTop() {
+bool ScreenshotPinnedWindow::toggleAlwaysOnTop() {
+    if (isClosing())
+        return false;
     setAlwaysOnTop(!m_alwaysOnTop);
+    return true;
 }
 
 void ScreenshotPinnedWindow::setShowBorder(bool enabled) {

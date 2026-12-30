@@ -24,6 +24,7 @@
 #include "snow_shot/storage/persistedselectioncodec.h"
 #include "snow_shot/storage/recordingareahistory.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "windowmemorykeys_p.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/shortcuts/localshortcutcontext.h"
@@ -873,12 +874,10 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::String, nullptr, &kHistoryViewModeValues},
     {u"interface/pinned_window_management_view_mode", stringDefault(u"list"),
      ConfigurationValueKind::String, nullptr, &kHistoryViewModeValues},
-    {u"interface/main_window_geometry", emptyObjectDefault(), ConfigurationValueKind::Structured},
+    {window_memory::mainGeometry, emptyObjectDefault(), ConfigurationValueKind::Structured},
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    {u"interface/translation_window_geometry", emptyObjectDefault(),
-     ConfigurationValueKind::Structured},
-    {u"interface/translation_window_size", emptyObjectDefault(),
-     ConfigurationValueKind::Structured},
+    {window_memory::translationGeometry, emptyObjectDefault(), ConfigurationValueKind::Structured},
+    {window_memory::translationSize, emptyObjectDefault(), ConfigurationValueKind::Structured},
     {u"interface/translation_text_font_size", integerDefault(0), ConfigurationValueKind::Integer,
      &kTranslationTextFontSizeRange},
 #endif
@@ -1860,9 +1859,13 @@ QJsonArray macGlobalShortcutDefault(const QString& portableText, quint32 virtual
 
 QVector<ConfigurationSchemaEntry> buildEntries() {
     QVector<ConfigurationSchemaEntry> result;
-    result.reserve(static_cast<qsizetype>(std::size(kEntryDescriptors) + exportTaskRows.size()));
+    result.reserve(static_cast<qsizetype>(std::size(kEntryDescriptors) + exportTaskRows.size() +
+                                          window_memory::pinPreferences.size()));
     for (const SchemaEntryDescriptor& descriptor : kEntryDescriptors)
         result.push_back(materializeEntry(descriptor));
+    for (const auto& pin : window_memory::pinPreferences)
+        result.push_back(
+            {window_memory::keyString(pin.key), pin.defaultValue, ConfigurationValueKind::Boolean});
     for (const auto& row : exportTaskRows) {
         result.push_back({row.key.toString(), QJsonArray{}, ConfigurationValueKind::StringList,
                           std::nullopt, exportTaskIds(row.allowed)});

@@ -2557,6 +2557,44 @@ class TstModalWindow : public QObject {
     overlayConfirm.close();
   }
 
+  void windowOpeningAndSurfaceLookup() {
+    AdModal modal;
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModeDetached(true);
+    modal.setWindowModality(Qt::NonModal);
+    auto* content = new QLabel(QStringLiteral("Content"));
+    modal.setContentWidget(content);
+    int openings = 0;
+    connect(&modal, &AdModal::aboutToOpen, &modal, [&] {
+      ++openings;
+      QVERIFY(!modal.isOpen());
+      QVERIFY(!content->isVisible());
+      modal.setWindowAlwaysOnTop(openings == 1);
+      modal.present();  // A nested presentation must not start another opening.
+    });
+    modal.presentWithoutActivating();
+    QWidget* surface = content->window();
+    QVERIFY(surface->isVisible());
+    QCOMPARE(AdModal::fromWindow(surface), &modal);
+    QVERIFY(!AdModal::fromWindow(content));
+    QVERIFY(!AdModal::fromWindow(nullptr));
+    QVERIFY(surface->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+    modal.present();
+    modal.open();
+    QCOMPARE(openings, 1);
+    modal.close();
+    QVERIFY(!AdModal::fromWindow(surface));
+    modal.present();
+    QCOMPARE(openings, 2);
+    QCOMPARE(AdModal::fromWindow(content->window()), &modal);
+    QVERIFY(!content->window()->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+    modal.close();
+
+    auto* disposable = new AdModal;
+    connect(disposable, &AdModal::aboutToOpen, disposable, [disposable] { delete disposable; });
+    disposable->present();
+  }
+
   // Taskbar visibility swaps the detached Qt::Tool surface for a plain
   // Qt::Window, and the extra chrome buttons drive minimize and always-on-top
   // without disturbing the window geometry.
@@ -2589,6 +2627,10 @@ class TstModalWindow : public QObject {
     QVERIFY(!modal.windowAlwaysOnTop());
     QVERIFY(!pin->isChecked());
 
+    connect(&modal, &AdModal::windowAlwaysOnTopChanged, &modal, [&](bool enabled) {
+      QCOMPARE(pin->isChecked(), enabled);
+      QCOMPARE(surface->windowFlags().testFlag(Qt::WindowStaysOnTopHint), enabled);
+    });
     const QRect geometry = surface->geometry();
     pin->click();
     QVERIFY(modal.windowAlwaysOnTop());

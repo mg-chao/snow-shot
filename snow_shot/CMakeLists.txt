@@ -771,6 +771,8 @@ set(SNOW_SHOT_STORAGE_SOURCES
     include/snow_shot/storage/pinnedwindowrepository.h
     include/snow_shot/storage/pinnedwindowtypes.h
     include/snow_shot/storage/settingsadapters.h
+    include/snow_shot/storage/windowmemorysettings.h
+    src/storage/windowmemorykeys_p.h
     include/snow_shot/storage/storagelogging.h
     include/snow_shot/storage/storageresult.h
     include/snow_shot/storage/storageusagetracker.h
@@ -1058,6 +1060,8 @@ set(SNOW_SHOT_SETTINGS_SOURCES
     include/snow_shot/presentation/components/sectionheaderwidget.h
     include/snow_shot/presentation/components/confirmationskipbutton.h
     include/snow_shot/presentation/components/modalwindow.h
+    include/snow_shot/presentation/components/toolwindow.h
+    src/presentation/components/toolwindow.cpp
     include/snow_shot/presentation/components/windowconfirmation.h
     include/snow_shot/presentation/components/overlaycontrolbutton.h
     include/snow_shot/presentation/components/overlayslider.h
@@ -2181,6 +2185,8 @@ set(SNOW_RADIAL_MENU_SOURCES
     src/presentation/radialmenu/radialmenupopup.cpp)
 
 set(PROJECT_CXX_SOURCES
+    include/snow_shot/presentation/windowalwaysontop.h
+    src/presentation/windowalwaysontop.cpp
     ${SNOW_RADIAL_MENU_SOURCES}
     src/presentation/services/imagecompressionwindow.cpp
     ${SNOW_SHOT_IMAGE_EDITING_SOURCES}
@@ -5848,6 +5854,8 @@ if(SNOW_SHOT_BUILD_TESTS)
 
     add_executable(snow-shot-pinned-window-tests
         tests/spreadsheet_open_test_support.h
+        src/presentation/components/toolwindow.cpp
+        src/presentation/windowalwaysontop.cpp
         ${SNOW_SHOT_IMAGE_EDITING_SOURCES}
         tests/imageediting_tests.cpp
         tests/imageediting_import_tests.cpp

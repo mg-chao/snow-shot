@@ -354,9 +354,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     void cancelAutomationRecognition();
     [[nodiscard]] bool automationWorkflowBusy() const;
 
-    // nullopt means the surface does not belong to a pin. Owned surfaces route
-    // through the pin's command so its controls and persisted state stay in sync.
-    [[nodiscard]] static std::optional<bool> toggleAlwaysOnTopForSurface(WId id);
+    // A closing pin rejects commands for all of its surfaces.
+    bool toggleAlwaysOnTop();
 
   public slots:
     void setAlwaysOnTop(bool enabled);
@@ -853,7 +852,6 @@ class ScreenshotPinnedWindow final : public QWidget {
     [[nodiscard]] bool hideToTopActive() const;
     [[nodiscard]] bool setClickThroughMode(bool enabled, bool* deferredEditExit = nullptr);
     void toggleClickThrough();
-    void toggleAlwaysOnTop();
     void setShowBorder(bool enabled);
     void toggleShowBorder();
     void setShowShadow(bool enabled);

@@ -3,29 +3,26 @@
 #include "snow_shot/presentation/components/windowconfirmation.h"
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/presentation/components/imagespliteditorwidget.h"
-#include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/languagemanager.h"
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
 #include "snow_shot/presentation/styles/thememanager.h"
+#include "snow_shot/presentation/components/toolwindow.h"
 #include "snow_shot/presentation/windowcloseshortcut.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
 #include "imagesplitimagepreparation_p.h"
 #include "../services/imageimportsourcereader_p.h"
-#include "icon_renderer.h"
 #include "widgets/button.h"
 #include "widgets/message.h"
 #include "widgets/modal.h"
 
 #include <QApplication>
 #include <QClipboard>
-#include <QCursor>
 #include <QDesktopServices>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
-#include <QScreen>
 #include <QTimer>
 #include <QUrl>
 #include <algorithm>
@@ -279,7 +276,7 @@ struct ImageSplitWindow::Impl final {
     Impl(ImageSplitWindow& owner, ImageSplitWindowServices ports)
         : q(owner), services(std::move(ports)), document(new ImageSplitDocument(&q)),
           editor(new components::ImageSplitEditorWidget(document)),
-          modal(new AdModal(&q, AdModal::WindowTitleBar::Platform)), save(new AdButton),
+          modal(createToolWindow(&q, storage::ToolWindowKind::ImageSplitting)), save(new AdButton),
           stitch(new AdButton), cancel(new AdButton), progressTimer(new QTimer(&q)) {
         splitStatusTimer = new QTimer(&q);
         splitStatusTimer->setSingleShot(true);
@@ -304,19 +301,6 @@ struct ImageSplitWindow::Impl final {
             }
         });
         modal->setObjectName(QStringLiteral("imageSplitModal"));
-        modal->setMode(AdModal::Mode::Window);
-        modal->setCentered(true);
-        modal->setWindowModeDetached(true);
-        modal->setWindowModality(Qt::NonModal);
-        modal->setWindowResizable(true);
-        modal->setWindowTaskbarVisible(true);
-        modal->setWindowMinimizeButtonVisible(true);
-        modal->setWindowMaximizeButtonVisible(true);
-        modal->setWindowAlwaysOnTopButtonVisible(true);
-        modal->setWindowAlwaysOnTop(true);
-        modal->setWindowIcon(adqt::icons::makeIcon(icons::custom::app::ApplicationIcon()));
-        modal->setClosePolicy(AdModal::ClosePolicy::Manual);
-        modal->setCloseOnMaskClick(false);
         modal->setContentWidget(editor);
         auto* footer = new QWidget;
         footer->setObjectName(QStringLiteral("imageSplitFooter"));
@@ -464,17 +448,6 @@ struct ImageSplitWindow::Impl final {
         }
     }
     void present() {
-        if (!modal->isOpen()) {
-            auto* screen = QGuiApplication::screenAt(QCursor::pos());
-            if (!screen)
-                screen = QGuiApplication::primaryScreen();
-            if (screen) {
-                modal->setWindowScreen(screen);
-                const auto available = screen->availableGeometry().size() - QSize(40, 40);
-                modal->setWindowPreferredSize(QSize(1100, 660).boundedTo(available));
-                modal->setWindowMinimumSize(QSize(900, 600).boundedTo(available));
-            }
-        }
         modal->present();
         pasteShortcuts->addScopeWindow(editor->window());
         installWindowCloseShortcut(editor->window(), [this] { q.requestClose(); });

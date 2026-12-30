@@ -1,4 +1,5 @@
 #include "window_close_shortcut_test_support.h"
+#include "window_always_on_top_test_support.h"
 #include "translation_test_support.h"
 #include "snow_shot/network/snowshotapiclient.h"
 #include "snow_shot/presentation/components/standalonetranslationwindow.h"
@@ -9,7 +10,9 @@
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/presentation/translationpagecontroller.h"
 #include "snow_shot/storage/applicationstorage.h"
+#include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/windowmemorysettings.h"
 #include "widgets/modal.h"
 #include "widgets/window_caption.h"
 #include "widgets/input_text_edit.h"
@@ -606,6 +609,53 @@ void pageActionsAndLifecycle() {
     styles::ThemeManager::instance().setThemeMode(styles::ThemeMode::Light);
 }
 
+void windowPinMemory() {
+    Server server;
+    SnowShotApiClient client(server.url());
+    int writes = 0;
+    StandaloneTranslationWindow window(&client);
+    QObject::connect(
+        &storage::ApplicationStorage::instance().configuration(),
+        &storage::ConfigurationStore::valuesCommitted, &window,
+        [&](auto, const auto&, const auto& values) {
+            if (values.contains(QStringLiteral("interface/translation_window_always_on_top")))
+                ++writes;
+        });
+    auto* modal = window.findChild<AdModal*>();
+    window.beginSelectedTextTranslation(qApp->primaryScreen());
+    require(writes == 0, "opening does not save the default");
+    requireWindowPin(modal, false, require)->click();
+    requireWindowPin(modal, true, require);
+    window.close();
+
+    // A closed modal is reused, but its last in-memory state is not the saved preference.
+    modal->setWindowAlwaysOnTop(false);
+    window.showTranslation(QStringLiteral("reopened"), qApp->primaryScreen());
+    requireWindowPin(modal, true, require);
+    require(writes == 1, "closing, modifying a hidden modal and restoring never write the pin");
+    window.close();
+
+    StandaloneTranslationWindow recreated(&client);
+    recreated.beginSelectedTextTranslation(qApp->primaryScreen());
+    auto* next = recreated.findChild<AdModal*>();
+    requireWindowPin(next, true, require)->click();
+    recreated.close();
+    window.beginSelectedTextTranslation(qApp->primaryScreen());
+    requireWindowPin(modal, false, require);
+    window.close();
+    require(writes == 2, "each window writes once for an explicit change");
+    for (int i = 0; i < 4; ++i) {
+        const bool enabled = i % 2 != 0;
+        modal->setWindowAlwaysOnTop(!enabled);
+        window.beginSelectedTextTranslation(qApp->primaryScreen());
+        window.showTranslation(QStringLiteral("replace while open"), qApp->primaryScreen());
+        requireWindowPin(modal, enabled, require)->click();
+        window.close();
+        require(writes == 3 + i, "reusing the same modal keeps exactly one save connection");
+    }
+    flushEvents();
+}
+
 void windowGeometryMemory() {
     Server server;
     SnowShotApiClient client(server.url());
@@ -755,6 +805,7 @@ int main(int argc, char** argv) {
     routingAndCancellation();
     pendingStandaloneHandoffs();
     pageActionsAndLifecycle();
+    windowPinMemory();
     windowGeometryMemory();
     storage.shutdown();
     return 0;
