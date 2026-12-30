@@ -1,5 +1,4 @@
 #include "screenshotoverlaycanvaswidget.h"
-#include "snow_shot/presentation/canvaspreferences.h"
 
 #include "../capture/screenshotcaptureperfinstrumentation.h"
 
@@ -17,12 +16,6 @@ qint64 paintRegionArea(const QRegion& region) {
 }
 #endif
 } // namespace
-
-ScreenshotOverlayCanvasWidget::ScreenshotOverlayCanvasWidget(SnowCanvasRuntime& runtime,
-                                                             QWidget* parent)
-    : SnowCanvasWidget(runtime, parent) {
-    snow_shot::presentation::bindCanvasPreferences(*this);
-}
 
 void ScreenshotOverlayCanvasWidget::paintEvent(QPaintEvent* event) {
     SNOW_SHOT_CAPTURE_PERF_SCOPE("presentation.window.canvas.paint_event");

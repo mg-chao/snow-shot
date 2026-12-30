@@ -2324,6 +2324,10 @@
             <translation>Мозаика кистью</translation>
         </message>
         <message>
+            <source>Brush tip style preview</source>
+            <translation>Предпросмотр кончика кисти</translation>
+        </message>
+        <message>
             <source>Button size</source>
             <translation>Размер кнопок</translation>
         </message>
@@ -2450,6 +2454,10 @@
         <message>
             <source>Choose how the area behind recognized text is filled</source>
             <translation>Выберите способ заполнения области за распознанным текстом</translation>
+        </message>
+        <message>
+            <source>Choose how the cursor previews the active tool's stroke</source>
+            <translation>Выберите, как курсор показывает линию активного инструмента</translation>
         </message>
         <message>
             <source>Choose how the dragged selection border follows the mouse while resizing</source>
@@ -2900,16 +2908,16 @@
             <translation>Отчёты о сбоях</translation>
         </message>
         <message>
+            <source>Crosshair cursor type</source>
+            <translation>Тип курсора-перекрестия</translation>
+        </message>
+        <message>
             <source>Current monitor</source>
             <translation>Текущий монитор</translation>
         </message>
         <message>
             <source>Cursor guide line color</source>
             <translation>Цвет направляющей курсора</translation>
-        </message>
-        <message>
-            <source>Cursor stroke preview</source>
-            <translation>Предпросмотр линии у курсора</translation>
         </message>
         <message>
             <source>Custom AI models</source>
@@ -4432,6 +4440,10 @@
             <translation>Горячие клавиши закреплённых окон</translation>
         </message>
         <message>
+            <source>Plain</source>
+            <translation>Обычный</translation>
+        </message>
+        <message>
             <source>Play saved GIF, APNG, and WebP recordings repeatedly</source>
             <translation>Повторно воспроизводить сохранённые записи GIF, APNG и WebP</translation>
         </message>
@@ -5412,10 +5424,6 @@
             <translation>Показывать границу у новых закреплённых окон</translation>
         </message>
         <message>
-            <source>Show the current stroke width and color beside the crosshair</source>
-            <translation>Показывать текущую толщину и цвет линии рядом с перекрестием курсора</translation>
-        </message>
-        <message>
             <source>Show the floating toolbar on the desktop</source>
             <translation>Показывать плавающую панель инструментов на рабочем столе</translation>
         </message>
@@ -5646,6 +5654,10 @@
         <message>
             <source>Stroke color presets</source>
             <translation>Пресеты цвета обводки</translation>
+        </message>
+        <message>
+            <source>Stroke style preview</source>
+            <translation>Предпросмотр стиля линии</translation>
         </message>
         <message>
             <source>Subtract screenshot region</source>

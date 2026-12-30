@@ -1421,18 +1421,25 @@ void builtInCatalogIsCompleteAndValid() {
                 QStringLiteral("drawing.quick-selection-disabled-tools") &&
             drawingSettingsSection.items.at(3).id == deleteTextAfterCursor->id,
         "the default-on Delete text switch must immediately follow quick selection");
-    const auto* cursorPreview =
+    const auto* cursorType =
         catalog.item({QStringLiteral("screenshots"), QStringLiteral("drawing-settings"),
-                      QStringLiteral("drawing.cursor-stroke-preview")});
-    require(cursorPreview != nullptr &&
-                cursorPreview->title.translated() == QStringLiteral("Cursor stroke preview") &&
-                cursorPreview->configurationKey ==
-                    QStringLiteral("drawing/cursor_stroke_preview") &&
-                std::get<settings::SettingsSwitchDefinition>(cursorPreview->payload).binding ==
-                    settings::SettingsSwitchBinding::DrawingCursorStrokePreview &&
+                      QStringLiteral("drawing.crosshair-cursor-type")});
+    require(cursorType != nullptr &&
+                cursorType->title.translated() == QStringLiteral("Crosshair cursor type") &&
+                cursorType->configurationKey == QStringLiteral("drawing/crosshair_cursor_type") &&
                 drawingSettingsSection.items.size() == 11 &&
-                drawingSettingsSection.items.at(4).id == cursorPreview->id,
-            "cursor stroke preview must immediately follow Delete text after the cursor");
+                drawingSettingsSection.items.at(4).id == cursorType->id,
+            "crosshair cursor type must immediately follow Delete text after the cursor");
+    const auto& cursorSelect = std::get<settings::SettingsSelectDefinition>(cursorType->payload);
+    const auto& types = cursorSelect.options;
+    require(cursorSelect.binding == settings::SettingsSelectBinding::DrawingCursorMode &&
+                types.size() == 3 && types[0].value == QStringLiteral("plain") &&
+                types[0].label.translated() == QStringLiteral("Plain") &&
+                types[1].value == QStringLiteral("stroke_preview") &&
+                types[1].label.translated() == QStringLiteral("Stroke style preview") &&
+                types[2].value == QStringLiteral("brush_tip_preview") &&
+                types[2].label.translated() == QStringLiteral("Brush tip style preview"),
+            "crosshair options must list plain, stroke and brush tip in order");
     require(
         firstToolbarGroupButton != nullptr &&
             firstToolbarGroupButton->configurationKey ==
@@ -1481,7 +1488,7 @@ void builtInCatalogIsCompleteAndValid() {
         settings::SettingsMultiSelectBinding::DrawingAutomaticSelectionExcludedTools);
     require(
         exclusionField != nullptr && exclusionField->definition->id == exclusions.id &&
-            exclusionField->reset == settings::SettingsSectionReset::DrawingQuickSelection,
+            exclusionField->reset == settings::SettingsSectionReset::AnnotationTools,
         "automatic selection exclusions must have a registered resettable multi-select binding");
     const auto& paletteRegistry = settings::builtInSettingsRegistry();
     for (const auto binding : {settings::SettingsColorPaletteBinding::StrokeColors,
@@ -1491,7 +1498,7 @@ void builtInCatalogIsCompleteAndValid() {
         require(field != nullptr && field->pageId == QStringLiteral("screenshots") &&
                     field->sectionId == QStringLiteral("drawing-settings") &&
                     field->kind == settings::SettingsFieldKind::ColorPalette &&
-                    field->reset == settings::SettingsSectionReset::DrawingQuickSelection &&
+                    field->reset == settings::SettingsSectionReset::AnnotationTools &&
                     field->defaultValue.toArray().size() == 5 &&
                     std::get<settings::SettingsColorPaletteDefinition>(field->definition->payload)
                             .colorCount == 5,

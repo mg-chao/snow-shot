@@ -22,26 +22,33 @@ inline void require(bool condition, const char* message) {
 template <typename CreateHost> void exercise(CreateHost createHost) {
     const snow_shot::storage::DrawingSettings settings;
     const bool original = settings.deleteTextAfterCursor();
-    const bool originalPreview = settings.cursorStrokePreview();
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const auto cursorKey = QStringLiteral("drawing/crosshair_cursor_type");
+    const auto originalType = store.value(cursorKey);
     const auto restore = qScopeGuard([&] {
         require(settings.setDeleteTextAfterCursor(original), "restore forward Delete preference");
-        require(settings.setCursorStrokePreview(originalPreview), "restore cursor stroke preview");
+        require(store.setValue(cursorKey, originalType), "restore crosshair cursor type");
     });
     require(settings.setDeleteTextAfterCursor(true), "enable forward Delete before host creation");
-    require(settings.setCursorStrokePreview(false), "disable preview before host creation");
+    require(store.setValue(cursorKey, QStringLiteral("plain")), "start with a plain cursor");
     createHost([&](SnowCanvasWidget& canvas) {
         canvas.clearCursorForLayer(SnowCanvasCursorLayer::Host);
         require(canvas.setCanvasTool(SnowCanvasTool::Shape), "activate a drawing crosshair");
         const auto plain = snow_shot::presentation::crosshairCursor(canvas.devicePixelRatioF());
-        require(canvas.cursor() == plain, "new host loads the saved plain crosshair");
-        require(settings.setCursorStrokePreview(true) && canvas.cursor() != plain &&
-                    canvas.cursor().shape() == Qt::BitmapCursor,
-                "open host immediately shows the stroke preview");
-        auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
-        require(store.setValue(QStringLiteral("drawing/cursor_stroke_preview"), false,
-                               snow_shot::storage::ConfigurationWriteOrigin::Remote) &&
+        require(canvas.drawingCursorMode() == SnowCanvasDrawingCursorMode::Plain &&
                     canvas.cursor() == plain,
-                "open host observes a remote change to the plain crosshair");
+                "new host loads the saved plain crosshair");
+        require(store.setValue(cursorKey, QStringLiteral("stroke_preview")) &&
+                    canvas.drawingCursorMode() == SnowCanvasDrawingCursorMode::StrokePreview &&
+                    canvas.cursor() != plain && canvas.cursor().shape() == Qt::BitmapCursor,
+                "open host immediately shows the stroke preview");
+        const auto sample = canvas.cursor();
+        require(store.setValue(cursorKey, QStringLiteral("brush_tip_preview"),
+                               snow_shot::storage::ConfigurationWriteOrigin::Remote) &&
+                    canvas.drawingCursorMode() == SnowCanvasDrawingCursorMode::BrushTipPreview &&
+                    canvas.cursor().shape() == Qt::BitmapCursor && canvas.cursor() != plain &&
+                    canvas.cursor() != sample && canvas.canvasTool() == SnowCanvasTool::Shape,
+                "open host immediately shows a remotely selected brush tip without changing tools");
         require(canvas.deleteTextAfterCursor(),
                 "new host loads the saved forward Delete preference");
         require(settings.setDeleteTextAfterCursor(false) && !canvas.deleteTextAfterCursor(),
@@ -49,10 +56,15 @@ template <typename CreateHost> void exercise(CreateHost createHost) {
         require(settings.setDeleteTextAfterCursor(true) && canvas.deleteTextAfterCursor(),
                 "open host observes forward Delete being enabled");
         require(canvas.resetEditingState() && canvas.deleteTextAfterCursor() &&
-                    !canvas.cursorStrokePreviewEnabled(),
+                    canvas.drawingCursorMode() == SnowCanvasDrawingCursorMode::BrushTipPreview,
                 "resetting editing state preserves both preferences");
+        require(store.setValue(cursorKey, store.defaultValue(cursorKey),
+                               snow_shot::storage::ConfigurationWriteOrigin::Reset) &&
+                    canvas.drawingCursorMode() == SnowCanvasDrawingCursorMode::StrokePreview,
+                "resetting the setting restores the default mode on an open host");
     });
-    require(settings.setDeleteTextAfterCursor(false) && settings.setCursorStrokePreview(true),
+    require(settings.setDeleteTextAfterCursor(false) &&
+                store.setValue(cursorKey, QStringLiteral("plain")),
             "preference changes remain safe after the host and its connections are destroyed");
 }
 

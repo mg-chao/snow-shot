@@ -86,14 +86,14 @@ QCursor crosshairCursor(qreal devicePixelRatio) {
 
 void configureCanvasCrosshairCursor(SnowCanvasWidget& canvas) {
 #ifdef Q_OS_MACOS
-    canvas.setCrosshairCursorFactory([](qreal dpr, SnowCanvasCrosshairKind kind) {
-        return kind == SnowCanvasCrosshairKind::StrokePreview
+    canvas.setCrosshairCursorFactory([](qreal dpr, SnowCanvasCrosshairArtwork artwork) {
+        return artwork == SnowCanvasCrosshairArtwork::CompositableBitmap
                    ? platform::macos::crosshairBitmap(dpr)
                    : crosshairCursor(dpr);
     });
 #elif defined(Q_OS_WIN)
     canvas.setCrosshairCursorFactory(
-        [](qreal dpr, SnowCanvasCrosshairKind) { return crosshairCursor(dpr); });
+        [](qreal dpr, SnowCanvasCrosshairArtwork) { return crosshairCursor(dpr); });
 #else
     Q_UNUSED(canvas);
 #endif

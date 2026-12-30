@@ -13,6 +13,7 @@
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
 #include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/drawingcursor.h"
 #include "snow_shot/storage/radialmenusettings.h"
 
 #include <QCoreApplication>
@@ -2079,14 +2080,21 @@ SettingsItemDefinition drawingDeleteTextAfterCursorItem() {
         SettingsSwitchBinding::DrawingDeleteTextAfterCursor);
 }
 
-SettingsItemDefinition drawingCursorStrokePreviewItem() {
-    return switchItem(
-        QStringLiteral("drawing.cursor-stroke-preview"),
-        QT_TRANSLATE_NOOP("SettingsCatalog", "Cursor stroke preview"),
+SettingsItemDefinition drawingCursorModeItem() {
+    return fixedSelectItem(
+        QStringLiteral("drawing.crosshair-cursor-type"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Crosshair cursor type"),
         QT_TRANSLATE_NOOP("SettingsCatalog",
-                          "Show the current stroke width and color beside the crosshair"),
-        QStringLiteral("drawing/cursor_stroke_preview"),
-        SettingsSwitchBinding::DrawingCursorStrokePreview);
+                          "Choose how the cursor previews the active tool's stroke"),
+        storage::drawing_cursor::configurationKey(), SettingsSelectBinding::DrawingCursorMode,
+        {
+            {storage::drawing_cursor::plain.toString(),
+             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Plain"))},
+            {storage::drawing_cursor::strokePreview.toString(),
+             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Stroke style preview"))},
+            {storage::drawing_cursor::brushTipPreview.toString(),
+             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Brush tip style preview"))},
+        });
 }
 
 SettingsItemDefinition drawingRememberLastUsedToolItem() {
@@ -4731,7 +4739,7 @@ constexpr CatalogItemFactory catalogPageScreenshotsSectionDrawingSettingsItems[]
     {drawingAutomaticSelectionExcludedToolsItem},
     {drawingQuickSelectionItem},
     {drawingDeleteTextAfterCursorItem},
-    {drawingCursorStrokePreviewItem},
+    {drawingCursorModeItem},
     {drawingRememberLastUsedToolItem},
     {drawingAlwaysShowFirstToolbarGroupButtonItem},
     {syncToolColorsItem},
@@ -4796,7 +4804,7 @@ constexpr CatalogSectionRecord catalogPageScreenshotsSections[] = {
         .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Annotation tools")),
         .description = settingsText(QT_TRANSLATE_NOOP(
             "SettingsCatalog", "Configure annotation tools and the screenshot annotation toolbar")),
-        .reset = SettingsSectionReset ::DrawingQuickSelection,
+        .reset = SettingsSectionReset ::AnnotationTools,
         .items = catalogPageScreenshotsSectionDrawingSettingsItems,
         .factory = nullptr,
         .layout = SettingsSectionItemLayout::VerticalList,
@@ -6832,6 +6840,9 @@ QStringList SettingsCatalog::validationErrors() const {
                         expectedKey =
                             QStringLiteral("screenshot_ui/selection_transition_animation");
                         break;
+                    case SettingsSelectBinding::DrawingCursorMode:
+                        expectedKey = storage::drawing_cursor::configurationKey();
+                        break;
                     case SettingsSelectBinding::ColorPickerDisplayMode:
                         expectedKey = QStringLiteral("screenshot_ui/color_picker_display_mode");
                         break;
@@ -7193,9 +7204,6 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSwitchBinding::DrawingDeleteTextAfterCursor:
                         expectedKey = QStringLiteral("drawing/delete_text_after_cursor");
-                        break;
-                    case SettingsSwitchBinding::DrawingCursorStrokePreview:
-                        expectedKey = QStringLiteral("drawing/cursor_stroke_preview");
                         break;
                     case SettingsSwitchBinding::DrawingRememberLastUsedTool:
                         expectedKey = QStringLiteral("drawing/remember_last_used_tool");

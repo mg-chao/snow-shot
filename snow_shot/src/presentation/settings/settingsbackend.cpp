@@ -27,6 +27,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationarchive.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/drawingcursor.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/windowmemorysettings.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
@@ -676,6 +677,11 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
         return storage::ScreenshotUiSettings().toolbarTooltipDelay();
     case SettingsSelectBinding::SelectionTransitionAnimation:
         return static_cast<int>(storage::ScreenshotUiSettings().selectionTransitionAnimation());
+    case SettingsSelectBinding::DrawingCursorMode:
+        return storage::ApplicationStorage::instance()
+            .configuration()
+            .value(storage::drawing_cursor::configurationKey())
+            .toString();
     case SettingsSelectBinding::OcrFillStyle:
         return storage::ApplicationStorage::instance()
             .configuration()
@@ -958,6 +964,9 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
         return storage::ScreenshotUiSettings().setToolbarSize(value.toString());
     case SettingsSelectBinding::ToolbarTooltipDelay:
         return storage::ScreenshotUiSettings().setToolbarTooltipDelay(value.toString());
+    case SettingsSelectBinding::DrawingCursorMode:
+        return storage::ApplicationStorage::instance().configuration().setValue(
+            storage::drawing_cursor::configurationKey(), QJsonValue::fromVariant(value));
     case SettingsSelectBinding::SelectionTransitionAnimation: {
         const auto normalized = storage::ConfigurationSchema::normalize(
             QStringLiteral("screenshot_ui/selection_transition_animation"),
@@ -1207,8 +1216,6 @@ bool BuiltInSettingsBackend::switchValue(SettingsSwitchBinding binding) const {
         return storage::DrawingSettings().automaticallySelectNewlyCreatedElements();
     case SettingsSwitchBinding::DrawingDeleteTextAfterCursor:
         return storage::DrawingSettings().deleteTextAfterCursor();
-    case SettingsSwitchBinding::DrawingCursorStrokePreview:
-        return storage::DrawingSettings().cursorStrokePreview();
     case SettingsSwitchBinding::DrawingRememberLastUsedTool:
         return storage::DrawingSettings().rememberLastUsedTool();
     case SettingsSwitchBinding::DrawingSyncToolColors:
@@ -1463,9 +1470,6 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     if (binding == SettingsSwitchBinding::DrawingDeleteTextAfterCursor) {
         return storage::DrawingSettings().setDeleteTextAfterCursor(value);
     }
-    if (binding == SettingsSwitchBinding::DrawingCursorStrokePreview) {
-        return storage::DrawingSettings().setCursorStrokePreview(value);
-    }
     if (binding == SettingsSwitchBinding::DrawingRememberLastUsedTool) {
         return storage::DrawingSettings().setRememberLastUsedTool(value);
     }
@@ -1681,7 +1685,6 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     case SettingsSwitchBinding::LaunchAsAdministrator:
     case SettingsSwitchBinding::DrawingAutomaticallySelectNewlyCreatedElements:
     case SettingsSwitchBinding::DrawingDeleteTextAfterCursor:
-    case SettingsSwitchBinding::DrawingCursorStrokePreview:
     case SettingsSwitchBinding::DrawingRememberLastUsedTool:
     case SettingsSwitchBinding::DrawingSyncToolColors:
     case SettingsSwitchBinding::DrawingAlwaysShowFirstToolbarGroupButton:
@@ -3042,43 +3045,14 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screenshot_toolbar/layout"))},
         });
-    case SettingsSectionReset::DrawingQuickSelection:
-        return storage::setDrawingStyleValues(
-            {
-                {QStringLiteral("drawing/sync_tool_colors"), false},
-                {QStringLiteral("drawing/shared_tool_color"), QString()},
-                {QStringLiteral("screenshot/stroke_color_presets"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("screenshot/stroke_color_presets"))},
-                {QStringLiteral("screenshot/fill_color_presets"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("screenshot/fill_color_presets"))},
-                {QStringLiteral("screenshot/highlight_color_presets"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("screenshot/highlight_color_presets"))},
-                {QStringLiteral("drawing/automatically_select_newly_created_elements"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/automatically_select_newly_created_elements"))},
-                {QStringLiteral("drawing/automatic_selection_excluded_tools"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/automatic_selection_excluded_tools"))},
-                {QStringLiteral("drawing/quick_selection_disabled_tools"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/quick_selection_disabled_tools"))},
-                {QStringLiteral("drawing/delete_text_after_cursor"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/delete_text_after_cursor"))},
-                {QStringLiteral("drawing/cursor_stroke_preview"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/cursor_stroke_preview"))},
-                {QStringLiteral("drawing/remember_last_used_tool"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/remember_last_used_tool"))},
-                {QStringLiteral("drawing/always_show_first_toolbar_group_button"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/always_show_first_toolbar_group_button"))},
-            },
-            storage::ConfigurationWriteOrigin::Reset);
+    case SettingsSectionReset::AnnotationTools: {
+        auto defaults = sectionDefaults(reset);
+        // The remembered shared color is internal and has no catalog field.
+        const auto sharedColor = QStringLiteral("drawing/shared_tool_color");
+        defaults.insert(sharedColor, resetConfiguration.defaultValue(sharedColor));
+        return storage::setDrawingStyleValues(std::move(defaults),
+                                              storage::ConfigurationWriteOrigin::Reset);
+    }
     case SettingsSectionReset::PinTextStyle:
     case SettingsSectionReset::PinImageRendering:
         return resetValues(sectionDefaults(reset));

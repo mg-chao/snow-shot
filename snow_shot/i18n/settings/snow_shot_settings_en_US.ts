@@ -2324,6 +2324,10 @@
             <translation>Brush mosaic</translation>
         </message>
         <message>
+            <source>Brush tip style preview</source>
+            <translation>Brush tip style preview</translation>
+        </message>
+        <message>
             <source>Button size</source>
             <translation>Button size</translation>
         </message>
@@ -2450,6 +2454,10 @@
         <message>
             <source>Choose how the area behind recognized text is filled</source>
             <translation>Choose how the area behind recognized text is filled</translation>
+        </message>
+        <message>
+            <source>Choose how the cursor previews the active tool's stroke</source>
+            <translation>Choose how the cursor previews the active tool's stroke</translation>
         </message>
         <message>
             <source>Choose how the dragged selection border follows the mouse while resizing</source>
@@ -2900,16 +2908,16 @@
             <translation>Crash reports</translation>
         </message>
         <message>
+            <source>Crosshair cursor type</source>
+            <translation>Crosshair cursor type</translation>
+        </message>
+        <message>
             <source>Current monitor</source>
             <translation>Current monitor</translation>
         </message>
         <message>
             <source>Cursor guide line color</source>
             <translation>Cursor guide line color</translation>
-        </message>
-        <message>
-            <source>Cursor stroke preview</source>
-            <translation>Cursor stroke preview</translation>
         </message>
         <message>
             <source>Custom AI models</source>
@@ -4432,6 +4440,10 @@
             <translation>Pinned-window shortcuts</translation>
         </message>
         <message>
+            <source>Plain</source>
+            <translation>Plain</translation>
+        </message>
+        <message>
             <source>Play saved GIF, APNG, and WebP recordings repeatedly</source>
             <translation>Play saved GIF, APNG, and WebP recordings repeatedly</translation>
         </message>
@@ -5412,10 +5424,6 @@
             <translation>Show the border on new pinned windows</translation>
         </message>
         <message>
-            <source>Show the current stroke width and color beside the crosshair</source>
-            <translation>Show the current stroke width and color beside the crosshair</translation>
-        </message>
-        <message>
             <source>Show the floating toolbar on the desktop</source>
             <translation>Show the floating toolbar on the desktop</translation>
         </message>
@@ -5646,6 +5654,10 @@
         <message>
             <source>Stroke color presets</source>
             <translation>Stroke color presets</translation>
+        </message>
+        <message>
+            <source>Stroke style preview</source>
+            <translation>Stroke style preview</translation>
         </message>
         <message>
             <source>Subtract screenshot region</source>

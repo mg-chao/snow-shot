@@ -1205,14 +1205,6 @@ bool DrawingSettings::setDeleteTextAfterCursor(bool enabled) const {
     return cache().setValue(QStringLiteral("drawing/delete_text_after_cursor"), enabled);
 }
 
-bool DrawingSettings::cursorStrokePreview() const {
-    return cache().value(QStringLiteral("drawing/cursor_stroke_preview")).toBool();
-}
-
-bool DrawingSettings::setCursorStrokePreview(bool enabled) const {
-    return cache().setValue(QStringLiteral("drawing/cursor_stroke_preview"), enabled);
-}
-
 bool DrawingSettings::rememberLastUsedTool() const {
     return cache().value(QStringLiteral("drawing/remember_last_used_tool")).toBool();
 }

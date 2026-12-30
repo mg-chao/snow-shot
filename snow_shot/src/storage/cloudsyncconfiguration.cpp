@@ -131,8 +131,8 @@ const QStringList& cloudSettingKeys() {
     static const QStringList keys = [] {
         QStringList result;
         result.reserve(static_cast<qsizetype>(std::size(detail::kCloudSettingKeys)));
-        for (const auto* key : detail::kCloudSettingKeys)
-            result.append(QString::fromLatin1(key));
+        for (const auto key : detail::kCloudSettingKeys)
+            result.append(key.toString());
         for (const auto& row : exportTaskRows) {
             auto key = exportTaskScopedKey(row.trigger);
             if (!key.isEmpty())
