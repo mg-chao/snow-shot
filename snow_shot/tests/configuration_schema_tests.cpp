@@ -2,6 +2,7 @@
 #include "snow_shot/storage/configurationarchive.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/shortcutmigration.h"
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
@@ -251,7 +252,7 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
         }
 #endif
         if (includeEntry(key) && key != snow_shot::storage::radialMenuButtonSizeKey() &&
-            key != u"drawing/cursor_stroke_preview" &&
+            key != u"drawing/crosshair_cursor_type" &&
             key != u"screenshot/precise_scrolling_crop" &&
             key != u"screenshot_ui/toolbar_tooltip_delay" &&
             key != u"screen_recording/merge_consecutive_text" &&
@@ -510,6 +511,31 @@ void nativeDefaultsRemainIntact(const QString& movies, const QString& pictures) 
 #endif
 }
 
+void shortcutDefaultsRespectBindingRules() {
+    for (const auto& entry : ConfigurationSchema::entries()) {
+        if (entry.valueKind != snow_shot::storage::ConfigurationValueKind::ShortcutList)
+            continue;
+        bool valid = false;
+        bool changed = false;
+        const auto bindings =
+            ConfigurationSchema::shortcutBindings(entry.key, entry.defaultValue, &valid, &changed);
+        require(valid && !changed &&
+                    snow_shot::shortcuts::shortcutBindingsToJson(bindings) == entry.defaultValue,
+                "factory shortcuts must load without dropping or rewriting bindings");
+    }
+    const auto constrain =
+        QStringLiteral("screenshot_shortcuts/keep_selection_width_and_height_consistent");
+    const QJsonArray shift{QStringLiteral("Shift")};
+    const auto defaults = ConfigurationSchema::shortcutBindings(
+        constrain, ConfigurationSchema::defaultValue(constrain));
+    require(defaults.size() == 1 && defaults.first().portableText == QStringLiteral("Shift") &&
+                defaults == ConfigurationSchema::shortcutBindings(constrain, shift) &&
+                ConfigurationSchema::shortcutBindings(QStringLiteral("global_shortcuts/screenshot"),
+                                                      shift)
+                    .isEmpty(),
+            "standalone Shift is a selection default and cannot be a global shortcut");
+}
+
 void cloudSyncConfiguration() {
     using namespace snow_shot::storage;
     const auto& keys = cloudSettingKeys();
@@ -519,17 +545,34 @@ void cloudSyncConfiguration() {
         ConfigurationSchema::currentVersion() == 14 &&
             ConfigurationSchema::defaultValue(copy) ==
                 ConfigurationSchema::normalize(copy, QJsonArray{QStringLiteral("Ctrl+C")}).value,
-        "v14 reserves Enter and leaves only Ctrl+C in the Copy setting");
+        "the implicit screenshot Enter must stay out of the shared Copy default");
+    QMap<snow_shot::shortcuts::LocalShortcutCategory, int> counts;
+    for (const auto& action : snow_shot::shortcuts::localShortcuts()) {
+        const auto key = action.key();
+        if (const auto* entry = ConfigurationSchema::entry(key)) {
+            if (action.category == snow_shot::shortcuts::LocalShortcutCategory::WindowsContextMenu)
+                continue;
+            require(unique.contains(key) && cloudSettingPlatformSpecific(key) &&
+                        entry->valueKind == ConfigurationValueKind::ShortcutList,
+                    "all application shortcuts retain platform-specific cloud keys");
+            ++counts[action.category];
+        }
+    }
+    using Category = snow_shot::shortcuts::LocalShortcutCategory;
+    require(counts.value(Category::General) == 12 && counts.value(Category::Annotation) == 21 &&
+                counts.value(Category::ImageRecognition) ==
+                    (snow_shot::app::edition::isMini ? 2 : 5),
+            "Full and Mini expose every shortcut in the appropriate settings category");
     QSet<QString> registered;
-    for (const auto& action : snow_shot::shortcuts::screenshotShortcuts) {
+    for (const auto& action : snow_shot::shortcuts::screenshotShortcuts()) {
         require(!registered.contains(action.key()) &&
                     action.targets != snow_shot::shortcuts::ShortcutTargets{},
                 "each shortcut has one registration descriptor with at least one target");
         registered.insert(action.key());
-        if (action.section != snow_shot::shortcuts::ShortcutSection::Shared)
+        if (action.category != snow_shot::shortcuts::LocalShortcutCategory::General)
             continue;
         const auto id = action.id;
-        const auto key = QStringLiteral("screenshot_shortcuts/") + id;
+        const auto key = action.key();
         const auto old = QStringLiteral("pin_to_screen_shortcuts/") + id;
         require(unique.contains(key) && cloudSettingPlatformSpecific(key) &&
                     ConfigurationSchema::contains(key) && !unique.contains(old) &&
@@ -589,13 +632,16 @@ void cloudSyncConfiguration() {
             unique.size() == keys.size() &&
             std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 199,
         "cloud allowlist requires all 370 unique schema keys and 199 platform records");
-    const auto cursorPreview = QStringLiteral("drawing/cursor_stroke_preview");
-    require(ConfigurationSchema::defaultValue(cursorPreview) == true &&
-                ConfigurationSchema::normalize(cursorPreview, false).valid &&
-                !ConfigurationSchema::normalize(cursorPreview, QStringLiteral("false")).valid &&
-                unique.contains(cursorPreview) && !cloudSettingPlatformSpecific(cursorPreview) &&
-                cloudSettingSupported(cursorPreview) == !snow_shot::app::edition::isMini,
-            "cursor stroke preview defaults on in both editions and syncs only in Full");
+    const auto cursorType = QStringLiteral("drawing/crosshair_cursor_type");
+    require(
+        ConfigurationSchema::defaultValue(cursorType) == QStringLiteral("stroke_preview") &&
+            ConfigurationSchema::normalize(cursorType, QStringLiteral("plain")).valid &&
+            ConfigurationSchema::normalize(cursorType, QStringLiteral("brush_tip_preview")).valid &&
+            !ConfigurationSchema::normalize(cursorType, false).valid &&
+            !ConfigurationSchema::normalize(cursorType, QStringLiteral("unknown")).valid &&
+            unique.contains(cursorType) && !cloudSettingPlatformSpecific(cursorType) &&
+            cloudSettingSupported(cursorType) == !snow_shot::app::edition::isMini,
+        "crosshair type defaults to stroke preview in both editions and syncs only in Full");
     for (const auto& key :
          {QStringLiteral("pin_to_screen/text_selection_on_recognition_results"),
           QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"),
@@ -1048,6 +1094,7 @@ int main(int argc, char** argv) {
     translationTextSizeIsValidatedAndPersisted();
 #endif
     nativeDefaultsRemainIntact(movies, pictures);
+    shortcutDefaultsRespectBindingRules();
     entryReferencesAndCopiesRemainIndependent();
     desktopToolLayouts();
     cloudSyncConfiguration();

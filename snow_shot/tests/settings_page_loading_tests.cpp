@@ -39,6 +39,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QEventLoop>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QEvent>
@@ -576,7 +577,9 @@ void settingsRowsHaveOnlySectionSpacing(const settings::SettingsRegistry& regist
     for (const QString& language :
          {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"), QStringLiteral("en_US")}) {
         require(languageManager.setLanguage(language), "change the settings row language");
-        drainEvents();
+        // Font fallback can change line height. Include layout requests posted
+        // by child labels while Qt is delivering the language change.
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 1000);
         verifyRows();
     }
 }
@@ -2429,10 +2432,9 @@ void globalShortcutInfoNavigates(const settings::SettingsRegistry& registry) {
                 alert->severity() == AdAlert::Severity::Info && alert->closable(),
             "global shortcut configuration must start with a dismissible info alert");
     auto* message = qobject_cast<QLabel*>(alert->textWidget());
-    const QString english = QStringLiteral(
-        "Global shortcuts let you trigger configured actions at any time, from any application. "
-        "If you only want to trigger an action within the screenshot window, configure it under "
-        "Application shortcuts instead.");
+    const QString english =
+        QStringLiteral("Global shortcuts work in any app. To use shortcuts only in Snow Shot, "
+                       "configure Application shortcuts.");
     require(message && message->accessibleName() == english && message->wordWrap() &&
                 message->textInteractionFlags().testFlag(Qt::LinksAccessibleByMouse) &&
                 message->textInteractionFlags().testFlag(Qt::LinksAccessibleByKeyboard) &&
@@ -2445,6 +2447,13 @@ void globalShortcutInfoNavigates(const settings::SettingsRegistry& registry) {
         drainEvents();
         const QString title =
             registry.catalog().page(QStringLiteral("shortcuts-mouse"))->title.translated();
+        if (locale == QStringLiteral("zh_CN")) {
+            require(
+                message->accessibleName() ==
+                    QStringLiteral(
+                        "全局快捷键可在任意应用中使用。仅在 Snow Shot 内使用请设置「应用快捷键」"),
+                "the short Chinese message must identify the linked settings page");
+        }
         require(message->text().contains(title) && message->accessibleName().contains(title) &&
                     message->accessibleName().startsWith(QStringLiteral("Global shortcuts")) ==
                         (locale == QStringLiteral("en_US")) &&
@@ -2499,6 +2508,42 @@ void globalShortcutInfoNavigates(const settings::SettingsRegistry& registry) {
     drainEvents();
 }
 
+void sharedShortcutEditorStaysCompact(SettingsPageWidget& page) {
+    using adqt::widgets::AdButton;
+    page.reveal({page.pageId(), QStringLiteral("pin-to-screen-shortcuts"),
+                 QStringLiteral("pin-to-screen-shortcut.hide_to_top")});
+    drainEvents();
+    auto* row = page.findChild<ShortcutKeyRow*>(
+        QStringLiteral("settings-item-pin-to-screen-shortcut-hide-to-top"));
+    auto* open = row ? row->findChild<AdButton*>(QStringLiteral("shortcutKeyButton")) : nullptr;
+    require(open, "Hide at top must expose its shortcut editor");
+    open->click();
+    drainEvents();
+    auto* modal = row->findChild<adqt::widgets::AdModal*>();
+    require(modal && modal->isOpen() &&
+                modal->windowTitle() == QStringLiteral("Hide at top shortcut"),
+            "the shortcut editor title must use the action name without its form label colon");
+    auto* content =
+        modal->contentWidget()->findChild<QWidget*>(QStringLiteral("shortcutConfigContent"));
+    auto* key = content ? content->findChild<AdButton*>(QStringLiteral("shortcutConfigKeyButton"))
+                        : nullptr;
+    require(key, "the shortcut shared by Hide at top and Highlight is editable");
+    const int savedHeight = content->sizeHint().height();
+    key->click();
+    PhysicalKeyEvent single(QEvent::KeyPress, Qt::Key_F11, Qt::NoModifier);
+    QApplication::sendEvent(content, &single);
+    drainEvents();
+    const int singleHeight = content->sizeHint().height();
+    PhysicalKeyEvent shared(QEvent::KeyPress, Qt::Key_H, Qt::NoModifier);
+    QApplication::sendEvent(content, &shared);
+    drainEvents();
+    require(savedHeight == singleHeight && content->sizeHint().height() == singleHeight &&
+                modal->acceptButton()->isEnabled(),
+            "saved and pending shared keys take no extra space and remain assignable");
+    modal->reject();
+    drainEvents();
+}
+
 void inputSettingsPanelsNavigate(const settings::SettingsRegistry& registry,
                                  settings::SettingsRuntimeSession& session) {
     const QString shortcuts = QStringLiteral("shortcuts-mouse");
@@ -2511,19 +2556,24 @@ void inputSettingsPanelsNavigate(const settings::SettingsRegistry& registry,
         auto* panel = page.findChild<QWidget*>(QStringLiteral("settings-related-") + pageId);
         require(panel && panel->isVisible(), "both input settings pages show related settings");
         if (pageId == shortcuts) {
-            page.reveal({pageId, QStringLiteral("shared-shortcuts"), {}});
+            page.reveal({pageId, QStringLiteral("general-shortcuts"), {}});
             drainEvents();
             auto* copy = page.findChild<ShortcutKeyRow*>(
-                QStringLiteral("settings-item-screenshot-shortcut-copy-to-clipboard"));
+                QStringLiteral("settings-item-general-shortcut-copy-to-clipboard"));
             auto* button =
                 copy
                     ? copy->findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutKeyButton"))
                     : nullptr;
             require(button && copy->isVisible() &&
                         !button->text().contains(QStringLiteral("Enter")) &&
-                        copy->toolTip().contains(QStringLiteral("Enter")) &&
-                        copy->accessibleDescription() == copy->toolTip(),
-                    "the shared Copy row explains screenshot Enter outside the editable keys");
+                        !copy->accessibleDescription().isEmpty() &&
+                        !copy->accessibleDescription().contains(QStringLiteral("Enter")),
+                    "the Copy row describes its scope without advertising implicit Enter");
+            for (const auto* row : page.findChildren<ShortcutKeyRow*>()) {
+                require(row->toolTip().isEmpty(),
+                        "application shortcut rows must not show explanatory tooltips");
+            }
+            sharedShortcutEditorStaysCompact(page);
         }
 
         settings::SettingsLocation destination;
@@ -3516,34 +3566,38 @@ void customizeWheelMenu(const settings::SettingsRegistry& registry,
             "restore the delayed screenshot sector");
 }
 
-void cursorStrokePreviewSetting(const settings::SettingsRegistry& registry,
-                                settings::SettingsRuntimeSession& session) {
+void drawingCursorModeSetting(const settings::SettingsRegistry& registry,
+                              settings::SettingsRuntimeSession& session) {
     namespace storage = snow_shot::storage;
-    const QString id = QStringLiteral("drawing.cursor-stroke-preview");
+    const auto id = QStringLiteral("drawing.crosshair-cursor-type");
+    const auto preview = QStringLiteral("stroke_preview");
+    const auto tip = QStringLiteral("brush_tip_preview");
     SettingsPageWidget page(registry, QStringLiteral("screenshots"), session);
     page.reveal({page.pageId(), QStringLiteral("drawing-settings"), id});
-    auto* toggle = page.findChild<adqt::widgets::AdSwitch*>(
+    auto* select = page.findChild<adqt::widgets::AdSelect*>(
         settings::generatedObjectName(QStringLiteral("settings-control"), id));
     const storage::DrawingSettings drawing;
-    require(toggle && toggle->isChecked() && drawing.cursorStrokePreview() &&
-                toggle->accessibleName() == QStringLiteral("Cursor stroke preview"),
-            "the labeled preview switch must start enabled");
-    toggle->click();
-    drainEvents();
-    require(!toggle->isChecked() && !drawing.cursorStrokePreview() &&
-                drawing.deleteTextAfterCursor(),
-            "disabling the preview must leave forward Delete enabled");
     auto& appStorage = storage::ApplicationStorage::instance();
-    require(appStorage.flushNow().success, "flush the disabled stroke preview");
+    const auto key = QStringLiteral("drawing/crosshair_cursor_type");
+    const auto current = [&] { return appStorage.configuration().value(key).toString(); };
+    require(select && select->currentValue() == preview && current() == preview &&
+                select->accessibleName() == QStringLiteral("Crosshair cursor type"),
+            "the labeled crosshair dropdown must start with stroke preview");
+    select->setCurrentValue(QStringLiteral("plain"));
+    drainEvents();
+    require(current() == QStringLiteral("plain") && drawing.deleteTextAfterCursor(),
+            "choosing plain must leave forward Delete enabled");
+    select->setCurrentValue(tip);
+    drainEvents();
+    require(current() == tip && appStorage.flushNow().success, "save the brush tip preview");
     const storage::ConfigurationStore reloaded(
         QDir(appStorage.configurationDirectory()).filePath(QStringLiteral("config.json")), true,
         false);
-    require(reloaded.value(QStringLiteral("drawing/cursor_stroke_preview")) == false,
-            "the plain crosshair preference must survive reload");
-    require(session.reset(settings::SettingsSectionReset::DrawingQuickSelection),
+    require(reloaded.value(key) == tip, "the brush tip preference must survive reload");
+    require(session.reset(settings::SettingsSectionReset::AnnotationTools),
             "reset annotation tools");
     drainEvents();
-    require(toggle->isChecked() && drawing.cursorStrokePreview(),
+    require(select->currentValue() == preview && current() == preview,
             "resetting annotation tools must restore the stroke preview");
 }
 
@@ -3700,7 +3754,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--catalog-resets-only"))) {
-        cursorStrokePreviewSetting(registry, session);
+        drawingCursorModeSetting(registry, session);
         toolbarTooltipDelaySetting(registry, session);
         floatingToolbarDropSetting(registry, session);
         catalogResetsPreserveOtherSections(session);

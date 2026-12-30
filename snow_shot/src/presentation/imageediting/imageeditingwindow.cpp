@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/presentation/imageeditingwindow.h"
 #include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/presentation/components/windowconfirmation.h"
@@ -609,8 +610,10 @@ struct ImageEditingWindow::Impl {
                         // The floating window commits its scale before this owner callback.
                         // Reanchor after that commit, rather than its intermediate host layout.
                         placeToolbar();
-                    } else if (key.startsWith(u"screenshot_shortcuts/")) {
-                        const auto id = key.sliced(key.indexOf(u'/') + 1);
+                    } else if (const auto* action = snow_shot::shortcuts::localShortcut(key);
+                               action && action->targetsWindow(
+                                             snow_shot::shortcuts::ShortcutTarget::ImageEditor)) {
+                        const auto id = action->id.toString();
                         const auto handle = commandBindings.constFind(id);
                         if (handle != commandBindings.cend())
                             static_cast<void>(shortcuts.setShortcuts(
@@ -643,7 +646,7 @@ struct ImageEditingWindow::Impl {
 #endif
         WindowShortcutManager::Binding paste;
         paste.id = QStringLiteral("imageEditingPaste");
-        paste.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Paste);
+        paste.shortcuts = snow_shot::shortcuts::pasteShortcuts();
         paste.priority = WindowShortcutManager::StandardPriority::WindowCommand;
         paste.canActivate = [this](const auto& context) {
             const auto* receiver = qobject_cast<QWidget*>(context.receiver);
@@ -717,15 +720,18 @@ struct ImageEditingWindow::Impl {
                !(colorSampling && colorSampling->active()) && !canvas->hasActiveTextEditing();
     }
     void registerShortcuts() {
+        shortcuts.setLocalShortcutContext(&q, [this] {
+            using Context = snow_shot::shortcuts::LocalShortcutContext;
+            return Context{Context::ImageEditing, palette->toolOptionsShortcutContext()};
+        });
         const storage::ScreenshotShortcutSettings settings;
-        for (const auto& action : snow_shot::shortcuts::screenshotShortcuts) {
+        for (const auto& action : snow_shot::shortcuts::screenshotShortcuts()) {
             if (!action.targetsWindow(snow_shot::shortcuts::ShortcutTarget::ImageEditor))
                 continue;
             const auto id = action.id.toString();
             WindowShortcutManager::Binding binding;
             binding.id = QStringLiteral("image-editing.action.") + id;
             binding.shortcuts = snow_shot::shortcuts::resolveShortcuts(settings.shortcuts(id));
-            binding.priority = WindowShortcutManager::StandardPriority::ScreenshotShortcut;
             binding.canActivate = [this, id](const auto& context) {
                 return canvasCommandsEnabled() &&
                        !WindowShortcutManager::focusAcceptsTextInput(context.focusWidget) &&
@@ -740,7 +746,7 @@ struct ImageEditingWindow::Impl {
                 }
                 return palette->activateScreenshotShortcut(id);
             };
-            commandBindings.insert(id, shortcuts.addBinding(&q, std::move(binding)));
+            commandBindings.insert(id, shortcuts.addLocalBinding(&q, &action, std::move(binding)));
         }
     }
     void cancelColorSampling() {

@@ -3,6 +3,8 @@
 
 #include "snow_shot/clouduploadconfiguration.h"
 #include "snow_shot/presentation/settings/settingsregistry.h"
+#include "snow_shot/presentation/shortcutremovalconflict.h"
+#include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/presentation/settings/settingsbackend.h"
 
 #include <QDateTime>
@@ -141,14 +143,18 @@ class SettingsRuntimeSession final : public QObject {
     [[nodiscard]] GlobalShortcutRegistrationState shortcutState(GlobalShortcutAction action) const;
     [[nodiscard]] GlobalShortcutValidationResult
     validateShortcut(GlobalShortcutAction action, const shortcuts::ShortcutBinding& shortcut) const;
+    [[nodiscard]] bool commitShortcutEdit(const QString& fieldId, const ShortcutEdit& edit);
     [[nodiscard]] bool applyShortcuts(GlobalShortcutAction action,
                                       const shortcuts::ShortcutBindingList& shortcuts);
-    [[nodiscard]] shortcuts::ShortcutBindingList localShortcuts(SettingsLocalShortcutScope scope,
-                                                                const QString& shortcutId) const;
+    [[nodiscard]] shortcuts::ShortcutBindingList
+    localShortcuts(shortcuts::LocalShortcutCategory scope, const QString& shortcutId) const;
     [[nodiscard]] GlobalShortcutValidationResult
-    validateLocalShortcut(SettingsLocalShortcutScope scope, const QString& shortcutId,
+    validateLocalShortcut(shortcuts::LocalShortcutCategory scope, const QString& shortcutId,
                           const shortcuts::ShortcutBinding& shortcut) const;
-    [[nodiscard]] bool applyLocalShortcuts(SettingsLocalShortcutScope scope,
+    [[nodiscard]] std::optional<ShortcutRemovalConflict>
+    localShortcutRemovalConflict(const QString& key,
+                                 const shortcuts::ShortcutBindingList& next) const;
+    [[nodiscard]] bool applyLocalShortcuts(shortcuts::LocalShortcutCategory scope,
                                            const QString& shortcutId,
                                            const shortcuts::ShortcutBindingList& shortcuts);
     [[nodiscard]] quint64 suspendGlobalShortcuts();
@@ -242,6 +248,8 @@ class SettingsRuntimeSession final : public QObject {
     void refreshed();
 
   private:
+    [[nodiscard]] const shortcuts::LocalShortcutIndex& draftShortcutIndex() const;
+
     struct FilePathStatus {
         QString text;
         bool error = false;
@@ -277,7 +285,7 @@ class SettingsRuntimeSession final : public QObject {
     descriptorForDirectory(SettingsDirectoryPathBinding binding) const;
     const SettingsFieldDescriptor* descriptorForText(SettingsTextBinding binding) const;
     const SettingsFieldDescriptor* descriptorForShortcut(GlobalShortcutAction action) const;
-    const SettingsFieldDescriptor* descriptorForLocal(SettingsLocalShortcutScope scope,
+    const SettingsFieldDescriptor* descriptorForLocal(shortcuts::LocalShortcutCategory scope,
                                                       const QString& shortcutId) const;
     const SettingsFieldDescriptor*
     descriptorForGlobalMouseAction(SettingsGlobalMouseAction action) const;
@@ -313,6 +321,7 @@ class SettingsRuntimeSession final : public QObject {
     const SettingsRegistry& m_registry;
     SettingsBackend& m_backend;
     QHash<QString, SettingsFieldState> m_states;
+    mutable std::optional<shortcuts::LocalShortcutIndex> m_draftShortcuts;
     QHash<QString, PendingWrite> m_pendingWrites;
     // Reset operations have no user draft, but asynchronous providers still
     // need revision/error tracking distinct from ordinary field writes.

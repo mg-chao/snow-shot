@@ -8,12 +8,13 @@
 #include "snow_shot/storage/cloudsyncconfiguration.h"
 #include "snow_shot/storage/configurationarchive.h"
 #include "snow_shot/storage/configurationschema.h"
-#include "snow_shot/storage/shortcutmigration.h"
 #include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/pinnedwindowrepository.h"
 #include "snow_shot/storage/persistedselectioncodec.h"
+#include "snow_shot/storage/localshortcutconfiguration.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/storage/storageusagetracker.h"
 #include "legacy_thumbnail_test_support.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
@@ -289,10 +290,11 @@ void sharedRecognitionShortcutSurvivesUpgrade() {
     document.insert(QStringLiteral("pin_to_screen_shortcuts"), pinned);
     writeBytes(path, QJsonDocument(document).toJson());
     storage::ConfigurationStore upgraded(path, true, true, 60000);
-    require(!defaultOcr.toArray().isEmpty() && upgraded.value(shared).toArray().isEmpty() &&
-                upgraded.value(onTop) ==
-                    storage::ConfigurationSchema::normalize(onTop, defaultOcr).value,
-            "a new shared OCR default preserves a pre-existing dedicated pin binding");
+    require(
+        !defaultOcr.toArray().isEmpty() && upgraded.value(shared) == defaultOcr &&
+            upgraded.value(onTop) ==
+                storage::ConfigurationSchema::normalize(onTop, defaultOcr).value,
+        "OCR remains usable during capture while a pin command owns the chord in a pinned window");
     require(upgraded.value(ocrCopy) == QJsonArray{},
             "an explicitly unset OCR copy binding survives configuration load");
 }
@@ -1386,7 +1388,7 @@ void settingsSchemaDefaultsAndValidationAreComplete() {
     };
     for (auto it = screenshotShortcutDefaults.cbegin(); it != screenshotShortcutDefaults.cend();
          ++it) {
-        const QString key = QStringLiteral("screenshot_shortcuts/") + it.key();
+        const auto key = QStringLiteral("screenshot_shortcuts/") + it.key();
         const auto* entry = storage::ConfigurationSchema::entry(key);
         require(entry != nullptr &&
                     entry->defaultValue.toArray() == structuredShortcuts(it.value()) &&
@@ -2643,7 +2645,7 @@ void shortcutSchemaMigrationAndPhysicalMetadataRoundTrip() {
     }
 
     const QJsonObject physicalWithUnknown{
-        {QStringLiteral("portable"), QStringLiteral("Ctrl+C")},
+        {QStringLiteral("portable"), QStringLiteral("Ctrl+Alt+C")},
         {QStringLiteral("physical_keys"),
          QJsonObject{{QStringLiteral("macos"), 8}, {QStringLiteral("future"), 99}}},
     };
@@ -2663,13 +2665,29 @@ void shortcutSchemaMigrationAndPhysicalMetadataRoundTrip() {
     storage::ConfigurationStore store(config, true, true, 60000);
     const QJsonArray repaired =
         store.value(QStringLiteral("screenshot_shortcuts/copy_color")).toArray();
-    require(repaired == QJsonArray{shortcutObject(QStringLiteral("Ctrl+C"), 8),
+    require(repaired == QJsonArray{shortcutObject(QStringLiteral("Ctrl+Alt+C"), 8),
                                    shortcutObject(QStringLiteral("Alt+X"))} &&
                 store.isDirty() && store.flushNow().success,
             "v2 repair must retain portable fallbacks while dropping malformed metadata/items");
     storage::ConfigurationStore reloaded(config, true, true, 60000);
     require(reloaded.value(QStringLiteral("screenshot_shortcuts/copy_color")).toArray() == repaired,
             "structured shortcut bindings must round-trip without losing physical metadata");
+
+    // A well-formed physical key can still be reserved for another command.
+    const auto reserved = temporary.filePath(QStringLiteral("reserved.json"));
+    const auto color = QStringLiteral("copy_color");
+    screenshot.insert(color,
+                      QJsonArray{shortcutObject(QStringLiteral("Ctrl+C"), 8), repaired.last()});
+    document.insert(QStringLiteral("screenshot_shortcuts"), screenshot);
+    writeBytes(reserved, QJsonDocument(document).toJson());
+    storage::ConfigurationStore recovered(reserved, true, true, 60000);
+    const auto key = QStringLiteral("screenshot_shortcuts/copy_color");
+    require(recovered.value(key).toArray() == QJsonArray{repaired.last()} &&
+                recovered.flushNow().success,
+            "Copy keeps Ctrl+C and Copy color retains its other alias");
+    storage::ConfigurationStore reopened(reserved, true, true, 60000);
+    require(reopened.value(key) == recovered.value(key) && !reopened.isDirty(),
+            "a reserved shortcut is repaired only once");
 }
 
 void unmappableLocalShortcutsRecoverAvailableDefaults() {
@@ -2677,7 +2695,8 @@ void unmappableLocalShortcutsRecoverAvailableDefaults() {
     require(temporary.isValid(), "physical shortcut migration needs isolated storage");
     const auto path = temporary.filePath(QStringLiteral("positions.json"));
     const auto move = QStringLiteral("screenshot_shortcuts/move_tool");
-    const auto save = QStringLiteral("screenshot_shortcuts/quick_save");
+    const auto otherScreenshotAction =
+        QStringLiteral("screenshot_shortcuts/toggle_cursor_visibility");
     const auto empty = QStringLiteral("drawing_shortcuts/angle");
     const auto custom = QStringLiteral("screenshot_shortcuts/move_cursor_left");
     const auto unmappable = QString(QChar(0x00d6));
@@ -2698,17 +2717,19 @@ void unmappableLocalShortcutsRecoverAvailableDefaults() {
         const QJsonArray mixed{QStringLiteral("Alt+F6"), unmappable};
         require(!storage::validateLocalShortcutChanges(initial, {{move, invalid}}).valid() &&
                     !store.setValue(move, invalid) &&
-                    !store.setValues({{move, mixed}, {save, QJsonArray{QStringLiteral("M")}}}) &&
+                    !store.setValues({{move, mixed},
+                                      {otherScreenshotAction, QJsonArray{QStringLiteral("M")}}}) &&
                     store.snapshot() == initial && store.revision() == revision,
                 "a new unmappable shortcut must reject the entire write before publishing it");
         require(store.setValue(move, recordedList) && store.value(move) == recordedList &&
                     store.setValue(QStringLiteral("global_shortcuts/screenshot"), invalid),
                 "recorded positions and native hotkeys must not require a portable position");
         const auto archive = temporary.filePath(QStringLiteral("positions.zip"));
-        const QMap<QString, QJsonValue> legacy{{move, mixed},
-                                               {save, QJsonArray{QStringLiteral("M")}},
-                                               {custom, recordedList},
-                                               {empty, QJsonArray{unmappable}}};
+        const QMap<QString, QJsonValue> legacy{
+            {move, mixed},
+            {otherScreenshotAction, QJsonArray{QStringLiteral("M")}},
+            {custom, recordedList},
+            {empty, QJsonArray{unmappable}}};
         require(storage::ConfigurationArchive::write(archive, legacy,
                                                      storage::ConfigurationSchema::currentVersion())
                     .isEmpty(),
@@ -2719,7 +2740,8 @@ void unmappableLocalShortcutsRecoverAvailableDefaults() {
                                         &imported.explicitlyImported) &&
                     store.value(move) == expected && store.value(custom) == recordedList &&
                     store.value(empty).toArray().isEmpty() &&
-                    store.value(save) == QJsonArray{shortcutObject(QStringLiteral("M"))} &&
+                    store.value(otherScreenshotAction) ==
+                        QJsonArray{shortcutObject(QStringLiteral("M"))} &&
                     store.flushNow().success,
                 "unmappable keys must yield to free defaults without overwriting valid positions");
     }
@@ -2766,15 +2788,24 @@ void parsedShortcutBindingsFollowTransactions() {
     const auto key = QStringLiteral("screenshot_shortcuts/quick_save");
     const auto saved = store.snapshot();
     const auto original = store.shortcutBindings(key);
+    const auto initial = store.localShortcutIndex();
+    const auto* action = shortcuts::localShortcut(key);
+    require(action && initial->bindings(*action) == original &&
+                store.localShortcutIndex() == initial,
+            "a single snapshot supplies all windows between edits");
     const auto f8 = shortcuts::ShortcutBindingList{QStringLiteral("F8")};
     const auto shift = shortcuts::ShortcutBindingList{QStringLiteral("Shift")};
     require(store.setValue(key, shortcuts::shortcutBindingsToJson(f8)) &&
-                store.shortcutBindings(key) == f8,
+                store.shortcutBindings(key) == f8 &&
+                store.localShortcutIndex()->bindings(*action) == f8 &&
+                initial->bindings(*action) == original,
             "an explicit change invalidates a parsed shortcut");
     require(store.setCloudSyncState({}, {{key, shortcuts::shortcutBindingsToJson(shift)}}) &&
-                store.shortcutBindings(key) == shift,
+                store.shortcutBindings(key) == shift &&
+                store.localShortcutIndex()->bindings(*action) == shift,
             "remote changes are parsed with the same modifier policy");
-    require(store.applySnapshot(saved) && store.shortcutBindings(key) == original,
+    require(store.applySnapshot(saved) && store.shortcutBindings(key) == original &&
+                store.localShortcutIndex()->bindings(*action) == original,
             "replacing the configuration invalidates parsed shortcuts");
 }
 
@@ -2784,10 +2815,11 @@ void sharedShortcutsUseScreenshotSettingsOnUpgrade() {
     const auto copy = QStringLiteral("screenshot_shortcuts/copy_to_clipboard");
     const auto save = QStringLiteral("screenshot_shortcuts/save_as_file");
     const auto quick = QStringLiteral("screenshot_shortcuts/quick_save");
-    const auto lock = QStringLiteral("pin_to_screen_shortcuts/toggle_lock");
+    const auto previousFrame = QStringLiteral("pin_to_screen_shortcuts/previous_frame");
     const auto top = QStringLiteral("pin_to_screen_shortcuts/always_on_top");
     const QJsonArray f8{shortcutObject(QStringLiteral("F8"))};
     const QJsonArray f9{shortcutObject(QStringLiteral("F9"))};
+    const QJsonArray f10{shortcutObject(QStringLiteral("F10"))};
     const QJsonArray altC{shortcutObject(QStringLiteral("Alt+C"))};
     const auto enter = shortcutObject(QStringLiteral("Return"));
     const auto defaultCopy = storage::ConfigurationSchema::defaultValue(copy).toArray();
@@ -2810,26 +2842,27 @@ void sharedShortcutsUseScreenshotSettingsOnUpgrade() {
         screenshot.remove(QStringLiteral("save_as_file"));
         document.insert(QStringLiteral("screenshot_shortcuts"), screenshot);
         auto pinned = document.value(QStringLiteral("pin_to_screen_shortcuts")).toObject();
-        for (const auto& action : shortcuts::screenshotShortcuts) {
-            if (action.section == shortcuts::ShortcutSection::Shared &&
+        for (const auto& action : shortcuts::screenshotShortcuts()) {
+            if (action.category == shortcuts::LocalShortcutCategory::General &&
                 action.targetsWindow(shortcuts::ShortcutTarget::PinnedWindow) &&
                 action.id != u"quick_save")
                 pinned.insert(action.id.toString(), f9);
         }
-        pinned.insert(QStringLiteral("toggle_lock"), QJsonArray{f8.first(), f9.first()});
-        pinned.insert(QStringLiteral("always_on_top"), QJsonArray{f9.first(), defaultSave.first()});
+        pinned.insert(QStringLiteral("previous_frame"), QJsonArray{f8.first(), f9.first()});
+        pinned.insert(QStringLiteral("always_on_top"),
+                      QJsonArray{f10.first(), defaultSave.first()});
         document.insert(QStringLiteral("pin_to_screen_shortcuts"), pinned);
         writeBytes(path, QJsonDocument(document).toJson());
         storage::ConfigurationStore store(path, true, true, 60000);
         require(store.value(copy) == expected && store.value(quick) == f8 &&
-                    store.value(save) == defaultSave && store.value(lock) == f9 &&
-                    store.value(top) == f9 && store.flushNow().success,
+                    store.value(save) == defaultSave && store.value(previousFrame) == f9 &&
+                    store.value(top) == f10 && store.flushNow().success,
                 "shared custom and missing bindings win while pin alternatives survive");
         const auto saved = QJsonDocument::fromJson(readBytes(path))
                                .object()
                                .value(QStringLiteral("pin_to_screen_shortcuts"))
                                .toObject();
-        for (const auto& action : shortcuts::screenshotShortcuts)
+        for (const auto& action : shortcuts::screenshotShortcuts())
             require(!saved.contains(action.id), "retired pin keys must disappear from disk");
         storage::ConfigurationStore reloaded(path, true, true, 60000);
         require(store.snapshot() == reloaded.snapshot() && !reloaded.isDirty(),
@@ -2846,12 +2879,62 @@ void sharedShortcutsUseScreenshotSettingsOnUpgrade() {
     shortcuts::ShortcutBinding retained{QStringLiteral("Ctrl+Alt+Q")};
     retained.physicalKeys = samePosition.physicalKeys;
     const auto pinned = shortcuts::shortcutBindingsToJson({retained, samePosition});
-    require(store.applySnapshot({{copy, altC}, {lock, pinned}}, 13) &&
-                store.value(lock) == shortcuts::shortcutBindingsToJson({retained}),
+    require(store.applySnapshot({{copy, altC}, {previousFrame, pinned}}, 13) &&
+                store.value(previousFrame) == shortcuts::shortcutBindingsToJson({retained}),
             "match physical positions and preserve the other chord's modifiers and layout");
-    require(store.applySnapshot({{copy, QJsonArray{}}, {lock, QJsonArray{enter}}}, 13) &&
-                store.value(lock) == QJsonArray{shortcutObject(QStringLiteral("Enter"))},
+    require(store.applySnapshot({{copy, QJsonArray{}}, {previousFrame, QJsonArray{enter}}}, 13) &&
+                store.value(previousFrame) == QJsonArray{shortcutObject(QStringLiteral("Enter"))},
             "the built-in screenshot Enter leaves unrelated pin commands alone");
+}
+
+void shortcutRepairsPreserveStableKeys() {
+    QTemporaryDir directory;
+    const auto path = directory.filePath(QStringLiteral("v14-shortcuts.json"));
+    const auto copy = QStringLiteral("screenshot_shortcuts/copy_to_clipboard");
+    const auto print = QStringLiteral("screenshot_shortcuts/print");
+    const auto undo = QStringLiteral("screenshot_shortcuts/undo");
+    const auto arrow = QStringLiteral("drawing_shortcuts/arrow");
+    const auto line = QStringLiteral("drawing_shortcuts/line");
+    const auto recognition = QStringLiteral("screenshot_shortcuts/text_recognition");
+    const auto physical = shortcutObject(QStringLiteral("Ctrl+Alt+C"), 8);
+    const auto f11 = shortcutObject(QStringLiteral("F11"));
+    const auto f10 = shortcutObject(QStringLiteral("F10"));
+    const QJsonObject document{
+        {QStringLiteral("storage"), QJsonObject{{QStringLiteral("schema_version"), 14}}},
+        {QStringLiteral("screenshot_shortcuts"),
+         QJsonObject{{QStringLiteral("copy_to_clipboard"), QJsonArray{QStringLiteral("Return")}},
+                     {QStringLiteral("print"), QJsonArray{}},
+                     {QStringLiteral("text_recognition"), QJsonArray{f10}},
+                     {QStringLiteral("undo"), QJsonArray{f11}}}},
+        {QStringLiteral("drawing_shortcuts"),
+         QJsonObject{{QStringLiteral("arrow"), QJsonArray{f11, physical}},
+                     {QStringLiteral("line"), QJsonArray{f11}},
+                     {QStringLiteral("unknown"), true}}}};
+    writeBytes(path, QJsonDocument(document).toJson());
+    storage::ConfigurationStore store(path, true, true, 60000);
+    require(
+        store.value(copy) == QJsonArray{shortcutObject(QStringLiteral("Enter"))} &&
+            store.value(print) == QJsonArray{} && store.value(recognition) == QJsonArray{f10} &&
+            store.value(undo) == QJsonArray{f11} && store.value(arrow) == QJsonArray{physical} &&
+            store.value(line) == QJsonArray{} && store.isDirty() && store.flushNow().success,
+        "v14 retains explicit Enter, preserves clears and removes only unreachable alternatives");
+    const auto saved = QJsonDocument::fromJson(readBytes(path)).object();
+    require(saved.value(QStringLiteral("drawing_shortcuts"))
+                    .toObject()
+                    .value(QStringLiteral("unknown"))
+                    .toBool() &&
+                saved.value(QStringLiteral("screenshot_shortcuts"))
+                    .toObject()
+                    .contains(QStringLiteral("copy_to_clipboard")),
+            "repair keeps stable storage paths and unrelated settings");
+    storage::ConfigurationStore reloaded(path, true, true, 60000);
+    require(reloaded.snapshot() == store.snapshot() && !reloaded.isDirty(),
+            "shortcut migration is stable on the next load");
+    const auto quick = QStringLiteral("screenshot_shortcuts/quick_save");
+    const auto lock = QStringLiteral("pin_to_screen_shortcuts/toggle_lock");
+    require(reloaded.applySnapshot({{quick, QJsonArray{f11}}, {lock, QJsonArray{f11}}}) &&
+                reloaded.value(quick) == QJsonArray{f11} && reloaded.value(lock) == QJsonArray{f11},
+            "a pin alias that remains available on live content survives migration");
 }
 
 void applicationEnterBindingsMigrateAndPersist() {
@@ -2859,10 +2942,10 @@ void applicationEnterBindingsMigrateAndPersist() {
     const QString globalKey = QStringLiteral("global_shortcuts/screenshot");
     const QJsonArray legacy{QStringLiteral("Return"), QStringLiteral("Num+Enter"),
                             QStringLiteral("Enter"), QStringLiteral("Num+Return")};
-    const QJsonArray canonical{};
-    require(!storage::ConfigurationSchema::normalize(key, legacy).valid &&
-                storage::shortcutMigration::removeBuiltIns(key, legacy) == canonical,
-            "bare Enter is reserved and an Enter-only legacy shortcut becomes unassigned");
+    const QJsonArray canonical{shortcutObject(QStringLiteral("Enter"))};
+    const auto normalized = storage::ConfigurationSchema::normalize(key, legacy);
+    require(normalized.valid && normalized.value == canonical,
+            "application Enter aliases must normalize to one explicit assignment");
     const QJsonArray global{shortcutObject(QStringLiteral("Return")),
                             shortcutObject(QStringLiteral("Num+Enter"))};
     require(storage::ConfigurationSchema::normalize(globalKey, global).value == global,
@@ -2898,19 +2981,32 @@ void duplicateShortcutDefaultsSurviveUpgrade() {
         auto document = storage::ConfigurationSchema::completeDefaultDocument();
         auto screenshot = document.value(QStringLiteral("screenshot_shortcuts")).toObject();
         screenshot.remove(QStringLiteral("duplicate_latest_region"));
-        if (conflict)
+        if (conflict) {
             screenshot.insert(QStringLiteral("quick_save"), defaults);
+        }
         document.insert(QStringLiteral("screenshot_shortcuts"), screenshot);
         const QString path = temporary.filePath(QStringLiteral("config.json"));
         writeBytes(path, QJsonDocument(document).toJson());
-        const QJsonValue expected = conflict ? QJsonValue(QJsonArray{}) : defaults;
+        const auto thumbnail = QStringLiteral("pin_to_screen_shortcuts/thumbnail_mode");
+        const auto quick = QStringLiteral("screenshot_shortcuts/quick_save");
+        const auto verify = [&](const storage::ConfigurationStore& store) {
+            require(
+                store.value(key) == defaults &&
+                    store.value(QStringLiteral(
+                        "screenshot_shortcuts/select_previously_selected_area")) == defaults &&
+                    store.value(quick) ==
+                        (conflict ? defaults : storage::ConfigurationSchema::defaultValue(quick)) &&
+                    store.value(thumbnail) == (conflict ? QJsonValue(QJsonArray{}) : defaults),
+                "restore Duplicate Region after resolving Quick save and Thumbnail Mode");
+        };
         {
             storage::ConfigurationStore store(path, true, true, 60000);
-            require(store.value(key) == expected && store.flushNow().success,
-                    "new duplication defaults share history R but yield to unrelated explicit R");
+            verify(store);
+            require(store.flushNow().success, "persist the reconciled shortcuts");
         }
         storage::ConfigurationStore reloaded(path, true, true, 60000);
-        require(reloaded.value(key) == expected && !reloaded.isDirty(),
+        verify(reloaded);
+        require(!reloaded.isDirty(),
                 "contextual shortcut upgrade survives reload without repeated migration");
     }
 }
@@ -2918,8 +3014,8 @@ void duplicateShortcutDefaultsSurviveUpgrade() {
 void localShortcutDefaultsPreserveConfiguredBindings() {
     const QString nextKey = QStringLiteral("screenshot_shortcuts/next_selection_type");
     const QString previousKey = QStringLiteral("screenshot_shortcuts/previous_selection_type");
-    const QString quickSaveKey = QStringLiteral("screenshot_shortcuts/quick_save");
-    const QString saveKey = QStringLiteral("screenshot_shortcuts/save_as_file");
+    const QString toggleKey = QStringLiteral("screenshot_shortcuts/toggle_cursor_visibility");
+    const QString historyKey = QStringLiteral("screenshot_shortcuts/previous_screenshot_history");
     const QJsonValue nextDefault = storage::ConfigurationSchema::defaultValue(nextKey);
     const QJsonValue previousDefault = storage::ConfigurationSchema::defaultValue(previousKey);
 
@@ -2932,16 +3028,16 @@ void localShortcutDefaultsPreserveConfiguredBindings() {
         legacy.remove(nextKey);
         legacy.remove(previousKey);
         if ((conflicts & 1) != 0)
-            legacy.insert(quickSaveKey, nextDefault);
+            legacy.insert(toggleKey, nextDefault);
         if ((conflicts & 2) != 0)
-            legacy.insert(saveKey, previousDefault);
+            legacy.insert(historyKey, previousDefault);
 
         QJsonObject document = storage::ConfigurationSchema::completeDefaultDocument();
         auto screenshot = document.value(QStringLiteral("screenshot_shortcuts")).toObject();
         screenshot.remove(QStringLiteral("next_selection_type"));
         screenshot.remove(QStringLiteral("previous_selection_type"));
-        screenshot.insert(QStringLiteral("quick_save"), legacy.value(quickSaveKey));
-        screenshot.insert(QStringLiteral("save_as_file"), legacy.value(saveKey));
+        screenshot.insert(QStringLiteral("toggle_cursor_visibility"), legacy.value(toggleKey));
+        screenshot.insert(QStringLiteral("previous_screenshot_history"), legacy.value(historyKey));
         document.insert(QStringLiteral("screenshot_shortcuts"), screenshot);
         const QString path = temporary.filePath(QStringLiteral("config.json"));
         writeBytes(path, QJsonDocument(document).toJson());
@@ -2951,8 +3047,8 @@ void localShortcutDefaultsPreserveConfiguredBindings() {
                             ((conflicts & 1) != 0 ? QJsonValue(QJsonArray{}) : nextDefault) &&
                         store.value(previousKey) ==
                             ((conflicts & 2) != 0 ? QJsonValue(QJsonArray{}) : previousDefault) &&
-                        store.value(quickSaveKey) == legacy.value(quickSaveKey) &&
-                        store.value(saveKey) == legacy.value(saveKey),
+                        store.value(toggleKey) == legacy.value(toggleKey) &&
+                        store.value(historyKey) == legacy.value(historyKey),
                     "missing cycling defaults must yield to saved bindings independently");
         };
         {
@@ -3008,7 +3104,7 @@ void localShortcutDefaultsPreserveConfiguredBindings() {
     const QMap<QString, QJsonValue> variants{
         {nextKey, customNext},
         {previousKey, QJsonArray{}},
-        {quickSaveKey, QJsonArray{shortcutObject(QStringLiteral("M"))}},
+        {toggleKey, QJsonArray{shortcutObject(QStringLiteral("M"))}},
         {QStringLiteral("drawing_shortcuts/shape"), nextDefault},
         {QStringLiteral("pin_to_screen_shortcuts/drawing_mode"), nextDefault},
     };
@@ -3021,8 +3117,8 @@ void localShortcutDefaultsPreserveConfiguredBindings() {
                 {{QStringLiteral("pin_to_screen_shortcuts/drawing_mode"), nextDefault}}) &&
                 store.value(nextKey) == nextDefault && store.value(previousKey) == previousDefault,
             "saved shortcuts in other scopes must not suppress screenshot defaults");
-    require(store.applySnapshot({{nextKey, 42}, {quickSaveKey, nextDefault}}) &&
-                store.value(nextKey) == QJsonArray{} && store.value(quickSaveKey) == nextDefault,
+    require(store.applySnapshot({{nextKey, 42}, {toggleKey, nextDefault}}) &&
+                store.value(nextKey) == QJsonArray{} && store.value(toggleKey) == nextDefault,
             "repairing an invalid shortcut must not introduce a conflicting default");
     const QString copyKey = QStringLiteral("screenshot_shortcuts/copy_to_clipboard");
     const QString cycleKey = QStringLiteral("drawing_shortcuts/cycle_annotation_tool_options");
@@ -3047,11 +3143,11 @@ void localShortcutDefaultsPreserveConfiguredBindings() {
                 store.value(redoKey) == QJsonArray{},
             "filling missing defaults must not reclaim Ctrl+Y from Reset canvas for Redo");
     require(store.applySnapshot({{shapeKey, tab}}) && store.value(shapeKey) == tab &&
-                store.value(cycleKey) == QJsonArray{} && store.flushNow().success,
-            "an existing Annotation Tab binding must suppress the cycle default");
+                store.value(cycleKey) == tab && store.flushNow().success,
+            "a tool and tool-option cycling can use Tab in their own contexts");
     storage::ConfigurationStore cycleReloaded(variantsPath, true, true, 60000);
-    require(cycleReloaded.value(shapeKey) == tab && cycleReloaded.value(cycleKey) == QJsonArray{},
-            "the occupied Tab and unassigned annotation cycle must survive reload");
+    require(cycleReloaded.value(shapeKey) == tab && cycleReloaded.value(cycleKey) == tab,
+            "the contextual Tab assignments must survive reload");
     const QJsonArray copyDefault{shortcutObject(QStringLiteral("Ctrl+C"))};
     require(storage::ConfigurationSchema::defaultValue(copyKey) == copyDefault &&
                 store.applySnapshot({}) && store.value(copyKey) == copyDefault,
@@ -3077,12 +3173,13 @@ void localShortcutDefaultsPreserveConfiguredBindings() {
                 store.value(previousAreaKey) == previousAreaCustom &&
                 store.value(nextAreaKey) == nextAreaDefault,
             "previous area bindings must survive while the new forward key defaults to Shift+R");
-    require(
-        store.applySnapshot({{previousAreaKey, QJsonArray{}}, {quickSaveKey, nextAreaDefault}}) &&
-            store.value(previousAreaKey) == QJsonArray{} &&
-            store.value(nextAreaKey) == QJsonArray{} &&
-            store.value(quickSaveKey) == nextAreaDefault,
-        "an existing Shift+R assignment must suppress only the new forward default");
+    require(store.applySnapshot(
+                {{previousAreaKey, QJsonArray{}},
+                 {QStringLiteral("screenshot_shortcuts/recapture"), nextAreaDefault}}) &&
+                store.value(previousAreaKey) == QJsonArray{} &&
+                store.value(nextAreaKey) == QJsonArray{} &&
+                store.value(QStringLiteral("screenshot_shortcuts/recapture")) == nextAreaDefault,
+            "an existing Shift+R assignment must suppress only the new forward default");
     for (const auto& configured :
          {QJsonArray{shortcutObject(QStringLiteral("Alt+F10"))}, QJsonArray{}}) {
         require(store.applySnapshot(
@@ -3097,8 +3194,8 @@ void localShortcutDefaultsPreserveConfiguredBindings() {
     }
 #ifdef Q_OS_MACOS
     const QJsonArray physicalTab{shortcutObject(QStringLiteral("Meta+K"), 48)};
-    require(store.applySnapshot({{quickSaveKey, physicalTab}}) &&
-                store.value(nextKey) == QJsonArray{} && store.value(quickSaveKey) == physicalTab,
+    require(store.applySnapshot({{toggleKey, physicalTab}}) &&
+                store.value(nextKey) == QJsonArray{} && store.value(toggleKey) == physicalTab,
             "default conflicts must compare physical key metadata rather than display text");
 #endif
 }
@@ -5620,11 +5717,13 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--local-shortcut-migration-only"))) {
+        shortcutSchemaMigrationAndPhysicalMetadataRoundTrip();
         unmappableLocalShortcutsRecoverAvailableDefaults();
         foreignPhysicalShortcutsSurviveWriteImportAndReload();
         applicationEnterBindingsMigrateAndPersist();
         parsedShortcutBindingsFollowTransactions();
         sharedShortcutsUseScreenshotSettingsOnUpgrade();
+        shortcutRepairsPreserveStableKeys();
         sharedRecognitionShortcutSurvivesUpgrade();
         shadowedOcrCopyShortcutIsRemovedOnLoad();
         duplicateShortcutDefaultsSurviveUpgrade();
@@ -5698,6 +5797,7 @@ int main(int argc, char** argv) {
     applicationEnterBindingsMigrateAndPersist();
     parsedShortcutBindingsFollowTransactions();
     sharedShortcutsUseScreenshotSettingsOnUpgrade();
+    shortcutRepairsPreserveStableKeys();
     previousSelectionStorageIsRetired();
     invalidTrayClickSettingsUseIndependentDefaults();
     trayDarkIconSettingsPersistAndValidate();

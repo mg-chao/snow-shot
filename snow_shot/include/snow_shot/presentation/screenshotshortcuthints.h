@@ -4,6 +4,7 @@
 #include "snow_draw_qt/snow_canvas_types.h"
 #include "snow_shot/presentation/screenshotinteractionstate.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/presentation/shortcutdisplaytext.h"
 
 #include <QCoreApplication>
@@ -91,9 +92,12 @@ screenshotShortcutHintSelectionModeForContext(const ScreenshotShortcutHintContex
 
 [[nodiscard]] inline snow_shot::shortcuts::ShortcutBindingList
 screenshotShortcutSchemaDefaultKeys(const QString& actionId) {
-    const QJsonValue defaultValue = snow_shot::storage::ConfigurationSchema::defaultValue(
-        QStringLiteral("screenshot_shortcuts/") + actionId);
-    return snow_shot::shortcuts::shortcutBindingsFromJson(defaultValue, true, 2);
+    using Schema = snow_shot::storage::ConfigurationSchema;
+    const auto* action = snow_shot::shortcuts::screenshotShortcut(actionId);
+    if (!action)
+        return {};
+    const auto key = action->key();
+    return Schema::shortcutBindings(key, Schema::defaultValue(key));
 }
 
 [[nodiscard]] inline snow_shot::shortcuts::ShortcutBindingList screenshotConfiguredShortcutHintKeys(

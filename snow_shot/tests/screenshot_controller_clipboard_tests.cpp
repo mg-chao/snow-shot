@@ -7387,15 +7387,25 @@ void pinDuringScreenshotCopy(bool scrolling) {
     ScreenshotSelectionParams selection;
     selection.selection = QRect(10, 12, 80, 50);
     Access::prepareSelection(controller, screenshot, selection);
-    if (scrolling)
+    QPointer<ScreenshotOverlayWindow> overlay;
+    if (scrolling) {
         Access::prepareScrollingSnapshot(controller, scrollingSnapshot(screenshot));
-    else
-        Access::presentSelection(controller);
+    } else {
+        overlay = Access::presentSelection(controller);
+        Access::interaction(controller).enterOverlayVisible(true);
+        require(overlay && Access::interaction(controller).selecting(),
+                "start with an unconfirmed screenshot preview");
+    }
     {
         const auto block = blockExportWorker(controller);
-        Access::commands(controller).copySelectionToClipboard();
+        if (scrolling) {
+            Access::commands(controller).copySelectionToClipboard();
+        } else {
+            PhysicalKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(overlay, &press);
+        }
         require(controller.captureAvailable() && Access::exportActive(controller),
-                "copy must release the overlay before publishing");
+                "one Copy command must release the overlay and start publishing");
         controller.pinClipboardContentToScreen();
         controller.pinClipboardContentToScreen();
         require(visiblePins().isEmpty(), "wait for the pending screenshot before presenting");

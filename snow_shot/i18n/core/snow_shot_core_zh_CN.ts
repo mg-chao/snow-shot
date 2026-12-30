@@ -490,6 +490,10 @@
             <translation>无法将 %1 注册为全局快捷键，请尝试其他按键</translation>
         </message>
         <message>
+            <source>%1 cannot be used as a general action shortcut, try another key</source>
+            <translation>%1 不能用作通用操作快捷键，请尝试其他按键</translation>
+        </message>
+        <message>
             <source>%1 cannot be used as a pinned window shortcut, try another key</source>
             <translation>%1 不能用作固定到屏幕窗口快捷键，请尝试其他快捷键</translation>
         </message>
@@ -502,12 +506,12 @@
             <translation>%1 不能用作截图快捷键，请尝试其他按键</translation>
         </message>
         <message>
-            <source>%1 cannot be used as a shared shortcut, try another key</source>
-            <translation>%1 不能用作共享快捷键，请尝试其他按键</translation>
-        </message>
-        <message>
             <source>%1 cannot be used as an annotation shortcut, try another key</source>
             <translation>%1 不能用作标注快捷键，请尝试其他按键</translation>
+        </message>
+        <message>
+            <source>%1 cannot be used as an image recognition shortcut, try another key</source>
+            <translation>%1 不能用作图像识别快捷键，请尝试其他按键</translation>
         </message>
         <message>
             <source>%1 is already assigned</source>
@@ -526,36 +530,12 @@
             <translation>无法解除此绑定</translation>
         </message>
         <message>
+            <source>Delete shortcut</source>
+            <translation>删除快捷键</translation>
+        </message>
+        <message>
             <source>Global shortcuts are not supported on this platform</source>
             <translation>此平台不支持全局快捷键</translation>
-        </message>
-        <message>
-            <source>Invalid annotation shortcut</source>
-            <translation>无效的标注快捷键</translation>
-        </message>
-        <message>
-            <source>Invalid context menu access key</source>
-            <translation>无效的右键菜单访问键</translation>
-        </message>
-        <message>
-            <source>Invalid global shortcut</source>
-            <translation>无效的全局快捷键</translation>
-        </message>
-        <message>
-            <source>Invalid pinned window shortcut</source>
-            <translation>无效的固定到屏幕窗口快捷键</translation>
-        </message>
-        <message>
-            <source>Invalid recording shortcut</source>
-            <translation>无效的屏幕录制快捷键</translation>
-        </message>
-        <message>
-            <source>Invalid screenshot shortcut</source>
-            <translation>无效的截图快捷键</translation>
-        </message>
-        <message>
-            <source>Invalid shared shortcut</source>
-            <translation>无效的共享快捷键</translation>
         </message>
         <message>
             <source>Press a letter or digit</source>
@@ -574,6 +554,10 @@
             <translation>无法将此按键注册为全局快捷键，请尝试其他按键</translation>
         </message>
         <message>
+            <source>This key cannot be used as a general action shortcut, try another key</source>
+            <translation>此按键不能用作通用操作快捷键，请尝试其他按键</translation>
+        </message>
+        <message>
             <source>This key cannot be used as a pinned window shortcut, try another key</source>
             <translation>此快捷键不能用作固定到屏幕窗口快捷键，请尝试其他快捷键</translation>
         </message>
@@ -586,12 +570,12 @@
             <translation>此按键不能用作截图快捷键，请尝试其他按键</translation>
         </message>
         <message>
-            <source>This key cannot be used as a shared shortcut, try another key</source>
-            <translation>此按键不能用作共享快捷键，请尝试其他按键</translation>
-        </message>
-        <message>
             <source>This key cannot be used as an annotation shortcut, try another key</source>
             <translation>此按键不能用作标注快捷键，请尝试其他按键</translation>
+        </message>
+        <message>
+            <source>This key cannot be used as an image recognition shortcut, try another key</source>
+            <translation>此按键不能用作图像识别快捷键，请尝试其他按键</translation>
         </message>
         <message>
             <source>This shortcut is already assigned</source>

@@ -2,7 +2,6 @@
 #include "snow_shot/presentation/imageeditingcanvas.h"
 #include "snow_shot/presentation/imageeditingwindow.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
-#include "snow_shot/presentation/crosshaircursor.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/canvaspreferences.h"
 #include "snow_shot/presentation/screenshotcanvasrenderer.h"
@@ -40,7 +39,6 @@ ImageEditingCanvas::ImageEditingCanvas(ImageEditingDocument& document, QWidget* 
     : SnowCanvasWidget(document.runtime(), parent), m_document(document),
       m_zoomReadout(new CanvasStatusReadout(this)) {
     bindCanvasPreferences(*this);
-    configureCanvasCrosshairCursor(*this);
     setObjectName(QStringLiteral("imageEditingCanvas"));
     setCustomRenderer(this);
     setClearBackgroundEnabled(false);

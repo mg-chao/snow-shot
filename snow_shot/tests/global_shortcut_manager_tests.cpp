@@ -1300,8 +1300,13 @@ void deterministicOwnershipPartialFailureAndSuspension() {
     const auto conflict = manager.validateShortcut(GlobalShortcutAction::ScreenshotCopy, shared);
     require(manager.validateShortcut(GlobalShortcutAction::Screenshot, shared).supported &&
                 !conflict.supported &&
-                conflict.conflictOwner == ShortcutConflictOwner{GlobalShortcutAction::Screenshot},
+                conflict.conflictOwners == ShortcutConflictOwners{GlobalShortcutAction::Screenshot},
             "validation must identify the current Snow Shot owner");
+    const auto transfer = manager.validateShortcut(GlobalShortcutAction::ScreenshotSave, shared);
+    require(!transfer.supported && transfer.conflictOwners ==
+                                       ShortcutConflictOwners{GlobalShortcutAction::Screenshot,
+                                                              GlobalShortcutAction::ScreenshotCopy},
+            "reassignment must account for both the native owner and the queued contender");
 
     const auto transferSuspension = manager.suspendRegistrations();
     require(manager.setShortcuts(GlobalShortcutAction::Screenshot, secondary) &&
@@ -1312,8 +1317,8 @@ void deterministicOwnershipPartialFailureAndSuspension() {
     const auto projectedConflict =
         manager.validateShortcut(GlobalShortcutAction::ScreenshotSave, shared);
     require(!projectedConflict.supported &&
-                projectedConflict.conflictOwner ==
-                    ShortcutConflictOwner{GlobalShortcutAction::ScreenshotCopy},
+                projectedConflict.conflictOwners ==
+                    ShortcutConflictOwners{GlobalShortcutAction::ScreenshotCopy},
             "a later recorder must see the saved duplicate that will win on resume");
     manager.resumeRegistrations(transferSuspension);
     require(manager.state(GlobalShortcutAction::ScreenshotCopy).status ==

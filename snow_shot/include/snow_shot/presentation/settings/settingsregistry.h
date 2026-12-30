@@ -144,7 +144,7 @@ class SettingsRegistry final {
     fieldForDirectoryPath(SettingsDirectoryPathBinding binding) const;
     [[nodiscard]] const SettingsFieldDescriptor* fieldForText(SettingsTextBinding binding) const;
     [[nodiscard]] const SettingsFieldDescriptor*
-    fieldForLocalShortcut(SettingsLocalShortcutScope scope, const QString& shortcutId) const;
+    fieldForLocalShortcut(shortcuts::LocalShortcutCategory scope, const QString& shortcutId) const;
     [[nodiscard]] const SettingsFieldDescriptor*
     fieldForGlobalMouseAction(SettingsGlobalMouseAction action) const;
     [[nodiscard]] const SettingsFieldDescriptor*
@@ -197,7 +197,6 @@ class SettingsRegistry final {
     QHash<int, int> m_fieldIndexByFilePath;
     QHash<int, int> m_fieldIndexByDirectoryPath;
     QHash<int, int> m_fieldIndexByText;
-    QHash<QString, int> m_fieldIndexByLocalShortcut;
     QHash<int, int> m_fieldIndexByGlobalMouseAction;
     QHash<int, int> m_fieldIndexByAction;
     QHash<int, int> m_fieldIndexByCustom;

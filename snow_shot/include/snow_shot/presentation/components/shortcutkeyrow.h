@@ -3,13 +3,16 @@
 
 #include "icon_core.h"
 #include "snow_shot/presentation/globalshortcuttypes.h"
+#include "snow_shot/presentation/shortcutremovalconflict.h"
 #include "snow_shot/presentation/components/actionrow.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 
 #include <QString>
 #include <QStringList>
 
 #include <functional>
+#include <optional>
 
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 
@@ -25,6 +28,7 @@ struct MainWindowComponentMetricToken;
 struct ThemeAliasMetricToken;
 } // namespace snow_shot::presentation::styles
 struct ShortcutKeyRowConfig {
+    using CommitEdit = std::function<bool(const snow_shot::presentation::ShortcutEdit&)>;
     using ConflictClearer =
         std::function<bool(const snow_shot::presentation::ShortcutConflictOwner&,
                            const snow_shot::shortcuts::ShortcutBinding&)>;
@@ -34,15 +38,9 @@ struct ShortcutKeyRowConfig {
         CompactFormField,
     };
 
-    enum class ValidationScope {
-        GlobalShortcut,
-        SharedShortcut,
-        ScreenshotShortcut,
-        DrawingShortcut,
-        PinnedWindowShortcut,
-        RecordingShortcut,
-        WindowsContextMenu,
-    };
+    using RemovalValidator =
+        std::function<std::optional<snow_shot::presentation::ShortcutRemovalConflict>(
+            const snow_shot::shortcuts::ShortcutBindingList&)>;
 
     QString title;
     adqt::icons::IconRef iconRef;
@@ -55,6 +53,8 @@ struct ShortcutKeyRowConfig {
         const snow_shot::shortcuts::ShortcutBinding&)>
         shortcutValidator;
     std::function<QString(const snow_shot::presentation::ShortcutConflictOwner&)> conflictTitle;
+    CommitEdit commitEdit;
+    // The status popup edits a saved registration without a configuration dialog.
     ConflictClearer clearConflict;
     std::function<quint64()> suspendGlobalShortcuts;
     std::function<void(quint64)> resumeGlobalShortcuts;
@@ -62,7 +62,9 @@ struct ShortcutKeyRowConfig {
     int delaySeconds = 3;
     std::function<bool(int)> delaySetter;
     bool showRegistrationStatus = true;
-    ValidationScope validationScope = ValidationScope::GlobalShortcut;
+    std::optional<snow_shot::shortcuts::LocalShortcutCategory> localCategory;
+    RemovalValidator removalValidator;
+    bool allowModifierOnlyShift = false;
     bool allowModifierOnlyAlt = false;
     Presentation presentation = Presentation::ActionCard;
 };
@@ -107,8 +109,9 @@ class ShortcutKeyRow : public ActionRow {
     QString m_baseTitle;
     snow_shot::presentation::GlobalShortcutRegistrationState m_registrationState;
     bool m_showRegistrationStatus = true;
-    ShortcutKeyRowConfig::ValidationScope m_validationScope =
-        ShortcutKeyRowConfig::ValidationScope::GlobalShortcut;
+    std::optional<snow_shot::shortcuts::LocalShortcutCategory> m_localCategory;
+    ShortcutKeyRowConfig::RemovalValidator m_removalValidator;
+    bool m_allowModifierOnlyShift = false;
     bool m_allowModifierOnlyAlt = false;
     int m_maxShortcutCount = 2;
     bool m_adjustableDelay = false;
@@ -118,6 +121,7 @@ class ShortcutKeyRow : public ActionRow {
         const snow_shot::shortcuts::ShortcutBinding&)>
         m_shortcutValidator;
     std::function<QString(const snow_shot::presentation::ShortcutConflictOwner&)> m_conflictTitle;
+    ShortcutKeyRowConfig::CommitEdit m_commitEdit;
     ShortcutKeyRowConfig::ConflictClearer m_clearConflict;
     std::function<quint64()> m_suspendGlobalShortcuts;
     std::function<void(quint64)> m_resumeGlobalShortcuts;

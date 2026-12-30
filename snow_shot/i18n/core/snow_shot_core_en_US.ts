@@ -490,6 +490,10 @@
             <translation>%1 cannot be registered as a global shortcut, try another key</translation>
         </message>
         <message>
+            <source>%1 cannot be used as a general action shortcut, try another key</source>
+            <translation>%1 cannot be used as a general action shortcut, try another key</translation>
+        </message>
+        <message>
             <source>%1 cannot be used as a pinned window shortcut, try another key</source>
             <translation>%1 cannot be used as a pinned window shortcut, try another key</translation>
         </message>
@@ -502,12 +506,12 @@
             <translation>%1 cannot be used as a screenshot shortcut, try another key</translation>
         </message>
         <message>
-            <source>%1 cannot be used as a shared shortcut, try another key</source>
-            <translation>%1 cannot be used as a shared shortcut, try another key</translation>
-        </message>
-        <message>
             <source>%1 cannot be used as an annotation shortcut, try another key</source>
             <translation>%1 cannot be used as an annotation shortcut, try another key</translation>
+        </message>
+        <message>
+            <source>%1 cannot be used as an image recognition shortcut, try another key</source>
+            <translation>%1 cannot be used as an image recognition shortcut, try another key</translation>
         </message>
         <message>
             <source>%1 is already assigned</source>
@@ -526,36 +530,12 @@
             <translation>Could not remove this binding</translation>
         </message>
         <message>
+            <source>Delete shortcut</source>
+            <translation>Delete shortcut</translation>
+        </message>
+        <message>
             <source>Global shortcuts are not supported on this platform</source>
             <translation>Global shortcuts are not supported on this platform</translation>
-        </message>
-        <message>
-            <source>Invalid annotation shortcut</source>
-            <translation>Invalid annotation shortcut</translation>
-        </message>
-        <message>
-            <source>Invalid context menu access key</source>
-            <translation>Invalid context menu access key</translation>
-        </message>
-        <message>
-            <source>Invalid global shortcut</source>
-            <translation>Invalid global shortcut</translation>
-        </message>
-        <message>
-            <source>Invalid pinned window shortcut</source>
-            <translation>Invalid pinned window shortcut</translation>
-        </message>
-        <message>
-            <source>Invalid recording shortcut</source>
-            <translation>Invalid recording shortcut</translation>
-        </message>
-        <message>
-            <source>Invalid screenshot shortcut</source>
-            <translation>Invalid screenshot shortcut</translation>
-        </message>
-        <message>
-            <source>Invalid shared shortcut</source>
-            <translation>Invalid shared shortcut</translation>
         </message>
         <message>
             <source>Press a letter or digit</source>
@@ -574,6 +554,10 @@
             <translation>This key cannot be registered as a global shortcut, try another key</translation>
         </message>
         <message>
+            <source>This key cannot be used as a general action shortcut, try another key</source>
+            <translation>This key cannot be used as a general action shortcut, try another key</translation>
+        </message>
+        <message>
             <source>This key cannot be used as a pinned window shortcut, try another key</source>
             <translation>This key cannot be used as a pinned window shortcut, try another key</translation>
         </message>
@@ -586,12 +570,12 @@
             <translation>This key cannot be used as a screenshot shortcut, try another key</translation>
         </message>
         <message>
-            <source>This key cannot be used as a shared shortcut, try another key</source>
-            <translation>This key cannot be used as a shared shortcut, try another key</translation>
-        </message>
-        <message>
             <source>This key cannot be used as an annotation shortcut, try another key</source>
             <translation>This key cannot be used as an annotation shortcut, try another key</translation>
+        </message>
+        <message>
+            <source>This key cannot be used as an image recognition shortcut, try another key</source>
+            <translation>This key cannot be used as an image recognition shortcut, try another key</translation>
         </message>
         <message>
             <source>This shortcut is already assigned</source>

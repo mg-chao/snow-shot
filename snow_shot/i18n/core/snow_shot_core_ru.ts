@@ -490,6 +490,10 @@
             <translation>Не удалось зарегистрировать %1 как глобальную горячую клавишу, попробуйте другое сочетание</translation>
         </message>
         <message>
+            <source>%1 cannot be used as a general action shortcut, try another key</source>
+            <translation>%1 нельзя использовать для общего действия. Выберите другие клавиши</translation>
+        </message>
+        <message>
             <source>%1 cannot be used as a pinned window shortcut, try another key</source>
             <translation>%1 нельзя использовать как горячую клавишу закреплённого окна, попробуйте другое сочетание</translation>
         </message>
@@ -502,12 +506,12 @@
             <translation>%1 нельзя использовать как горячую клавишу скриншота, попробуйте другое сочетание</translation>
         </message>
         <message>
-            <source>%1 cannot be used as a shared shortcut, try another key</source>
-            <translation>%1 нельзя использовать как общую горячую клавишу, попробуйте другое сочетание</translation>
-        </message>
-        <message>
             <source>%1 cannot be used as an annotation shortcut, try another key</source>
             <translation>%1 нельзя использовать как горячую клавишу разметки, попробуйте другое сочетание</translation>
+        </message>
+        <message>
+            <source>%1 cannot be used as an image recognition shortcut, try another key</source>
+            <translation>%1 нельзя использовать для распознавания изображений. Выберите другие клавиши</translation>
         </message>
         <message>
             <source>%1 is already assigned</source>
@@ -526,36 +530,12 @@
             <translation>Не удалось удалить привязку</translation>
         </message>
         <message>
+            <source>Delete shortcut</source>
+            <translation>Удалить сочетание клавиш</translation>
+        </message>
+        <message>
             <source>Global shortcuts are not supported on this platform</source>
             <translation>На этой платформе глобальные горячие клавиши не поддерживаются</translation>
-        </message>
-        <message>
-            <source>Invalid annotation shortcut</source>
-            <translation>Недопустимая горячая клавиша разметки</translation>
-        </message>
-        <message>
-            <source>Invalid context menu access key</source>
-            <translation>Недопустимая клавиша доступа к контекстному меню</translation>
-        </message>
-        <message>
-            <source>Invalid global shortcut</source>
-            <translation>Недопустимая глобальная горячая клавиша</translation>
-        </message>
-        <message>
-            <source>Invalid pinned window shortcut</source>
-            <translation>Недопустимая горячая клавиша закреплённого окна</translation>
-        </message>
-        <message>
-            <source>Invalid recording shortcut</source>
-            <translation>Недопустимая горячая клавиша записи</translation>
-        </message>
-        <message>
-            <source>Invalid screenshot shortcut</source>
-            <translation>Недопустимая горячая клавиша скриншота</translation>
-        </message>
-        <message>
-            <source>Invalid shared shortcut</source>
-            <translation>Недопустимая общая горячая клавиша</translation>
         </message>
         <message>
             <source>Press a letter or digit</source>
@@ -574,6 +554,10 @@
             <translation>Эту клавишу нельзя зарегистрировать как глобальную горячую клавишу, попробуйте другую</translation>
         </message>
         <message>
+            <source>This key cannot be used as a general action shortcut, try another key</source>
+            <translation>Эту клавишу нельзя использовать для общего действия. Выберите другую клавишу</translation>
+        </message>
+        <message>
             <source>This key cannot be used as a pinned window shortcut, try another key</source>
             <translation>Эту клавишу нельзя использовать как горячую клавишу закреплённого окна, попробуйте другую</translation>
         </message>
@@ -586,12 +570,12 @@
             <translation>Эту клавишу нельзя использовать как горячую клавишу скриншота, попробуйте другую</translation>
         </message>
         <message>
-            <source>This key cannot be used as a shared shortcut, try another key</source>
-            <translation>Эту клавишу нельзя использовать как общую горячую клавишу, попробуйте другую</translation>
-        </message>
-        <message>
             <source>This key cannot be used as an annotation shortcut, try another key</source>
             <translation>Эту клавишу нельзя использовать как горячую клавишу разметки, попробуйте другую</translation>
+        </message>
+        <message>
+            <source>This key cannot be used as an image recognition shortcut, try another key</source>
+            <translation>Эту клавишу нельзя использовать для распознавания изображений. Выберите другую клавишу</translation>
         </message>
         <message>
             <source>This shortcut is already assigned</source>

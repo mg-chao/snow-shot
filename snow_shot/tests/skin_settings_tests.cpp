@@ -184,16 +184,22 @@ class SkinStatusBackend final : public settings::SettingsBackend {
         return m_backend.applyShortcuts(action, shortcuts);
     }
     snow_shot::shortcuts::ShortcutBindingList
-    localShortcuts(settings::SettingsLocalShortcutScope scope,
+    localShortcuts(snow_shot::shortcuts::LocalShortcutCategory scope,
                    const QString& shortcutId) const override {
         return m_backend.localShortcuts(scope, shortcutId);
     }
     presentation::GlobalShortcutValidationResult
-    validateLocalShortcut(settings::SettingsLocalShortcutScope scope, const QString& shortcutId,
+    validateLocalShortcut(snow_shot::shortcuts::LocalShortcutCategory scope,
+                          const QString& shortcutId,
                           const snow_shot::shortcuts::ShortcutBinding& shortcut) const override {
         return m_backend.validateLocalShortcut(scope, shortcutId, shortcut);
     }
-    bool applyLocalShortcuts(settings::SettingsLocalShortcutScope scope, const QString& shortcutId,
+    bool applyShortcutTransfer(const QString& key,
+                               const snow_shot::presentation::ShortcutEdit& edit) override {
+        return m_backend.applyShortcutTransfer(key, edit);
+    }
+    bool applyLocalShortcuts(snow_shot::shortcuts::LocalShortcutCategory scope,
+                             const QString& shortcutId,
                              const snow_shot::shortcuts::ShortcutBindingList& shortcuts) override {
         return m_backend.applyLocalShortcuts(scope, shortcutId, shortcuts);
     }
@@ -822,7 +828,7 @@ void skinCopyFitsAfterStatusLanguageThemeAndResize() {
                     (language == QStringLiteral("en_US")
                          ? QStringLiteral("Main interface skin path")
                      : language == QStringLiteral("zh_CN") ? QStringLiteral("主界面皮肤路径")
-                                                           : QStringLiteral("主介面皮膚路徑")),
+                                                           : QStringLiteral("主介面佈景路徑")),
                 "the layout checks must use the real English, Simplified and Traditional copy");
         for (const auto theme :
              {presentation::styles::ThemeMode::Light, presentation::styles::ThemeMode::Dark}) {

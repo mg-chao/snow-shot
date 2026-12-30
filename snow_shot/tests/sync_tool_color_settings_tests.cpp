@@ -88,12 +88,27 @@ void testSettings(const QString& path) {
                 backend.applySwitchValue(binding, true) &&
                 configuration.value(colorKey).toString() == initial,
             "re-enable reuses the remembered shared color");
-    require(backend.resetSection(settings::SettingsSectionReset::DrawingQuickSelection) &&
+    constexpr auto cursor = settings::SettingsSelectBinding::DrawingCursorMode;
+    const auto tip = QStringLiteral("brush_tip_preview");
+    require(backend.applySelectValue(cursor, tip),
+            "set the drawing cursor while colors are shared");
+    const auto beforeReset = configuration.revision();
+    require(!backend.applySelectValue(cursor, true) &&
+                !backend.applySelectValue(cursor, QStringLiteral("unknown")) &&
+                backend.selectValue(cursor) == tip && configuration.revision() == beforeReset,
+            "invalid cursor choices leave the current value and revision unchanged");
+    constexpr auto section = settings::SettingsSectionReset::AnnotationTools;
+    require(backend.resetSection(section) && configuration.revision() == beforeReset + 1 &&
                 !drawing.syncToolColors() && configuration.value(colorKey).toString().isEmpty() &&
                 configuration.value(shapeKey).toObject().value(QStringLiteral("stroke")) ==
                     initial &&
                 storage::ScreenshotColorPresetSettings().strokeColors() == palettes,
-            "reset disables sync, clears remembered shared color, and keeps current tool colors");
+            "one reset disables sync, clears the shared color, and keeps current tool colors");
+    for (int index : registry.fieldsForReset(section)) {
+        const auto& resetField = registry.fields().at(index);
+        require(configuration.value(resetField.configurationKey) == resetField.defaultValue,
+                "reset restores every registered annotation setting");
+    }
 }
 } // namespace
 

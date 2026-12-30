@@ -369,6 +369,11 @@ elseif(APPLE)
     target_link_libraries(snow_shot_crosshair_cursor PRIVATE
         "-framework AppKit" "-framework CoreGraphics")
 endif()
+snow_shot_register_source_capability(crosshair_cursor
+    FULL_TARGET snow_shot_crosshair_cursor MINI_TARGET snow_shot_crosshair_cursor)
+snow_shot_source_requires(crosshair_cursor SOURCES
+    src/presentation/overlay/screenshotoverlaywindow.cpp
+    src/presentation/ocr/screenshotrecognitionwindow.cpp)
 
 # OpenCV's contrib wechat_qrcode module backs in-process QR recognition and
 # objdetect's cv::barcode detector covers EAN/UPC 1-D symbologies; text
@@ -762,10 +767,12 @@ set(SNOW_SHOT_STORAGE_SOURCES
     include/snow_shot/storage/capturehistorytypes.h
     include/snow_shot/storage/configurationarchive.h
     include/snow_shot/storage/cloudsyncconfiguration.h
+    include/snow_shot/storage/localshortcutconfiguration.h
     include/snow_shot/storage/shortcutmigration.h
     include/snow_shot/storage/configurationstore.h
     include/snow_shot/platform/applicationpath.h
     include/snow_shot/storage/configurationschema.h
+    include/snow_shot/storage/drawingcursor.h
     include/snow_shot/storage/exportfilename.h
     include/snow_shot/storage/timevariables.h
     include/snow_shot/storage/persistedselectioncodec.h
@@ -786,6 +793,7 @@ set(SNOW_SHOT_STORAGE_SOURCES
     src/storage/cloudsyncconfiguration.cpp
     src/storage/configurationstore.cpp
     src/storage/configurationschema.cpp
+    src/storage/localshortcutconfiguration.cpp
     src/storage/shortcutmigration.cpp
     include/snow_shot/storage/screenshottoolbarlayout.h
     src/storage/screenshottoolbarlayout.cpp
@@ -838,6 +846,8 @@ add_library(snow_shot_shortcuts STATIC
     include/snow_shot/shortcuts/shortcutresolver.h
     src/shortcuts/physicalkeyboard_p.h
     src/shortcuts/physicalkeyboard.cpp
+    include/snow_shot/shortcuts/localshortcutcatalog.h
+    src/shortcuts/localshortcutcatalog.cpp
     include/snow_shot/shortcuts/screenshotshortcut.h
     src/shortcuts/localshortcutcontext.cpp
     src/shortcuts/shortcutresolver.cpp
@@ -896,6 +906,21 @@ target_link_libraries(snow_shot_storage PUBLIC
     Qt6::Core
     Qt6::Gui
 )
+
+add_library(snow_shot_canvas_preferences STATIC
+    include/snow_shot/presentation/canvaspreferences.h
+    src/presentation/core/canvaspreferences.cpp)
+target_include_directories(snow_shot_canvas_preferences PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(snow_shot_canvas_preferences PRIVATE
+    snow_shot_storage snow_shot_crosshair_cursor snow_draw_qt)
+snow_shot_register_source_capability(canvas_preferences
+    FULL_TARGET snow_shot_canvas_preferences MINI_TARGET snow_shot_canvas_preferences_mini)
+snow_shot_source_requires(canvas_preferences SOURCES
+    src/presentation/overlay/screenshotoverlaywindow.cpp
+    src/presentation/globalcanvas/globalcanvascontroller.cpp
+    src/presentation/imageediting/imageeditingcanvas.cpp
+    src/presentation/pinned/screenshotpinnedwindow.cpp
+    src/presentation/recording/screenrecordingareawindow.cpp)
 
 add_library(snow_shot_translation STATIC
     include/snow_shot/app/accountsessionservice.h
@@ -1078,6 +1103,7 @@ set(SNOW_SHOT_SETTINGS_SOURCES
     include/snow_shot/presentation/components/settingscustomwidget.h
     include/snow_shot/presentation/components/settingspagewidget.h
     include/snow_shot/presentation/shortcutdisplaytext.h
+    include/snow_shot/presentation/shortcutremovalconflict.h
     include/snow_shot/presentation/components/actionrow.h
     include/snow_shot/presentation/components/shortcutkeyrow.h
     include/snow_shot/presentation/components/shortcutconfigurationbutton.h
@@ -8303,6 +8329,12 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-screen-recording-shortcut-tests --auto-hide-shortcuts-only -platform offscreen)
     set_tests_properties(snow-shot-recording-auto-hide-shortcut-tests PROPERTIES
         LABELS "unit" RUN_SERIAL TRUE TIMEOUT 60 SNOW_TEST_CROSS_PLATFORM TRUE)
+    add_test(NAME snow-shot-recording-shortcut-priority-tests
+        COMMAND snow-shot-screen-recording-shortcut-tests --shortcut-priority-only -platform offscreen)
+    set_tests_properties(snow-shot-recording-shortcut-priority-tests PROPERTIES
+        LABELS "unit" TIMEOUT 60
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-recording-modal-shortcut-tests
         COMMAND snow-shot-screen-recording-shortcut-tests --modal-shortcuts-only -platform offscreen)
     set_tests_properties(snow-shot-recording-modal-shortcut-tests PROPERTIES
@@ -10817,6 +10849,8 @@ if(SNOW_SHOT_BUILD_TESTS)
     snow_shot_import_offscreen_platform(snow-shot-cloud-settings-sync-tests)
     add_test(NAME snow-shot-cloud-settings-sync-tests
         COMMAND snow-shot-cloud-settings-sync-tests -platform offscreen)
+    add_test(NAME snow-shot-drawing-cursor-sync-tests
+        COMMAND snow-shot-cloud-settings-sync-tests --drawing-cursor-only -platform offscreen)
     add_test(NAME snow-shot-color-picker-display-mode-sync-tests
         COMMAND snow-shot-cloud-settings-sync-tests --color-picker-display-mode-only -platform offscreen)
     add_test(NAME snow-shot-global-mouse-sync-tests
@@ -10824,9 +10858,11 @@ if(SNOW_SHOT_BUILD_TESTS)
     add_test(NAME snow-shot-global-shortcut-reset-sync-tests
         COMMAND snow-shot-cloud-settings-sync-tests --global-shortcut-reset-only -platform offscreen)
     set_tests_properties(snow-shot-cloud-settings-sync-tests snow-shot-color-picker-display-mode-sync-tests
-        snow-shot-global-mouse-sync-tests snow-shot-global-shortcut-reset-sync-tests
+        snow-shot-drawing-cursor-sync-tests snow-shot-global-mouse-sync-tests
+        snow-shot-global-shortcut-reset-sync-tests
         PROPERTIES LABELS unit TIMEOUT 45
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
+    set_tests_properties(snow-shot-cloud-settings-sync-tests PROPERTIES TIMEOUT 120)
     if(WIN32)
         add_test(NAME snow-shot-cloud-settings-sync-explorer-upgrade-tests
             COMMAND snow-shot-cloud-settings-sync-tests -platform offscreen --explorer-upgrade)
@@ -14492,6 +14528,16 @@ if(SNOW_SHOT_BUILD_TESTS)
             set(_schema_suffix "_mini")
             set(_schema_test snow-shot-mini-configuration-schema-tests)
         endif()
+        string(REPLACE "configuration-schema" "local-shortcut-priority"
+            _priority_test "${_schema_test}")
+        add_executable(${_priority_test} tests/local_shortcut_priority_tests.cpp)
+        snow_shot_set_source_dependency_edition(${_priority_test} ${_schema_edition})
+        target_link_libraries(${_priority_test} PRIVATE
+            snow_shot_storage${_schema_suffix} snow_shot_edition_${_schema_edition} Qt6::Core)
+        add_test(NAME ${_priority_test} COMMAND ${_priority_test})
+        set_tests_properties(${_priority_test} PROPERTIES LABELS "unit" TIMEOUT 30
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
         add_executable(${_schema_test} tests/configuration_schema_tests.cpp)
         snow_shot_set_source_dependency_edition(${_schema_test} ${_schema_edition})
         target_link_libraries(${_schema_test} PRIVATE
@@ -15009,9 +15055,6 @@ foreach(_snow_target IN LISTS _snow_readout_consumers)
     get_target_property(_snow_sources ${_snow_target} SOURCES)
     if("${_snow_sources}" MATCHES "(screenshot(pinnedwindow|savepreviewcanvas|overlaywindow|originalimagepreviewwindow|recognitionwindow)|recordingeffectpreview|imageeditingcanvas)\\.cpp")
         target_link_libraries(${_snow_target} PRIVATE snow_shot_canvas_status_readout)
-    endif()
-    if("${_snow_sources}" MATCHES "(screenshot(pinnedwindow|overlaywindow|recognitionwindow)|globalcanvascontroller|screenrecordingareawindow|imageeditingcanvas)\\.cpp")
-        target_link_libraries(${_snow_target} PRIVATE snow_shot_crosshair_cursor)
     endif()
     if("${_snow_sources}" MATCHES "(globalcanvascontroller|recordingeffectpreview)\\.cpp")
         target_link_libraries(${_snow_target} PRIVATE snow_shot_recording_effects_source)

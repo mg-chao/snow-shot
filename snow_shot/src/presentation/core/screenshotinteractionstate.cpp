@@ -216,6 +216,20 @@ ScreenshotInteractionState::selectionViewport(const ScreenshotSelectionModel& se
     return {pixels, usesRectangularViewport() ? QRectF(pixels) : canvas};
 }
 
+snow_shot::shortcuts::LocalShortcutContext
+ScreenshotInteractionState::shortcutContext(bool multiRegionEditing, bool toolOptions) const {
+    using Context = snow_shot::shortcuts::LocalShortcutContext;
+    if (isScreenshotRecognitionTool(activeTool()))
+        return Context::ScreenshotRecognition;
+    if (moveToolActive() && multiRegionEditing)
+        return Context::ScreenshotMultiRegion;
+    if (selecting())
+        return Context::ScreenshotSelection;
+    if (moveToolActive())
+        return Context::ScreenshotMoving;
+    return {Context::ScreenshotEditing, toolOptions};
+}
+
 bool ScreenshotInteractionState::selecting() const {
     return intelligentSelecting() || manualSelecting();
 }

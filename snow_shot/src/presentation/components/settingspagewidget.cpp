@@ -530,7 +530,7 @@ class SettingsPageWidget::Impl {
                             [this, action = payload.shortcutAction](const auto& shortcut) {
                                 return runtimeSession.validateShortcut(action, shortcut);
                             };
-                        configureShortcutConflictActions(config);
+                        configureShortcutEdit(config, definition.id);
                         config.suspendGlobalShortcuts = [this]() {
                             return runtimeSession.suspendGlobalShortcuts();
                         };
@@ -566,16 +566,10 @@ class SettingsPageWidget::Impl {
                                         {settings::SettingsCommandKind::Navigate,
                                          {QStringLiteral("shortcuts-mouse"), {}, {}}});
                                 });
-                        connect(control, &ShortcutKeyRow::shortcutsChanged, &q,
-                                [this, action = payload.shortcutAction](const auto& shortcuts) {
-                                    if (!runtimeSession.applyShortcuts(action, shortcuts)) {
-                                        syncValues();
-                                    }
-                                });
                     } else if constexpr (std::is_same_v<
                                              Payload, settings::SettingsLocalShortcutDefinition>) {
                         const snow_shot::shortcuts::ShortcutBindingList shortcuts =
-                            runtimeSession.localShortcuts(payload.scope, payload.shortcutId);
+                            runtimeSession.localShortcuts(payload.category, payload.shortcutId);
                         snow_shot::presentation::GlobalShortcutRegistrationState displayState;
                         displayState.shortcuts = shortcuts;
                         displayState.status =
@@ -595,30 +589,24 @@ class SettingsPageWidget::Impl {
                         config.rowState = QStringLiteral("normal");
                         config.useStableBorder = false;
                         config.maxShortcutCount = payload.maximumShortcutCount;
-                        config.shortcutValidator = [this, scope = payload.scope,
+                        config.shortcutValidator = [this, scope = payload.category,
                                                     shortcutId =
                                                         payload.shortcutId](const auto& shortcut) {
                             return runtimeSession.validateLocalShortcut(scope, shortcutId,
                                                                         shortcut);
                         };
-                        configureShortcutConflictActions(config);
+                        configureShortcutEdit(config, definition.id);
                         config.showRegistrationStatus = false;
-                        config.validationScope =
-                            payload.isShared()
-                                ? ShortcutKeyRowConfig::ValidationScope::SharedShortcut
-                            : payload.scope == settings::SettingsLocalShortcutScope::Screenshot
-                                ? ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut
-                            : payload.scope == settings::SettingsLocalShortcutScope::Drawing
-                                ? ShortcutKeyRowConfig::ValidationScope::DrawingShortcut
-                            : payload.scope == settings::SettingsLocalShortcutScope::ScreenRecording
-                                ? ShortcutKeyRowConfig::ValidationScope::RecordingShortcut
-                            : payload.scope ==
-                                    settings::SettingsLocalShortcutScope::WindowsContextMenu
-                                ? ShortcutKeyRowConfig::ValidationScope::WindowsContextMenu
-                                : ShortcutKeyRowConfig::ValidationScope::PinnedWindowShortcut;
-                        config.allowModifierOnlyAlt =
-                            payload.scope == settings::SettingsLocalShortcutScope::Screenshot &&
-                            payload.shortcutId == QStringLiteral("toggle_guides");
+                        config.localCategory = payload.category;
+                        config.allowModifierOnlyShift =
+                            snow_shot::shortcuts::allowsModifierOnlyShift(
+                                definition.configurationKey);
+                        config.removalValidator =
+                            [this, key = definition.configurationKey](const auto& next) {
+                                return runtimeSession.localShortcutRemovalConflict(key, next);
+                            };
+                        config.allowModifierOnlyAlt = snow_shot::shortcuts::allowsModifierOnlyAlt(
+                            definition.configurationKey);
                         config.presentation = ShortcutKeyRowConfig::Presentation::CompactFormField;
                         auto* control = new ShortcutKeyRow(config, metric, mainWindowMetric, list);
                         control->setObjectName(settings::generatedObjectName(
@@ -627,14 +615,6 @@ class SettingsPageWidget::Impl {
                         runtime.focusTarget = control;
                         runtime.anchor = control;
                         addItemWidget(control);
-                        connect(
-                            control, &ShortcutKeyRow::shortcutsChanged, &q,
-                            [this, scope = payload.scope,
-                             shortcutId = payload.shortcutId](const auto& next) {
-                                if (!runtimeSession.applyLocalShortcuts(scope, shortcutId, next)) {
-                                    syncValues();
-                                }
-                            });
                     } else if constexpr (std::is_same_v<
                                              Payload, settings::SettingsMouseOperationDefinition>) {
                         auto* control = new MouseOperationRow(payload.action, runtimeSession,
@@ -1038,7 +1018,10 @@ class SettingsPageWidget::Impl {
         }
     }
 
-    void configureShortcutConflictActions(ShortcutKeyRowConfig& config) {
+    void configureShortcutEdit(ShortcutKeyRowConfig& config, const QString& fieldId) {
+        config.commitEdit = [this, fieldId](const auto& edit) {
+            return runtimeSession.commitShortcutEdit(fieldId, edit);
+        };
         config.conflictTitle = [this](const auto& owner) {
             const auto* field = runtimeSession.shortcutConflictField(owner);
             return field && field->definition ? field->definition->title.translated() : QString();
@@ -1106,7 +1089,7 @@ class SettingsPageWidget::Impl {
                 if (local != nullptr) {
                     snow_shot::presentation::GlobalShortcutRegistrationState state;
                     state.shortcuts =
-                        runtimeSession.localShortcuts(local->scope, local->shortcutId);
+                        runtimeSession.localShortcuts(local->category, local->shortcutId);
                     state.status = state.shortcuts.isEmpty()
                                        ? snow_shot::presentation::GlobalShortcutStatus::Unset
                                        : snow_shot::presentation::GlobalShortcutStatus::Registered;
@@ -1293,11 +1276,6 @@ class SettingsPageWidget::Impl {
             }
             if (runtime.shortcutControl != nullptr) {
                 runtime.shortcutControl->setTitle(title);
-                runtime.shortcutControl->setAccessibleDescription(description);
-                const auto* local =
-                    std::get_if<settings::SettingsLocalShortcutDefinition>(&definition.payload);
-                if (local && local->isShared())
-                    runtime.shortcutControl->setToolTip(description);
                 if (!initializing) {
                     runtime.shortcutControl->retranslateUi();
                 }

@@ -2208,10 +2208,6 @@
             <translation>开机自启</translation>
         </message>
         <message>
-            <source>Available in all three windows. Enter also copies in the screenshot window</source>
-            <translation>适用于三个窗口。截图窗口还可按 Enter 复制</translation>
-        </message>
-        <message>
             <source>Available in screenshots and Image editing</source>
             <translation>适用于截图和图像编辑</translation>
         </message>
@@ -2324,6 +2320,10 @@
             <translation>画笔马赛克</translation>
         </message>
         <message>
+            <source>Brush tip style preview</source>
+            <translation>笔尖样式预览</translation>
+        </message>
+        <message>
             <source>Button size</source>
             <translation>按钮大小</translation>
         </message>
@@ -2412,6 +2412,10 @@
             <translation>右侧居中</translation>
         </message>
         <message>
+            <source>Change the shortcut for %1 or %2 before removing %3</source>
+            <translation>移除 %3 前，请先更改“%1”或“%2”的快捷键</translation>
+        </message>
+        <message>
             <source>Check automatically</source>
             <translation>自动检查</translation>
         </message>
@@ -2450,6 +2454,10 @@
         <message>
             <source>Choose how the area behind recognized text is filled</source>
             <translation>选择识别文字后方区域的填充方式</translation>
+        </message>
+        <message>
+            <source>Choose how the cursor previews the active tool's stroke</source>
+            <translation>选择光标如何预览当前工具的描边</translation>
         </message>
         <message>
             <source>Choose how the dragged selection border follows the mouse while resizing</source>
@@ -2904,16 +2912,16 @@
             <translation>根据鼠标实际移动的距离裁剪图像，更精细地控制裁剪位置</translation>
         </message>
         <message>
+            <source>Crosshair cursor type</source>
+            <translation>十字光标类型</translation>
+        </message>
+        <message>
             <source>Current monitor</source>
             <translation>当前显示器</translation>
         </message>
         <message>
             <source>Cursor guide line color</source>
             <translation>光标辅助线颜色</translation>
-        </message>
-        <message>
-            <source>Cursor stroke preview</source>
-            <translation>光标描边预览</translation>
         </message>
         <message>
             <source>Custom AI models</source>
@@ -3332,10 +3340,6 @@
             <translation>将识别结果导出为图像</translation>
         </message>
         <message>
-            <source>Export recording content</source>
-            <translation>导出录制内容</translation>
-        </message>
-        <message>
             <source>Export settings</source>
             <translation>导出设置</translation>
         </message>
@@ -3478,6 +3482,10 @@
         <message>
             <source>General</source>
             <translation>常规</translation>
+        </message>
+        <message>
+            <source>General action shortcut</source>
+            <translation>通用操作快捷键</translation>
         </message>
         <message>
             <source>General actions</source>
@@ -3650,6 +3658,10 @@
         <message>
             <source>Image recognition</source>
             <translation>图像识别</translation>
+        </message>
+        <message>
+            <source>Image recognition shortcut</source>
+            <translation>图像识别快捷键</translation>
         </message>
         <message>
             <source>Image rendering</source>
@@ -4434,6 +4446,10 @@
         <message>
             <source>Pinned-window shortcuts</source>
             <translation>固定到屏幕窗口快捷键</translation>
+        </message>
+        <message>
+            <source>Plain</source>
+            <translation>普通</translation>
         </message>
         <message>
             <source>Play saved GIF, APNG, and WebP recordings repeatedly</source>
@@ -5244,6 +5260,14 @@
             <translation>设置鼠标滚轮使用的缩放百分比档位</translation>
         </message>
         <message>
+            <source>Set up to two shortcuts for this annotation action</source>
+            <translation>为此标注操作设置最多两个快捷键</translation>
+        </message>
+        <message>
+            <source>Set up to two shortcuts for this image recognition action</source>
+            <translation>为此图像识别操作设置最多两个快捷键</translation>
+        </message>
+        <message>
             <source>Set up to two shortcuts for this pinned window action</source>
             <translation>为此固定到屏幕窗口操作设置最多两个快捷键</translation>
         </message>
@@ -5254,10 +5278,6 @@
         <message>
             <source>Set up to two shortcuts for this screenshot action</source>
             <translation>为此截图操作设置最多两个快捷键</translation>
-        </message>
-        <message>
-            <source>Set up to two shortcuts for this screenshot annotation tool</source>
-            <translation>为此截图标注工具设置最多两个快捷键</translation>
         </message>
         <message>
             <source>Settings</source>
@@ -5292,10 +5312,6 @@
             <translation>截图窗口和固定到屏幕窗口共用的图像导出设置</translation>
         </message>
         <message>
-            <source>Shared shortcut</source>
-            <translation>共享快捷键</translation>
-        </message>
-        <message>
             <source>Sharp</source>
             <translation>锐利</translation>
         </message>
@@ -5306,10 +5322,6 @@
         <message>
             <source>Shortcut hint opacity</source>
             <translation>快捷键提示不透明度</translation>
-        </message>
-        <message>
-            <source>Shortcut keys for annotation tools</source>
-            <translation>标注工具快捷键</translation>
         </message>
         <message>
             <source>Shortcut keys for image recognition tools</source>
@@ -5328,8 +5340,12 @@
             <translation>截图工具和选区的快捷键</translation>
         </message>
         <message>
-            <source>Shortcuts shared by Screenshots, Pin to screen and Image editing</source>
-            <translation>截图、固定到屏幕和图像编辑共用的快捷键</translation>
+            <source>Shortcuts for actions available in multiple windows</source>
+            <translation>可在多个窗口中使用的操作快捷键</translation>
+        </message>
+        <message>
+            <source>Shortcuts for drawing tools, Undo and Redo</source>
+            <translation>绘图工具、撤销和重做的快捷键</translation>
         </message>
         <message>
             <source>Show a button in the text recognition toolbar that sends recognized text to the translation page</source>
@@ -5418,10 +5434,6 @@
         <message>
             <source>Show the border on new pinned windows</source>
             <translation>在新建的固定到屏幕窗口中显示边框</translation>
-        </message>
-        <message>
-            <source>Show the current stroke width and color beside the crosshair</source>
-            <translation>在十字光标旁显示当前描边的宽度和颜色</translation>
         </message>
         <message>
             <source>Show the floating toolbar on the desktop</source>
@@ -5632,6 +5644,10 @@
             <translation>拼接选中的图像</translation>
         </message>
         <message>
+            <source>Stop recording</source>
+            <translation>停止录制</translation>
+        </message>
+        <message>
             <source>Storage and privacy</source>
             <translation>存储与隐私</translation>
         </message>
@@ -5654,6 +5670,10 @@
         <message>
             <source>Stroke color presets</source>
             <translation>描边颜色预设</translation>
+        </message>
+        <message>
+            <source>Stroke style preview</source>
+            <translation>描边样式预览</translation>
         </message>
         <message>
             <source>Subtract screenshot region</source>
@@ -6332,13 +6352,17 @@
             <translation>%1（%2 秒）</translation>
         </message>
         <message>
+            <source>%1 shortcut</source>
+            <translation>%1快捷键</translation>
+        </message>
+        <message>
             <source>%1: %2</source>
             <translation>%1：%2</translation>
         </message>
         <message>
-            <source>&lt;p&gt;Global shortcuts let you trigger configured actions at any time, from any application. If you only want to trigger an action within the screenshot window, configure it under %1 instead.&lt;/p&gt;</source>
+            <source>&lt;p&gt;Global shortcuts work in any app. To use shortcuts only in Snow Shot, configure %1.&lt;/p&gt;</source>
             <extracomment>%1 is a link to the Application shortcuts settings page.</extracomment>
-            <translation>&lt;p&gt;使用全局快捷键可随时在任何应用中触发已配置的操作。如果只想在截图窗口内触发操作，请在“%1”中设置。&lt;/p&gt;</translation>
+            <translation>&lt;p&gt;全局快捷键可在任意应用中使用。&lt;br/&gt;仅在 Snow Shot 内使用请设置「%1」&lt;/p&gt;</translation>
         </message>
         <message>
             <source>Already used by another application or action</source>
@@ -6347,6 +6371,10 @@
         <message>
             <source>Cancel</source>
             <translation>取消</translation>
+        </message>
+        <message>
+            <source>Could not save shortcuts. Check the assignments and try again</source>
+            <translation>无法保存快捷键。请检查快捷键分配后重试</translation>
         </message>
         <message>
             <source>Delay: %1 seconds</source>
@@ -6385,6 +6413,10 @@ Change the shortcut and try again</source>
             <translation>部分注册</translation>
         </message>
         <message>
+            <source>Reassign</source>
+            <translation>重新分配</translation>
+        </message>
+        <message>
             <source>Registered</source>
             <translation>已注册</translation>
         </message>
@@ -6399,10 +6431,6 @@ Change the shortcut and try again</source>
         <message>
             <source>Set access key for "%1"</source>
             <translation>为“%1”设置访问键</translation>
-        </message>
-        <message>
-            <source>Set shortcut for "%1"</source>
-            <translation>为“%1”设置快捷键</translation>
         </message>
         <message>
             <source>Some shortcuts are unavailable

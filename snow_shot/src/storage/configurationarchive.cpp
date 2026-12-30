@@ -3,7 +3,7 @@
 #include "snow_shot/app/edition.h"
 #include "snow_shot/storage/cloudsyncconfiguration.h"
 #include "snow_shot/storage/configurationschema.h"
-#include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/localshortcutconfiguration.h"
 #include "snow_shot/platform/minizippath.h"
 
 #include <QCoreApplication>
@@ -387,8 +387,8 @@ ConfigurationArchiveReadResult ConfigurationArchive::read(const QString& archive
             }
         }
     }
-    // Compute ownership after normalization. Invalid lists salvaged above stay local.
-    result.values.insert(displacedPinShortcuts(result.values));
+    // Use the same implicit owners as applySnapshot without expanding the import journal.
+    result.values.insert(snapshotShortcutRepairs(result.values));
     // An inferred default cannot make an otherwise incompatible legacy archive importable.
     if (result.values.isEmpty() || (inferredMenuOptions && result.values.size() == 1 &&
                                     result.values.contains(menuOptionsKey))) {

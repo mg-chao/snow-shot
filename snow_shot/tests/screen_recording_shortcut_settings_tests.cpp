@@ -70,13 +70,13 @@ void recordingAreaHistoryStorage() {
     require(configuration.applySnapshot(legacy) &&
                 storage::ScreenRecordingShortcutSettings().shortcuts(QStringLiteral("export")) ==
                     snow_shot::shortcuts::ShortcutBindingList{QStringLiteral("R")} &&
-                storage::ScreenRecordingShortcutSettings()
-                    .shortcuts(QStringLiteral("previous_recording_area"))
-                    .isEmpty() &&
+                storage::ScreenRecordingShortcutSettings().shortcuts(
+                    QStringLiteral("previous_recording_area")) ==
+                    snow_shot::shortcuts::ShortcutBindingList{QStringLiteral("R")} &&
                 storage::ScreenRecordingShortcutSettings().shortcuts(
                     QStringLiteral("next_recording_area")) ==
                     snow_shot::shortcuts::ShortcutBindingList{QStringLiteral("Shift+R")},
-            "new shortcut defaults preserve existing custom bindings during upgrade");
+            "idle area history and an active Stop key both survive upgrade");
     require(configuration.applySnapshot(snapshot), "restore default shortcut fixture");
 }
 } // namespace
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
         snow_shot::presentation::GlobalShortcutManager globalShortcuts;
         settings::BuiltInSettingsBackend backend(globalShortcuts);
         settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
-        const auto scope = settings::SettingsLocalShortcutScope::ScreenRecording;
+        const auto scope = snow_shot::shortcuts::LocalShortcutCategory::ScreenRecording;
         for (auto it = defaults.cbegin(); it != defaults.cend(); ++it) {
             require(
                 session.localShortcuts(scope, it.key()) == it.value() &&
@@ -119,17 +119,16 @@ int main(int argc, char** argv) {
                     recording.shortcuts(exportId) == custom &&
                     session.localShortcuts(scope, exportId) == custom,
                 "settings edits must update storage and runtime state");
-        require(
-            !backend.validateLocalShortcut(scope, exportId, QStringLiteral("Shift+R")).supported,
-            "Shift+R participates in recording shortcut conflict detection");
+        require(backend.validateLocalShortcut(scope, exportId, QStringLiteral("Shift+R")).supported,
+                "Stop recording can share Shift+R with idle recording area history");
         require(session.applyLocalShortcuts(scope, QStringLiteral("next_recording_area"),
                                             {QStringLiteral("F8")}) &&
                     session.applyLocalShortcuts(scope, QStringLiteral("previous_recording_area"),
                                                 {QStringLiteral("Shift"), QStringLiteral("F9")}) &&
                     recording.shortcuts(QStringLiteral("previous_recording_area")).size() == 2,
                 "both area actions support rebinding, including modifier-only bindings");
-        require(!backend.validateLocalShortcut(scope, exportId, QStringLiteral("Shift")).supported,
-                "custom standalone Shift participates in recording shortcut conflict detection");
+        require(backend.validateLocalShortcut(scope, exportId, QStringLiteral("Shift")).supported,
+                "Stop recording can also share standalone Shift with idle recording area history");
         const auto duplicate =
             backend.validateLocalShortcut(scope, exportId, QStringLiteral("Ctrl+S"));
         require(!duplicate.supported &&

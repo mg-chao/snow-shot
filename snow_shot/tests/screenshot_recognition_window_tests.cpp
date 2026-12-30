@@ -1843,7 +1843,7 @@ void recognitionWindowUsesOrdinaryQtWindowBehavior(bool nativeSurfaceOnly = fals
     lowerPriorityCopy.allowedAdditionalModifiers = Qt::KeypadModifier;
 #endif
     lowerPriorityCopy.priority =
-        snow_shot::presentation::WindowShortcutManager::StandardPriority::ScreenshotShortcut;
+        snow_shot::presentation::WindowShortcutManager::StandardPriority::LocalCommand;
     lowerPriorityCopy.activate = [&lowerPriorityCopyCalls](const auto&) {
         ++lowerPriorityCopyCalls;
         return true;
@@ -2866,7 +2866,7 @@ void qrContentsUseStrictRichTextLinksAndPreserveOrder() {
         snow_shot::shortcuts::resolveShortcut(QKeyCombination(Qt::ControlModifier, Qt::Key_C)),
     };
     lowerPriorityCopy.priority =
-        snow_shot::presentation::WindowShortcutManager::StandardPriority::ScreenshotShortcut;
+        snow_shot::presentation::WindowShortcutManager::StandardPriority::LocalCommand;
     lowerPriorityCopy.activate = [&lowerPriorityCopyCalls](const auto&) {
         ++lowerPriorityCopyCalls;
         return true;

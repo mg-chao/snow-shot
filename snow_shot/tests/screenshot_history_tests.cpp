@@ -3928,6 +3928,7 @@ void configuredSelectionShortcutsRouteTabHistoryAndColorActions(bool targetSwitc
     int printCalls = 0;
     int brushCalls = 0;
     int annotationOptionCycles = 0;
+    bool optionsEnabled = true;
     bool coordinateInputAllowed = true;
     int selectorHitTestRequests = 0;
     bool previousSelectionAvailable = true;
@@ -3964,6 +3965,12 @@ void configuredSelectionShortcutsRouteTabHistoryAndColorActions(bool targetSwitc
             return true;
         }
         return false;
+    };
+    actions.toolOptionsShortcutContext = [&] {
+        return interaction.activeTool() == ScreenshotActiveTool::Shape;
+    };
+    actions.canActivateDrawingShortcut = [&](const QString& id) {
+        return id != QStringLiteral("cycle_annotation_tool_options") || optionsEnabled;
     };
     actions.activateDrawingShortcut = [&](const QString& id) {
         if (id == QStringLiteral("cycle_annotation_tool_options")) {
@@ -4112,9 +4119,19 @@ void configuredSelectionShortcutsRouteTabHistoryAndColorActions(bool targetSwitc
     const auto originalCycle = drawingShortcuts.shortcuts(cycleId);
     require(shortcutSettings.setShortcuts(QStringLiteral("print"), {QStringLiteral("F6")}) &&
                 drawingShortcuts.setShortcuts(cycleId, {QStringLiteral("F6")}) &&
-                dispatchShortcut(shortcutWindow, Qt::Key_F6) && printCalls == 2 &&
-                annotationOptionCycles == 1,
-            "the applicable Screenshot binding must outrank annotation cycling");
+                dispatchShortcut(shortcutWindow, Qt::Key_F6) && printCalls == 1 &&
+                annotationOptionCycles == 2,
+            "annotation options own their shortcut while the Shape tool is active");
+    optionsEnabled = false;
+    require(!dispatchShortcut(shortcutWindow, Qt::Key_F6) && printCalls == 1 &&
+                annotationOptionCycles == 2,
+            "temporarily disabled annotation options must not trigger Print");
+    interaction.setMoveTool(true, false);
+    require(dispatchShortcut(shortcutWindow, Qt::Key_F6) && printCalls == 2 &&
+                annotationOptionCycles == 2,
+            "Move mode returns the shared shortcut to Print");
+    interaction.setCanvasTool(ScreenshotActiveTool::Shape);
+    optionsEnabled = true;
     require(shortcutSettings.setShortcuts(QStringLiteral("print"), originalPrint) &&
                 drawingShortcuts.setShortcuts(cycleId, originalCycle),
             "restore the shortcuts after testing priority");
@@ -4138,8 +4155,10 @@ void configuredSelectionShortcutsRouteTabHistoryAndColorActions(bool targetSwitc
     remapped.insert(QStringLiteral("select_previously_selected_area"), {QStringLiteral("K")});
     remapped.insert(QStringLiteral("copy_color"), {QStringLiteral("B")});
     remapped.insert(QStringLiteral("toggle_coordinate_mode"), {QStringLiteral("Alt+P")});
-    remapped.insert(QStringLiteral("previous_screenshot_history"), {QStringLiteral("Y")});
+    remapped.insert(QStringLiteral("previous_screenshot_history"),
+                    {QStringLiteral("Y"), QStringLiteral("Enter")});
     remapped.insert(QStringLiteral("next_screenshot_history"), {QStringLiteral("U")});
+    remapped.insert(QStringLiteral("print"), {QStringLiteral("Y")});
     require(shortcutSettings.setAllShortcutsAtomic(remapped),
             "failed to remap selection, history, and color shortcuts");
     shortcutController.reloadConfiguredShortcuts();
@@ -4192,7 +4211,14 @@ void configuredSelectionShortcutsRouteTabHistoryAndColorActions(bool targetSwitc
         ScreenshotShortcutHintContext hints;
         hints.activeTool = ScreenshotActiveTool::Move;
         hints.captureMode = interaction.mode();
-        hints.configuredShortcuts = shortcutSettings.activeShortcuts();
+        hints.configuredShortcuts = storage::visibleLocalShortcuts(
+            snow_shot::shortcuts::LocalShortcutContext::ScreenshotMoving);
+        require(hints.configuredShortcuts->value(QStringLiteral("print")).isEmpty(),
+                "disabled screenshot history must reserve its key before the legend is hidden");
+        const auto copy = QStringLiteral("copy_to_clipboard");
+        require(hints.configuredShortcuts->value(copy) == shortcutSettings.shortcuts(copy) &&
+                    !dispatchShortcut(shortcutWindow, Qt::Key_Return),
+                "a suspended history assignment must still suppress implicit Copy");
         const auto rows = screenshotShortcutHintRows(hints);
         require(
             std::none_of(rows.cbegin(), rows.cend(),
@@ -4483,6 +4509,96 @@ void screenshotTextEditingTakesPriorityOverCancelShortcut() {
     require(settings.setAllShortcutsAtomic(original), "restore screenshot cancellation shortcuts");
 }
 
+void screenshotEnterRespectsExplicitAssignments() {
+    const storage::ScreenshotShortcutSettings screenshot;
+    const storage::DrawingShortcutSettings drawing;
+    const auto original = screenshot.allShortcuts();
+    const auto arrow = QStringLiteral("arrow");
+    const auto originalArrow = drawing.shortcuts(arrow);
+    const auto copy = QStringLiteral("copy_to_clipboard");
+    const auto save = QStringLiteral("save_as_file");
+    const auto recapture = QStringLiteral("recapture");
+    const auto enter = QStringLiteral("Enter");
+
+    ScreenshotCaptureState capture;
+    capture.sessionState = ScreenshotSessionState::OverlayVisible;
+    ScreenshotDisplaySession displays;
+    ScreenshotGeometryMapper geometry;
+    ScreenshotSelectionModel selection;
+    selection.setSelectionRect(QRectF(1, 2, 20, 21));
+    ScreenshotIntelligentSelectionModel intelligent;
+    ScreenshotInteractionState interaction;
+    interaction.enterOverlayVisible(false);
+    bool available = true;
+    QStringList activations;
+    ScreenshotOverlayInputActions actions;
+    actions.recaptureAvailable = [&] { return available; };
+    actions.canActivateScreenshotShortcut = [&](const QString& id) {
+        return id != save || available;
+    };
+    actions.activateScreenshotShortcut = [&](const QString& id) {
+        require(!interaction.selecting() && selection.pixelSelection() == QRect(1, 2, 20, 21),
+                "Enter must dispatch with the current selection committed");
+        activations.append(id);
+        return true;
+    };
+    actions.activateDrawingShortcut = actions.activateScreenshotShortcut;
+    ScreenshotOverlayInputHandler handler(
+        {capture, interaction, selection, intelligent, geometry, displays, actions});
+    QWidget receiver;
+    snow_shot::presentation::WindowShortcutManager manager;
+    manager.addScopeWindow(&receiver);
+    ScreenshotOverlayShortcutController controller(manager, handler, interaction, intelligent,
+                                                   actions);
+    const auto press = [&](Qt::Key key = Qt::Key_Return,
+                           Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        activations.clear();
+        dispatchShortcut(receiver, key, modifiers);
+        dispatchShortcutRelease(receiver, key, modifiers);
+        return activations;
+    };
+    const auto suspension = manager.suspendInput();
+    require(press().isEmpty() && interaction.selecting(), "a modal must suppress Enter");
+    manager.resumeInput(suspension);
+    require(press(Qt::Key_Return, Qt::ShiftModifier).isEmpty() && interaction.selecting(),
+            "unassigned modified Enter must not confirm a selection");
+    require(press() == QStringList{copy} && !interaction.selecting(),
+            "one Enter must copy an unconfirmed selection exactly once");
+    require(screenshot.setShortcuts(save, {QStringLiteral("Shift+Enter")}) &&
+                press() == QStringList{copy} &&
+                press(Qt::Key_Return, Qt::ShiftModifier) == QStringList{save},
+            "a modified Enter shortcut must not replace plain Enter");
+
+    interaction.returnToSelectionMode(true);
+    available = false;
+    require(screenshot.setShortcuts(save, {QStringLiteral("Ctrl+S"), enter}) && press().isEmpty() &&
+                interaction.selecting(),
+            "an unavailable second-slot assignment must not confirm or copy");
+    available = true;
+    require(press(Qt::Key_Enter, Qt::KeypadModifier) == QStringList{save} &&
+                press(Qt::Key_C, Qt::ControlModifier) == QStringList{copy},
+            "keypad Enter must run Save while the regular Copy shortcut still works");
+    interaction.setMoveTool(true, false);
+    require(screenshot.setShortcuts(save, original.value(save)) &&
+                drawing.setShortcuts(arrow, {enter}) && press() == QStringList{arrow},
+            "an annotation assignment must suppress implicit Copy immediately");
+    require(screenshot.setShortcuts(recapture, {enter}) && press() == QStringList{recapture},
+            "an explicit screenshot action has priority over an annotation");
+    available = false;
+    require(press().isEmpty(), "unavailable Recapture must reserve Enter in Move mode");
+    interaction.setCanvasTool(ScreenshotActiveTool::Shape);
+    require(press() == QStringList{arrow}, "the explicit Arrow shortcut owns Enter while editing");
+    interaction.setMoveTool(true, false);
+    require(drawing.setShortcuts(arrow, originalArrow) && press().isEmpty(),
+            "unavailable Recapture alone must never fall through to Copy");
+    require(screenshot.setAllShortcutsAtomic(original) && press() == QStringList{copy},
+            "clearing the last override restores implicit Enter without reopening the window");
+    const auto undo = QStringLiteral("undo");
+    require(screenshot.setShortcuts(undo, {enter}) && press() == QStringList{undo} &&
+                screenshot.setShortcuts(undo, original.value(undo)) && press() == QStringList{copy},
+            "canvas history assignments must also update implicit Copy immediately");
+}
+
 void configuredScreenshotShortcutsControlMoveAndCursorNavigation() {
     ScreenshotCaptureState captureState;
     ScreenshotDisplaySession displays;
@@ -4618,10 +4734,6 @@ void configuredScreenshotShortcutsControlMoveAndCursorNavigation() {
     ScreenshotOverlayShortcutController shortcutController(shortcutManager, handler, interaction,
                                                            intelligent, actions);
 
-    interaction.enterOverlayVisible(false);
-    require(dispatchShortcut(shortcutWindow, Qt::Key_Return) && !interaction.selecting() &&
-                copyActivations == 0,
-            "the first Enter confirms the selection without copying");
     interaction.setCanvasTool(ScreenshotActiveTool::Watermark);
     localShortcutInputAllowed = false;
     require(!dispatchShortcut(shortcutWindow, Qt::Key_W) && cursorMoves.isEmpty(),
@@ -4759,18 +4871,16 @@ void configuredScreenshotShortcutsControlMoveAndCursorNavigation() {
             "both cursor-up aliases must release before testing a new shortcut press");
 
     cursorMoveHandles = false;
-    require(dispatchShortcut(shortcutWindow, Qt::Key_W) && drawingToolActivations == 1 &&
+    require(!dispatchShortcut(shortcutWindow, Qt::Key_W) && drawingToolActivations == 0 &&
                 cursorMoves.size() == 3,
-            "declining screenshot shortcut must fall through to the drawing "
-            "shortcut");
+            "declined cursor movement must not select a drawing tool");
     cursorMoveHandles = true;
 
     require(shortcutSettings.setMoveCursorUp({QStringLiteral("Ctrl+Alt+K")}),
             "failed to customize the cursor-up shortcut");
     dispatchShortcut(shortcutWindow, Qt::Key_W);
-    require(drawingToolActivations == 2 && cursorMoves.size() == 3,
-            "removed screenshot shortcut must fall through to the colliding "
-            "drawing shortcut");
+    require(drawingToolActivations == 1 && cursorMoves.size() == 3,
+            "remapping cursor movement must release W to the drawing tool");
     require(dispatchShortcut(shortcutWindow, Qt::Key_K, Qt::ControlModifier | Qt::AltModifier) &&
                 cursorMoves.constLast() == QPoint(0, -1),
             "customized cursor shortcut must take effect without restarting capture");
@@ -4852,7 +4962,7 @@ void configuredScreenshotShortcutsControlMoveAndCursorNavigation() {
                 dispatchShortcut(recognitionWindow, Qt::Key_C, Qt::AltModifier) &&
                 pinActivations == 3 && cancelActivations == 3 && copyActivations == 8,
             "screenshot commands must remain available from a focused recognition surface");
-    require(dispatchShortcut(recognitionWindow, Qt::Key_W) && drawingToolActivations == 3,
+    require(dispatchShortcut(recognitionWindow, Qt::Key_W) && drawingToolActivations == 2,
             "drawing shortcuts must remain available from a focused recognition surface");
     recognitionWindow.hide();
     interaction.setCanvasTool(ScreenshotActiveTool::Shape);
@@ -6553,9 +6663,16 @@ void toolbarSelectionPreparationRejectsIncompleteRegions() {
     };
     ScreenshotOverlayInputHandler handler(
         {capture, interaction, selection, intelligent, geometry, displays, actions});
+    QWidget receiver;
+    snow_shot::presentation::WindowShortcutManager manager;
+    manager.addScopeWindow(&receiver);
+    ScreenshotOverlayShortcutController controller(manager, handler, interaction, intelligent,
+                                                   actions);
     const auto rejected = [&] {
         require(!handler.canPrepareSelectionForToolbarShortcut() &&
                     !handler.activateToolbarShortcutForSelection([] { return true; }) &&
+                    !dispatchShortcut(receiver, Qt::Key_Return) &&
+                    !dispatchShortcut(receiver, Qt::Key_C, Qt::ControlModifier) &&
                     preparations == 0 && interaction.selecting(),
                 "incomplete or externally owned selection must reject toolbar preparation");
     };
@@ -8616,6 +8733,15 @@ void configuredSnapTracksPresetsAndPersistsSelectionRatio() {
     static_cast<void>(selection.setAspectRatioLockEnabled(false, 1.0));
     const QString snapId = QStringLiteral("selection_aspect_ratio_snap");
     storage::ScreenshotShortcutSettings shortcutSettings;
+    const QString moveId = QStringLiteral("move_entire_selection");
+    const auto originalMove = shortcutSettings.moveEntireSelection();
+    require(shortcutSettings.setShortcuts(snapId, {QStringLiteral("Ctrl+G")}) &&
+                shortcutSettings.setShortcuts(moveId, {QStringLiteral("G")}),
+            "configure overlapping snap and move gestures");
+    require(dispatchShortcut(shortcutWindow, Qt::Key_G, Qt::ControlModifier | Qt::ShiftModifier) &&
+                dispatchShortcutRelease(shortcutWindow, Qt::Key_G),
+            "inactive multi-region and external drag modifiers must not block shifted snap");
+    require(shortcutSettings.setShortcuts(moveId, originalMove), "restore the move shortcut");
     require(
         shortcutSettings.setShortcuts(snapId, {QStringLiteral("G"), QStringLiteral("Ctrl+Alt+G")}),
         "snap must support two configured shortcuts through the settings adapter");
@@ -9039,6 +9165,7 @@ int main(int argc, char** argv) {
         heldCursorMovementShortcutsCombineDirections();
         cursorMovementShortcutsAreIndependentOfActiveTool();
         screenshotTextEditingTakesPriorityOverCancelShortcut();
+        screenshotEnterRespectsExplicitAssignments();
         configuredScreenshotShortcutsControlMoveAndCursorNavigation();
         pinWindowShortcutUsesConfiguredBindings();
         selectionStagesActivateEveryToolbarShortcut();
@@ -9110,6 +9237,7 @@ int main(int argc, char** argv) {
     heldCursorMovementShortcutsCombineDirections();
     cursorMovementShortcutsAreIndependentOfActiveTool();
     screenshotTextEditingTakesPriorityOverCancelShortcut();
+    screenshotEnterRespectsExplicitAssignments();
     configuredScreenshotShortcutsControlMoveAndCursorNavigation();
     shortcutExitConfirmationGatesCancellation();
     scrollingCaptureRoutesEveryToolbarShortcut();

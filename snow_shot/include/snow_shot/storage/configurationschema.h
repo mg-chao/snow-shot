@@ -49,7 +49,6 @@ class ConfigurationSchema final {
     [[nodiscard]] static const QVector<ConfigurationSchemaEntry>& entries();
     [[nodiscard]] static const ConfigurationSchemaEntry* entry(const QString& key);
     [[nodiscard]] static bool contains(const QString& key);
-    [[nodiscard]] static bool allowsModifierOnlyShift(const QString& key);
     [[nodiscard]] static shortcuts::ShortcutBindingList shortcutBindings(const QString& key,
                                                                          const QJsonValue& value,
                                                                          bool* valid = nullptr,

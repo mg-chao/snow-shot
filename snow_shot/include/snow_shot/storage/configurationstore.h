@@ -23,6 +23,10 @@
 
 class QThreadPool;
 
+namespace snow_shot::shortcuts {
+class LocalShortcutIndex;
+}
+
 namespace snow_shot::storage {
 enum class ConfigurationCompatibility {
     Current,
@@ -51,6 +55,7 @@ class ConfigurationStore final : public QObject {
     [[nodiscard]] QMap<QString, QJsonValue> snapshot() const;
     [[nodiscard]] quint64 revision() const;
     [[nodiscard]] shortcuts::ShortcutBindingList shortcutBindings(const QString& key) const;
+    [[nodiscard]] std::shared_ptr<const shortcuts::LocalShortcutIndex> localShortcutIndex() const;
     [[nodiscard]] mouse::Bindings mouseBindings() const;
     [[nodiscard]] std::optional<mouse::Action> mouseAction(mouse::Category category,
                                                            mouse::Binding binding) const;
@@ -121,6 +126,7 @@ class ConfigurationStore final : public QObject {
     void materializeCloudSyncJournal();
     bool setValuesImpl(const QMap<QString, QJsonValue>& values, ConfigurationWriteOrigin origin,
                        const QJsonObject* cloudSyncState, QStringList* displacedKeys);
+    [[nodiscard]] shortcuts::ShortcutBindingList shortcutBindingsLocked(const QString& key) const;
     void load();
     void scheduleFlush();
     void setLastError(const QString& error);
@@ -145,6 +151,7 @@ class ConfigurationStore final : public QObject {
     QMap<QString, QJsonValue> m_values;
     // Parsed on first use and invalidated under the same lock as m_values.
     mutable QHash<QString, shortcuts::ShortcutBindingList> m_shortcutBindings;
+    mutable std::shared_ptr<const shortcuts::LocalShortcutIndex> m_localShortcutIndex;
     mouse::Bindings m_mouseBindings;
     QJsonObject m_document;
     QString m_lastError;

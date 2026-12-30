@@ -3,6 +3,7 @@
 
 #include "icon_core.h"
 #include "snow_shot/mouseoperations.h"
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/presentation/globalshortcuttypes.h"
 #include "snow_shot/presentation/globalmousetypes.h"
 #include "snow_shot/presentation/translatabletext.h"
@@ -87,6 +88,7 @@ enum class SettingsSelectBinding {
     ScreenshotToolbarSize,
     ToolbarTooltipDelay,
     SelectionTransitionAnimation,
+    DrawingCursorMode,
     OcrFillStyle,
     OcrDefaultFormatting,
     OcrDefaultPunctuation,
@@ -207,7 +209,6 @@ enum class SettingsSwitchBinding {
     LaunchAsAdministrator,
     DrawingAutomaticallySelectNewlyCreatedElements,
     DrawingDeleteTextAfterCursor,
-    DrawingCursorStrokePreview,
     DrawingRememberLastUsedTool,
     DrawingSyncToolColors,
     DrawingAlwaysShowFirstToolbarGroupButton,
@@ -242,8 +243,8 @@ enum class SettingsMultiSelectBinding {
     SilentExecutionExcludedActions,
     PinIgnoredExportImageProcessing,
     FirstExportTask,
-    LastExportTask = static_cast<int>(FirstExportTask) +
-        static_cast<int>(storage::exportTaskRows.size()) - 1,
+    LastExportTask =
+        static_cast<int>(FirstExportTask) + static_cast<int>(storage::exportTaskRows.size()) - 1,
 };
 
 constexpr SettingsMultiSelectBinding exportTaskBinding(storage::ExportTrigger trigger) {
@@ -407,21 +408,11 @@ struct ShortcutToolPresentation {
     [[nodiscard]] QString title(int screenshotDelaySeconds) const;
 };
 
-enum class SettingsLocalShortcutScope {
-    Screenshot,
-    Drawing,
-    PinToScreen,
-    ScreenRecording,
-    WindowsContextMenu,
-};
-
 struct SettingsLocalShortcutDefinition {
     QString shortcutId;
     std::function<adqt::icons::IconRef()> iconFactory;
-    SettingsLocalShortcutScope scope = SettingsLocalShortcutScope::Drawing;
+    shortcuts::LocalShortcutCategory category = shortcuts::LocalShortcutCategory::Unknown;
     int maximumShortcutCount = 2;
-
-    [[nodiscard]] bool isShared() const;
 };
 
 enum class SettingsActionBinding {
@@ -579,11 +570,11 @@ enum class SettingsSectionReset {
     TextRecognitionBehavior,
     Toolbar,
     DrawingToolbar,
-    DrawingQuickSelection,
-    SharedShortcuts,
+    AnnotationTools,
+    GeneralShortcuts,
     ScreenshotEditorShortcuts,
-    ScreenshotOtherShortcuts,
-    DrawingShortcuts,
+    ImageRecognitionShortcuts,
+    AnnotationShortcuts,
     PinToScreenShortcuts,
     ScreenRecordingShortcuts,
     PinToScreen,

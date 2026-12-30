@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "snow_shot/storage/drawingcursor.h"
+#include <QAnyStringView>
+
 namespace snow_shot::storage::detail {
 
 // Keep these keys and the generated mouse and export keys in sync with the API schema.
-inline constexpr const char* kCloudSettingKeys[] = {
+inline constexpr QAnyStringView kCloudSettingKeys[] = {
     "interface/language",
     "system/context_menu_mode",
     "system/context_menu_options",
@@ -65,7 +68,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "drawing/automatic_selection_excluded_tools",
     "drawing/quick_selection_disabled_tools",
     "drawing/delete_text_after_cursor",
-    "drawing/cursor_stroke_preview",
+    drawing_cursor::key,
     "drawing/remember_last_used_tool",
     "drawing/always_show_first_toolbar_group_button",
     "drawing/sync_tool_colors",

@@ -63,14 +63,30 @@ struct GlobalShortcutBackendResult {
     qint64 nativeErrorCode = 0;
 };
 
-using ShortcutConflictOwner = std::variant<std::monostate, GlobalShortcutAction, QString>;
+using ShortcutConflictOwner = std::variant<GlobalShortcutAction, QString>;
+using ShortcutConflictOwners = QList<ShortcutConflictOwner>;
+
+// Dialog-local intent. Each approval applies to one specific owner and alias.
+// The storage transaction checks the original list and every release again.
+struct ShortcutReassignment {
+    ShortcutConflictOwner owner;
+    shortcuts::ShortcutBinding binding;
+};
+
+struct ShortcutEdit {
+    shortcuts::ShortcutBindingList original;
+    shortcuts::ShortcutBindingList bindings;
+    QList<ShortcutReassignment> reassignments;
+};
 
 struct GlobalShortcutValidationResult {
     QString shortcut;
     bool supported = false;
     GlobalShortcutFailureReason failureReason = GlobalShortcutFailureReason::InvalidShortcut;
     snow_shot::shortcuts::ShortcutBinding binding;
-    ShortcutConflictOwner conflictOwner = {};
+    // The complete proposed release list, with the native winner first for
+    // global shortcuts. Empty on failure if no reassignment can be offered.
+    ShortcutConflictOwners conflictOwners = {};
 };
 } // namespace snow_shot::presentation
 
