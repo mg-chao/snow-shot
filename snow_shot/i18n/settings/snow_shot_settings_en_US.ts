@@ -2908,6 +2908,10 @@
             <translation>Cursor guide line color</translation>
         </message>
         <message>
+            <source>Cursor stroke preview</source>
+            <translation>Cursor stroke preview</translation>
+        </message>
+        <message>
             <source>Custom AI models</source>
             <translation>Custom AI models</translation>
         </message>
@@ -5398,6 +5402,10 @@
         <message>
             <source>Show the border on new pinned windows</source>
             <translation>Show the border on new pinned windows</translation>
+        </message>
+        <message>
+            <source>Show the current stroke width and color beside the crosshair</source>
+            <translation>Show the current stroke width and color beside the crosshair</translation>
         </message>
         <message>
             <source>Show the floating toolbar on the desktop</source>

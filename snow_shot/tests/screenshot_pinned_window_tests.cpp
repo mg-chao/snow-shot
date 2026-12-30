@@ -7,7 +7,7 @@
 #include "snow_shot/app/supportedpinfiles.h"
 #include "angle_wheel_host_test_support.h"
 #include "spreadsheet_open_test_support.h"
-#include "canvas_text_editing_preferences_test_support.h"
+#include "canvas_preferences_test_support.h"
 #include "../src/app/mcp/mcppinnedstate_p.h"
 #include "../src/app/mcp/mcppinnedworkflowowners_p.h"
 #include "cloud_upload_test_support.h"
@@ -31686,7 +31686,7 @@ int main(int argc, char* argv[]) {
             ScreenshotExportCoordinator::shared().shutdown();
             return 0;
         }
-        if (app.arguments().contains(QStringLiteral("--image-editing-text-preferences-only"))) {
+        if (app.arguments().contains(QStringLiteral("--image-editing-canvas-preferences-only"))) {
             runImageEditingTests();
             ScreenshotExportCoordinator::shared().shutdown();
             return 0;
@@ -32200,8 +32200,8 @@ int main(int argc, char* argv[]) {
             });
             return 0;
         }
-        if (app.arguments().contains(QStringLiteral("--delete-text-after-cursor-only"))) {
-            canvas_text_editing_preferences_test::exercise([](auto verify) {
+        if (app.arguments().contains(QStringLiteral("--canvas-preferences-only"))) {
+            canvas_preferences_test::exercise([](auto verify) {
                 ScreenshotPinnedWindow pin;
                 auto* canvas = pin.findChild<SnowCanvasWidget*>();
                 require(canvas != nullptr, "pinned window creates an annotation canvas");

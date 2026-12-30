@@ -65,6 +65,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "drawing/automatic_selection_excluded_tools",
     "drawing/quick_selection_disabled_tools",
     "drawing/delete_text_after_cursor",
+    "drawing/cursor_stroke_preview",
     "drawing/remember_last_used_tool",
     "drawing/always_show_first_toolbar_group_button",
     "drawing/sync_tool_colors",

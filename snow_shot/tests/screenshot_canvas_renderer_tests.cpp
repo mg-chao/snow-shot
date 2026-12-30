@@ -1,6 +1,6 @@
 #include "../../test-support/canvas_quick_selection_test_support.h"
 #include "angle_wheel_host_test_support.h"
-#include "canvas_text_editing_preferences_test_support.h"
+#include "canvas_preferences_test_support.h"
 #include "../src/presentation/overlay/screenshotoverlaycanvaswidget.h"
 #include "snow_shot/presentation/screenshotoverlayinputhandler.h"
 #include "snow_shot/presentation/screenshotcapturestate.h"
@@ -11939,8 +11939,8 @@ int main(int argc, char** argv) {
         overlayRightQuickSelection();
         return 0;
     }
-    if (application.arguments().contains(QStringLiteral("--delete-text-after-cursor-only"))) {
-        canvas_text_editing_preferences_test::exercise([](auto verify) {
+    if (application.arguments().contains(QStringLiteral("--canvas-preferences-only"))) {
+        canvas_preferences_test::exercise([](auto verify) {
             SnowCanvasRuntime runtime;
             NoopOverlayEventSink sink;
             ScreenshotOverlayWindow overlay(sink, new ScreenshotOverlayCanvasWidget(runtime));

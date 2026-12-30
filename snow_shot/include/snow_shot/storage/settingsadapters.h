@@ -352,6 +352,8 @@ class DrawingSettings final {
     bool setQuickSelectionDisabledTools(const QStringList& tools) const;
     [[nodiscard]] bool deleteTextAfterCursor() const;
     bool setDeleteTextAfterCursor(bool enabled) const;
+    [[nodiscard]] bool cursorStrokePreview() const;
+    bool setCursorStrokePreview(bool enabled) const;
     [[nodiscard]] bool rememberLastUsedTool() const;
     bool setRememberLastUsedTool(bool enabled) const;
     [[nodiscard]] bool alwaysShowFirstToolbarGroupButton() const;

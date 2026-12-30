@@ -1421,6 +1421,18 @@ void builtInCatalogIsCompleteAndValid() {
                 QStringLiteral("drawing.quick-selection-disabled-tools") &&
             drawingSettingsSection.items.at(3).id == deleteTextAfterCursor->id,
         "the default-on Delete text switch must immediately follow quick selection");
+    const auto* cursorPreview =
+        catalog.item({QStringLiteral("screenshots"), QStringLiteral("drawing-settings"),
+                      QStringLiteral("drawing.cursor-stroke-preview")});
+    require(cursorPreview != nullptr &&
+                cursorPreview->title.translated() == QStringLiteral("Cursor stroke preview") &&
+                cursorPreview->configurationKey ==
+                    QStringLiteral("drawing/cursor_stroke_preview") &&
+                std::get<settings::SettingsSwitchDefinition>(cursorPreview->payload).binding ==
+                    settings::SettingsSwitchBinding::DrawingCursorStrokePreview &&
+                drawingSettingsSection.items.size() == 11 &&
+                drawingSettingsSection.items.at(4).id == cursorPreview->id,
+            "cursor stroke preview must immediately follow Delete text after the cursor");
     require(
         firstToolbarGroupButton != nullptr &&
             firstToolbarGroupButton->configurationKey ==
@@ -1434,9 +1446,8 @@ void builtInCatalogIsCompleteAndValid() {
                 settings::SettingsSwitchBinding::DrawingAlwaysShowFirstToolbarGroupButton &&
             !storage::ConfigurationSchema::defaultValue(firstToolbarGroupButton->configurationKey)
                  .toBool() &&
-            drawingSettingsSection.items.size() == 10 &&
-            drawingSettingsSection.items.at(4).id == rememberLastUsedTool->id &&
-            drawingSettingsSection.items.at(5).id == firstToolbarGroupButton->id,
+            drawingSettingsSection.items.at(5).id == rememberLastUsedTool->id &&
+            drawingSettingsSection.items.at(6).id == firstToolbarGroupButton->id,
         "the default-off first toolbar group button switch must follow Remember last used tool");
     const auto* automaticSelection =
         catalog.item({QStringLiteral("screenshots"), QStringLiteral("drawing-settings"),
@@ -1486,8 +1497,9 @@ void builtInCatalogIsCompleteAndValid() {
                             .colorCount == 5,
                 "stroke, fill and highlight palettes expose five resettable color settings");
     }
-    const auto& highlightPresets = drawingSettingsSection.items.at(9);
-    require(drawingSettingsSection.items.at(8).id == QStringLiteral("drawing.fill-color-presets") &&
+    const auto& highlightPresets = drawingSettingsSection.items.constLast();
+    require(drawingSettingsSection.items.at(drawingSettingsSection.items.size() - 2).id ==
+                    QStringLiteral("drawing.fill-color-presets") &&
                 highlightPresets.id == QStringLiteral("drawing.highlight-color-presets") &&
                 highlightPresets.title.translated() == QStringLiteral("Highlight color presets") &&
                 highlightPresets.configurationKey ==

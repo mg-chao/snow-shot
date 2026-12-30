@@ -2078,6 +2078,16 @@ SettingsItemDefinition drawingDeleteTextAfterCursorItem() {
         SettingsSwitchBinding::DrawingDeleteTextAfterCursor);
 }
 
+SettingsItemDefinition drawingCursorStrokePreviewItem() {
+    return switchItem(
+        QStringLiteral("drawing.cursor-stroke-preview"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Cursor stroke preview"),
+        QT_TRANSLATE_NOOP("SettingsCatalog",
+                          "Show the current stroke width and color beside the crosshair"),
+        QStringLiteral("drawing/cursor_stroke_preview"),
+        SettingsSwitchBinding::DrawingCursorStrokePreview);
+}
+
 SettingsItemDefinition drawingRememberLastUsedToolItem() {
     return switchItem(QStringLiteral("drawing.remember-last-used-tool"),
                       QT_TRANSLATE_NOOP("SettingsCatalog", "Remember last used tool"),
@@ -4706,6 +4716,7 @@ constexpr CatalogItemFactory catalogPageScreenshotsSectionDrawingSettingsItems[]
     {drawingAutomaticSelectionExcludedToolsItem},
     {drawingQuickSelectionItem},
     {drawingDeleteTextAfterCursorItem},
+    {drawingCursorStrokePreviewItem},
     {drawingRememberLastUsedToolItem},
     {drawingAlwaysShowFirstToolbarGroupButtonItem},
     {syncToolColorsItem},
@@ -7166,6 +7177,9 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSwitchBinding::DrawingDeleteTextAfterCursor:
                         expectedKey = QStringLiteral("drawing/delete_text_after_cursor");
+                        break;
+                    case SettingsSwitchBinding::DrawingCursorStrokePreview:
+                        expectedKey = QStringLiteral("drawing/cursor_stroke_preview");
                         break;
                     case SettingsSwitchBinding::DrawingRememberLastUsedTool:
                         expectedKey = QStringLiteral("drawing/remember_last_used_tool");

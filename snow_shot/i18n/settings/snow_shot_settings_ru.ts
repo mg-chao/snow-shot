@@ -2908,6 +2908,10 @@
             <translation>Цвет направляющей курсора</translation>
         </message>
         <message>
+            <source>Cursor stroke preview</source>
+            <translation>Предпросмотр линии у курсора</translation>
+        </message>
+        <message>
             <source>Custom AI models</source>
             <translation>Пользовательские модели ИИ</translation>
         </message>
@@ -5398,6 +5402,10 @@
         <message>
             <source>Show the border on new pinned windows</source>
             <translation>Показывать границу у новых закреплённых окон</translation>
+        </message>
+        <message>
+            <source>Show the current stroke width and color beside the crosshair</source>
+            <translation>Показывать текущую толщину и цвет линии рядом с перекрестием курсора</translation>
         </message>
         <message>
             <source>Show the floating toolbar on the desktop</source>

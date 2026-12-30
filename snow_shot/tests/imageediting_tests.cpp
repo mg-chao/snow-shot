@@ -2249,7 +2249,7 @@ void runImageEditingSpreadsheetOpenTests();
 void runImageEditingConversionAvailabilityTests();
 void runImageEditingCanvasTests();
 void runImageEditingCrosshairTests();
-void runImageEditingTextPreferencesTests();
+void runImageEditingCanvasPreferencesTests();
 void runImageEditingDocumentTests();
 void runImageEditingTranslationTests();
 void runImageEditingBranchTests();
@@ -2913,8 +2913,8 @@ void runImageEditingTests() {
         return;
     }
     if (QApplication::arguments().contains(
-            QStringLiteral("--image-editing-text-preferences-only"))) {
-        runImageEditingTextPreferencesTests();
+            QStringLiteral("--image-editing-canvas-preferences-only"))) {
+        runImageEditingCanvasPreferencesTests();
         return;
     }
     if (QApplication::arguments().contains(QStringLiteral("--image-editing-translation-only"))) {
