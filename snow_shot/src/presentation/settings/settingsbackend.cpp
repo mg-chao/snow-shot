@@ -28,6 +28,7 @@
 #include "snow_shot/storage/configurationarchive.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/windowmemorysettings.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
 #include "snow_shot/shortcuts/menuaccesskey.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
@@ -389,6 +390,9 @@ BuiltInSettingsBackend::BuiltInSettingsBackend(
             [this](snow_shot::SmartSelectionMode) { emit synchronized(); });
     connect(&applicationStorage.configuration(), &storage::ConfigurationStore::valueChanged, this,
             [this](const QString& key, const QJsonValue& value) {
+                // Window state has no settings fields. Avoid refreshing the entire editor.
+                if (storage::WindowMemorySettings::ownsKey(key))
+                    return;
                 if ((key == QStringLiteral("interface/skin_path") ||
                      key == QStringLiteral("interface/toolbar_skin_path") ||
                      key == QStringLiteral("interface/tray_menu_skin_path")) &&
@@ -709,6 +713,8 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
         return storage::PinToScreenSettings().mouseWheelZoomMode();
     case SettingsSelectBinding::ScreenRecordingMicrophoneDevice:
         return storage::RecordingSettings().microphoneDeviceId();
+    case SettingsSelectBinding::ScreenRecordingMicrophoneNoiseReduction:
+        return storage::RecordingSettings().microphoneNoiseReduction();
     case SettingsSelectBinding::ScreenRecordingAudioQuality:
         return storage::RecordingSettings().audioQuality();
     case SettingsSelectBinding::ScreenRecordingClarity:
@@ -995,6 +1001,8 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
         return storage::PinToScreenSettings().setMouseWheelZoomMode(value.toString());
     case SettingsSelectBinding::ScreenRecordingMicrophoneDevice:
         return storage::RecordingSettings().setMicrophoneDeviceId(value.toString());
+    case SettingsSelectBinding::ScreenRecordingMicrophoneNoiseReduction:
+        return storage::RecordingSettings().setMicrophoneNoiseReduction(value.toString());
     case SettingsSelectBinding::ScreenRecordingAudioQuality:
         return storage::RecordingSettings().setAudioQuality(value.toString());
     case SettingsSelectBinding::ScreenRecordingClarity:
@@ -1199,6 +1207,8 @@ bool BuiltInSettingsBackend::switchValue(SettingsSwitchBinding binding) const {
         return storage::DrawingSettings().automaticallySelectNewlyCreatedElements();
     case SettingsSwitchBinding::DrawingDeleteTextAfterCursor:
         return storage::DrawingSettings().deleteTextAfterCursor();
+    case SettingsSwitchBinding::DrawingCursorStrokePreview:
+        return storage::DrawingSettings().cursorStrokePreview();
     case SettingsSwitchBinding::DrawingRememberLastUsedTool:
         return storage::DrawingSettings().rememberLastUsedTool();
     case SettingsSwitchBinding::DrawingSyncToolColors:
@@ -1453,6 +1463,9 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     if (binding == SettingsSwitchBinding::DrawingDeleteTextAfterCursor) {
         return storage::DrawingSettings().setDeleteTextAfterCursor(value);
     }
+    if (binding == SettingsSwitchBinding::DrawingCursorStrokePreview) {
+        return storage::DrawingSettings().setCursorStrokePreview(value);
+    }
     if (binding == SettingsSwitchBinding::DrawingRememberLastUsedTool) {
         return storage::DrawingSettings().setRememberLastUsedTool(value);
     }
@@ -1668,6 +1681,7 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     case SettingsSwitchBinding::LaunchAsAdministrator:
     case SettingsSwitchBinding::DrawingAutomaticallySelectNewlyCreatedElements:
     case SettingsSwitchBinding::DrawingDeleteTextAfterCursor:
+    case SettingsSwitchBinding::DrawingCursorStrokePreview:
     case SettingsSwitchBinding::DrawingRememberLastUsedTool:
     case SettingsSwitchBinding::DrawingSyncToolColors:
     case SettingsSwitchBinding::DrawingAlwaysShowFirstToolbarGroupButton:
@@ -3081,6 +3095,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
                 {QStringLiteral("drawing/delete_text_after_cursor"),
                  storage::ConfigurationSchema::defaultValue(
                      QStringLiteral("drawing/delete_text_after_cursor"))},
+                {QStringLiteral("drawing/cursor_stroke_preview"),
+                 storage::ConfigurationSchema::defaultValue(
+                     QStringLiteral("drawing/cursor_stroke_preview"))},
                 {QStringLiteral("drawing/remember_last_used_tool"),
                  storage::ConfigurationSchema::defaultValue(
                      QStringLiteral("drawing/remember_last_used_tool"))},
@@ -3332,6 +3349,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
             {QStringLiteral("screen_recording/microphone_device_id"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/microphone_device_id"))},
+            {QStringLiteral("screen_recording/microphone_noise_reduction"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("screen_recording/microphone_noise_reduction"))},
             {QStringLiteral("screen_recording/audio_quality"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/audio_quality"))},

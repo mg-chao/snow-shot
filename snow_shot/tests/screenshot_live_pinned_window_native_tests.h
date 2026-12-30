@@ -139,7 +139,7 @@ void toggleThroughNativeHost(ScreenshotPinnedWindow& window, HWND& host, bool en
                                          {},
                                          {}};
     require(toggleWindowUnderCursorAlwaysOnTop(
-                access, &ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface) ==
+                access, &snow_shot::presentation::toggleLocalWindowAlwaysOnTop) ==
                 WindowAlwaysOnTopResult::ChangeRequested,
             "global raw-host dispatch uses the pin model without native fallback");
     require(window.automationState().value(QStringLiteral("always_on_top")).toBool() == enabled,

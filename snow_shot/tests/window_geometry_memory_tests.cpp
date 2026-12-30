@@ -7,7 +7,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/persistedwindowgeometry.h"
-#include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/windowmemorysettings.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -166,6 +166,45 @@ void geometryCodecParsingAndClamping() {
     require(storage::fitPersistedWindowGeometry(tooSmall, QSize(100, 80), {}).normalGeometry ==
                 QRect(10, 10, 100, 80),
             "fit with no screens only enforces the minimum size");
+}
+
+void windowMemoryChangesBypassSettingsRefresh() {
+    using Kind = storage::ToolWindowKind;
+    int refreshes = 0;
+    QStringList changed;
+    MainWindowHarness harness;
+    auto& configuration = storage::ApplicationStorage::instance().configuration();
+    QObject::connect(&harness.backend, &settings::SettingsBackend::synchronized, &harness.backend,
+                     [&] { ++refreshes; });
+    QObject::connect(&configuration, &storage::ConfigurationStore::valueChanged, &harness.backend,
+                     [&](const QString& key) { changed.append(key); });
+    const storage::WindowMemorySettings memory;
+    const auto checkPin = [&](Kind kind, const QString& key) {
+        const bool original = memory.alwaysOnTop(kind);
+        changed.clear();
+        require(memory.setAlwaysOnTop(kind, !original) && changed == QStringList{key} &&
+                    configuration.value(key).toBool() == !original,
+                "each tool updates only its own key and notifies storage observers");
+        require(memory.setAlwaysOnTop(kind, original), "restore the initial pin");
+    };
+    checkPin(Kind::ImageEditing, QStringLiteral("interface/image_editing_window_always_on_top"));
+    checkPin(Kind::ImageStitching,
+             QStringLiteral("interface/image_stitching_window_always_on_top"));
+    checkPin(Kind::ImageSplitting,
+             QStringLiteral("interface/image_splitting_window_always_on_top"));
+    checkPin(Kind::ImageCompression,
+             QStringLiteral("interface/image_compression_window_always_on_top"));
+    checkPin(Kind::StandaloneTranslation,
+             QStringLiteral("interface/translation_window_always_on_top"));
+    require(memory.setMainWindowGeometry(QRect(1, 2, 800, 600), false) &&
+                memory.setTranslationWindowGeometry(QRect(10, 20, 720, 500)) &&
+                memory.setTranslationWindowSize(QSize(700, 480)) && refreshes == 0,
+            "pins and remembered geometry never refresh the settings editor");
+    const auto key = QStringLiteral("interface/sidebar_collapsed");
+    const auto original = configuration.value(key);
+    require(configuration.setValue(key, !original.toBool()) && refreshes == 1,
+            "other configuration changes still synchronize the settings editor");
+    require(configuration.setValue(key, original), "restore the sidebar state");
 }
 
 void windowMemorySettingsPersistAcrossReload(const QString& dataDirectory) {
@@ -398,6 +437,7 @@ int main(int argc, char** argv) {
     snow_shot::presentation::styles::ThemeManager::instance().initialize(application);
 
     geometryCodecParsingAndClamping();
+    windowMemoryChangesBypassSettingsRefresh();
     windowMemorySettingsPersistAcrossReload(directory.path());
     persistableCaptureUsesNormalGeometryWhenMaximized();
     geometryMemoryAppliesRestoreOnlyAfterShow();

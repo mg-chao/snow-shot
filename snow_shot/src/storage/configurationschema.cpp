@@ -1,3 +1,4 @@
+#include "snow_shot/microphonenoisereduction.h"
 #include "snow_shot/globalmouseactivationkeys.h"
 #include "snow_shot/image/screenshotselectioneffect.h"
 #include "snow_shot/mouseoperations.h"
@@ -24,6 +25,7 @@
 #include "snow_shot/storage/persistedselectioncodec.h"
 #include "snow_shot/storage/recordingareahistory.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "windowmemorykeys_p.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/shortcuts/localshortcutcontext.h"
@@ -359,6 +361,17 @@ constexpr SchemaString kRecordingFormatChoices[] = {u"mp4",  u"m4a",  u"gif",
                                                     u"apng", u"webp", u"choose_at_export"};
 constexpr SchemaAllowedValues kRecordingFormatAllowed = {kRecordingFormatChoices,
                                                          std::size(kRecordingFormatChoices)};
+constexpr SchemaString noiseReductionString(QStringView id) {
+    return {id.utf16(), static_cast<quint16>(id.size())};
+}
+constexpr auto kMicrophoneNoiseLevels = [] {
+    std::array<SchemaString, microphoneNoiseReductionIds.size()> levels{};
+    for (std::size_t i = 0; i < levels.size(); ++i)
+        levels[i] = noiseReductionString(microphoneNoiseReductionIds[i]);
+    return levels;
+}();
+constexpr SchemaAllowedValues kMicrophoneNoiseAllowed = {kMicrophoneNoiseLevels.data(),
+                                                         kMicrophoneNoiseLevels.size()};
 constexpr SchemaString kRecordingAudioQualities[] = {u"medium", u"high", u"highest"};
 constexpr SchemaAllowedValues kRecordingAudioQualityAllowed = {kRecordingAudioQualities,
                                                                std::size(kRecordingAudioQualities)};
@@ -863,12 +876,10 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::String, nullptr, &kHistoryViewModeValues},
     {u"interface/pinned_window_management_view_mode", stringDefault(u"list"),
      ConfigurationValueKind::String, nullptr, &kHistoryViewModeValues},
-    {u"interface/main_window_geometry", emptyObjectDefault(), ConfigurationValueKind::Structured},
+    {window_memory::mainGeometry, emptyObjectDefault(), ConfigurationValueKind::Structured},
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    {u"interface/translation_window_geometry", emptyObjectDefault(),
-     ConfigurationValueKind::Structured},
-    {u"interface/translation_window_size", emptyObjectDefault(),
-     ConfigurationValueKind::Structured},
+    {window_memory::translationGeometry, emptyObjectDefault(), ConfigurationValueKind::Structured},
+    {window_memory::translationSize, emptyObjectDefault(), ConfigurationValueKind::Structured},
     {u"interface/translation_text_font_size", integerDefault(0), ConfigurationValueKind::Integer,
      &kTranslationTextFontSizeRange},
 #endif
@@ -1095,6 +1106,10 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"screen_recording/encoder", stringDefault(u"h264"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed26},
     {u"screen_recording/microphone_device_id", stringDefault(u""), ConfigurationValueKind::String},
+    {u"screen_recording/microphone_noise_reduction",
+     stringDefault(
+         noiseReductionString(microphoneNoiseReductionId(defaultMicrophoneNoiseReduction))),
+     ConfigurationValueKind::String, nullptr, &kMicrophoneNoiseAllowed},
     {u"screen_recording/audio_quality", stringDefault(u"high"), ConfigurationValueKind::String,
      nullptr, &kRecordingAudioQualityAllowed},
     {u"screen_recording/video_quality", integerDefault(80), ConfigurationValueKind::Integer,
@@ -1138,6 +1153,7 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"drawing/quick_selection_disabled_tools", stringsDefault(kSchemaStrings35),
      ConfigurationValueKind::StringList, nullptr, &kSchemaAllowed30},
     {u"drawing/delete_text_after_cursor", booleanDefault(true), ConfigurationValueKind::Boolean},
+    {u"drawing/cursor_stroke_preview", booleanDefault(true), ConfigurationValueKind::Boolean},
     {u"drawing/remember_last_used_tool", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"drawing/sync_tool_colors", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"drawing/shared_tool_color", stringDefault(u""), ConfigurationValueKind::String},
@@ -1847,9 +1863,13 @@ QJsonArray macGlobalShortcutDefault(const QString& portableText, quint32 virtual
 
 QVector<ConfigurationSchemaEntry> buildEntries() {
     QVector<ConfigurationSchemaEntry> result;
-    result.reserve(static_cast<qsizetype>(std::size(kEntryDescriptors) + exportTaskRows.size()));
+    result.reserve(static_cast<qsizetype>(std::size(kEntryDescriptors) + exportTaskRows.size() +
+                                          window_memory::pinPreferences.size()));
     for (const SchemaEntryDescriptor& descriptor : kEntryDescriptors)
         result.push_back(materializeEntry(descriptor));
+    for (const auto& pin : window_memory::pinPreferences)
+        result.push_back(
+            {window_memory::keyString(pin.key), pin.defaultValue, ConfigurationValueKind::Boolean});
     for (const auto& row : exportTaskRows) {
         result.push_back({row.key.toString(), QJsonArray{}, ConfigurationValueKind::StringList,
                           std::nullopt, exportTaskIds(row.allowed)});

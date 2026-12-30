@@ -1321,17 +1321,29 @@ void builtInCatalogIsCompleteAndValid() {
                      [&](const auto& item) { return item.id == videoQuality->id; });
     require(!itemIds.contains(QStringLiteral("screen-recording.mouse-effects-frame-rate")),
             "mouse effects frame rate belongs only in the effect settings dialog");
-    require(std::distance(videoQualityPosition, recordingItems.cend()) >= 4 &&
+    require(std::distance(videoQualityPosition, recordingItems.cend()) >= 5 &&
                 std::next(videoQualityPosition)->configurationKey ==
                     QStringLiteral("screen_recording/microphone_device_id") &&
                 std::next(videoQualityPosition, 2)->configurationKey ==
-                    QStringLiteral("screen_recording/audio_quality") &&
+                    QStringLiteral("screen_recording/microphone_noise_reduction") &&
                 std::next(videoQualityPosition, 3)->configurationKey ==
+                    QStringLiteral("screen_recording/audio_quality") &&
+                std::next(videoQualityPosition, 4)->configurationKey ==
                     QStringLiteral("screen_recording/separate_audio_tracks") &&
                 storage::ConfigurationSchema::defaultValue(
-                    std::next(videoQualityPosition, 2)->configurationKey)
+                    std::next(videoQualityPosition, 3)->configurationKey)
                         .toString() == QStringLiteral("high"),
-            "microphone, audio quality and separate tracks follow video quality in order");
+            "microphone device and noise reduction precede audio quality and separate tracks");
+    const auto& reduction =
+        std::get<settings::SettingsSelectDefinition>(std::next(videoQualityPosition, 2)->payload);
+    QStringList reductionValues;
+    for (const auto& option : reduction.options)
+        reductionValues.append(option.value.toString());
+    require(reduction.binding ==
+                    settings::SettingsSelectBinding::ScreenRecordingMicrophoneNoiseReduction &&
+                reductionValues == QStringList{QStringLiteral("disabled"), QStringLiteral("low"),
+                                               QStringLiteral("medium"), QStringLiteral("high")},
+            "microphone suppression levels appear in order of increasing strength");
     const auto& microphone =
         std::get<settings::SettingsSelectDefinition>(std::next(videoQualityPosition)->payload);
     require(microphone.source == settings::SettingsSelectSource::LocalDevices &&
@@ -1409,6 +1421,18 @@ void builtInCatalogIsCompleteAndValid() {
                 QStringLiteral("drawing.quick-selection-disabled-tools") &&
             drawingSettingsSection.items.at(3).id == deleteTextAfterCursor->id,
         "the default-on Delete text switch must immediately follow quick selection");
+    const auto* cursorPreview =
+        catalog.item({QStringLiteral("screenshots"), QStringLiteral("drawing-settings"),
+                      QStringLiteral("drawing.cursor-stroke-preview")});
+    require(cursorPreview != nullptr &&
+                cursorPreview->title.translated() == QStringLiteral("Cursor stroke preview") &&
+                cursorPreview->configurationKey ==
+                    QStringLiteral("drawing/cursor_stroke_preview") &&
+                std::get<settings::SettingsSwitchDefinition>(cursorPreview->payload).binding ==
+                    settings::SettingsSwitchBinding::DrawingCursorStrokePreview &&
+                drawingSettingsSection.items.size() == 11 &&
+                drawingSettingsSection.items.at(4).id == cursorPreview->id,
+            "cursor stroke preview must immediately follow Delete text after the cursor");
     require(
         firstToolbarGroupButton != nullptr &&
             firstToolbarGroupButton->configurationKey ==
@@ -1422,9 +1446,8 @@ void builtInCatalogIsCompleteAndValid() {
                 settings::SettingsSwitchBinding::DrawingAlwaysShowFirstToolbarGroupButton &&
             !storage::ConfigurationSchema::defaultValue(firstToolbarGroupButton->configurationKey)
                  .toBool() &&
-            drawingSettingsSection.items.size() == 10 &&
-            drawingSettingsSection.items.at(4).id == rememberLastUsedTool->id &&
-            drawingSettingsSection.items.at(5).id == firstToolbarGroupButton->id,
+            drawingSettingsSection.items.at(5).id == rememberLastUsedTool->id &&
+            drawingSettingsSection.items.at(6).id == firstToolbarGroupButton->id,
         "the default-off first toolbar group button switch must follow Remember last used tool");
     const auto* automaticSelection =
         catalog.item({QStringLiteral("screenshots"), QStringLiteral("drawing-settings"),
@@ -1474,8 +1497,9 @@ void builtInCatalogIsCompleteAndValid() {
                             .colorCount == 5,
                 "stroke, fill and highlight palettes expose five resettable color settings");
     }
-    const auto& highlightPresets = drawingSettingsSection.items.at(9);
-    require(drawingSettingsSection.items.at(8).id == QStringLiteral("drawing.fill-color-presets") &&
+    const auto& highlightPresets = drawingSettingsSection.items.constLast();
+    require(drawingSettingsSection.items.at(drawingSettingsSection.items.size() - 2).id ==
+                    QStringLiteral("drawing.fill-color-presets") &&
                 highlightPresets.id == QStringLiteral("drawing.highlight-color-presets") &&
                 highlightPresets.title.translated() == QStringLiteral("Highlight color presets") &&
                 highlightPresets.configurationKey ==

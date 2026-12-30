@@ -69,6 +69,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace adqt::widgets {
 
@@ -429,17 +430,17 @@ class ModalOverlayWidget final : public QWidget {
 #endif
   }
 
-  void setWindowSurfaceFlag(Qt::WindowType flag, bool enabled) {
+  bool setWindowSurfaceFlag(Qt::WindowType flag, bool enabled) {
     // QWidget can add frame hints such as WindowSystemMenuHint at creation.
     // Preserve them when changing one action or the window's stacking level.
     auto flags = windowFlags();
     flags.setFlag(flag, enabled);
-    applyWindowSurfaceFlags(flags);
+    return applyWindowSurfaceFlags(flags);
   }
 
-  void applyWindowSurfaceFlags(Qt::WindowFlags flags) {
+  bool applyWindowSurfaceFlags(Qt::WindowFlags flags) {
     if (windowFlags() == flags) {
-      return;
+      return true;
     }
 #ifdef Q_OS_MACOS
     if (platformCaption_ && (windowFlags() ^ flags) == Qt::WindowCloseButtonHint) {
@@ -447,33 +448,17 @@ class ModalOverlayWidget final : public QWidget {
       if (windowHandle()) windowHandle()->setFlags(flags);
       overrideWindowFlags(flags);
       applyWindowModeNativeChrome();
-      return;
+      return true;
     }
 #endif
     if ((windowFlags() ^ flags) == Qt::WindowStaysOnTopHint) {
-#if defined(Q_OS_WIN) || defined(_WIN32)
-      if (QGuiApplication::platformName() == QStringLiteral("windows")) {
-        // Changing QWidget flags hides the surface and replaces the native
-        // frame styles. A stacking-only change must preserve the HWND and DWM
-        // chrome, visibility, activation, and geometry.
-        const HWND hwnd = hwndForWidget(this);
-        if (!SetWindowPos(hwnd,
-                          flags.testFlag(Qt::WindowStaysOnTopHint) ? HWND_TOPMOST : HWND_NOTOPMOST,
-                          0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
-          qWarning("Unable to update modal window stacking order");
-          return;
-        }
-        // Keep QWidget's flags in sync without another platform update.
-        overrideWindowFlags(flags);
-        return;
+      if (!detail::setWindowStaysOnTop(this, flags.testFlag(Qt::WindowStaysOnTopHint))) {
+        return false;
       }
-#endif
-      if (windowHandle()) {
-        windowHandle()->setFlags(flags);
-      }
-      overrideWindowFlags(flags);
+#ifdef Q_OS_MACOS
       applyWindowModeNativeChrome();
-      return;
+#endif
+      return true;
     }
 
     const QRect previousGeometry = geometry();
@@ -488,6 +473,7 @@ class ModalOverlayWidget final : public QWidget {
       raise();
       activateWindow();
     }
+    return true;
   }
 
   void setWindowModeDragWidgets(QWidget* header, QWidget* panel) {
@@ -1492,21 +1478,42 @@ void AdModal::setWindowAlwaysOnTop(bool value) {
     return;
   }
   windowAlwaysOnTop_ = value;
-  if (alwaysOnTopButton_) {
-    alwaysOnTopButton_->setChecked(value);
-  }
-  emit windowAlwaysOnTopChanged(value);
   if (overlay_ && usesWindowSurface()) {
     auto* surface = static_cast<ModalOverlayWidget*>(overlay_.data());
-    surface->setWindowSurfaceFlag(Qt::WindowStaysOnTopHint,
-                                  windowSurfaceFlags().testFlag(Qt::WindowStaysOnTopHint));
+    const bool topmost = windowSurfaceFlags().testFlag(Qt::WindowStaysOnTopHint);
+    // A rejected native stacking change must not publish a new preference.
+    if (!surface->setWindowSurfaceFlag(Qt::WindowStaysOnTopHint, topmost)) {
+      windowAlwaysOnTop_ = !value;
+    }
+  }
+  if (alwaysOnTopButton_) {
+    alwaysOnTopButton_->setChecked(windowAlwaysOnTop_);
   }
   applyVisualStyle();
+  if (windowAlwaysOnTop_ == value) {
+    emit windowAlwaysOnTopChanged(value);
+  }
+}
+
+AdModal* AdModal::fromWindow(const QWidget* window) {
+  if (!window) {
+    return nullptr;
+  }
+  for (const auto& modal : std::as_const(openModals())) {
+    if (modal && modal->usesWindowSurface() && modal->overlay_ == window) {
+      return modal.data();
+    }
+  }
+  return nullptr;
 }
 
 void AdModal::present() {
   if (!open_ || !overlay_) {
+    QPointer<AdModal> guard(this);
     open();
+    if (!guard || !open_) {
+      return;
+    }
   }
   if (!overlay_) {
     return;
@@ -3798,6 +3805,18 @@ void AdModal::setOpenInternal(bool value, bool emitSignal, bool activate) {
     return;
   }
 
+  if (value) {
+    if (opening_) {
+      return;
+    }
+    QPointer<AdModal> guard(this);
+    opening_ = true;
+    emit aboutToOpen();
+    if (!guard) {
+      return;
+    }
+    opening_ = false;
+  }
   open_ = value;
   windowGeometryInitialized_ = false;
   if (open_) {

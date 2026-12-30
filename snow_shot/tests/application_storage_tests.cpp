@@ -5409,6 +5409,11 @@ void recordingGainSettingsPersistAndValidate() {
     require(settings.microphoneDeviceId().isEmpty() &&
                 settings.setMicrophoneDeviceId(QStringLiteral("usb-headset")),
             "recordings follow the default microphone until a device is chosen");
+    require(settings.microphoneNoiseReduction() == QStringLiteral("low") &&
+                settings.setMicrophoneNoiseReduction(QStringLiteral("high")) &&
+                !settings.setMicrophoneNoiseReduction(QStringLiteral("invalid")) &&
+                settings.microphoneNoiseReduction() == QStringLiteral("high"),
+            "invalid noise reduction levels leave the previous selection intact");
     require(settings.setMicrophoneGainDb(-24) && settings.setSystemAudioGainDb(24),
             "independent gains accept symmetric endpoints");
     require(!settings.setMicrophoneGainDb(-25) && !settings.setSystemAudioGainDb(25) &&
@@ -5418,6 +5423,8 @@ void recordingGainSettingsPersistAndValidate() {
     initialize(executable, temporary.filePath(QStringLiteral("settings")));
     require(settings.microphoneGainDb() == -24 && settings.systemAudioGainDb() == 24,
             "independent gain preferences survive restart");
+    require(settings.microphoneNoiseReduction() == QStringLiteral("high"),
+            "microphone noise reduction survives restart");
     require(settings.microphoneDeviceId() == QStringLiteral("usb-headset") &&
                 settings.setMicrophoneDeviceId(QStringLiteral("")) &&
                 settings.microphoneDeviceId().isEmpty(),

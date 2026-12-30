@@ -1116,6 +1116,25 @@
         </message>
     </context>
     <context>
+        <name>MicrophoneNoiseReduction</name>
+        <message>
+            <source>Disabled</source>
+            <translation>停用</translation>
+        </message>
+        <message>
+            <source>High</source>
+            <translation>高</translation>
+        </message>
+        <message>
+            <source>Low</source>
+            <translation>低</translation>
+        </message>
+        <message>
+            <source>Medium</source>
+            <translation>中</translation>
+        </message>
+    </context>
+    <context>
         <name>MouseOperationRow</name>
         <message>
             <source>Keyboard modifiers</source>
@@ -2889,6 +2908,10 @@
             <translation>游標輔助線顏色</translation>
         </message>
         <message>
+            <source>Cursor stroke preview</source>
+            <translation>游標描邊預覽</translation>
+        </message>
+        <message>
             <source>Custom AI models</source>
             <translation>自訂 AI 模型</translation>
         </message>
@@ -3981,6 +4004,10 @@
             <translation>麥克風裝置</translation>
         </message>
         <message>
+            <source>Microphone noise reduction</source>
+            <translation>麥克風降噪</translation>
+        </message>
+        <message>
             <source>Middle mouse button action</source>
             <translation>滑鼠中鍵動作</translation>
         </message>
@@ -4611,6 +4638,10 @@
         <message>
             <source>Redo</source>
             <translation>重做</translation>
+        </message>
+        <message>
+            <source>Reduce background noise and keyboard clicks in microphone recordings</source>
+            <translation>減少麥克風錄音中的背景雜音和鍵盤敲擊聲</translation>
         </message>
         <message>
             <source>Remember last used tool</source>
@@ -5379,6 +5410,10 @@
         <message>
             <source>Show the border on new pinned windows</source>
             <translation>在新建立的固定到螢幕視窗中顯示邊框</translation>
+        </message>
+        <message>
+            <source>Show the current stroke width and color beside the crosshair</source>
+            <translation>在十字游標旁顯示目前描邊的寬度和顏色</translation>
         </message>
         <message>
             <source>Show the floating toolbar on the desktop</source>

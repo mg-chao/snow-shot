@@ -773,6 +773,8 @@ set(SNOW_SHOT_STORAGE_SOURCES
     include/snow_shot/storage/pinnedwindowrepository.h
     include/snow_shot/storage/pinnedwindowtypes.h
     include/snow_shot/storage/settingsadapters.h
+    include/snow_shot/storage/windowmemorysettings.h
+    src/storage/windowmemorykeys_p.h
     include/snow_shot/storage/storagelogging.h
     include/snow_shot/storage/storageresult.h
     include/snow_shot/storage/storageusagetracker.h
@@ -1060,6 +1062,8 @@ set(SNOW_SHOT_SETTINGS_SOURCES
     include/snow_shot/presentation/components/sectionheaderwidget.h
     include/snow_shot/presentation/components/confirmationskipbutton.h
     include/snow_shot/presentation/components/modalwindow.h
+    include/snow_shot/presentation/components/toolwindow.h
+    src/presentation/components/toolwindow.cpp
     include/snow_shot/presentation/components/windowconfirmation.h
     include/snow_shot/presentation/components/overlaycontrolbutton.h
     include/snow_shot/presentation/components/overlayslider.h
@@ -2206,6 +2210,8 @@ set(SNOW_RADIAL_MENU_SOURCES
     src/presentation/radialmenu/radialmenupopup.cpp)
 
 set(PROJECT_CXX_SOURCES
+    include/snow_shot/presentation/windowalwaysontop.h
+    src/presentation/windowalwaysontop.cpp
     ${SNOW_RADIAL_MENU_SOURCES}
     src/presentation/services/imagecompressionwindow.cpp
     ${SNOW_SHOT_IMAGE_EDITING_SOURCES}
@@ -5878,6 +5884,8 @@ if(SNOW_SHOT_BUILD_TESTS)
 
     add_executable(snow-shot-pinned-window-tests
         tests/spreadsheet_open_test_support.h
+        src/presentation/components/toolwindow.cpp
+        src/presentation/windowalwaysontop.cpp
         ${SNOW_SHOT_IMAGE_EDITING_SOURCES}
         tests/imageediting_tests.cpp
         tests/imageediting_import_tests.cpp
@@ -11801,6 +11809,16 @@ if(SNOW_SHOT_BUILD_BENCHMARKS AND (WIN32 OR APPLE))
             "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
             "CARGO_PROFILE_RELEASE_DEBUG=2")
     endif()
+    add_custom_target(snow-shot-microphone-noise-reduction-performance-benchmark
+        COMMAND "${CMAKE_COMMAND}" -E env ${_snow_recording_benchmark_environment}
+            "CARGO_TARGET_DIR=${SNOW_RUST_CARGO_TARGET_DIR}"
+            "FFMPEG_DIR=${SNOW_FFMPEG_ROOT}"
+            "${CARGO_EXECUTABLE}" build --locked --release
+            --target ${SNOW_SHOT_RUST_TARGET}
+            --package snow-recording-runtime --features bench-audio
+            --example microphone_noise_reduction_benchmark
+        WORKING_DIRECTORY "${SNOW_SHOT_CAPTURE_CRATES_DIR}"
+        USES_TERMINAL VERBATIM)
     add_custom_target(snow-shot-recording-postprocessing-export-performance-benchmark
         COMMAND "${CMAKE_COMMAND}" -E env ${_snow_recording_benchmark_environment}
             "CARGO_TARGET_DIR=${SNOW_RUST_CARGO_TARGET_DIR}"
@@ -14420,24 +14438,24 @@ foreach(_right_selection_host IN ITEMS overlay pinned recording global)
     endif()
 endforeach()
 
-foreach(_text_delete_host IN ITEMS overlay pinned recording global image-editor)
-    set(_text_delete_arguments --delete-text-after-cursor-only)
-    if(_text_delete_host STREQUAL "overlay")
-        set(_text_delete_target snow-shot-screenshot-canvas-renderer-tests)
-    elseif(_text_delete_host STREQUAL "pinned")
-        set(_text_delete_target snow-shot-pinned-window-tests)
-    elseif(_text_delete_host STREQUAL "recording")
-        set(_text_delete_target snow-shot-screen-recording-area-window-tests)
-    elseif(_text_delete_host STREQUAL "global")
-        set(_text_delete_target snow-shot-global-canvas-tests)
+foreach(_canvas_preferences_host IN ITEMS overlay pinned recording global image-editor)
+    set(_canvas_preferences_arguments --canvas-preferences-only)
+    if(_canvas_preferences_host STREQUAL "overlay")
+        set(_canvas_preferences_target snow-shot-screenshot-canvas-renderer-tests)
+    elseif(_canvas_preferences_host STREQUAL "pinned")
+        set(_canvas_preferences_target snow-shot-pinned-window-tests)
+    elseif(_canvas_preferences_host STREQUAL "recording")
+        set(_canvas_preferences_target snow-shot-screen-recording-area-window-tests)
+    elseif(_canvas_preferences_host STREQUAL "global")
+        set(_canvas_preferences_target snow-shot-global-canvas-tests)
     else()
-        set(_text_delete_target snow-shot-pinned-window-tests)
-        set(_text_delete_arguments --image-editing-text-preferences-only)
+        set(_canvas_preferences_target snow-shot-pinned-window-tests)
+        set(_canvas_preferences_arguments --image-editing-canvas-preferences-only)
     endif()
-    if(TARGET ${_text_delete_target})
-        add_test(NAME snow-shot-${_text_delete_host}-delete-text-preference-tests
-            COMMAND ${_text_delete_target} ${_text_delete_arguments} -platform offscreen)
-        set_tests_properties(snow-shot-${_text_delete_host}-delete-text-preference-tests PROPERTIES
+    if(TARGET ${_canvas_preferences_target})
+        add_test(NAME snow-shot-${_canvas_preferences_host}-canvas-preferences-tests
+            COMMAND ${_canvas_preferences_target} ${_canvas_preferences_arguments} -platform offscreen)
+        set_tests_properties(snow-shot-${_canvas_preferences_host}-canvas-preferences-tests PROPERTIES
             LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE RUN_SERIAL TRUE TIMEOUT 60
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endif()

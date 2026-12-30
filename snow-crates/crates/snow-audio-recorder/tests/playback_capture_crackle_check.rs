@@ -159,10 +159,6 @@ fn measure_once(source: &WavInput, mix_rate_hz: u32) -> CrackleReport {
             mix_rate_hz,
             &mut spans,
         );
-        if spans.is_empty() {
-            timeline.reset();
-            return;
-        }
         for &span in &spans {
             let placement = timeline.place(&packet, span, &(0..u64::MAX));
             let offset = placement.start_frame as usize * 2;

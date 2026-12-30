@@ -11,7 +11,6 @@
 #endif
 #include "snow_shot/shortcuts/shortcutbinding.h"
 #include "snow_shot/selectiontransitionanimation.h"
-#include "snow_shot/storage/persistedwindowgeometry.h"
 #include "snow_shot/storage/recordingareahistory.h"
 
 #include <QColor>
@@ -155,18 +154,6 @@ class InterfaceSettings final {
     bool setPinnedWindowManagementViewMode(HistoryViewMode mode) const;
 };
 
-class WindowMemorySettings final {
-  public:
-    [[nodiscard]] std::optional<PersistedWindowGeometry> mainWindowGeometry() const;
-    bool setMainWindowGeometry(const QRect& normalGeometry, bool maximized) const;
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    [[nodiscard]] std::optional<PersistedWindowGeometry> translationWindowGeometry() const;
-    bool setTranslationWindowGeometry(const QRect& normalGeometry) const;
-    [[nodiscard]] std::optional<QSize> translationWindowSize() const;
-    bool setTranslationWindowSize(const QSize& size) const;
-#endif
-};
-
 class GlobalShortcutSettings final {
   public:
     [[nodiscard]] shortcuts::ShortcutBindingList
@@ -291,6 +278,8 @@ class DrawingSettings final {
     bool setQuickSelectionDisabledTools(const QStringList& tools) const;
     [[nodiscard]] bool deleteTextAfterCursor() const;
     bool setDeleteTextAfterCursor(bool enabled) const;
+    [[nodiscard]] bool cursorStrokePreview() const;
+    bool setCursorStrokePreview(bool enabled) const;
     [[nodiscard]] bool rememberLastUsedTool() const;
     bool setRememberLastUsedTool(bool enabled) const;
     [[nodiscard]] bool alwaysShowFirstToolbarGroupButton() const;
@@ -626,6 +615,8 @@ class RecordingSettings final {
     bool setEncoder(const QString& encoder) const;
     [[nodiscard]] QString microphoneDeviceId() const;
     bool setMicrophoneDeviceId(const QString& id) const;
+    [[nodiscard]] QString microphoneNoiseReduction() const;
+    bool setMicrophoneNoiseReduction(const QString& level) const;
     [[nodiscard]] QString audioQuality() const;
     bool setAudioQuality(const QString& quality) const;
     [[nodiscard]] int videoQuality() const;

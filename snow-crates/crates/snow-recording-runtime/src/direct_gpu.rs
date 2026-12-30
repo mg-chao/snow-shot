@@ -596,10 +596,6 @@ mod tests {
             reserve_playback_time: false,
             animation_source: false,
             webcam: None,
-            audio_mode: Default::default(),
-            audio_bitrate_kbps: 160,
-            system_audio_gain_db: 0,
-            microphone_gain_db: 0,
             excluded_windows: Default::default(),
             excluded_processes: Default::default(),
             loop_animated_images: true,
@@ -622,9 +618,7 @@ mod tests {
             preset: VideoEncodingSpeed::VeryFast,
             quality: 80,
             prefer_hardware_encoder: true,
-            enable_microphone: false,
-            microphone_device_id: None,
-            enable_system_audio: false,
+            audio: Default::default(),
             show_cursor: true,
             keyboard: None,
             mouse_trail_rgba: [255, 0, 0, 180],
@@ -3105,7 +3099,7 @@ mod tests {
                 let directory = tempfile::tempdir()?;
                 let path = directory.path().join("recovered.mp4");
                 let mut config = config(path.clone(), backend);
-                config.enable_system_audio = true;
+                config.audio.system = true;
                 let mut session = DirectRecordingSession::create(config)?;
                 session.start()?;
                 std::thread::sleep(Duration::from_millis(500));

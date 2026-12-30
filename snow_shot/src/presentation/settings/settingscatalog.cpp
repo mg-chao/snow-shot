@@ -1,3 +1,4 @@
+#include "snow_shot/microphonenoisereduction.h"
 #include "snow_shot/app/distribution.h"
 #include "snow_shot/presentation/settings/settingscatalog.h"
 #include "snow_shot/ocrtextoptions.h"
@@ -2078,6 +2079,16 @@ SettingsItemDefinition drawingDeleteTextAfterCursorItem() {
         SettingsSwitchBinding::DrawingDeleteTextAfterCursor);
 }
 
+SettingsItemDefinition drawingCursorStrokePreviewItem() {
+    return switchItem(
+        QStringLiteral("drawing.cursor-stroke-preview"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Cursor stroke preview"),
+        QT_TRANSLATE_NOOP("SettingsCatalog",
+                          "Show the current stroke width and color beside the crosshair"),
+        QStringLiteral("drawing/cursor_stroke_preview"),
+        SettingsSwitchBinding::DrawingCursorStrokePreview);
+}
+
 SettingsItemDefinition drawingRememberLastUsedToolItem() {
     return switchItem(QStringLiteral("drawing.remember-last-used-tool"),
                       QT_TRANSLATE_NOOP("SettingsCatalog", "Remember last used tool"),
@@ -2533,6 +2544,25 @@ QVector<SettingsItemDefinition> screenRecordingVideoItems() {
          {},
          QStringLiteral("screen_recording/microphone_device_id"),
          microphone},
+        fixedSelectItem(
+            QStringLiteral("screen-recording.microphone-noise-reduction"),
+            QT_TRANSLATE_NOOP("SettingsCatalog", "Microphone noise reduction"),
+            QT_TRANSLATE_NOOP(
+                "SettingsCatalog",
+                "Reduce background noise and keyboard clicks in microphone recordings"),
+            QStringLiteral("screen_recording/microphone_noise_reduction"),
+            SettingsSelectBinding::ScreenRecordingMicrophoneNoiseReduction,
+            {{microphoneNoiseReductionId(MicrophoneNoiseReduction::Disabled).toString(),
+              {"MicrophoneNoiseReduction",
+               QT_TRANSLATE_NOOP("MicrophoneNoiseReduction", "Disabled")}},
+             {microphoneNoiseReductionId(MicrophoneNoiseReduction::Low).toString(),
+              {"MicrophoneNoiseReduction", QT_TRANSLATE_NOOP("MicrophoneNoiseReduction", "Low")}},
+             {microphoneNoiseReductionId(MicrophoneNoiseReduction::Medium).toString(),
+              {"MicrophoneNoiseReduction",
+               QT_TRANSLATE_NOOP("MicrophoneNoiseReduction", "Medium")}},
+             {microphoneNoiseReductionId(MicrophoneNoiseReduction::High).toString(),
+              {"MicrophoneNoiseReduction",
+               QT_TRANSLATE_NOOP("MicrophoneNoiseReduction", "High")}}}),
         fixedSelectItem(
             QStringLiteral("screen-recording.audio-quality"),
             QT_TRANSLATE_NOOP("SettingsCatalog", "Audio quality"),
@@ -4701,6 +4731,7 @@ constexpr CatalogItemFactory catalogPageScreenshotsSectionDrawingSettingsItems[]
     {drawingAutomaticSelectionExcludedToolsItem},
     {drawingQuickSelectionItem},
     {drawingDeleteTextAfterCursorItem},
+    {drawingCursorStrokePreviewItem},
     {drawingRememberLastUsedToolItem},
     {drawingAlwaysShowFirstToolbarGroupButtonItem},
     {syncToolColorsItem},
@@ -6848,6 +6879,9 @@ QStringList SettingsCatalog::validationErrors() const {
                         expectedKey = QStringLiteral("screen_recording/microphone_device_id");
                         expectedSource = SettingsSelectSource::LocalDevices;
                         break;
+                    case SettingsSelectBinding::ScreenRecordingMicrophoneNoiseReduction:
+                        expectedKey = QStringLiteral("screen_recording/microphone_noise_reduction");
+                        break;
                     case SettingsSelectBinding::ScreenRecordingAudioQuality:
                         expectedKey = QStringLiteral("screen_recording/audio_quality");
                         break;
@@ -7159,6 +7193,9 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSwitchBinding::DrawingDeleteTextAfterCursor:
                         expectedKey = QStringLiteral("drawing/delete_text_after_cursor");
+                        break;
+                    case SettingsSwitchBinding::DrawingCursorStrokePreview:
+                        expectedKey = QStringLiteral("drawing/cursor_stroke_preview");
                         break;
                     case SettingsSwitchBinding::DrawingRememberLastUsedTool:
                         expectedKey = QStringLiteral("drawing/remember_last_used_tool");

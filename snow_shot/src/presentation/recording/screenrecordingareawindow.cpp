@@ -1,7 +1,7 @@
 #include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/screenrecordingareawindow.h"
-#include "snow_shot/presentation/canvastexteditingpreferences.h"
+#include "snow_shot/presentation/canvaspreferences.h"
 #include "snow_shot/presentation/canvasdrawingpreferences.h"
 #include "snow_shot/presentation/screenshotstylebinding.h"
 
@@ -140,8 +140,8 @@ ScreenRecordingAreaWindow::ScreenRecordingAreaWindow(QWidget* parent)
       m_canvasRuntime(std::make_unique<SnowCanvasRuntime>(
           SnowCanvasRuntimeConfig{snow_shot::presentation::screenshotCanvasToolStyleDefaults()})),
       m_canvas(new SnowCanvasWidget(*m_canvasRuntime, this)) {
+    snow_shot::presentation::bindCanvasPreferences(*m_canvas);
     snow_shot::presentation::configureCanvasCrosshairCursor(*m_canvas);
-    snow_shot::presentation::bindCanvasTextEditingPreferences(*m_canvas);
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
     snow_shot::platform::prepareWindowForCaptureExclusion(this, [this]() -> std::optional<QRegion> {

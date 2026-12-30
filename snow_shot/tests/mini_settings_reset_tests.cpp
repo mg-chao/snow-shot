@@ -268,6 +268,10 @@ void screenshotSoundPersistsAndResets(settings::BuiltInSettingsBackend& backend,
 
 void screenshotBehaviorReset(settings::BuiltInSettingsBackend& backend) {
     auto& configuration = storage::ApplicationStorage::instance().configuration();
+    constexpr auto preview = settings::SettingsSwitchBinding::DrawingCursorStrokePreview;
+    require(backend.switchEnabled(preview) && backend.switchValue(preview) &&
+                backend.applySwitchValue(preview, false),
+            "Mini can disable the default stroke preview");
     require(configuration.setValue(QStringLiteral("screenshot_selection/smart_selection"),
                                    QStringLiteral("disabled")),
             "customize smart selection mode");
@@ -289,6 +293,10 @@ void screenshotBehaviorReset(settings::BuiltInSettingsBackend& backend) {
     require(!storage::ConfigurationSchema::contains(
                 QStringLiteral("screenshot/auto_recognize_qr_code")),
             "Mini screenshot reset must not restore automatic QR recognition");
+    require(!backend.switchValue(preview) &&
+                backend.resetSection(settings::SettingsSectionReset::DrawingQuickSelection) &&
+                backend.switchValue(preview),
+            "only the annotation tools reset should restore the Mini cursor preview");
 }
 
 void recognitionOptInResets(settings::BuiltInSettingsBackend& backend) {

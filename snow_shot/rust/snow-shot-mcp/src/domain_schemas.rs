@@ -316,6 +316,12 @@ input!(JobId { job_id: String });
 input!(ArtifactRead {artifact_id:String,offset:Option<u64>,max_bytes:Option<ArtifactChunkSize>});
 input!(ArtifactRelease {artifact_id:String,idempotency_key:Option<String>});
 
+choices!(MicrophoneNoiseReduction {
+    Disabled,
+    Low,
+    Medium,
+    High
+});
 choices!(AudioQuality {
     Medium,
     High,
@@ -410,6 +416,7 @@ recording_options! {
     system_audio: bool,
     system_audio_gain_db: AudioGainDb,
     microphone_gain_db: AudioGainDb,
+    microphone_noise_reduction: MicrophoneNoiseReduction,
     separate_audio_tracks: bool,
     frame_rate: FrameRate,
     animated_frame_rate: AnimatedFrameRate,
@@ -1387,6 +1394,32 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn recording_accepts_only_known_microphone_noise_reduction_levels() {
+        for value in ["disabled", "low", "medium", "high"] {
+            assert!(
+                serde_json::from_value::<RecordingOptions>(
+                    json!({"microphone_noise_reduction": value})
+                )
+                .is_ok()
+            );
+        }
+        for value in [
+            json!("off"),
+            json!("LOW"),
+            json!(1),
+            json!(false),
+            json!(null),
+        ] {
+            assert!(
+                serde_json::from_value::<RecordingOptions>(
+                    json!({"microphone_noise_reduction": value})
+                )
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn recording_accepts_only_boolean_separate_audio_tracks() {
         for value in [serde_json::json!(true), serde_json::json!(false)] {

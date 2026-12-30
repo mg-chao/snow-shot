@@ -2991,18 +2991,35 @@ void recordingMicrophoneSettings(const settings::SettingsRegistry& registry,
     drainEvents();
     auto* microphone = page.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("settings-control-screen-recording-microphone-device"));
+    auto* reduction = page.findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("settings-control-screen-recording-microphone-noise-reduction"));
     auto* audioQuality = page.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("settings-control-screen-recording-audio-quality"));
-    require(microphone && audioQuality &&
+    require(microphone && reduction && audioQuality &&
                 QTest::qWaitFor([&] { return microphone->options().size() == 3; }) &&
                 microphone->mapTo(&page, microphone->rect().bottomLeft()).y() <
+                    reduction->mapTo(&page, QPoint()).y() &&
+                reduction->mapTo(&page, reduction->rect().bottomLeft()).y() <
                     audioQuality->mapTo(&page, QPoint()).y(),
-            "the microphone selector appears above audio quality in the main settings");
+            "noise reduction sits between device and audio quality in the main settings");
     require(microphone->currentIndex() == 0,
             "an empty saved preference selects the explicit default");
     const QString preferred = QStringLiteral(" USB \u03a9 ");
     const QString id = QStringLiteral("screen-recording.microphone-device");
     const snow_shot::storage::RecordingSettings settings;
+    require(reduction->currentValue().toString() == u"low", "noise reduction starts at Low");
+    reduction->setCurrentValue(QStringLiteral("disabled"));
+    require(settings.microphoneNoiseReduction() == u"disabled",
+            "noise reduction can be disabled independently of microphone selection");
+    for (const auto* locale : {"zh_CN", "zh_TW", "ru", "en_US"}) {
+        require(LanguageManager::instance().setLanguage(QString::fromLatin1(locale)),
+                "change language on the microphone settings page");
+        drainEvents();
+        require(reduction->currentValue().toString() == u"disabled" &&
+                    reduction->options().first().label ==
+                        QCoreApplication::translate("MicrophoneNoiseReduction", "Disabled"),
+                "microphone settings retranslate in place and preserve the selected level");
+    }
     const auto showsDefaultPlaceholder = [&] {
         const auto* input = microphone->lineEdit();
         return microphone->currentIndex() == -1 && !microphone->currentValue().isValid() &&
@@ -3047,9 +3064,12 @@ void recordingMicrophoneSettings(const settings::SettingsRegistry& registry,
     microphone->setCurrentIndex(2);
     require(settings.microphoneDeviceId() == preferred.trimmed(),
             "device IDs differing only in whitespace remain independently selectable");
-    require(session.reset(settings::SettingsSectionReset::ScreenRecordingVideo) &&
-                settings.microphoneDeviceId().isEmpty() && microphone->currentIndex() == 0,
-            "reset selects the explicit default microphone");
+    require(reduction->currentValue().toString() == u"disabled" &&
+                session.reset(settings::SettingsSectionReset::ScreenRecordingVideo) &&
+                settings.microphoneDeviceId().isEmpty() && microphone->currentIndex() == 0 &&
+                settings.microphoneNoiseReduction() == u"low" &&
+                reduction->currentValue().toString() == u"low",
+            "device refresh keeps the level and reset restores both microphone defaults");
 }
 
 void featureLinksAdvancedControlsAndResets(const settings::SettingsRegistry& registry,
@@ -3496,6 +3516,37 @@ void customizeWheelMenu(const settings::SettingsRegistry& registry,
             "restore the delayed screenshot sector");
 }
 
+void cursorStrokePreviewSetting(const settings::SettingsRegistry& registry,
+                                settings::SettingsRuntimeSession& session) {
+    namespace storage = snow_shot::storage;
+    const QString id = QStringLiteral("drawing.cursor-stroke-preview");
+    SettingsPageWidget page(registry, QStringLiteral("screenshots"), session);
+    page.reveal({page.pageId(), QStringLiteral("drawing-settings"), id});
+    auto* toggle = page.findChild<adqt::widgets::AdSwitch*>(
+        settings::generatedObjectName(QStringLiteral("settings-control"), id));
+    const storage::DrawingSettings drawing;
+    require(toggle && toggle->isChecked() && drawing.cursorStrokePreview() &&
+                toggle->accessibleName() == QStringLiteral("Cursor stroke preview"),
+            "the labeled preview switch must start enabled");
+    toggle->click();
+    drainEvents();
+    require(!toggle->isChecked() && !drawing.cursorStrokePreview() &&
+                drawing.deleteTextAfterCursor(),
+            "disabling the preview must leave forward Delete enabled");
+    auto& appStorage = storage::ApplicationStorage::instance();
+    require(appStorage.flushNow().success, "flush the disabled stroke preview");
+    const storage::ConfigurationStore reloaded(
+        QDir(appStorage.configurationDirectory()).filePath(QStringLiteral("config.json")), true,
+        false);
+    require(reloaded.value(QStringLiteral("drawing/cursor_stroke_preview")) == false,
+            "the plain crosshair preference must survive reload");
+    require(session.reset(settings::SettingsSectionReset::DrawingQuickSelection),
+            "reset annotation tools");
+    drainEvents();
+    require(toggle->isChecked() && drawing.cursorStrokePreview(),
+            "resetting annotation tools must restore the stroke preview");
+}
+
 void catalogResetsPreserveOtherSections(settings::SettingsRuntimeSession& session) {
     using Reset = settings::SettingsSectionReset;
     using Schema = snow_shot::storage::ConfigurationSchema;
@@ -3649,6 +3700,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--catalog-resets-only"))) {
+        cursorStrokePreviewSetting(registry, session);
         toolbarTooltipDelaySetting(registry, session);
         floatingToolbarDropSetting(registry, session);
         catalogResetsPreserveOtherSections(session);

@@ -17,6 +17,7 @@
 
 #include "capturehistorypolicy_p.h"
 #include "storagedirectoryutils_p.h"
+#include "windowmemorykeys_p.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -615,38 +616,54 @@ bool InterfaceSettings::setPinnedWindowManagementViewMode(HistoryViewMode mode) 
     return setHistoryViewMode(QStringLiteral("interface/pinned_window_management_view_mode"), mode);
 }
 
+using window_memory::keyString;
+
+bool WindowMemorySettings::ownsKey(QStringView key) {
+    if (key == window_memory::mainGeometry)
+        return true;
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    if (key == window_memory::translationGeometry || key == window_memory::translationSize)
+        return true;
+#endif
+    return std::ranges::any_of(window_memory::pinPreferences,
+                               [key](const auto& pin) { return key == pin.key; });
+}
+
+bool WindowMemorySettings::alwaysOnTop(ToolWindowKind kind) const {
+    return cache().value(window_memory::alwaysOnTopKey(kind)).toBool();
+}
+
+bool WindowMemorySettings::setAlwaysOnTop(ToolWindowKind kind, bool enabled) const {
+    return cache().setValue(window_memory::alwaysOnTopKey(kind), enabled);
+}
+
 std::optional<PersistedWindowGeometry> WindowMemorySettings::mainWindowGeometry() const {
-    return parseWindowGeometry(
-        cache().value(QStringLiteral("interface/main_window_geometry")).toObject());
+    return parseWindowGeometry(cache().value(keyString(window_memory::mainGeometry)).toObject());
 }
 
 bool WindowMemorySettings::setMainWindowGeometry(const QRect& normalGeometry,
                                                  bool maximized) const {
-    return cache().setValue(QStringLiteral("interface/main_window_geometry"),
+    return cache().setValue(keyString(window_memory::mainGeometry),
                             windowGeometryToJson(normalGeometry, maximized));
 }
 
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
 std::optional<PersistedWindowGeometry> WindowMemorySettings::translationWindowGeometry() const {
     return parseWindowGeometry(
-        cache().value(QStringLiteral("interface/translation_window_geometry")).toObject());
+        cache().value(keyString(window_memory::translationGeometry)).toObject());
 }
 
 bool WindowMemorySettings::setTranslationWindowGeometry(const QRect& normalGeometry) const {
-    return cache().setValue(QStringLiteral("interface/translation_window_geometry"),
+    return cache().setValue(keyString(window_memory::translationGeometry),
                             windowGeometryToJson(normalGeometry, false));
 }
 
 std::optional<QSize> WindowMemorySettings::translationWindowSize() const {
-    return parseWindowSize(
-        cache().value(QStringLiteral("interface/translation_window_size")).toObject());
+    return parseWindowSize(cache().value(keyString(window_memory::translationSize)).toObject());
 }
-#endif
 
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
 bool WindowMemorySettings::setTranslationWindowSize(const QSize& size) const {
-    return cache().setValue(QStringLiteral("interface/translation_window_size"),
-                            windowSizeToJson(size));
+    return cache().setValue(keyString(window_memory::translationSize), windowSizeToJson(size));
 }
 #endif
 
@@ -1186,6 +1203,14 @@ bool DrawingSettings::deleteTextAfterCursor() const {
 
 bool DrawingSettings::setDeleteTextAfterCursor(bool enabled) const {
     return cache().setValue(QStringLiteral("drawing/delete_text_after_cursor"), enabled);
+}
+
+bool DrawingSettings::cursorStrokePreview() const {
+    return cache().value(QStringLiteral("drawing/cursor_stroke_preview")).toBool();
+}
+
+bool DrawingSettings::setCursorStrokePreview(bool enabled) const {
+    return cache().setValue(QStringLiteral("drawing/cursor_stroke_preview"), enabled);
 }
 
 bool DrawingSettings::rememberLastUsedTool() const {
@@ -2412,6 +2437,14 @@ QString RecordingSettings::microphoneDeviceId() const {
 
 bool RecordingSettings::setMicrophoneDeviceId(const QString& id) const {
     return cache().setValue(QStringLiteral("screen_recording/microphone_device_id"), id);
+}
+
+QString RecordingSettings::microphoneNoiseReduction() const {
+    return cache().value(QStringLiteral("screen_recording/microphone_noise_reduction")).toString();
+}
+
+bool RecordingSettings::setMicrophoneNoiseReduction(const QString& level) const {
+    return cache().setValue(QStringLiteral("screen_recording/microphone_noise_reduction"), level);
 }
 
 QString RecordingSettings::audioQuality() const {

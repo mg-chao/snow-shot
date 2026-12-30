@@ -63,7 +63,7 @@ namespace snow_shot::app {
     if (!edition::extendedFeatures && key.startsWith(QStringLiteral("extended_features/")))
         return false;
     if (!edition::textTranslation &&
-        (key == QStringLiteral("interface/translation_window_size") ||
+        (key.startsWith(QStringLiteral("interface/translation_window_")) ||
          key == QStringLiteral("interface/translation_text_font_size") ||
          key.startsWith(QStringLiteral("screenshot_translation/")) ||
          key.endsWith(QStringLiteral("/screenshot_translation")) ||

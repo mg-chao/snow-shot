@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#ifndef SNOW_SHOT_PRESENTATION_CANVASTEXTEDITINGPREFERENCES_H
-#define SNOW_SHOT_PRESENTATION_CANVASTEXTEDITINGPREFERENCES_H
+#ifndef SNOW_SHOT_PRESENTATION_CANVASPREFERENCES_H
+#define SNOW_SHOT_PRESENTATION_CANVASPREFERENCES_H
 
 #include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/storage/applicationstorage.h"
@@ -11,7 +11,7 @@
 
 namespace snow_shot::presentation {
 
-inline void bindCanvasTextEditingPreferences(SnowCanvasWidget& canvas) {
+inline void bindCanvasPreferences(SnowCanvasWidget& canvas) {
     // The canvas resolves key() before passing the event to its text editor.
     canvas.setCommandKeyResolver([&canvas](const QKeyEvent& event) {
         if (canvas.hasActiveTextEditing())
@@ -27,16 +27,20 @@ inline void bindCanvasTextEditingPreferences(SnowCanvasWidget& canvas) {
     if (!applicationStorage.isInitialized()) {
         return;
     }
-    canvas.setDeleteTextAfterCursor(storage::DrawingSettings().deleteTextAfterCursor());
+    const storage::DrawingSettings settings;
+    canvas.setDeleteTextAfterCursor(settings.deleteTextAfterCursor());
+    canvas.setCursorStrokePreviewEnabled(settings.cursorStrokePreview());
     QObject::connect(&applicationStorage.configuration(),
                      &storage::ConfigurationStore::valueChanged, &canvas,
                      [&canvas](const QString& key, const QJsonValue& value) {
                          if (key == QStringLiteral("drawing/delete_text_after_cursor")) {
                              canvas.setDeleteTextAfterCursor(value.toBool());
+                         } else if (key == QStringLiteral("drawing/cursor_stroke_preview")) {
+                             canvas.setCursorStrokePreviewEnabled(value.toBool());
                          }
                      });
 }
 
 } // namespace snow_shot::presentation
 
-#endif // SNOW_SHOT_PRESENTATION_CANVASTEXTEDITINGPREFERENCES_H
+#endif // SNOW_SHOT_PRESENTATION_CANVASPREFERENCES_H

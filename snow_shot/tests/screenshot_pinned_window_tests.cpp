@@ -7,7 +7,7 @@
 #include "snow_shot/app/supportedpinfiles.h"
 #include "angle_wheel_host_test_support.h"
 #include "spreadsheet_open_test_support.h"
-#include "canvas_text_editing_preferences_test_support.h"
+#include "canvas_preferences_test_support.h"
 #include "../src/app/mcp/mcppinnedstate_p.h"
 #include "../src/app/mcp/mcppinnedworkflowowners_p.h"
 #include "cloud_upload_test_support.h"
@@ -49,6 +49,7 @@ qintptr macPinnedWindowNumber(QWidget& pin);
 #include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
 #include "close_release_native_test_support.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
+#include "snow_shot/presentation/windowalwaysontop.h"
 #ifdef Q_OS_MACOS
 class ScreenshotPinnedDragExport;
 int macPinnedContentDragTests(
@@ -14349,11 +14350,11 @@ void pinnedAlwaysOnTopOffscreen() {
                                                  {},
                                                  {}};
             require(toggleWindowUnderCursorAlwaysOnTop(
-                        access, &ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface) ==
+                        access, &snow_shot::presentation::toggleLocalWindowAlwaysOnTop) ==
                         WindowAlwaysOnTopResult::ChangeRequested,
                     "pin surfaces must use their owner without reading or writing native state");
 #else
-            require(ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface(surface->winId()) == true,
+            require(snow_shot::presentation::toggleLocalWindowAlwaysOnTop(surface->winId()) == true,
                     "pin surfaces must use their owner's stateful toggle");
 #endif
         };
@@ -14393,7 +14394,7 @@ void pinnedAlwaysOnTopOffscreen() {
                                                      {},
                                                      {}};
                 return toggleWindowUnderCursorAlwaysOnTop(
-                    access, &ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface);
+                    access, &snow_shot::presentation::toggleLocalWindowAlwaysOnTop);
             };
             {
                 Binding original;
@@ -14415,7 +14416,7 @@ void pinnedAlwaysOnTopOffscreen() {
                 requireStacking(true);
             }
             require(!Binding::ownerForSurface(nativeSurface) &&
-                        !ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface(nativeSurface),
+                        !snow_shot::presentation::toggleLocalWindowAlwaysOnTop(nativeSurface),
                     "scoped retirement releases raw surfaces to unrelated-window routing");
             {
                 Binding expired;
@@ -14437,7 +14438,7 @@ void pinnedAlwaysOnTopOffscreen() {
                 Binding retired;
                 retired.bind(nativeSurface, &closing);
                 require(Access::closing(closing) &&
-                            ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface(nativeSurface) ==
+                            snow_shot::presentation::toggleLocalWindowAlwaysOnTop(nativeSurface) ==
                                 false,
                         "a closing native surface owner rejects further stateful commands");
             }
@@ -14446,8 +14447,8 @@ void pinnedAlwaysOnTopOffscreen() {
         }
 #endif
         QWidget unrelated;
-        require(!ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface(unrelated.winId()) &&
-                    !ScreenshotPinnedWindow::toggleAlwaysOnTopForSurface(0),
+        require(!snow_shot::presentation::toggleLocalWindowAlwaysOnTop(unrelated.winId()) &&
+                    !snow_shot::presentation::toggleLocalWindowAlwaysOnTop(0),
                 "unrelated and unknown surfaces remain available to the native fallback");
         requireStacking(true);
         waitForUi(300);
@@ -31685,7 +31686,7 @@ int main(int argc, char* argv[]) {
             ScreenshotExportCoordinator::shared().shutdown();
             return 0;
         }
-        if (app.arguments().contains(QStringLiteral("--image-editing-text-preferences-only"))) {
+        if (app.arguments().contains(QStringLiteral("--image-editing-canvas-preferences-only"))) {
             runImageEditingTests();
             ScreenshotExportCoordinator::shared().shutdown();
             return 0;
@@ -32199,8 +32200,8 @@ int main(int argc, char* argv[]) {
             });
             return 0;
         }
-        if (app.arguments().contains(QStringLiteral("--delete-text-after-cursor-only"))) {
-            canvas_text_editing_preferences_test::exercise([](auto verify) {
+        if (app.arguments().contains(QStringLiteral("--canvas-preferences-only"))) {
+            canvas_preferences_test::exercise([](auto verify) {
                 ScreenshotPinnedWindow pin;
                 auto* canvas = pin.findChild<SnowCanvasWidget*>();
                 require(canvas != nullptr, "pinned window creates an annotation canvas");

@@ -1116,6 +1116,25 @@
         </message>
     </context>
     <context>
+        <name>MicrophoneNoiseReduction</name>
+        <message>
+            <source>Disabled</source>
+            <translation>Disabled</translation>
+        </message>
+        <message>
+            <source>High</source>
+            <translation>High</translation>
+        </message>
+        <message>
+            <source>Low</source>
+            <translation>Low</translation>
+        </message>
+        <message>
+            <source>Medium</source>
+            <translation>Medium</translation>
+        </message>
+    </context>
+    <context>
         <name>MouseOperationRow</name>
         <message>
             <source>Keyboard modifiers</source>
@@ -2889,6 +2908,10 @@
             <translation>Cursor guide line color</translation>
         </message>
         <message>
+            <source>Cursor stroke preview</source>
+            <translation>Cursor stroke preview</translation>
+        </message>
+        <message>
             <source>Custom AI models</source>
             <translation>Custom AI models</translation>
         </message>
@@ -3981,6 +4004,10 @@
             <translation>Microphone device</translation>
         </message>
         <message>
+            <source>Microphone noise reduction</source>
+            <translation>Microphone noise reduction</translation>
+        </message>
+        <message>
             <source>Middle mouse button action</source>
             <translation>Middle mouse button action</translation>
         </message>
@@ -4611,6 +4638,10 @@
         <message>
             <source>Redo</source>
             <translation>Redo</translation>
+        </message>
+        <message>
+            <source>Reduce background noise and keyboard clicks in microphone recordings</source>
+            <translation>Reduce background noise and keyboard clicks in microphone recordings</translation>
         </message>
         <message>
             <source>Remember last used tool</source>
@@ -5379,6 +5410,10 @@
         <message>
             <source>Show the border on new pinned windows</source>
             <translation>Show the border on new pinned windows</translation>
+        </message>
+        <message>
+            <source>Show the current stroke width and color beside the crosshair</source>
+            <translation>Show the current stroke width and color beside the crosshair</translation>
         </message>
         <message>
             <source>Show the floating toolbar on the desktop</source>

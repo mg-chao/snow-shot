@@ -1,5 +1,6 @@
 #pragma once
 
+#include "snow_shot/microphonenoisereduction.h"
 #include <QString>
 #include <QCoreApplication>
 #include <QStringView>
@@ -47,13 +48,17 @@ struct RecordingInputs {
     bool microphone;
     bool systemAudio;
     QString microphoneDeviceId{};
+    MicrophoneNoiseReduction microphoneNoiseReduction = MicrophoneNoiseReduction::Disabled;
 
     static RecordingInputs resolve(QStringView format, bool microphoneEnabled, bool systemEnabled,
-                                   const QString& microphoneDeviceId) {
+                                   const QString& microphoneDeviceId,
+                                   MicrophoneNoiseReduction microphoneNoiseReduction) {
         const auto media = recordingMedia(format);
         const bool audio = media != RecordingMedia::Animation;
-        return {media, audio && microphoneEnabled, audio && systemEnabled,
-                audio && microphoneEnabled ? microphoneDeviceId : QString{}};
+        const bool microphone = audio && microphoneEnabled;
+        return {media, microphone, audio && systemEnabled,
+                microphone ? microphoneDeviceId : QString{},
+                microphone ? microphoneNoiseReduction : MicrophoneNoiseReduction::Disabled};
     }
 
     bool capturesScreen() const {

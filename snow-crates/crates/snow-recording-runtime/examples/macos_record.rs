@@ -26,21 +26,15 @@ fn main() {
             if args.iter().any(|arg| arg == "separate") {
                 capture.cursor = snow_media::CursorMode::Separate;
             }
-            let audio = args
-                .iter()
-                .any(|arg| arg == "system-audio" || arg == "microphone")
-                .then(|| {
-                    let mut config = snow_audio_recorder::AudioStreamConfig::default();
-                    config.system.enabled = args.iter().any(|arg| arg == "system-audio");
-                    config.microphone.enabled = args.iter().any(|arg| arg == "microphone");
-                    config
-                });
+            let audio = snow_recording_runtime::RecordingAudioConfig {
+                system: args.iter().any(|arg| arg == "system-audio"),
+                microphone: args.iter().any(|arg| arg == "microphone"),
+                ..Default::default()
+            };
             let config = NativeRecordingConfig {
                 playback_source: false,
                 animation_source: false,
                 webcam: None,
-                audio_mode: Default::default(),
-                audio_bitrate_kbps: 160,
                 format: snow_recording_export::ExportFormat::Mp4,
                 loop_animated_images: false,
                 video: Default::default(),

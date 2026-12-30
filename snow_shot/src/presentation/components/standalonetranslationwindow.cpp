@@ -2,9 +2,10 @@
 #include "snow_shot/presentation/components/standalonetranslationwindow.h"
 #include "snow_shot/presentation/components/translationpagewidget.h"
 #include "snow_shot/presentation/languagemanager.h"
+#include "snow_shot/presentation/components/toolwindow.h"
 #include "snow_shot/presentation/windowgeometrymemory.h"
 #include "snow_shot/storage/persistedwindowgeometry.h"
-#include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/windowmemorysettings.h"
 #include "widgets/message.h"
 #include "widgets/modal.h"
 
@@ -41,24 +42,16 @@ QScreen* screenForRememberedGeometry(const QRect& geometry) {
 
 StandaloneTranslationWindow::StandaloneTranslationWindow(SnowShotApiClient* client, QObject* parent)
     : QObject(parent), m_client(client),
-      m_modal(new adqt::widgets::AdModal(this, adqt::widgets::AdModal::WindowTitleBar::Platform)) {
+      m_modal(createToolWindow(this, storage::ToolWindowKind::StandaloneTranslation)) {
     using adqt::widgets::AdModal;
     m_modal->setObjectName(QStringLiteral("standalone-translation-modal"));
-    m_modal->setMode(AdModal::Mode::Window);
-    m_modal->setWindowModeDetached(true);
-    m_modal->setWindowModality(Qt::NonModal);
     m_modal->setWindowTitle(tr("Translation"));
     m_modal->setAcceptText(tr("Copy and close"));
     m_modal->setRejectText(tr("Close"));
-    m_modal->setCentered(true);
     m_modal->setWindowPreferredSize(
         QSize(TRANSLATION_WINDOW_DEFAULT_WIDTH, TRANSLATION_WINDOW_DEFAULT_HEIGHT));
     m_modal->setWindowMinimumSize(
         QSize(TRANSLATION_WINDOW_MIN_WIDTH, TRANSLATION_WINDOW_MIN_HEIGHT));
-    m_modal->setWindowResizable(true);
-    m_modal->setWindowTaskbarVisible(true);
-    m_modal->setWindowMinimizeButtonVisible(true);
-    m_modal->setWindowAlwaysOnTopButtonVisible(true);
     AdModal::ComponentTokens tokens;
     // The page carries its own padding; the modal chrome (header, footer) keeps its insets.
     tokens.contentPaddingHorizontal = 0;

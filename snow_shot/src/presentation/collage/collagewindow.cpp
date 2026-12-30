@@ -4,7 +4,6 @@
 #include "snow_shot/presentation/imagesplitdocument.h"
 #include "snow_shot/presentation/collagesettingsstore.h"
 #include "snow_shot/presentation/components/collageeditorwidget.h"
-#include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/languagemanager.h"
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
 #include "snow_shot/presentation/screenshotencodingsettings.h"
@@ -12,26 +11,25 @@
 #include "snow_shot/presentation/screenshotmanualsave.h"
 #include "snow_shot/presentation/screenshotsaveasfiledialog.h"
 #include "snow_shot/presentation/styles/thememanager.h"
+#include "snow_shot/presentation/components/toolwindow.h"
 #include "snow_shot/presentation/windowcloseshortcut.h"
 #include "snow_shot/storage/applicationstorage.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
 #include "snow_draw_qt/snow_canvas_image.h"
 #include "../services/imageimportsourcereader_p.h"
-#include "icon_renderer.h"
 #include "widgets/button.h"
 #include "widgets/message.h"
 #include "widgets/modal.h"
 
 #include <QApplication>
 #include <QClipboard>
-#include <QCursor>
 #include <QDateTime>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QMimeData>
 #include <QPointer>
-#include <QScreen>
 #include <QSet>
 #include <QTimer>
 #include <algorithm>
@@ -267,21 +265,8 @@ struct ImageStitchingWindow::Impl {
         if (modal)
             return;
         editor = new components::ImageStitchingEditorWidget(document);
-        modal = new AdModal(&q, AdModal::WindowTitleBar::Platform);
+        modal = createToolWindow(&q, storage::ToolWindowKind::ImageStitching);
         modal->setObjectName(QStringLiteral("collageModal"));
-        modal->setMode(AdModal::Mode::Window);
-        modal->setCentered(true);
-        modal->setWindowModeDetached(true);
-        modal->setWindowModality(Qt::NonModal);
-        modal->setWindowResizable(true);
-        modal->setWindowTaskbarVisible(true);
-        modal->setWindowMinimizeButtonVisible(true);
-        modal->setWindowMaximizeButtonVisible(true);
-        modal->setWindowAlwaysOnTopButtonVisible(true);
-        modal->setWindowAlwaysOnTop(true);
-        modal->setWindowIcon(adqt::icons::makeIcon(icons::custom::app::ApplicationIcon()));
-        modal->setClosePolicy(AdModal::ClosePolicy::Manual);
-        modal->setCloseOnMaskClick(false);
         modal->setContentWidget(editor);
         auto* footer = new QWidget;
         footer->setObjectName(QStringLiteral("collageFooter"));
@@ -1385,15 +1370,6 @@ void ImageStitchingWindow::present(const QVector<storage::CaptureHistoryRecord>&
         return;
     m_impl->ensureUi();
     const bool firstPresentation = !isOpen();
-    if (firstPresentation) {
-        QScreen* screen = QGuiApplication::screenAt(QCursor::pos());
-        if (!screen)
-            screen = QGuiApplication::primaryScreen();
-        m_impl->modal->setWindowScreen(screen);
-        const QSize available = screen->availableGeometry().size() - QSize(40, 40);
-        m_impl->modal->setWindowPreferredSize(QSize(1100, 660).boundedTo(available));
-        m_impl->modal->setWindowMinimumSize(QSize(900, 600).boundedTo(available));
-    }
     m_impl->modal->present();
     m_impl->pasteShortcuts->addScopeWindow(m_impl->editor->window());
     if (firstPresentation) {

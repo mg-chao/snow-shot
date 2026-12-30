@@ -25,7 +25,9 @@ impl AudioWorker {
             .spawn(move || {
                 snow_core::qos::apply_current_thread();
                 let result = AudioSession::new()
-                    .map_err(|cause| inputs_failure(&config, &self.controls, Some(cause), false))
+                    .map_err(|cause| {
+                        inputs_failure(&config.audio, &self.controls, Some(cause), false)
+                    })
                     .map_err(ScreenRecorderError::from)
                     .and_then(|session| self.record(&session, &config, commands, ready));
                 self.controls.mark_stopped();
@@ -53,13 +55,18 @@ impl AudioWorker {
         let controls = self.controls.with_status_observer(move || {
             let _ = notify.try_send(());
         });
-        let stream = open_sources(session, config, &controls, &changes, &self.cancellation)?;
+        let stream = open_sources(
+            session,
+            &config.audio,
+            &controls,
+            &changes,
+            &self.cancellation,
+        )?;
         let mut encoder = AudioOnlyEncoder::create(&config.streaming_config())?;
         let clock = RecordingClock::new(Instant::now());
         stream.follow_recording_clock(&clock);
         *self.control_clock.lock().unwrap_or_else(|e| e.into_inner()) = Some(clock.clone());
-        let mut mixer = LiveAudioMixer::new(config.enable_system_audio, config.enable_microphone);
-        let mixed = config.audio_mode == RecordingAudioMode::Mixed;
+        let mut mixer = LiveAudioMixer::new(config.audio.clone());
         self.cancellation
             .commit(|| {
                 encoder.retain_failed_output();
@@ -79,7 +86,8 @@ impl AudioWorker {
             if let Some(at) = self.stop_boundary.get().copied() {
                 break (
                     at,
-                    !stream.is_running() || selected_statuses(config, &controls).all(terminal),
+                    !stream.is_running()
+                        || selected_statuses(&config.audio, &controls).all(terminal),
                 );
             }
             let mut ended = false;
@@ -87,15 +95,18 @@ impl AudioWorker {
                 match event {
                     AudioEvent::StreamEnded => ended = true,
                     AudioEvent::Error(error) => device_error = Some(error),
-                    event => process_audio_event(event, &clock, Some(&mut mixer)),
+                    event => mixer.push_event(event, &clock),
                 }
             }
-            if ended || !stream.is_running() || selected_statuses(config, &controls).all(terminal) {
+            if ended
+                || !stream.is_running()
+                || selected_statuses(&config.audio, &controls).all(terminal)
+            {
                 break (Instant::now(), true);
             }
             if !paused {
                 let duration = clock.active_elapsed_duration(Instant::now());
-                if let Err(error) = emit(&mut mixer, &mut encoder, duration, false, mixed) {
+                if let Err(error) = emit(&mut mixer, &mut encoder, duration, false) {
                     return Err(encoder
                         .preserve_failure(
                             duration.as_micros() as u64,
@@ -124,14 +135,14 @@ impl AudioWorker {
         for event in stream.stop_and_drain_at(endpoint) {
             match event {
                 AudioEvent::Error(error) => device_error = Some(error),
-                event => process_audio_event(event, &clock, Some(&mut mixer)),
+                event => mixer.push_event(event, &clock),
             }
         }
         if self.cancellation.is_canceled() {
             return Err(ScreenRecorderError::ExportCanceled);
         }
         let duration = clock.active_elapsed_duration(endpoint);
-        if let Err(error) = emit(&mut mixer, &mut encoder, duration, true, mixed) {
+        if let Err(error) = emit(&mut mixer, &mut encoder, duration, true) {
             return Err(encoder
                 .preserve_failure(
                     duration.as_micros() as u64,
@@ -143,14 +154,14 @@ impl AudioWorker {
         let report = encoder.finish(duration.as_micros() as u64, Some(&self.cancellation))?;
         // A requested shutdown marks healthy inputs Stopped. An actual device failure
         // retains its reason, including one that raced with the final drain.
-        let all_failed = selected_statuses(config, &controls).all(|status| {
+        let all_failed = selected_statuses(&config.audio, &controls).all(|status| {
             matches!(
                 status,
                 AudioSourceStatus::PermissionDenied | AudioSourceStatus::Unavailable
             )
         });
         if unexpected_end || all_failed {
-            let mut failure = inputs_failure(config, &controls, device_error, false);
+            let mut failure = inputs_failure(&config.audio, &controls, device_error, false);
             failure.saved_path = Some(config.output_path.clone());
             return Err(failure.into());
         }
@@ -163,9 +174,8 @@ fn emit(
     encoder: &mut AudioOnlyEncoder,
     duration: Duration,
     flush: bool,
-    mixed: bool,
 ) -> Result<()> {
-    mixer.emit_ready_with(duration, flush, mixed, |id, ms, pcm| {
+    mixer.emit_ready_with(duration, flush, |id, ms, pcm| {
         encoder
             .push(id, ms * u64::from(AUDIO_SAMPLE_RATE) / 1000, pcm)
             .map_err(Into::into)
@@ -173,12 +183,12 @@ fn emit(
 }
 
 fn selected_statuses<'a>(
-    config: &DirectRecordingConfig,
+    config: &RecordingAudioConfig,
     controls: &'a AudioControlHandle,
 ) -> impl Iterator<Item = AudioSourceStatus> + 'a {
     [
-        (config.enable_system_audio, AudioSourceKind::System),
-        (config.enable_microphone, AudioSourceKind::Microphone),
+        (config.system, AudioSourceKind::System),
+        (config.microphone, AudioSourceKind::Microphone),
     ]
     .into_iter()
     .filter(|(selected, _)| *selected)
@@ -195,7 +205,7 @@ fn terminal(status: AudioSourceStatus) -> bool {
 }
 
 fn inputs_failure(
-    config: &DirectRecordingConfig,
+    config: &RecordingAudioConfig,
     controls: &AudioControlHandle,
     cause: Option<AudioError>,
     timed_out: bool,
@@ -216,8 +226,8 @@ fn inputs_failure(
         })
     };
     AudioInputFailure {
-        system: reason(config.enable_system_audio, AudioSourceKind::System),
-        microphone: reason(config.enable_microphone, AudioSourceKind::Microphone),
+        system: reason(config.system, AudioSourceKind::System),
+        microphone: reason(config.microphone, AudioSourceKind::Microphone),
         cause,
         saved_path: None,
     }
@@ -225,16 +235,13 @@ fn inputs_failure(
 
 fn open_sources(
     session: &AudioSession,
-    config: &DirectRecordingConfig,
+    config: &RecordingAudioConfig,
     controls: &AudioControlHandle,
     changes: &Receiver<()>,
     cancellation: &CancellationToken,
 ) -> Result<AudioStreamHandle> {
-    let mut options = config.audio_stream_config(cancellation);
-    options.microphone.output_format = AudioFormat::new(AUDIO_SAMPLE_RATE, AUDIO_CHANNELS);
     // Let both devices report their own startup result before admitting the recording.
-    options.system.required = false;
-    options.microphone.required = false;
+    let options = config.stream_config(cancellation, AudioStartup::ReportEach);
     let stream = session
         .start_streaming_with_controls(options, controls.clone())
         .map_err(|cause| inputs_failure(config, controls, Some(cause), false))?;
@@ -327,10 +334,12 @@ mod tests {
                 .with_backend(Arc::new(SilentEndpoints(states)))
                 .build()
                 .unwrap();
-            let mut config = DirectRecordingConfig::audio_only("test.m4a".into());
-            config.enable_system_audio = states[0] != Disabled;
-            config.enable_microphone = states[1] != Disabled;
-            config.microphone_device_id = Some("usb".into());
+            let config = RecordingAudioConfig {
+                system: states[0] != Disabled,
+                microphone: states[1] != Disabled,
+                microphone_device_id: Some("usb".into()),
+                ..Default::default()
+            };
             let (tx, rx) = crossbeam_channel::bounded(1);
             let controls = AudioControlHandle::new().with_status_observer(move || {
                 let _ = tx.try_send(());
@@ -407,8 +416,8 @@ mod tests {
             .build()
             .unwrap();
         let mut config = DirectRecordingConfig::audio_only(path.into());
-        config.enable_system_audio = system;
-        config.enable_microphone = true;
+        config.audio.system = system;
+        config.audio.microphone = true;
         let (ready, started) = std::sync::mpsc::sync_channel(1);
         let (tx, rx) = crossbeam_channel::bounded(2);
         let (done, finished) = crossbeam_channel::bounded(1);
@@ -468,7 +477,13 @@ mod tests {
                 send.send(Ok(EngineEvent::Events(vec![AudioEvent::Packet(packet)])))
                     .unwrap();
                 let deadline = Instant::now() + Duration::from_secs(5);
-                while worker.controls.take_levels().microphone.peak == 0.0 {
+                loop {
+                    let input = worker.controls.take_levels().microphone;
+                    if input.peak > 0.0 {
+                        assert_eq!(input.peak, 8000.0 / 32768.0, "meter precedes denoising");
+                        assert!(!input.clipped);
+                        break;
+                    }
                     assert!(Instant::now() < deadline, "device did not deliver PCM");
                     std::thread::yield_now();
                 }
@@ -492,7 +507,7 @@ mod tests {
         assert_eq!(failure.system, None);
         assert_eq!(failure.saved_path.as_deref(), Some(path.as_path()));
         let mut config = DirectRecordingConfig::audio_only(path.clone());
-        config.enable_microphone = true;
+        config.audio.microphone = true;
         let source =
             snow_recording_export::clip::ClipSource::open(&path, config.streaming_config())
                 .unwrap();

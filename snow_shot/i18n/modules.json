@@ -40,6 +40,7 @@
     "MouseOperations",
     "LoginItemService",
     "MainWindowSkin",
+    "MicrophoneNoiseReduction",
     "PermissionGuide",
     "PinnedToolbarEditorSettingsWidget",
     "RadialMenuEditor",

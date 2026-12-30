@@ -14,8 +14,10 @@ pub enum AudioSourceKind {
 pub struct AudioPacketMetadata {
     /// Device position in source frames at packet end.
     pub device_position_frames: Option<u64>,
+    /// The first sample follows a capture break, including a device replacement.
     pub discontinuity: bool,
     pub is_silent: bool,
+    /// Consecutive per-source packet number. Zero denotes unnumbered PCM.
     pub sequence: u64,
     /// The recording stop boundary clipped this packet's capture interval.
     pub clipped_at_stop: bool,

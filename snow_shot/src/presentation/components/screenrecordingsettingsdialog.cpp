@@ -96,8 +96,7 @@ class ScreenRecordingSettingsBody final : public QWidget {
             m_form->layout()->removeWidget(item);
             const auto& id = field->descriptor().id;
             const bool singleFieldRow =
-                id == videoQualityId || (exportPreset && id == exportPreset->id) ||
-                id == QStringLiteral("screen-recording.separate-audio-tracks");
+                id == videoQualityId || (exportPreset && id == exportPreset->id);
             const bool startsRow =
                 singleFieldRow || id == QStringLiteral("screen-recording.api-mode");
             if (startsRow && cell % 2)

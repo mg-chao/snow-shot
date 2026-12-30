@@ -98,18 +98,8 @@ fn native_config(
         .map_err(|error| ScreenRecorderError::InvalidConfig(error.to_string()))?;
     let session = prepared.open(output).map_err(native_error)?;
     let effects = config.effects_config();
-    let audio = (config.format == ExportFormat::Mp4
-        && (config.enable_microphone || config.enable_system_audio))
-        .then(|| {
-            let mut audio = config.audio_stream_config(&session.config().cancellation);
-            audio.system.required = config.enable_system_audio;
-            audio.microphone.required = config.enable_microphone;
-            audio
-        });
     Ok((
         NativeRecordingConfig {
-            audio_mode: config.audio_mode,
-            audio_bitrate_kbps: config.audio_bitrate_kbps,
             output,
             fps: config.output_fps,
             format: config.format,
@@ -121,7 +111,7 @@ fn native_config(
             execution: config.format.encoder_mode(config.prefer_hardware_encoder),
             output_path: config.output_path,
             webcam: config.webcam,
-            audio,
+            audio: config.audio,
             effects: NativeEffectsConfig {
                 mouse_effects_fps: config.mouse_effects_fps,
                 keyboard_filter: config.keyboard_filter,
@@ -173,15 +163,7 @@ impl DirectSession {
                 ));
             }
         }
-        let audio_control = AudioControlHandle::new();
-        audio_control.set_gain_db(
-            snow_audio_recorder::AudioSourceKind::System,
-            config.system_audio_gain_db,
-        )?;
-        audio_control.set_gain_db(
-            snow_audio_recorder::AudioSourceKind::Microphone,
-            config.microphone_gain_db,
-        )?;
+        let audio_control = config.audio.controls()?;
         Ok(Self {
             capture_viewport: Default::default(),
             config: Some(config),
@@ -240,18 +222,15 @@ impl DirectSession {
             .spawn(move || {
                 snow_core::qos::apply_current_thread();
                 let result = (|| {
-                    let (mut config, mut capture) = native_config(config, cancellation)?;
+                    let (config, mut capture) = native_config(config, cancellation)?;
                     config.validate(capture.config())?;
                     capture.set_exclusion_control(exclusion_control);
-                    if let Some(audio) = &mut config.audio {
-                        audio.recording_stop = Some(stop_boundary.clone());
-                    }
                     let mut recording = NativeRecordingSession::start_prepared(
                         config,
                         capture,
                         audio_control.clone(),
+                        Some(stop_boundary.clone()),
                         |recording| {
-                            recording.set_stop_boundary(Arc::clone(&stop_boundary));
                             *control_clock.lock().unwrap_or_else(|e| e.into_inner()) =
                                 Some(recording.source_clock());
                             capture_viewport.publish(
@@ -470,10 +449,6 @@ mod tests {
             reserve_playback_time: false,
             animation_source: false,
             webcam: None,
-            audio_mode: Default::default(),
-            audio_bitrate_kbps: 160,
-            system_audio_gain_db: 0,
-            microphone_gain_db: 0,
             loop_animated_images: true,
             follow_mouse: false,
             follow_mouse_optimize_full_screen: false,
@@ -492,9 +467,7 @@ mod tests {
             preset: snow_recording_model::VideoEncodingSpeed::VeryFast,
             quality: 80,
             prefer_hardware_encoder: true,
-            enable_microphone: false,
-            microphone_device_id: None,
-            enable_system_audio: false,
+            audio: Default::default(),
             show_cursor: true,
             keyboard: None,
             mouse_trail_rgba: [0; 4],

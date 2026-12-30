@@ -16,12 +16,18 @@
 #include "snow_shot/presentation/screenshottoolpalettehost.h"
 #include "snow_shot/presentation/screenshotfloatingtoolpalettewindow.h"
 #include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
+#ifdef Q_OS_WIN
+#include "snow_shot/presentation/windowalwaysontop.h"
+#include "snow_shot/platform/windows/windowalwaysontop.h"
+#endif
 #include "widgets/modal.h"
 #include "widgets/message.h"
 #include <QApplication>
 #include <QByteArrayView>
 #include <QFontDatabase>
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/windowmemorysettings.h"
+#include "window_always_on_top_test_support.h"
 #include "snow_shot/storage/imageeditingsettings.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationstore.h"
@@ -2243,13 +2249,37 @@ void runImageEditingSpreadsheetOpenTests();
 void runImageEditingConversionAvailabilityTests();
 void runImageEditingCanvasTests();
 void runImageEditingCrosshairTests();
-void runImageEditingTextPreferencesTests();
+void runImageEditingCanvasPreferencesTests();
 void runImageEditingDocumentTests();
 void runImageEditingTranslationTests();
 void runImageEditingBranchTests();
 namespace {
-void verifyCropSizeKeyboardFocus(snow_shot::presentation::ImageEditingCanvas* canvas,
+void requireEditorToolbarStacking(const snow_shot::presentation::ImageEditingWindow& window) {
+    const bool pinned = window.modal()->windowAlwaysOnTop();
+    auto* toolbar = window.palette()->window();
+    require(toolbar->isVisible() && toolbar->windowHandle() &&
+                toolbar->windowFlags().testFlag(Qt::WindowStaysOnTopHint) == pinned &&
+                toolbar->windowHandle()->flags().testFlag(Qt::WindowStaysOnTopHint) == pinned,
+            "the toolbar widget and its live handle follow the editor pin");
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() == QStringLiteral("windows")) {
+        const auto hwnd = reinterpret_cast<HWND>(toolbar->internalWinId());
+        const auto owner = reinterpret_cast<HWND>(window.canvas()->window()->internalWinId());
+        const auto style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        require(((style & WS_EX_TOPMOST) != 0) == pinned && (style & WS_EX_LAYERED) != 0,
+                "the native toolbar retains its stacking and layered rendering");
+        HWND above = GetWindow(owner, GW_HWNDPREV);
+        while (above && above != hwnd)
+            above = GetWindow(above, GW_HWNDPREV);
+        require(above == hwnd && GetWindow(hwnd, GW_OWNER) == owner,
+                "the toolbar stays above its editor even while keyboard focus moves");
+    }
+#endif
+}
+
+void verifyCropSizeKeyboardFocus(const snow_shot::presentation::ImageEditingWindow& window,
                                  adqt::widgets::AdSlider* size) {
+    auto* canvas = window.canvas();
     canvas->window()->activateWindow();
     canvas->setFocus();
     QApplication::processEvents();
@@ -2264,6 +2294,7 @@ void verifyCropSizeKeyboardFocus(snow_shot::presentation::ImageEditingCanvas* ca
     require(QApplication::focusWidget() == size && QApplication::focusWindow() == toolbar &&
                 !toolbar->flags().testFlag(Qt::WindowDoesNotAcceptFocus),
             "clicking the crop size slider gives it keyboard focus after release");
+    requireEditorToolbarStacking(window);
     const int clickedSize = canvas->cropEffect().size;
     for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
         QKeyEvent increase(type, Qt::Key_Right, Qt::NoModifier);
@@ -2277,6 +2308,7 @@ void verifyCropSizeKeyboardFocus(snow_shot::presentation::ImageEditingCanvas* ca
             return canvas->hasFocus() && toolbar->flags().testFlag(Qt::WindowDoesNotAcceptFocus);
         },
         "leaving the slider restores canvas focus and the toolbar activation policy");
+    requireEditorToolbarStacking(window);
 }
 
 void verifyCropToolbarAndPreferences() {
@@ -2333,7 +2365,7 @@ void verifyCropToolbarAndPreferences() {
     const auto sharedColor = settings.value(QStringLiteral("drawing/shared_tool_color"));
     require(style->focusPolicy() == Qt::StrongFocus && size->focusPolicy() == Qt::StrongFocus,
             "both crop controls participate in keyboard navigation");
-    verifyCropSizeKeyboardFocus(window.canvas(), size);
+    verifyCropSizeKeyboardFocus(window, size);
     picker->setPopupVisible(true);
     auto* sampler = qobject_cast<QAbstractButton*>(picker->previewContent());
     require(sampler, "the gap color editor exposes the existing canvas eyedropper");
@@ -2568,6 +2600,117 @@ void verifyExpansionToolbarAndHistory() {
     }
     window.shutdown();
 }
+
+void verifyToolbarPinAfterRecreation(snow_shot::presentation::ImageEditingWindow& window) {
+    auto* toolbar = qobject_cast<ScreenshotFloatingToolPaletteWindow*>(window.palette()->window());
+    require(toolbar && !window.modal()->windowAlwaysOnTop(),
+            "recreate the floating toolbar while the editor is unpinned");
+    toolbar->releaseNativeSurface();
+    require(!toolbar->internalWinId(), "the old toolbar surface was released");
+    toolbar->restoreNativeSurface();
+    toolbar->show();
+    const WId id = toolbar->internalWinId();
+    requireEditorToolbarStacking(window);
+    requireWindowPin(window.modal(), false, require)->click();
+    requireWindowPin(window.modal(), true, require);
+    requireEditorToolbarStacking(window);
+    auto* crop =
+        toolbar->findChild<adqt::widgets::AdButton*>(QStringLiteral("imageEditingCropRows"));
+    require(crop, "the editor exposes the row crop tool");
+    crop->click();
+    QApplication::processEvents();
+    auto* size =
+        toolbar->findChild<adqt::widgets::AdSlider*>(QStringLiteral("imageEditingCropSizeSlider"));
+    require(size && size->isVisible(), "the crop size slider is visible");
+    const auto initialSize = size->value();
+    verifyCropSizeKeyboardFocus(window, size);
+    size->setValue(initialSize);
+    require(toolbar->internalWinId() == id, "pinning and editing preserve the live toolbar");
+}
+
+void verifyIndependentEditorPins() {
+    using namespace snow_shot::presentation;
+    using Window = snow_shot::storage::ToolWindowKind;
+    const snow_shot::storage::WindowMemorySettings settings;
+    ImageEditingWindow first;
+    ImageEditingWindow second;
+    first.present(source());
+    second.present(source());
+    auto* toolbar = first.palette()->window();
+    const WId toolbarId = toolbar->winId();
+    const auto toolbarGeometry = toolbar->geometry();
+    requireWindowPin(first.modal(), true, require)->click();
+    requireWindowPin(first.modal(), false, require);
+    require(!toolbar->windowFlags().testFlag(Qt::WindowStaysOnTopHint) &&
+                toolbar->winId() == toolbarId && toolbar->geometry() == toolbarGeometry &&
+                toolbar->isVisible(),
+            "unpinning keeps the floating toolbar visible and in place");
+    requireWindowPin(second.modal(), true, require);
+    require(second.palette()->window()->windowFlags().testFlag(Qt::WindowStaysOnTopHint),
+            "the other editor's toolbar stays pinned");
+    require(!settings.alwaysOnTop(Window::ImageEditing) &&
+                settings.alwaysOnTop(Window::ImageStitching) &&
+                settings.alwaysOnTop(Window::ImageSplitting) &&
+                settings.alwaysOnTop(Window::ImageCompression),
+            "a pin click immediately updates only the editor default");
+    second.shutdown();
+    ImageEditingWindow third;
+    third.present(source());
+    require(!third.palette()->window()->windowFlags().testFlag(Qt::WindowStaysOnTopHint),
+            "a toolbar opens in the restored stacking state");
+    verifyToolbarPinAfterRecreation(third);
+    requireWindowPin(first.modal(), false, require);
+    first.shutdown();
+    third.shutdown();
+    require(settings.alwaysOnTop(Window::ImageEditing),
+            "the last click wins even when an older editor closes later");
+}
+
+#ifdef Q_OS_WIN
+void verifyEditorPinCommands() {
+    using namespace snow_shot::presentation;
+    using namespace snow_shot::platform::windows;
+    ImageEditingWindow editor;
+    editor.present(source());
+    QApplication::processEvents();
+    auto* modal = editor.modal();
+    requireWindowPin(modal, true, require);
+    auto target = modal->contentWidget()->window()->winId();
+    {
+        QWidget dialog(modal->contentWidget()->window(), Qt::Dialog);
+        require(!toggleLocalWindowAlwaysOnTop(dialog.winId()).has_value(),
+                "an owned dialog does not change the editor preference");
+        requireWindowPin(modal, true, require);
+    }
+    // Neither command should need the native read/write callbacks for a local window.
+    const WindowAlwaysOnTopAccess access{
+        .cursorPosition = [] { return QPoint(10, 10); },
+        .windowAt = [&](const QPoint&) { return target; },
+        .rootWindow = [](WId id) { return id; },
+        .eligible = [](WId) { return true; },
+    };
+    require(toggleWindowUnderCursorAlwaysOnTop(access, &toggleLocalWindowAlwaysOnTop) ==
+                WindowAlwaysOnTopResult::ChangeRequested,
+            "the global shortcut toggles the editor through its modal");
+    requireWindowPin(modal, false, require);
+    ImageEditingWindow another;
+    another.present(source());
+    requireWindowPin(another.modal(), false, require);
+
+    target = editor.palette()->window()->winId();
+    require(
+        toggleWindowAtPointAlwaysOnTop(access, QPoint(20, 20), 0, &toggleLocalWindowAlwaysOnTop) ==
+            WindowAlwaysOnTopResult::ChangeRequested,
+        "the radial menu over the floating toolbar toggles its editor");
+    requireWindowPin(modal, true, require);
+    requireWindowPin(another.modal(), false, require);
+    another.shutdown();
+    editor.shutdown();
+    require(snow_shot::storage::WindowMemorySettings{}.alwaysOnTop(
+                snow_shot::storage::ToolWindowKind::ImageEditing),
+            "the radial menu change persists after both editors close");
+}
+#endif
 } // namespace
 
 void runImageEditingTests() {
@@ -2770,8 +2913,8 @@ void runImageEditingTests() {
         return;
     }
     if (QApplication::arguments().contains(
-            QStringLiteral("--image-editing-text-preferences-only"))) {
-        runImageEditingTextPreferencesTests();
+            QStringLiteral("--image-editing-canvas-preferences-only"))) {
+        runImageEditingCanvasPreferencesTests();
         return;
     }
     if (QApplication::arguments().contains(QStringLiteral("--image-editing-translation-only"))) {
@@ -2933,6 +3076,8 @@ void runImageEditingTests() {
             }
 #endif
             requireEditorOpen(window);
+            requireWindowPin(window.modal(), true, require)->click();
+            verifyToolbarPinAfterRecreation(window);
             window.shutdown();
             return;
         }
@@ -2959,6 +3104,10 @@ void runImageEditingTests() {
     verifyCropMeasurementColor();
     if (QApplication::arguments().contains(QStringLiteral("--crop-measurement-color-only")))
         return;
+    verifyIndependentEditorPins();
+#ifdef Q_OS_WIN
+    verifyEditorPinCommands();
+#endif
     const auto original = source();
     verifyCanvasToolbar(original);
     verifyQueuedTransforms();

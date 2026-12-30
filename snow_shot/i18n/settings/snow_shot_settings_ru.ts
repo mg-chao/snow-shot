@@ -1116,6 +1116,25 @@
         </message>
     </context>
     <context>
+        <name>MicrophoneNoiseReduction</name>
+        <message>
+            <source>Disabled</source>
+            <translation>Отключено</translation>
+        </message>
+        <message>
+            <source>High</source>
+            <translation>Сильное</translation>
+        </message>
+        <message>
+            <source>Low</source>
+            <translation>Слабое</translation>
+        </message>
+        <message>
+            <source>Medium</source>
+            <translation>Среднее</translation>
+        </message>
+    </context>
+    <context>
         <name>MouseOperationRow</name>
         <message>
             <source>Keyboard modifiers</source>
@@ -2889,6 +2908,10 @@
             <translation>Цвет направляющей курсора</translation>
         </message>
         <message>
+            <source>Cursor stroke preview</source>
+            <translation>Предпросмотр линии у курсора</translation>
+        </message>
+        <message>
             <source>Custom AI models</source>
             <translation>Пользовательские модели ИИ</translation>
         </message>
@@ -3981,6 +4004,10 @@
             <translation>Микрофон для записи</translation>
         </message>
         <message>
+            <source>Microphone noise reduction</source>
+            <translation>Шумоподавление микрофона</translation>
+        </message>
+        <message>
             <source>Middle mouse button action</source>
             <translation>Действие средней кнопкой мыши</translation>
         </message>
@@ -4611,6 +4638,10 @@
         <message>
             <source>Redo</source>
             <translation>Повторить</translation>
+        </message>
+        <message>
+            <source>Reduce background noise and keyboard clicks in microphone recordings</source>
+            <translation>Уменьшить фоновый шум и стук клавиш при записи с микрофона</translation>
         </message>
         <message>
             <source>Remember last used tool</source>
@@ -5379,6 +5410,10 @@
         <message>
             <source>Show the border on new pinned windows</source>
             <translation>Показывать границу у новых закреплённых окон</translation>
+        </message>
+        <message>
+            <source>Show the current stroke width and color beside the crosshair</source>
+            <translation>Показывать текущую толщину и цвет линии рядом с перекрестием курсора</translation>
         </message>
         <message>
             <source>Show the floating toolbar on the desktop</source>

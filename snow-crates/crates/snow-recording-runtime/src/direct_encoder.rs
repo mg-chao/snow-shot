@@ -62,7 +62,7 @@ impl OwnedEncoder {
     fn new(
         config: StreamingEncoderBuilder,
         audio: Option<AudioStreamHandle>,
-        selection: (bool, bool),
+        selection: RecordingAudioConfig,
         clock: RecordingClock,
         bench: (u8, bool),
     ) -> Result<Self> {
@@ -84,9 +84,7 @@ impl OwnedEncoder {
         if let Some(audio) = &audio {
             audio.follow_recording_clock(&clock);
         }
-        let mixer = encoder
-            .has_audio()
-            .then(|| LiveAudioMixer::new(selection.0, selection.1));
+        let mixer = encoder.has_audio().then(|| LiveAudioMixer::new(selection));
         Ok(Self {
             encoder,
             clock,
@@ -98,7 +96,11 @@ impl OwnedEncoder {
     }
 
     fn tick(&mut self) -> Result<()> {
-        drain_audio_events(self.audio.as_ref(), &self.clock, self.mixer.as_mut());
+        if let (Some(audio), Some(mixer)) = (&self.audio, &mut self.mixer) {
+            while let Ok(event) = audio.try_recv() {
+                mixer.push_event(event, &self.clock);
+            }
+        }
         if !self.paused
             && let Some(mixer) = self.mixer.as_mut()
         {
@@ -112,9 +114,6 @@ impl OwnedEncoder {
     }
 
     fn pause(&mut self) {
-        if let Some(mixer) = &mut self.mixer {
-            mixer.reset_alignment(None);
-        }
         self.paused = true;
     }
 
@@ -165,7 +164,9 @@ impl OwnedEncoder {
         if let Some(audio) = self.audio.take() {
             let stats = Arc::clone(audio.stats());
             for event in audio.stop_and_drain_at(stopped_at) {
-                process_audio_event(event, &self.clock, self.mixer.as_mut());
+                if let Some(mixer) = &mut self.mixer {
+                    mixer.push_event(event, &self.clock);
+                }
             }
             dropped_audio = stats.snapshot().frames_dropped;
         }
@@ -349,7 +350,7 @@ impl RecordingEncoder {
     pub(super) fn new(
         config: impl Into<StreamingEncoderBuilder>,
         audio: Option<AudioStreamHandle>,
-        selection: (bool, bool),
+        selection: RecordingAudioConfig,
         clock: RecordingClock,
         asynchronous: bool,
         bench: (u8, bool),
@@ -372,7 +373,7 @@ impl RecordingEncoder {
     fn new_threaded(
         config: StreamingEncoderBuilder,
         audio: Option<AudioStreamHandle>,
-        selection: (bool, bool),
+        selection: RecordingAudioConfig,
         clock: RecordingClock,
         bench: (u8, bool),
     ) -> Result<Self> {
@@ -746,11 +747,16 @@ mod tests {
             let clock = RecordingClock::new(origin);
             clock.controller().mark_pause(stopped_at);
             let mut settings = config(directory.path().join(format!("stop-{asynchronous}.mp4")));
-            settings.audio = RecordingAudioMode::Mixed.tracks(true, false, 128);
+            let audio = RecordingAudioConfig {
+                system: true,
+                bitrate_kbps: 128,
+                ..Default::default()
+            };
+            settings.audio = audio.tracks(ExportFormat::Mp4);
             let mut encoder = RecordingEncoder::new(
                 settings,
                 Some(stream),
-                (true, false),
+                audio,
                 clock,
                 asynchronous,
                 (0, false),
@@ -783,7 +789,14 @@ mod tests {
                         .join(format!("endpoint-{fps}-{recover}-{mode:?}.mp4"));
                     let mut settings = config(path.clone());
                     settings.fps = fps;
-                    settings.audio = mode.tracks(true, true, 128);
+                    let audio = RecordingAudioConfig {
+                        system: true,
+                        microphone: true,
+                        mode,
+                        bitrate_kbps: 128,
+                        ..Default::default()
+                    };
+                    settings.audio = audio.tracks(ExportFormat::Mp4);
                     let track_count = settings.audio.len();
                     // A completed one-second active timeline followed by slow device
                     // teardown. No sleeps or hardware are needed to reproduce the
@@ -802,11 +815,18 @@ mod tests {
                     let mut owned = OwnedEncoder::new(
                         StreamingEncoder::builder(settings).recoverable(),
                         None,
-                        (true, true),
+                        audio,
                         clock,
                         (0, false),
                     )
                     .unwrap();
+                    // Exercise denoising across the final full slot and the 1 ms tail.
+                    owned.mixer.as_mut().unwrap().insert_samples(
+                        AudioSourceKind::Microphone,
+                        47_520,
+                        &[4000; 2 * SLOT_SAMPLES],
+                        &(0..u64::MAX),
+                    );
                     for pts in [0, 1] {
                         owned
                             .encoder
@@ -880,7 +900,7 @@ mod tests {
         let mut owned = OwnedEncoder::new(
             StreamingEncoder::builder(config(path.clone())),
             None,
-            (false, false),
+            RecordingAudioConfig::default(),
             RecordingClock::new(Instant::now() - Duration::from_millis(100)),
             (0, false),
         )
@@ -889,7 +909,11 @@ mod tests {
             .encoder
             .push_raster_rgba_frame_at_pts(0, vec![80; 16 * 16 * 4].into())
             .unwrap();
-        owned.mixer = Some(LiveAudioMixer::new(true, false));
+        owned.mixer = Some(LiveAudioMixer::new(RecordingAudioConfig {
+            system: true,
+            mode: RecordingAudioMode::Separate,
+            ..Default::default()
+        }));
         let error = owned
             .finish(100, None, Instant::now(), CancellationToken::default())
             .unwrap_err()
@@ -940,7 +964,7 @@ mod tests {
             let mut encoder = RecordingEncoder::new(
                 StreamingEncoder::builder(config(path.clone())).software_only(),
                 None,
-                (false, false),
+                RecordingAudioConfig::default(),
                 clock,
                 asynchronous,
                 (0, false),
@@ -972,7 +996,7 @@ mod tests {
         let mut owned = OwnedEncoder::new(
             StreamingEncoder::builder(config(path.clone())).recoverable(),
             None,
-            (false, false),
+            RecordingAudioConfig::default(),
             RecordingClock::new(Instant::now() - Duration::from_millis(100)),
             (0, false),
         )
@@ -987,7 +1011,11 @@ mod tests {
         }
         // Inject a failed audio sink: the mixer has data but the encoder has no
         // audio track. The stop boundary must retain already emitted video.
-        owned.mixer = Some(LiveAudioMixer::new(true, false));
+        owned.mixer = Some(LiveAudioMixer::new(RecordingAudioConfig {
+            system: true,
+            mode: RecordingAudioMode::Separate,
+            ..Default::default()
+        }));
         let error = owned
             .finish(100, None, Instant::now(), CancellationToken::default())
             .unwrap_err()
@@ -1025,7 +1053,7 @@ mod tests {
                     .recoverable()
                     .software_only(),
                 None,
-                (false, false),
+                RecordingAudioConfig::default(),
                 RecordingClock::new(Instant::now()),
                 asynchronous,
                 (0, false),
@@ -1095,7 +1123,7 @@ mod tests {
             let mut encoder = RecordingEncoder::new(
                 config(path.clone()),
                 None,
-                (false, false),
+                RecordingAudioConfig::default(),
                 RecordingClock::new(Instant::now()),
                 asynchronous,
                 (0, false),
@@ -1134,7 +1162,7 @@ mod tests {
             let mut encoder = RecordingEncoder::new(
                 settings,
                 None,
-                (false, false),
+                RecordingAudioConfig::default(),
                 RecordingClock::new(Instant::now()),
                 asynchronous,
                 (0, false),
@@ -1205,7 +1233,7 @@ mod tests {
             RecordingEncoder::new(
                 invalid,
                 None,
-                (false, false),
+                RecordingAudioConfig::default(),
                 RecordingClock::new(Instant::now()),
                 true,
                 (0, false)
@@ -1215,7 +1243,7 @@ mod tests {
         let mut encoder = RecordingEncoder::new(
             config(path.clone()),
             None,
-            (false, false),
+            RecordingAudioConfig::default(),
             RecordingClock::new(Instant::now()),
             true,
             (0, false),
@@ -1237,7 +1265,7 @@ mod tests {
             let mut encoder = RecordingEncoder::new(
                 config(path.clone()),
                 None,
-                (false, false),
+                RecordingAudioConfig::default(),
                 RecordingClock::new(Instant::now()),
                 threaded,
                 (0, false),
@@ -1264,7 +1292,7 @@ mod tests {
         let mut encoder = RecordingEncoder::new(
             config(path.clone()),
             None,
-            (false, false),
+            RecordingAudioConfig::default(),
             RecordingClock::new(Instant::now()),
             true,
             (0, false),
@@ -1287,7 +1315,7 @@ mod tests {
         let mut encoder = RecordingEncoder::new(
             StreamingEncoder::builder(input).pad_animation_canvas(),
             None,
-            (false, false),
+            RecordingAudioConfig::default(),
             RecordingClock::new(Instant::now()),
             false,
             (0, false),
@@ -1315,7 +1343,7 @@ mod tests {
         let mut encoder = RecordingEncoder::new(
             config(path),
             None,
-            (false, false),
+            RecordingAudioConfig::default(),
             RecordingClock::new(Instant::now()),
             true,
             (0, false),
@@ -1371,7 +1399,7 @@ mod tests {
         let mut encoder = RecordingEncoder::new(
             config(path.clone()),
             None,
-            (false, false),
+            RecordingAudioConfig::default(),
             RecordingClock::new(Instant::now()),
             true,
             (0, false),
@@ -1410,7 +1438,7 @@ mod tests {
         let mut encoder = RecordingEncoder::new(
             config(directory.path().join("ack-failure.mp4")),
             None,
-            (false, false),
+            RecordingAudioConfig::default(),
             RecordingClock::new(Instant::now()),
             true,
             (0, false),
